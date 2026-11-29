@@ -1,6 +1,5 @@
 //! A run's record: the directory, named by the run's id, in the runs directory, and the files in
-//! it, which [`Record`] reads back. `ARCHITECTURE.md` says when each is written and who may write
-//! it.
+//! it, which [`Record`] reads back.
 //!
 //! - `record.json`, written first: `record_version`, which a reader refuses if it isn't its own;
 //!   `args`, the words that started the run; and, if it names the build that made it, `pumpkin`,
@@ -18,8 +17,8 @@
 //!   `sandbox.json`: `provider`, `id`, `gpus` once known, and `delete.state`, `deleted` or
 //!   `failed`, once tried; its `out/`, `log/` and a body's `got/` as far as collected.
 //! - `outcome.json`, the run's end: `state` is `finished`, with what `log::outcome_json` gives,
-//!   `failed`, with a `reason`, or `interrupted`, with a `signal`; `usage`, if the run began its
-//!   log; and `driver`, what the driver used, unless a reap wrote it of a lost run.
+//!   `failed`, with a `reason`, or `interrupted`, with a `signal`. Unlike a reap's of a lost run,
+//!   the driver's adds `usage`, if the run began its log, and `driver`, what the driver used.
 //! - `reaps.jsonl`, a line for each sandbox a reap deleted; `sockets/`, where private sandboxes
 //!   meet the gateway, which a reap removes.
 

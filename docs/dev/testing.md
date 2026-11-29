@@ -1,44 +1,49 @@
 # Testing
 
-The rules for writing Pumpkin's tests and their snapshots.
+This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`, which runs each test in its own process as CI does. Each package has at most one integration test binary, a file or directory directly under `tests/`, such as `crates/schema/tests/ir.rs` or `crates/pumpkin/tests/it/`, because each binary links the package again. The one unit test, `language_reference` in `crates/lang/src/reference.rs`, generates the language guide's snapshot tables.
 
-- WRITE few tests, at the public boundary, through one `check` helper per test file that
-  compares against an `expect![[...]]` snapshot
-- PIN in each test a behaviour that a user, a task or a later change relies on, and that no
-  other test pins. Never test what the type system or serde guarantees
-- PREFER testing a decision as a function of values to running it through a stand-in
-- START a snapshot as `expect![[""]]`, fill it with
-  `cargo xtask refill --package <crate> [<test>]`, and read the diff before keeping it
-- SNAPSHOT the help of each command that a person runs, and of each help topic, as an SVG in
-  `crates/pumpkin/tests/it/help/`. A command that only a unit runs, such as a systemd service or
-  sshd's forced command, has no snapshot
-- ASSERT in a file's `check` helper what holds of every case, such as files left or modes. Show
-  in the snapshot what the test is about, and what departs from that
-- MASK in a file's `check` helper each value that the test isn't about. Examples are a fixture's
-  length, a case's index, a protocol version and a clock reading. Mask a dependency's version or
-  wording too, as no user reads it
-- SET `test = false` on each library and binary, and `doctest = false` on each library whose docs
-  hold no Rust example. Each extra target adds build time
-- KEEP `cargo xtask ci` pure: its tests reach no Docker engine, network or cloud. Temporary
-  files, Pumpkin's own processes and loopback sockets are fine
-- IGNORE each test that needs a Docker engine, the static `sandboxd` or a server elsewhere
-  (`#[ignore = "…: run cargo xtask live docker"]`)
-- SET each bound that a test chooses at its floor, and script the clock (`SimHost`) for a case
-  past a bound. Wait on the real clock only for a bound that production states in whole seconds
-- NEVER test against an invented model of a cloud or a service, which pins what the model answers.
-  NEVER add a stand-in that answers for another program either, though one may record that it ran.
-  What a program really answers is tested by `cargo xtask live`, or not at all. The one exception
-  is a documented network API that Pumpkin speaks as a client, such as a model provider's wire
-  format. A stand-in may serve such an API
-- COUNT a live suite's run as a behaviour's test: a behaviour that it verifies needs no test
-  through a stand-in
-- RUN `cargo xtask live ec2` and `cargo xtask live modal` at review of a change to a provider,
-  `crates/aws`, `crates/tls` or `ec2-boot`. Run them too for a change to the gateway's meeting,
-  `sandboxd`'s listen, dial or user drop, the EC2 user data or the Modal helper. Both suites cost
-  money
-- RUN `cargo xtask live controller` and `cargo xtask live controller --lost` at review of a change
-  to `pumpkin`'s `controller`, `host`, `job`, `serve` or `link`, or to `deploy/docker` or
-  `deploy/controller`. Both need a Docker engine alone
-- RUN `cargo xtask mutants` on demand, when the tests of a crate that it mutates by default are
-  deleted or rewritten. Run it with `CARGO_MUTANTS_JOBS=2` at most. Read each mutant that it
-  reports missed, as ci doesn't run it
+Test behavior a caller relies on through its public interface. Test the runtime against its simulated `Provider`, but test what Docker, AWS, or Modal answer only against the real program, through `cargo xtask live`. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
+
+## Snapshots
+
+Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. A snapshot takes one of three forms, and `cargo xtask update snapshots --package <crate> <filter>` rewrites each that differs. Inspect the diff afterward.
+
+- An inline expectation, `expect![[...]]`, sits in the test's source. For the schema placement test, run `cargo xtask update snapshots --package schema placement`.
+- CLI help snapshots are SVG files in `crates/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. A differing one fails with its file and the command that updates it.
+- A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep -n '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
+
+The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs Docker. CI uses no Docker, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local Docker engine:
+
+```sh
+cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace
+```
+
+[expect-test's inline expectations](https://github.com/rust-analyzer/expect-test/blob/9e616f9e8e94cd80b0f09155b7d9b4c57e133dbc/src/lib.rs#L21-L37) · [xflags' marked regions](https://github.com/matklad/xflags/blob/bc37dc0b02dd3853aff7cafff1c4f0dd4293af45/crates/xflags-macros/src/update.rs#L3-L66)
+
+## Examples in documentation
+
+In [examples/submit.star](../../examples/submit.star), `# section:submit` and `# endsection:submit` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
+
+````markdown
+<!-- include: examples/submit.star#submit -->
+
+```python
+
+```
+
+<!-- endinclude -->
+````
+
+Keep the blank lines around the fenced block. Paths start at the repository root. The anchor after `#` names the section, so omit it to copy the whole file.
+
+The excerpt tool sees only files in Git's index, so stage a new guide or source file with `git add` first. Run `cargo xtask update excerpts` to fill the block. CI checks the result.
+
+For a Rust API, use a rustdoc example with an assertion. CI runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, as Cargo checks the examples in its SemVer chapter. In `crates/lang/tests/it/guides.rs`, `guide_expressions` evaluates the language guide's Expressions table, each row of which gives its example and its value in code spans. `guide_body_methods` runs each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
+
+## CI and release checks
+
+CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR: the repository's one workflow, `.github/workflows/release.yml`, runs on tags. `xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, with a test of it in `xtask/tests/it/main.rs`. API bans are in `clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+
+Keep tests in `cargo xtask ci` independent of Docker and external services. Loopback connections and temporary files are fine.
+
+The [maintainer](../glossary.md#maintainer) who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

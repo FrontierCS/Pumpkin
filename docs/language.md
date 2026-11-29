@@ -1,9 +1,12 @@
 # The workflow language
 
-A workflow is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md),
-the language of Bazel's files, with type annotations on a `def`'s parameters and return. This is
-`examples/submit.star`, the body of a now function:
+A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run. This page says how those files are written and evaluated.
 
+[`submit.star`](../examples/submit.star) defines the body of a [now function](glossary.md#now-function), which an agent calls to set its submission.
+
+<!-- include: examples/submit.star#submit -->
+
+<!-- prettier-ignore -->
 ```python
 """The agent's submissions."""
 
@@ -25,157 +28,199 @@ def submit(run: Run, payload: Payload, finalize: bool = False) -> dict[str, str]
     return {"state": "stored"}
 ```
 
-The subset only takes away: a file it accepts, with its annotations dropped, is Starlark and means
-what the specification says. Where it is narrower, it refuses the construct where it is written,
-with what to write instead, rather than calling it unknown:
+<!-- endinclude -->
 
+Apart from type annotations, accepted code follows the Starlark specification. Pumpkin reports unsupported constructs at their source and suggests alternatives.
+
+<!-- snapshot: loop-diagnostic -->
+
+<!-- prettier-ignore -->
 ```text
 lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list with a comprehension, as `[f(x) for x in xs]`
+    2 |     for x in []:
+      |     ^^^
 ```
 
-[Workflows](workflows.md) says how a workflow's parts fit. This page says how files are
-written and evaluated.
+<!-- endsnapshot -->
 
 ## Files and `load`
 
-A task's files are below its root, the nearest directory at or above its entry file that holds a
-`PUMPKIN.star`, which holds only comments. A file names another by a label: `//lib/bench.star`
-below the task's root, or `@pumpkin//harness/codex/codex.star` below Pumpkin's standard library,
-whose files load no task's.
+Starting in the entry file's directory, Pumpkin searches upward for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Labels starting with `@pumpkin//`, such as `@pumpkin//harness/codex/codex.star`, resolve from the standard library. Standard library files can load only other standard library files.
 
-`load` statements come first in a file. Each binds names that the loaded file's top level binds,
-as they are or under another name:
+Put `load` statements first. Each imports a top-level name from another file and can give it a local name.
 
+<!-- include: crates/lang/tests/fixtures/tasks/loaded/task.star#load-alias -->
+
+<!-- prettier-ignore -->
 ```python
-load("//hello/count.star", "count")
-load("//lib/parts.star", "AGENT", judge_parts = "JUDGE")
+load(
+    "//lib/parts.star",
+    "AGENT",
+    "JUDGE_IMAGE",
+    "JUDGE_USER",
+    ending = "FINAL",
+)
 ```
 
-A name that starts with `_` is private to its file. A file is evaluated once in an evaluation,
-however many files load it, and its values never change after that.
+<!-- endinclude -->
 
-The entry file is the one `pumpkin check` and `pumpkin run` are given. Only while its own
-statements run can `workflow()`, `image()` and `package_name()` be called: at its top level, or in
-a function it calls. It defines no function: functions, a body among them, live in the files it
-loads.
+Names starting with `_` are private to their file. Pumpkin evaluates each file once per evaluation and freezes its values, even if several files load it.
+
+The entry file is the file passed to `pumpkin check` or `pumpkin run`. Only its top-level statements and the functions they call can invoke `workflow()`, `image()`, and `package_name()`. Pumpkin rejects a `def` in the entry file, so define functions, bodies included, in a library: a file that the entry file loads.
 
 ## What the subset keeps
 
-At a file's top level: `load`, assignments to a name or to names in a tuple or list, expression
-statements, `pass`, and `def`. In a function's body: the same but `load` and `def`, and `return`
-and `if`, `elif` and `else`. Parameters are positional, then keyword-only after a bare `*`, each
-with a default or without.
+At the top level, use `load`, assignment, expression statements, and `pass`. Loaded files can also define functions with `def`. Assignments can unpack tuples and lists. Inside a function, use assignment, expression statements, `pass`, `return`, and `if`/`elif`/`else`. Parameters can have defaults and are positional until a bare `*` introduces keyword-only parameters.
 
-Expressions: names, ints, floats, strings, lists, tuples, dicts, list and dict comprehensions,
-calls, with keyword arguments and a `**` dict of them, methods called where they are named,
-indexing, `a if c else b`, `or`, `and`, `not`, comparisons, which don't chain, `in`, `not in`,
-`|` of two dicts, `+`, `-`, `*`, `/`, `//`, `%` and unary `-`.
-A method call looks up the method on its receiver before evaluating its arguments. If the lookup
-fails, the call ends there. [Starlark method calls](https://github.com/bazelbuild/starlark/blob/c0af0ea03dc90d3bbc021394b693e6957cc15030/spec.md#L2530-L2534)
+| Expressions                                         | Example                                             | Value              |
+| --------------------------------------------------- | --------------------------------------------------- | ------------------ |
+| Literals and indexing                               | `(1, 2.5, ["a"], {"ok": True})[2]`                  | `["a"]`            |
+| List comprehension                                  | `[n + 1 for n in [1, 2]]`                           | `[2, 3]`           |
+| Dict comprehension and union                        | `{"a": 1} \| {k: 2 for k in ["b"]}`                 | `{"a": 1, "b": 2}` |
+| Positional, keyword, and unpacked keyword arguments | `"{0}{b}{c}".format("a", b = "b", **{"c": "c"})`    | `"abc"`            |
+| Conditions and comparisons                          | `"yes" if 3 > 2 and 1 in [1] or not True else "no"` | `"yes"`            |
+| Membership                                          | `2 not in [1]`                                      | `True`             |
+| Arithmetic                                          | `(-2 + 6 * 3 - 2) / 2 + 7 // 3 + 5 % 3`             | `11.0`             |
 
-Left out, each refused where it is written: the `for` statement, which a comprehension
-replaces; `lambda`; a `def` inside a function; `*args`, `**kwargs` and `*` before an argument;
-augmented assignment such as `+=`; slices; bitwise operators; `%` formatting of a string; a
-sequence repeated by `*`; bytes; and, as in Starlark, a function that calls itself, even through
-others.
+Compare two operands at a time. Call methods directly on their receiver. If method lookup fails, the arguments are never evaluated. (see [Starlark method calls](https://github.com/bazelbuild/starlark/blob/c0af0ea03dc90d3bbc021394b693e6957cc15030/spec.md#L2530-L2534))
+
+Use a comprehension for a loop and a top-level function for a callback. Pumpkin rejects `for` statements, `lambda`, nested definitions, and direct or indirect recursion. It also rejects variadic parameters (`*args`, `**kwargs`) and positional argument unpacking (`*args` at a call site).
+
+Other unsupported forms include augmented assignment, slices, bitwise operators, string formatting with `%`, sequence repetition with `*`, and bytes.
 
 ## Values
 
-`None`, bools, ints, floats, strings, lists, tuples and dicts, as in Starlark, with these limits:
+Values include `None`, booleans, integers, floats, strings, lists, tuples, and dicts.
 
-- An int is 64 bits: an operation that overflows is refused, not widened.
-- No value changes once made: a list or a dict has no method that would change it, such as
-  `append` or `update`, so a new value is built by `+`, `|` or a comprehension.
-- A dict's keys are strings or numbers.
-- A string has no length or index, as Starlark's implementations count its elements differently.
+- Integers are signed and 64-bit. Overflow fails the evaluation.
+- Values are immutable. Use `+`, dict union, or a comprehension to build a new collection. Methods such as `append` and `update` are unavailable.
+- Dict keys must be strings or numbers.
+- Strings have neither length nor indexing because Starlark implementations count their elements differently.
 
-The built-in functions are `bool`, `fail`, `float`, `int`, `len`, `sorted` and `str`; a string's
-methods are `endswith`, `format`, `join`, `replace`, `split` and `startswith`; a dict's are `get`,
-`items`, `keys` and `values`. Each takes fewer forms than Starlark's: `sorted` sorts numbers or
-strings and takes no `key`, `split` takes a separator, `format` takes `{}`, `{0}` or `{name}`.
-`json.encode` and `json.decode` convert between values and JSON text, as those of Bazel's `json`
-module do.
+<!-- snapshot: builtins -->
+
+<!-- prettier-ignore -->
+| Built-ins | Available names |
+| --- | --- |
+| Functions | `bool`, `fail`, `float`, `int`, `len`, `sorted`, `str` |
+| String methods | `endswith`, `format`, `join`, `replace`, `split`, `startswith` |
+| Dict methods | `get`, `items`, `keys`, `values` |
+| JSON methods | `decode`, `encode` |
+
+<!-- endsnapshot -->
+
+The built-ins support a subset of Starlark's argument forms. For example, `sorted` sorts numbers or strings and takes no `key`. Give `split` a separator and use `{}`, `{0}`, or `{name}` fields with `format`. `json.encode` writes JSON text, and `json.decode` reads it.
 
 ## Types
 
-A `def` may annotate each parameter after `:` and its return after `->`. A type is `None`,
-`bool`, `int`, `float`, `str`, `list[T]`, `dict[K, V]`, whose `K` is `int`, `float` or `str`, or
-one of the handles `Target`, `Runner`, `Run` and `Payload`. A `list` or a `dict` names its elements' types,
-and a type is one type, with no `|`.
+A `def` can annotate a parameter after `:` and its return type after `->`, using these types.
 
-An annotation is checked as the function is called, against each argument, and as it returns,
-against what it returns; a value that doesn't fit is refused there, and an unannotated parameter
-takes any value. A variable takes no annotation.
+- `None`, `bool`, `int`, `float`, and `str`
+- `list[T]` and `dict[K, V]`, with `int`, `float`, or `str` for the dict key
+- the host's [handles](#handles), `Target`, `Runner`, `Run`, and `Payload`
 
+Specify element types for collections. Union types and variable annotations are unsupported.
+
+Pumpkin checks annotated arguments on entry and the annotated result on return. Unannotated parameters accept any value.
+
+<!-- snapshot: type-diagnostic -->
+
+<!-- prettier-ignore -->
 ```text
 lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target`
+    5 |     _verified(payload)
+      |     ^^^^^^^^^^^^^^^^^^
+    the argument, the payload, is made at lib/verify.star:4:5
+    in `train_call()`, called at lib/verify.star:4:5
 ```
 
-## Pumpkin's names
+<!-- endsnapshot -->
 
-Every file can use these, besides Starlark's:
+## Pumpkin's functions and constants
 
-| Name | What it is |
+<!-- snapshot: pumpkin-functions -->
+
+<!-- prettier-ignore -->
+| Function | Optional keywords |
 | --- | --- |
-| `workflow(*, name, roles, final, deadline_seconds)` | the workflow, which [Workflows](workflows.md) describes; called once |
-| `arg(name, type, *, default)` | the value of `--arg <name>=<value>`, read as `type`, `str`, `int` or `bool`; without a `default`, it must be given |
-| `image(recipe, *, context, mount, target, args, contexts)` | the image that the Dockerfile `recipe` builds; its value names it in a role |
-| `package_name()` | the entry file's directory below the root, such as `tasks/bench` |
-| `KiB`, `MiB`, `GiB` | 2^10, 2^20 and 2^30 |
-| `USD` | 10^6, a US dollar in the millionths that a model budget counts |
-| `MODEL_URL` | the URL of the model endpoint in a sandbox, `http://127.0.0.1:11235` |
-| `MAX_MODEL_REQUESTS` | the most model requests a sandbox may have in flight, 7 |
+| `workflow(*, name, roles, final, deadline_seconds)` | None |
+| `arg(name, type, *, default)` | `default` |
+| `image(recipe, *, context, mount, target, args, contexts)` | `context`, `mount`, `target`, `args`, `contexts` |
+| `package_name()` | None |
 
-`image()`'s recipe is a file of its context, the entry file's directory by default; `mount` adds
-directories of the repository at paths in the context, `target` picks a stage, and `args` and
-`contexts` give build arguments and named contexts. A recipe must pin what it fetches: an image by
-its digest, a file by its checksum, a Git repository by its full commit. A step that downloads
-files pins them in a stage of its own, `FROM scratch AS <name>` with an `ADD --checksum` for each
-file, which the step reads with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`.
+<!-- endsnapshot -->
+
+`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, requiring it unless supplied a default. `package_name()` returns the entry directory below the root, such as `tasks/bench`.
+
+Give `image()` its Dockerfile's path within its build context. The context is a directory below the task root, by default the entry file's directory, so an entry file at the root must give `context`. Use `mount` to map repository directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
+
+<!-- snapshot: pumpkin-constants -->
+
+<!-- prettier-ignore -->
+| Constant | Value |
+| --- | --- |
+| `KiB` | `1024` |
+| `MiB` | `1048576` |
+| `GiB` | `1073741824` |
+| `USD` | `1000000` |
+| `MODEL_URL` | `"http://127.0.0.1:11235"` |
+| `MAX_MODEL_REQUESTS` | `7` |
+
+<!-- endsnapshot -->
+
+`USD` counts millionths of a dollar in model budgets. Each sandbox has a model endpoint (`MODEL_URL`) and a simultaneous request limit (`MAX_MODEL_REQUESTS`).
 
 ## Handles
 
-A body's first two parameters are handles, values that only the host makes, one per call. A
-handle has methods and nothing else, and no JSON holds one, so a body can't return it.
+Only the host makes handles. A body can pass them to functions in its file but cannot return them, since its return value is JSON.
 
+<!-- snapshot: handles -->
+
+<!-- prettier-ignore -->
 | Handle | Methods |
 | --- | --- |
-| `Target`, a job's or the final call's target | `caller()`, `put(path, payload)`, `run(argv)`, `capture(argv, stdin = payload)`, `get(path)`, `with_runner(session, callback, ...)` |
-| `Runner`, the lease passed to a callback | `put(tree, to)`, `get(from, to)`, `run(argv, timeout_seconds = seconds)` |
-| `Run`, the calling agent’s state | `set_submission(payload)`, `end_work()` |
-| `Payload`, an opaque file supplied to the call | passed to `put`, to `capture` as stdin, or to `set_submission` |
+| `Target` | `caller`, `capture`, `get`, `put`, `run`, `with_runner` |
+| `Runner` | `get`, `put`, `run` |
+| `Run` | `end_work`, `set_submission` |
+| `Payload` | None |
 
-[Workflows](workflows.md#bodies) says what each method does. A handle may be passed to a function
-of the body's file, whose parameter it fits if annotated so.
+<!-- endsnapshot -->
+
+`Target` represents a job or final call's sandbox, `Runner` a callback's leased sandbox, and `Run` the calling agent's state. Pass a `Payload` to `target.put`, `target.capture` as stdin, or `run.set_submission`.
+
+[Bodies](workflows.md#bodies) describes each method.
 
 ## Bounds
 
-Every evaluation is hermetic and ends. It reads files only through labels, below the task's root
-and the standard library, and arguments only from `--arg`; it reads no clock, no environment and
-no network, so the same files and arguments always give the same workflow. It evaluates at most
-1,000,000 expressions, its values take at most 256 MiB, values and code nest at most 128 deep, and
-at most 48 functions run at once; past any of these, it is refused at the expression that passed
-it. A body's call is an evaluation of its own, bounded the same.
+Workflow evaluation reads only labeled files, from the task and the standard library, and `--arg` values. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
+
+Each workflow evaluation and each body call has its own limits.
+
+<!-- snapshot: bounds -->
+
+<!-- prettier-ignore -->
+| Limit | Maximum |
+| --- | --- |
+| Expressions evaluated | 1000000 |
+| Memory for values | 256 MiB |
+| Nesting depth of code and values | 128 |
+| Active function calls | 48 |
+
+<!-- endsnapshot -->
+
+Pumpkin reports the expression that exceeded a limit.
 
 ## Formatting and the lint
 
-`pumpkin fmt` formats `.star` files in the one style the language's files are written in. It runs
-the formatter that ships beside `pumpkin`, which reads no configuration, so every `.star` file is
-written alike.
+`pumpkin fmt` formats every `.star` file alike, with the bundled formatter and no configuration. `pumpkin check` ignores formatting, so use `pumpkin fmt --check` to list unformatted files.
 
-Once a task has no other problem, `pumpkin check` lints the files it read. The lint finds
-mistakes that evaluating them doesn't, since they may lie on paths that the args given don't run:
+Once a task passes its other checks, `pumpkin check` lints the files it read. The lint can catch mistakes on paths the supplied arguments never exercised.
 
-- a name loaded but never used;
-- a name bound but never used, as a function's local, or a function or a global whose name starts
-  with `_`;
-- an expression whose value is never used;
-- a name used where a path to the use may not have bound it;
-- a statement never reached;
-- a function that returns a value on some paths but not on others;
-- what the language refuses once run, such as iterating over a string.
+- Unused imports, local variables, and private functions or globals
+- Expressions whose values go unused
+- Names that some paths use before binding
+- Unreachable statements
+- Functions that return a value on only some paths
+- Unsupported uses of values, such as iterating over a string
 
-It also holds each file to one convention: a docstring for the file and for each public function,
-which names its parameters under `Args:` and says what it returns under `Returns:`; names in
-`lower_snake_case`, constants in `UPPER_SNAKE_CASE`, and none of `l`, `I` or `O`. It runs the
-formatter as `pumpkin fmt` does.
+Give each file and public function a docstring. Document a function's parameters under `Args:` and its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.

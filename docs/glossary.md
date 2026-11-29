@@ -1,338 +1,291 @@
 # Glossary
 
-This page defines each concept of Pumpkin's code, docs and help once. An entry first says what kind
-of thing the term names, and what it is for. It uses plain words or linked terms, never the term or
-a synonym, then the code's names and a link to their home. **Not** names a word to avoid. **Open**
-marks a word with several meanings, whose rename is undecided. `cargo xtask ci` refuses each word
-of the `retired` table in [`.config/tidy.toml`](../.config/tidy.toml), and names the word to write
-instead.
+This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, with that word's own meaning if it has one. The repository lint rejects a few [retired words](../xtask/src/tidy/retired_words.rs) outright.
 
 ### Action
 
-An instruction that the [decision core](#decision-core) gives the [driver](#driver), such as to
-start a [call](#call) (`decision::Action`).
+An instruction from the [decision core](#decision-core) to the [driver](#driver), such as to start a [call](#call).
+
+### Administrator
+
+The person who deploys a [team](#team)'s [controller](#controller), edits its settings, and adds its [members](#member).
 
 ### Agent
 
-A [role](#role) that works on the [task](#task), such as an AI coding agent, in its own
-[sandbox](#sandbox). It runs a [harness](#harness), and holds [grants](#grant) and a
-[model route](#model-route) ([roles](workflows.md#roles)).
+A [role](#role) that runs a [harness](#harness) in its own [sandbox](#sandbox) to work on the [task](#task), with [grants](#grant) and a [model route](#model-route) ([roles](workflows.md#roles)).
 
 ### Asset
 
-Files that each [sandbox](#sandbox) of a [role](#role) holds read-only at a path, such as a model's
-weights. Each file is pinned by its SHA-256 and fetched from an `https` URL. The role's `assets` key
-lists them (`ir::Asset`).
+Read-only files, such as model weights, mounted in each [sandbox](#sandbox) of a [role](#role).
 
 ### Body
 
-A function, a `def` in a [task](#task)'s file, that a [call](#call) runs with a handle on its
-[target](#target)'s sandbox or the run's state ([bodies](workflows.md#bodies)).
+A [task](#task) function that a [call](#call) runs with a handle to its [target](#target) or the caller's state ([bodies](workflows.md#bodies)).
 
 ### Budget
 
-A spending limit in US dollars on one entry of a [model route](#model-route) (`ir::ModelBudget`).
-**Open:** `lang`'s `Budget` is the bytes that evaluating a [task](#task) may allocate.
+A spending limit for one [model route](#model-route) entry, in millionths of a US dollar.
 
 ### Call
 
-A request to run a function: a role's use of a [grant](#grant), or the [final call](#final-call). A
-grant's call is checked against the grant first ([grants](workflows.md#grants)).
+A request to invoke a function through a role's [grant](#grant), or the [final call](#final-call).
 
 ### Class
 
-A kind of [sandbox](#sandbox) that a [provider](#provider) offers, such as a machine size, with its
-resources, startup bound and price (`workflow::Class`).
+A [provider](#provider)'s [sandbox](#sandbox) offering with specified resources, startup bound, and price.
+
+### Client
+
+A [machine](#machine) that sends [runs](#run) and commands to a [controller](#controller) over SSH, as its `[controllers.<name>]` configuration says. **Not** for what sends a [model request](#model-request) inside a sandbox, which is the caller.
 
 ### Companion
 
-A [container](#container) that a [runner](#runner) declares beside [`main`](#main) in each of its
-[sandboxes](#sandbox), with its own image and user. A [holder](#holder) names it to run or copy
-there: `container =` in a [body](#body), `--container` to `sandboxctl`. The runner's `companions`
-key lists them (`ir::Companion`).
+A [container](#container) listed in a [runner](#runner)'s `companions`, alongside [`main`](#main), with its own image and user.
 
 ### Container
 
-An isolated set of processes in a [sandbox](#sandbox), started from an [image](#image), with its
-own files, user and address: [`main`](#main), or a [companion](#companion) (`ir::Container`).
-**Open:** also a Docker container, in which the Docker and EC2 providers run a sandbox's `main`.
-**Not** for a sandbox as a whole.
+An isolated set of processes in a [sandbox](#sandbox), started from an [image](#image), with its own files, user, and address: [`main`](#main) or a [companion](#companion). **Not** for a sandbox as a whole.
 
 ### Controller
 
-A [team](#team)'s shared computer, an EC2 instance or a Docker container, that runs its members'
-[runs](#run) through `pumpkin controller serve` ([the controller](providers.md#the-controller)).
+A [team](#team)'s shared computer, an EC2 instance or a Docker container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
 
 ### Decision core
 
-The part of the [driver](#driver) that decides a run's next steps from each [event](#event), with
-no I/O or clock (`decision::Core`). Also **core**.
+The part of the [driver](#driver) that decides the run's next [actions](#action) from each [event](#event), without I/O or a clock. Also **core**.
 
 ### Driver
 
-The one process that carries out a [run](#run): it feeds the [decision core](#decision-core), acts
-on [providers](#provider) and writes the [record](#record) (the `runtime` crate).
+The process responsible for one [run](#run). It feeds events to the [decision core](#decision-core), operates [providers](#provider), and writes the [record](#record).
 
 ### Engine
 
-The Docker daemon on which Pumpkin builds every [image](#image): that of the [machine](#machine)
-that runs the driver (`engine::Engine`).
+The Docker daemon on the [driver](#driver)'s [machine](#machine), where Pumpkin builds [images](#image).
+
+### Entry file
+
+The Starlark file of a [task](#task) that `pumpkin check` and `pumpkin run` take. It declares the [workflow](#workflow) and defines no function ([the language](language.md)).
+
+### Envelope
+
+What a deployment makes for its [controller](#controller)'s jobs: their settings and, on AWS, what EC2 [sandboxes](#sandbox) need. The settings give its version, `envelope = "M.m"` ([versions](../deploy/aws/README.md#versions)).
 
 ### Event
 
-A fact that the [driver](#driver) observed, such as a call's end, which it logs and hands the
-[decision core](#decision-core) (`decision::Event`).
+An observation, such as a call's end, that the [driver](#driver) logs and passes to the [decision core](#decision-core).
 
 ### Final call
 
-The [call](#call) that examines the agents' [submissions](#submission) once their work ends. Its
-[body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)).
-**Not** judge.
+The [call](#call) that examines the agents' [submissions](#submission) once their work ends. Its [body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)). **Not** judge, or final target for its target.
 
 ### Gateway
 
-The part of the [driver](#driver) that every [sandbox](#sandbox) connects to, holding its end of
-each [session](#session) (the `gateway` crate).
+The part of the [driver](#driver) that holds its end of each [sandbox](#sandbox)'s [sessions](#session).
 
 ### Grant
 
-A role's permission to call a function by a name: a [job function](#job-function), a
-[now function](#now-function), or a [session](#session)'s six functions (`ir::Grant`).
-
-### Harness
-
-The program that an [agent](#agent) runs, such as Codex, with its files (`ir::AgentRuntime`).
-Pumpkin's library holds several, under `@pumpkin//harness/`.
+A role's permission to call a function by a name: a [job function](#job-function), a [now function](#now-function), or a [session](#session)'s lease functions, such as `<name>.open`.
 
 ### Hard end
 
-A [run](#run)'s time limit, after the work deadline, by which every sandbox ends and the core
-abandons it (`decision::lasts`).
+The latest time any sandbox of a [run](#run) may exist, counted from its start. It allows twice the longest agent or work target startup, the [work deadline](#work-deadline), the longest finalize grace, and the final call's startup and timeout. The core abandons the run then, and EC2 and Modal end its sandboxes even if the driver has died ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
+
+### Harness
+
+An [agent](#agent)'s program and supporting files, such as Codex.
 
 ### Holder
 
-The role that a [lease](#lease) is lent to: an [agent](#agent), or a [target](#target) in each of
-its calls (`workflow::Holder`).
+The [agent](#agent) or [target](#target) call entitled to a [lease](#lease).
 
 ### Host
 
-**Open.** The machine that a run's driver runs on (`runtime::Host`), or a session's side opposite
-the sandbox. Also a Docker controller's host, and what `pumpkin-admin install` puts on a
-controller (`pumpkin::host`). Also a provider's shared machine, a network host name, and what a
-body's handle reaches (`lang`'s `Host`).
+The side of a [session](#session) outside the sandbox, where the [driver](#driver) runs. In the [Docker deployment](../deploy/docker/README.md), also the computer that runs the controller's container.
 
 ### Image
 
-A packaged file system, in Docker's format, from which a [role](#role)'s sandboxes start, built
-from a [recipe](#recipe) on the [engine](#engine).
+A packaged Docker filesystem built from a [recipe](#recipe) on the [engine](#engine).
 
 ### Instance
 
-**Open.** An EC2 instance, an AWS virtual machine. Also a role's [sandbox](#sandbox), and a
-[lease](#lease), as a session's `instances` (most open at once) and `instance_seconds` (longest
-life) count them.
+In EC2, a virtual machine. In a [workflow](#workflow), a role's [sandbox](#sandbox).
 
 ### IR
 
-The intermediate representation of a [workflow](#workflow): JSON data, which evaluating a
-[task](#task) writes. The runtime reads nothing else of the task (`schema::ir`).
+The intermediate representation of a [workflow](#workflow): the JSON that evaluating a [task](#task) produces.
 
 ### Job
 
-**Open.** A [call](#call) of a [job function](#job-function) or the final call, numbered by `JobId`
-and kept in the record's `jobs/<n>/`. Also a [controller](#controller)'s run, in a systemd unit of
-its own (`pumpkin::job`).
+One [job function](#job-function) call or the [final call](#final-call), whose files a [record](#record) keeps in `jobs/<n>/`. On a [controller](#controller), a whole run in its own systemd unit.
 
 ### Job function
 
-A [grant](#grant)'s function whose [body](#body) runs on a sandbox of its [target](#target), one
-call at a time, while the caller goes on (`ir::JobFunction`).
+A [grant](#grant) that runs a [body](#body) on its [target](#target) and returns a job number at once. It accepts one call at a time.
+
+### Launcher
+
+The `./pumpkin` script at a [task repository](#task-repository)'s root. It downloads and verifies the release that `.pumpkinversion` pins, then runs it ([installing](running.md#installing)).
 
 ### Lease
 
-The loan of a fresh [runner](#runner) sandbox to an agent or a target's call, until it closes or
-times out (`ir::Session`). A [session](#session)'s `<name>.open` opens it.
+A fresh [runner](#runner) sandbox lent to an agent or target's call.
 
 ### Lost
 
-Said of a [run](#run) whose [driver](#driver) ended before writing its [outcome](#outcome). A
-[reap](#reap) records it as failed ([records](record.md#what-a-record-holds)).
+Said of a [run](#run) whose [driver](#driver) ended before writing its [outcome](#outcome). A [reap](#reap) records it as failed.
 
 ### Machine
 
-A computer that runs `pumpkin`: the operator's own, or a [controller](#controller). **Not** host.
+A computer that runs `pumpkin`: the operator's own, or a [controller](#controller). **Not** host, which has [its own meanings](#host).
 
 ### `main`
 
-The [container](#container) of each [sandbox](#sandbox) that runs its [role](#role)'s
-[image](#image) (`Container::Main`). A command or a copy goes there unless it names a
-[companion](#companion).
+The [container](#container) of each [sandbox](#sandbox) that runs its [role](#role)'s [image](#image).
+
+### Maintainer
+
+A person who can merge PRs into Pumpkin's `main` branch. Maintainers review PRs and make releases.
 
 ### Meeting
 
-How a [container](#container) first reaches the [gateway](#gateway), such as by a local socket,
-and sets up its [session](#session) (`provider::Meeting`). Then it has met, and its sandbox once
-all have (`container_met`, `sandbox_met`).
+How a [container](#container) establishes its [session](#session) with the [gateway](#gateway).
 
 ### Member
 
-A person who may send runs to a [controller](#controller), which admits their ssh key by its list
-(the `members` crate).
+A person authorized to send runs to a [controller](#controller) through a listed SSH key.
 
 ### Model provider
 
-The company that answers [model requests](#model-request), such as OpenAI, with its key. **Not**
-provider alone, which is a sandbox's.
+The company that answers [model requests](#model-request), such as OpenAI, with its key. **Not** provider alone, which is a sandbox's.
 
 ### Model request
 
-A request to an AI model, from code in a [sandbox](#sandbox), which the [model route](#model-route)
-admits or refuses ([models](models.md)).
+A request from a [sandbox](#sandbox) to an AI model. The [model route](#model-route) decides whether to forward it to an [upstream](#upstream).
 
 ### Model route
 
-A [role](#role)'s list of the model APIs its code may use, each with the models it allows and any
-[budget](#budget) (`ir::ModelRoute`). Also **route**.
+A [role](#role)'s list of the model APIs its code may use, each with the models it allows and any [budget](#budget). Also **route**.
 
 ### Now function
 
-A [grant](#grant)'s function whose [body](#body) answers at once, with no sandbox. It may set the
-caller's [submission](#submission) or end its work (`ir::NowFunction`).
+A [grant](#grant)'s function whose [body](#body) answers at once, with no sandbox. It may set the caller's [submission](#submission) or end its work.
 
 ### Op
 
-A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl`
-command. The [decision core](#decision-core) answers each (`schema::sandbox::op`). **Not**
-operation.
+A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl` command. The [decision core](#decision-core) answers each. **Not** operation.
 
 ### Operator
 
-The person who runs `pumpkin` on their [machine](#machine). **Not** user, a role's numeric Unix
-user (`ir::User`).
+Whoever runs `pumpkin` on a [machine](#machine). **Not** user, a role's numeric Unix user.
 
 ### Outcome
 
-The account of how a [run](#run) ended, in `outcome.json`: each agent's [submission](#submission)
-and the final call's verdict, if it finished (`decision::Outcome`).
+The account of how a [run](#run) ended, in `outcome.json`. For a finished run it includes each agent's [submission](#submission) and the [verdict](#verdict).
+
+### Payload
+
+The bytes a caller passes to a [job function](#job-function) or [now function](#now-function), which its [body](#body) receives as a `Payload`.
 
 ### Placing
 
-Choosing for each [role](#role) the [provider](#provider) and the smallest [class](#class) that
-fits its needs (`Workflow::place`, [placing a run](providers.md#placing-a-run)).
+Choosing for each [role](#role) the [provider](#provider) and the smallest [class](#class) that fits its needs ([placing a run](providers.md#placing-a-run)).
 
 ### Provider
 
-A service that creates, lists and deletes [sandboxes](#sandbox): Docker, EC2 or Modal
-(`provider::Provider`, [providers](providers.md)).
+A service that creates, lists, and deletes [sandboxes](#sandbox): Docker, EC2, or Modal ([providers](providers.md)).
 
 ### Prune
 
-A [controller](#controller)'s removal of old [records](#record), installs, job files and
-[images](#image), so its disk doesn't fill (the `retention` crate, `engine::prune`).
+A [controller](#controller)'s removal of old [records](#record), installs, job files, and [images](#image).
 
 ### Reap
 
-The cleanup of what an ended [run](#run) left on its [providers](#provider), found by its
-[record](#record) and tag ([stopping runs](running.md#stopping-runs-and-cleaning-up)).
+Cleanup of an ended [run](#run)'s [provider](#provider) resources using its [record](#record) and tag ([stopping runs](running.md#stopping-runs-and-cleaning-up)).
 
 ### Record
 
-A [run](#run)'s directory, which its [driver](#driver) writes and no sandbox can reach: its log,
-outputs and [outcome](#outcome) ([records](record.md)).
+The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). The [driver](#driver) writes it outside all sandboxes ([records](record.md)).
 
 ### Recipe
 
-A Dockerfile for an [image](#image), whose build may fetch only what a digest, checksum or commit
-pins (the `recipe` crate).
+A Dockerfile for an [image](#image), whose build may fetch only what a digest, checksum, or commit pins.
 
 ### Relay
 
-The part of [`main`](#main)'s `sandboxd` that carries each of the [gateway](#gateway)'s
-connections to the [companion](#companion) whose name it starts with (`sandbox::route`). Only a
-[sandbox](#sandbox) with companions that the gateway dials has one. Its create gives the relay's
-address (`Listened::relay`), and each companion's `sandbox::Relayed`. **Open:** also
-`runtime::relay`'s verb, what a call's thread does between its target's session and the loop.
+The part of [`main`](#main)'s `sandboxd` that forwards a connection to a [companion](#companion).
 
 ### Result
 
-The values, such as a score, that the [final call](#final-call)'s [body](#body) returns
-([the final call](workflows.md#the-final-call)).
+The named values the [final call](#final-call)'s [body](#body) returns, in the order the workflow defines.
 
 ### Role
 
-A template for [sandboxes](#sandbox): an [image](#image), a Unix user and what each sandbox needs.
-Its `runtime` key gives its kind: [agent](#agent), [target](#target) or [runner](#runner)
-(`ir::Role`).
+A template for [sandboxes](#sandbox): an [image](#image), a Unix user, and what each sandbox needs. Its `runtime` key gives its kind: [agent](#agent), [target](#target), or [runner](#runner).
 
 ### Run
 
-One execution of a [workflow](#workflow), from its start by `pumpkin run` to its
-[outcome](#outcome), with its [record](#record).
+One execution of a [workflow](#workflow) by `pumpkin run`, with its own [record](#record) and [outcome](#outcome).
 
 ### Runner
 
-A [role](#role) whose sandboxes are lent, each fresh, to an agent or a target's call to run
-commands in (`ir::RunnerRuntime`).
+A [role](#role) that provides a fresh sandbox for each [lease](#lease).
 
 ### Runtime
 
-**Open.** The `runtime` crate, the [driver](#driver)'s code. Also a role's `runtime` key, its kind
-(`ir::Runtime`).
+A [role](#role)'s `runtime` key, which gives its kind and settings. Also the `runtime` crate, which implements the [driver](#driver).
 
 ### Sandbox
 
-An isolated environment, such as a Docker container, that a [provider](#provider) creates for one
-instance of a [role](#role). `sandboxd`, its supervisor, serves its [session](#session)
-(`schema::sandbox`).
+The isolated environment that a [provider](#provider) creates for one instance of a [role](#role): its [`main`](#main) [container](#container) and any [companions](#companion).
 
 ### Session
 
-**Open.** A connection between the [gateway](#gateway) and a [container](#container)'s `sandboxd`,
-its only way out (`gateway::Session`). A sandbox has one for each container. Also a
-[grant](#grant)'s kind that lends [runners](#runner) (`ir::Session`).
+In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and use their [runners](#runner). In the [gateway](#gateway), the connection to one [container](#container)'s `sandboxd`, so a sandbox has one session per container.
 
 ### Submission
 
-The bytes that an [agent](#agent) hands in for the [final call](#final-call), as a
-[now function](#now-function)'s `run.set_submission` last set them. **Open:** the core's
-`Action::StartFinalCall` names them `selections`.
+The bytes an [agent](#agent)'s [now function](#now-function) last set with `run.set_submission`, which the [final call](#final-call) receives.
 
 ### Sweep
 
-The part of a [provider](#provider) that lists and deletes a [run](#run)'s sandboxes by its tag,
-all that a [reap](#reap) needs (`provider::Sweep`).
+The [provider](#provider) interface a [reap](#reap) uses to list and delete sandboxes by [run](#run) tag.
 
 ### Target
 
-A [role](#role) whose sandboxes run the commands that a [call](#call)'s [body](#body) sends, out of
-the calling agent's reach ([roles](workflows.md#roles)). **Open:** `host::Target` is what a
-controller runs on. `config::Target` is where a machine's runs go.
+A [role](#role) whose sandbox runs commands from a [call](#call)'s [body](#body), outside the calling agent's reach ([roles](workflows.md#roles)).
 
 ### Task
 
-A piece of work for agents, such as a benchmark problem, in Starlark, a Python-like language. Its
-entry file evaluates to a [workflow](#workflow) ([the language](language.md)).
+A piece of work for agents, such as a benchmark problem, written in Starlark. Its [entry file](#entry-file) evaluates to a [workflow](#workflow) and its images.
+
+### Task repository
+
+A Git repository that holds [tasks](#task) and pins one Pumpkin release with its [launcher](#launcher) and `.pumpkinversion`.
 
 ### Team
 
-The people who share a [controller](#controller), its [members](#member), and its deployment
-([`deploy/aws`](../deploy/aws/README.md)).
+The [members](#member) who share a [controller](#controller).
+
+### Upstream
+
+A [model provider](#model-provider)'s endpoint, which a [machine](#machine) configures in `[upstreams.<name>]` ([upstreams](models.md#upstreams-and-prices)).
+
+### Verdict
+
+The part of an [outcome](#outcome) that records the [final call](#final-call): the [result](#result) it returned, or why it returned none.
 
 ### Work
 
-The first of a run's two phases, in which [agents](#agent) run and submit, until each finishes or
-the work deadline, `deadline_seconds`, passes.
+The first of a run's two phases, in which [agents](#agent) run and submit, until each finishes or the [work deadline](#work-deadline) passes.
+
+### Work deadline
+
+How long [agents](#agent) may [work](#work), counted from their start: the workflow's `deadline_seconds`.
 
 ### Work target
 
-A [target](#target) whose one [sandbox](#sandbox) lasts the whole [work](#work) phase, and serves
-each of its [calls](#call) in turn, keeping the files that each call leaves. A target's `lifetime`
-key chooses this: `work_phase` for one sandbox for the work phase, or `per_call`, the default, for
-a fresh sandbox per call (`ir::TargetLifetime`). **Open:** it also goes by shared sandbox,
-`work_phase` target and work sandbox, and by the record's `shared/<role>/`.
+A [target](#target) whose one [sandbox](#sandbox) serves successive [calls](#call) throughout [work](#work), keeping their files (`lifetime: work_phase`). **Not** shared target or work sandbox.
 
 ### Workflow
 
-The data that sets out a [run](#run): its [roles](#role), [grants](#grant),
-[model routes](#model-route), work deadline and [final call](#final-call) (`ir::Workflow`,
-[workflows](workflows.md)).
+The data that sets out a [run](#run): its [roles](#role), [grants](#grant), [model routes](#model-route), [work deadline](#work-deadline), and [final call](#final-call) ([workflows](workflows.md)).

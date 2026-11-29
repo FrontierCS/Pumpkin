@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 408" width="880" height="408" role="img" aria-labelledby="title desc">
 <title id="title">From a task's sources to a run and its record</title>
-<desc id="desc">A task's sources, its entry file, the files it loads and its images' recipes, go to pumpkin, which evaluates them to the workflow IR and builds the images. The driver, one process for each run, reads the IR and the images, evaluates the functions' bodies from the text of the files the evaluation read, and has a provider create a sandbox for each instance of a role. A sandbox holds main and, for a runner, its companions, and each container has a session of its own to the driver, its only way out of the sandbox. The driver writes the run's record as the run goes, and pumpkin wait, pumpkin ls and the page read that record.</desc>
+<desc id="desc">A task's sources, its entry file, the files it loads and its images' recipes, go to pumpkin, which evaluates them to the workflow IR and builds the images. The driver, one process for each run, reads the IR and the images, evaluates the functions' bodies from the text of the files the evaluation read, and has a provider create a sandbox for each instance of a role. A sandbox holds main and, for a runner, its companions. The driver runs commands and transfers files over each container's session. The driver writes the run's record as the run goes, and pumpkin wait, pumpkin ls and the page read that record.</desc>
 <style>
 :root{--bg:#ffffff;--ink:#1f2328;--mute:#59636e;--line:#818b98;--card:#f6f8fa;--hot:#0969da;--hot-bg:#ddf4ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--mute:#9198a1;--line:#6e7681;--card:#151b23;--hot:#58a6ff;--hot-bg:#10243e}}
@@ -62,9 +62,9 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <text class="code mid" x="716" y="205">main</text>
 <rect class="box" x="748" y="186" width="88" height="28" rx="6"/>
 <text class="note mid" x="792" y="204">companions</text>
-<text class="note" x="680" y="248">each container has its own</text>
-<text class="note" x="680" y="263">session to the driver, its</text>
-<text class="note" x="680" y="278">only way out of the sandbox</text>
+<text class="note" x="680" y="248">the driver runs commands</text>
+<text class="note" x="680" y="263">and transfers files over</text>
+<text class="note" x="680" y="278">each container's session</text>
 <path class="arrow" d="M589 248H662" marker-end="url(#head)"/>
 <text class="note mid" x="626" y="240">creates</text>
 
