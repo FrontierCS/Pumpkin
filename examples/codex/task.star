@@ -1,5 +1,5 @@
-"""A workflow whose agent is Codex, on the model that `--arg model=<name>` names: it writes a
-greeting and submits it, and the final call scores the greeting's size."""
+"""Codex writes a greeting with the model named by `--arg model=<name>`. The final call scores
+the submitted byte count."""
 
 load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")

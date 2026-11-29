@@ -1,0 +1,4 @@
+[docker]
+context = "default"
+
+[providers.local.docker]

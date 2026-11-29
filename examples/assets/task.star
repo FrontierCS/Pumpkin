@@ -1,7 +1,8 @@
-"""A check of a role's assets, with no model, for a provider whose classes hold assets.
+"""Check SHA-256 digests and refused writes across two runner leases, without a model.
 
 The runner holds an asset at `/opt/model`: two license files of ripgrep on GitHub, at a pinned
-revision. The final call checks it in two leases, each in a fresh sandbox.
+revision. The final call checks it in two leases, each in a fresh sandbox. The task needs a
+provider whose classes hold assets, as Docker's and Modal's do.
 """
 
 load("//assets/final.star", "final_call")

@@ -1,6 +1,9 @@
-"""A workflow that needs no model: the agent counts its greeting's lines and bytes by a call of its
-job function `count`, then submits the greeting, and the final call scores its size and counts its
-lines."""
+# README.md and docs/record.md show what a run of this task prints, and an expectation in
+# crates/pumpkin/tests/it/run.rs pins it. CI uses no Docker, so it can't tell when they go stale.
+# After a change here, refresh them on a local Docker engine with:
+# cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace
+"""A shell agent calls the `count` job and submits a greeting. The final call counts its bytes
+and lines."""
 
 load("//hello/count.star", "count")
 load("//hello/final.star", "final_call")
@@ -8,12 +11,11 @@ load("//submit.star", "submit")
 
 IMAGE = image("Dockerfile")
 
-# Calls `count`, prints the job's status once it has ended, and submits the greeting.
+# Calls `count`, waits for the job and prints its final status, and submits the greeting. The wait
+# matches the grant's `call_timeout_seconds`.
 AGENT = """
 echo hello > greeting
-sandboxctl call count greeting
-while sandboxctl status 0 | grep -q -E '"state":"(queued|running)"'; do sleep 1; done
-sandboxctl status 0
+sandboxctl call count greeting --wait 60
 sandboxctl call final greeting --arg finalize=true
 """
 

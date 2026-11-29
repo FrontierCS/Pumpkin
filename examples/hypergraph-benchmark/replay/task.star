@@ -1,4 +1,4 @@
-"""Re-evaluate the exact selected archives in one independent remote verifier."""
+"""Replay the selected C++ patches from a benchmark run and compare their timings without a model."""
 
 load("//hypergraph-benchmark/images.star", "judge_image")
 load("//hypergraph-benchmark/replay/calls.star", "replay", "start")

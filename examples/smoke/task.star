@@ -1,4 +1,5 @@
-"""A check of a deployment, with no model, which `cargo xtask live` runs through the controller.
+"""Probe sandbox confinement in an agent, a runner lease and the final call's target, without
+a model.
 
 The agent leases a CPU runner, and a GPU runner if `gpu_model` names a GPU's model, runs
 `probe.py` in its own sandbox and in each runner, and submits what each printed; the final call
