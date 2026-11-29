@@ -12,7 +12,7 @@ use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, RunnerOutput};
 use serde_json::{Value, json};
 
-use crate::{Case, Sources, files, on_stack};
+use crate::{Case, Sources, assert_snapshot, files, on_stack};
 
 /// What the host's `get` gives, of the one file it has.
 const RESULT: (&str, &str) = (
@@ -183,12 +183,24 @@ fn check_within(
     fixture: &str,
     expect: &Expect,
 ) {
+    expect.assert_eq(&shown(bounds, def, kind, keywords, given, fixture));
+}
+
+#[track_caller]
+pub(crate) fn shown(
+    bounds: Bounds,
+    def: &str,
+    kind: BodyKind,
+    keywords: Value,
+    given: Value,
+    fixture: &str,
+) -> String {
     let Value::Object(keywords) = keywords else {
         panic!("the keywords are {keywords}: give an object")
     };
     let arguments = caller_arguments(given);
     let files = files();
-    let shown = on_stack(|| {
+    on_stack(|| {
         let (args, case) = Case::parse(fixture, &files, bounds);
         let args = Args::parse(args).unwrap();
         let file = Label::parse(&format!("//{}", case.entry)).unwrap();
@@ -240,8 +252,7 @@ fn check_within(
                 refused.to_string()
             }
         }
-    });
-    expect.assert_eq(&shown);
+    })
 }
 
 #[test]
@@ -887,9 +898,11 @@ def submit(run, payload):
                 the value, a `Run`, is made at lib/submit.star:1:5
                 it is `run` of what `submit` returns, as JSON"#]],
     );
-    check(
+    let diagnostic = shown(
+        Bounds::WORKFLOW,
         "train_call",
         BodyKind::Job,
+        json!({}),
         json!({}),
         r#"
 #- //lib/verify.star
@@ -899,12 +912,11 @@ def _verified(target: Target):
 def train_call(target, payload):
     _verified(payload)
 "#,
-        &expect![[r#"
-            lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target`
-                5 |     _verified(payload)
-                  |     ^^^^^^^^^^^^^^^^^^
-                the argument, the payload, is made at lib/verify.star:4:5
-                in `train_call()`, called at lib/verify.star:4:5"#]],
+    );
+    assert_snapshot(
+        "docs/language.md",
+        "type-diagnostic",
+        &format!("{diagnostic}\n"),
     );
     check(
         "train_call",

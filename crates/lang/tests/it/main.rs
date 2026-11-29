@@ -13,6 +13,7 @@
 mod body;
 mod conformance;
 mod fixtures;
+mod guides;
 mod placing;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -21,6 +22,7 @@ use std::path::Path;
 use std::{fs, thread};
 
 use expect_test::{Expect, expect};
+use guide::assert_snapshot;
 use lang::{Args, Bounds, Declared, Label, Loader, Problems, Recipe, Root};
 use schema::ir;
 use schema::workflow::Workflow;
@@ -3056,7 +3058,8 @@ def f():
                 2 |     load("//lib/parts.star", "FINAL")
                   |     ^^^^"#]],
     );
-    check(
+    let diagnostic = shown(
+        Bounds::WORKFLOW,
         r#"
 #- //text.star
 load("//lib.star", "X")
@@ -3064,10 +3067,11 @@ load("//lib.star", "X")
 def f():
     for x in []:
         pass"#,
-        &expect![[r#"
-            lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list with a comprehension, as `[f(x) for x in xs]`
-                2 |     for x in []:
-                  |     ^^^"#]],
+    );
+    assert_snapshot(
+        "docs/language.md",
+        "loop-diagnostic",
+        &format!("{diagnostic}\n"),
     );
     check(
         r#"

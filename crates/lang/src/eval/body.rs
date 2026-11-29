@@ -563,7 +563,7 @@ pub(crate) enum Method {
     Run(fn(&mut dyn Run, &Name, &Call<'_>) -> Result<value::Kind, Fault>),
 }
 
-impl Hosted<usize, u64> {
+impl<P, R> Hosted<P, R> {
     pub(crate) fn methods(self) -> Result<&'static [(&'static str, Method)], &'static str> {
         match self {
             Self::Target => Ok(&[

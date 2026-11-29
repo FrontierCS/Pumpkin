@@ -162,7 +162,7 @@ pub(crate) enum Universal {
 }
 
 impl Universal {
-    const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::Bool,
         Self::Fail,
         Self::Float,
@@ -524,14 +524,14 @@ type DictMethod = fn(&str, &Dict, &Call<'_>) -> Result<Value, Fault>;
 
 type StringMethod = fn(&str, &str, &(Span, Value), &Call<'_>) -> Result<Kind, Fault>;
 
-const DICT_METHODS: [(&str, DictMethod); 4] = [
+pub(super) const DICT_METHODS: [(&str, DictMethod); 4] = [
     ("get", get),
     ("items", items),
     ("keys", keys),
     ("values", values),
 ];
 
-const STRING_METHODS: [(&str, StringMethod); 6] = [
+pub(super) const STRING_METHODS: [(&str, StringMethod); 6] = [
     ("endswith", ends_with),
     ("format", format),
     ("join", join),
@@ -542,7 +542,7 @@ const STRING_METHODS: [(&str, StringMethod); 6] = [
 
 type ModuleMethod = fn(&Call<'_>) -> Result<Value, Fault>;
 
-const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
+pub(super) const JSON_METHODS: [(&str, ModuleMethod); 2] = [("decode", decode), ("encode", encode)];
 
 // The functions of Bazel's and starlark-go's `json` module that the subset leaves out.
 const JSON_LEFT_OUT: [&str; 2] = ["encode_indent", "indent"];

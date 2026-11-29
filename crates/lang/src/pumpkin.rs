@@ -37,22 +37,27 @@ const MAX_MODEL_REQUESTS: i64 = MAX_MODEL_REQUESTS_IN_FLIGHT as i64;
 // A cap past 2^63 - 1 would wrap to a negative int.
 const _: () = assert!(MAX_MODEL_REQUESTS > 0);
 
+type Constant = fn() -> Kind;
+
+pub(super) const CONSTANTS: &[(&str, Constant)] = &[
+    ("KiB", || Kind::Int(1 << 10)),
+    ("MiB", || Kind::Int(1 << 20)),
+    ("GiB", || Kind::Int(1 << 30)),
+    ("USD", || Kind::Int(1_000_000)),
+    ("MODEL_URL", || {
+        Kind::Str(Text::literal(&Rc::from(model_url())))
+    }),
+    ("MAX_MODEL_REQUESTS", || Kind::Int(MAX_MODEL_REQUESTS)),
+];
+
 pub(crate) fn predeclared(name: &str) -> Option<Kind> {
-    let kind = match name {
-        "KiB" => Kind::Int(1 << 10),
-        "MiB" => Kind::Int(1 << 20),
-        "GiB" => Kind::Int(1 << 30),
-        "USD" => Kind::Int(1_000_000),
-        "MODEL_URL" => Kind::Str(Text::literal(&Rc::from(model_url()))),
-        "MAX_MODEL_REQUESTS" => Kind::Int(MAX_MODEL_REQUESTS),
-        _ => {
-            let pumpkin = Pumpkin::ALL
-                .into_iter()
-                .find(|pumpkin| pumpkin.name() == name)?;
-            Kind::Builtin(Builtin::Pumpkin(pumpkin))
-        }
-    };
-    Some(kind)
+    if let Some((_, constant)) = CONSTANTS.iter().find(|(spelling, _)| *spelling == name) {
+        return Some(constant());
+    }
+    Pumpkin::ALL
+        .into_iter()
+        .find(|pumpkin| pumpkin.name() == name)
+        .map(|pumpkin| Kind::Builtin(Builtin::Pumpkin(pumpkin)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +69,7 @@ pub(crate) enum Pumpkin {
 }
 
 impl Pumpkin {
-    const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
+    pub(super) const ALL: [Self; 4] = [Self::Workflow, Self::Arg, Self::Image, Self::PackageName];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -73,6 +78,17 @@ impl Pumpkin {
             Self::Image => "image",
             Self::PackageName => "package_name",
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn signature(self) -> (String, &'static [&'static str]) {
+        let (params, optional) = match self {
+            Self::Workflow => WORKFLOW.parameters(),
+            Self::Arg => ARG.parameters(),
+            Self::Image => IMAGE.parameters(),
+            Self::PackageName => PACKAGE_NAME.parameters(),
+        };
+        (format!("{}({})", self.name(), params.join(", ")), optional)
     }
 
     pub(crate) fn call(
@@ -143,16 +159,29 @@ struct Bound<const P: usize, const R: usize, const O: usize> {
 }
 
 impl<const P: usize, const R: usize, const O: usize> Params<P, R, O> {
+    fn names(&self) -> Vec<&'static str> {
+        self.positional
+            .iter()
+            .chain(&self.required)
+            .chain(&self.optional)
+            .copied()
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn parameters(&'static self) -> (Vec<&'static str>, &'static [&'static str]) {
+        let mut params = self.names();
+        if P < params.len() {
+            params.insert(P, "*");
+        }
+        (params, &self.optional)
+    }
+
     // The arguments that `call` gives `function`, whose parameters these are; refused as [`place`]
     // refuses, or if a required one is missing.
     fn bind(&self, function: Pumpkin, call: &Call<'_>) -> Result<Bound<P, R, O>, Fault> {
         let name = function.name();
-        let params: Vec<&str> = (self.positional.iter())
-            .chain(&self.required)
-            .chain(&self.optional)
-            .copied()
-            .collect();
-        let given = place(name, &params, P, call)?.into_iter();
+        let given = place(name, &self.names(), P, call)?.into_iter();
         let mut given = given.map(|argument| argument.map(|(_, value)| value));
         let mut missing = Vec::new();
         // A missing argument stands as `None` until the refusal below, which names every one.
@@ -179,16 +208,17 @@ impl<const P: usize, const R: usize, const O: usize> Params<P, R, O> {
     }
 }
 
+const WORKFLOW: Params<0, 4, 0> = Params {
+    positional: [],
+    required: ["name", "roles", "final", "deadline_seconds"],
+    optional: [],
+};
+
 // The evaluation's workflow is the one whose IR the keywords give. The call returns `None`.
 fn workflow(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Result<Value, Fault> {
-    const PARAMS: Params<0, 4, 0> = Params {
-        positional: [],
-        required: ["name", "roles", "final", "deadline_seconds"],
-        optional: [],
-    };
     // Bound only to check the call: the dict keeps the arguments in the order given, each key at
     // its keyword.
-    PARAMS.bind(Pumpkin::Workflow, call)?;
+    WORKFLOW.bind(Pumpkin::Workflow, call)?;
     let at = call.at;
     site.in_entry(Pumpkin::Workflow, at)?;
     if let Some(first) = &planned.workflow {
@@ -215,20 +245,21 @@ fn workflow(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Resu
     })
 }
 
+const ARG: Params<2, 0, 1> = Params {
+    positional: ["name", "type"],
+    required: [],
+    optional: ["default"],
+};
+
 // `arg(name, type, *, default)`: the value of `--arg <name>=<value>`, read as `type`, which is
 // `str`, `int` or `bool`. A call with no `default` requires the arg, and `None` is a default for
 // any type.
 fn arg(call: &Call<'_>, planned: &mut Planned<'_>) -> Result<Value, Fault> {
-    const PARAMS: Params<2, 0, 1> = Params {
-        positional: ["name", "type"],
-        required: [],
-        optional: ["default"],
-    };
     let Bound {
         positional: [name, kind],
         required: [],
         optional: [default],
-    } = PARAMS.bind(Pumpkin::Arg, call)?;
+    } = ARG.bind(Pumpkin::Arg, call)?;
     let at = call.at;
     let text = string("`arg`'s `name`", name.span, &name)?;
     if !is_name(text) {
@@ -355,22 +386,23 @@ impl Type {
     }
 }
 
+const IMAGE: Params<1, 0, 5> = Params {
+    positional: ["recipe"],
+    required: [],
+    optional: ["context", "mount", "target", "args", "contexts"],
+};
+
 // `image(recipe, *, context = ".", mount = {}, target = None, args = {}, contexts = {})`: the
 // image that `recipe`, a file of `context`, builds, with each directory of `mount` at its path in
 // the context, and its stage `target`, in any case, given each string of `args` and image of
 // `contexts` as the build argument and the named context of its key. The context may not be the
 // root.
 fn image(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Result<Value, Fault> {
-    const PARAMS: Params<1, 0, 5> = Params {
-        positional: ["recipe"],
-        required: [],
-        optional: ["context", "mount", "target", "args", "contexts"],
-    };
     let Bound {
         positional: [recipe],
         required: [],
         optional: [context, mount, target, args, contexts],
-    } = PARAMS.bind(Pumpkin::Image, call)?;
+    } = IMAGE.bind(Pumpkin::Image, call)?;
     let at = call.at;
     let package = site.in_entry(Pumpkin::Image, at)?;
     let file = string("`image`'s `recipe`", recipe.span, &recipe)?;
@@ -613,15 +645,16 @@ fn fits(repository: String, at: Span) -> Result<String, Fault> {
     Err(Fault::new(at, message))
 }
 
+const PACKAGE_NAME: Params<0, 0, 0> = Params {
+    positional: [],
+    required: [],
+    optional: [],
+};
+
 // `package_name()`: the entry file's directory below the root, such as `tasks/bench`, or the empty
 // string for an entry at the root.
 fn package_name(call: &Call<'_>, site: &Site<'_>) -> Result<Value, Fault> {
-    const PARAMS: Params<0, 0, 0> = Params {
-        positional: [],
-        required: [],
-        optional: [],
-    };
-    PARAMS.bind(Pumpkin::PackageName, call)?;
+    PACKAGE_NAME.bind(Pumpkin::PackageName, call)?;
     let package = site.in_entry(Pumpkin::PackageName, call.at)?;
     Ok(Value {
         kind: Kind::Str(Text::new(package, call.at, call.budget)?),

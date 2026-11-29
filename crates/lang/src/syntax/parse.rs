@@ -287,12 +287,6 @@ impl Parser<'_> {
             "int" => Type::Int,
             "float" => Type::Float,
             "str" => Type::Str,
-            // The host's, named as Buck2 names its context's type, `ctx: AnalysisContext`:
-            // https://github.com/facebook/buck2/blob/e3dc98f84acf5f70c40b857819556baa7ec9c929/app/buck2_build_api/src/interpreter/rule_defs/context.rs#L396-L398
-            "Target" => Type::Hosted(Hosted::Target),
-            "Run" => Type::Hosted(Hosted::Run),
-            "Runner" => Type::Hosted(Hosted::Runner(())),
-            "Payload" => Type::Hosted(Hosted::Payload(())),
             "list" => {
                 let takes = "its elements' type: write `list[str]`";
                 let element = self.type_arguments(&name, takes, Self::type_expr)?;
@@ -309,11 +303,15 @@ impl Parser<'_> {
                 Type::Dict(key, Box::new(value))
             }
             text => {
-                let message = format!(
-                    "`{text}` is no type: give `None`, `bool`, `int`, `float`, `str`, `list[…]`, \
-                     `dict[…, …]`, `Target`, `Runner`, `Run` or `Payload`"
-                );
-                return Err(Fault::new(name.span, message));
+                let Some((_, handle)) = Hosted::TYPES.into_iter().find(|(name, _)| *name == text)
+                else {
+                    let message = format!(
+                        "`{text}` is no type: give `None`, `bool`, `int`, `float`, `str`, `list[…]`, \
+                         `dict[…, …]`, `Target`, `Runner`, `Run` or `Payload`"
+                    );
+                    return Err(Fault::new(name.span, message));
+                };
+                Type::Hosted(handle)
             }
         };
         if self.at_punct(Punct::Pipe) {
