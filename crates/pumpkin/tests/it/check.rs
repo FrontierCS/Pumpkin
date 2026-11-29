@@ -931,6 +931,29 @@ fn examples() {
     );
 }
 
+// The README quickstart's first command, run from the repository's root as the reader runs it.
+#[test]
+fn quickstart() {
+    let scratch = Scratch::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = scratch.pumpkin(&[
+        "check",
+        "examples/hello/task.star",
+        "--config",
+        "examples/docker.toml",
+    ]);
+    command.current_dir(root);
+    check(
+        &scratch,
+        [command],
+        false,
+        &[],
+        &expect![[r#"
+            $ pumpkin check examples/hello/task.star --config examples/docker.toml
+            exit status: Some(0)"#]],
+    );
+}
+
 /// Writes each file below `dir` into `scratch`, at its path below `dir` after `below`, with each
 /// `@pumpkin//` label in quotes a `//` one.
 fn copy(dir: &Path, below: &str, scratch: &Scratch) {

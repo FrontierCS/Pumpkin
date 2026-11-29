@@ -85,11 +85,13 @@ pub(crate) fn view(flags: cli::View) -> Result<Exit, String> {
         let serving = format!("controller `{}`'s runs", viewing.name());
         (Source::Controller(Box::new(viewing)), serving)
     } else {
-        let (runs, named) = crate::runs_dir(runs)?;
+        let given = runs.is_some();
+        let (runs, absolute) = crate::runs_dir(runs)?;
         let serving = format!("the runs in {runs}");
         let view = Box::new(View::new(
             PathBuf::from(&runs),
-            next::At::runs(named.as_deref()),
+            given,
+            next::At::Runs(absolute),
         ));
         let runs_given = runs;
         (Source::Here { view, runs_given }, serving)
@@ -117,16 +119,18 @@ pub(crate) fn view(flags: cli::View) -> Result<Exit, String> {
 
 /// The view of the runs below a controller's home that `serve` keeps for a link's life, which
 /// holds what it has read of the runs that are live, and lists each run with its member.
-pub(crate) struct Answering(View);
+pub(crate) struct Answering {
+    home: PathBuf,
+    /// Made at the first request, which names the controller as the client does.
+    view: Option<View>,
+}
 
 impl Answering {
     pub(crate) fn new(home: &Path) -> Self {
-        // The command that runs a run again from here would name the controller's paths.
-        Self(View {
-            again: false,
-            jobs: Some(home.join(crate::job::JOBS)),
-            ..View::new(home.join(crate::job::runs()), next::At::Default)
-        })
+        Self {
+            home: home.to_owned(),
+            view: None,
+        }
     }
 
     /// The answer to `request`, a `GET` of its `target`, as the page's requests are answered, with
@@ -139,9 +143,17 @@ impl Answering {
             controller,
         } = request;
         let target = &target[..];
-        self.0.at = next::At::Controller(controller);
+        let at = next::At::Controller(controller);
+        let home = &self.home;
+        // The command that runs a run again from here would name the controller's paths.
+        let view = self.view.get_or_insert_with(|| View {
+            again: false,
+            jobs: Some(home.join(crate::job::JOBS)),
+            ..View::new(home.join(crate::job::runs()), false, at.clone())
+        });
+        view.at = at;
         let response = match Request::get(target, deflate) {
-            Ok(request) => api(&request, &mut self.0),
+            Ok(request) => api(&request, view),
             Err(refused) => refused,
         };
         // A page's file, the one answer a browser may keep, is never asked for here.
@@ -171,7 +183,7 @@ struct Local {
 }
 
 enum Source {
-    /// The runs in a directory here, which a cancel names as `runs_given`, as it was given, or
+    /// The runs in a directory here, which a refusal names as `runs_given`, as it was given, or
     /// found by default.
     Here { view: Box<View>, runs_given: String },
     /// The controller's runs, which its `serve` answers requests for.
@@ -181,6 +193,8 @@ enum Source {
 /// The runs of one directory, as the view reads them.
 struct View {
     runs: PathBuf,
+    /// Whether `--runs` named `runs`, which the list then needs to exist.
+    given: bool,
     /// Where the commands to run next find the runs.
     at: next::At,
     /// Whether a run's reply carries the command that runs it again.
@@ -590,9 +604,10 @@ fn answered(asked: Asked, view: &mut View) -> Response {
 }
 
 impl View {
-    fn new(runs: PathBuf, at: next::At) -> Self {
+    fn new(runs: PathBuf, given: bool, at: next::At) -> Self {
         Self {
             runs,
+            given,
             at,
             again: true,
             jobs: None,
@@ -606,12 +621,11 @@ impl View {
     }
 
     fn runs_json(&mut self, before: Option<&str>) -> Result<Response, Failed> {
-        let mut names =
-            if self.at.dir().is_none() && !self.runs.try_exists().context(self.runs.display())? {
-                Vec::new()
-            } else {
-                Record::names(&self.runs)?
-            };
+        let mut names = if !self.given && !self.runs.try_exists().context(self.runs.display())? {
+            Vec::new()
+        } else {
+            Record::names(&self.runs)?
+        };
         if let Some(jobs) = &self.jobs {
             names.extend(crate::serve::job_ids(jobs)?);
             names.sort_unstable();
@@ -851,11 +865,11 @@ impl View {
 impl Local {
     fn cancel(&mut self, id: &RunTag) -> Response {
         match &self.source {
-            Source::Here { view, runs_given } => {
+            Source::Here { view, .. } => {
                 if let Err(failed) = view.record(id.as_str()) {
                     return failed.response();
                 }
-                self.cancels.start(id, &next::At::Runs(runs_given.clone()))
+                self.cancels.start(id, &view.at)
             }
             Source::Controller(viewing) => {
                 let at = next::At::Controller(viewing.name().clone());

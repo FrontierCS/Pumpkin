@@ -240,7 +240,8 @@ pub(super) const NOTES: &[Notes] = &[
         examples: &[
             Example {
                 line: "pumpkin view",
-                about: "Serve the runs in the repository's `.pumpkin`",
+                about: "Serve the runs in the repository's `.pumpkin`, or the configured \
+                        controller's",
                 ..ALONE
             },
             Example {
@@ -276,7 +277,8 @@ pub(super) const NOTES: &[Notes] = &[
         examples: &[
             Example {
                 line: "pumpkin reap",
-                about: "Remove what the ended runs in the repository's `.pumpkin` left",
+                about: "Remove what the ended runs in the repository's `.pumpkin`, or the \
+                        configured controller's, left",
                 ..ALONE
             },
             Example {

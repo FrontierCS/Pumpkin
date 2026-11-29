@@ -480,8 +480,8 @@ impl Run {
 const RUN_HELP: &str = "The run's id, a prefix of the id or of its last 8 digits that no other \
                         run shares, or its record's path with a `/`";
 
-const RUNS_HELP: &str =
-    "The directory to look the run up in (default: `runs` in the repository's `.pumpkin`)";
+const RUNS_HELP: &str = "The directory to look the run up in (default: `runs` in the \
+                         repository's `.pumpkin`, if the configuration names no controller)";
 
 /// Its paths are UTF-8, as those of `ls`, `cancel` and `reap` are, so that a command that names
 /// them names the same files.
@@ -500,7 +500,8 @@ pub(crate) struct Wait {
 
 #[derive(Args)]
 pub(crate) struct View {
-    /// The directory of the runs to serve (default: `runs` in the repository's `.pumpkin`).
+    /// The directory of the runs to serve (default: `runs` in the repository's `.pumpkin`, if
+    /// the configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
@@ -513,7 +514,8 @@ pub(crate) struct View {
 
 #[derive(Args)]
 pub(crate) struct Ls {
-    /// The directory of the runs to list (default: `runs` in the repository's `.pumpkin`).
+    /// The directory of the runs to list (default: `runs` in the repository's `.pumpkin`, if the
+    /// configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
@@ -558,7 +560,8 @@ pub(crate) struct Cancel {
 
 #[derive(Args)]
 pub(crate) struct Reap {
-    /// The directory of the runs to reap (default: `runs` in the repository's `.pumpkin`).
+    /// The directory of the runs to reap (default: `runs` in the repository's `.pumpkin`, if the
+    /// configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]

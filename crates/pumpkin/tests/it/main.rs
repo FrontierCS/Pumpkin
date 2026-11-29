@@ -25,7 +25,7 @@ use std::{fs, iter, thread};
 
 use docker::{Docker, Reached};
 use engine::{ContextName, Engine};
-use expect_test::Expect;
+use expect_test::{Expect, expect_file};
 use serde_json::{Value, json};
 use stdx::process::Environment;
 use test_support::{BUSYBOX, TestDir, files};
@@ -362,6 +362,41 @@ fn check(
         text = text.replace(value, name);
     }
     expect.assert_eq(&text);
+}
+
+/// Compares `styled`, drawn as an SVG, with the file at `path` in this directory, such as
+/// `help/run.svg`, and rewrites the file instead with `UPDATE_EXPECT` set. A difference fails with
+/// the file and the command that updates it, where expect-test's own failure prints both
+/// drawings, hundreds of lines that bury the command.
+#[track_caller]
+fn assert_svg(path: &str, styled: &str) {
+    compare_svg(path, styled, "");
+}
+
+/// Compares and updates as [`assert_svg`] does, for a test that needs a Docker engine, whose
+/// command to update adds `--docker`.
+#[track_caller]
+fn assert_docker_svg(path: &str, styled: &str) {
+    compare_svg(path, styled, " --docker");
+}
+
+#[track_caller]
+fn compare_svg(path: &str, styled: &str, options: &str) {
+    let svg = anstyle_svg::Term::new().render_svg(styled);
+    let expect = expect_file![path];
+    if std::env::var_os("UPDATE_EXPECT").is_some() || expect.data() == svg {
+        expect.assert_eq(&svg);
+        return;
+    }
+    let file = Path::new(file!()).with_file_name(path);
+    let thread = thread::current();
+    let test = thread.name().unwrap_or("<test>");
+    panic!(
+        "{} differs from what the test drew: to update it, run `cargo xtask update \
+         snapshots{options} --package {} {test}`, and review the diff",
+        file.display(),
+        env!("CARGO_PKG_NAME"),
+    );
 }
 
 /// Runs `command` again for up to four minutes while it fails only because other runs hold the

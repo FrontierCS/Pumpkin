@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::Stdio;
+use std::{env, iter};
 
 use expect_test::expect;
 use schema::sandbox::RESULT_MAX_DEPTH;
@@ -159,6 +160,33 @@ fn waits() {
     );
 }
 
+#[test]
+fn hello_verdict_matches_the_documented_summary() {
+    const UPDATE: &str = "run `cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace`";
+    let scratch = Scratch::new();
+    let id = "20261107-120000-1b8a6389";
+    let verdict = guide::read_snapshot("docs/record.md", "hello-outcome");
+    let verdict =
+        serde_json::from_str(&verdict).unwrap_or_else(|error| panic!("{error}: {UPDATE}"));
+    let work_end = json!({ "kind": "agent_exited", "status": { "code": 0 } });
+    let outcome = super::finished(&verdict, &work_end, &submission());
+    write_record(&scratch, id, true, Some(outcome));
+
+    let output = scratch
+        .pumpkin(&["wait", "--runs", "runs", id])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    let summary = said.lines().rev().nth(1).unwrap();
+    let record = scratch.0.join("runs").join(id);
+    let summary = summary
+        .replace(record.to_str().unwrap(), "<path>")
+        .replace(id, "<id>");
+    let documented = guide::read_snapshot("README.md", "hello-summary");
+    assert_eq!(format!("{summary}\n"), documented, "{UPDATE}");
+}
+
 // `whole_log()` with the model requests of job 2, a stopped call of `train`, that spend the $0.10
 // of `over_budget_task()`'s budget at $0.45, and then one that the budget bars.
 fn over_budget() -> Vec<Value> {
@@ -249,6 +277,65 @@ fn follows() {
             pumpkin: following run 20261107-120000-1b8a6389, recorded in <scratch>/runs/20261107-120000-1b8a6389: ending `pumpkin wait` does not stop it
             pumpkin: run 20261107-120000-1b8a6389 finished with a result (score=7 metrics={"solved":3}); its record is <scratch>/runs/20261107-120000-1b8a6389
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],
+    );
+}
+
+// The commands that a local run's ending says to run next name its runs directory, the default
+// one too, so that each acts on the run once the configuration names a controller.
+#[test]
+fn names_a_local_runs_directory_past_a_controller() {
+    let scratch = Scratch::new();
+    let id = "20261107-120000-1b8a6389";
+    write_record(&scratch, id, true, None);
+    fs::rename(scratch.0.join("runs"), scratch.0.join(".pumpkin/runs")).unwrap();
+    let mut wait = scratch.pumpkin(&["wait", id]);
+    let invoked = invocation(&wait);
+    let output = wait.output().unwrap();
+    let mut steps = vec![report(invoked, &output, &scratch.0, false)];
+    // Two, so that a pasted command that names neither `--runs` nor `--controller` is refused at
+    // once, before it connects to either, and the snapshot shows the refusal.
+    let config = "[controllers.one]\naddress = \"127.0.0.1:1\"\n\n\
+                  [controllers.two]\naddress = \"127.0.0.1:1\"\n";
+    scratch.write("home/.config/pumpkin/pumpkin.toml", config);
+    let said = String::from_utf8(output.stderr).unwrap();
+    let removes = said
+        .lines()
+        .filter_map(|line| line.split_once(": pumpkin "));
+    for (_, command) in removes.filter(|(said, _)| said.starts_with("pumpkin: to remove what")) {
+        // As a user pastes it, to a shell that finds this `pumpkin` first.
+        let mut shell = scratch.program("/bin/sh", &["-c", &format!("pumpkin {command}")]);
+        let path = shell.get_envs().find(|(name, _)| *name == "PATH");
+        let path = path.and_then(|(_, path)| path).unwrap().to_owned();
+        let bin = scratch.0.join(".pumpkin/bin");
+        let path = iter::once(bin).chain(env::split_paths(&path));
+        shell.env("PATH", env::join_paths(path).unwrap());
+        let output = shell.output().unwrap();
+        steps.push(report(
+            format!("$ pumpkin {command}"),
+            &output,
+            &scratch.0,
+            false,
+        ));
+    }
+    check(
+        &scratch,
+        steps.into_iter().map(Step::Ran),
+        false,
+        &[],
+        &expect![[r#"
+            $ pumpkin wait 20261107-120000-1b8a6389
+            exit status: Some(1)
+            pumpkin: run 20261107-120000-1b8a6389 is lost: its driver ended without writing outcome.json, so nothing says how it ended; its record is <scratch>/.pumpkin/runs/20261107-120000-1b8a6389
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
+            pumpkin: to remove what it left: pumpkin cancel --runs <scratch>/.pumpkin/runs 20261107-120000-1b8a6389
+            pumpkin: to remove what every run that has ended left: pumpkin reap --runs <scratch>/.pumpkin/runs
+            $ pumpkin cancel --runs <scratch>/.pumpkin/runs 20261107-120000-1b8a6389
+            exit status: Some(0)
+            pumpkin: run 20261107-120000-1b8a6389 was lost, as its driver ended without an outcome.json: it is now recorded as failed
+            pumpkin: run 20261107-120000-1b8a6389 failed: its driver ended without an outcome; its record is <scratch>/.pumpkin/runs/20261107-120000-1b8a6389
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
+            $ pumpkin reap --runs <scratch>/.pumpkin/runs
+            exit status: Some(0)"#]],
     );
 }
 

@@ -54,16 +54,15 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
     // Absolute, so that the record's path, which the driver says and `run` opens, names it from
     // any directory. A runs directory not given is left for the driver to find as `run` does,
     // so that the driver's flags are those that the operator gave.
-    let (runs, named) = runs_dir(flags.runs.clone())?;
+    let (_, runs) = runs_dir(flags.runs.clone())?;
     let cli::Waiting(wait) = flags.wait;
     let flags = cli::Run {
-        runs: named.clone(),
+        runs: flags.runs.as_ref().map(|_| runs.clone()),
         ..flags
     };
-    let runs = named.as_deref().unwrap_or(&runs);
     let named = &match &flags.controller {
         Some(controller) => next::At::Controller(controller.clone()),
-        None => next::At::runs(named.as_deref()),
+        None => next::At::Runs(runs.clone()),
     };
     // The driver parses these as `run`'s own, and finds everything else wrong with them. The
     // entry comes last, after `--`, so that a path that starts with `-` is not taken for a flag.
@@ -73,7 +72,7 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
     }
     args.extend(arg_flags(&flags.args.0).map(OsString::from));
     args.extend(["--".into(), flags.entry.path().into()]);
-    match Driver::spawn(id, reader, &args)?.started(Path::new(runs))? {
+    match Driver::spawn(id, reader, &args)?.started(Path::new(&runs))? {
         Handoff::Started(record) => {
             let id = record.id();
             say(format_args!("run {id} started"));

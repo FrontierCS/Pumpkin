@@ -179,6 +179,31 @@ fn boot_without_runs() {
     );
 }
 
+// A run that the boot can't reap is to be reaped again by the command that reaches the controller
+// from a client, as `ls` there relays the end of the boot's log.
+#[test]
+fn boot_advises_a_reap_that_a_client_can_run() {
+    let scratch = Scratch::new();
+    install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
+    let id = "20261108-120210-0a00000e";
+    write_record(&scratch, id, true, None);
+    scratch.write(&format!("runs/{id}/outcome.json"), "{");
+    move_runs(&scratch, "home/.pumpkin/runs");
+    let mut boot = scratch.program(controllers(&scratch), &["controller", "boot"]);
+    boot.env("XDG_RUNTIME_DIR", scratch.0.join("run"));
+    check(
+        &scratch,
+        &super::ran(boot, &scratch.0, false),
+        &[],
+        &expect![[r#"
+            $ XDG_RUNTIME_DIR=<scratch>/run pumpkin controller boot
+            exit status: Some(1)
+            pumpkin: <scratch>/home/.pumpkin/runs/20261108-120210-0a00000e/outcome.json: EOF while parsing an object at line 1 column 1
+            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
+            pumpkin: to reap again: pumpkin reap"#]],
+    );
+}
+
 #[test]
 fn boot_installed_builds() {
     let scratch = Scratch::new();

@@ -310,7 +310,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let now = crate::unix_now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = home.join(crate::job::runs());
-    let (mut listing, mut unlisted) = crate::listed_in(&runs, prefixes, since, now, at)?;
+    let (mut listing, mut unlisted) = crate::listed_in(&runs, false, prefixes, since, now, at)?;
     unstarted(home, prefixes, since, now, at, &mut listing)?;
     let jobs = home.join(JOBS);
     // A run whose member can't be read is left out, as one whose record can't be read is.

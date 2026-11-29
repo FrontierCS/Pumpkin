@@ -760,6 +760,7 @@ dependencies = [
  "engine",
  "expect-test",
  "gateway",
+ "guide",
  "install",
  "jiff",
  "lang",

@@ -108,9 +108,7 @@ impl Cancels {
         command.arg("cancel");
         // Named always, as without `--runs` a machine whose runs go to a controller cancels the
         // run there, and without `--controller` one with several controllers refuses.
-        if let Some(flag) = at.flag() {
-            command.args(flag);
-        }
+        command.args(at.flag());
         command.arg(id.as_str());
         let child = stdx::process::spawn(&mut command, Stdio::null(), said.into(), also.into())?;
         let cancel = Cancel {

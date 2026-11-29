@@ -43,8 +43,8 @@ pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
         runs,
         modal_config,
     } = flags;
-    let (record, named) = found(run, runs)?;
-    let named = &next::At::runs(named.as_deref());
+    let (record, runs) = found(run, runs)?;
+    let named = &next::At::Runs(runs);
     if signalled(&record)? {
         say(format_args!(
             "stopping run {}, recorded in {}: {STOPPING}",
@@ -136,8 +136,8 @@ pub(crate) fn reap(flags: cli::Reap, reaper: Reaper) -> Result<Exit, String> {
     {
         return controller::reap(&client);
     }
-    let (runs, named) = runs_dir(runs)?;
-    let named = &next::At::runs(named.as_deref());
+    let (runs, absolute) = runs_dir(runs)?;
+    let named = &next::At::Runs(absolute);
     let mut swept = ReapedRuns::default();
     sweep(Path::new(&runs), modal_config, reaper, |reaping| {
         swept.said(reaping, named, reaper)
@@ -384,7 +384,16 @@ impl ReapedRuns {
             say(format_args!(
                 "{runs} can't be reaped, as said above: fix what each says, and reap again"
             ));
-            advise("reap again", &next::reap(at));
+            // A boot's log is read on a client too, as `ls` relays its end when the boot fails.
+            // A client has no runs directory of the controller's, and the boot can't know the
+            // name that a client gives the controller, but a bare reap on a client reaches the
+            // controller that its configuration names; on the controller, it reaps the runs that
+            // the boot reaps.
+            let again = match reaper {
+                Reaper::Boot => "pumpkin reap".to_owned(),
+                Reaper::Command | Reaper::Controller => next::reap(at),
+            };
+            advise("reap again", &again);
             return Exit::Failure;
         }
         if !unreached.is_empty() && reaper != Reaper::Boot {

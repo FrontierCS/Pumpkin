@@ -48,7 +48,7 @@ pub(crate) fn ls(
     crate::said_beside(&listing, &unlisted);
     let at = next::At::Controller(reached.name.clone());
     let runs = super::copies(&reached.name)?;
-    let (here, unlisted_here) = crate::listed_in(&runs, prefixes, since, now, &at)?;
+    let (here, unlisted_here) = crate::listed_in(&runs, false, prefixes, since, now, &at)?;
     crate::said_beside(&here, &unlisted_here);
     // The controller's word on a run wins over a copy's.
     for (id, entry) in here.runs {

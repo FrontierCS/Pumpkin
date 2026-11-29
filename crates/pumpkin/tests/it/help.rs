@@ -1,12 +1,10 @@
 //! The help of each command and each topic, one test each: what `pumpkin` prints with its colour
-//! forced is drawn as an SVG and compared with a file in `help/`, which `cargo xtask refill`
-//! rewrites.
+//! forced is drawn as an SVG and compared with a file in `help/`.
+//! Run `cargo xtask update snapshots --package pumpkin help::` to rewrite these files.
 
 use std::process::Command;
 
-use expect_test::{ExpectFile, expect_file};
-
-use super::Scratch;
+use super::{Scratch, assert_svg};
 
 // Each command and each topic has a file of its own, as in cargo and rustup. A test asserts what
 // both assert: a success, and an empty standard error.
@@ -18,15 +16,18 @@ use super::Scratch;
 // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/utils/ext.rs#L41-L48
 // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/tests/testsuite/cargo_build/help/mod.rs#L12
 // https://github.com/assert-rs/snapbox/blob/62b0cda401c0d8a49bedb4f1f727eb762775f354/crates/snapbox/src/data/mod.rs#L735-L738
-fn check(args: &[&str], expect: &ExpectFile) {
-    drawn(Scratch::pumpkin, args, expect);
+#[track_caller]
+fn check(args: &[&str], expected: &str) {
+    drawn(Scratch::pumpkin, args, expected);
 }
 
-fn admin(args: &[&str], expect: &ExpectFile) {
-    drawn(Scratch::admin, args, expect);
+#[track_caller]
+fn admin(args: &[&str], expected: &str) {
+    drawn(Scratch::admin, args, expected);
 }
 
-fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expect: &ExpectFile) {
+#[track_caller]
+fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &str) {
     let scratch = Scratch::new();
     let print = |colour: Option<&str>| {
         let mut pumpkin = program(&scratch, args);
@@ -39,97 +40,90 @@ fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expect: &Expe
     let styled = print(Some("1"));
     let plain = print(None);
     assert_eq!(plain, anstream::adapter::strip_str(&styled).to_string());
-    expect.assert_eq(&anstyle_svg::Term::new().render_svg(&styled));
+    assert_svg(expected, &styled);
 }
 
 #[test]
 fn pumpkin_help() {
-    check(&["--help"], &expect_file!["help/pumpkin.svg"]);
+    check(&["--help"], "help/pumpkin.svg");
 }
 
 #[test]
 fn check_help() {
-    check(&["check", "--help"], &expect_file!["help/check.svg"]);
+    check(&["check", "--help"], "help/check.svg");
 }
 
 #[test]
 fn fmt_help() {
-    check(&["fmt", "--help"], &expect_file!["help/fmt.svg"]);
+    check(&["fmt", "--help"], "help/fmt.svg");
 }
 
 #[test]
 fn run_help() {
-    check(&["run", "--help"], &expect_file!["help/run.svg"]);
+    check(&["run", "--help"], "help/run.svg");
 }
 
 #[test]
 fn wait_help() {
-    check(&["wait", "--help"], &expect_file!["help/wait.svg"]);
+    check(&["wait", "--help"], "help/wait.svg");
 }
 
 #[test]
 fn ls_help() {
-    check(&["ls", "--help"], &expect_file!["help/ls.svg"]);
+    check(&["ls", "--help"], "help/ls.svg");
 }
 
 #[test]
 fn cancel_help() {
-    check(&["cancel", "--help"], &expect_file!["help/cancel.svg"]);
+    check(&["cancel", "--help"], "help/cancel.svg");
 }
 
 #[test]
 fn view_help() {
-    check(&["view", "--help"], &expect_file!["help/view.svg"]);
+    check(&["view", "--help"], "help/view.svg");
 }
 
 #[test]
 fn help_help() {
-    check(&["help", "--help"], &expect_file!["help/help.svg"]);
+    check(&["help", "--help"], "help/help.svg");
 }
 
 #[test]
 fn reap_help() {
-    check(&["reap", "--help"], &expect_file!["help/reap.svg"]);
+    check(&["reap", "--help"], "help/reap.svg");
 }
 
 #[test]
 fn controller_help() {
-    check(
-        &["controller", "--help"],
-        &expect_file!["help/controller.svg"],
-    );
+    check(&["controller", "--help"], "help/controller.svg");
 }
 
 #[test]
 fn admin_help() {
-    admin(&["--help"], &expect_file!["help/admin.svg"]);
+    admin(&["--help"], "help/admin.svg");
 }
 
 #[test]
 fn admin_install_help() {
-    let expect = expect_file!["help/admin_install.svg"];
-    admin(&["install", "--help"], &expect);
+    admin(&["install", "--help"], "help/admin_install.svg");
 }
 
 #[test]
 fn admin_check_help() {
-    let expect = expect_file!["help/admin_check.svg"];
-    admin(&["check", "--help"], &expect);
+    admin(&["check", "--help"], "help/admin_check.svg");
 }
 
 #[test]
 fn admin_policy_help() {
-    let expect = expect_file!["help/admin_policy.svg"];
-    admin(&["policy", "--help"], &expect);
+    admin(&["policy", "--help"], "help/admin_policy.svg");
 }
 
 #[test]
 fn admin_check_members_help() {
-    let expect = expect_file!["help/admin_check_members.svg"];
-    admin(&["check-members", "--help"], &expect);
+    admin(&["check-members", "--help"], "help/admin_check_members.svg");
 }
 
 #[test]
 fn config_topic() {
-    check(&["help", "config"], &expect_file!["help/config.svg"]);
+    check(&["help", "config"], "help/config.svg");
 }
