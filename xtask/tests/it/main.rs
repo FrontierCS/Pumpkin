@@ -16,11 +16,9 @@ use repo::Repo;
 use test_support::TestDir;
 
 mod aws_certificates;
-#[path = "../../src/diff.rs"]
-mod diff;
+mod doc_examples;
 mod entry;
 mod live;
-mod op_stats;
 #[path = "../../src/live/record.rs"]
 mod record;
 #[path = "../../src/repo.rs"]
@@ -29,6 +27,8 @@ mod repo;
 mod settings;
 #[path = "../../src/tidy.rs"]
 mod tidy;
+mod tidy_repository;
+use tidy_repository::limits::Ceilings;
 #[path = "../../src/wait.rs"]
 mod wait;
 
@@ -46,7 +46,8 @@ enum Standing {
 }
 
 /// Writes `files`, each a path, its text and how it stands, into a new Git repository, and runs
-/// `run` there; the repository's path shows as `<repo>`.
+/// `run` there; the repository's path shows as `<repo>`. The repository has a tracked
+/// [`GUIDE`] unless `files` gives one.
 fn check(
     files: &[(&str, String, Standing)],
     run: impl FnOnce(&Repo<'_>) -> String,
@@ -57,7 +58,9 @@ fn check(
     let repo = Repo { root: dir };
     repo.git(["init", "--quiet"]).unwrap();
     write(dir, ".gitignore", "ignored/\n");
-    for (path, text, standing) in files {
+    let guide = (GUIDE, "# Architecture\n".to_owned(), Standing::Tracked);
+    let given = files.iter().any(|(path, ..)| *path == GUIDE);
+    for (path, text, standing) in files.iter().chain([&guide].into_iter().filter(|_| !given)) {
         write(dir, path, text);
         if matches!(standing, Standing::Tracked | Standing::Deleted) {
             repo.git(["add", "--", path]).unwrap();
@@ -83,6 +86,9 @@ fn check(
     expect.assert_eq(&reported.replace(dir.to_str().unwrap(), "<repo>"));
 }
 
+/// The architecture guide, which the repository lint requires.
+const GUIDE: &str = "docs/architecture.md";
+
 /// Writes `text` at `path` below `dir`, making its directory if need be.
 fn write(dir: &Path, path: &str, text: &str) {
     let path = dir.join(path);
@@ -91,7 +97,11 @@ fn write(dir: &Path, path: &str, text: &str) {
 }
 
 fn tidy(repo: &Repo<'_>) -> String {
-    match tidy::check(repo) {
+    tidy_with_ceilings(repo, &[])
+}
+
+fn tidy_with_ceilings(repo: &Repo<'_>, ceilings: Ceilings<'_>) -> String {
+    match tidy_repository::check(repo, ceilings, &[]) {
         Ok(()) => "passed".to_owned(),
         Err(error) => error.to_string(),
     }
@@ -313,11 +323,8 @@ fn comments() {
                     fn f() {\n    /* f(v); */\n    let _ = \"// TODO: f(v);\";\n    \
                     let _ = r#\"\n// let x = 1;\n\"#;\n    let _ = '/';\n    let _ = 1 / 2;\n}\n"
         .to_owned();
-    // The sentences of the comments are `comment_sentences`' to check.
-    let ceilings = "[sentences]\n\"code.rs\" = 4\n\"widths.rs\" = 4\n".to_owned();
     check(
         &[
-            (".config/tidy.toml", ceilings, Tracked),
             ("markers.rs", markers, Tracked),
             ("code.rs", code, Tracked),
             ("literals.rs", literals, Tracked),
@@ -377,22 +384,125 @@ fn restated() {
 #[test]
 fn architecture() {
     use Standing::Tracked;
-    let map = "# Architecture\n\nThe rules are in [`AGENTS.md`](AGENTS.md), as in\n\
+    let map = "# Architecture\n\nThe rules are in [`AGENTS.md`](../AGENTS.md), as in\n\
                [rust-analyzer's](https://github.com/rust-lang/rust-analyzer), under\n\
-               [Crates](#crates) and [`style`](docs/dev/style.md#errors), with\n\
-               [`main.rs`](src/main.rs) in [`src`](src/).\n"
+               [Crates](#crates) and [`style`](dev/style.md#errors).\n\
+               [`main.rs`](../src/main.rs) in [`src`](../src/), `[not](../src/)`.\n\
+               ![The crates.](figures/crates.svg)\n\n## Crates\n"
         .to_owned();
+    let figure = "<svg><title>Crates</title><desc>The crates.</desc></svg>\n".to_owned();
     check(
         &[
-            ("ARCHITECTURE.md", map, Tracked),
+            ("docs/architecture.md", map, Tracked),
+            ("docs/figures/crates.svg", figure, Tracked),
             ("AGENTS.md", "# Agents\n".to_owned(), Tracked),
+            (
+                "docs/dev/style.md",
+                "# Style\n\n## Errors\n".to_owned(),
+                Tracked,
+            ),
             ("src/main.rs", "fn main() {}\n".to_owned(), Tracked),
         ],
         tidy,
         &expect![[r#"
-            ARCHITECTURE.md:5:33: a link to `docs/dev/style.md#errors`, which isn't in the repository: link a document that is, or remove the link
-            ARCHITECTURE.md:6:13: a link to `src/main.rs`, code in the repository: name it instead, in backticks
-            ARCHITECTURE.md:6:37: a link to `src/`, code in the repository: name it instead, in backticks"#]],
+            docs/architecture.md:6:13: a link to `../src/main.rs`, code in the repository: name it instead, in backticks
+            docs/architecture.md:6:40: a link to `../src/`, code in the repository: name it instead, in backticks"#]],
+    );
+}
+
+#[test]
+fn relative_links() {
+    use Standing::{Deleted, Tracked, Untracked};
+    let guide = "# Guide\n\n## Setup\n\n## Setup\n\n\
+                 ## `cargo xtask ci`, with [a link](other.md) & more! ##\n\n\
+                 ## _Emphasis_, __init__ and snake_case\n\n\
+                 ## <img alt=\"A logo.\" src=\"figures/logo.svg\"> Logo\n\n\
+                 Setext heading\n--------------\n\n\
+                 [Good](other.md), [good anchor](other.md#part-two), [own](#setup-1),\n\
+                 [code](#cargo-xtask-ci-with-a-link--more), [logo](#-logo).\n\
+                 [Emphasis](#emphasis-init-and-snake_case) and [setext](#setext-heading).\n\
+                 [Directory](../src/), [root](..), [line](../src/main.rs#L1), [query](other.md?plain=1).\n\
+                 [Missing file](gone.md) and [missing anchor](other.md#gone), [third](#setup-2).\n\
+                 [Out](../../outside.md) and [absolute](/docs/other.md), ![Image](figures/gone.svg).\n\
+                 [Untracked](notes.md), [deleted](deleted.md), [case](#Setup).\n\
+                 `[in code](gone.md)` and [external](https://example.com/gone.md), [mail](mailto:a@b).\n\
+                 [A [nested](other.md#gone) link](other.md).\n\n\
+                 [ref]: gone-ref.md\n[^note]: A footnote, not a link to gone.md.\n\n\
+                 ````markdown\n[In a fence](gone.md)\n```\n## Fenced heading\n```\n````\n\n\
+                 [Fenced heading](#fenced-heading)\n\n\
+                 <!-- [Commented](gone.md) --> and [after a comment](gone-after.md).\n\
+                 <!--\n[In a comment block](gone.md)\n\n[Still in it](gone.md)\n-->\n\n\
+                 \x20   [Indented code](gone.md)\n\n- An item\n\n    [In the item](gone-item.md)\n\n\
+                 <!-- include: src/main.rs -->\n\n[Between markers](gone-between.md)\n\n\
+                 <!-- endinclude -->\n\n\
+                 [Spaced](my%20file.md), [spaced gone](gone%20file.md), [accented](other.md#caf%C3%A9),\n\
+                 [circled](other.md#step--of-two), [pinned](other.md#pinned), [named](other.md#old-name).\n"
+        .to_owned();
+    let logo = "<svg><title>A logo</title><desc>A logo.</desc></svg>\n".to_owned();
+    check(
+        &[
+            ("docs/guide.md", guide, Tracked),
+            (
+                "docs/other.md",
+                "# Other\n\n## Part two\n\n## Café\n\n## Step ① of two\n\n\
+                 <a id=\"pinned\"></a>\n<a name=\"old-name\"></a>\n"
+                    .to_owned(),
+                Tracked,
+            ),
+            ("docs/my file.md", "# Mine\n".to_owned(), Tracked),
+            ("docs/notes.md", "# Notes\n".to_owned(), Untracked),
+            ("docs/deleted.md", "# Deleted\n".to_owned(), Deleted),
+            ("docs/figures/logo.svg", logo, Tracked),
+            ("src/main.rs", "fn main() {}\n".to_owned(), Tracked),
+            ("docs/architecture.md", String::new(), Deleted),
+        ],
+        tidy,
+        &expect![[r#"
+            docs/architecture.md: the architecture guide is missing: restore it, or give this check its new path
+            docs/guide.md:20:16: a link to `gone.md`, but Git tracks no `docs/gone.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:20:46: a link to `other.md#gone`, but `docs/other.md` has no heading whose anchor is `gone`: link a heading by the anchor GitHub derives from its text, or remove the anchor
+            docs/guide.md:20:70: a link to `#setup-2`, but `docs/guide.md` has no heading whose anchor is `setup-2`: link a heading by the anchor GitHub derives from its text, or remove the anchor
+            docs/guide.md:21:7: a link to `../../outside.md`, which isn't a path from this document to a file of the repository: write one relative to this document
+            docs/guide.md:21:40: a link to `/docs/other.md`, which isn't a path from this document to a file of the repository: write one relative to this document
+            docs/guide.md:21:66: a link to `figures/gone.svg`, but Git tracks no `docs/figures/gone.svg`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:22:13: a link to `notes.md`, but Git tracks no `docs/notes.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:22:34: a link to `deleted.md`, but Git tracks no `docs/deleted.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:22:54: a link to `#Setup`, but `docs/guide.md` has no heading whose anchor is `Setup`: link a heading by the anchor GitHub derives from its text, or remove the anchor
+            docs/guide.md:24:13: a link to `other.md#gone`, but `docs/other.md` has no heading whose anchor is `gone`: link a heading by the anchor GitHub derives from its text, or remove the anchor
+            docs/guide.md:26:8: a link to `gone-ref.md`, but Git tracks no `docs/gone-ref.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:36:18: a link to `#fenced-heading`, but `docs/guide.md` has no heading whose anchor is `fenced-heading`: link a heading by the anchor GitHub derives from its text, or remove the anchor
+            docs/guide.md:38:53: a link to `gone-after.md`, but Git tracks no `docs/gone-after.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:49:19: a link to `gone-item.md`, but Git tracks no `docs/gone-item.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:53:19: a link to `gone-between.md`, but Git tracks no `docs/gone-between.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:57:39: a link to `gone%20file.md`, but Git tracks no `docs/gone file.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link"#]],
+    );
+}
+
+#[test]
+fn snapshot_blocks() {
+    use Standing::Tracked;
+    let block = |name: &str| {
+        format!(
+            "<!-- snapshot: {name} -->\n\n<!-- prettier-ignore -->\n```text\nout\n```\n\n\
+             <!-- endsnapshot -->\n"
+        )
+    };
+    let guide = format!(
+        "# Guide\n\n{}\n{}\n````markdown\n{}````\n",
+        block("claimed"),
+        block("unclaimed"),
+        block("shown")
+    );
+    let test = "#[test]\nfn shows() {\n    guide::assert_snapshot(\"docs/guide.md\", \"claimed\", \"out\");\n}\n";
+    check(
+        &[
+            ("docs/guide.md", guide, Tracked),
+            ("tests/it.rs", test.to_owned(), Tracked),
+        ],
+        tidy,
+        &expect![[
+            r#"docs/guide.md:12: no test asserts snapshot `unclaimed`, as no Rust file spells "unclaimed": pass that name to `guide::assert_snapshot` in the test whose output the block shows, or remove the block"#
+        ]],
     );
 }
 
@@ -410,9 +520,9 @@ fn figures() {
     let bad = "<svg>\n<style>@font-face{}</style>\n<script>run()</script>\n\
                <image href=\"x.png\"/><text class=\"code\">Gone::prepare</text>\n</svg>\n"
         .to_owned();
-    let map = "# Architecture\n\n![The machines.](docs/figures/good.svg) beside\n\
-               ![](docs/figures/bad.svg), ![A chart.](docs/chart.png) and\n\
-               ![A gone one.](docs/figures/gone.svg), with `#![no_std]` and `expect![[\"\"]]`.\n"
+    let map = "# Architecture\n\n![The machines.](figures/good.svg) beside\n\
+               ![](figures/bad.svg), ![A chart.](chart.png) and\n\
+               ![A gone one.](figures/gone.svg), with `#![no_std]` and `expect![[\"\"]]`.\n"
         .to_owned();
     let guide = "![Again.](../figures/good.svg) and ![Out.](../../../good.svg) and \
                  ![Far.](https://example.com/a.svg)\n\
@@ -425,7 +535,7 @@ fn figures() {
     let manifest = "[package]\nname = \"a-crate\"\n\n[[bin]]\nname = \"a-bin\"\n".to_owned();
     check(
         &[
-            ("ARCHITECTURE.md", map, Tracked),
+            ("docs/architecture.md", map, Tracked),
             ("docs/dev/guide.md", guide, Tracked),
             ("docs/figures/good.svg", good, Tracked),
             ("docs/figures/bad.svg", bad, Tracked),
@@ -445,9 +555,12 @@ fn figures() {
         ],
         tidy,
         &expect![[r#"
-            ARCHITECTURE.md:4:1: an image of `docs/figures/bad.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
-            ARCHITECTURE.md:4:28: an image of `docs/chart.png`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
-            ARCHITECTURE.md:5:1: an image of `docs/figures/gone.svg`, which isn't in the repository: embed a figure that is, or remove the image
+            docs/architecture.md:4:35: a link to `chart.png`, but Git tracks no `docs/chart.png`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/architecture.md:5:16: a link to `figures/gone.svg`, but Git tracks no `docs/figures/gone.svg`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/dev/guide.md:1:44: a link to `../../../good.svg`, which isn't a path from this document to a file of the repository: write one relative to this document
+            docs/dev/guide.md:2:123: a link to `../chart.png`, but Git tracks no `docs/chart.png`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/architecture.md:4:1: an image of `figures/bad.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
+            docs/architecture.md:4:23: an image of `chart.png`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
             docs/dev/guide.md:1:36: an image of `../../../good.svg`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
             docs/dev/guide.md:1:67: an image of `https://example.com/a.svg`, which isn't an SVG in `docs/figures/`: draw it as one there, and embed that
             docs/dev/guide.md:2:81: an image of `../figures/good.svg` has no alt text: say in it what the figure shows, for a reader who can't see it
@@ -514,9 +627,19 @@ fn links() {
 #[test]
 fn retired_words() {
     use Standing::{Ignored, Tracked, Untracked};
-    let settings = "[retired]\n\
-                    gizmo = { use = \"widget\", except = [\"vendor/\", \"docs/theirs.md\"] }\n\
-                    doohickey = { use = \"gadget\", except = [\"docs/gone.md\"] }\n";
+    use tidy::retired::Retired;
+    let rules = [
+        Retired {
+            word: "gizmo",
+            replacement: "widget",
+            exceptions: &["vendor/", "docs/theirs.md"],
+        },
+        Retired {
+            word: "doohickey",
+            replacement: "gadget",
+            exceptions: &["docs/gone.md"],
+        },
+    ];
     let code = "// A Gizmo, two gizmos.\n\
                 fn gizmo_count() {}\n\
                 struct GizmoSet;\n\
@@ -525,7 +648,7 @@ fn retired_words() {
     let file = |path, text: &str, standing| (path, text.to_owned(), standing);
     check(
         &[
-            file(".config/tidy.toml", settings, Tracked),
+            file("xtask/src/tidy/retired_words.rs", "// A gizmo.\n", Tracked),
             file("src/lib.rs", code, Tracked),
             file(
                 "docs/guide.md",
@@ -538,15 +661,19 @@ fn retired_words() {
             file("ignored/lib.rs", "// A gizmo.\n", Ignored),
             file("Cargo.toml", "# A gizmo.\n", Tracked),
         ],
-        tidy,
+        |repo| {
+            crate::tidy_repository::check(repo, &[], &rules)
+                .unwrap_err()
+                .to_string()
+        },
         &expect![[r#"
-            docs/guide.md:1:7: `gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            src/lib.rs:1:6: `Gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            src/lib.rs:1:17: `gizmos` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            src/lib.rs:2:4: `gizmo_count` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            src/lib.rs:3:8: `GizmoSet` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            src/lib.rs:4:21: `gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in .config/tidy.toml where the word is another project's
-            .config/tidy.toml: `docs/gone.md`, an exception for `doohickey`, holds no such word: take it off the list"#]],
+            docs/guide.md:1:7: `gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            src/lib.rs:1:6: `Gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            src/lib.rs:1:17: `gizmos` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            src/lib.rs:2:4: `gizmo_count` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            src/lib.rs:3:8: `GizmoSet` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            src/lib.rs:4:21: `gizmo` holds the retired word `gizmo`: write `widget`, as docs/glossary.md does, or list the file as an exception in xtask/src/tidy/retired_words.rs where the word is another project's
+            xtask/src/tidy/retired_words.rs: `docs/gone.md`, an exception for `doohickey`, holds no such word: take it off the list"#]],
     );
 }
 
@@ -615,25 +742,21 @@ fn test_data() {
 
 #[test]
 fn ceilings() {
-    use Standing::{Deleted, Tracked, Untracked};
+    use Standing::Tracked;
     let rust = |count| lines("fn f() {}", count);
-    let words = |count: usize| lines("A\tword.", count / 2) + &"More.\n".repeat(count % 2);
-    let ceilings = "[long_files]\n\
-                    \"src/grown.rs\" = 1001\n\
-                    \"src/held.rs\" = 1001\n\
-                    \"src/shrunk.rs\" = 1002\n\
-                    \"src/split.rs\" = 1001\n\
-                    \"src/gone.rs\" = 1001\n\
-                    [words]\n\
-                    \"docs/grown.md\" = 1501\n\
-                    \"docs/held.md\" = 1501\n\
-                    \"docs/shrunk.md\" = 1502\n\
-                    \"docs/split.md\" = 1501\n\
-                    \"docs/deleted.md\" = 1501\n";
+    let ceilings = [
+        ("src/grown.rs", 1001),
+        ("src/held.rs", 1001),
+        ("src/shrunk.rs", 1002),
+        ("src/split.rs", 1001),
+        ("src/below.rs", 999),
+        ("src/gone.rs", 1001),
+        ("src/held.rs", 1001),
+    ];
     check(
         &[
-            (".config/tidy.toml", ceilings.to_owned(), Tracked),
             ("src/at_cap.rs", rust(1000), Tracked),
+            ("src/below.rs", rust(1000), Tracked),
             ("src/long.rs", rust(1001), Tracked),
             ("src/page/long.js", lines("f();", 1001), Tracked),
             ("crates/a/tests/it/long.rs", rust(1001), Tracked),
@@ -642,222 +765,70 @@ fn ceilings() {
             ("src/held.rs", rust(1001), Tracked),
             ("src/shrunk.rs", rust(1001), Tracked),
             ("src/split.rs", rust(1000), Tracked),
-            ("docs/at_cap.md", words(1500), Tracked),
-            ("docs/long.md", words(1501), Tracked),
-            ("docs/grown.md", words(1502), Tracked),
-            ("docs/held.md", words(1501), Tracked),
-            ("docs/shrunk.md", words(1501), Tracked),
-            ("docs/split.md", words(1500), Tracked),
-            ("docs/deleted.md", words(1501), Deleted),
-            ("notes.md", words(1501), Untracked),
-            (
-                "crates/lang/tests/conformance/suite/README.md",
-                words(1501),
-                Tracked,
-            ),
         ],
-        tidy,
+        |repo| tidy_with_ceilings(repo, &ceilings),
         &expect![[r#"
-            src/grown.rs: the file has 1002 lines, over the cap of 1000 and its ceiling of 1001 in .config/tidy.toml, which only goes down: put what is new in a module of its own, or split the file into modules that each hold one thing, in a pull request that only moves code
+            xtask/tests/it/tidy_repository/ceilings.rs: duplicate source file ceiling for `src/held.rs`: keep one entry
+            src/below.rs: the file has 1000 lines, within the cap of 1000: take it off xtask/tests/it/tidy_repository/ceilings.rs
+            src/grown.rs: the file has 1002 lines, over the cap of 1000 and its ceiling of 1001 in xtask/tests/it/tidy_repository/ceilings.rs, which only goes down: put what is new in a module of its own, or split the file into modules that each hold one thing, in a pull request that only moves code
             src/long.rs: the file has 1001 lines, over the cap of 1000: put what is new in a module of its own, or split the file into modules that each hold one thing, in a pull request that only moves code
             src/page/long.js: the file has 1001 lines, over the cap of 1000: put what is new in a module of its own, or split the file into modules that each hold one thing, in a pull request that only moves code
-            src/shrunk.rs: the file has 1001 lines, under its ceiling of 1002 in .config/tidy.toml: lower the ceiling to 1001
-            src/split.rs: the file has 1000 lines, within the cap of 1000: take it off .config/tidy.toml
-            .config/tidy.toml: `src/gone.rs` isn't a source file of the repository: take it off the list
-            docs/grown.md: the file has 1502 words, over the cap of 1500 and its ceiling of 1501 in .config/tidy.toml, which only goes down: shorten it, moving each fact to the help or the code it describes
-            docs/long.md: the file has 1501 words, over the cap of 1500: shorten it, moving each fact to the help or the code it describes
-            docs/shrunk.md: the file has 1501 words, under its ceiling of 1502 in .config/tidy.toml: lower the ceiling to 1501
-            docs/split.md: the file has 1500 words, within the cap of 1500: take it off .config/tidy.toml
-            .config/tidy.toml: `docs/deleted.md` isn't a Markdown document of the repository: take it off the list"#]],
+            src/shrunk.rs: the file has 1001 lines, under its ceiling of 1002 in xtask/tests/it/tidy_repository/ceilings.rs: lower the ceiling to 1001
+            src/split.rs: the file has 1000 lines, within the cap of 1000: take it off xtask/tests/it/tidy_repository/ceilings.rs
+            xtask/tests/it/tidy_repository/ceilings.rs: `src/gone.rs` isn't a source file of the repository: take it off the list"#]],
     );
 }
 
 #[test]
-fn sentences() {
+fn markdown_paths() {
+    use std::os::unix::fs::symlink;
+
     use Standing::Tracked;
-    // A sentence of `count` words.
-    let long = |count: usize| format!("A{}.", " word".repeat(count - 1));
-    let guide = [
-        format!("# {}", long(30)),
-        String::new(),
-        format!("{} {}", long(25), long(26)),
-        "Wrapped across".to_owned(),
-        format!("lines, {}", long(23)),
-        format!(
-            "Stops in 1.6.3, docs/dev/a.md, e.g. a word, end nothing: {}",
-            long(17)
-        ),
-        format!("(An aside.) **Bold.** #2, `a code span` and {}", long(23)),
-        format!(
-            "[Two words](https://example.com/a) and ![alt text](figures/a.svg) {}",
-            long(23)
-        ),
-        "A `;` in code is none, and so is [a link](https://example.com/a;b).".to_owned(),
-        "One; in prose.".to_owned(),
-        "Before a list, a paragraph ends in one;".to_owned(),
-        "- an item that ends in a semicolon;".to_owned(),
-        format!("- An item ends the sentence{}", " word".repeat(21)),
-        "1. a numbered item; with one inside".to_owned(),
-        String::new(),
-        format!("> {}", long(25)),
-        format!("> {}", long(26)),
-        String::new(),
-        format!("| {} |", long(30)),
-        "```text".to_owned(),
-        long(30),
-        "```".to_owned(),
-        String::new(),
-        format!("    {}", long(30)),
-        String::new(),
-        format!("<p>\n{}\n</p>", long(30)),
-    ];
-    let ceilings = "[sentences]\n\"docs/over.md\" = 1\n\"docs/under.md\" = 2\n";
-    let svg = "<svg><title>A</title><desc>A.</desc></svg>\n".to_owned();
-    let file = |path, text| (path, text, Tracked);
     check(
         &[
-            file(".config/tidy.toml", ceilings.to_owned()),
-            file("docs/guide.md", guide.join("\n")),
-            file("docs/figures/a.svg", svg),
-            file("docs/over.md", format!("{}\n{}\n", long(26), long(27))),
-            file("docs/under.md", format!("{}\n", long(26))),
-        ],
-        tidy,
-        &expect![[r#"
-            docs/guide.md: the file has 10 sentences to split, over the cap of 0: split each that a line below names
-            docs/guide.md:3: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:4: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:6: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:7: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:8: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:10: a sentence chains clauses with a semicolon: make each a sentence, or each part an item of a list
-            docs/guide.md:11: a sentence chains clauses with a semicolon: make each a sentence, or each part an item of a list
-            docs/guide.md:13: a sentence of 26 words, over the cap of 25: split it
-            docs/guide.md:14: a sentence chains clauses with a semicolon: make each a sentence, or each part an item of a list
-            docs/guide.md:17: a sentence of 26 words, over the cap of 25: split it
-            docs/over.md: the file has 2 sentences to split, over the cap of 0 and its ceiling of 1 in .config/tidy.toml, which only goes down: split each that a line below names
-            docs/over.md:1: a sentence of 26 words, over the cap of 25: split it
-            docs/over.md:2: a sentence of 27 words, over the cap of 25: split it
-            docs/under.md: the file has 1 sentence to split, under its ceiling of 2 in .config/tidy.toml: lower the ceiling to 1"#]],
-    );
-}
-
-#[test]
-fn comment_sentences() {
-    // A sentence of `count` words, and `count` words without a stop.
-    let long = |count: usize| format!("A{}.", " a".repeat(count - 1));
-    let words = |count: usize| format!("A{}", " a".repeat(count - 1));
-    let rust = [
-        format!("//! {}", words(20)),
-        format!("//! {}", long(6)),
-        String::new(),
-        "/// A doc.".to_owned(),
-        "///".to_owned(),
-        "/// ```".to_owned(),
-        format!("/// {}", long(30)),
-        "/// ```".to_owned(),
-        format!("// {}", words(15)),
-        format!("/// {}", long(15)),
-        "fn f() {".to_owned(),
-        "    // A why.".to_owned(),
-        "    // One; two.".to_owned(),
-        format!("    let a = 1; // {}", words(15)),
-        format!("    // {}", long(15)),
-        format!("    let b = 2; // {}", long(26)),
-        "}".to_owned(),
-        format!("// {}", words(15)),
-        String::new(),
-        format!("// {}", long(15)),
-        format!("// {}, as a page says:", words(10)),
-        "// https://example.com/a".to_owned(),
-        format!("// {}", long(15)),
-    ];
-    let ceilings = "[sentences]\n\"src/invalid.rs\" = 1\n";
-    check(
-        &[
-            (".config/tidy.toml", ceilings.to_owned(), Standing::Tracked),
-            ("src/lib.rs", rust.join("\n"), Standing::Tracked),
-            ("src/invalid.rs", "fn f( {\n".to_owned(), Standing::Tracked),
-        ],
-        tidy,
-        &expect![[r#"
-            src/invalid.rs:1:7: the file is not valid Rust here, so it can't be checked: make it valid Rust
-            src/lib.rs: the file has 3 sentences to split, over the cap of 0: split each that a line below names
-            src/lib.rs:1: a sentence of 26 words, over the cap of 25: split it
-            src/lib.rs:13: a sentence chains clauses with a semicolon: make each a sentence, or each part an item of a list
-            src/lib.rs:16: a sentence of 26 words, over the cap of 25: split it"#]],
-    );
-}
-
-#[test]
-fn diff() {
-    use Standing::{Deleted, Ignored, Tracked, Untracked};
-    let again = "cargo xtask mutants --in-diff HEAD";
-    check(
-        &[
-            ("changed.rs", "fn f() {}\n".to_owned(), Tracked),
-            ("deleted.rs", "fn d() {}\n".to_owned(), Deleted),
-            ("new.rs", "fn g() {}\n".to_owned(), Untracked),
-            ("notes.txt", "Notes.\n".to_owned(), Untracked),
-            ("ignored/new.rs", "fn i() {}\n".to_owned(), Ignored),
+            ("doc.md", String::new(), Tracked),
+            ("linked/other.md", String::new(), Tracked),
+            ("replaced.md", String::new(), Tracked),
         ],
         |repo| {
-            write(repo.root, "changed.rs", "fn f() {\n    g();\n}\n");
-            let refused = diff::since(repo, "HEAD", &[], again).unwrap_err();
-            repo.git(["add", "--intent-to-add", "--", "new.rs"])
-                .unwrap();
-            let diff = diff::since(repo, "HEAD", &[], again).unwrap();
-            let below = diff::since(repo, "HEAD", &["changed.rs".into()], again).unwrap();
-            // Git's blob IDs, which name the contents the test wrote, stand masked, as cargo's
-            // tests mask hashes.
-            let masked = |diff: String| {
-                let lines = diff.lines().map(|line| {
-                    let Some(ids) = line.strip_prefix("index ") else {
-                        return format!("{line}\n");
-                    };
-                    let mode = ids.split_once(' ').map(|(_, mode)| format!(" {mode}"));
-                    format!("index [HASH]..[HASH]{}\n", mode.unwrap_or_default())
-                });
-                lines.collect::<String>()
-            };
-            let (diff, below) = (masked(diff), masked(below));
-            format!("{refused}\n{diff}below changed.rs:\n{below}")
+            fs::rename(repo.root.join("linked"), repo.root.join("target")).unwrap();
+            symlink("target", repo.root.join("linked")).unwrap();
+            fs::remove_file(repo.root.join("replaced.md")).unwrap();
+            write(repo.root, "replaced.md/untracked.md", "");
+            tidy::document_paths(repo).unwrap().join("\n")
         },
         &expect![[r#"
-            the diff would leave out untracked Rust files: add them to it with `git add --intent-to-add -- <repo>/new.rs`, then run `cargo xtask mutants --in-diff HEAD` again
-            diff --git a/changed.rs b/changed.rs
-            index [HASH]..[HASH] 100644
-            --- a/changed.rs
-            +++ b/changed.rs
-            @@ -1 +1,3 @@
-            -fn f() {}
-            +fn f() {
-            +    g();
-            +}
-            diff --git a/deleted.rs b/deleted.rs
-            deleted file mode 100644
-            index [HASH]..[HASH]
-            --- a/deleted.rs
-            +++ /dev/null
-            @@ -1 +0,0 @@
-            -fn d() {}
-            diff --git a/new.rs b/new.rs
-            new file mode 100644
-            index [HASH]..[HASH]
-            --- /dev/null
-            +++ b/new.rs
-            @@ -0,0 +1 @@
-            +fn g() {}
-            below changed.rs:
-            diff --git a/changed.rs b/changed.rs
-            index [HASH]..[HASH] 100644
-            --- a/changed.rs
-            +++ b/changed.rs
-            @@ -1 +1,3 @@
-            -fn f() {}
-            +fn f() {
-            +    g();
-            +}
-        "#]],
+            doc.md
+            docs/architecture.md"#]],
     );
+}
+
+#[test]
+fn prose() {
+    let scratch = TestDir::new();
+    let root = scratch.path();
+    let paths = ["draft.md", "notes.md"].map(|name| root.join(name));
+    let rule = &tidy::retired::RULES[0];
+    write(root, "draft.md", &format!("A {}.\n", rule.word));
+    // Split the URL so the repository's link check can scan this test.
+    write(
+        root,
+        "notes.md",
+        concat!("[A](https://github.com/o/r/", "blob/main/a.rs).\n"),
+    );
+    let error = tidy::prose::check(&paths).unwrap_err().to_string();
+    assert!(
+        error.contains(&format!(
+            "draft.md:1:3: `{0}` holds the retired word `{0}`",
+            rule.word
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("notes.md:1:5: a link to code at `main`"),
+        "{error}"
+    );
+
+    write(root, "draft.md", "One idea. Another.\n");
+    tidy::prose::check(&paths[..1]).unwrap();
 }

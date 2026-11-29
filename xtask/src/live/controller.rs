@@ -1,9 +1,4 @@
-//! `cargo xtask live controller`: a controller on this machine's Docker engine, made by
-//! `deploy/docker` with `HEAD`'s install, which a new client joins and runs `examples/smoke`
-//! through, and whose `sshd`, members' timer and `serve` keep its members apart. It needs no
-//! cloud and no model. Everything it makes on the engine is of one compose project of the
-//! checkout's own ([`project`]), which it removes as it ends, and as it starts, of a run that ended
-//! early.
+//! Runs `cargo xtask live controller` against a local Compose deployment built from the checkout.
 
 use std::fmt::Write as _;
 use std::fs::Permissions;
@@ -24,10 +19,8 @@ use super::{
 use crate::repo::STEP_TIMEOUT;
 use crate::{BUILD_TIMEOUT, MUSL, Result, ran, root, step, target_dir};
 
-/// The compose project of this checkout's controller, which names its container, its volumes and
-/// its image: `pumpkin-live-` and the name of the checkout's directory, so that the checks of two
-/// checkouts on one engine never remove each other's controller.
-// As compose names a project after its directory, kept to the characters a project's name takes:
+/// Names the project after the checkout directory so cleanup can target that checkout's resources.
+// As Compose names a project after its directory, kept to the characters a project's name takes:
 // https://github.com/compose-spec/compose-go/blob/a6c896cdf0d93008cf78ba1a61b9d72bf3a6e236/cli/options.go#L533-L539
 // https://github.com/compose-spec/compose-go/blob/a6c896cdf0d93008cf78ba1a61b9d72bf3a6e236/loader/loader.go#L699-L704
 fn project() -> String {
@@ -37,49 +30,25 @@ fn project() -> String {
     format!("pumpkin-live-{name}")
 }
 
-/// The service of `deploy/docker/compose.yaml`.
 const SERVICE: &str = "controller";
 
-/// The name of the controller, in its settings and in each client's configuration.
-const NAME: &str = "live";
+const NAME: &str = "lab";
 
-/// The member of the first client.
 const FIRST: &str = "first";
 
-/// The member of the second client, whose runs are not the first's.
 const OTHER: &str = "other";
 
 const LISTED_EVERY: Duration = Duration::from_secs(5);
 
-/// How long after the members' list changes the controller may still answer a key as before: the
-/// members' timer copies the list each minute, within its accuracy of 5 s, and the check asks again
-/// each `LISTED_EVERY`.
+/// Allows one minute for the members timer, five seconds of timer accuracy and one poll interval.
 const LISTED_BY: Duration = Duration::from_secs(60 + 5 + LISTED_EVERY.as_secs());
 
-/// How long the container's systemd has, from its start, to reach a manager that answers.
 const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
 
 const BOOT_POLL: Duration = Duration::from_secs(1);
 
-/// The controller's settings: the Docker engine in its container, and the members' list beside
-/// them in the directory that compose mounts.
-const SETTINGS: &str = r#"envelope = "1.1"
-
-[deployment]
-name = "live"
-members = "/etc/pumpkin/conf/members"
-
-[docker]
-context = "default"
-
-[providers.local.docker]
-"#;
-
-/// Makes the controller and joins it from a new home. Checks that it refuses runs that never fit
-/// it before building them. Runs the smoke through it, and checks that it keeps a second member
-/// from cancelling the first's run and refuses a key taken off its list. With `lost`, it loses a
-/// run instead, makes the controller's container anew, and checks that its boot reaped the run.
-/// Removes the controller on every path.
+/// Checks placement, smoke and member isolation on a fresh controller, or boot-time reaping with
+/// `lost`. Cleans up the Compose project before starting and after either check.
 pub(crate) fn controller(lost: bool) -> Result<()> {
     let again = if lost {
         "cargo xtask live controller --lost"
@@ -126,8 +95,6 @@ pub(crate) fn controller(lost: bool) -> Result<()> {
     }
 }
 
-/// The controller's compose project, `project`, from the copy of `deploy` in `dir`, whose `sshd`
-/// this machine reaches at loopback port `port`.
 struct Compose {
     project: String,
     dir: PathBuf,
@@ -145,8 +112,6 @@ impl Compose {
         docker
     }
 
-    /// What `args` print, which this captures, as the command's standard error goes to this
-    /// process's.
     fn run(&self, args: &[&str], bound: Duration) -> Result<String> {
         let how = Run::new(Bound::Within(bound), Echo::Line).stderr(Stream::Inherited);
         let how = how.named("docker compose");
@@ -154,16 +119,14 @@ impl Compose {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// What `args` print, run as root in the controller's container.
     fn exec(&self, args: &[&str]) -> Result<String> {
         self.run(&[&["exec", "-T", SERVICE], args].concat(), STEP_TIMEOUT)
     }
 
-    /// Removes the project, its volumes and its image.
     fn down(&self) -> Result<()> {
         let args = ["down", "--volumes", "--remove-orphans"];
         self.run(&args, STEP_TIMEOUT)?;
-        // Compose removes only the images it built.
+        // Remove the image separately because it was built outside Compose.
         let image = format!("{}-{SERVICE}", self.project);
         let mut listed = process::command("docker", Environment::Inherited);
         listed.args(["image", "ls", "--quiet", &image]);
@@ -176,7 +139,6 @@ impl Compose {
         ran(&mut removed, how()).map(drop)
     }
 
-    /// Waits until the controller's systemd has started every unit, and fails unless each did.
     fn booted(&self) -> Result<()> {
         let by = Deadline::after(BOOT_TIMEOUT);
         let state = loop {
@@ -190,8 +152,7 @@ impl Compose {
                 }
                 Err(_) => String::new(),
             };
-            // Before systemd has started its bus, `systemctl` reaches no manager, and prints no
-            // state.
+            // `systemctl` prints no state until the systemd bus is available.
             if !shown.is_empty() || by.remaining().is_none() {
                 break state;
             }
@@ -213,20 +174,21 @@ impl Compose {
     }
 }
 
-/// A loopback port that no socket holds now.
 fn free_port() -> Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(listener.local_addr()?.port())
 }
 
-/// Builds the controller's image with an install of `HEAD` in place of the release, and starts
-/// it, with its settings and an empty members' list, until its systemd has started every unit.
 fn made(compose: &Compose, scratch: &Path) -> Result<()> {
     let conf = compose.dir.join("conf");
     fs::create_dir_all(&conf)?;
-    // Readable by every user, as each job reads the settings as `pumpkin`, whatever the umask.
-    for (file, text) in [("settings.toml", SETTINGS), ("members", "")] {
-        fs::write(conf.join(file), text)?;
+    fs::copy(
+        compose.dir.join("settings.toml"),
+        conf.join("settings.toml"),
+    )?;
+    fs::write(conf.join("members"), "")?;
+    // Jobs read the configuration as `pumpkin`, even under a restrictive test umask.
+    for file in ["settings.toml", "members"] {
         fs::set_permissions(conf.join(file), Permissions::from_mode(0o644))?;
     }
     let install = scratch.join("install");
@@ -246,24 +208,19 @@ fn made(compose: &Compose, scratch: &Path) -> Result<()> {
     compose.booted()
 }
 
-/// A client in a home of its own, whose key the controller admits under `member`, and the task
-/// repository it runs from.
 struct Client {
     member: &'static str,
     home: PathBuf,
     repo: PathBuf,
 }
 
-/// What a `./pumpkin` command came to: whether it passed, and what it said on its standard error.
 struct Said {
     passed: bool,
     said: String,
 }
 
 impl Client {
-    /// Joins the controller as a new member does: its first command makes its key and is
-    /// refused, and once the key is in the members' list beside those of `listed`, the controller
-    /// admits it.
+    /// Verifies that a new client's key is refused before listing it and accepted after.
     fn join(
         compose: &Compose,
         repo: &Path,
@@ -300,12 +257,10 @@ impl Client {
         Ok(client)
     }
 
-    /// Waits until the controller admits this client's key, if `admitted`, or refuses it, which
-    /// the members' list now says, within `LISTED_BY`, and returns what `./pumpkin ls` said then.
     fn until(&self, admitted: bool) -> Result<String> {
         let by = Deadline::after(LISTED_BY);
         loop {
-            // An `ls` that starts within the bound counts, however long it takes.
+            // Poll once more even if the deadline has passed.
             let late = by.remaining().is_none();
             let Said { passed, said } = self.ls()?;
             let refused = !passed && said.contains("refused this machine's key");
@@ -331,20 +286,17 @@ impl Client {
         }
     }
 
-    /// The member's key, as its `key.pub` holds it.
     fn key(&self) -> Result<String> {
         let key = fs::read_to_string(self.home.join(".config/pumpkin/ssh/key.pub"))?;
         Ok(key.trim_end().to_owned())
     }
 
-    /// `./pumpkin` with `args`, a command and its arguments, of controller [`NAME`].
     fn pumpkin(&self, args: &[&str]) -> Command {
         let mut command = controlled(&self.repo, NAME, args);
         command.env("HOME", &self.home);
         command
     }
 
-    /// What `./pumpkin` with `args` came to.
     fn said(&self, args: &[&str]) -> Result<Said> {
         let how = Run::new(Bound::Within(PUMPKIN_TIMEOUT), Echo::Silent).named("./pumpkin");
         let output = match process::run(&mut self.pumpkin(args), how) {
@@ -362,7 +314,6 @@ impl Client {
     }
 }
 
-/// Writes the members' list of the controller in `compose`, a line for each of `clients`' keys.
 fn list(compose: &Compose, clients: &[&Client]) -> Result<()> {
     let mut lines = String::new();
     for client in clients {
@@ -370,17 +321,14 @@ fn list(compose: &Compose, clients: &[&Client]) -> Result<()> {
     }
     let members = compose.dir.join("conf/members");
     fs::write(&members, lines)?;
-    // Readable by every user, whatever the umask, as the admin is told to keep it.
     fs::set_permissions(members, Permissions::from_mode(0o644))?;
     Ok(())
 }
 
-/// Fails unless `other` can't cancel `client`'s run, which then still runs, and `client` can.
 fn apart(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
     let pumpkin = |args: &[&str]| client.pumpkin(args);
     let id = holding(&pumpkin, None)?;
     let Said { passed, said } = other.said(&["cancel", &id])?;
-    // The client's refusal, from the members that `serve` lists for the controller's jobs.
     let refusal = format!("run {id} on controller `{NAME}` is {}'s", client.member);
     let mut failed = Vec::new();
     if passed || !said.contains(&refusal) {
@@ -420,8 +368,6 @@ fn apart(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
     Err(format!("{}; its member's `ls` said: {listed}", failed.join("; ")).into())
 }
 
-/// Takes `client`'s key off the members' list, which keeps `other`'s, and fails unless the
-/// controller refuses it again within `LISTED_BY`.
 fn unlisted(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
     list(compose, &[other])?;
     client.until(false)?;
@@ -432,8 +378,6 @@ fn unlisted(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
     Ok(())
 }
 
-/// Runs the smoke through the controller, and fails unless every probe passed, every sandbox
-/// was deleted and no container of the run is left on the controller's engine.
 fn smoke(compose: &Compose, client: &Client) -> Result<()> {
     let run = client.pumpkin(&["run", "--wait", "smoke/task.star"]);
     let (id, status) = followed(run)?;
@@ -459,14 +403,11 @@ fn smoke(compose: &Compose, client: &Client) -> Result<()> {
     Err(failed.join("; ").into())
 }
 
-/// How long a run that never fits may take to be refused: its tree's upload, its job's start, and
-/// the job's connect of the Docker provider and placement of the roles, each a matter of seconds.
+/// Allows time for source upload, job startup and Docker placement before expecting a refusal.
 const REFUSED_BY: Duration = Duration::from_secs(30);
 
-/// Fails unless the controller refuses, within `REFUSED_BY` and before building anything, each of
-/// two variants of `examples/hello` that never fit its machine, though no other run holds a CPU:
-/// one whose agent needs a CPU more than the machine has, and one whose agent and counter, which
-/// run at once, each need over half of them.
+/// Checks refusal before any build when a single role or a pair of concurrent roles exceeds
+/// capacity.
 fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
     let online = compose.exec(&["getconf", "_NPROCESSORS_ONLN"])?;
     let cpus: u64 = (online.trim().parse())
@@ -494,7 +435,7 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
         let Said { passed, said } = client.said(&["run", "--wait", &entry])?;
         let took = asked.elapsed();
         let named = format!("controller `{NAME}`");
-        // The controller user's home holds the job's tree and configuration, which are no member's.
+        // Refusals should omit the controller's private job paths.
         let internal = said.contains("/home/pumpkin/");
         if passed
             || !said.contains(refusal)
@@ -535,9 +476,7 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
     Err(failed.join("; ").into())
 }
 
-/// Loses a run whose sandboxes are in use, by killing its job, makes the controller's container
-/// anew with its volumes, as an upgrade does, and fails unless its boot reaped the run: no
-/// container of it is left, and `wait` says that it failed as its driver ended without an outcome.
+/// Recreates the controller with existing volumes, as an upgrade would, to check boot-time reaping.
 fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
     let pumpkin = |args: &[&str]| client.pumpkin(args);
     let id = holding(&pumpkin, None)?;
@@ -578,7 +517,6 @@ fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
     Err(failed.join("; ").into())
 }
 
-/// The containers of run `id` on the controller's engine, running or not.
 fn left(compose: &Compose, id: &str) -> Result<Vec<String>> {
     let filter = format!("label=pumpkin.run={id}");
     let listed = compose.exec(&["docker", "ps", "--all", "--quiet", "--filter", &filter])?;

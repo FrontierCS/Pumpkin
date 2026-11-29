@@ -8,5 +8,4 @@ xtask = "run --package xtask --bin xtask --locked --"
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
 # Where pumpkin's tests find buildifier, the formatter of `.star` files.
 # xtask fetches the pinned build into the shared tool cache and links it here.
-# It sits outside `target/` so that cargo-mutants' copies of the tree include it.
 PUMPKIN_BUILDIFIER = { value = "bin/buildifier", relative = true }

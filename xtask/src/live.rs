@@ -1,10 +1,7 @@
-//! The checks of `cargo xtask live`, which reach a real environment: Docker, a controller on
-//! Docker that the check makes (`controller`), or a real provider through the controller that the
-//! configuration names.
+//! Live checks against Docker, a local controller on Docker, or a configured cloud controller.
 
 mod controller;
 mod record;
-mod sample;
 
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -16,7 +13,6 @@ use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run, Stream};
 
 pub(crate) use self::controller::controller;
-pub(crate) use self::sample::sample_driver;
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::settings::{Provider, Settings};
 use crate::{
@@ -24,20 +20,14 @@ use crate::{
     target_dir, tools, wait,
 };
 
-/// The bound of a `./pumpkin` command that xtask runs to its end. pumpkin bounds each of its own
-/// steps. This bound outlasts their sum: the start of a stopped controller (10 min), the
-/// reconnects after it, and the send of the build and the task.
+/// Allows a stopped controller to start (up to ten minutes), plus reconnects and uploads.
 const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
 
-/// How many lines the smoke's probe prints for each sandbox, each of which must say `ok`.
+/// Keep in sync with the probes in `examples/smoke`.
 const CHECKS_PER_SANDBOX: usize = 6;
 
-/// The Modal provider's helper, from the repository's root. Its header, inline script metadata,
-/// pins the Modal SDK that the check of a run's sandboxes there uses too.
 const MODAL_HELPER: &str = "providers/modal/helper/pumpkin-modal.py";
 
-/// Prints the id of each sandbox on Modal that carries the tag of run `sys.argv[1]` in Pumpkin's
-/// app, as the provider's helper finds a run's sandboxes, and nothing if there is no app.
 const MODAL_LIST: &str = r#"
 import sys
 import modal
@@ -50,12 +40,24 @@ for sandbox in modal.Sandbox.list(app_id=app.app_id, tags={"pumpkin-run": sys.ar
     print(sandbox.object_id)
 "#;
 
-/// Runs the tests that need a Docker engine, with the static `sandboxd` they run in a sandbox.
 pub(crate) fn docker() -> Result<()> {
+    let mut test = docker_tests()?;
+    test.env_remove("UPDATE_EXPECT");
+    let how = step(BUILD_TIMEOUT).named("cargo nextest run");
+    match process::run(&mut test, how) {
+        Ok(_) => Ok(()),
+        Err(failure @ Failure::Exited { .. }) => {
+            Err(format!("{failure}, and run `cargo xtask live docker` again").into())
+        }
+        Err(failure) => Err(failure.to_string().into()),
+    }
+}
+
+/// Builds the command shared by Docker checks and snapshot updates.
+pub(crate) fn docker_tests() -> Result<Command> {
     star::link()?;
     let built = sandboxd()?;
-    // A sandbox runs under its role's UID. Give it the installed mode even when the
-    // contributor's umask makes Cargo's own artifacts executable only by their owner.
+    // Roles run under their own UIDs, so they need execute permission regardless of the umask.
     let install = root().join("bin/live");
     fs::create_dir_all(&install).context(format_args!("making {} failed", install.display()))?;
     let sandboxd = install::File::Sandboxd.name();
@@ -78,31 +80,17 @@ pub(crate) fn docker() -> Result<()> {
     ];
     let mut test = subcommand(tools::NEXTEST, &test)?;
     test
-        // These poison the variables the Docker provider must ignore: passed on to `docker`, they
-        // would steer it to an engine that doesn't exist, or to TLS without certificates, so the
-        // Docker tests fail unless the provider clears `docker`'s environment.
+        // Invalid Docker settings make the tests fail if the provider inherits them.
         .env("DOCKER_HOST", "unix:///nonexistent/pumpkin-poison.sock")
         .env("DOCKER_CONTEXT", "pumpkin-poison-no-such-context")
         .env("DOCKER_TLS_VERIFY", "1")
-        .env("PUMPKIN_SANDBOXD", &sandboxd)
-        .env_remove("UPDATE_EXPECT");
-    let how = step(BUILD_TIMEOUT).named("cargo nextest run");
-    match process::run(&mut test, how) {
-        Ok(_) => Ok(()),
-        Err(failure @ Failure::Exited { .. }) => {
-            Err(format!("{failure}, and run `cargo xtask live docker` again").into())
-        }
-        Err(failure) => Err(failure.to_string().into()),
-    }
+        .env("PUMPKIN_SANDBOXD", sandboxd);
+    Ok(test)
 }
 
-/// Runs `examples/smoke` at `HEAD` on `provider` through the controller, and fails unless every
-/// probe passed, every sandbox was deleted and nothing of the run is left on the provider. On
-/// Modal, it then runs `examples/companions` and `examples/assets` likewise. Each of those fails
-/// too unless each fact that its result names holds. It first runs `pumpkin-admin check` on the
-/// controller's deployment, and fails if that finds a problem. With `lost`, it loses a smoke run
-/// instead, and checks that its sandboxes end by themselves and that a reap removes the rest.
-/// `again` names the command that repeats it.
+/// Checks the deployment, then runs smoke and checks for leaked resources. Modal also runs
+/// the companions and assets examples. With `lost`, kills the smoke job to verify that its
+/// sandboxes expire on their own and `reap` clears the remaining resources.
 pub(crate) fn smoke(provider: Provider, gpu_model: Option<&str>, lost: bool) -> Result<()> {
     let again = match provider {
         Provider::Ec2 => "cargo xtask live ec2",
@@ -143,7 +131,6 @@ pub(crate) fn smoke(provider: Provider, gpu_model: Option<&str>, lost: bool) -> 
     })?;
     if settings.modal.is_some() {
         let mut run = controlled(&repo, &settings.name, &["run", "--wait"]);
-        // With the example's defaults, which start every companion within a class's startup.
         run.arg("companions/task.star");
         eprintln!("xtask: running examples/companions at {commit} through the controller");
         let companioned = verified(&settings, &repo, run, companioned);
@@ -173,9 +160,7 @@ pub(crate) fn smoke(provider: Provider, gpu_model: Option<&str>, lost: bool) -> 
     Err(format!("{}: fix it, and run `{again}` again", failed.join("; ")).into())
 }
 
-/// Follows `run`, a `./pumpkin run --wait`, to its end, and returns what is wrong with the run.
-/// That is its failure, what `check` finds wrong in its record, and what of it is left on the
-/// providers. It cancels a run that left something.
+/// Reports command, record and provider failures. Attempts cancellation if resources remain.
 fn verified(
     settings: &Settings,
     repo: &Path,
@@ -209,12 +194,9 @@ fn verified(
     Ok(failed)
 }
 
-/// The longest a lost smoke run's sandboxes may take to end by themselves, from when its job is
-/// killed, after the run's start.
-// The run's hard end is at most 94 minutes after its start: three of an EC2 sandbox's startups (29
-// minutes each, the agent's twice and the final call's target's), the agent's deadline, which the
-// check sets to 2, and the final call's timeout, 5. Then an EC2 timer fires within 2 minutes, as it
-// is set for the minute after, and an instance takes up to 10 to be terminated.
+/// Maximum wait after killing a smoke job. Its hard deadline allows 94 minutes from launch
+/// (three 29-minute EC2 startups, a two-minute agent deadline and a five-minute final call).
+/// Allow two more minutes for the EC2 timer and ten for instance termination.
 const LOST_BY: Duration = Duration::from_mins(94 + 2 + 10);
 
 const LOST_EVERY: Duration = Duration::from_mins(1);
@@ -262,8 +244,7 @@ fn lost(settings: &Settings, repo: &Path, again: &str) -> Result<()> {
     };
     let said = String::from_utf8_lossy(&reaped.stderr);
     eprint!("{said}");
-    // `reap` reaps every run on the controller, and fails if any one can't be reaped: only a
-    // failure that names other runs alone isn't this check's.
+    // A controller-wide reap can fail on unrelated runs.
     let failed = !reaped.status.success() && !wait::others_failed(&said, &id);
     let left = left(settings, &id)?;
     println!(
@@ -281,11 +262,8 @@ fn lost(settings: &Settings, repo: &Path, again: &str) -> Result<()> {
     Err(format!("the reap of lost run {id} failed, or left something, as said above: fix it, and run `{again} --lost` again").into())
 }
 
-/// Starts a smoke run with `pumpkin`, which makes a `./pumpkin` command of its arguments, whose
-/// agent holds a lease of each grant, with a GPU runner of `gpu_model` if given, and returns its id
-/// once they are ready.
+/// Returns the smoke run ID once it holds all its leases, so a lost-run check kills an active job.
 fn holding(pumpkin: &dyn Fn(&[&str]) -> Command, gpu_model: Option<&str>) -> Result<String> {
-    // The agent holds a lease of each grant, so that the run is lost with its sandboxes in use.
     let mut args = vec!["run", "--arg", "hold=true", "--arg", "deadline_seconds=120"];
     let gpu = gpu_model.map(|model| format!("gpu_model={model}"));
     if let Some(gpu) = &gpu {
@@ -307,8 +285,7 @@ fn holding(pumpkin: &dyn Fn(&[&str]) -> Command, gpu_model: Option<&str>) -> Res
     Ok(id)
 }
 
-/// Waits until no sandbox of run `id` is left, looking every `LOST_EVERY`, and returns what else of
-/// it the providers hold, its schedules. Fails if a sandbox is left `LOST_BY` after `killed`.
+/// Waits for the run's sandboxes to expire and returns any remaining schedules.
 fn ended_by_themselves(
     settings: &Settings,
     repo: &Path,
@@ -341,8 +318,6 @@ fn ended_by_themselves(
     }
 }
 
-/// Follows `wait`, a `./pumpkin wait` of run `id`, until it has said that `leases` leases are
-/// ready, and stops it.
 fn held(mut wait: Command, id: &str, leases: usize) -> Result<()> {
     let (mut wait, stderr) = started(&mut wait)?;
     let mut ready = 0;
@@ -367,21 +342,17 @@ fn held(mut wait: Command, id: &str, leases: usize) -> Result<()> {
     Ok(())
 }
 
-/// Kills the unit of job `id` on the controller at `host` and `port`, 22 if `None`, to leave a lost
-/// run, with the key and the host key pinned as `alias` of the client whose home is `home`.
 fn kill_job(home: &Path, host: &str, port: Option<u16>, alias: &str, id: &str) -> Result<()> {
     let kill = format!("systemctl --user kill --signal=KILL pumpkin-job-{id}");
     let mut ssh = ssh(home, port, alias);
     ssh.arg(format!("pumpkin@{host}")).arg(&kill);
-    // Its output captured, as `ssh` makes its standard streams non-blocking, and leaves them so
-    // when killed at the bound or ended by a fatal error.
+    // Capture output to keep SSH from leaving inherited streams nonblocking if it is killed.
     let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Line).named("ssh");
     process::run(&mut ssh, how).map_err(|failure| failure.to_string())?;
     Ok(())
 }
 
-/// An `ssh` to a controller at `port`, 22 if `None`. Its key and host key are those that the
-/// client whose home is `home` pins as `alias`. Its destination and command follow.
+/// Prepares SSH with Pumpkin's pinned keys. The caller supplies the destination and command.
 fn ssh(home: &Path, port: Option<u16>, alias: &str) -> Command {
     let kept = home.join(".config/pumpkin/ssh");
     let known_hosts = format!("UserKnownHostsFile={}", kept.join("known_hosts").display());
@@ -406,8 +377,7 @@ fn ssh(home: &Path, port: Option<u16>, alias: &str) -> Command {
     ssh
 }
 
-/// Fails, saying what to give, unless the credentials that the smoke's checks use reach AWS,
-/// `EventBridge` Scheduler's list of schedules and, for Modal, the profile's workspace.
+/// Checks provider and scheduler credentials before spending time on a live run.
 fn reached(settings: &Settings) -> Result<()> {
     let credentials = "give `aws` the credentials of the controller's account, as `aws \
                        configure` does, and run this again";
@@ -415,7 +385,6 @@ fn reached(settings: &Settings) -> Result<()> {
         &mut aws(settings, &["sts", "get-caller-identity"]),
         Some(credentials),
     )?;
-    // Credentials that can't list schedules are refused here, before a run, not at its end.
     let policy = "grant these credentials `scheduler:ListSchedules` on `*`, as the policy that \
                   deploy/aws outputs as `contributor_policy_arn` does, and run this again";
     schedules(settings, "no-such-run", Some(policy))?;
@@ -432,8 +401,6 @@ fn reached(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// The message of `failure`. If `expected` is given and the command exited with a status other
-/// than 0, the message says to do `expected`. It then leaves out what the failure says to fix.
 fn refused(failure: &Failure, expected: Option<&str>) -> String {
     match (failure, expected) {
         (Failure::Exited { name, output, .. }, Some(expected)) => {
@@ -449,9 +416,6 @@ fn refused(failure: &Failure, expected: Option<&str>) -> String {
     }
 }
 
-/// Runs `pumpkin-admin check` from the install in `repo` on the controller's deployment, with the
-/// settings in the SSM parameter that `deploy/aws` names after the controller. Fails if the check
-/// finds a problem. The error names `again`, the command that repeats the live run.
 fn checked_deployment(settings: &Settings, repo: &Path, again: &str) -> Result<()> {
     let name = format!("/pumpkin-{}/settings", settings.name);
     let parameter = listed(
@@ -480,7 +444,7 @@ fn checked_deployment(settings: &Settings, repo: &Path, again: &str) -> Result<(
     }
 }
 
-/// The commit that a live run builds and tests, `HEAD`. Fails if a tracked file differs from it.
+/// Rejects tracked changes because the live run is reported and reproduced by commit.
 fn head_commit() -> Result<String> {
     let repo = Repo { root: root() };
     let commit = repo.git(["rev-parse", "HEAD"])?;
@@ -495,9 +459,7 @@ fn head_commit() -> Result<String> {
     Ok(commit)
 }
 
-/// The task repository that the smoke runs in, `dir` in cargo's target directory, which keeps its
-/// `.git` and `.pumpkin` from one live run to the next. The executable is installed from this
-/// checkout so an unpublished change can be exercised.
+/// Preserves `.git` and `.pumpkin` between runs while supplying fresh examples and a local build.
 fn task_repository(dir: &str) -> Result<PathBuf> {
     let repo = target_dir()?.join(dir);
     let made =
@@ -506,7 +468,7 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
     if !repo.join(".git").exists() {
         Repo { root: &repo }.git(["init", "--quiet"])?;
     }
-    // The last run's copy goes, so that no file that `examples` has since lost is left behind.
+    // Clear the previous copy in case an example was removed.
     let read = |error: std::io::Error| format!("reading {} failed: {error}", repo.display());
     for entry in fs::read_dir(&repo).map_err(read)? {
         let entry = entry.map_err(read)?;
@@ -538,8 +500,6 @@ fn pumpkin(repo: &Path) -> Command {
     command
 }
 
-/// `./pumpkin` in `repo` with `args`, a command and its arguments, of controller `name`, which
-/// `--controller` names after the command.
 fn controlled(repo: &Path, name: &str, args: &[&str]) -> Command {
     let mut command = pumpkin(repo);
     if let Some((first, rest)) = args.split_first() {
@@ -565,8 +525,6 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs `run`, echoing what it says, and returns the status it ends with and the id of the run it
-/// started, which its first words name.
 fn followed(mut run: Command) -> Result<(String, ExitStatus)> {
     let (mut child, stderr) = started(&mut run)?;
     let mut id = None;
@@ -594,8 +552,6 @@ fn followed(mut run: Command) -> Result<(String, ExitStatus)> {
     }
 }
 
-/// Starts `pumpkin`, a `./pumpkin` command that the caller follows. It returns the child and the
-/// pipe of its standard error.
 fn started(pumpkin: &mut Command) -> Result<(Child, ChildStderr)> {
     let mut child = process::spawn(pumpkin, Stdio::inherit(), Stdio::inherit(), Stdio::piped())?;
     let Some(stderr) = child.stderr.take() else {
@@ -604,13 +560,10 @@ fn started(pumpkin: &mut Command) -> Result<(Child, ChildStderr)> {
     Ok((child, stderr))
 }
 
-/// What is wrong in the record of a live run at `record`. That is a run that didn't finish, what
-/// `result` finds wrong in its result's values, and a sandbox that isn't deleted. Each live run is
-/// a controller's job, so a record of what the driver used that names no job's unit, or another, is
-/// wrong too. It prints what the driver used.
+/// Checks controller job identity, result validity and sandbox deletion.
 fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<String>) -> Vec<String> {
     let mut failed = Vec::new();
-    // An outcome that can't be read still leaves the sandboxes to check.
+    // Check sandbox records even when the outcome is unreadable.
     let outcome = read(&record.join("outcome.json")).unwrap_or_else(|error| {
         failed.push(error);
         serde_json::Value::Null
@@ -660,8 +613,6 @@ fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<Strin
     failed
 }
 
-/// What is wrong in `values`, the result of a smoke run: a probe that failed or is missing. It
-/// prints each probe's line. `gpu` is whether the run has a GPU runner.
 fn probed(values: &[serde_json::Value], gpu: bool) -> Vec<String> {
     let detail = (values.iter())
         .find(|value| value["name"] == "detail")
@@ -687,9 +638,6 @@ fn probed(values: &[serde_json::Value], gpu: bool) -> Vec<String> {
     failed
 }
 
-/// What is wrong in the record of a run of `examples/companions` at `record`. That is what
-/// [`checked`] finds, a fact that its result says doesn't hold, and a create whose phases are
-/// wrong. It prints the result.
 fn companioned(record: &Path) -> Vec<String> {
     let mut failed = checked(record, |values| {
         let shown: Vec<String> = (values.iter())
@@ -715,8 +663,6 @@ fn companioned(record: &Path) -> Vec<String> {
     failed
 }
 
-/// What is wrong in the record of a run of `examples/assets` at `record`. It prints the result and
-/// each publish.
 fn mounted(record: &Path) -> Vec<String> {
     let mut failed = checked(record, |values| {
         let shown: Vec<String> = (values.iter())
@@ -755,7 +701,6 @@ fn mounted(record: &Path) -> Vec<String> {
     failed
 }
 
-/// The lines of the log of the run at `record`, each parsed.
 fn logged(record: &Path) -> std::result::Result<Vec<serde_json::Value>, String> {
     let path = record.join("log.jsonl");
     let log = fs::read_to_string(&path)
@@ -764,14 +709,12 @@ fn logged(record: &Path) -> std::result::Result<Vec<serde_json::Value>, String> 
     Ok(lines.flatten().collect())
 }
 
-/// The JSON of the file at `path`.
 fn read(path: &Path) -> std::result::Result<serde_json::Value, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("reading {} failed: {error}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| format!("{} isn't JSON: {error}", path.display()))
 }
 
-/// What of run `id` the providers still hold: an instance not terminated, a schedule, a sandbox.
 fn left(settings: &Settings, id: &str) -> Result<Vec<String>> {
     let mut left = Vec::new();
     let filter = format!("Name=tag:pumpkin:run,Values={id}");
@@ -811,8 +754,6 @@ fn left(settings: &Settings, id: &str) -> Result<Vec<String>> {
     Ok(left)
 }
 
-/// The schedules of `EventBridge` Scheduler whose names start with `id`, each as
-/// `schedule <group>/<name>`.
 fn schedules(settings: &Settings, id: &str, expected: Option<&str>) -> Result<Vec<String>> {
     let list = ["scheduler", "list-schedules", "--name-prefix", id];
     let listed = listed(&mut aws(settings, &list), expected)?;
@@ -823,8 +764,7 @@ fn schedules(settings: &Settings, id: &str, expected: Option<&str>) -> Result<Ve
     Ok(named.collect())
 }
 
-/// An `aws` with `args`, in the controller's region, which prints JSON.
-// Its global options follow the command, so that a failure names the command.
+// Put global options last so failure messages lead with the AWS command.
 fn aws(settings: &Settings, args: &[&str]) -> Command {
     let mut aws = process::command("aws", Environment::Inherited);
     aws.args(args).args([
@@ -837,7 +777,6 @@ fn aws(settings: &Settings, args: &[&str]) -> Command {
     aws
 }
 
-/// What `command` printed, as JSON. If the command fails, the error says what [`refused`] says.
 fn listed(command: &mut Command, expected: Option<&str>) -> Result<serde_json::Value> {
     let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent);
     let output = process::run(command, how).map_err(|failure| refused(&failure, expected))?;
@@ -846,8 +785,6 @@ fn listed(command: &mut Command, expected: Option<&str>) -> Result<serde_json::V
     Ok(json.context(format_args!("`{shown}` printed what isn't JSON"))?)
 }
 
-/// What `script` printed, run with `args` in a Python that has the Modal SDK, under the profile
-/// of `modal`.
 fn modal_python(
     modal: &crate::settings::Modal,
     script: &str,
@@ -855,8 +792,8 @@ fn modal_python(
     expected: Option<&str>,
 ) -> Result<String> {
     let mut python = process::command("uv", Environment::Inherited);
-    // `uv` takes the packages from the helper's inline script metadata, as it does for a
-    // requirements file:
+    // Reuse the Modal helper's SDK pin through its inline script metadata, which uv reads as it
+    // reads a requirements file:
     // https://github.com/astral-sh/uv/blob/f8bec5eac866c5dd3794b4420e21e5dbd44045c6/crates/uv-cli/src/lib.rs#L3343-L3347
     python
         .args(["run", "--quiet", "--no-project", "--with-requirements"])
