@@ -1,0 +1,10 @@
+envelope = "1.1"
+
+[deployment]
+name = "lab"
+members = "/etc/pumpkin/conf/members"
+
+[docker]
+context = "default"
+
+[providers.local.docker]

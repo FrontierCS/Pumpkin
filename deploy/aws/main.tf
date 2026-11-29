@@ -2,9 +2,9 @@
 # output feeds.
 #
 # Each principal's permission policy is `policies/<principal>.json.tftpl`, which `pumpkin-admin
-# policy <principal>` prints from what the code's calls on AWS need. So a change to a call is a
-# change to the code that makes it, never to a policy file: `cargo xtask refill --package pumpkin
-# policy` writes the files again. `templatefile` fills each, as the GitHub runner module fills its
+# policy <principal>` prints from what the code's calls on AWS need. After changing a call, run
+# `cargo xtask update snapshots --package pumpkin policy` and review the generated policy.
+# `templatefile` fills each policy, as the GitHub runner module fills its
 # policies
 # (https://github.com/github-aws-runners/terraform-aws-github-runner/blob/f975153d6749b2ea2ddebc8d8cf5911196a1973a/modules/runners/policies-runner.tf#L31-L36).
 # The files are committed, as Kubebuilder's projects commit the RBAC that `controller-gen` writes
