@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use expect_test::{Expect, expect};
 use rustix::net::sockopt;
-use rustix::process::{Pid, Signal, WaitOptions};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use stdx::Deadline;
 use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 
@@ -57,8 +57,10 @@ fn scratch() -> tempfile::TempDir {
 /// Runs `script` with `sh`, from `caller`, in a directory of its own, and checks how it ended,
 /// what this process printed meanwhile, and how each process whose ID it wrote, a line each, to
 /// `pids` there ended, against `expect`. A script writes an ID once it has started that process,
-/// so a test that waits for the ID never rests on how slowly this machine starts `sh`. A process
-/// still running once the run has ended is ended by SIGTERM.
+/// so a test that waits for the ID never rests on how slowly this machine starts `sh`. A script
+/// whose run kills its group, and that keeps running after it starts a process, runs its last
+/// command with `exec`: a shell killed while it waits for a child can reap that process before
+/// this one does. A process still running once the run has ended is ended by SIGTERM.
 fn check(script: &str, caller: Caller<'_>, expect: &Expect) {
     // Adopted, a process the script left can be waited for.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
@@ -188,6 +190,124 @@ fn captures() {
 }
 
 #[test]
+fn a_completion_starts_work_while_another_child_waits() {
+    let dir = scratch();
+    let shell = |script: &str| {
+        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+        command.args(["-c", script]).current_dir(dir.path());
+        command
+    };
+    // Both write more than a pipe holds. The first can finish only after the successor runs.
+    let mut first = shell(
+        "head --bytes=200000 /dev/zero; touch first; while test ! -e successor; do sleep 0.01; done; cat",
+    );
+    let mut second = shell(
+        "head --bytes=300000 /dev/zero >&2; while test ! -e first; do sleep 0.01; done; exit 7",
+    );
+    let mut absent = stdx::process::command("pumpkin-absent", Environment::Only(&[]));
+    let how = Run::new(LONG_BOUND, Echo::Silent);
+    let brief =
+        Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent).stderr(Stream::Inherited);
+    let mut runs = stdx::process::Runs::default();
+    runs.start("first", &mut first, how.input(b"hello"));
+    runs.start("absent", &mut absent, how);
+    runs.start("hanging", &mut shell("exec sleep 60"), brief);
+    runs.start("second", &mut second, how);
+
+    let mut ends = Vec::new();
+    while let Some((tag, result)) = runs.next() {
+        ends.push(tag);
+        match tag {
+            "first" => {
+                let output = result.unwrap();
+                assert_eq!(output.stdout.len(), 200_005);
+                assert!(output.stdout.ends_with(b"hello"));
+            }
+            "absent" => assert!(matches!(result, Err(Failure::Unstarted { .. }))),
+            "hanging" => assert!(matches!(
+                result,
+                Err(Failure::Unended { started: true, .. })
+            )),
+            "second" => {
+                assert!(matches!(result, Err(Failure::Exited { output, .. })
+                    if output.status.code() == Some(7) && output.stderr.len() == 300_000));
+                runs.start("successor", &mut shell("touch successor"), how);
+            }
+            "successor" => assert!(result.is_ok()),
+            _ => panic!("unexpected completion {tag}"),
+        }
+    }
+    ends.sort_unstable();
+    assert_eq!(ends, ["absent", "first", "hanging", "second", "successor"]);
+}
+
+#[test]
+fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
+    let dir = scratch();
+    let mut late = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    late.current_dir(dir.path())
+        .args(["-c", "echo $$ > pid; exec sleep 0.05"]);
+    let mut healthy = stdx::process::command("true", Environment::Only(&["PATH"]));
+    let brief = Run::new(Bound::Within(Duration::from_millis(10)), Echo::Silent);
+    let how = Run::new(LONG_BOUND, Echo::Silent);
+    let mut runs = stdx::process::Runs::default();
+    runs.start("late", &mut late, brief);
+    runs.start("healthy", &mut healthy, how);
+
+    // Leave the late child's exit waiting for the set to observe and reap.
+    let output = run(
+        "while test ! -s pid; do sleep 0.01; done; cat pid",
+        dir.path(),
+        how,
+    )
+    .unwrap();
+    let pid = stdx::process::printed(output).unwrap().parse().unwrap();
+    let pid = Pid::from_raw(pid).unwrap();
+    rustix::process::waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+    )
+    .unwrap();
+    let mut outcomes: std::collections::BTreeMap<_, _> = runs.collect();
+    assert!(matches!(
+        outcomes.remove("late"),
+        Some(Err(Failure::Unended { started: true, .. }))
+    ));
+    assert!(outcomes.remove("healthy").unwrap().is_ok());
+    assert!(matches!(
+        rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
+
+#[test]
+fn dropping_the_set_reaps_a_running_child() {
+    let dir = scratch();
+    let mut waiting = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    waiting
+        .current_dir(dir.path())
+        .args(["-c", "echo $$ > pid; exec sleep 60"]);
+    let mut ready = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    ready
+        .current_dir(dir.path())
+        .args(["-c", "while test ! -s pid; do sleep 0.01; done"]);
+    let mut runs = stdx::process::Runs::default();
+    let how = Run::new(LONG_BOUND, Echo::Silent);
+    runs.start("waiting", &mut waiting, how);
+    runs.start("ready", &mut ready, how);
+    let (tag, output) = runs.next().unwrap();
+    assert_eq!(tag, "ready");
+    output.unwrap();
+    drop(runs);
+    let pid = fs::read_to_string(dir.path().join("pid")).unwrap();
+    let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    assert!(matches!(
+        rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
+
+#[test]
 fn leaves() {
     check(
         "sleep 60 & echo $! >>pids",
@@ -299,7 +419,7 @@ fn at_cap() {
 #[test]
 fn capped() {
     check(
-        "sleep 60 & echo $! >>pids; head --bytes=134217729 /dev/zero",
+        "sleep 60 & echo $! >>pids; exec head --bytes=134217729 /dev/zero",
         Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
         &expect![[r#"
             running `sh` failed: its standard output passed the 128 MiB that a run captures, so it was killed: expected less
@@ -394,31 +514,43 @@ fn discarded() {
     );
 }
 
-/// The process group that a run of `sh` with its standard error sent to `stderr` is in, as this
-/// process's group or the one that `sh` leads.
-fn group(stderr: Stream) -> String {
+/// Reports the shell's process group on stdout and copies its input to stderr.
+fn group(how: Run<'_>) -> (String, Vec<u8>) {
     let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
     // The fifth field of `stat` is the process's group.
-    command.args(["-c", "echo $$ $(cut -d ' ' -f 5 /proc/$$/stat)"]);
-    let how = Run::new(LONG_BOUND, Echo::Silent).stderr(stderr);
-    let printed = stdx::process::printed(stdx::process::run(&mut command, how).unwrap()).unwrap();
-    let (pid, group) = printed.split_once(' ').unwrap();
+    command.args(["-c", "echo $$ $(cut -d ' ' -f 5 /proc/$$/stat); cat >&2"]);
+    let output = stdx::process::run(&mut command, how).unwrap();
+    let printed = str::from_utf8(&output.stdout).unwrap();
+    let (pid, group) = printed.trim_end().split_once(' ').unwrap();
     let ours = rustix::process::getpgrp().as_raw_nonzero().to_string();
-    match (group == pid, group == ours) {
+    let group = match (group == pid, group == ours) {
         (true, false) => "the group that it leads".to_owned(),
         (false, true) => "this process's group".to_owned(),
         (true, true) | (false, false) => format!("group {group}, as process {pid}"),
-    }
+    };
+    (group, output.stderr)
 }
 
 #[test]
 fn own_group() {
-    expect!["the group that it leads"].assert_eq(&group(Stream::Captured));
+    let how = Run::new(LONG_BOUND, Echo::Silent);
+    expect!["the group that it leads"].assert_eq(&group(how).0);
 }
 
 #[test]
 fn callers_group() {
-    expect!["this process's group"].assert_eq(&group(Stream::Inherited));
+    let how = Run::new(LONG_BOUND, Echo::Silent).stderr(Stream::Inherited);
+    expect!["this process's group"].assert_eq(&group(how).0);
+}
+
+#[test]
+fn foreground_captured() {
+    let how = Run::new(LONG_BOUND, Echo::Silent)
+        .foreground()
+        .input(b"diagnostic");
+    let (group, stderr) = group(how);
+    expect!["this process's group"].assert_eq(&group);
+    assert_eq!(stderr, b"diagnostic");
 }
 
 #[test]
