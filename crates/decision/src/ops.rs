@@ -3,8 +3,8 @@
 //! The core authorizes every op from the raw request ([`Request`]), and refuses it, with a
 //! reason that says what to do instead, if it fails any of these:
 //!
-//! - The agent's ops are taken only during the work phase, and not once its work is ended; a
-//!   call's, only while its body drives its target.
+//! - The agent's ops are taken only during the work phase, and not once it has called `end_work`,
+//!   through its finalize grace too; a call's, only while its body drives its target.
 //! - An op names a grant its caller's role holds: a call one of the agent's job functions, a
 //!   session's function one of its role's sessions, and a now function's call one of the agent's
 //!   now functions.
@@ -22,7 +22,7 @@
 //!
 //! A refused op changes nothing. An op that passes changes the core's state, and the [`Action`]s
 //! it calls for follow its reply. Each reply gives the time left: the agent's until its deadline,
-//! a call's until its timeout.
+//! a call's until its timeout or, for a job function's, its holder's work end, if that is sooner.
 
 use alloc::borrow::ToOwned;
 use alloc::format;
