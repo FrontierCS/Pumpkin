@@ -7,6 +7,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -214,6 +215,9 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     let (cargo_home, rustflags) = musl_rustflags(&target)?;
     set("CARGO_HOME", cargo_home.as_os_str());
     set("CARGO_ENCODED_RUSTFLAGS", rustflags.as_ref());
+    fetch_crates(&target, &cargo_home)?;
+    // The build sees no proxy or certificate settings, so it must not need the network.
+    set("CARGO_NET_OFFLINE", OsStr::new("true"));
     // cc-rs probes a compiler by its executable name, and Cargo and cc-rs run each tool without
     // arguments of its own, so each driver is xtask under a name that selects its Zig command.
     let drivers = target.join("zig");
@@ -263,6 +267,27 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     set("CFLAGS_x86_64_unknown_linux_musl", redacted);
     set("CFLAGS_x86_64_unknown_linux_gnu", redacted);
     Ok(environment)
+}
+
+/// Downloads the crates that `Cargo.lock` names, with the caller's environment so that a proxy
+/// works, as a Bazel repository rule does before the offline build actions. Like Bazel's marker
+/// files, a marker keyed by the rule's inputs skips the 90 ms of a fetch with nothing to do.
+fn fetch_crates(target: &Path, cargo_home: &Path) -> Result<()> {
+    let lock = root().join("Cargo.lock");
+    let mut inputs =
+        fs::read(&lock).map_err(|error| format!("reading {} failed: {error}", lock.display()))?;
+    inputs.extend_from_slice(cargo_home.as_os_str().as_bytes());
+    let markers = target.join("fetched");
+    let marker = markers.join(sha256(&inputs));
+    if marker.is_file() {
+        return Ok(());
+    }
+    let mut fetch = crate::cargo(&["fetch", "--locked", "--target", crate::MUSL]);
+    ran(&mut fetch, step(STEP_TIMEOUT))?;
+    fs::create_dir_all(&markers)
+        .map_err(|error| format!("making {} failed: {error}", markers.display()))?;
+    fs::write(&marker, "")
+        .map_err(|error| format!("writing {} failed: {error}", marker.display()).into())
 }
 
 /// Runs the rustc that a static build uses, which `rust-toolchain.toml` selects.
