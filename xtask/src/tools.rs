@@ -22,6 +22,7 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, ran, root, step, target_dir};
 
+mod cargo_config;
 mod replace;
 
 pub(crate) use replace::replace;
@@ -207,15 +208,29 @@ pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
 }
 
 fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
-    let zig = fetched(ZIG)?;
     let target = target_dir()?;
+    let cargo_home = cargo_home()?;
+    let checkout = root()
+        .canonicalize()
+        .map_err(|error| format!("resolving {} failed: {error}", root().display()))?;
+    cargo_config::check(&checkout, &cargo_home)?;
+    let sysroot = PathBuf::from(rustc(&["--print", "sysroot"])?);
+    let version = rustc(&["--version", "--verbose"])?;
+    pinned_toolchain(&sysroot, &version)?;
+    let zig = fetched(ZIG)?;
+    let zig_lib = zig.with_file_name("lib");
+    let remaps = path_remaps(&target, &cargo_home, &zig_lib, &sysroot, &version)?;
     let mut environment = build_environment()?;
     let mut set = |name: &str, value: &OsStr| environment.push((name.into(), value.into()));
     // Cargo config could otherwise move the outputs away from the remapped target prefix.
     set("CARGO_TARGET_DIR", target.as_os_str());
-    let (cargo_home, rustflags) = musl_rustflags(&target)?;
     set("CARGO_HOME", cargo_home.as_os_str());
-    set("CARGO_ENCODED_RUSTFLAGS", rustflags.as_ref());
+    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
+    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
+    let rustflags: Vec<String> = (remaps.iter())
+        .map(|(from, to)| format!("--remap-path-prefix={from}={to}"))
+        .collect();
+    set("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f").as_ref());
     fetch_crates(&target, &cargo_home)?;
     set("CARGO_NET_OFFLINE", OsStr::new("true"));
     // Cargo and cc-rs take each tool as one executable path, with no arguments of its own, and
@@ -241,7 +256,7 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
         replace(&drivers.join(name), |path| symlink(&xtask, path))?;
     }
     let cache = drivers.join("cache");
-    set("ZIG_LIB_DIR", zig.with_file_name("lib").as_os_str());
+    set("ZIG_LIB_DIR", zig_lib.as_os_str());
     set("ZIG_GLOBAL_CACHE_DIR", cache.as_os_str());
     set("ZIG_LOCAL_CACHE_DIR", cache.as_os_str());
     set("PUMPKIN_ZIG", zig.as_os_str());
@@ -272,12 +287,17 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     // mimalloc prints __DATE__ and __TIME__. Redact them as Bazel's C toolchains do:
     // https://github.com/uber/hermetic_cc_toolchain/blob/36d48af7004e66aa24ff8603cf3ecdcc342127ba/toolchain/zig_cc_toolchain.bzl#L104-L110
     // Pass them in CFLAGS rather than through the drivers, because cc-rs reruns when CFLAGS change.
-    let redacted = OsStr::new(
-        "-Wno-builtin-macro-redefined -D__DATE__=\"redacted\" -D__TIMESTAMP__=\"redacted\" \
-         -D__TIME__=\"redacted\"",
-    );
-    set("CFLAGS_x86_64_unknown_linux_musl", redacted);
-    set("CFLAGS_x86_64_unknown_linux_gnu", redacted);
+    let mut cflags = vec![
+        "-Wno-builtin-macro-redefined".to_owned(),
+        "-D__DATE__=\"redacted\"".to_owned(),
+        "-D__TIMESTAMP__=\"redacted\"".to_owned(),
+        "-D__TIME__=\"redacted\"".to_owned(),
+    ];
+    // Debug info and __FILE__ would otherwise name the paths that rustc remaps.
+    cflags.extend((remaps.iter()).map(|(from, to)| format!("-ffile-prefix-map={from}={to}")));
+    let cflags = cflags.join(" ");
+    set("CFLAGS_x86_64_unknown_linux_musl", cflags.as_ref());
+    set("CFLAGS_x86_64_unknown_linux_gnu", cflags.as_ref());
     Ok(environment)
 }
 
@@ -326,69 +346,142 @@ fn pinned_channel() -> Result<String> {
     Ok(pinned.to_owned())
 }
 
-/// Fails unless rustc is the release that `rust-toolchain.toml` pins, as it is not when the
-/// `rustc` first on PATH is not rustup's.
-fn pinned_release(version: &str) -> Result<()> {
-    let pinned = pinned_channel()?;
-    let found = version
-        .lines()
-        .find_map(|line| line.strip_prefix("release: "))
-        .ok_or("rustc reported no release")?;
-    if found != pinned {
-        return Err(format!(
-            "rustc is release {found}, not {pinned} as rust-toolchain.toml pins: put rustup's \
-             cargo and rustc first on PATH"
+/// The Rust downloads that static builds use, by the SHA-256 that the release's channel manifest
+/// gives each `.tar.xz`, as `rules_rust` pins a toolchain's archives:
+/// <https://github.com/bazelbuild/rules_rust/blob/17a9e1614a92926569d42b3d6a50f0f3c9f56103/rust/private/known_shas.bzl#L4143>.
+/// With each change of `rust-toolchain.toml`, copy them from the release's manifest, such as
+/// <https://static.rust-lang.org/dist/channel-rust-1.99.1.toml>.
+const RUST_COMPONENTS: [(&str, &str, &str); 4] = [
+    (
+        "cargo",
+        "x86_64-unknown-linux-gnu",
+        "53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a",
+    ),
+    (
+        "rust-std",
+        "x86_64-unknown-linux-gnu",
+        "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958",
+    ),
+    (
+        "rust-std",
+        "x86_64-unknown-linux-musl",
+        "1dd241eaeb19ff3b5180461c77bdee93d6cafc669eda9de834e7c06b0ec3ca95",
+    ),
+    (
+        "rustc",
+        "x86_64-unknown-linux-gnu",
+        "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f",
+    ),
+];
+
+/// Fails unless the rustc that static builds run came from [`RUST_COMPONENTS`]. Rustup keeps the
+/// manifest that it checked those downloads against in the sysroot, and a rustc from elsewhere has
+/// none, or one that names another version.
+fn pinned_toolchain(sysroot: &Path, version: &str) -> Result<()> {
+    let file = sysroot.join("lib/rustlib/multirust-channel-manifest.toml");
+    let manifest = fs::read_to_string(&file).map_err(|error| {
+        format!(
+            "reading {} failed: {error}: put rustup's cargo and rustc first on PATH",
+            file.display()
         )
-        .into());
+    })?;
+    let mut differ = Vec::new();
+    for (package, target, pinned) in RUST_COMPONENTS {
+        let header = format!("[pkg.{package}.target.{target}]");
+        if manifest_value(&manifest, &header, "xz_hash") != Some(pinned) {
+            differ.push(format!("{package} for {target}"));
+        }
     }
-    Ok(())
+    let running = version
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("rustc "));
+    if running.is_none() || running != manifest_value(&manifest, "[pkg.rustc]", "version") {
+        differ.push("the running rustc".to_owned());
+    }
+    if differ.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} differs from the Rust {} that RUST_COMPONENTS in xtask/src/tools.rs pins in {}: put \
+         rustup's cargo and rustc first on PATH, or update the pins with rust-toolchain.toml",
+        differ.join(", "),
+        pinned_channel()?,
+        sysroot.display()
+    )
+    .into())
 }
 
-/// The Cargo home that static builds use, and the Rust flags that remap their source paths.
-fn musl_rustflags(target: &Path) -> Result<(PathBuf, String)> {
-    let cargo_home = env::var_os("CARGO_HOME")
+/// The quoted value of `key` in the table that `header` opens in a channel manifest. `str::find`
+/// runs optimized in debug builds of xtask, where scanning the whole 1 MiB manifest by lines does
+/// not.
+fn manifest_value<'a>(manifest: &'a str, header: &str, key: &str) -> Option<&'a str> {
+    let header = format!("\n{header}\n");
+    let start = format!("\n{manifest}").find(&header)? + header.len() - 1;
+    let table = &manifest[start..];
+    let table = &table[..table.find("\n[").unwrap_or(table.len())];
+    (table.lines()).find_map(|line| {
+        line.strip_prefix(key)?
+            .strip_prefix(" = \"")?
+            .strip_suffix('"')
+    })
+}
+
+/// Cargo's home, by the canonical path that static builds remap.
+fn cargo_home() -> Result<PathBuf> {
+    let home = env::var_os("CARGO_HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
         .ok_or("cannot locate Cargo's source cache: set CARGO_HOME")?;
-    let sysroot = rustc(&["--print", "sysroot"])?;
-    let version = rustc(&["--version", "--verbose"])?;
-    pinned_release(&version)?;
+    let home = root().join(home);
+    home.canonicalize()
+        .map_err(|error| format!("resolving {} failed: {error}", home.display()).into())
+}
+
+/// The build machine's path prefixes that static builds replace, and their replacements.
+fn path_remaps(
+    target: &Path,
+    cargo_home: &Path,
+    zig_lib: &Path,
+    sysroot: &Path,
+    version: &str,
+) -> Result<Vec<(String, String)>> {
     let hash = version
         .lines()
         .find_map(|line| line.strip_prefix("commit-hash: "))
         .ok_or("rustc reported no commit hash")?;
-    // With rust-src installed rustc uses its local paths. Otherwise it uses /rustc/<hash>.
-    let sources = Path::new(&sysroot).join("lib/rustlib/src/rust");
-    let cargo_home = root().join(cargo_home);
-    let canonical_home = cargo_home
-        .canonicalize()
-        .map_err(|error| format!("resolving {} failed: {error}", cargo_home.display()))?;
-    let rust_sources = format!("/rustc/{hash}");
-    let mut remaps = [
-        (root(), "."),
-        (&canonical_home, "/cargo"),
-        (target, "/target"),
-        (&sources, rust_sources.as_str()),
+    let mut remaps = vec![
+        (root().to_owned(), ".".to_owned()),
+        (cargo_home.to_owned(), "/cargo".to_owned()),
+        (target.to_owned(), "/target".to_owned()),
+        // With rust-src installed rustc uses its local paths. Otherwise it uses /rustc/<hash>.
+        (
+            sysroot.join("lib/rustlib/src/rust"),
+            format!("/rustc/{hash}"),
+        ),
+        (zig_lib.to_owned(), "/zig".to_owned()),
     ];
-    // rustc applies the last matching rule. A cache may live inside the checkout.
+    // rustc and Clang's debug info apply the last rule that matches, and Clang's __FILE__ the
+    // longest, so a prefix inside another, such as a cache in the checkout, comes after it:
+    // https://github.com/llvm/llvm-project/blob/2078da43e25a4623cab2d0d60decddf709aaea28/clang/lib/CodeGen/CGDebugInfo.cpp#L626
+    // https://github.com/llvm/llvm-project/blob/2078da43e25a4623cab2d0d60decddf709aaea28/clang/include/clang/Basic/LangOptions.h#L592
     remaps.sort_by_key(|(from, _)| from.components().count());
-    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
-    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
-    let mut flags = Vec::new();
-    for (from, to) in remaps {
-        let path = from
-            .to_str()
-            .filter(|s| !s.contains('\x1f'))
-            .ok_or_else(|| {
-                format!(
-                    "cannot pass {} to Cargo: use a UTF-8 path without unit separators",
-                    from.display()
-                )
-            })?;
-        flags.push(format!("--remap-path-prefix={path}={to}"));
-    }
-    Ok((canonical_home, flags.join("\x1f")))
+    (remaps.into_iter())
+        .map(|(from, to)| {
+            // cc-rs splits CFLAGS at whitespace, and Cargo its encoded flags at unit separators.
+            let path = from
+                .to_str()
+                .filter(|path| !path.contains(|c: char| c.is_whitespace() || c == '\x1f'))
+                .ok_or_else(|| {
+                    format!(
+                        "cannot pass {} to the compilers: use a UTF-8 path without whitespace",
+                        from.display()
+                    )
+                })?;
+            Ok((path.to_owned(), to))
+        })
+        .collect()
 }
 
 /// Prepares a `-plugin-dir` for registry-free `terraform init`.

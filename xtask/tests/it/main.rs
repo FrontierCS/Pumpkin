@@ -25,6 +25,7 @@ mod record;
 mod repo;
 #[path = "../../src/settings.rs"]
 mod settings;
+mod static_build;
 #[path = "../../src/tidy.rs"]
 mod tidy;
 mod tidy_repository;
