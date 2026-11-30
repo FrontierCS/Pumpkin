@@ -4,13 +4,14 @@
 //! Rustup installs the toolchain that `rust-toolchain.toml` pins on first use the same way:
 //! <https://github.com/rust-lang/rustup/blob/bb60b1e89cc01a682dd16f2854329030938d3fe3/src/config.rs#L810-L812>.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, process};
 
@@ -134,74 +135,181 @@ const RELEASES: [Release; 9] = [
 
 const MUSL_CC: &str = "musl-cc";
 const HOST_CC: &str = "host-cc";
+const ZIG_AR: &str = "zig-ar";
 
 /// Cargo and cc-rs invoke these drivers by name, with their own arguments.
 pub(crate) fn run_compiler_driver() -> Result<()> {
     let mut args = env::args_os();
     let name = args.next().map(PathBuf::from);
-    let flags: &[&str] = match name
+    // Zig enables UBSan for unoptimized C, such as a build script's, and links no runtime for it.
+    let (tool, flags): (&str, &[&str]) = match name
         .as_deref()
         .and_then(Path::file_name)
         .and_then(OsStr::to_str)
     {
-        Some(MUSL_CC) => &["--target=x86_64-linux-musl", "-fno-sanitize=all"],
-        Some(HOST_CC) => &["--target=x86_64-linux-gnu.2.17"],
+        Some(MUSL_CC) => ("cc", &["--target=x86_64-linux-musl", "-fno-sanitize=all"]),
+        // Rust's x86_64-unknown-linux-gnu target supports glibc 2.17 and later.
+        Some(HOST_CC) => (
+            "cc",
+            &["--target=x86_64-linux-gnu.2.17", "-fno-sanitize=all"],
+        ),
+        Some(ZIG_AR) => ("ar", &[]),
         _ => return Ok(()),
     };
     let zig = env::var_os("PUMPKIN_ZIG").ok_or("compiler driver needs PUMPKIN_ZIG")?;
     // Zig takes the last target, after any triple supplied by cc-rs.
     let error = stdx::process::command(&zig, Environment::Inherited)
-        .arg("cc")
+        .arg(tool)
         .args(args)
         .args(flags)
         .exec();
     Err(format!(
-        "running {} as a compiler failed: {error}",
+        "running {} {tool} failed: {error}",
         Path::new(&zig).display()
     )
     .into())
 }
 
-/// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
+/// What a static build passes on from xtask's environment. Like a Bazel action, the build sees no
+/// other variable, so `RUSTFLAGS`, `CFLAGS`, `RUSTC_WRAPPER` and `CARGO_PROFILE_*` cannot change
+/// the binaries.
+const BUILD_ENVIRONMENT: &[&str] = &["HOME", "PATH", "RUSTUP_HOME", "TMPDIR"];
+
+/// The variables of [`BUILD_ENVIRONMENT`] that are set, and the toolchain that
+/// `rust-toolchain.toml` pins. Naming the toolchain keeps a `rustup override` from replacing it,
+/// and spares each rustup proxy the 25 ms it takes to find the toolchain file.
+fn build_environment() -> Result<Vec<(OsString, OsString)>> {
+    let mut environment: Vec<(OsString, OsString)> = BUILD_ENVIRONMENT
+        .iter()
+        .filter_map(|name| Some((name.into(), env::var_os(name)?)))
+        .collect();
+    environment.push(("RUSTUP_TOOLCHAIN".into(), pinned_channel()?.into()));
+    Ok(environment)
+}
+
+/// Uses the pinned Zig C toolchain and Rust linker for the static release binaries and for the
+/// build scripts and proc macros that build them.
 pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
-    let zig = fetched(ZIG)?;
-    let target = target_dir()?;
-    musl_rustflags(build, &target)?;
-    // cc-rs probes a compiler by its executable name. Give it a driver that always invokes zig cc.
-    let drivers = target.join("musl-cc");
-    fs::create_dir_all(&drivers)
-        .map_err(|error| format!("making {} failed: {error}", drivers.display()))?;
-    let xtask = env::current_exe()?;
-    for name in [MUSL_CC, HOST_CC] {
-        replace(&drivers.join(name), |path| symlink(&xtask, path))?;
-    }
+    // `cargo xtask build` makes three static builds, and asking rustc and Cargo for each one added
+    // 0.3 s to a build with nothing to do.
+    static ENVIRONMENT: OnceLock<std::result::Result<Vec<(OsString, OsString)>, String>> =
+        OnceLock::new();
+    let environment = ENVIRONMENT
+        .get_or_init(|| musl_environment().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(String::as_str)?;
     build
-        .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
-        .env("ZIG_GLOBAL_CACHE_DIR", target.join("musl-cc/cache"))
-        .env("PUMPKIN_ZIG", &zig)
-        .env("CC_x86_64_unknown_linux_musl", drivers.join(MUSL_CC))
-        // Keep the executable path intact even when the cache directory contains spaces.
-        .env("AR_x86_64_unknown_linux_musl", &zig)
-        .env("ARFLAGS_x86_64_unknown_linux_musl", "ar")
-        .env(
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-            drivers.join(HOST_CC),
-        )
-        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
-        // mimalloc prints __DATE__ and __TIME__. cc-rs tracks CFLAGS for warm builds.
-        .env(
-            "CFLAGS_x86_64_unknown_linux_musl",
-            "-Xclang -source-date-epoch -Xclang 0",
-        );
+        .env_clear()
+        .envs(environment.iter().map(|(name, value)| (name, value)));
     Ok(())
 }
 
-pub(crate) fn rustc(args: &[&str]) -> Result<String> {
-    let mut command = stdx::process::command("rustc", Environment::Inherited);
-    crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
+fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
+    let zig = fetched(ZIG)?;
+    let target = target_dir()?;
+    let mut environment = build_environment()?;
+    let mut set = |name: &str, value: &OsStr| environment.push((name.into(), value.into()));
+    // Cargo config could otherwise move the outputs away from the remapped target prefix.
+    set("CARGO_TARGET_DIR", target.as_os_str());
+    let (cargo_home, rustflags) = musl_rustflags(&target)?;
+    set("CARGO_HOME", cargo_home.as_os_str());
+    set("CARGO_ENCODED_RUSTFLAGS", rustflags.as_ref());
+    // cc-rs probes a compiler by its executable name, and Cargo and cc-rs run each tool without
+    // arguments of its own, so each driver is xtask under a name that selects its Zig command.
+    let drivers = target.join("zig");
+    fs::create_dir_all(&drivers)
+        .map_err(|error| format!("making {} failed: {error}", drivers.display()))?;
+    let xtask = env::current_exe()
+        .map_err(|error| format!("finding xtask's own executable failed: {error}"))?;
+    for name in [MUSL_CC, HOST_CC, ZIG_AR] {
+        replace(&drivers.join(name), |path| symlink(&xtask, path))?;
+    }
+    let cache = drivers.join("cache");
+    set("ZIG_LIB_DIR", zig.with_file_name("lib").as_os_str());
+    set("ZIG_GLOBAL_CACHE_DIR", cache.as_os_str());
+    set("ZIG_LOCAL_CACHE_DIR", cache.as_os_str());
+    set("PUMPKIN_ZIG", zig.as_os_str());
+    set(
+        "CC_x86_64_unknown_linux_musl",
+        drivers.join(MUSL_CC).as_os_str(),
+    );
+    set(
+        "AR_x86_64_unknown_linux_musl",
+        drivers.join(ZIG_AR).as_os_str(),
+    );
+    set(
+        "CC_x86_64_unknown_linux_gnu",
+        drivers.join(HOST_CC).as_os_str(),
+    );
+    set(
+        "AR_x86_64_unknown_linux_gnu",
+        drivers.join(ZIG_AR).as_os_str(),
+    );
+    set(
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+        drivers.join(HOST_CC).as_os_str(),
+    );
+    set(
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
+        OsStr::new("rust-lld"),
+    );
+    // mimalloc prints __DATE__ and __TIME__. Redact them as Bazel's C toolchains do:
+    // https://github.com/uber/hermetic_cc_toolchain/blob/36d48af7004e66aa24ff8603cf3ecdcc342127ba/toolchain/zig_cc_toolchain.bzl#L104-L110
+    // Pass them in CFLAGS rather than through the drivers, because cc-rs reruns when CFLAGS change.
+    let redacted = OsStr::new(
+        "-Wno-builtin-macro-redefined -D__DATE__=\"redacted\" -D__TIMESTAMP__=\"redacted\" \
+         -D__TIME__=\"redacted\"",
+    );
+    set("CFLAGS_x86_64_unknown_linux_musl", redacted);
+    set("CFLAGS_x86_64_unknown_linux_gnu", redacted);
+    Ok(environment)
 }
 
-fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
+/// Runs the rustc that a static build uses, which `rust-toolchain.toml` selects.
+pub(crate) fn rustc(args: &[&str]) -> Result<String> {
+    let mut command = stdx::process::command("rustc", Environment::Only(&[]));
+    command
+        .envs(build_environment()?)
+        .current_dir(root())
+        .args(args);
+    crate::read(&mut command, STEP_TIMEOUT)
+}
+
+/// The `toolchain.channel` of `rust-toolchain.toml`.
+fn pinned_channel() -> Result<String> {
+    let file = root().join("rust-toolchain.toml");
+    let text = fs::read_to_string(&file)
+        .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+    let table: toml::Table = toml::from_str(&text)
+        .map_err(|error| format!("parsing {} failed: {error}", file.display()))?;
+    let pinned = table
+        .get("toolchain")
+        .and_then(|toolchain| toolchain.get("channel"))
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| format!("{} pins no toolchain.channel", file.display()))?;
+    Ok(pinned.to_owned())
+}
+
+/// Fails unless rustc is the release that `rust-toolchain.toml` pins, as it is not when the
+/// `rustc` first on PATH is not rustup's.
+fn pinned_release(version: &str) -> Result<()> {
+    let pinned = pinned_channel()?;
+    let found = version
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .ok_or("rustc reported no release")?;
+    if found != pinned {
+        return Err(format!(
+            "rustc is release {found}, not {pinned} as rust-toolchain.toml pins: put rustup's \
+             cargo and rustc first on PATH"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// The Cargo home that static builds use, and the Rust flags that remap their source paths.
+fn musl_rustflags(target: &Path) -> Result<(PathBuf, String)> {
     let cargo_home = env::var_os("CARGO_HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -209,6 +317,7 @@ fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
         .ok_or("cannot locate Cargo's source cache: set CARGO_HOME")?;
     let sysroot = rustc(&["--print", "sysroot"])?;
     let version = rustc(&["--version", "--verbose"])?;
+    pinned_release(&version)?;
     let hash = version
         .lines()
         .find_map(|line| line.strip_prefix("commit-hash: "))
@@ -219,7 +328,6 @@ fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
     let canonical_home = cargo_home
         .canonicalize()
         .map_err(|error| format!("resolving {} failed: {error}", cargo_home.display()))?;
-    build.env("CARGO_HOME", &canonical_home);
     let rust_sources = format!("/rustc/{hash}");
     let mut remaps = [
         (root(), "."),
@@ -244,8 +352,7 @@ fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
             })?;
         flags.push(format!("--remap-path-prefix={path}={to}"));
     }
-    build.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
-    Ok(())
+    Ok((canonical_home, flags.join("\x1f")))
 }
 
 /// Prepares a `-plugin-dir` for registry-free `terraform init`.
