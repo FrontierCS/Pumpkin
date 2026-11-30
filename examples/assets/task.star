@@ -53,7 +53,7 @@ workflow(
             "runtime": {"runner": {"cwd": "/workspace"}},
         },
         {
-            "name": "judge",
+            "name": "checker",
             "image": IMAGE,
             "user": {"uid": 65532, "gid": 65532},
             "needs": {"cpu_millis": 250, "memory_bytes": 256 * MiB},
@@ -64,7 +64,7 @@ workflow(
         },
     ],
     final = {
-        "target": "judge",
+        "target": "checker",
         "body": final_call,
         "keywords": {"path": PATH, "files": FILES},
         "payload_max_bytes": 1 * KiB,

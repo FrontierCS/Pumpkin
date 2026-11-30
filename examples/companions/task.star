@@ -60,7 +60,7 @@ workflow(
             }},
         },
         {
-            "name": "judge",
+            "name": "checker",
             "image": IMAGE,
             "user": {"uid": 65532, "gid": 65532},
             "needs": {"cpu_millis": 250, "memory_bytes": 256 * MiB},
@@ -73,7 +73,7 @@ workflow(
         },
     ],
     final = {
-        "target": "judge",
+        "target": "checker",
         "body": final_call,
         "keywords": {"user": USER, "companions": DECLARED, "hold_seconds": HOLD_SECONDS},
         "payload_max_bytes": 1 * KiB,
