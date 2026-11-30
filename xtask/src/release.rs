@@ -151,25 +151,18 @@ fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
         .args(["--create", "--file"])
         .arg(archive)
         .args([
-            "--format",
-            "gnutar",
-            "--mtime",
-            "@0",
-            "--uid",
-            "0",
-            "--gid",
-            "0",
-            "--uname",
-            "",
-            "--gname",
-            "",
-            "--xz",
-            "--options",
-            "xz:threads=1",
+            "--format=gnutar",
+            "--mtime=@0",
+            "--uid=0",
+            "--gid=0",
+            "--uname=",
+            "--gname=",
         ])
-        .args(["--no-recursion", "bin"]);
-    // The install table puts the target of the admin hard link first.
-    for file in install::File::ALL {
+        .args(["--xz", "--options=xz:threads=1", "--no-recursion", "bin"]);
+    // Name order keeps the archive compact and puts pumpkin before its admin hard link.
+    let mut files = install::File::ALL;
+    files.sort_unstable_by_key(|file| file.name());
+    for file in files {
         tar.arg(Path::new("bin").join(file.name()));
     }
     tar.args(["buildifier-LICENSE", "commit"]);
