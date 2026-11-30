@@ -176,9 +176,8 @@ pub(crate) fn run_compiler_driver() -> Result<()> {
 /// the binaries.
 const BUILD_ENVIRONMENT: &[&str] = &["HOME", "PATH", "RUSTUP_HOME", "TMPDIR"];
 
-/// The variables of [`BUILD_ENVIRONMENT`] that are set, and the toolchain that
-/// `rust-toolchain.toml` pins. Naming the toolchain keeps a `rustup override` from replacing it,
-/// and spares each rustup proxy the 25 ms it takes to find the toolchain file.
+/// Naming the pinned toolchain keeps a `rustup override` from replacing it, and spares each rustup
+/// proxy a search for `rust-toolchain.toml`.
 fn build_environment() -> Result<Vec<(OsString, OsString)>> {
     let mut environment: Vec<(OsString, OsString)> = BUILD_ENVIRONMENT
         .iter()
@@ -191,8 +190,7 @@ fn build_environment() -> Result<Vec<(OsString, OsString)>> {
 /// Uses the pinned Zig C toolchain and Rust linker for the static release binaries and for the
 /// build scripts and proc macros that build them.
 pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
-    // `cargo xtask build` makes three static builds, and asking rustc and Cargo for each one added
-    // 0.3 s to a build with nothing to do.
+    // `cargo xtask build` makes three static builds, which share one environment.
     static ENVIRONMENT: OnceLock<std::result::Result<Vec<(OsString, OsString)>, String>> =
         OnceLock::new();
     let environment = ENVIRONMENT
@@ -216,7 +214,6 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     set("CARGO_HOME", cargo_home.as_os_str());
     set("CARGO_ENCODED_RUSTFLAGS", rustflags.as_ref());
     fetch_crates(&target, &cargo_home)?;
-    // The build sees no proxy or certificate settings, so it must not need the network.
     set("CARGO_NET_OFFLINE", OsStr::new("true"));
     // cc-rs probes a compiler by its executable name, and Cargo and cc-rs run each tool without
     // arguments of its own, so each driver is xtask under a name that selects its Zig command.
@@ -269,9 +266,9 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     Ok(environment)
 }
 
-/// Downloads the crates that `Cargo.lock` names, with the caller's environment so that a proxy
-/// works, as a Bazel repository rule does before the offline build actions. Like Bazel's marker
-/// files, a marker keyed by the rule's inputs skips the 90 ms of a fetch with nothing to do.
+/// Downloads with the caller's environment, so that a proxy works, as a Bazel repository rule does
+/// before the offline build actions. Like Bazel's marker files, a marker keyed by the inputs skips
+/// the fetch until they change.
 fn fetch_crates(target: &Path, cargo_home: &Path) -> Result<()> {
     let lock = root().join("Cargo.lock");
     let mut inputs =
@@ -290,7 +287,6 @@ fn fetch_crates(target: &Path, cargo_home: &Path) -> Result<()> {
         .map_err(|error| format!("writing {} failed: {error}", marker.display()).into())
 }
 
-/// Runs the rustc that a static build uses, which `rust-toolchain.toml` selects.
 pub(crate) fn rustc(args: &[&str]) -> Result<String> {
     let mut command = stdx::process::command("rustc", Environment::Only(&[]));
     command
@@ -300,7 +296,6 @@ pub(crate) fn rustc(args: &[&str]) -> Result<String> {
     crate::read(&mut command, STEP_TIMEOUT)
 }
 
-/// The `toolchain.channel` of `rust-toolchain.toml`.
 fn pinned_channel() -> Result<String> {
     let file = root().join("rust-toolchain.toml");
     let text = fs::read_to_string(&file)
