@@ -79,7 +79,7 @@ def final_call(target: Target, _submissions, *, user, companions, hold_seconds):
         in each companion.
 
     Returns:
-      The count of the facts that hold, `score`, of `of`, then each fact. `users`: each
+      The count of the facts that hold, `held`, of `of`, then each fact. `users`: each
       container's command ran as its user. `main_reaches`: `main` reached each companion by its
       name. `companions_reach`: each companion reached `main` and the one before it by their
       names. `internet_unreached`: the first companion's TCP to a public address failed. Then
@@ -104,7 +104,7 @@ def final_call(target: Target, _submissions, *, user, companions, hold_seconds):
     departed = [where for where in users.keys() if not ran_as[where] or not reached.get(where, True)]
     departed = departed + [where for where, holds in [("main reaches", facts["main_reaches"]), ("egress", facts["internet_unreached"])] if not holds]
     trips = said["round trips"].split("\n")
-    return {"score": len([fact for fact in facts.values() if fact]), "of": len(facts)} | facts | {
+    return {"held": len([fact for fact in facts.values() if fact]), "of": len(facts)} | facts | {
         "dns": egress[0],
         "bridge_ms": _round_trip(trips[0]),
         "loopback_ms": _round_trip(trips[1]) if len(trips) > 1 else {"said": ""},

@@ -675,7 +675,7 @@ fn mounted(record: &Path) -> Vec<String> {
             })
             .collect();
         println!("assets: {}", shown.join(" "));
-        record::unscored(values)
+        record::unheld(values)
     });
     let log = match logged(record) {
         Ok(log) => log,

@@ -151,15 +151,15 @@ pub(crate) fn uncompanioned(values: &[Value]) -> Vec<String> {
     failed
 }
 
-pub(crate) fn unscored(values: &[Value]) -> Vec<String> {
+pub(crate) fn unheld(values: &[Value]) -> Vec<String> {
     let value = |name: &str| {
         (values.iter())
             .find(|value| value["name"] == name)
             .map_or(&Value::Null, |value| &value["value"])
     };
-    match (value("score").as_u64(), value("of").as_u64()) {
-        (Some(score), Some(of @ 1..)) if score == of => Vec::new(),
-        (Some(score), Some(of @ 1..)) => {
+    match (value("held").as_u64(), value("of").as_u64()) {
+        (Some(held), Some(of @ 1..)) if held == of => Vec::new(),
+        (Some(held), Some(of @ 1..)) => {
             let shown: Vec<String> = (values.iter())
                 .map(|value| {
                     format!(
@@ -170,12 +170,12 @@ pub(crate) fn unscored(values: &[Value]) -> Vec<String> {
                 })
                 .collect();
             vec![format!(
-                "the result scored {score} of {of}: expected every fact to hold: {}",
+                "the result held {held} of {of}: expected every fact to hold: {}",
                 shown.join(" ")
             )]
         }
-        (score, of) => vec![format!(
-            "the result's `score` is {score:?} of {of:?}: expected a count of the facts that \
+        (held, of) => vec![format!(
+            "the result's `held` is {held:?} of {of:?}: expected a count of the facts that \
              hold, of one or more"
         )],
     }

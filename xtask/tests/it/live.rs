@@ -240,24 +240,24 @@ fn unphased() {
 
 // Each case: a result that counts the facts that hold, then what is wrong in it.
 #[test]
-fn unscored() {
-    let result = |score: serde_json::Value| {
-        let values = [("score", score), ("of", 3.into()), ("pinned", true.into())];
+fn unheld() {
+    let result = |held: serde_json::Value| {
+        let values = [("held", held), ("of", 3.into()), ("pinned", true.into())];
         let values = values.map(|(name, value)| serde_json::json!({"name": name, "value": value}));
         values.to_vec()
     };
     let cases = [
         ("every fact holds", result(3.into())),
         ("a fact doesn't hold", result(2.into())),
-        ("no score", result(serde_json::Value::Null)),
+        ("no count", result(serde_json::Value::Null)),
     ];
     let shown: Vec<String> = (cases.into_iter())
-        .map(|(case, values)| format!("{case}: {:?}", record::unscored(&values)))
+        .map(|(case, values)| format!("{case}: {:?}", record::unheld(&values)))
         .collect();
     expect![[r#"
         every fact holds: []
-        a fact doesn't hold: ["the result scored 2 of 3: expected every fact to hold: score=2 of=3 pinned=true"]
-        no score: ["the result's `score` is None of Some(3): expected a count of the facts that hold, of one or more"]"#]].assert_eq(&shown.join("\n"));
+        a fact doesn't hold: ["the result held 2 of 3: expected every fact to hold: held=2 of=3 pinned=true"]
+        no count: ["the result's `held` is None of Some(3): expected a count of the facts that hold, of one or more"]"#]].assert_eq(&shown.join("\n"));
 }
 
 // Each case: a result of `examples/companions`, then what is wrong in it.

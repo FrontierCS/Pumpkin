@@ -52,7 +52,7 @@ def final_call(target: Target, _submissions, *, path, files):
       files: the asset's files, as the IR gives them.
 
     Returns:
-      The count of the facts that hold, `score`, of `of`, then each fact. `pinned`: each file has
+      The count of the facts that hold, `held`, of `of`, then each fact. `pinned`: each file has
       its SHA-256 in the first lease. `refused`: each write there failed with one of `REFUSALS`.
       `unchanged`: each file has its SHA-256 in the second lease too. Then `mounted`, the first
       option of the asset's mount, `ro` or `rw`, which is no fact, as a provider may keep the files
@@ -73,4 +73,4 @@ def final_call(target: Target, _submissions, *, path, files):
         "unchanged": second["sums"] == sums,
     }
     shown = {"mounted": ended.get("mounted", "").split(",")[0], "unexpected": unexpected}
-    return {"score": len([fact for fact in facts.values() if fact]), "of": len(facts)} | facts | shown
+    return {"held": len([fact for fact in facts.values() if fact]), "of": len(facts)} | facts | shown

@@ -3,7 +3,7 @@ a model.
 
 The agent leases a CPU runner, and a GPU runner if `gpu_model` names a GPU's model, runs
 `probe.py` in its own sandbox and in each runner, and submits what each printed; the final call
-runs it in its target too, and scores each of its lines that says the sandbox is confined as it
+runs it in its target too, and counts each of its lines that says the sandbox is confined as it
 should be: 6 for each sandbox, so 18 without a GPU runner, and 24 with one.
 """
 
@@ -18,7 +18,7 @@ GPU_MODEL = arg("gpu_model", str, default = "")
 HOLD = arg("hold", bool, default = False)
 
 IMAGE = image("Dockerfile")
-JUDGE_IMAGE = image("judge/Dockerfile")
+CHECKER_IMAGE = image("checker/Dockerfile")
 USER = {"uid": 1000, "gid": 1000}
 
 CPU_SESSION = {"name": "cpu", "session": {"runner": "cpu_runner", "instances": 1, "instance_seconds": 300, "commands": 4, "transfer_bytes": 1 * KiB}}
@@ -57,12 +57,12 @@ workflow(
         },
     ] + ([GPU_RUNNER] if GPU_MODEL else []) + [
         {
-            "name": "judge",
-            "image": JUDGE_IMAGE,
+            "name": "checker",
+            "image": CHECKER_IMAGE,
             "user": {"uid": 65532, "gid": 65532},
             "needs": {"cpu_millis": 500, "memory_bytes": 512 * MiB},
             "runtime": {"target": {"cwd": "/pumpkin/home"}},
         },
     ],
-    final = {"target": "judge", "body": final_call, "payload_max_bytes": 64 * KiB, "timeout_seconds": 300},
+    final = {"target": "checker", "body": final_call, "payload_max_bytes": 64 * KiB, "timeout_seconds": 300},
 )
