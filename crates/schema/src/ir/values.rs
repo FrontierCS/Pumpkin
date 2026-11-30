@@ -441,8 +441,8 @@ fn check_asset_path(path: &str) -> Result<(), String> {
     // The kernel's sysfs makes no directory, so a fresh path below `/sys` has no mount point:
     // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/sysfs/mount.c#L101-L102
     // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/kernfs/dir.c#L1240-L1241
-    // An asset at an existing path there would hide the kernel's files. `/dev` holds the
-    // sandbox's devices. The rule refuses a fresh path below `/dev` too, though one would mount.
+    // An asset at an existing path there would hide the kernel's files. The rule refuses a fresh
+    // path below `/dev` too, though one would mount.
     let refused = [
         ("/dev", "holds the sandbox's devices"),
         ("/proc", "the sandbox's kernel serves"),

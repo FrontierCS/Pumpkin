@@ -4,11 +4,15 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use super::errors::Errors;
-use super::{JobFunctionId, ParseErrors, RoleId, SessionId, Workflow};
+use super::{
+    AgentId, Final, JobFunction, JobFunctionId, ParseErrors, RoleId, Sandbox, Session, SessionId,
+    Target,
+};
 use crate::ir::TargetLifetime;
 
-/// The simultaneous instances of each role in each phase. Each function owns one slot of its
-/// target; each session owns a range of runner slots for every instance of its holder.
+/// The simultaneous instances of each role in each phase. Each function whose target is per call
+/// owns one slot of it; each session owns a range of runner slots for every instance of its
+/// holder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capacity {
     work: BTreeMap<RoleId, NonZeroU32>,
@@ -18,24 +22,24 @@ pub struct Capacity {
 }
 
 impl Capacity {
-    /// What a workflow holds until its parsing has counted.
-    pub(super) const fn uncounted() -> Self {
-        Self {
-            work: BTreeMap::new(),
-            final_phase: BTreeMap::new(),
-            functions: BTreeMap::new(),
-            sessions: BTreeMap::new(),
-        }
-    }
-
-    pub(super) fn of(workflow: &Workflow) -> Result<Self, ParseErrors> {
+    /// Counts from a workflow's parsed parts, each indexed as the workflow holds it.
+    pub(super) fn of(
+        roles: &[Sandbox],
+        agents: impl Iterator<Item = AgentId>,
+        targets: &BTreeMap<RoleId, Target>,
+        job_functions: &[JobFunction],
+        sessions: &[Session],
+        final_call: &Final,
+    ) -> Result<Self, ParseErrors> {
         let mut errors = Errors::default();
-        let counted = Self::count(workflow).map_err(|role| {
-            let sandbox = workflow.sandbox(role);
+        let counted = Self::count(agents, targets, job_functions, sessions, final_call);
+        let counted = counted.map_err(|role| {
+            let sandbox = &roles[role.0];
             errors.report(
                 sandbox.at.clone(),
                 format!(
-                    "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
+                    "role `{}` needs more than {} simultaneous sandboxes: ask for fewer in the \
+                     grants that name it",
                     sandbox.name,
                     u32::MAX
                 ),
@@ -45,16 +49,24 @@ impl Capacity {
     }
 
     /// Fails with the role whose count overflows.
-    fn count(workflow: &Workflow) -> Result<Self, RoleId> {
+    fn count(
+        agents: impl Iterator<Item = AgentId>,
+        targets: &BTreeMap<RoleId, Target>,
+        job_functions: &[JobFunction],
+        sessions: &[Session],
+        final_call: &Final,
+    ) -> Result<Self, RoleId> {
         let mut work = BTreeMap::new();
         let mut final_phase = BTreeMap::new();
-        let final_role = workflow.final_call().target.role();
+        let final_role = final_call.target.role();
         final_phase.insert(final_role, NonZeroU32::MIN);
-        for agent in workflow.agents() {
-            work.insert(agent.id.role(), NonZeroU32::MIN);
+        for agent in agents {
+            work.insert(agent.role(), NonZeroU32::MIN);
         }
-        for target in workflow.work_targets() {
-            work.insert(target.role(), NonZeroU32::MIN);
+        for (&role, target) in targets {
+            if target.lifetime == TargetLifetime::WorkPhase {
+                work.insert(role, NonZeroU32::MIN);
+            }
         }
         let reserve = |phase: &mut BTreeMap<_, NonZeroU32>, role, count: u32| {
             let first = phase.get(&role).map_or(0, |count| count.get());
@@ -65,32 +77,38 @@ impl Capacity {
             phase.insert(role, total);
             Ok::<_, RoleId>(first)
         };
-        let mut functions = BTreeMap::new();
-        for (id, function) in workflow.job_functions() {
-            if workflow.target(function.target).lifetime == TargetLifetime::PerCall {
-                functions.insert(id, reserve(&mut work, function.target.role(), 1)?);
+        let mut function_slots = BTreeMap::new();
+        for (index, function) in job_functions.iter().enumerate() {
+            let target = function.target.role();
+            if targets[&target].lifetime == TargetLifetime::PerCall {
+                function_slots.insert(JobFunctionId(index), reserve(&mut work, target, 1)?);
             }
         }
-        let mut sessions = BTreeMap::new();
-        for (id, grant) in workflow.sessions() {
-            let holder = grant.holder.role();
-            let runner = grant.runner.role();
+        let mut session_slots = BTreeMap::new();
+        for (index, session) in sessions.iter().enumerate() {
+            let holder = session.holder.role();
+            let runner = session.runner.role();
             let phase = if holder == final_role {
                 &mut final_phase
             } else {
                 &mut work
             };
-            let count = phase[&holder]
-                .get()
-                .checked_mul(grant.instances.get())
+            let Some(holders) = phase.get(&holder) else {
+                unreachable!(
+                    "parsing refuses a target that no job function or final call names, so a \
+                     session's holder is counted before the session"
+                );
+            };
+            let count = (holders.get())
+                .checked_mul(session.instances.get())
                 .ok_or(runner)?;
-            sessions.insert(id, reserve(phase, runner, count)?);
+            session_slots.insert(SessionId(index), reserve(phase, runner, count)?);
         }
         Ok(Self {
             work,
             final_phase,
-            functions,
-            sessions,
+            functions: function_slots,
+            sessions: session_slots,
         })
     }
 
