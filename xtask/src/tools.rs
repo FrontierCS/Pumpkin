@@ -192,15 +192,22 @@ fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
     ];
     // rustc applies the last matching rule. A cache may live inside the checkout.
     remaps.sort_by_key(|(from, _)| from.components().count());
-    let flags = remaps
-        .iter()
-        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
-        .collect::<Vec<_>>();
-    let flags = toml::Value::try_from(flags)?;
-    build.args([
-        "--config",
-        &format!("target.{}.rustflags={flags}", crate::MUSL),
-    ]);
+    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
+    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
+    let mut flags = Vec::new();
+    for (from, to) in remaps {
+        let path = from
+            .to_str()
+            .filter(|s| !s.contains('\x1f'))
+            .ok_or_else(|| {
+                format!(
+                    "cannot pass {} to Cargo: use a UTF-8 path without unit separators",
+                    from.display()
+                )
+            })?;
+        flags.push(format!("--remap-path-prefix={path}={to}"));
+    }
+    build.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
     Ok(())
 }
 
