@@ -95,8 +95,10 @@ fn nextest(program: &Path, selection: &[&str]) -> Command {
         .current_dir(root())
         .args(["nextest", "run", "--locked", "--cargo-quiet"])
         .args(selection)
-        .args(["--status-level", "slow", "--final-status-level", "fail"])
-        .args(["--failure-output", "final"])
+        .args(["--status-level", "slow", "--final-status-level", "flaky"])
+        // A try that fails prints its output at once, so a test that then passes on a retry still
+        // says why it failed.
+        .args(["--failure-output", "immediate-final"])
         .env_remove("UPDATE_EXPECT");
     nextest
 }

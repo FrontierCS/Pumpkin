@@ -44,6 +44,8 @@ For a Rust API, use a rustdoc example with an assertion. CI runs `cargo test --d
 
 CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR: the repository's one workflow, `.github/workflows/release.yml`, runs on tags. `xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, with a test of it in `xtask/tests/it/main.rs`. API bans are in `clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 
+CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
+
 Keep tests in `cargo xtask ci` independent of Docker and external services. Loopback connections and temporary files are fine.
 
 The [maintainer](../glossary.md#maintainer) who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

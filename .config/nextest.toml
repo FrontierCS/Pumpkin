@@ -8,6 +8,11 @@ slow-timeout = { period = "5s", terminate-after = 1 }
 # test that passes on a retry is reported as flaky and does not fail the run.
 retries = 2
 
+# A run's report, with the output of each try that failed, in `target/nextest/default/`. It stays
+# until the next run, for a reader who has lost the terminal's output.
+[profile.default.junit]
+path = "junit.xml"
+
 # Start the full-checkout scan alongside the first workspace tests.
 [[profile.default.overrides]]
 filter = 'package(xtask) & test(=tidy_repository::repository_tidy)'
