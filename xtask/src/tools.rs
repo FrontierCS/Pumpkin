@@ -124,10 +124,12 @@ const RELEASES: [Release; 8] = [
 
 const MUSL_CC: &str = "x86_64-linux-musl-cc";
 
-/// Uses Zig for musl C compilation and leaves final linking to the host compiler.
-pub(crate) fn musl_cc(build: &mut Command) -> Result<()> {
+/// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
+pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
-    let dir = target_dir()?.join("musl-cc");
+    let target = target_dir()?;
+    musl_rustflags(build, &target)?;
+    let dir = target.join("musl-cc");
     fs::create_dir_all(&dir)
         .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
     // cc-rs drops the `cc` argument of `zig cc` during flag and compiler-family checks.
@@ -139,7 +141,58 @@ pub(crate) fn musl_cc(build: &mut Command) -> Result<()> {
     build
         .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
         .env("ZIG_GLOBAL_CACHE_DIR", dir.join("cache"))
-        .env("CC_x86_64_unknown_linux_musl", cc);
+        .env("CC_x86_64_unknown_linux_musl", cc)
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
+        // mimalloc prints __DATE__ and __TIME__. cc-rs tracks CFLAGS for warm builds.
+        .env(
+            "CFLAGS_x86_64_unknown_linux_musl",
+            "-Xclang -source-date-epoch -Xclang 0",
+        );
+    Ok(())
+}
+
+pub(crate) fn rustc(args: &[&str]) -> Result<String> {
+    let mut command = stdx::process::command("rustc", Environment::Inherited);
+    crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
+}
+
+fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+        .ok_or("cannot locate Cargo's source cache: set CARGO_HOME")?;
+    let sysroot = rustc(&["--print", "sysroot"])?;
+    let version = rustc(&["--version", "--verbose"])?;
+    let hash = version
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+        .ok_or("rustc reported no commit hash")?;
+    // With rust-src installed rustc uses its local paths. Otherwise it uses /rustc/<hash>.
+    let sources = Path::new(&sysroot).join("lib/rustlib/src/rust");
+    let cargo_home = root().join(cargo_home);
+    let canonical_home = cargo_home
+        .canonicalize()
+        .map_err(|error| format!("resolving {} failed: {error}", cargo_home.display()))?;
+    build.env("CARGO_HOME", &canonical_home);
+    let rust_sources = format!("/rustc/{hash}");
+    let mut remaps = [
+        (root(), "."),
+        (&canonical_home, "/cargo"),
+        (target, "/target"),
+        (&sources, rust_sources.as_str()),
+    ];
+    // rustc applies the last matching rule. A cache may live inside the checkout.
+    remaps.sort_by_key(|(from, _)| from.components().count());
+    let flags = remaps
+        .iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect::<Vec<_>>();
+    let flags = toml::Value::try_from(flags)?;
+    build.args([
+        "--config",
+        &format!("target.{}.rustflags={flags}", crate::MUSL),
+    ]);
     Ok(())
 }
 

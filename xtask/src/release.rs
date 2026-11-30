@@ -89,14 +89,22 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         .context(format_args!("copying {} failed", license.display()))?;
     // Strip the Go debug sections shipped in Buildifier's upstream release.
     let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
-    let mut strip = program("strip", dir);
+    let libdir = tools::rustc(&["--print", "target-libdir"])?;
+    let tools_dir = Path::new(&libdir)
+        .parent()
+        .ok_or("rustc reported no tool directory")?;
+    let mut strip = program(tools_dir.join("bin/rust-objcopy"), dir);
     ran(
         strip.args(["--strip-debug", &buildifier]),
         step(STEP_TIMEOUT),
     )?;
 
     let mut tar = program("tar", dir);
-    tar.args(["--create", "--file", archive, "--directory", "dist"])
+    tar.env_remove("TAR_OPTIONS")
+        .env_remove("XZ_DEFAULTS")
+        .env_remove("XZ_OPT")
+        .arg("--format=gnu")
+        .args(["--create", "--file", archive, "--directory", "dist"])
         .args([
             "--sort=name",
             "--mtime=@0",
@@ -130,7 +138,9 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         "making {} executable failed",
         launcher.display()
     ))?;
-    write(&dir.join("pumpkinversion"), release.pin(dir)?)?;
+    let pin = release.pin(dir)?;
+    print!("{pin}");
+    write(&dir.join("pumpkinversion"), pin)?;
     for name in ["pumpkin", "pumpkinversion", archive] {
         let (from, to) = (dir.join(name), output.join(name));
         fs::rename(&from, &to).context(format_args!(
@@ -168,6 +178,8 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             }
             continue;
         }
+        let digest = tools::sha256(&read_file(&dir.join("bin").join(name))?);
+        println!("{digest}  bin/{name}");
         let mut described = program("file", dir);
         described
             .args(["--brief", &format!("bin/{name}")])

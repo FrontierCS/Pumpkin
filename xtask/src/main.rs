@@ -210,9 +210,8 @@ fn sandboxd() -> Result<PathBuf> {
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     let mut build = cargo(&["build", "--release", "--locked", "--package", package]);
     build.args(["--target", target]);
-    // ring needs a C compiler for the musl target.
     if target == MUSL {
-        tools::musl_cc(&mut build)?;
+        tools::musl_build(&mut build)?;
     }
     let artifacts = executables(build)?;
     let mut named = artifacts
