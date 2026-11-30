@@ -75,7 +75,7 @@ pub use record::{
 };
 use record::{Lock, Payloads};
 pub use sandbox::fits;
-use sandbox::{Capable, Capacity, Published, Sandboxes, capable};
+use sandbox::{Capable, Published, Sandboxes, capable};
 
 // The longest the loop waits on its inbox before it looks for a signal: a stop that comes this
 // late goes unnoticed by the person who asked for it, and the loop wakes for it at most 20 times a
@@ -113,7 +113,6 @@ pub struct Run<'r, H> {
     dir: PathBuf,
     lock: Lock,
     reserved: ByProvider<Reservation>,
-    capacity: Capacity,
 }
 
 impl<'r, H: Host> Run<'r, H> {
@@ -141,10 +140,8 @@ impl<'r, H: Host> Run<'r, H> {
         let ModelRoutes { servings, budgets } = models;
         let routes = model::routes(placed.workflow(), servings)?;
         let capable = capable(&placed, &providers)?;
-        let capacity = Capacity::of(placed.workflow())
-            .map_err(|role| Capacity::refusal(placed.workflow(), role).message)?;
         let reserved = placed.by_provider(|name| {
-            let phases = capacity.phases(&placed, name);
+            let phases = sandbox::phases(&placed, name);
             (providers.get(name).reserve(&id, &phases))
                 .context(format_args!("reserving on provider `{name}`"))
         })?;
@@ -163,7 +160,6 @@ impl<'r, H: Host> Run<'r, H> {
             dir,
             lock,
             reserved,
-            capacity,
         })
     }
 
@@ -244,7 +240,6 @@ impl<'r, H: Host> Run<'r, H> {
             published,
             self.id.clone(),
             &self.placed,
-            &self.capacity,
             &self.dir,
             host,
             inbox.sender(),

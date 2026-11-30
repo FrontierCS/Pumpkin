@@ -1750,6 +1750,26 @@ fn broken_leases() {
     );
 }
 
+#[test]
+fn sandbox_counts() {
+    let instances = "/roles/0/runtime/agent/grants/1/session/instances";
+    let mut most = leasing();
+    *most.pointer_mut(instances).unwrap() = json!(u32::MAX);
+    let mut two = most.clone();
+    let mut second = two["roles"][0].clone();
+    second["name"] = json!("second");
+    second["runtime"]["agent"]["grants"] =
+        json!([two["roles"][0]["runtime"]["agent"]["grants"][1]]);
+    two["roles"].as_array_mut().unwrap().push(second);
+    check(
+        [most, two],
+        &expect![[r#"
+        parsed
+        error: role `gpu` needs more than 4294967295 simultaneous sandboxes: reduce its grants
+          --> roles[3]"#]],
+    );
+}
+
 /// [`leasing`]'s workflow, its runner `gpu` with `companions`.
 fn accompanied(companions: Value) -> Value {
     let mut ir = leasing();
