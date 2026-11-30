@@ -1,3 +1,0 @@
-#!/bin/sh
-# Zig takes the last target, after the Rust triple supplied by cc-rs.
-exec "$PUMPKIN_ZIG" cc "$@" --target=x86_64-linux-musl -fno-sanitize=all

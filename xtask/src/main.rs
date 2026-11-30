@@ -49,6 +49,7 @@ fn main() -> ExitCode {
 }
 
 fn try_main() -> Result<()> {
+    tools::run_compiler_driver()?;
     let repo = Repo { root: root() };
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),

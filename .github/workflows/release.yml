@@ -17,7 +17,6 @@ on:
       - "xtask/src/release.rs"
       - "xtask/src/tools.rs"
       - "xtask/src/tools/**"
-      - "xtask/toolchain/**"
   push:
     tags: ["*"]
 
