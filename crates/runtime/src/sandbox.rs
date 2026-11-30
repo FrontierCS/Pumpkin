@@ -63,7 +63,7 @@ pub(super) struct Capacity {
 }
 
 impl Capacity {
-    pub(super) fn of(workflow: &Workflow) -> Result<Self, String> {
+    pub(super) fn of(workflow: &Workflow) -> Result<Self, Box<ParseError>> {
         let mut work = BTreeMap::new();
         let mut final_phase = BTreeMap::new();
         let final_role = workflow.final_call().target.role();
@@ -75,11 +75,21 @@ impl Capacity {
             work.insert(target.role(), NonZeroU32::MIN);
         }
         let overflow = |role| {
-            format!(
-                "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
-                workflow.sandbox(role).name,
-                u32::MAX
-            )
+            let sandbox = workflow.sandbox(role);
+            Box::new(ParseError {
+                at: At {
+                    ir: sandbox.at().clone(),
+                    source: None,
+                },
+                message: format!(
+                    "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
+                    sandbox.name,
+                    u32::MAX
+                ),
+                label: None,
+                why: Vec::new(),
+                help: Vec::new(),
+            })
         };
         let reserve = |phase: &mut BTreeMap<_, NonZeroU32>, role, count: u32| {
             let first = phase.get(&role).map_or(0, |count| count.get());
@@ -88,7 +98,7 @@ impl Capacity {
                 .and_then(NonZeroU32::new)
                 .ok_or_else(|| overflow(role))?;
             phase.insert(role, total);
-            Ok::<_, String>(first)
+            Ok::<_, Box<ParseError>>(first)
         };
         let mut functions = BTreeMap::new();
         for (id, function) in workflow.job_functions() {
@@ -178,8 +188,14 @@ pub fn fits(
     providers: &ByProvider<&dyn Provider>,
 ) -> Result<Result<(), ParseErrors>, String> {
     let Capable { holding, .. } = capable(placed, providers)?;
-    let capacity = Capacity::of(placed.workflow())?;
     let mut refused = assets::unheld(placed, &holding);
+    let capacity = match Capacity::of(placed.workflow()) {
+        Ok(capacity) => capacity,
+        Err(overflow) => {
+            refused.push(*overflow);
+            return Ok(ParseErrors::check(refused));
+        }
+    };
     for (name, provider) in providers.iter() {
         if let Err(why) = provider.fits(&capacity.phases(placed, name)) {
             refused.push(ParseError {

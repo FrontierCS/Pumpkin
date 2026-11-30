@@ -5022,6 +5022,26 @@ fn refuses_each_unheld_asset_and_unfit_provider() {
 }
 
 #[test]
+fn refuses_a_runner_needed_past_the_count() {
+    let mut ir = lease_workflow(&["exit", "0"], 30, RUNNER);
+    let gpu = &mut ir["roles"][0]["runtime"]["agent"]["grants"][1];
+    gpu["session"]["instances"] = json!(u32::MAX);
+    let gpu = gpu.clone();
+    let mut helper = ir["roles"][0].clone();
+    helper["name"] = json!("helper");
+    helper["runtime"]["agent"]["grants"] = json!([gpu]);
+    ir["roles"].as_array_mut().unwrap().push(helper);
+    let ir = serde_json::from_value(ir).unwrap();
+    let sim = Sim::new();
+    let placed = placed(&ir, sim.ready()).unwrap();
+    let on = providers_of(&placed, |_| &sim);
+    let fits = runtime::fits(&placed, &on).unwrap().unwrap_err();
+    expect![[r#"
+        error: role `gpu_runner` needs more than 4294967295 simultaneous sandboxes: reduce its grants
+          --> roles[3]"#]].assert_eq(&fits.to_string());
+}
+
+#[test]
 fn lease_ends() {
     let argv = [
         "ops",
