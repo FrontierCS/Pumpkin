@@ -1,6 +1,6 @@
 # Preparing a change for review
 
-This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews each PR and merges it.
+This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews each PR and merges it. Keep each PR to one change.
 
 For a new command, public API, or feature, name its consumer in this change or a linked one. Discuss a proposal without a caller before implementing it. Explain why a new crate, dependency, or public item belongs in Pumpkin. For a breaking change, show what task authors gain and how they migrate.
 
@@ -18,7 +18,7 @@ Pumpkin squash-merges each PR, so the PR's title becomes the subject of its comm
 
 ## PR descriptions
 
-Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says, and link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text locally and check it with `cargo xtask prose <file>`, which flags links to code at a moving revision and retired words.
+Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says, and link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text outside the checkout, where neither Git nor the repository lint picks it up, and check it with `cargo xtask prose <file>`, which flags links to code at a moving revision and retired words.
 
 ## Reviewing a PR
 
