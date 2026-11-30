@@ -138,7 +138,9 @@ const MUSL_CC: &str = "musl-cc";
 const HOST_CC: &str = "host-cc";
 const ZIG_AR: &str = "zig-ar";
 
-/// Cargo and cc-rs invoke these drivers by name, with their own arguments.
+/// Runs xtask as a C toolchain driver when it is invoked under one of the names that
+/// [`musl_build`] links it as, and returns to xtask's own commands under any other name. `main`
+/// calls it first.
 pub(crate) fn run_compiler_driver() -> Result<()> {
     let mut args = env::args_os();
     let name = args.next().map(PathBuf::from);
@@ -216,9 +218,19 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     set("CARGO_ENCODED_RUSTFLAGS", rustflags.as_ref());
     fetch_crates(&target, &cargo_home)?;
     set("CARGO_NET_OFFLINE", OsStr::new("true"));
-    // cc-rs probes a compiler by its executable name, and Cargo and cc-rs run each tool without
-    // arguments of its own, so each driver is xtask under a name that selects its Zig command, as
-    // in hermetic_cc_toolchain:
+    // Cargo and cc-rs take each tool as one executable path, with no arguments of its own, and
+    // cc-rs tells a compiler's family from its file name. So each driver is xtask under a name
+    // that run_compiler_driver turns into a Zig command with that tool's flags. A shell script for
+    // each tool would also work, as cargo-zigbuild writes for `zig cc`, but would add generated
+    // files and shell quoting.
+    //
+    // One executable that acts on the name it was invoked under is how rustup provides `cargo`
+    // and `rustc`:
+    // https://github.com/rust-lang/rustup/blob/08f60b0a9f445bf25153692139700a2cbc1a869b/src/bin/rustup-init.rs#L95-L119
+    // cargo-zigbuild runs `zig ar` the same way, from links to its own executable:
+    // https://github.com/rust-cross/cargo-zigbuild/blob/875d3aa050975e468e4771686f1cdbf35adaeccb/src/zig/wrapper.rs#L340-L345
+    // https://github.com/rust-cross/cargo-zigbuild/blob/875d3aa050975e468e4771686f1cdbf35adaeccb/src/bin/cargo-zigbuild.rs#L103-L112
+    // hermetic_cc_toolchain gives Bazel one Zig driver for each tool likewise:
     // https://github.com/uber/hermetic_cc_toolchain/blob/36d48af7004e66aa24ff8603cf3ecdcc342127ba/toolchain/zig-wrapper.zig#L17-L44
     let drivers = target.join("zig");
     fs::create_dir_all(&drivers)
