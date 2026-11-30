@@ -39,9 +39,6 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MUSL: &str = "x86_64-unknown-linux-musl";
 
 fn main() -> ExitCode {
-    if let Some(failed) = tools::run_as_musl_cc() {
-        return failed;
-    }
     match try_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

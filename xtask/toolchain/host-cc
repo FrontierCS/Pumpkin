@@ -1,0 +1,3 @@
+#!/bin/sh
+# Link build scripts and proc macros against the GNU Rust target's minimum glibc.
+exec "$PUMPKIN_ZIG" cc "$@" --target=x86_64-linux-gnu.2.17

@@ -8,9 +8,8 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, process};
 
@@ -132,26 +131,25 @@ const RELEASES: [Release; 9] = [
     AWS_PROVIDER,
 ];
 
-const MUSL_CC: &str = "x86_64-linux-musl-cc";
-
 /// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
 pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
     let target = target_dir()?;
     musl_rustflags(build, &target)?;
-    let dir = target.join("musl-cc");
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    // cc-rs drops the `cc` argument of `zig cc` during flag and compiler-family checks.
-    let cc = dir.join(MUSL_CC);
-    let xtask = env::current_exe()
-        .map_err(|error| format!("finding xtask's own executable failed: {error}"))?;
-    replace(&cc, |made| symlink(&xtask, made))?;
-    replace(&dir.join("zig"), |made| symlink(&zig, made))?;
+    // cc-rs probes a compiler by its executable name. Give it a driver that always invokes zig cc.
+    let drivers = root().join("xtask/toolchain");
     build
         .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
-        .env("ZIG_GLOBAL_CACHE_DIR", dir.join("cache"))
-        .env("CC_x86_64_unknown_linux_musl", cc)
+        .env("ZIG_GLOBAL_CACHE_DIR", target.join("musl-cc/cache"))
+        .env("PUMPKIN_ZIG", &zig)
+        .env("CC_x86_64_unknown_linux_musl", drivers.join("musl-cc"))
+        // Keep the executable path intact even when the cache directory contains spaces.
+        .env("AR_x86_64_unknown_linux_musl", &zig)
+        .env("ARFLAGS_x86_64_unknown_linux_musl", "ar")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            drivers.join("host-cc"),
+        )
         .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
         // mimalloc prints __DATE__ and __TIME__. cc-rs tracks CFLAGS for warm builds.
         .env(
@@ -227,28 +225,6 @@ pub(crate) fn terraform_plugins() -> Result<PathBuf> {
     };
     replace(&dir.join("linux_amd64"), |made| symlink(entry, made))?;
     Ok(plugins)
-}
-
-/// Dispatches to Zig when invoked through the [`MUSL_CC`] symlink. Successful `exec` never returns.
-pub(crate) fn run_as_musl_cc() -> Option<ExitCode> {
-    let mut args = env::args_os();
-    let cc = PathBuf::from(args.next()?);
-    if cc.file_name()? != MUSL_CC {
-        return None;
-    }
-    let zig = cc.with_file_name("zig");
-    // Zig uses the last `--target`, overriding the Rust target spelling supplied by cc-rs.
-    let error = stdx::process::command(&zig, Environment::Inherited)
-        .arg("cc")
-        .args(args)
-        .args(["--target=x86_64-linux-musl", "-fno-sanitize=all"])
-        .exec();
-    eprintln!(
-        "xtask: running {} failed: {error}: remove the cache entry that it leads to, then run \
-         `cargo xtask install-tools` to fetch it again",
-        zig.display()
-    );
-    Some(ExitCode::FAILURE)
 }
 
 pub(crate) fn install() -> Result<()> {
