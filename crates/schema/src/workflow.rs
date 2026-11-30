@@ -19,11 +19,13 @@ use crate::ir::{
 };
 use crate::sandbox::OpPayloadLimit;
 
+mod capacity;
 mod errors;
 mod ops;
 mod parse;
 mod place;
 
+pub use capacity::Capacity;
 pub use errors::{At, ParseError, ParseErrors, Part};
 
 /// A workflow that parsing checked: only parsing makes one, so code past it needn't check again.
@@ -39,6 +41,7 @@ pub struct Workflow {
     sessions: Vec<Session>,
     now_functions: Vec<NowFunction>,
     final_call: Final,
+    capacity: Capacity,
 }
 
 impl Workflow {
@@ -153,6 +156,10 @@ impl Workflow {
     /// The call that receives the submissions and returns the run's result.
     pub fn final_call(&self) -> &Final {
         &self.final_call
+    }
+
+    pub fn capacity(&self) -> &Capacity {
+        &self.capacity
     }
 }
 

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::errors::{Errors, Reported};
 use super::{
-    Agent, AgentId, Final, Holder, JobFunction, NowFunction, ParseErrors, RoleId, Runner, RunnerId,
-    Sandbox, Session, Target, TargetId, Workflow,
+    Agent, AgentId, Capacity, Final, Holder, JobFunction, NowFunction, ParseErrors, RoleId, Runner,
+    RunnerId, Sandbox, Session, Target, TargetId, Workflow,
 };
 use crate::ir::{self, JsonPointer, Name, RolePath};
 use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES};
@@ -83,6 +83,7 @@ impl<'ir> Parser<'ir> {
             sessions,
             now_functions: self.now_functions,
             final_call,
+            capacity: Capacity::uncounted(),
         };
         workflow.check_ops()?;
         for DeclaredAgent {
@@ -97,6 +98,7 @@ impl<'ir> Parser<'ir> {
             }
             workflow.agents.insert(agent.id, agent);
         }
+        workflow.capacity = Capacity::of(&workflow)?;
         Ok(workflow)
     }
 

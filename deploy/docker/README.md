@@ -60,7 +60,7 @@ address = "lab.example.org:2222"
    ssh-keygen -l -F '[lab.example.org]:2222' -f ~/.config/pumpkin/ssh/known_hosts
    ```
 
-To revoke a key, the administrator removes its line. Within a minute the controller refuses new connections with that key. If a member is no longer trusted, rebuild the host, since they had root access to it. Also have members rotate the upstream keys that their jobs sent while that member was admitted.
+To revoke a key, the administrator removes its line. Within a minute the controller refuses new connections with that key. If a member is no longer trusted, rebuild the host, since they had root access to it. Also have members rotate the upstream keys that their jobs sent while that member was admitted. A run sent before a key's replacement uses the old key until it ends.
 
 ## Upgrade
 

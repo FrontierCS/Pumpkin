@@ -443,12 +443,14 @@ fn check_asset_path(path: &str) -> Result<(), String> {
     // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/fs/kernfs/dir.c#L1240-L1241
     // An asset at an existing path there would hide the kernel's files. `/dev` holds the
     // sandbox's devices. The rule refuses a fresh path below `/dev` too, though one would mount.
-    let served = ["/dev", "/proc", "/sys"]
-        .into_iter()
-        .find(|dir| holds(dir, path));
-    match served {
-        Some(dir) => Err(format!(
-            "`{path}` is in `{dir}`, which the sandbox's kernel serves: hold the asset outside it"
+    let refused = [
+        ("/dev", "holds the sandbox's devices"),
+        ("/proc", "the sandbox's kernel serves"),
+        ("/sys", "the sandbox's kernel serves"),
+    ];
+    match refused.into_iter().find(|(dir, _)| holds(dir, path)) {
+        Some((dir, what)) => Err(format!(
+            "`{path}` is in `{dir}`, which {what}: hold the asset outside it"
         )),
         None => Ok(()),
     }

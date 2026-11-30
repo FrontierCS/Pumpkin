@@ -28,8 +28,8 @@ use schema::sandbox::{
     command_stdout, pumpkin_dir,
 };
 use schema::workflow::{
-    AgentId, At, ByProvider, ByRole, ContainerId, JobFunctionId, ParseError, ParseErrors, Placed,
-    RoleId, RunnerId, SessionId, TargetId, Workflow,
+    AgentId, At, ByProvider, ByRole, ContainerId, ParseError, ParseErrors, Placed, RoleId,
+    RunnerId, TargetId, Workflow,
 };
 use serde::{Deserialize, Deserializer, de};
 use stdx::time::Clock as _;
@@ -53,95 +53,19 @@ const PUMPKIN: Limits = Limits {
     entries: ENTRIES,
 };
 
-/// The simultaneous instances reserved in each phase. Each function owns one slot of its
-/// target; each session owns a range of runner slots for every instance of its holder.
-pub(super) struct Capacity {
-    work: BTreeMap<RoleId, NonZeroU32>,
-    final_phase: BTreeMap<RoleId, NonZeroU32>,
-    pub(super) functions: BTreeMap<JobFunctionId, u32>,
-    pub(super) sessions: BTreeMap<SessionId, u32>,
-}
-
-impl Capacity {
-    pub(super) fn of(workflow: &Workflow) -> Result<Self, String> {
-        let mut work = BTreeMap::new();
-        let mut final_phase = BTreeMap::new();
-        let final_role = workflow.final_call().target.role();
-        final_phase.insert(final_role, NonZeroU32::MIN);
-        for agent in workflow.agents() {
-            work.insert(agent.id.role(), NonZeroU32::MIN);
-        }
-        for target in workflow.work_targets() {
-            work.insert(target.role(), NonZeroU32::MIN);
-        }
-        let overflow = |role| {
-            format!(
-                "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
-                workflow.sandbox(role).name,
-                u32::MAX
-            )
-        };
-        let reserve = |phase: &mut BTreeMap<_, NonZeroU32>, role, count: u32| {
-            let first = phase.get(&role).map_or(0, |count| count.get());
-            let total = first
-                .checked_add(count)
-                .and_then(NonZeroU32::new)
-                .ok_or_else(|| overflow(role))?;
-            phase.insert(role, total);
-            Ok::<_, String>(first)
-        };
-        let mut functions = BTreeMap::new();
-        for (id, function) in workflow.job_functions() {
-            if workflow.target(function.target).lifetime == schema::ir::TargetLifetime::PerCall {
-                functions.insert(id, reserve(&mut work, function.target.role(), 1)?);
-            }
-        }
-        let mut sessions = BTreeMap::new();
-        for (id, grant) in workflow.sessions() {
-            let holder = grant.holder.role();
-            let runner = grant.runner.role();
-            let phase = if holder == final_role {
-                &mut final_phase
-            } else {
-                &mut work
-            };
-            let count = phase[&holder]
-                .get()
-                .checked_mul(grant.instances.get())
-                .ok_or_else(|| overflow(runner))?;
-            sessions.insert(id, reserve(phase, runner, count)?);
-        }
-        Ok(Self {
-            work,
-            final_phase,
-            functions,
-            sessions,
+/// Each phase's roles on `provider`, as the provider reserves them.
+pub(super) fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
+    let workflow = placed.workflow();
+    (workflow.capacity().phases().into_iter())
+        .map(|phase| {
+            phase
+                .iter()
+                .filter(|(role, _)| placed.placement(**role).provider == *provider)
+                .map(|(&role, &instances)| provider_role(workflow, role, instances))
+                .collect::<Vec<_>>()
         })
-    }
-
-    pub(super) fn phases(&self, placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
-        [&self.work, &self.final_phase]
-            .into_iter()
-            .map(|phase| {
-                phase
-                    .iter()
-                    .filter(|(role, _)| placed.placement(**role).provider == *provider)
-                    .map(|(&role, &instances)| provider_role(placed.workflow(), role, instances))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|phase| !phase.is_empty())
-            .collect()
-    }
-
-    fn instances(&self, role: RoleId) -> NonZeroU32 {
-        self.work
-            .get(&role)
-            .into_iter()
-            .chain(self.final_phase.get(&role))
-            .copied()
-            .max()
-            .unwrap_or(NonZeroU32::MIN)
-    }
+        .filter(|phase| !phase.is_empty())
+        .collect()
 }
 
 fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZeroU32) -> Role {
@@ -178,10 +102,9 @@ pub fn fits(
     providers: &ByProvider<&dyn Provider>,
 ) -> Result<Result<(), ParseErrors>, String> {
     let Capable { holding, .. } = capable(placed, providers)?;
-    let capacity = Capacity::of(placed.workflow())?;
     let mut refused = assets::unheld(placed, &holding);
     for (name, provider) in providers.iter() {
-        if let Err(why) = provider.fits(&capacity.phases(placed, name)) {
+        if let Err(why) = provider.fits(&phases(placed, name)) {
             refused.push(ParseError {
                 at: At {
                     ir: JsonPointer::root().token("roles"),
@@ -218,7 +141,6 @@ pub(super) struct Published<'p> {
 /// Starts, records and deletes the sandboxes of one run.
 pub(super) struct Sandboxes<'p, H: Host> {
     run: RunTag,
-    pub(super) capacity: &'p Capacity,
     placed: &'p Placed,
     providers: ByProvider<Hosting<'p>>,
     images: ByRole<ImageRef>,
@@ -486,7 +408,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         published: Published<'p>,
         run: RunTag,
         placed: &'p Placed,
-        capacity: &'p Capacity,
         record: &'p Path,
         host: &'p H,
         logged: Sender<Input<H::Clock>>,
@@ -506,7 +427,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             });
         Self {
             run,
-            capacity,
             placed,
             providers,
             images,
@@ -546,7 +466,11 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         let create = Create {
             run: self.run.clone(),
             name,
-            role: provider_role(self.workflow(), role, self.capacity.instances(role)),
+            role: provider_role(
+                self.workflow(),
+                role,
+                self.workflow().capacity().instances(role),
+            ),
             instance: which.instance(),
             class: placement.class.clone(),
             image: self.images.get(role).clone(),

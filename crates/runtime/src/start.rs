@@ -27,7 +27,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         (payload, arguments): (&PayloadRef, BTreeMap<Name, ArgumentValue>),
         timeout: Duration,
     ) -> Result<(), String> {
-        let instance = self.sandboxes.capacity.functions.get(&function).copied();
+        let instance = self.workflow().capacity().function(function);
         let function = self.workflow().job_function(function);
         let role = function.target.role();
         // A call ends with the work phase, which ends by the core's next act of its own, and what
@@ -160,7 +160,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             Caller::Job(job) => self.call(job).instance,
         };
         // Capacity reserved this complete range, including every slot of every holder instance.
-        let instance = self.sandboxes.capacity.sessions[&grant]
+        let instance = self.workflow().capacity().session(grant)
             + holder_instance * session.instances.get()
             + instance;
         let runner = self.workflow().runner(runner_id);

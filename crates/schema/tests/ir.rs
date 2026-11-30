@@ -1524,6 +1524,7 @@ fn asset_values() {
             holding("/pumpkin/model", one()),
             holding("/dev/shm", one()),
             holding("/proc", one()),
+            holding("/sys/fs/model", one()),
             holding("/opt/model", json!([])),
             many(100_001),
             holding("/opt/model", json!([asset_file("a\nb", 'a')])),
@@ -1545,8 +1546,9 @@ fn asset_values() {
             parsed
             parsed
             `/pumpkin/model` is in `/pumpkin`, which holds Pumpkin's own files: name a path outside it
-            `/dev/shm` is in `/dev`, which the sandbox's kernel serves: hold the asset outside it
+            `/dev/shm` is in `/dev`, which holds the sandbox's devices: hold the asset outside it
             `/proc` is in `/proc`, which the sandbox's kernel serves: hold the asset outside it
+            `/sys/fs/model` is in `/sys`, which the sandbox's kernel serves: hold the asset outside it
             the asset holds no file: give one at least
             the asset holds 100001 files: give at most 100000
             `a\nb` holds a newline: give the file a path without one
@@ -1745,6 +1747,26 @@ fn broken_leases() {
             error: `gpu`'s `transfer_bytes` is 1073741825, over the transfer limit of 1073741824: give at most that
               --> roles[0].runtime.agent.grants[1].session.transfer_bytes
             parsed"#]],
+    );
+}
+
+#[test]
+fn sandbox_counts() {
+    let instances = "/roles/0/runtime/agent/grants/1/session/instances";
+    let mut most = leasing();
+    *most.pointer_mut(instances).unwrap() = json!(u32::MAX);
+    let mut two = most.clone();
+    let mut second = two["roles"][0].clone();
+    second["name"] = json!("second");
+    second["runtime"]["agent"]["grants"] =
+        json!([two["roles"][0]["runtime"]["agent"]["grants"][1]]);
+    two["roles"].as_array_mut().unwrap().push(second);
+    check(
+        [most, two],
+        &expect![[r#"
+        parsed
+        error: role `gpu` needs more than 4294967295 simultaneous sandboxes: reduce its grants
+          --> roles[3]"#]],
     );
 }
 
