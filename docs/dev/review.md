@@ -1,10 +1,10 @@
 # Preparing a change for review
 
-This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews each PR and merges it. Keep each PR to one change.
+This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews and merges each PR. Keep each PR to one change.
 
-For a new command, public API, or feature, name its consumer in this change or a linked one. Discuss a proposal without a caller before implementing it. Explain why a new crate, dependency, or public item belongs in Pumpkin. For a breaking change, show what task authors gain and how they migrate.
+For a new command, public API, or feature, name its consumer in this change or a linked one. Discuss a proposal with no caller before you implement it. Explain why a new crate, dependency, or public item belongs in Pumpkin. For a breaking change, show what task authors gain and how they migrate.
 
-Compare mature implementations and check current documentation for interfaces that change. Cite the upstream code that shaped a design, using a commit permalink. Check that the link opens. Discuss options or safeguards without precedent before adding them.
+Compare mature implementations. For interfaces that change, check current documentation. Cite the upstream code that shaped a design, using a commit permalink. Check that the link opens. Discuss options or safeguards without precedent before adding them.
 
 When a choice depends on a deployment, measure the outcome in the smallest representative run with the real client, transport, and service. Keep a measuring tool in `cargo xtask` when others will need to repeat the measurement.
 
@@ -18,12 +18,12 @@ Pumpkin squash-merges each PR, so the PR's title becomes the subject of its comm
 
 ## PR descriptions
 
-Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says, and link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text outside the checkout, where neither Git nor the repository lint picks it up, and check it with `cargo xtask prose <file>`, which flags links to code at a moving revision and retired words.
+Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says. Link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text outside the checkout, where neither Git nor the repository lint picks it up. Check it with `cargo xtask prose <file>`, which flags retired words and links to code at a moving revision.
 
 ## Reviewing a PR
 
-Give each change to code under `crates/` or `providers/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before attributing it to the base.
+Give each change to code under `crates/` or `providers/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before blaming it on the base.
 
-Keep a PR in draft while it is not ready to merge, such as while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, run `git rebase --onto <new base> <old base>` on the PR branch, a stack's parents first, and push with `--force-with-lease`. Run tests after the rebase, not through `git rebase --exec` or a Git hook, which export `GIT_DIR`.
+Keep a PR in draft while it is not ready to merge, for example while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, rebase each PR branch with `git rebase --onto <new base> <old base>`, a stack's parents first. Then push with `--force-with-lease`. Run tests after the rebase, not through `git rebase --exec` or a Git hook, which export `GIT_DIR`.
 
 Mark the PR ready once `cargo xtask ci` passes on its head and its [description](#pr-descriptions) matches the change.

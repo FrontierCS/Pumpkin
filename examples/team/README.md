@@ -38,7 +38,7 @@ Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to 
 
 For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 
-The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, which compiles and scores them in fresh runners, and select its best evaluated source.
+The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 
 The commands below follow a local run. For a run on a controller, leave `--runs .pumpkin/runs` out of `wait`, and first set the shell variable `records` to `.pumpkin/runs/<controller-name>`, where `pumpkin` keeps copies of that controller's records:
 

@@ -1,12 +1,12 @@
 # Models: routes, budgets, and prices
 
-This page is for task authors who give a role models, and for operators who configure upstreams. A workflow's model route specifies which APIs and models a role can use. The operator configures the upstream that serves each model, its prices, and its key.
+This page is for task authors whose roles use models, and for operators who configure upstreams. A workflow's model route says which APIs and models a role can use. The operator configures the upstream that serves each model, its prices, and its key.
 
 ![The harness sends a request to sandboxd. The driver checks the model and budget, records the exchange, and sends the request upstream with the upstream's key.](figures/model-route.svg)
 
 ## A route
 
-List the route's entries under the role's `egress.model`. The [Codex harness](../library/harness/codex/codex.star) gives its agent access to the model selected by the workflow through the Responses API.
+List the route's entries under the role's `egress.model`. The [Codex harness](../library/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
 
 <!-- include: library/harness/codex/codex.star#model-route -->
 
@@ -26,17 +26,17 @@ Choose an `api` from the schema's [`Api` values](../crates/schema/src/ir.rs). Se
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 
-Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses the names it knows to carry a credential, select an account, or sign a request, such as `authorization`. It cannot know a gateway's own, so keep those off the lists.
+Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
 
-Inside the sandbox, a harness sends requests to `MODEL_URL`, the endpoint that `sandboxd` serves, with no key.
+Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the endpoint that `sandboxd` serves.
 
 ## A budget
 
 Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
 
-Pumpkin charges the tokens each response reports at the prices in the machine's configuration, including usage received before a stream was cut short. A run needs prices for every token kind of every budgeted model. `pumpkin check` checks those prices too when it finds a configuration, at `--config` or `~/.config/pumpkin/pumpkin.toml`.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. `pumpkin check` also checks those prices when it finds a configuration at `--config` or `~/.config/pumpkin/pumpkin.toml`.
 
-Once recorded spend reaches the budget, further requests through that entry receive HTTP 400 with the entry's model names, and other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
+Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
 
 In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spend with the entry's budget.
 

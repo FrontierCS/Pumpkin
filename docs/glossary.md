@@ -1,6 +1,6 @@
 # Glossary
 
-This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, with that word's own meaning if it has one. The repository lint rejects a few [retired words](../xtask/src/tidy/retired_words.rs) outright.
+This page defines the terms of Pumpkin's guides, help, and code, once each. An entry says what kind of thing a term names and links to where it is explained. **Not** names a word to avoid for that thing, and gives that word's own meaning, if any. The repository lint rejects a few [retired words](../xtask/src/tidy/retired_words.rs) outright.
 
 ### Action
 
@@ -36,7 +36,7 @@ A [provider](#provider)'s [sandbox](#sandbox) offering with specified resources,
 
 ### Client
 
-A [machine](#machine) that sends [runs](#run) and commands to a [controller](#controller) over SSH, as its `[controllers.<name>]` configuration says. **Not** for what sends a [model request](#model-request) inside a sandbox, which is the caller.
+A [machine](#machine) that sends [runs](#run) and commands over SSH to a [controller](#controller) described in its `[controllers.<name>]` configuration. **Not** for what sends a [model request](#model-request) inside a sandbox, which is the caller.
 
 ### Companion
 
@@ -148,15 +148,15 @@ A person who can merge PRs into Pumpkin's `main` branch. Maintainers review PRs 
 
 ### Meeting
 
-How a [container](#container) establishes its [session](#session) with the [gateway](#gateway).
+How a [container](#container) sets up its [session](#session) with the [gateway](#gateway).
 
 ### Member
 
-A person authorized to send runs to a [controller](#controller) through a listed SSH key.
+A person allowed to send runs to a [controller](#controller) through a listed SSH key.
 
 ### Model provider
 
-The company that answers [model requests](#model-request), such as OpenAI, with its key. **Not** provider alone, which is a sandbox's.
+The company, such as OpenAI, that answers [model requests](#model-request) sent with its key. **Not** provider alone, which is a sandbox's.
 
 ### Model request
 
@@ -192,7 +192,7 @@ Choosing for each [role](#role) the [provider](#provider) and the smallest [clas
 
 ### Provider
 
-Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). Its providers are Docker, EC2, and Modal ([providers](providers.md)).
+Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are Docker, EC2, and Modal ([providers](providers.md)).
 
 ### Prune
 
@@ -200,7 +200,7 @@ A [controller](#controller)'s removal of old [records](#record), installs, job f
 
 ### Reap
 
-Cleanup of an ended [run](#run)'s [provider](#provider) resources using its [record](#record) and tag ([stopping runs](running.md#stopping-runs-and-cleaning-up)).
+Cleaning up an ended [run](#run)'s [provider](#provider) resources using its [record](#record) and tag ([stopping runs](running.md#stopping-runs-and-cleaning-up)).
 
 ### Record
 
@@ -208,7 +208,7 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 ### Recipe
 
-A Dockerfile for an [image](#image). `pumpkin check` refuses one that has Docker fetch what no digest, checksum, or commit pins, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
+A Dockerfile for an [image](#image). `pumpkin check` refuses one that makes Docker fetch anything not pinned by digest, checksum, or commit, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
 
 ### Relay
 
@@ -236,7 +236,7 @@ A [role](#role)'s `runtime` key, which gives its kind and settings. Also the `ru
 
 ### Sandbox
 
-The isolated environment that a [provider](#provider) creates for one instance of a [role](#role): its [`main`](#main) [container](#container) and any [companions](#companion).
+The isolated environment a [provider](#provider) creates for one instance of a [role](#role): its [`main`](#main) [container](#container) and any [companions](#companion).
 
 ### Session
 
@@ -244,7 +244,7 @@ In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and 
 
 ### Submission
 
-The bytes an [agent](#agent)'s [now function](#now-function) last set with `run.set_submission`, which the [final call](#final-call) receives.
+The bytes an [agent](#agent)'s [now function](#now-function) last set with `run.set_submission`. The [final call](#final-call) receives them.
 
 ### Sweep
 

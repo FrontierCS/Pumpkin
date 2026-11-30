@@ -7,11 +7,12 @@ Five Codex agents, `alice`, `bob`, `carol`, `dan`, and `eve`, write C++ programs
 You need:
 
 - `pumpkin`, built from the checkout root with `cargo xtask build`;
-- an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools, whose name you set as `MODEL`;
+- an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools;
+- `MODEL` set to that model's name;
 - providers with room for the sandboxes below;
 - `python3` and the `zstd` command, to run the checker, `verify.py`.
 
-During work, the five agents need 8 vCPUs and 32 GiB each at once. Each agent's training call in progress adds a runner of 8 vCPUs and 4 GiB. A local Docker engine reserves whole cores for all of the run's sandboxes at the start and refuses the run on a machine with fewer cores than they need. So run it on providers whose classes fit an 8-vCPU, 32 GiB sandbox, such as EC2's.
+During work, the five agents need 8 vCPUs and 32 GiB each at once. Each agent's training call adds a runner of 8 vCPUs and 4 GiB while it runs. A local Docker engine reserves whole cores for all of the run's sandboxes at the start and refuses the run on a machine with fewer cores than they need. So run it on providers whose classes fit an 8-vCPU, 32 GiB sandbox, such as EC2's.
 
 | Workflow setting                                    | Value                                                      |
 | --------------------------------------------------- | ---------------------------------------------------------- |
@@ -38,11 +39,11 @@ The checker verifies the submitted bytes, the final call's verdict and timer sam
 
 ## How the final call scores
 
-The final call's target, `judge`, compiles each submission, checks every core number, and times the correct executions. A role's score comes from the median parallel time across the final workloads, as the task statement's [scoring rules](base/repo/README.md#scoring) give it. A role that submitted nothing has no score.
+The final call's target, `judge`, compiles each submission, checks every core number, and times the correct executions. A role's score comes from the median parallel time across the final workloads, as the task statement's [scoring rules](base/repo/README.md#scoring) say. A role that submitted nothing has no score.
 
 The team's score is the highest role score, and every role that reaches it is a winner. If evaluating any role ends in an error, the team result is incomplete and has no score. The record keeps each submission's digest and, for each evaluated role, the evaluation's JSON and evidence archive.
 
-Beating the reference, Ligra's own `HyperKCore-Efficient.C`, is a separate result that leaves the score unchanged. It requires passing the parallel and one-thread comparisons on every final workload. So a one-thread execution that fails keeps the role's score but rules out beating the reference.
+Beating the reference, Ligra's own `HyperKCore-Efficient.C`, is a separate result that leaves the score unchanged. It requires passing the parallel and one-thread comparisons on every final workload. So a failed one-thread execution keeps the role's score but rules out beating the reference.
 
 The task statement, starter stub, edit scope, evaluator, and the benchmark's verifier are adapted from a public benchmark under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The image builds use a pinned revision of Julian Shun's MIT-licensed [Ligra framework](https://github.com/jshun/ligra/tree/8763202ef09ebf8c5f7d7787cf72f3ca55efbe4c). Ligra supplies the starter tree, the `HyperKCore-Efficient.C` reference, and the `randHypergraph` workload generator. The `judge` image's build checks every [workload](base/repo/README.md#workload) by its SHA-256 digest.
 

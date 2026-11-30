@@ -8,11 +8,11 @@ Dedicate a machine or VM to the team and keep other workloads off it. Root insid
 
 ## Set up
 
-Install Docker Engine with the Compose and Buildx plugins on a host with cgroup v2. The controller gives one build slot to each two CPUs, and each run reserves whole cores for its sandboxes. A job refuses to build above 85% disk use. So size the host for the builds and runs you want at once. The EC2 controller's default is 16 vCPUs with a 1,000 GiB data volume.
+Install Docker Engine with the Compose and Buildx plugins on a host with cgroup v2. The controller gives one build slot for every two CPUs, and each run reserves whole cores for its sandboxes. A job refuses to build above 85% disk use. So size the host for the builds and runs you want at once. The EC2 controller's default is 16 vCPUs with a 1,000 GiB data volume.
 
 Clone Pumpkin at the tag of the release to deploy, for example with `git clone --branch <tag> https://github.com/FrontierCS/Pumpkin.git`. From the checkout root, run `cd deploy/docker`. Run all Compose commands on this host from that directory.
 
-1. **Pin the release and choose an SSH address.** Omitting `PUMPKIN_PORT` publishes SSH at port 2222 on every host address. Replace the three fields in `PUMPKIN_RELEASE` with the complete line of that release's `pumpkinversion` asset. Create `.env` with the settings below, using an IP address on the host that members can reach:
+1. **Pin the release and choose an SSH address.** Create `.env` with the settings below, using an IP address on the host that members can reach. Omitting `PUMPKIN_PORT` publishes SSH at port 2222 on every host address. Replace the three fields in `PUMPKIN_RELEASE` with the complete line of that release's `pumpkinversion` asset:
 
    ```dotenv
    PUMPKIN_RELEASE="<tag> <commit> <sha256>"
@@ -23,7 +23,7 @@ Clone Pumpkin at the tag of the release to deploy, for example with `git clone -
 
 2. **Configure jobs.** Run `install --directory --mode=0755 conf` and `install --mode=0644 settings.toml conf/settings.toml` to copy the [example settings](settings.toml). Compose mounts `conf/` read-only at `/etc/pumpkin/conf`, so the example's members list, `/etc/pumpkin/conf/members`, is `conf/members` on the host. Under `[deployment]`, set the controller's name: 1–16 lowercase letters, digits, or hyphens, starting with a letter and ending with a letter or digit.
 
-3. **List the member keys.** Run `touch conf/members`. An empty file admits nobody. For each machine, enter the member's name, a space, and their full `ssh-ed25519` public key on one line. A member's first connection prints the key, as described under [Members](#members).
+3. **List the member keys.** Run `touch conf/members`. An empty file admits nobody. For each machine, enter the member's name, a space, and their full `ssh-ed25519` public key on one line. A member's first connection prints the key (see [Members](#members)).
 
 Start the controller from this directory:
 
@@ -31,9 +31,9 @@ Start the controller from this directory:
 docker compose up --detach --build
 ```
 
-The build verifies the pinned release's SHA-256. SSH accepts connections once the install that runs at each start succeeds. If it fails, read its log with `docker compose exec controller journalctl --unit=pumpkin-install`, correct `conf/`, and run `docker compose restart`.
+The build verifies the pinned release's SHA-256. An install runs at each start. SSH accepts connections once it succeeds. If it fails, read its log with `docker compose exec controller journalctl --unit=pumpkin-install`, correct `conf/`, and run `docker compose restart`.
 
-Each member adds the controller's address to `~/.config/pumpkin/pumpkin.toml`, replacing `lab.example.org:2222` with the host and published port. Client commands run from a task repository whose `.pumpkinversion` pins this release or a compatible later one. See `./pumpkin help config` for the configuration reference. They add no `[controllers.<name>.modal]` table, because Modal needs an EC2 controller:
+Each member adds the controller's address to `~/.config/pumpkin/pumpkin.toml`, replacing `lab.example.org:2222` with the host and published port. Client commands run from a task repository whose `.pumpkinversion` pins this release or a compatible later one. See `./pumpkin help config` for the configuration reference. Members add no `[controllers.<name>.modal]` table, because Modal needs an EC2 controller:
 
 <!-- include: deploy/docker/client.toml -->
 
@@ -60,7 +60,7 @@ address = "lab.example.org:2222"
    ssh-keygen -l -F '[lab.example.org]:2222' -f ~/.config/pumpkin/ssh/known_hosts
    ```
 
-To revoke a key, the administrator removes its line, and the controller refuses new connections with that key within a minute. If a member is no longer trusted, rebuild the host, since they had root access to it, and have members rotate the upstream keys that their jobs sent while that member was admitted.
+To revoke a key, the administrator removes its line. Within a minute the controller refuses new connections with that key. If a member is no longer trusted, rebuild the host, since they had root access to it. Also have members rotate the upstream keys that their jobs sent while that member was admitted.
 
 ## Upgrade
 
@@ -74,7 +74,7 @@ The controller uses Ubuntu 24.04 and the Docker packages pinned in `deploy/contr
 
 The container, `pumpkin-controller-1`, runs systemd and its own Docker engine, apart from the host's.
 
-Compose keeps the engine's stores, members' homes and run records, and the SSH host key at these mounts when it replaces the container:
+When Compose replaces the container, it keeps the engine's stores, members' homes and run records, and the SSH host key at these mounts:
 
 <!-- include: deploy/docker/compose.yaml#controller-volumes -->
 
@@ -88,10 +88,10 @@ Compose keeps the engine's stores, members' homes and run records, and the SSH h
 
 <!-- endinclude -->
 
-`compose.yaml` names the project `pumpkin`, so the volumes are `pumpkin_docker`, `pumpkin_containerd`, `pumpkin_home`, and `pumpkin_host-key`, whichever checkout runs Compose. So a Compose command in the `deploy/docker` directory of any Pumpkin checkout on the host acts on the live controller.
+`compose.yaml` names the project `pumpkin`, so the volumes are `pumpkin_docker`, `pumpkin_containerd`, `pumpkin_home`, and `pumpkin_host-key`, whichever checkout runs Compose. This means a Compose command in the `deploy/docker` directory of any Pumpkin checkout on the host acts on the live controller.
 
-The home volume holds the run records, and the host-key volume the SSH host key that every member's client has pinned. Back both up after draining and running `docker compose stop`, as in [Docker's volume backup instructions](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
+The home volume holds the run records. The host-key volume holds the SSH host key that every member's client has pinned. Back both up after draining and running `docker compose stop`, as in [Docker's volume backup instructions](https://docs.docker.com/engine/storage/volumes/#back-up-restore-or-migrate-data-volumes).
 
 ## Teardown
 
-Drain and wait for active jobs as in [Upgrade](#upgrade). `docker compose down` removes the controller and keeps its volumes. `docker compose down --volumes`, from any checkout, also deletes the run records, images, and SSH host key, and cannot be undone, so back up any volumes you need first.
+Drain and wait for active jobs as in [Upgrade](#upgrade). `docker compose down` removes the controller and keeps its volumes. `docker compose down --volumes`, from any checkout, also deletes the run records, images, and SSH host key. This cannot be undone, so back up any volumes you need first.

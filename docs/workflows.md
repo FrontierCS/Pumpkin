@@ -8,23 +8,23 @@ A workflow sets out a run: its roles, their grants, the work deadline, and the f
 
 Each role is a template for sandboxes: an image, a non-root user, and the resources each sandbox needs. Pumpkin uses those requirements to [place the role](providers.md#placing-a-run). The `runtime` key determines what runs in the sandbox.
 
-- An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md). Each agent ends on exit, at the end of its finalize grace, or at the shared work deadline (`deadline_seconds`), whichever comes first.
-- A **target** runs commands sent by a call's body. Its `lifetime` key says which calls share a sandbox. By default, `per_call`, each call gets a fresh sandbox. A [work target](glossary.md#work-target), `work_phase`, keeps one sandbox for all of work, which serves one body at a time and keeps files between calls. Commands on a work target cannot make ops or model requests. A work target's processes can outlive a call, so Pumpkin could not tell which job made a request.
-- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has neither egress nor grants. A runner may declare [companions](../crates/schema/src/ir.rs), containers beside its own container, `main`. Companions need a [Modal class](providers.md#the-modal-provider), since no other provider supports them. [`examples/companions`](../examples/companions/task.star) starts a service in each container.
+- An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md). Each agent ends when it exits, when its finalize grace ends, or at the shared work deadline (`deadline_seconds`), whichever comes first.
+- A **target** runs commands sent by a call's body. Its `lifetime` key says which calls share a sandbox. The default, `per_call`, gives each call a fresh sandbox. A [work target](glossary.md#work-target), `work_phase`, keeps one sandbox for all of work. That sandbox serves one body at a time and keeps files between calls. Commands on a work target cannot make ops or model requests. A work target's processes can outlive a call, so Pumpkin could not tell which job made a request.
+- A **runner** provides a fresh sandbox for each lease. Its holder can run commands and copy files, but the runner has no egress or grants. A runner may declare [companions](../crates/schema/src/ir.rs): containers beside its `main` container. Companions need a [Modal class](providers.md#the-modal-provider), since no other provider supports them. [`examples/companions`](../examples/companions/task.star) starts a service in each container.
 
 A role's [assets](../crates/schema/src/ir/asset.rs) are pinned files mounted read-only in each sandbox's `main` container. The [Docker](providers.md#the-docker-provider) and [Modal](providers.md#the-modal-provider) providers support assets, and EC2 does not.
 
-A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by digest, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what it holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`.
+A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by digest, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what the image holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`.
 
 Every sandbox has a [`/pumpkin` directory](../crates/schema/src/sandbox.rs). In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`.
 
 ## Grants
 
-An agent calls a grant by name. A grant has a `name` and one key, `job`, `now`, or `session`, that holds its function, as in `{"name": "count", "job": {…}}`. Pumpkin checks each call against the grant before running it.
+An agent calls a grant by name. A grant has a `name` and one key that holds its function: `job`, `now`, or `session`, as in `{"name": "count", "job": {…}}`. Pumpkin checks each call against the grant before running it.
 
 - A **job function** accepts one call at a time and runs its body on a target. The reply gives the job number immediately. Use `sandboxctl status` for its state, remaining quota, and eventual return value. The agent has no direct access to the target.
-- A **now function** runs without a sandbox and returns its result in the reply. Its body can propose changes to the caller's state. `run.set_submission(payload)` replaces the submission, and `run.end_work()` locks it and ends the caller's work. After the body returns, Pumpkin applies all its changes, or none if one is refused. After `end_work`, the agent may keep running for `finalize_grace_seconds`, but not past the work deadline, with its ops refused.
-- A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin neither times it nor reports its exit. On close, Pumpkin collects the log of a command still running, in whichever container, and `main`'s `out/`, but not a companion's `out/`.
+- A **now function** runs without a sandbox and returns its result in the reply. Its body can propose changes to the caller's state. `run.set_submission(payload)` replaces the submission, and `run.end_work()` locks it and ends the caller's work. After the body returns, Pumpkin applies all its changes, or none if one is refused. After `end_work`, the agent's ops are refused. It may keep running for `finalize_grace_seconds`, but not past the work deadline.
+- A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin doesn't time it or report its exit. On close, Pumpkin collects `main`'s `out/` and the log of a command still running in any container, but not a companion's `out/`.
 
 A target's `sessions` key gives its body sessions too, with fresh quotas for each call. Commands in a `per_call` target can use them as well.
 
@@ -46,7 +46,7 @@ The dict the final body returns is the run's result, and Pumpkin shows its value
 
 Define each body as a top-level function in a file loaded by the entry file. Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
 
-1. The handle, `Target` for a job or final call, or `Run` for a now function.
+1. The handle: `Target` for a job or final call, or `Run` for a now function.
 2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. It receives the submissions by role.
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
 4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. A now function has no `keywords`, so give its keyword-only parameters defaults.

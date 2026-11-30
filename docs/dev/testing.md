@@ -1,15 +1,15 @@
 # Testing
 
-This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`, which runs each test in its own process as CI does. Each package has at most one integration test binary, a file or directory directly under `tests/`, such as `crates/schema/tests/ir.rs` or `crates/pumpkin/tests/it/`, because each binary links the package again. The one unit test, `language_reference` in `crates/lang/src/reference.rs`, generates the language guide's snapshot tables.
+This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `crates/schema/tests/ir.rs` or `crates/pumpkin/tests/it/`. The one unit test, `language_reference` in `crates/lang/src/reference.rs`, generates the language guide's snapshot tables.
 
 Test behavior a caller relies on through its public interface. Test the runtime against its simulated `Provider`, but test what Docker, AWS, or Modal answer only against the real program, through `cargo xtask live`. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
 
-Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. A snapshot takes one of three forms, and `cargo xtask update snapshots --package <crate> <filter>` rewrites each that differs. Inspect the diff afterward.
+Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs. Inspect the diff afterward. A snapshot takes one of three forms:
 
 - An inline expectation, `expect![[...]]`, sits in the test's source. For the schema placement test, run `cargo xtask update snapshots --package schema placement`.
-- CLI help snapshots are SVG files in `crates/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. A differing one fails with its file and the command that updates it.
+- CLI help snapshots are SVG files in `crates/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. When one differs, the test fails with that file and the command that updates it.
 - A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep -n '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
 
 The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs Docker. CI uses no Docker, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local Docker engine:
@@ -38,11 +38,11 @@ Keep the blank lines around the fenced block. Paths start at the repository root
 
 The excerpt tool sees only files in Git's index, so stage a new guide or source file with `git add` first. Run `cargo xtask update excerpts` to fill the block. CI checks the result.
 
-For a Rust API, use a rustdoc example with an assertion. CI runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, as Cargo checks the examples in its SemVer chapter. In `crates/lang/tests/it/guides.rs`, `guide_expressions` evaluates the language guide's Expressions table, each row of which gives its example and its value in code spans. `guide_body_methods` runs each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
+For a Rust API, use a rustdoc example with an assertion. CI runs `cargo test --doc --workspace --locked`. Pumpkin also tests the guides' hand-written Starlark tables, the way Cargo checks the examples in its SemVer chapter. In `crates/lang/tests/it/guides.rs`, `guide_expressions` evaluates the language guide's Expressions table. Each row gives its example and its value in code spans. `guide_body_methods` runs each call of the workflow guide's Example call table. [Rustdoc book](https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html) · [Cargo's SemVer checks](https://github.com/rust-lang/cargo/blob/26bba48309d080ef3a3a00053f4e1dc879ef1de9/crates/semver-check/src/main.rs#L1-L9)
 
 ## CI and release checks
 
-CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR: the repository's one workflow, `.github/workflows/release.yml`, runs on tags. `xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, with a test of it in `xtask/tests/it/main.rs`. API bans are in `clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR. The repository's only workflow, `.github/workflows/release.yml`, runs on tags. `xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `xtask/tests/it/main.rs`. API bans are in `clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 
 CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
 

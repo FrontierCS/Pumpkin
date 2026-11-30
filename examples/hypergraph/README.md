@@ -7,7 +7,8 @@ One Codex agent computes a core number for every vertex in [graph.json](graph.js
 You need:
 
 - `pumpkin`, built from the checkout root with `cargo xtask build`;
-- an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools, whose name you set as `MODEL`;
+- an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools;
+- `MODEL` set to that model's name;
 - `python3`, to run the checker, `verify.py`.
 
 These commands follow a local run, and the checker reads its record from `.pumpkin/runs`. For a run on a controller, leave `--runs .pumpkin/runs` out of `wait`, and first set the shell variable `records` to `.pumpkin/runs/<controller-name>`, where `pumpkin` keeps copies of that controller's records. Then run these commands from the checkout root:
@@ -26,7 +27,7 @@ The checker ends with one line in this form, where the score is 1 only for the e
 <id>: score=<0 or 1>, <n> model requests, sandboxes deleted (<count> on <provider>/<class>, ...), Pumpkin <commit>
 ```
 
-Compare the commit and the providers it reports with the build and providers you intended to run.
+Compare the commit and providers it reports with the build and providers you intended to run.
 
 To set a $0.50 model budget, configure model prices and add `--arg budget_microusd=500000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 

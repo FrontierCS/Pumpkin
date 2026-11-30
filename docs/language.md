@@ -45,9 +45,9 @@ lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list wit
 
 ## Files and `load`
 
-Starting in the entry file's directory, Pumpkin searches upward for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Labels starting with `@pumpkin//`, such as `@pumpkin//harness/codex/codex.star`, resolve from the standard library. Standard library files can load only other standard library files.
+Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Labels starting with `@pumpkin//`, such as `@pumpkin//harness/codex/codex.star`, resolve from the standard library. Standard library files can load only other standard library files.
 
-Put `load` statements first. Each imports a top-level name from another file and can give it a local name.
+Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
 <!-- include: crates/lang/tests/fixtures/tasks/loaded/task.star#load-alias -->
 
@@ -66,7 +66,7 @@ load(
 
 Names starting with `_` are private to their file. Pumpkin evaluates each file once per evaluation, even if several files load it.
 
-The entry file is the file passed to `pumpkin check` or `pumpkin run`. `workflow()`, `image()`, and `package_name()` work only while the entry file's own statements run, directly or in a function they call. Pumpkin rejects a `def` in the entry file, so define functions, bodies included, in a library: a file that the entry file loads.
+The entry file is the file passed to `pumpkin check` or `pumpkin run`. `workflow()`, `image()`, and `package_name()` work only while the entry file's own statements run, directly or in a function they call. Pumpkin rejects a `def` in the entry file, so define functions, bodies included, in a library: a file the entry file loads.
 
 ## What the subset keeps
 
@@ -117,7 +117,7 @@ A `def` can annotate a parameter after `:` and its return type after `->`, using
 
 - `None`, `bool`, `int`, `float`, and `str`
 - `list[T]` and `dict[K, V]`, with `int`, `float`, or `str` for the dict key
-- the host's [handles](#handles), `Target`, `Runner`, `Run`, and `Payload`
+- the host's [handles](#handles): `Target`, `Runner`, `Run`, and `Payload`
 
 Specify element types for collections. Union types and variable annotations are unsupported.
 
@@ -150,9 +150,9 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 
 <!-- endsnapshot -->
 
-`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, requiring it unless supplied a default. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
+`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, and requires it unless given a default. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
 
-Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. The root itself can't be a context, so an entry file at the root gives `context`. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
+Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. The root itself can't be a context, so an entry file at the root must give `context`. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
 
 <!-- snapshot: pumpkin-constants -->
 
@@ -168,7 +168,7 @@ Give `image()` its Dockerfile's path within its build context. The context is th
 
 <!-- endsnapshot -->
 
-`USD` counts millionths of a dollar in model budgets. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
+`USD` is one US dollar in the millionths that a model budget counts. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
 
 ## Handles
 
@@ -192,7 +192,7 @@ Only the host makes handles. A body can pass them to other functions but cannot 
 
 ## Bounds
 
-Workflow evaluation reads only labeled files, from the task and the standard library, and `--arg` values. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
+Workflow evaluation reads only `--arg` values and labeled files from the task and the standard library. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
 
 Each workflow evaluation and each body call has its own limits.
 

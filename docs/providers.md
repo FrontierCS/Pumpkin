@@ -26,11 +26,11 @@ Each run reserves whole cores, which other Pumpkin runs on the engine cannot use
 
 Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the deployment's private ECR repositories, and each instance pulls its image with an IAM role, so no login is stored.
 
-The instance firewall lets the container reach only the gateway, not the instance or its metadata. The gateway admits each sandbox once, by its instance's AWS-signed identity, so user data holds no secret. Pumpkin carries AWS's signing certificate for each region it supports and refuses any other, saying how a Pumpkin developer adds one.
+The instance firewall lets the container reach only the gateway, not the instance or its metadata. The gateway admits each sandbox once, by its instance's AWS-signed identity, so user data holds no secret. Pumpkin carries AWS's signing certificate for each region it supports. It refuses any other and says how a Pumpkin developer adds one.
 
 ## The Modal provider
 
-Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. It imports images from the deployment's ECR repositories through an AWS role it assumes by its own identity. So the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel, which takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
+Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the deployment's ECR repositories through an AWS role it assumes by its own identity. So the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
 
 A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
 
@@ -49,7 +49,7 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-EC2 and Modal end each sandbox by the hard end even if the driver dies. An EC2 instance powers itself off at the hard end, which terminates it, and an EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The Docker provider sets no timer: a container ends when its driver exits, so it runs on while a hung driver lives.
+EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The Docker provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
 
 ## The controller
 
@@ -71,11 +71,11 @@ The client uploads the repository files under the paths the task uses, including
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 
 - its `[upstreams]` tables and each upstream's key file;
-- its `[controllers.<name>.modal]` table, if it has one, and with it the whole of Modal's configuration file, `~/.modal.toml`, with every profile's token in it.
+- its `[controllers.<name>.modal]` table, if it has one, and with it all of Modal's configuration file, `~/.modal.toml`, including every profile's token.
 
-The controller writes them to the job's directory under `/run/user/<uid>/pumpkin/`, which is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, as all run as `pumpkin`. `cancel` and `reap` send the same Modal file, which the controller keeps in memory for that request only.
+The controller writes them to the job's directory under `/run/user/<uid>/pumpkin/`, which is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same Modal file, which the controller keeps in memory for that request only.
 
-The controller provides one build slot per two available CPUs, and at least one. A job waits while all slots are busy. After pruning images that no job holds, a job refuses to build if disk usage still exceeds 85%. The controller keeps a run's record until its member copies it, as `wait` and `cancel` do, and a prune removes it no sooner than 14 days after the last copy.
+The controller provides one build slot per two available CPUs, and at least one. A job waits while all slots are busy. After pruning images that no job holds, a job refuses to build if disk usage still exceeds 85%. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy.
 
 ### Following controller runs
 
@@ -85,4 +85,4 @@ Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `-
 
 `view` starts a stopped EC2 controller. While the controller is unreachable, the page says so, keeps retrying, and offers a "Start it" button for a stopped EC2 controller.
 
-At boot, each Pumpkin build on the controller reaps its own lost runs and appends its output to `~/boot.log`. The boot lacks the clients' Modal configuration files, so it cannot delete a lost run's Modal sandboxes. Run `pumpkin reap` from a client to delete them, or let Modal end them at the run's hard end.
+At boot, each Pumpkin build on the controller reaps its own lost runs and appends its output to `~/boot.log`. These reaps lack the clients' Modal configuration files, so they cannot delete a lost run's Modal sandboxes. Run `pumpkin reap` from a client to delete them, or let Modal end them at the run's hard end.

@@ -33,7 +33,7 @@ pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 
 <!-- endsnapshot -->
 
-To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, [pin a release](docs/running.md#installing) in a repository of their own in the same way.
+To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, [pin a release](docs/running.md#installing) the same way in a repository of their own.
 
 ## Documentation
 
@@ -45,6 +45,6 @@ The [glossary](docs/glossary.md) defines Pumpkin's terms.
 
 ## Contributing
 
-Write an issue so that someone can start the work from it. Keep each PR focused on one change. Title and describe it as [preparing a change for review](docs/dev/review.md) says.
+Write an issue so that someone can start the work from it. Keep each PR focused on one change. Title and describe it as the [review guide](docs/dev/review.md) says.
 
 Disclose AI assistance with the `AI-assisted:` trailer that [AGENTS.md](AGENTS.md) describes. An agent may draft an issue or a PR, but you open it yourself, after reading and editing the draft. Be prepared to explain any code you submit.
