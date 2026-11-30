@@ -10,7 +10,7 @@ Admit only members who trust one another. Every member's jobs run as the control
 
 - The controller, an `m7i.4xlarge` by default, is billed while it runs. It stops after about 30 minutes with no jobs or SSH sessions.
 - Its volumes are billed whether or not it runs.
-- The default `classes` give no `usd_per_hour`, so the costs in `ls` and run summaries leave out EC2 sandboxes. To count them, set `classes` with a price for each class. This replaces the whole default.
+- A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
 - Not included: sandbox instances (each ended by its run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
 
 ## Set up
@@ -50,7 +50,7 @@ aws iam create-open-id-connect-provider --url https://oidc.modal.com --client-id
 
 The administrator needs Terraform 1.15.9 or later. Keep the team's root in its own directory or repository, including its AWS provider configuration, tags, backend, and Terraform lock file.
 
-1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). See [module inputs](variables.tf).
+1. Copy the [minimal team root](examples/team/main.tf). Use the release URL shown beside `source` and substitute your tag. Set the provider region, team name, VPC, public subnet, and `modal_workspaces` (workspace IDs or `[]`). Replace the example `classes` with the classes of EC2 sandbox your tasks need, under names of your choosing. See [module inputs](variables.tf).
 2. In `terraform.tfvars`, set `pumpkin_release` to the complete line of that release's `pumpkinversion` asset, as a string: `pumpkin_release = "<tag> <commit> <sha256>"`. This pins the controller installation.
 3. Replace the example `members` with each member's public keys, including yours. `members = {}` admits nobody. A machine makes its key, `~/.config/pumpkin/ssh/key.pub`, on its first command that names a controller, before it looks the controller up. So members can send their keys before the first apply.
 4. Clients in the VPC reach port 22 at the controller's private address. Set `ssh_from` to external clients' address blocks, or `[]` for VPC-only access. External clients set `ssh_interface = "public_ip"` in `[controllers.<name>]`.

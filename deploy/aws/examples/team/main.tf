@@ -39,6 +39,21 @@ module "pumpkin" {
     bob   = ["ssh-ed25519 AAAA… bob"]
   }
   pumpkin_release = var.pumpkin_release
+
+  # The team's classes of sandbox, under names of its choosing: here 8 CPUs with 16 GiB, and 8 CPUs
+  # with 64 GiB (both AMD EPYC 7R13). The CPU flags are as `/proc/cpuinfo` shows them on the
+  # instance type. A class with `usd_per_hour` is counted in the costs that `ls` and a run's
+  # summary show.
+  classes = {
+    compute = {
+      instance_type = "c6a.2xlarge"
+      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
+    }
+    memory = {
+      instance_type = "r6a.2xlarge"
+      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
+    }
+  }
 }
 
 # No default, so that `terraform plan` asks for it, while `terraform validate` needs none.
