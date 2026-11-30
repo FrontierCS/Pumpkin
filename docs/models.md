@@ -46,4 +46,4 @@ For each upstream, add an `[upstreams.<name>]` table to the machine's configurat
 
 The driver reads the key and adds it to admitted requests. See the [record](record.md) for exchanges and the prices in effect at startup.
 
-`pumpkin run` reads each upstream's key file once, as it starts the run, and the run uses that key until it ends. A run on a controller gets the key that `pumpkin run` read on the member's machine. So a replaced key file affects only the runs started after it, and the old key can be revoked once the earlier runs have ended.
+`pumpkin run` reads each upstream's key file as it starts a run, and the run uses that key until it ends. A run on a controller gets the key that `pumpkin run` read on the member's machine. So a replaced key file affects only the runs started after it, and the old key can be revoked once the earlier runs have ended.

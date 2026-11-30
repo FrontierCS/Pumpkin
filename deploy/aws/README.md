@@ -84,7 +84,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 **Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
 
-If a former member may be hostile, replace the controller and its data volume, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller` and `-replace=module.pumpkin.aws_ebs_volume.controller`. This deletes the volume's run records and SSH host key. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a key's replacement uses the old key until it ends.
+If a former member may be hostile, replace the controller and its data volume, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller` and `-replace=module.pumpkin.aws_ebs_volume.controller`. This deletes the volume's run records and SSH host key. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
 
 **Review logins.** On the controller, `sudo journalctl --unit=ssh --grep 'Accepted publickey for pumpkin'` shows each login's key fingerprint. `ssh-keygen -l -f /etc/ssh/pumpkin/members` lists each member's fingerprints. For each unlisted key, `sshd` logs `AuthorizedKeysCommand path is not absolute`. The message is harmless.
 

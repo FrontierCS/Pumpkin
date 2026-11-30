@@ -73,6 +73,14 @@ impl<'ir> Parser<'ir> {
         let (final_call, sessions) = self
             .errors
             .finish(final_call.and_then(|call| Ok((call, sessions?))))?;
+        let capacity = Capacity::of(
+            &self.roles,
+            agents.iter().map(|declared| declared.agent.id),
+            &self.targets,
+            &self.job_functions,
+            &sessions,
+            &final_call,
+        )?;
         let mut workflow = Workflow {
             ir: ir.clone(),
             roles: self.roles,
@@ -83,7 +91,7 @@ impl<'ir> Parser<'ir> {
             sessions,
             now_functions: self.now_functions,
             final_call,
-            capacity: Capacity::uncounted(),
+            capacity,
         };
         workflow.check_ops()?;
         for DeclaredAgent {
@@ -98,7 +106,6 @@ impl<'ir> Parser<'ir> {
             }
             workflow.agents.insert(agent.id, agent);
         }
-        workflow.capacity = Capacity::of(&workflow)?;
         Ok(workflow)
     }
 

@@ -1761,12 +1761,22 @@ fn sandbox_counts() {
     second["runtime"]["agent"]["grants"] =
         json!([two["roles"][0]["runtime"]["agent"]["grants"][1]]);
     two["roles"].as_array_mut().unwrap().push(second);
+    let mut shared = target_holding();
+    shared["roles"][4]["runtime"]["target"]["sessions"][0]["session"]["instances"] =
+        json!(1_u32 << 31);
+    let grants = shared["roles"][0]["runtime"]["agent"]["grants"].clone();
+    let mut caller = shared["roles"][0].clone();
+    caller["name"] = json!("caller");
+    caller["runtime"]["agent"]["grants"] = json!([grants.as_array().unwrap().last()]);
+    shared["roles"].as_array_mut().unwrap().push(caller);
     check(
-        [most, two],
+        [most, two, shared],
         &expect![[r#"
         parsed
-        error: role `gpu` needs more than 4294967295 simultaneous sandboxes: reduce its grants
-          --> roles[3]"#]],
+        error: role `gpu` needs more than 4294967295 simultaneous sandboxes: ask for fewer in the grants that name it
+          --> roles[3]
+        error: role `box` needs more than 4294967295 simultaneous sandboxes: ask for fewer in the grants that name it
+          --> roles[5]"#]],
     );
 }
 
