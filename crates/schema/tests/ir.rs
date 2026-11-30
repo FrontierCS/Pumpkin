@@ -1524,6 +1524,7 @@ fn asset_values() {
             holding("/pumpkin/model", one()),
             holding("/dev/shm", one()),
             holding("/proc", one()),
+            holding("/sys/fs/model", one()),
             holding("/opt/model", json!([])),
             many(100_001),
             holding("/opt/model", json!([asset_file("a\nb", 'a')])),
@@ -1545,8 +1546,9 @@ fn asset_values() {
             parsed
             parsed
             `/pumpkin/model` is in `/pumpkin`, which holds Pumpkin's own files: name a path outside it
-            `/dev/shm` is in `/dev`, which the sandbox's kernel serves: hold the asset outside it
+            `/dev/shm` is in `/dev`, which holds the sandbox's devices: hold the asset outside it
             `/proc` is in `/proc`, which the sandbox's kernel serves: hold the asset outside it
+            `/sys/fs/model` is in `/sys`, which the sandbox's kernel serves: hold the asset outside it
             the asset holds no file: give one at least
             the asset holds 100001 files: give at most 100000
             `a\nb` holds a newline: give the file a path without one
