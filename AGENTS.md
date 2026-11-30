@@ -6,7 +6,7 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 
 ## Commands
 
-- Build with `cargo xtask build`, which makes `.pumpkin/bin/pumpkin`. It needs Linux x86-64, Rustup, and a C toolchain, which builds xtask and the tests but not the static binaries. The first build fetches pinned tools with `curl` and `tar`.
+- Build with `cargo xtask build`, which makes `.pumpkin/bin/pumpkin`. It needs Linux x86-64, Rustup, and a C toolchain. The first build fetches pinned tools with `curl` and `tar`.
 - Run the narrowest affected tests while editing, because the workspace's tests are slow. For example, `cargo xtask test --package schema placement` runs the schema tests whose names contain `placement`. For a change to shared behavior, run the crate's tests.
 - Format Rust and Markdown with `cargo xtask fmt`. It formats only the Markdown that Git tracks, so `git add` a new Markdown file first.
 - Format Starlark with `.pumpkin/bin/pumpkin fmt <file>...` on the files you changed. Name them, because without paths it also rewrites the language test fixtures, which pin source locations.
