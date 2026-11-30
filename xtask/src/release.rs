@@ -4,7 +4,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
 
@@ -92,20 +92,27 @@ fn archive_name(tag: &str) -> String {
     format!("pumpkin-{tag}-{MUSL}.tar.xz")
 }
 
-/// Builds the release again in a fresh target directory, under another tag, with settings that
-/// would change the binaries if the caller's environment reached the build. The archive holds no
-/// tag, so both builds must give the same bytes.
+/// Builds the release again in a fresh target directory, under another tag, with environment
+/// variables and a Cargo home config that would change the binaries if they reached the build. The
+/// archive holds no tag, so both builds must give the same bytes.
 fn reproduced(release: &Release<'_>, output: &Path) -> Result<()> {
     let target = tempfile::Builder::new()
         .prefix(".rebuild.")
         .tempdir_in(root().join("target"))
         .context("making a target directory for the rebuild failed")?;
     let tag = format!("{}.rebuild", release.tag);
+    let home = target.path().join("caller-cargo-home");
+    fs::create_dir(&home).context(format_args!("making {} failed", home.display()))?;
+    let registry = tools::cargo_home()?.join("registry");
+    symlink(&registry, home.join("registry")).context("linking the crate downloads failed")?;
+    let config = "[profile.release]\nopt-level = 0\n\n[build]\nrustflags = [\"-Copt-level=0\"]\n";
+    write(&home.join("config.toml"), config)?;
     let xtask = env::current_exe().context("finding xtask's own executable failed")?;
     let mut rebuild = process::command(xtask, Environment::Inherited);
     rebuild
         .args(["release", &tag])
         .env("CARGO_TARGET_DIR", target.path())
+        .env("CARGO_HOME", &home)
         .env("CFLAGS", "-O0")
         .env("RUSTFLAGS", "-Copt-level=0")
         .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0");

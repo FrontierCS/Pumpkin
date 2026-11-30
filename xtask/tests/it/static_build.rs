@@ -1,5 +1,4 @@
-//! What a static build refuses before building: Cargo config that could reach it from outside
-//! the checkout, and a Rust toolchain other than the pinned downloads.
+//! What a static build refuses before building: a Rust toolchain other than the pinned downloads.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,13 +8,9 @@ use std::process::Output;
 use stdx::process::{self, Environment};
 use test_support::TestDir;
 
-/// Runs `cargo xtask build` into `scratch`, with `path` before the caller's PATH.
-fn build(scratch: &Path, cargo_home: &Path, path: Option<&Path>) -> Output {
-    let caller = std::env::var("PATH").unwrap();
-    let path = match path {
-        Some(dir) => format!("{}:{caller}", dir.display()),
-        None => caller,
-    };
+/// Runs `cargo xtask build` into `scratch`, with `bin` before the caller's PATH.
+fn build(scratch: &Path, cargo_home: &Path, bin: &Path) -> Output {
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     process::command(
         env!("CARGO_BIN_EXE_xtask"),
         Environment::Only(&["HOME", "RUSTUP_HOME", "XDG_CACHE_HOME"]),
@@ -34,46 +29,6 @@ fn refused(output: &Output, parts: &[&str]) {
     let error = String::from_utf8_lossy(&output.stderr);
     for part in parts {
         assert!(error.contains(part), "{part}\n{error}");
-    }
-}
-
-#[test]
-fn refuses_cargo_config_that_could_change_the_binaries() {
-    let scratch = TestDir::new();
-    let home = scratch.path().join("cargo");
-    fs::create_dir(&home).unwrap();
-    // The checkout's own config sets both values of env.CARGO_WORKSPACE_DIR, so this one cannot
-    // reach the build.
-    let config = r#"
-[build]
-jobs = 2
-incremental = true
-
-[net]
-retry = 3
-
-[env.CARGO_WORKSPACE_DIR]
-value = "elsewhere"
-relative = true
-
-[profile.release]
-debug = true
-"#;
-    fs::write(home.join("config.toml"), config).unwrap();
-
-    let output = build(scratch.path(), &home, None);
-    let file = home.join("config.toml");
-    let file = file.display();
-    refused(
-        &output,
-        &[
-            &format!("{file}: build.incremental"),
-            &format!("{file}: profile.release.debug"),
-        ],
-    );
-    let error = String::from_utf8_lossy(&output.stderr);
-    for allowed in ["build.jobs", "net.retry", "env.CARGO_WORKSPACE_DIR"] {
-        assert!(!error.contains(&format!("{file}: {allowed}")), "{error}");
     }
 }
 
@@ -98,7 +53,7 @@ fn refuses_a_rustc_other_than_the_pinned_downloads() {
     fs::write(&rustc, script).unwrap();
     fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let output = build(scratch.path(), &home, Some(&bin));
+    let output = build(scratch.path(), &home, &bin);
     refused(
         &output,
         &[
@@ -115,7 +70,7 @@ fn refuses_a_rustc_other_than_the_pinned_downloads() {
         manifest,
     )
     .unwrap();
-    let output = build(scratch.path(), &home, Some(&bin));
+    let output = build(scratch.path(), &home, &bin);
     refused(
         &output,
         &[

@@ -22,7 +22,6 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, ran, root, step, target_dir};
 
-mod cargo_config;
 mod replace;
 
 pub(crate) use replace::replace;
@@ -201,37 +200,47 @@ pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
         .get_or_init(|| musl_environment().map_err(|error| error.to_string()))
         .as_ref()
         .map_err(String::as_str)?;
+    // Cargo reads the config in its working directory, in each directory above it and in its home,
+    // and stable Cargo cannot skip them. Run from `/` with a home of its own, a static build reads
+    // only the checkout's config, as a Bazel action sees only its declared inputs:
+    // https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure
     build
+        .current_dir("/")
         .env_clear()
-        .envs(environment.iter().map(|(name, value)| (name, value)));
+        .envs(environment.iter().map(|(name, value)| (name, value)))
+        .arg("--manifest-path")
+        .arg(root().join("Cargo.toml"))
+        .arg("--config")
+        .arg(root().join(".cargo/config.toml"));
     Ok(())
 }
 
 fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     let target = target_dir()?;
-    let cargo_home = cargo_home()?;
-    let checkout = root()
-        .canonicalize()
-        .map_err(|error| format!("resolving {} failed: {error}", root().display()))?;
-    cargo_config::check(&checkout, &cargo_home)?;
+    // Cargo reads this from any working directory, and only root can write it.
+    for system in ["/.cargo/config.toml", "/.cargo/config"] {
+        if Path::new(system).exists() {
+            return Err(format!("{system} would reach every static build: remove it").into());
+        }
+    }
     let sysroot = PathBuf::from(rustc(&["--print", "sysroot"])?);
     let version = rustc(&["--version", "--verbose"])?;
     pinned_toolchain(&sysroot, &version)?;
     let zig = fetched(ZIG)?;
     let zig_lib = zig.with_file_name("lib");
-    let remaps = path_remaps(&target, &cargo_home, &zig_lib, &sysroot, &version)?;
+    let home = build_cargo_home(&target)?;
+    let remaps = path_remaps(&target, &home, &zig_lib, &sysroot, &version)?;
     let mut environment = build_environment()?;
     let mut set = |name: &str, value: &OsStr| environment.push((name.into(), value.into()));
-    // Cargo config could otherwise move the outputs away from the remapped target prefix.
+    // The caller's Cargo config, which the build does not read, may have moved the target
+    // directory.
     set("CARGO_TARGET_DIR", target.as_os_str());
-    set("CARGO_HOME", cargo_home.as_os_str());
-    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
-    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
+    set("CARGO_HOME", home.as_os_str());
+    // Cargo splits its encoded flags only at unit separators, which no path holds.
     let rustflags: Vec<String> = (remaps.iter())
         .map(|(from, to)| format!("--remap-path-prefix={from}={to}"))
         .collect();
     set("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\x1f").as_ref());
-    fetch_crates(&target, &cargo_home)?;
     set("CARGO_NET_OFFLINE", OsStr::new("true"));
     // Cargo and cc-rs take each tool as one executable path, with no arguments of its own, and
     // cc-rs tells a compiler's family from its file name. So each driver is xtask under a name
@@ -284,21 +293,39 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
         "CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER",
         OsStr::new("rust-lld"),
     );
+    let cflags = c_flags(&remaps);
+    set("CFLAGS_x86_64_unknown_linux_musl", cflags.as_ref());
+    set("CFLAGS_x86_64_unknown_linux_gnu", cflags.as_ref());
+    Ok(environment)
+}
+
+/// Fetches the crates with the caller's Cargo home, and returns a home for the build that holds no
+/// config and shares the caller's downloads.
+fn build_cargo_home(target: &Path) -> Result<PathBuf> {
+    let caller_home = cargo_home()?;
+    fetch_crates(target, &caller_home)?;
+    let home = target.join("cargo-home");
+    fs::create_dir_all(&home)
+        .map_err(|error| format!("making {} failed: {error}", home.display()))?;
+    let registry = caller_home.join("registry");
+    replace(&home.join("registry"), |path| symlink(&registry, path))?;
+    Ok(home)
+}
+
+/// The flags of every C compilation in a static build.
+fn c_flags(remaps: &[(String, String)]) -> String {
     // mimalloc prints __DATE__ and __TIME__. Redact them as Bazel's C toolchains do:
     // https://github.com/uber/hermetic_cc_toolchain/blob/36d48af7004e66aa24ff8603cf3ecdcc342127ba/toolchain/zig_cc_toolchain.bzl#L104-L110
     // Pass them in CFLAGS rather than through the drivers, because cc-rs reruns when CFLAGS change.
-    let mut cflags = vec![
+    let mut flags = vec![
         "-Wno-builtin-macro-redefined".to_owned(),
         "-D__DATE__=\"redacted\"".to_owned(),
         "-D__TIMESTAMP__=\"redacted\"".to_owned(),
         "-D__TIME__=\"redacted\"".to_owned(),
     ];
     // Debug info and __FILE__ would otherwise name the paths that rustc remaps.
-    cflags.extend((remaps.iter()).map(|(from, to)| format!("-ffile-prefix-map={from}={to}")));
-    let cflags = cflags.join(" ");
-    set("CFLAGS_x86_64_unknown_linux_musl", cflags.as_ref());
-    set("CFLAGS_x86_64_unknown_linux_gnu", cflags.as_ref());
-    Ok(environment)
+    flags.extend((remaps.iter()).map(|(from, to)| format!("-ffile-prefix-map={from}={to}")));
+    flags.join(" ")
 }
 
 /// Downloads with the caller's environment, so that a proxy works, as a Bazel repository rule does
@@ -427,8 +454,8 @@ fn manifest_value<'a>(manifest: &'a str, header: &str, key: &str) -> Option<&'a 
     })
 }
 
-/// Cargo's home, by the canonical path that static builds remap.
-fn cargo_home() -> Result<PathBuf> {
+/// The caller's Cargo home, by its canonical path.
+pub(crate) fn cargo_home() -> Result<PathBuf> {
     let home = env::var_os("CARGO_HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
