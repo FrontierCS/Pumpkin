@@ -99,27 +99,11 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         step(STEP_TIMEOUT),
     )?;
 
-    let mut tar = program("tar", dir);
-    tar.env_remove("TAR_OPTIONS")
-        .env_remove("XZ_DEFAULTS")
-        .env_remove("XZ_OPT")
-        .arg("--format=gnu")
-        .args(["--create", "--file", archive, "--directory", "dist"])
-        .args([
-            "--sort=name",
-            "--mtime=@0",
-            "--owner=0",
-            "--group=0",
-            "--numeric-owner",
-        ])
-        .arg("--mode=u=rwX,go=rX")
-        .args(["--use-compress-program", "xz --threads=1"])
-        .args(["bin", "buildifier-LICENSE", "commit"]);
-    ran(&mut tar, step(STEP_TIMEOUT))?;
+    create_archive(&dist, &dir.join(archive))?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--xz",
         "--file",
@@ -150,6 +134,46 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         ))?;
     }
     Ok(())
+}
+
+fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
+    // build() sets the installed files' modes. Give the other members fixed modes as well.
+    for (name, mode) in [
+        ("bin", 0o755),
+        ("buildifier-LICENSE", 0o644),
+        ("commit", 0o644),
+    ] {
+        let path = dist.join(name);
+        fs::set_permissions(&path, Permissions::from_mode(mode)).context(path.display())?;
+    }
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dist)
+        .args(["--create", "--file"])
+        .arg(archive)
+        .args([
+            "--format",
+            "gnutar",
+            "--mtime",
+            "@0",
+            "--uid",
+            "0",
+            "--gid",
+            "0",
+            "--uname",
+            "",
+            "--gname",
+            "",
+            "--xz",
+            "--options",
+            "xz:threads=1",
+        ])
+        .args(["--no-recursion", "bin"]);
+    // The install table puts the target of the admin hard link first.
+    for file in install::File::ALL {
+        tar.arg(Path::new("bin").join(file.name()));
+    }
+    tar.args(["buildifier-LICENSE", "commit"]);
+    ran(&mut tar, step(STEP_TIMEOUT)).map(drop)
 }
 
 fn check(dir: &Path, commit: &str) -> Result<()> {
@@ -232,8 +256,8 @@ fn publish_assets(dir: &Path, release: &Release<'_>) -> Result<()> {
             format!("pumpkinversion differs from the pin for tag {tag} and {archive}").into(),
         );
     }
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--to-stdout",
         "--xz",

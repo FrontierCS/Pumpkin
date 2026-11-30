@@ -38,6 +38,15 @@ pub(crate) struct Release {
     member: Option<&'static str>,
 }
 
+/// Statically linked libarchive and liblzma. The SHA-256 is the GitHub release asset's digest.
+const BSDTAR: Release = Release {
+    name: "bsdtar",
+    version: "3.8.1-3",
+    url: "https://github.com/hermeticbuild/bsdtar-prebuilt/releases/download/v3.8.1-3/tar_linux_amd64",
+    sha256: "ae24dbc3ecf6ad628c2fdd205a52347fd4446589e750469766669e25cb80e22b",
+    member: None,
+};
+
 pub(crate) const BUILDIFIER: Release = Release {
     name: "buildifier",
     version: "10.2.0",
@@ -111,7 +120,8 @@ const AWS_PROVIDER: Release = Release {
     member: Some("terraform-provider-aws_v6.72.0_x5"),
 };
 
-const RELEASES: [Release; 8] = [
+const RELEASES: [Release; 9] = [
+    BSDTAR,
     BUILDIFIER,
     NODE,
     PRETTIER,
@@ -411,6 +421,13 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex
 }
 
+pub(crate) fn bsdtar() -> Result<Command> {
+    Ok(stdx::process::command(
+        fetched(BSDTAR)?,
+        Environment::Only(&[]),
+    ))
+}
+
 /// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
 /// removes the archive.
 pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
@@ -420,7 +437,11 @@ pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
         unzip.arg("-q").arg(archive).arg("-d").arg(dir);
         unzip
     } else {
-        let mut tar = stdx::process::command("tar", Environment::Inherited);
+        let mut tar = if archive.extension() == Some(OsStr::new("xz")) {
+            bsdtar()?
+        } else {
+            stdx::process::command("tar", Environment::Inherited)
+        };
         tar.args(["--extract", "--file"])
             .arg(archive)
             .arg("--directory")
