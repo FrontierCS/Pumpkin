@@ -171,9 +171,10 @@ pub(crate) fn run_compiler_driver() -> Result<()> {
     .into())
 }
 
-/// What a static build passes on from xtask's environment. Like a Bazel action, the build sees no
-/// other variable, so `RUSTFLAGS`, `CFLAGS`, `RUSTC_WRAPPER` and `CARGO_PROFILE_*` cannot change
-/// the binaries.
+/// What a static build passes on from xtask's environment. The build sees no other variable, so
+/// `RUSTFLAGS`, `CFLAGS`, `RUSTC_WRAPPER` and `CARGO_PROFILE_*` cannot change the binaries, as a
+/// Bazel action inherits only the variables it is given:
+/// <https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/com/google/devtools/build/lib/bazel/rules/BazelRuleClassProvider.java#L73-L86>.
 const BUILD_ENVIRONMENT: &[&str] = &["HOME", "PATH", "RUSTUP_HOME", "TMPDIR"];
 
 /// Naming the pinned toolchain keeps a `rustup override` from replacing it, and spares each rustup
@@ -216,7 +217,9 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
     fetch_crates(&target, &cargo_home)?;
     set("CARGO_NET_OFFLINE", OsStr::new("true"));
     // cc-rs probes a compiler by its executable name, and Cargo and cc-rs run each tool without
-    // arguments of its own, so each driver is xtask under a name that selects its Zig command.
+    // arguments of its own, so each driver is xtask under a name that selects its Zig command, as
+    // in hermetic_cc_toolchain:
+    // https://github.com/uber/hermetic_cc_toolchain/blob/36d48af7004e66aa24ff8603cf3ecdcc342127ba/toolchain/zig-wrapper.zig#L17-L44
     let drivers = target.join("zig");
     fs::create_dir_all(&drivers)
         .map_err(|error| format!("making {} failed: {error}", drivers.display()))?;
@@ -267,8 +270,9 @@ fn musl_environment() -> Result<Vec<(OsString, OsString)>> {
 }
 
 /// Downloads with the caller's environment, so that a proxy works, as a Bazel repository rule does
-/// before the offline build actions. Like Bazel's marker files, a marker keyed by the inputs skips
-/// the fetch until they change.
+/// before the offline build actions. A marker keyed by the inputs skips the fetch until they
+/// change, as Bazel's repository marker files do:
+/// <https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/com/google/devtools/build/lib/bazel/repository/DigestWriter.java#L108-L127>.
 fn fetch_crates(target: &Path, cargo_home: &Path) -> Result<()> {
     let lock = root().join("Cargo.lock");
     let mut inputs =
