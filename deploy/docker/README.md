@@ -4,7 +4,7 @@ This page is for the administrator who runs a team's Pumpkin [controller](../../
 
 ## Trust
 
-Dedicate a machine or VM to the team and keep other workloads off it. Root inside the privileged controller container has root access to the host. Every member's jobs run as the `pumpkin` user, whose `docker` group grants that access, so any member can reach the whole host. A sandbox escape on the inner engine can too, whereas on EC2 the equivalent escape reaches only the sandbox's own instance.
+Dedicate a machine or VM to the team and keep other workloads off it. Root inside the privileged controller container has root access to the host. Every member's jobs run as the `pumpkin` user, whose `docker` group grants that access, so any member can reach the whole host. A sandbox escape on the inner engine can too.
 
 ## Set up
 
@@ -31,7 +31,7 @@ Start the controller from this directory:
 docker compose up --detach --build
 ```
 
-The build verifies the pinned release's SHA-256. At each start, `pumpkin-admin install docker` sets up the `pumpkin` user, lingering, SSH settings, member keys, and boot cleanup before SSH accepts connections. Read its log with `docker compose exec controller journalctl --unit=pumpkin-install`. If installation fails, correct `conf/` and run `docker compose restart`.
+The build verifies the pinned release's SHA-256. SSH accepts connections once the install that runs at each start succeeds. If it fails, read its log with `docker compose exec controller journalctl --unit=pumpkin-install`, correct `conf/`, and run `docker compose restart`.
 
 Each member adds the controller's address to `~/.config/pumpkin/pumpkin.toml`, replacing `lab.example.org:2222` with the host and published port. Client commands run from a task repository whose `.pumpkinversion` pins this release or a compatible later one. See `./pumpkin help config` for the configuration reference. They add no `[controllers.<name>.modal]` table, because Modal needs an EC2 controller:
 
@@ -60,7 +60,7 @@ address = "lab.example.org:2222"
    ssh-keygen -l -F '[lab.example.org]:2222' -f ~/.config/pumpkin/ssh/known_hosts
    ```
 
-To revoke a key, the administrator removes its line, and the controller refuses new connections with that key within a minute. If a member is no longer trusted, rebuild the host, since they had root access to it.
+To revoke a key, the administrator removes its line, and the controller refuses new connections with that key within a minute. If a member is no longer trusted, rebuild the host, since they had root access to it, and have members rotate the upstream keys that their jobs sent while that member was admitted.
 
 ## Upgrade
 
@@ -72,7 +72,7 @@ The controller uses Ubuntu 24.04 and the Docker packages pinned in `deploy/contr
 
 ## Volumes and backups
 
-The container, `pumpkin-controller-1`, runs systemd and its own Docker engine, apart from the host's. Its `/run`, `/run/lock`, and `/tmp` are tmpfs mounts, emptied at each restart.
+The container, `pumpkin-controller-1`, runs systemd and its own Docker engine, apart from the host's.
 
 Compose keeps the engine's stores, members' homes and run records, and the SSH host key at these mounts when it replaces the container:
 

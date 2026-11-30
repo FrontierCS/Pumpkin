@@ -6,7 +6,7 @@ Five Codex agents, `alice`, `bob`, `carol`, `dan`, and `eve`, write C++ programs
 
 You need:
 
-- `pumpkin`, built from the checkout root with `cargo xtask build`, as in the [quickstart](../../README.md#quickstart);
+- `pumpkin`, built from the checkout root with `cargo xtask build`;
 - an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools, whose name you set as `MODEL`;
 - providers with room for the sandboxes below;
 - `python3` and the `zstd` command, to run the checker, `verify.py`.

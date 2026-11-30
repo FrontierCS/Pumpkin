@@ -1,6 +1,6 @@
 # Records and the page
 
-Every run has a record: a directory that the run's driver writes as the run goes and that no sandbox can reach. `pumpkin wait`, `pumpkin ls`, and the page that `pumpkin view` serves read only the record, so they agree about a run wherever it ran. This page is for the operator: it says where to look in a record, what the page shows, and how spend is counted.
+Every run has a record: a directory that the run's driver writes as the run goes and that no sandbox can alter. `pumpkin wait`, `pumpkin ls`, and the page that `pumpkin view` serves read only the record, so they agree about a run wherever it ran. This page is for the operator: it says where to look in a record, what the page shows, and how spend is counted.
 
 A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another directory. Once a controller run ends, `pumpkin wait` copies its record to `.pumpkin/runs/<name>/<id>/`, where `<name>` is the controller's name. `pumpkin wait` and `pumpkin run --wait` print the record's path when the run ends. As in [running workflows](running.md), `pumpkin` stands for the launcher or a checkout's `.pumpkin/bin/pumpkin`.
 
@@ -30,18 +30,18 @@ jq --compact-output 'select(.event.kind == "container_met")' log.jsonl
 jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 ```
 
-The [record module](../crates/runtime/src/record.rs) describes each file's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
+The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) each log line's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
 
 ## Reading the outcome
 
-A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role, the reason its work ended, and its submission. A submission gives the submitted payload's digest and byte size and whether the agent finalized it. A role that submitted nothing has a JSON `null` submission. An empty file has a digest and a size of zero.
+A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role, the reason its work ended, and its submission. A submission gives the submitted payload's digest and byte size and whether the agent finalized it. A role that submitted nothing has a JSON `null` submission. An empty submission has a size of zero.
 
 The `verdict` records the final call. If its `kind` is `returned`, the result holds the values in the order the final body returned them. If it is `no_result`, `failure` records a timeout or an error and its reason. A failed run instead records `state: "failed"` and a reason, and an interrupted run records `state: "interrupted"` and the signal.
 
-`pumpkin wait --outcome` prints the whole outcome. After the [quickstart](../README.md#quickstart)'s Hello run, set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
+`pumpkin wait --outcome` prints the whole outcome. After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
 
 ```sh
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "${run_id:?set run_id to the Hello run ID}" | jq '.verdict'
+./pumpkin wait --runs .pumpkin/runs --outcome "${run_id:?set run_id to the Hello run ID}" | jq '.verdict'
 ```
 
 <!-- snapshot: hello-outcome -->
@@ -67,7 +67,7 @@ The `verdict` records the final call. If its `kind` is `returned`, the result ho
 
 <!-- endsnapshot -->
 
-The other views shorten what they show. A `pumpkin ls` row shows a result's numbers, booleans, and one-line strings as far as the row has room. The page and the `pumpkin wait` summary shorten long results and failure reasons, and the page shortens other long strings too. The log keeps each call's return value or failure reason in full.
+`pumpkin ls`, the `pumpkin wait` summary, and the page shorten long results and failure reasons. The log keeps each call's return value or failure reason in full.
 
 `usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. Run duration and sandbox lifetimes are strings in nanoseconds. A work target's sandbox counts once across all its calls. If a sweep deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.
 
@@ -91,13 +91,11 @@ Conversation items and repeated fields, such as tool definitions, are stored onc
 
 ## The page
 
-Run `pumpkin view` and open the printed address to browse local or controller records. The page lists runs newest first with their `pumpkin ls` summaries. Open a run to see its summary, sandbox timeline, connections, and log. The log follows a live run.
+Run `pumpkin view` and open the printed address to browse local or controller records. Open a run to see its summary, sandbox timeline, connections, and log, which follows a live run.
 
 Hover over the start of a sandbox's lane to inspect its startup timings. These cover the wait for creation, the provider's creation phases, the wait to meet the gateway, and setup. For a sandbox with companions, the timeline shows how many containers met, the first and slowest meeting times, and any missing containers.
 
 Each caller's model trace groups requests into threads. Each step shows what the caller added and what the model answered.
-
-By default the page follows the browser's color scheme. The browser remembers a choice made in the header. Append `&scheme=light`, `&scheme=dark`, or `&scheme=system` after the token to override it for that address.
 
 The page listens on `127.0.0.1`, accepts only local host names, and requires the token in its address. So no other machine, user, or site can read the runs through it. The record itself is another matter: its directory is made with mode `0755` less the umask, so other users of the machine may read it. Cancel is its only action that changes a run. For a local record it runs `pumpkin cancel --runs <dir> <run>`, and for a controller run `pumpkin cancel --controller <name> <run>`. The page displays the command's reply.
 

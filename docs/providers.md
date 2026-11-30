@@ -1,10 +1,14 @@
 # Providers and the controller
 
-A provider creates the sandboxes that run a workflow's roles: containers on the machine's own Docker engine, EC2 instances, or Modal sandboxes. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
+A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are Docker, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-![A local driver builds images and runs the Docker provider's containers on its Docker engine. Jobs can instead go over SSH to an EC2 controller, which pushes images to ECR for EC2 instances and Modal sandboxes, or to a Docker controller, which builds and runs containers on its own engine.](figures/providers.svg)
+The driver runs on the operator's machine or a controller. Its Docker engine builds every image and tags it with a digest of its inputs. For EC2 or Modal, the driver pushes the images to the deployment's ECR repositories, which EC2 instances pull from and Modal imports from. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
-The driver runs on the operator's machine or a controller. Its Docker engine builds every image and tags it with a digest of its inputs. For EC2 or Modal, the driver publishes the images to the provider's registry. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+| Provider | A sandbox is                       | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
+| -------- | ---------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
+| Docker   | a container on the driver's engine | loopback only              | no   | yes    | no         | when the driver exits       |
+| EC2      | a container on its own instance    | the gateway only           | no   | no     | no         | by the hard end             |
+| Modal    | a Modal sandbox                    | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
 
 ## Placing a run
 
@@ -12,7 +16,7 @@ A role's `needs` describes the CPU, memory, and any GPU or CPU features its sand
 
 ## The Docker provider
 
-The Docker provider runs confined containers on the driver's engine, with only loopback networking. Its one class, `container`, offers the machine's CPUs and memory, and no GPU. It mounts assets read-only from `.pumpkin/assets/` on the driver's machine.
+The Docker provider runs confined containers on the driver's engine, with only loopback networking. The containers share the machine's kernel, so code that escapes one reaches the machine and its keys. Its one class, `container`, offers the machine's CPUs and memory, and no GPU. It mounts assets read-only from `.pumpkin/assets/` on the driver's machine.
 
 It must be the configuration's only provider, so that where a role is placed never depends on the machine's memory. A Docker provider beside an EC2 or Modal one is refused, with the advice to keep it alone or remove it. To use both, keep a configuration file for each and choose one with `--config`.
 
@@ -20,13 +24,13 @@ Each run reserves whole cores, which other Pumpkin runs on the engine cannot use
 
 ## The EC2 provider
 
-Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the deployment's private ECR repositories, and each instance pulls its image with its own IAM role, so no login is stored.
+Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the deployment's private ECR repositories, and each instance pulls its image with an IAM role, so no login is stored.
 
 The instance firewall lets the container reach only the gateway, not the instance or its metadata. The gateway admits each sandbox once, by its instance's AWS-signed identity, so user data holds no secret. Pumpkin carries AWS's signing certificate for each region it supports and refuses any other, saying how a Pumpkin developer adds one.
 
 ## The Modal provider
 
-Modal runs sandboxes under gVisor in a Modal workspace. It imports images from the deployment's ECR repositories through an AWS role it assumes by its own identity. So the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel, which takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
+Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. It imports images from the deployment's ECR repositories through an AWS role it assumes by its own identity. So the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel, which takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
 
 A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
 

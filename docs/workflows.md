@@ -1,6 +1,6 @@
 # Writing workflows
 
-A workflow sets out a run: its roles, their grants, the work deadline, and the final call that scores the agents' submissions. A task's entry file declares it with one `workflow()` call. This page says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](../examples/hello/task.star) is a complete workflow that needs no model.
+A workflow sets out a run: its roles, their grants, the work deadline, and the final call that receives the agents' submissions and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](../examples/hello/task.star) is a complete workflow that needs no model.
 
 [`ir.rs`](../crates/schema/src/ir.rs) and its [modules](../crates/schema/src/ir/) document each key, its bounds, and its default.
 
@@ -24,7 +24,7 @@ An agent calls a grant by name. A grant has a `name` and one key, `job`, `now`, 
 
 - A **job function** accepts one call at a time and runs its body on a target. The reply gives the job number immediately. Use `sandboxctl status` for its state, remaining quota, and eventual return value. The agent has no direct access to the target.
 - A **now function** runs without a sandbox and returns its result in the reply. Its body can propose changes to the caller's state. `run.set_submission(payload)` replaces the submission, and `run.end_work()` locks it and ends the caller's work. After the body returns, Pumpkin applies all its changes, or none if one is refused. After `end_work`, the agent may keep running for `finalize_grace_seconds`, but not past the work deadline, with its ops refused.
-- A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin neither times it nor reports its exit. On close, Pumpkin collects output from a running command and the contents of `main`'s `out/`, but not companions' output.
+- A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin neither times it nor reports its exit. On close, Pumpkin collects the log of a command still running, in whichever container, and `main`'s `out/`, but not a companion's `out/`.
 
 A target's `sessions` key gives its body sessions too, with fresh quotas for each call. Commands in a `per_call` target can use them as well.
 
@@ -34,11 +34,11 @@ A target's `sessions` key gives its body sessions too, with fresh quotas for eac
 - An agent names a `per_call` target in at most one of its job functions. Other agents can name that target too.
 - The final call's target is a `per_call` target that no job function names, so the final call has its target to itself.
 - A target's session names a runner that no other session names.
-- No target has the image of an agent's runner or of that runner's companions, so the agent can never run what a target's image holds.
+- No target has the image of a runner that an agent leases, or of that runner's companions.
 
 ## The final call
 
-The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. Its `payload_max_bytes` caps each submission, as `run.set_submission` refuses a larger payload, so every submission fits the call. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
+The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. `run.set_submission` refuses a payload over the final call's `payload_max_bytes`, so every submission fits the call. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
 
 The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
 
@@ -49,7 +49,7 @@ Define each body as a top-level function in a file loaded by the entry file. Cal
 1. The handle, `Target` for a job or final call, or `Run` for a now function.
 2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. It receives the submissions by role.
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
-4. Any keyword-only parameters after `*`. Supply them in the grant's or final call's `keywords`.
+4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. A now function has no `keywords`, so give its keyword-only parameters defaults.
 
 | Example call                                                           | What it does                                                                                                                                   |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,9 +73,9 @@ Return a dict with names as keys and JSON values, at most 1 MiB as JSON. An inva
 
 ## From inside a sandbox
 
-Agents and commands in `per_call` targets can make [ops](glossary.md#op) with `sandboxctl`, which comes first on `PATH`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. Use `sandboxctl ops --text` for shell usage. See `sandboxctl --help` for arguments and exit statuses, and [`sandbox::op`](../crates/schema/src/sandbox/op.rs) for reply fields.
+Agents, and commands in a `per_call` target that holds sessions, can make [ops](glossary.md#op) with `sandboxctl`, which comes first on `PATH`. Run `sandboxctl ops` to list the role's grants, help, limits, and parameters, including any runner companions. Use `sandboxctl ops --text` for shell usage. See `sandboxctl --help` for arguments and exit statuses, and [`sandbox::op`](../crates/schema/src/sandbox/op.rs) for reply fields.
 
-![An agent calls a job with sandboxctl. The driver checks the grant, replies with the job number, and runs the body on its target. The agent reads the result through sandboxctl status.](figures/call.svg)
+![An agent calls a job function with sandboxctl. The driver checks the grant, replies with the job number, and runs the body on its target. The agent reads the result through sandboxctl status.](figures/call.svg)
 
 ## What `pumpkin check` cannot catch
 

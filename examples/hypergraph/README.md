@@ -6,7 +6,7 @@ One Codex agent computes a core number for every vertex in [graph.json](graph.js
 
 You need:
 
-- `pumpkin`, built from the checkout root with `cargo xtask build`, as in the [quickstart](../../README.md#quickstart);
+- `pumpkin`, built from the checkout root with `cargo xtask build`;
 - an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools, whose name you set as `MODEL`;
 - `python3`, to run the checker, `verify.py`.
 

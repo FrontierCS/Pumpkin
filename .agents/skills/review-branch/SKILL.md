@@ -11,10 +11,7 @@ Identify the branch this change targets. For a stacked PR, use its parent branch
 
 Trace the changed behavior through a real caller. Identify a plausible regression and check whether a test would catch it. Use the [architecture guide](../../../docs/architecture.md) for affected boundaries and the [review guide](../../../docs/dev/review.md) for Pumpkin's review expectations.
 
-Ask two questions of each new comment or doc, as the [writing guide](../../../docs/dev/writing.md) does.
-
-- What question does it answer for its reader? If you cannot name one, report it as a candidate for deletion.
-- Would it change if the implementation changed and its purpose stayed the same? If so, report that it describes the implementation, and suggest saying what the code is for instead.
+Ask the [writing guide](../../../docs/dev/writing.md)'s two questions of each new comment and doc, and report each one that fails either.
 
 ## Follow-up
 

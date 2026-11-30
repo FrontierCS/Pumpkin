@@ -20,11 +20,11 @@ Alice and Bob work in separate sandboxes. Alice uses `post` to publish a test gr
 
 The board processes one Python command at a time on a [work target](../../docs/glossary.md#work-target), one sandbox that lasts throughout work. Posts and private messages accept UTF-8 text. The [Codex workflow settings](#run-two-codex-agents) list the call limits for `post`, `send`, and `eval`. Every successful post or send replaces `board.json`. Operators can inspect public and private messages in the run record at `shared/board/out/board.json`.
 
-Each agent selects its source with `submit`. The final call stages each submission in the `judge` sandbox to check its encoding and SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and the [single-agent fixture](../hypergraph/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
+Each agent selects its source with `submit`. The final call stages each submission in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and the [single-agent fixture](../hypergraph/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
 
 ## Run two Codex agents
 
-Build `pumpkin` from the checkout root with `cargo xtask build`, as in the [quickstart](../../README.md#quickstart). Set `MODEL` to a Responses API model in your [upstream configuration](../../docs/models.md#upstreams-and-prices) that supports Codex's native tools. The workflow sets these resources and call limits:
+Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to a Responses API model in your [upstream configuration](../../docs/models.md#upstreams-and-prices) that supports Codex's native tools. The workflow sets these resources and call limits:
 
 | Workflow setting                            | Value                                   |
 | ------------------------------------------- | --------------------------------------- |
@@ -36,9 +36,9 @@ Build `pumpkin` from the checkout root with `cargo xtask build`, as in the [quic
 | `send` per agent                            | 50 calls, up to 10 s and 2 KiB per call |
 | `eval` per agent                            | 2 calls, up to 90 s and 64 KiB per call |
 
-Each agent learns its grants' usage, defaults, limits, and task-specific help from `sandboxctl ops`. For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
+For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 
-Alice implements the definition directly, and Bob uses an incidence-list peeling algorithm. Each saves working source once it compiles. After exchanging their test, each can send drafts to `eval`, which compiles and scores them in fresh runners. Both select their best evaluated source, even if it solves only one graph.
+The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, which compiles and scores them in fresh runners, and select its best evaluated source.
 
 The commands below follow a local run. For a run on a controller, leave `--runs .pumpkin/runs` out of `wait`, and first set the shell variable `records` to `.pumpkin/runs/<controller-name>`, where `pumpkin` keeps copies of that controller's records:
 
@@ -50,7 +50,7 @@ team=$(.pumpkin/bin/pumpkin run "$task" --arg "model=$MODEL") &&
 python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
 ```
 
-The checker requires a successful model response and a draft evaluation per role, plus a graph Bob read and checked. It matches each selected digest to the `judge` sandbox's copy and the compiler input, then compares the recorded outputs with both expected vectors. It prints the core vector Alice posted and the one Bob observed, each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
+The checker prints the core vector Alice posted and the one Bob observed, each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
 
 ## Run the scripted reference
 
@@ -75,5 +75,3 @@ python3 examples/team/verify.py "${records:-.pumpkin/runs}/$missing" --omit bob
 ```
 
 Use `--arg omit=all` and `--omit all` for two missing submissions. A missing submission has a null score, and the team score is null if both submissions are missing. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.
-
-The checker compares the board checkpoint with every successful post and send, including Alice's graph and Bob's reply. It checks selected source by digest and verifies that attempts to post or submit as the other role failed. It verifies the score order, one final call, and deletion receipts for the agents, board, `judge`, and compiler sandboxes.

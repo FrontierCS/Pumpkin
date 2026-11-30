@@ -1,6 +1,6 @@
 # The workflow language
 
-A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run. This page says how those files are written and evaluated.
+A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run. This page is for task authors. It says how those files are written and evaluated.
 
 [`submit.star`](../examples/submit.star) defines the body of a [now function](glossary.md#now-function), which an agent calls to set its submission.
 
@@ -64,9 +64,9 @@ load(
 
 <!-- endinclude -->
 
-Names starting with `_` are private to their file. Pumpkin evaluates each file once per evaluation and freezes its values, even if several files load it.
+Names starting with `_` are private to their file. Pumpkin evaluates each file once per evaluation, even if several files load it.
 
-The entry file is the file passed to `pumpkin check` or `pumpkin run`. Only its top-level statements and the functions they call can invoke `workflow()`, `image()`, and `package_name()`. Pumpkin rejects a `def` in the entry file, so define functions, bodies included, in a library: a file that the entry file loads.
+The entry file is the file passed to `pumpkin check` or `pumpkin run`. `workflow()`, `image()`, and `package_name()` work only while the entry file's own statements run, directly or in a function they call. Pumpkin rejects a `def` in the entry file, so define functions, bodies included, in a library: a file that the entry file loads.
 
 ## What the subset keeps
 
@@ -82,9 +82,9 @@ At the top level, use `load`, assignment, expression statements, and `pass`. Loa
 | Membership                                          | `2 not in [1]`                                      | `True`             |
 | Arithmetic                                          | `(-2 + 6 * 3 - 2) / 2 + 7 // 3 + 5 % 3`             | `11.0`             |
 
-Compare two operands at a time. Call methods directly on their receiver. If method lookup fails, the arguments are never evaluated. (see [Starlark method calls](https://github.com/bazelbuild/starlark/blob/c0af0ea03dc90d3bbc021394b693e6957cc15030/spec.md#L2530-L2534))
+Comparisons don't chain. Call a method where you name it: `f = s.join` is refused.
 
-Use a comprehension for a loop and a top-level function for a callback. Pumpkin rejects `for` statements, `lambda`, nested definitions, and direct or indirect recursion. It also rejects variadic parameters (`*args`, `**kwargs`) and positional argument unpacking (`*args` at a call site).
+Use a comprehension for a loop and a top-level function for a callback. Pumpkin rejects `for` statements, `lambda`, and nested definitions, and fails a call that recurses, directly or through other functions. It also rejects variadic parameters (`*args`, `**kwargs`) and positional argument unpacking (`*args` at a call site).
 
 Other unsupported forms include augmented assignment, slices, bitwise operators, string formatting with `%`, sequence repetition with `*`, and bytes.
 
@@ -109,7 +109,7 @@ Values include `None`, booleans, integers, floats, strings, lists, tuples, and d
 
 <!-- endsnapshot -->
 
-The built-ins support a subset of Starlark's argument forms. For example, `sorted` sorts numbers or strings and takes no `key`. Give `split` a separator and use `{}`, `{0}`, or `{name}` fields with `format`. `json.encode` writes JSON text, and `json.decode` reads it.
+The built-ins support a subset of Starlark's argument forms. For example, `sorted` sorts numbers or strings and takes no `key`. Give `split` a separator and use `{}`, `{0}`, or `{name}` fields with `format`.
 
 ## Types
 
@@ -152,7 +152,7 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 
 `arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, requiring it unless supplied a default. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
 
-Give `image()` its Dockerfile's path within its build context. The context is a directory below the task root, by default the entry file's directory, so an entry file at the root must give `context`. Use `mount` to map repository directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
+Give `image()` its Dockerfile's path within its build context. The context is the entry file's directory unless `context` names another below the task root. The root itself can't be a context, so an entry file at the root gives `context`. Use `mount` to map task directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
 
 <!-- snapshot: pumpkin-constants -->
 
@@ -168,11 +168,11 @@ Give `image()` its Dockerfile's path within its build context. The context is a 
 
 <!-- endsnapshot -->
 
-`USD` counts millionths of a dollar in model budgets. Each sandbox has a model endpoint (`MODEL_URL`) and a simultaneous request limit (`MAX_MODEL_REQUESTS`).
+`USD` counts millionths of a dollar in model budgets. A sandbox whose role has a model route serves it at `MODEL_URL` and takes at most `MAX_MODEL_REQUESTS` requests at once.
 
 ## Handles
 
-Only the host makes handles. A body can pass them to functions in its file but cannot return them, since its return value is JSON.
+Only the host makes handles. A body can pass them to other functions but cannot return them, since its return value is JSON.
 
 <!-- snapshot: handles -->
 

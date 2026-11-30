@@ -12,7 +12,7 @@ The person who deploys a [team](#team)'s [controller](#controller), edits its se
 
 ### Agent
 
-A [role](#role) that runs a [harness](#harness) in its own [sandbox](#sandbox) to work on the [task](#task), with [grants](#grant) and a [model route](#model-route) ([roles](workflows.md#roles)).
+A [role](#role) that runs a [harness](#harness) in its own [sandbox](#sandbox) to work on the [task](#task), with whatever [grants](#grant) and [model route](#model-route) the workflow gives it ([roles](workflows.md#roles)).
 
 ### Asset
 
@@ -76,7 +76,7 @@ An observation, such as a call's end, that the [driver](#driver) logs and passes
 
 ### Final call
 
-The [call](#call) that examines the agents' [submissions](#submission) once their work ends. Its [body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)). **Not** judge, or final target for its target.
+The one [call](#call) that every [workflow](#workflow) declares. It receives the agents' [submissions](#submission) once their work ends, and its [body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)). **Not** judge, or final target for its target.
 
 ### Gateway
 
@@ -88,7 +88,7 @@ A role's permission to call a function by a name: a [job function](#job-function
 
 ### Hard end
 
-The latest time any sandbox of a [run](#run) may exist, counted from its start. It allows twice the longest agent or work target startup, the [work deadline](#work-deadline), the longest finalize grace, and the final call's startup and timeout. The core abandons the run then, and EC2 and Modal end its sandboxes even if the driver has died ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
+The latest time any sandbox of a [run](#run) may exist, counted from its start. The core abandons the run then ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
 
 ### Harness
 
@@ -192,7 +192,7 @@ Choosing for each [role](#role) the [provider](#provider) and the smallest [clas
 
 ### Provider
 
-A service that creates, lists, and deletes [sandboxes](#sandbox): Docker, EC2, or Modal ([providers](providers.md)).
+Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). Its providers are Docker, EC2, and Modal ([providers](providers.md)).
 
 ### Prune
 
@@ -208,7 +208,7 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 ### Recipe
 
-A Dockerfile for an [image](#image), whose build may fetch only what a digest, checksum, or commit pins.
+A Dockerfile for an [image](#image). `pumpkin check` refuses one that has Docker fetch what no digest, checksum, or commit pins, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
 
 ### Relay
 
@@ -216,7 +216,7 @@ The part of [`main`](#main)'s `sandboxd` that forwards a connection to a [compan
 
 ### Result
 
-The named values the [final call](#final-call)'s [body](#body) returns, in the order the workflow defines.
+The named values the [final call](#final-call)'s [body](#body) returns, in the order it returns them.
 
 ### Role
 
@@ -256,7 +256,7 @@ A [role](#role) whose sandbox runs commands from a [call](#call)'s [body](#body)
 
 ### Task
 
-A piece of work for agents, such as a benchmark problem, written in Starlark. Its [entry file](#entry-file) evaluates to a [workflow](#workflow) and its images.
+A piece of work for agents, written in Starlark. Its [entry file](#entry-file) evaluates to a [workflow](#workflow) and its images.
 
 ### Task repository
 
@@ -276,7 +276,7 @@ The part of an [outcome](#outcome) that records the [final call](#final-call): t
 
 ### Work
 
-The first of a run's two phases, in which [agents](#agent) run and submit, until each finishes or the [work deadline](#work-deadline) passes.
+The first of a run's two phases, in which [agents](#agent) run and may submit, until each finishes or the [work deadline](#work-deadline) passes.
 
 ### Work deadline
 

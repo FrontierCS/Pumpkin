@@ -931,9 +931,10 @@ fn examples() {
     );
 }
 
-// The README quickstart's first command, run from the repository's root as the reader runs it.
+// The task and configuration that the README's Start runs, from the repository's root as the
+// reader runs them.
 #[test]
-fn quickstart() {
+fn readme_start() {
     let scratch = Scratch::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = scratch.pumpkin(&[

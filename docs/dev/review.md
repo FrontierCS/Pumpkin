@@ -18,14 +18,12 @@ Pumpkin squash-merges each PR, so the PR's title becomes the subject of its comm
 
 ## PR descriptions
 
-Say what the change does and why it matters, and link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text locally and check it with `cargo xtask prose <file>`, which flags links to code at a moving revision and retired words.
+Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says, and link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text locally and check it with `cargo xtask prose <file>`, which flags links to code at a moving revision and retired words.
 
 ## Reviewing a PR
 
-Give each change to code under `crates/` or `providers/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before attributing it to the base. When a mistake recurs, consider a test or a clearer instruction. Add a rule only when it helps a contributor make a decision.
+Give each change to code under `crates/` or `providers/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before attributing it to the base.
 
-Keep a PR in draft while it is not ready to merge, such as while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, check out the PR branch and run `git rebase --onto NEW_BASE OLD_BASE`. Substitute the updated parent for `NEW_BASE` and the commit the branch was based on for `OLD_BASE`. Rebase stacked branches in parent-first order. Use `--force-with-lease` when pushing the rebased branch.
-
-Run tests after the rebase, not through `git rebase --exec` or a Git hook. Both export `GIT_DIR`, so a test that runs `git` in a scratch repository would act on the repository being rebased.
+Keep a PR in draft while it is not ready to merge, such as while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, run `git rebase --onto <new base> <old base>` on the PR branch, a stack's parents first, and push with `--force-with-lease`. Run tests after the rebase, not through `git rebase --exec` or a Git hook, which export `GIT_DIR`.
 
 Mark the PR ready once `cargo xtask ci` passes on its head and its [description](#pr-descriptions) matches the change.

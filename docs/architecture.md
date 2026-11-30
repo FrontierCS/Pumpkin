@@ -6,7 +6,7 @@ A section's sentences that give a reason state its boundaries. Keep them true, o
 
 ## Bird's-eye view
 
-Pumpkin runs AI agents on a [task](glossary.md#task), each in its own sandbox, and a final call scores what they submit. Agents' code is untrusted. So each part of a run gets only what the workflow grants, spending is bounded, and no sandbox can alter the record.
+Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox, and a final call receives what they submit and returns the run's result. Agents' code is untrusted. So each part of a run gets only what the workflow grants, and no sandbox can alter the record.
 
 A run takes five steps.
 
@@ -36,7 +36,7 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 `Core`, in `lib.rs`, takes each `Event` with the run's elapsed time and returns `Action`s. It performs no I/O and reads no clock or randomness, so the same timed events always yield the same actions.
 
-Only the core authorizes ops, so every grant is checked in one place, whose checks `ops.rs` lists. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted. So nothing from work runs while it examines the submissions.
+Only the core authorizes ops, so every grant is checked in one place, whose checks `ops.rs` lists. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted. So nothing from work runs during the final call.
 
 ### `crates/lang`, `crates/library`, `crates/recipe`
 
@@ -44,7 +44,7 @@ Only the core authorizes ops, so every grant is checked in one place, whose chec
 
 ### `crates/gateway`, `crates/tls`, `crates/sandboxd`
 
-A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation and costs the host only bounded memory and waits, so a sandbox cannot harm the host through it. The two ends share only `schema`, `stdx`, and `tls`, so the protocol is all they agree on. The gateway knows no provider, so every provider's sandboxes get the same sessions.
+A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, and `tls`, so the protocol is all they agree on. The gateway knows no provider, so every provider's sandboxes get the same sessions.
 
 ### `crates/route`
 
@@ -58,11 +58,11 @@ No provider depends on another's crate or on `gateway` outside tests, so shared 
 
 ### `providers/docker`, `providers/ec2`, `providers/modal`
 
-Docker pins each container to whole cores reserved among Pumpkin runs on the engine. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down first. Modal runs sandboxes under gVisor through `pumpkin-modal.py`.
+Docker pins each container to whole cores reserved among Pumpkin runs on the engine. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down first. Modal creates sandboxes through `pumpkin-modal.py`.
 
 ### `crates/runtime`
 
-`Run::prepare` starts the record, and `Run::execute` in `lib.rs` drives the core on one thread. The core orders a run's end up to `Action::Finish`. The runtime then stops what remains, sweeps the providers, and writes `outcome.json`. Every sandbox starts through `Sandboxes::start`, and cleanup deletes whatever the providers still list of the run. So a run ends with none of its sandboxes left, or fails. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the `Host` clock, so a simulated host decides every outcome that time decides.
+`Run::prepare` starts the record, and `Run::execute` in `lib.rs` drives the core on one thread. The core orders a run's end up to `Action::Finish`. The runtime then stops what remains, sweeps the providers, and writes `outcome.json`. Every sandbox starts through `Sandboxes::start`, and cleanup deletes whatever the providers still list of the run. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the `Host` clock, so a simulated host decides every outcome that time decides.
 
 ### `crates/pumpkin`, `crates/install`, `crates/members`, `crates/retention`
 
@@ -70,7 +70,7 @@ In `pumpkin`, `run.rs` and `driver.rs` start a local run and its driver, and `co
 
 ### `crates/guide`, `crates/test-support`, `xtask`, `dist`, `deploy`, `examples`
 
-`guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources, for `xtask` and the tests of `lang` and `pumpkin`. It sits outside `test-support`, so `xtask` uses it without building test code. Only tests depend on `test-support`, which holds shared test code such as the `Provider` conformance suite. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
+`guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources, for `xtask` and the tests of `lang` and `pumpkin`. Only tests depend on `test-support`, which holds shared test code such as the `Provider` conformance suite. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
 
 The [AWS](../deploy/aws/README.md) and [Docker](../deploy/docker/README.md) deployments make a controller on EC2 or in a privileged container. A Docker controller's jobs use only its inner engine, so paths, CPU reservations, and pruning mean what they mean on EC2.
 
@@ -84,7 +84,7 @@ Whatever a sandbox runs is untrusted. A sandbox reaches the host only through it
 
 A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said.
 
-No key or cloud credential is reachable from a sandbox. The driver's `Upstream` adds the model provider's key, and EC2 containers cannot reach the instance's metadata. EC2 and Modal pull private images with roles of their own. The record keeps no request header's value, only dropped header names and the provider's request ID.
+No model provider key is reachable from a sandbox: the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 and Modal pull private images with roles of their own. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
 No secret crosses a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only two kinds of secret in a child's environment: ECR's short-lived token for `docker push`, and the session secrets `sandboxd` takes before any command.
 
@@ -98,11 +98,11 @@ No secret crosses a child's arguments, which other processes can read. The drive
 
 ### Determinism and pinning
 
-Clippy bans hash maps with seeded order, so the same input gives the same records and decisions. Image tags are digests of build inputs or published images. The recipe check cannot see what a `RUN` command fetches or a base image's `ONBUILD` triggers. Downloaded tools and releases are verified by checksum.
+Clippy bans hash maps with seeded order, so iteration order never changes a record or a decision. Image tags are digests of build inputs or published images. The recipe check cannot see what a `RUN` command fetches or a base image's `ONBUILD` triggers. Downloaded tools and releases are verified by checksum.
 
 ### Interfaces
 
-Task authors rely on the IR, sandbox paths and limits, and `sandboxctl` JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has its own major version and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
+Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has its own major version and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
 
 ### Errors
 

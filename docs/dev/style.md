@@ -1,22 +1,18 @@
 # Coding style
 
-This guide is for anyone changing Pumpkin's Rust code. Each section states a principle and shows where Pumpkin's code follows it.
+This guide is for anyone changing Pumpkin's Rust code.
 
 ## Types and ownership
 
 Parse input into types that express what the rest of the program can rely on. See [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
 
-A controller can have a fixed address, or Pumpkin can find it in an EC2 region. Both fields are optional in the configuration file. Keeping two `Option`s in the client would leave every caller with four cases, even though only two make sense.
-
-The parser rejects configurations that give both an address and a region or give neither. It returns a controller whose `find` field holds either `Find::Address(address)` or `Find::Ec2 { region, interface }`. Only the EC2 case has a choice of public or private interface. The SSH client uses that distinction to keep separate host-key entries for a controller's public and private addresses. [Controller parser](../../crates/pumpkin/src/config.rs) · [SSH client](../../crates/pumpkin/src/controller.rs)
+A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../crates/pumpkin/src/config.rs)
 
 Prefer exhaustive matches so the compiler identifies the callers affected by a new variant.
 
-Let the caller's decision determine how much of a stored record it needs to understand. `pumpkin wait` reads a run's verdict to report the result. For an ended run, `pumpkin reap` needs its state and the IDs of its sandboxes. Requiring `reap` to decode the verdict would leave sandboxes behind whenever an older build wrote a verdict the current build cannot read. [Outcome reader](../../crates/runtime/src/record/ending.rs) · [Cleanup of an older record](../../crates/runtime/tests/it/reap.rs)
+Decode only as much of a stored record as the caller's decision needs. `pumpkin reap` reads an ended run's state and sandbox IDs and not its verdict, so it still cleans up after a build whose verdict it cannot read. [Outcome reader](../../crates/runtime/src/record/ending.rs) · [Cleanup of an older record](../../crates/runtime/tests/it/reap.rs)
 
-Use one owner where possible. Introduce synchronization when callers need to share a value.
-
-Name numbers by what they measure, with the unit last. A sandbox request for `cpu_millis: 500` asks for half a CPU. The unit belongs in the field name so every caller can read the request without looking up its scale. [Sandbox resource request](../../crates/schema/src/ir.rs)
+Name numbers by what they measure, with the unit last, as `cpu_millis` does, so a caller reads a value without looking up its scale. [Sandbox resource request](../../crates/schema/src/ir.rs)
 
 Give each setting one home. Use a flag for a per-run choice and `pumpkin.toml` for machine configuration. Use environment variables for system locations such as `HOME`.
 
@@ -24,35 +20,31 @@ Keep secrets out of a child's arguments, which any process on the machine can re
 
 ## Changing state
 
-When a caller expects one change, work out all its effects before applying the first. Consider an agent that calls `set_submission`, then `end_work`, then `set_submission` again in the same now function. The last effect is invalid because the agent has ended its work. Applying effects as they arrive would leave a submission recorded and the agent locked, even though Pumpkin refused the call. The decision core checks the sequence using local variables before committing the submission or ending work. [Now functions](../../crates/decision/src/call/now.rs) · [Decision tests](../../crates/decision/tests/it.rs)
+When a caller expects one change, work out all its effects before applying the first. A now function that sets a submission, ends the agent's work, and then sets a submission again is refused for its last effect. The decision core checks the whole sequence before committing any of it, so the refused call changes nothing. [Now functions](../../crates/decision/src/call/now.rs) · [Decision tests](../../crates/decision/tests/it.rs)
 
 ## Limits and deadlines
 
 Bound queues, buffers, reads, retries, recursion, and waits that a caller or stalled peer could otherwise grow indefinitely. Take the bound from the protocol or an established implementation. Give it a name where it is enforced. A loop intended to run forever returns `!`.
 
-When a caller sets a deadline for an operation, pass it through every step. Starting an EC2 sandbox involves launching the instance, setting its shutdown timer, and waiting for EC2 to list it. A fresh timeout at each step would let a slow launch consume its full allowance and still leave two more waits. Passing the same `Deadline` makes time spent launching count against the time left. A step may also cap its own wait, as the wait for EC2's listing does. It still ends by the shared deadline. [EC2 launch sequence](../../providers/ec2/src/launch.rs)
+When a caller sets a deadline for an operation, pass it through every step. A fresh timeout at each step would let a slow step use its full allowance and leave the later waits theirs. The EC2 launch passes one `Deadline` through its steps, so time spent on one counts against the rest. [EC2 launch sequence](../../providers/ec2/src/launch.rs)
 
-For a transfer that may take as long as it needs, bound the time spent waiting for progress. A large controller upload can keep going while the connection accepts bytes. If it stops accepting bytes, the sender times out. [Upload writer](../../crates/pumpkin/src/link/store.rs)
+For a transfer that may take as long as it needs, bound the time spent waiting for progress, as a controller upload does. [Upload writer](../../crates/pumpkin/src/link/store.rs)
 
-When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives.
-
-Consider a driver waiting for `docker create`. At the deadline it can stop the `docker` process. The engine may still finish creating the container after `docker` exits. In that case the driver has a failed request and no container ID to delete.
-
-Pumpkin labels the container with the run ID in the create request. When creation fails, the runtime remembers which provider to check. After work drains, it asks that provider for the run's sandboxes and deletes those it finds. If the engine registers the container after the run's last sweep, a later `pumpkin reap` can find it by the same label. [Docker create](../../providers/docker/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
+When bounding a remote operation, ask what the other side might have done by the time the caller gives up, and decide how cleanup can identify that work even if the reply never arrives. A `docker create` that the driver gives up on may still make a container, whose ID the driver never learns. So the create request labels the container with the run ID. The run's cleanup finds it by that label, or a later `pumpkin reap` does if the engine registers it after the run's last sweep. [Docker create](../../providers/docker/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
 
 ## Errors and assertions
 
-Handle reachable input, I/O, and permission errors at the boundary. Prefer a type or an exhaustive match that rules out an impossible case. If `unreachable!()` remains, trace its premise to the code that establishes it. Document the invariant when that connection is unclear.
+Handle reachable input, I/O, and permission errors at the boundary. Prefer a type or an exhaustive match that rules out an impossible case. If an `unreachable!` remains, trace its premise to the code that establishes it, and say in its message why only a bug reaches it.
 
-When a comment describes an internal condition that must hold, first try to express it in a type. If a bug could still break that condition, check it with `assert!` where it matters. Keep the reason for the constraint when a maintainer would otherwise have to guess it. [TigerStyle on assertions](https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/docs/TIGER_STYLE.md#safety)
+When a comment describes an internal condition that must hold, first try to express it in a type. If a bug could still break that condition, check it with `assert!`, not `debug_assert!`, which release builds skip. Keep the reason for the constraint when a maintainer would otherwise have to guess it. [TigerStyle on assertions](https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/docs/TIGER_STYLE.md#safety)
 
-When constants depend on each other, check their relationship at compile time. The image pruner starts above one disk threshold and tries to get usage down to a lower one. It needs room to prune before Pumpkin refuses new builds. The assertion `LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT < REFUSED_PERCENT` keeps that order whenever a threshold changes. [Disk pruning](../../crates/engine/src/prune.rs)
+When constants depend on each other, check their relationship at compile time, as the image pruner's disk thresholds do. [Disk pruning](../../crates/engine/src/prune.rs)
 
 Give an error its own type when the caller needs to distinguish outcomes. Report parse problems together so users can fix them in one pass. For an error that only needs displaying, a message usually suffices.
 
 Describe what went wrong and what input would work. For example, `the program is empty: name one`. When reporting a failure from another operation, add context such as the affected path. Callers branch on typed errors, never on Pumpkin's wording.
 
-On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any replies. If the controller stops reading and tries to send a refusal immediately, each side can block writing to the other. The controller drains the rest of the group before sending its replies. The next request then starts at a frame boundary. [Upload handler](../../crates/pumpkin/src/serve.rs) · [Controller protocol tests](../../crates/pumpkin/tests/it/controller.rs)
+On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any reply, so the controller drains the group before it refuses one: otherwise each side could block writing to the other. [Upload handler](../../crates/pumpkin/src/serve.rs) · [Controller protocol tests](../../crates/pumpkin/tests/it/controller.rs)
 
 ## Code boundaries
 
@@ -60,13 +52,13 @@ Start with the nearest implementation and its tests. Extend an existing helper w
 
 Place new code according to [the architecture guide](../architecture.md). Update the guide when you add, remove, or rename a crate or change a documented boundary. Prefer an interface that expresses the choices its callers need. If two consumers must agree on a rule, give the rule one owner. Keep provider-specific behavior inside the provider.
 
-For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` takes a run and a slice of sandbox IDs. If one deletion fails, the provider still attempts the others. If the provider loses the reply, a sandbox may already be gone. It returns a reason for each ID whose deletion it could not confirm. The caller can retry those IDs because deleting an absent sandbox counts as success. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
+For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
 
 ## Performance
 
-Look for work that pays a fixed cost each time around a loop. A controller upload can spend a round trip acknowledging each file. The client groups small files in one request so they share that round trip. [Upload groups](../../crates/pumpkin/src/link/store.rs)
+Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../crates/pumpkin/src/link/store.rs)
 
-Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller job waits for its last file. Opening extra SSH connections for a small upload costs another handshake. When enough large files remain, the client opens extra connections and sends the largest remaining transfers first. That keeps a large file from waiting until the other connections have run out of work. [Upload scheduling](../../crates/pumpkin/src/controller/send/upload.rs)
+Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, at the cost of a handshake, only when enough large files remain. [Upload scheduling](../../crates/pumpkin/src/controller/send/upload.rs)
 
 ## Contributor tools
 
