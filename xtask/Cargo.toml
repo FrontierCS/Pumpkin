@@ -11,8 +11,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+guide = { path = "../crates/guide" }
 install = { path = "../crates/install" }
-proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 serde_json.workspace = true
 sha2.workspace = true
 stdx = { path = "../crates/stdx" }
@@ -21,6 +21,7 @@ toml.workspace = true
 xflags.workspace = true
 
 [dev-dependencies]
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 test-support = { path = "../crates/test-support" }
 expect-test.workspace = true
 

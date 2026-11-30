@@ -1,61 +1,47 @@
-# Models: routes, budgets and prices
+# Models: routes, budgets, and prices
 
-A role reaches a model only through its model route: the list of entries in its egress that say
-which APIs and which models its requests may use, and how much each entry may spend. The
-workflow writes the route; the machine's configuration says which upstream serves each model, at
-what price, with which key. This page is for a task author writing a route and for the operator,
-who runs `pumpkin` and holds the machine's configuration and keys, configuring the upstreams.
+This page is for task authors whose roles use models, and for operators who configure upstreams. A workflow's model route says which APIs and models a role can use. The operator configures the upstream that serves each model, its prices, and its key.
 
-![In a sandbox, the harness sends its request, with no credential, to the model endpoint that sandboxd serves; over the session, the driver's model route admits it only through an entry that allows its model while the entry's budget lasts, the upstream adds the key and sends it to the model provider, and the route keeps each exchange in the record.](figures/model-route.svg)
+![The harness sends a request to sandboxd. The driver checks the model and budget, records the exchange, and sends the request upstream with the upstream's key.](figures/model-route.svg)
 
 ## A route
 
-A role's model egress is its route's entries, each for one API:
+List the route's entries under the role's `egress.model`. The [Codex harness](../library/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
 
+<!-- include: library/harness/codex/codex.star#model-route -->
+
+<!-- prettier-ignore -->
 ```python
-"egress": {"model": [
-    {"api": "responses", "models": ["model-a"], "budget": {"microusd": 15 * USD}},
-    {"api": "chat", "models": ["model-b"]},
-]},
+"egress": {"model": [{
+    "api": "responses",
+    "models": [model],
+    "request_headers": _REQUEST_HEADERS,
+    "response_headers": _RESPONSE_HEADERS,
+}]},
 ```
 
-`api` is one of the values of `Api` in [`ir.rs`](../crates/schema/src/ir.rs), which says each
-one's provider. `models` names the models that requests through the entry may name;
-an API may have several entries, and a model is in one entry alone for its API. A request goes
-through the entry for its API that allows the model it names; one that names a model no entry
-allows is refused, with a message that names every model they allow.
+<!-- endinclude -->
 
-The route admits a request only in a closed form: it reaches the models its workflow allows and
-nothing else of the provider's, none of the state it keeps, the tools it runs or the URLs it
-fetches. It sends upstream only the body it admitted, and only the headers of its API's own and
-those its entry lists in `request_headers`; `response_headers` lists those it passes back. A
-header that carries a credential, picks an account or signs a request can't be listed.
+Choose an `api` from the schema's [`Api` values](../crates/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
 
-A harness of Pumpkin's library, such as `@pumpkin//harness/codex/codex.star`, gives an agent's
-image, its runtime and its route together, with the headers its client sends and reads. The code
-in the sandbox reaches the model at the endpoint `sandboxd` serves, `MODEL_URL` in the language,
-with no credential.
+The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
+
+Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
+
+Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the endpoint that `sandboxd` serves.
 
 ## A budget
 
-`budget` bounds what the role spends on the entry's models through that entry, in millionths of a
-US dollar: `USD` is 10^6, so `15 * USD` is $15. Once it is spent, the route refuses the role's
-requests that the entry takes, with a 400 that names the entry's models, and takes those of its
-other entries as before. An entry without a budget spends without a bound.
+Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.
 
-Spend is counted at the prices of the machine's configuration, from the tokens each response
-reports, so `pumpkin run` and `pumpkin check` refuse a budget whose models lack a price for a kind
-of token.
-`pumpkin wait`'s summary has a `budget <role> (<models>)` line for each budgeted entry, which
-says what the role spent of its bound.
+Pumpkin charges the tokens each response reports, including usage received before a stream was cut short, at the prices in the machine's configuration. A run needs prices for every token kind of every budgeted model. `pumpkin check` also checks those prices when it finds a configuration at `--config` or `~/.config/pumpkin/pumpkin.toml`.
+
+Once recorded spend reaches the budget, later requests through that entry get HTTP 400 with the entry's model names. Other entries remain available. Requests already in flight are still answered, so spend can pass the budget. A response that reports no usage adds nothing, so a budget never caps an upstream that doesn't report usage.
+
+In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spend with the entry's budget.
 
 ## Upstreams and prices
 
-The machine's configuration names each upstream a route may reach, in an `[upstreams.<name>]`
-table: its base URL, the file that holds its key, and each model it serves, by the name a
-workflow uses, with the name the upstream knows it by and its price per million tokens of each
-kind. `pumpkin help config` says every key of the table, with an example.
+For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Give its base URL and the path to its key file. For each model, map the workflow's name to the upstream's name and set `usd_per_mtok`, its price in US dollars per million tokens of each kind. Run `pumpkin help config` for the keys and an example.
 
-The key stays in the driver: it reads the key file itself, and the route adds the key to each
-request it admits. The record keeps each model exchange as it passed, and the prices the run
-started with; [records](record.md) says where.
+The driver reads the key and adds it to admitted requests. See the [record](record.md) for exchanges and the prices in effect at startup.

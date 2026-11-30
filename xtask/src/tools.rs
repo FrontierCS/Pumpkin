@@ -1,8 +1,7 @@
-//! The contributor tools that xtask runs, each pinned to one version. rustup installs the nightly
-//! rustfmt. Each other tool is a file that its project releases, pinned by its URL and SHA-256.
+//! Contributor tools are fetched on first use. Rustup installs nightly rustfmt and the other
+//! downloads are pinned by URL and SHA-256.
 //!
-//! A command fetches each tool it runs on first use. rustup does the same with the toolchain that
-//! `rust-toolchain.toml` pins:
+//! Rustup installs the toolchain that `rust-toolchain.toml` pins on first use the same way:
 //! <https://github.com/rust-lang/rustup/blob/bb60b1e89cc01a682dd16f2854329030938d3fe3/src/config.rs#L810-L812>.
 
 use std::ffi::OsStr;
@@ -13,7 +12,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::{env, io, process};
+use std::{env, process};
 
 use sha2::{Digest as _, Sha256};
 use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
@@ -21,22 +20,24 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 use crate::repo::STEP_TIMEOUT;
 use crate::{Result, ran, root, step, target_dir};
 
-/// The toolchain whose `rustfmt` formats the workspace: `rustfmt.toml` sets nightly-only options.
+mod replace;
+
+pub(crate) use replace::replace;
+
+/// `rustfmt.toml` sets nightly-only options.
 pub(crate) const RUSTFMT_TOOLCHAIN: &str = "nightly-2026-11-07";
 
-/// A tool that its project releases as a file for Linux on x86-64, the one platform that
-/// `pumpkin` is built on, pinned by the file's URL and SHA-256, and fetched by [`fetched`].
+/// A Linux x86-64 tool release fetched by [`fetched`].
 #[derive(Clone, Copy)]
 pub(crate) struct Release {
     name: &'static str,
     version: &'static str,
     url: &'static str,
     sha256: &'static str,
-    /// The tool's path in the file, if the file is an archive, a zip or a tar.
+    /// Path to the executable within an archive.
     member: Option<&'static str>,
 }
 
-/// Bazel's formatter of Starlark, which `pumpkin fmt` and `pumpkin check` run beside `pumpkin`.
 pub(crate) const BUILDIFIER: Release = Release {
     name: "buildifier",
     version: "10.2.0",
@@ -45,7 +46,26 @@ pub(crate) const BUILDIFIER: Release = Release {
     member: None,
 };
 
-/// TypeScript's compiler, a native binary with its library's declarations beside it.
+/// The digest comes from the release's `SHASUMS256.txt`, beside the archive on nodejs.org.
+pub(crate) const NODE: Release = Release {
+    name: "node",
+    version: "24.22.3",
+    url: "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
+    sha256: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+    member: Some("node-v24.22.3-linux-x64/bin/node"),
+};
+
+/// The npm package's CLI requires [`NODE`]. npm publishes no SHA-256, so the digest is the
+/// download's, once its SHA-512 matches the `dist.integrity` that `npm view prettier@<version>`
+/// gives.
+pub(crate) const PRETTIER: Release = Release {
+    name: "prettier",
+    version: "3.10.1",
+    url: "https://registry.npmjs.org/prettier/-/prettier-3.10.1.tgz",
+    sha256: "8625d008f4f0d7d513509ecc269b4b2a551a6f1ea3a57ac880e13e84a434213c",
+    member: Some("package/bin/prettier.cjs"),
+};
+
 pub(crate) const TSC: Release = Release {
     name: "tsc",
     version: "7.0.2",
@@ -62,8 +82,7 @@ const ZIG: Release = Release {
     member: Some("zig-x86_64-linux-0.16.0/zig"),
 };
 
-/// The static build. Its SHA-256 is the one in the `.sha256` file that nextest publishes beside
-/// it.
+/// The digest comes from nextest's published `.sha256` file.
 pub(crate) const NEXTEST: Release = Release {
     name: "cargo-nextest",
     version: "0.9.151",
@@ -72,17 +91,8 @@ pub(crate) const NEXTEST: Release = Release {
     member: Some("cargo-nextest"),
 };
 
-pub(crate) const MUTANTS: Release = Release {
-    name: "cargo-mutants",
-    version: "27.1.0",
-    url: "https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz",
-    sha256: "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e",
-    member: Some("cargo-mutants"),
-};
-
-/// Terraform, which `ci` checks `deploy/aws` with, at the oldest version that the module's
-/// `versions.tf` allows. Its SHA-256 is the one in the signed `SHA256SUMS` file that its release
-/// publishes beside it.
+/// CI tests the minimum Terraform version in `deploy/aws/versions.tf`. The digest comes from
+/// the release's signed `SHA256SUMS`.
 pub(crate) const TERRAFORM: Release = Release {
     name: "terraform",
     version: "1.15.9",
@@ -91,9 +101,8 @@ pub(crate) const TERRAFORM: Release = Release {
     member: Some("terraform"),
 };
 
-/// Terraform's AWS provider, at the oldest version that `deploy/aws/versions.tf` allows and the
-/// root in `deploy/aws/examples/team` pins. Its SHA-256 is from its release's signed `SHA256SUMS`
-/// too.
+/// CI tests the minimum AWS provider version in `deploy/aws/versions.tf`, also pinned in
+/// `deploy/aws/examples/team`. The digest comes from the release's signed `SHA256SUMS`.
 const AWS_PROVIDER: Release = Release {
     name: "terraform-provider-aws",
     version: "6.72.0",
@@ -102,30 +111,26 @@ const AWS_PROVIDER: Release = Release {
     member: Some("terraform-provider-aws_v6.72.0_x5"),
 };
 
-const RELEASES: [Release; 7] = [
+const RELEASES: [Release; 8] = [
     BUILDIFIER,
+    NODE,
+    PRETTIER,
     TSC,
     ZIG,
     NEXTEST,
-    MUTANTS,
     TERRAFORM,
     AWS_PROVIDER,
 ];
 
-/// The name of the link to xtask that cc-rs runs as the musl C compiler ([`musl_cc`]).
 const MUSL_CC: &str = "x86_64-linux-musl-cc";
 
-/// Sets the musl C compiler for a static build, the pinned Zig's. The host compiler still links
-/// the binary.
+/// Uses Zig for musl C compilation and leaves final linking to the host compiler.
 pub(crate) fn musl_cc(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
-    // The directory belongs to the checkout, as the link to xtask does. The cache holds each
-    // release only as it was fetched.
     let dir = target_dir()?.join("musl-cc");
     fs::create_dir_all(&dir)
         .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    // One executable, xtask as `MUSL_CC`: cc-rs drops the arguments of a compiler named as
-    // `zig cc` from its flag and family checks, which then all fail.
+    // cc-rs drops the `cc` argument of `zig cc` during flag and compiler-family checks.
     let cc = dir.join(MUSL_CC);
     let xtask = env::current_exe()
         .map_err(|error| format!("finding xtask's own executable failed: {error}"))?;
@@ -138,20 +143,17 @@ pub(crate) fn musl_cc(build: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// A directory that holds the pinned AWS provider in the layout of Terraform's `-plugin-dir`, from
-/// which `terraform init` installs it without a registry.
+/// Prepares a `-plugin-dir` for registry-free `terraform init`.
 pub(crate) fn terraform_plugins() -> Result<PathBuf> {
     let provider = fetched(AWS_PROVIDER)?;
-    // The directory belongs to the checkout, as the musl C compiler's does.
     let plugins = target_dir()?.join("terraform-plugins");
     let dir = plugins
         .join("registry.terraform.io/hashicorp/aws")
         .join(AWS_PROVIDER.version);
     fs::create_dir_all(&dir)
         .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    // In the unpacked layout, the platform's directory holds what the provider's zip holds, which
-    // `init` hashes as the registry does, so that it matches the hash in a lock file that a
-    // registry's `init` wrote. `init` links the directory into the module's `.terraform`:
+    // Linking to the unpacked provider preserves the hash from registry-generated lockfiles, as
+    // Terraform's unpacked layout holds what the provider's zip holds:
     // https://github.com/hashicorp/web-unified-docs/blob/45e8f63984f52111e8efbb7610095c195d31427a/content/terraform/v1.15.x/docs/cli/config/config-file.mdx#L259-L270
     let Some(entry) = provider.parent() else {
         unreachable!(
@@ -164,8 +166,7 @@ pub(crate) fn terraform_plugins() -> Result<PathBuf> {
     Ok(plugins)
 }
 
-/// Runs the pinned Zig's C compiler with this process's arguments, if xtask runs as
-/// [`MUSL_CC`], and returns how that failed; otherwise returns `None`.
+/// Dispatches to Zig when invoked through the [`MUSL_CC`] symlink. Successful `exec` never returns.
 pub(crate) fn run_as_musl_cc() -> Option<ExitCode> {
     let mut args = env::args_os();
     let cc = PathBuf::from(args.next()?);
@@ -173,8 +174,7 @@ pub(crate) fn run_as_musl_cc() -> Option<ExitCode> {
         return None;
     }
     let zig = cc.with_file_name("zig");
-    // cc-rs passes `--target` in Rust's spelling: Zig takes the last, its own.
-    // Zig finds its library and cache directories in the environment that cc-rs gives it.
+    // Zig uses the last `--target`, overriding the Rust target spelling supplied by cc-rs.
     let error = stdx::process::command(&zig, Environment::Inherited)
         .arg("cc")
         .args(args)
@@ -188,24 +188,6 @@ pub(crate) fn run_as_musl_cc() -> Option<ExitCode> {
     Some(ExitCode::FAILURE)
 }
 
-/// Replaces what is at `at` with the file that `write` makes at the path it is given.
-pub(crate) fn replace(at: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> Result<()> {
-    // The file is made beside `at` and then renamed over it, so that a process that runs it at
-    // the same time never finds it missing.
-    let mut made = at.as_os_str().to_owned();
-    made.push(format!(".{}", process::id()));
-    let made = PathBuf::from(made);
-    let replaced = write(&made).and_then(|()| fs::rename(&made, at));
-    if let Err(error) = replaced {
-        // `write` may have made the file before the rename failed.
-        let _ = fs::remove_file(&made);
-        return Err(format!("making {} failed: {error}", at.display()).into());
-    }
-    Ok(())
-}
-
-/// Installs the nightly rustfmt and fetches each of [`RELEASES`]. It skips each one that is
-/// already there.
 pub(crate) fn install() -> Result<()> {
     rustfmt()?;
     for release in RELEASES {
@@ -220,8 +202,6 @@ pub(crate) fn install() -> Result<()> {
     Ok(())
 }
 
-/// Installs [`RUSTFMT_TOOLCHAIN`]'s rustfmt through rustup in the minimal profile, unless rustup
-/// already runs it.
 pub(crate) fn rustfmt() -> Result<()> {
     let mut which = rustup(&["which", "--toolchain", RUSTFMT_TOOLCHAIN, "rustfmt"]);
     which.env("RUSTUP_AUTO_INSTALL", "0");
@@ -230,7 +210,6 @@ pub(crate) fn rustfmt() -> Result<()> {
         .stderr(Stream::Discarded);
     match stdx::process::run(&mut which, quiet) {
         Ok(_) => return Ok(()),
-        // rustup doesn't run that toolchain's rustfmt.
         Err(Failure::Exited { .. }) => {}
         Err(failure) => return Err(failure.to_string().into()),
     }
@@ -246,9 +225,7 @@ fn rustup(args: &[&str]) -> Command {
     rustup
 }
 
-/// The pinned `release` in the cache that all of one user's checkouts share. The first call
-/// fetches it with `curl`. It keeps the file only if its SHA-256 is the pin's, unpacks it if it is
-/// an archive, and makes it read-only.
+/// Returns the executable in the shared cache, verifying the download on the first fetch.
 pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
     let Release {
         name,
@@ -258,7 +235,8 @@ pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
         member,
     } = release;
     let cache = cache()?;
-    // Each entry is keyed by its SHA-256, as Bazel's repository cache keys a download:
+    // Each entry is keyed by its SHA-256 and staged under a unique name, as Bazel's repository
+    // cache keys a download and names its temporary file:
     // https://github.com/bazelbuild/bazel/blob/7108c77007efc6f3162e127f252707e9ab743d36/src/main/java/com/google/devtools/build/lib/bazel/repository/cache/RepositoryCache.java#L231-L236
     let entry = cache.join(sha256);
     let file = url.rsplit('/').next().unwrap_or(name);
@@ -281,11 +259,8 @@ pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
     eprintln!("xtask: fetching {name} {version} from {url}");
     fs::create_dir_all(&cache)
         .map_err(|error| format!("making {} failed: {error}", cache.display()))?;
-    // The fetch fills a directory of its own and renames it into place once it holds the
-    // release. Another fetch at the same time, even from another checkout, container or host,
-    // never finds an entry half made. The name holds the time as well as the process ID, since
-    // process IDs repeat across PID namespaces and hosts. Bazel names its temporary file by a
-    // random UUID for the same reason.
+    // Stage beside the cache entry and rename only when complete, so concurrent readers see a
+    // complete release. Include time in the staging name because PIDs repeat across namespaces.
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -300,8 +275,8 @@ pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
             None => Ok(()),
             Some(_) => unpack(&download, &staging),
         })
-        // Every checkout's hard link to the file shares its inode, so the file is read-only, as
-        // Go's module cache makes what it unpacks:
+        // Checkouts can hard-link the executable, so keep the shared inode read-only, as Go's
+        // module cache makes what it unpacks:
         // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/fetch.go#L501-L522
         .and_then(|()| {
             fs::set_permissions(&staged, Permissions::from_mode(0o555)).map_err(|error| {
@@ -310,7 +285,7 @@ pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
         })
         .and_then(|()| match fs::rename(&staging, &entry) {
             Ok(()) => Ok(()),
-            // Another fetch at the same time put the release there first.
+            // Another fetch may have installed this release first.
             Err(_) if path.is_file() => Ok(()),
             Err(error) => Err(format!(
                 "renaming {} to {} failed: {error}: {}",
@@ -320,17 +295,14 @@ pub(crate) fn fetched(release: Release) -> Result<PathBuf> {
             )
             .into()),
         });
-    // After the rename nothing is left here. Otherwise the directory is no longer needed.
     let _ = fs::remove_dir_all(&staging);
     fetched?;
     Ok(path)
 }
 
-/// Where the fetched releases are: `pumpkin/tools` in the user's cache directory, as the XDG Base
-/// Directory Specification places it. The launcher `dist/pumpkin` caches Pumpkin's releases in
-/// that cache directory too.
 fn cache() -> Result<PathBuf> {
-    // The specification says to ignore a relative path.
+    // The XDG Base Directory Specification says to ignore a relative path, and to use
+    // `$HOME/.cache` when the variable is unset or empty.
     let dir = match env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
         _ => match env::var_os("HOME") {
@@ -346,7 +318,6 @@ fn cache() -> Result<PathBuf> {
     Ok(dir.join("pumpkin/tools"))
 }
 
-/// Downloads `release` into `to` and fails unless its SHA-256 is the pin's.
 fn fetch(release: Release, to: &Path) -> Result<()> {
     let Release {
         name,
@@ -379,7 +350,6 @@ fn fetch(release: Release, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The SHA-256 of `bytes`, in lowercase hex.
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     let mut hex = String::new();
     for byte in Sha256::digest(bytes) {
@@ -388,11 +358,11 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex
 }
 
-/// Unpacks `archive` into `dir` and then removes the archive. The archive is a zip if its name
-/// ends in `.zip`, and a tar otherwise.
+/// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
+/// removes the archive.
 pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
     let mut unpack = if archive.extension() == Some(OsStr::new("zip")) {
-        // Info-ZIP's unzip has no long options: `-q` keeps it quiet, and `-d` names the directory.
+        // Info-ZIP's unzip has no long options.
         let mut unzip = stdx::process::command("unzip", Environment::Inherited);
         unzip.arg("-q").arg(archive).arg("-d").arg(dir);
         unzip

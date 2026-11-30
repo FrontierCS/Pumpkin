@@ -6,7 +6,7 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{split, word};
+use super::{links, split, word};
 use crate::Result;
 use crate::repo::Repo;
 
@@ -17,7 +17,7 @@ const FIGURES: &str = "docs/figures/";
 const NOT_IN_FIGURES: [&str; 3] = ["<image", "<script", "@font-face"];
 
 /// Each problem, among `files`, the repository's, with an image that a Markdown document embeds:
-/// one without alt text, or that isn't an SVG in [`FIGURES`] that is there; and with each file
+/// one without alt text, or that isn't an SVG in [`FIGURES`]; and with each file
 /// in [`FIGURES`]: one that isn't an SVG, or that no document embeds; a figure without a
 /// `<title>` or a `<desc>`, or that holds what [`NOT_IN_FIGURES`] lists; and a word that a figure
 /// sets in its class `code`, split at `::`, that isn't among `names`.
@@ -51,8 +51,9 @@ fn svg(path: &str) -> bool {
     Path::new(path).extension() == Some("svg".as_ref())
 }
 
-/// The figures that `files`' Markdown documents embed, adding to `problems` each image that has
-/// no alt text, or isn't an SVG in [`FIGURES`] among `files`.
+/// The figures among `files` that `files`' Markdown documents embed, adding to `problems` each
+/// image that has no alt text, or isn't an SVG in [`FIGURES`]. Whether the image is there is
+/// [`links::relative`]'s to check.
 fn embeds(
     repo: &Repo<'_>,
     files: &[String],
@@ -67,7 +68,7 @@ fn embeds(
         for (index, line) in text.lines().enumerate() {
             for (column, alt, target) in images(line) {
                 let at = format!("{document}:{}:{column}: an image of `{target}`", index + 1);
-                let figure = resolved(document, target);
+                let figure = links::resolved(document, target);
                 let is_figure = figure.as_deref().is_some_and(|figure| {
                     let name = figure.strip_prefix(FIGURES).unwrap_or_default();
                     !name.is_empty() && !name.contains('/') && svg(figure)
@@ -85,11 +86,6 @@ fn embeds(
                              reader who can't see it"
                         ));
                     }
-                } else {
-                    problems.push(format!(
-                        "{at}, which isn't in the repository: embed a figure that is, or remove \
-                         the image"
-                    ));
                 }
             }
         }
@@ -173,7 +169,7 @@ fn images(line: &str) -> Vec<(usize, &str, &str)> {
 
 /// The value of the attribute `name` that `tag`, the inside of an HTML tag after its name, gives
 /// in double quotes.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let opening = format!("{name}=\"");
     tag.match_indices(&opening).find_map(|(at, _)| {
         if !tag[..at].ends_with(char::is_whitespace) {
@@ -182,23 +178,6 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let value = &tag[at + opening.len()..];
         value.find('"').map(|end| &value[..end])
     })
-}
-
-/// The path from the repository's root of `target`, which `document` names relative to its own
-/// directory, if it stays below the root.
-fn resolved(document: &str, target: &str) -> Option<String> {
-    let mut parts: Vec<&str> = document.split('/').collect();
-    parts.pop();
-    for part in target.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
 }
 
 /// The text of each element that `line` of a figure opens with the class `code`, up to the next
@@ -246,7 +225,7 @@ pub(super) fn packages(repo: &Repo<'_>, files: &[String]) -> Result<BTreeSet<Str
 
 /// Adds to `names` each name that `tokens`, and the groups in them, declare: of an item, a
 /// module, an enum's variant, and a variant's as a command line spells it, `install-tools` for
-/// `InstallTools`; and each string literal's text, such as a file's name.
+/// `InstallTools`.
 pub(super) fn defined(tokens: TokenStream, names: &mut BTreeSet<String>) {
     const ITEMS: [&str; 9] = [
         "fn", "struct", "enum", "trait", "type", "mod", "const", "static", "union",
@@ -272,17 +251,8 @@ pub(super) fn defined(tokens: TokenStream, names: &mut BTreeSet<String>) {
                     }
                 }
             }
-            TokenTree::Literal(literal) => {
-                let literal = literal.to_string();
-                if let Some(text) = literal
-                    .strip_prefix('"')
-                    .and_then(|text| text.strip_suffix('"'))
-                {
-                    names.insert(text.to_owned());
-                }
-            }
             TokenTree::Group(group) => defined(group.stream(), names),
-            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
     }
 }

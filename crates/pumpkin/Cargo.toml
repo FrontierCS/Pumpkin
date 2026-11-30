@@ -41,7 +41,7 @@ serde_ignored.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-toml.workspace = true
+toml = { workspace = true, features = ["display"] }
 webpki-roots.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
@@ -51,6 +51,7 @@ webpki-roots.workspace = true
 mimalloc = { workspace = true, features = ["no_thp"] }
 
 [dev-dependencies]
+guide = { path = "../guide" }
 test-support = { path = "../test-support" }
 anstyle-svg.workspace = true
 expect-test.workspace = true

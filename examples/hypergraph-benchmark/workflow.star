@@ -1,4 +1,4 @@
-"""Five individual selections, one shared board and the native train and final grants."""
+"""Five individual selections, one shared board, the `train` job and the final call."""
 
 load("//hypergraph-benchmark/calls.star", "final", "finish", "select", "train")
 load("//team/board.star", "BOARD_GRANTS", "board")

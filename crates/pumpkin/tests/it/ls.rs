@@ -4,12 +4,12 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use expect_test::{expect, expect_file};
+use expect_test::expect;
 use serde_json::{Value, json};
 
 use super::{
-    Prices, Scratch, Step, agent_answer, answered_log, asked, check, cut, days_ago, finished,
-    in_companion, lease_places, lease_task, lock_driver, logged, masked, ran, returned,
+    Prices, Scratch, Step, agent_answer, answered_log, asked, assert_svg, check, cut, days_ago,
+    finished, in_companion, lease_places, lease_task, lock_driver, logged, masked, ran, returned,
     started_work, submission, whole_log, write_record, write_run,
 };
 
@@ -746,8 +746,7 @@ fn styles_a_terminal() {
     assert!(output.status.success(), "{output:?}");
     let styled = String::from_utf8(output.stdout).unwrap();
     let styled = masked(&styled.replace(scratch.0.to_str().unwrap(), "<scratch>"));
-    let svg = anstyle_svg::Term::new().render_svg(&styled);
-    expect_file!["ls/styled.svg"].assert_eq(&svg);
+    assert_svg("ls/styled.svg", &styled);
 }
 
 // `--json` gives each row whole, the newest first, with the runs that ended over a day ago and

@@ -1,8 +1,8 @@
 //! The workflow IR: the JSON form of a workflow.
 //!
 //! A workflow is data: [`Role`]s (the agents, the targets their calls start, and the runners that
-//! sessions lease), the [`Grant`]s each role holds, and the [`Final`] call that judges the
-//! submissions.
+//! sessions lease), the [`Grant`]s each role holds, and the [`Final`] call that receives the
+//! submissions and returns the run's result.
 //!
 //! The IR states every value. An optional field that is absent means what its doc says, such
 //! as no limit or no route, never a default decided elsewhere; defaults belong to whatever
@@ -47,7 +47,7 @@ pub use values::{
 ///
 /// During work each agent calls its grants, leases runners and may submit a payload. The
 /// work deadline bounds all agents. Once their sandboxes, calls and leases are gone, the
-/// [`Final`] call judges the submissions kept by the run.
+/// [`Final`] call receives the submissions kept by the run and returns its result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
@@ -58,7 +58,7 @@ pub struct Workflow {
     pub deadline_seconds: NonZeroU64,
     /// The sandboxes in declaration order, including at least one agent.
     pub roles: Vec<Role>,
-    /// How the submissions are judged.
+    /// The call that receives the submissions and returns the run's result.
     #[serde(rename = "final")]
     pub final_call: Final,
 }

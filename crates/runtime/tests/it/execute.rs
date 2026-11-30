@@ -2596,8 +2596,8 @@ fn reported_before_the_hard_end() {
     assert!(call("sandbox_created") && !call("sandbox_met"));
 }
 
-// The final call's start is due by the hard end, which has passed, so its call fails with no
-// sandbox created, and the hard end's tick, which comes first, abandons the run.
+// The final call's start is due by the hard end, which has passed by the agent's teardown. The
+// hard end's tick comes first and abandons the run, so the final call never starts.
 #[test]
 fn torn_down_past_the_hard_end() {
     // The record of the agent's delete holds the loop past the hard end.
@@ -2606,28 +2606,31 @@ fn torn_down_past_the_hard_end() {
         queued: 0,
         at: PAST_THE_HARD_END,
     };
-    check(
+    // The move at the agent's delete wakes the tick beside the delete's record.
+    let shown = executed(
         &SimHost::new().slow_sync(slow),
         "torn-down-past-the-hard-end",
         &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
         &short_workflow(&["ops", "call submit 6 finalize=true"], 2),
         SANDBOXD,
-        &expect![[r#"
-            failed: the run was still going at its hard end, 6 s after it started: expected it to end within its deadline, its finalize grace, its final call's timeout and its sandboxes' startups
-            payloads hold: ["xxxxxx"]
-            log.jsonl:
-            {"actions":[{"kind":"start_agents"}],"at_ns":"0","event":{"hard_end_ns":"6000000000","kind":"run_started","unix_ns":"<during execute>"},"observed_ns":"0","seq":0}
-            {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
-            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":2}
-            {"actions":[{"kind":"reply","reply":{"kind":"call","remaining_seconds":0,"returned":{"state":"accepted"}}},{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"evaluated":{"effects":["set_submission","end_work"],"returned":[{"name":"state","value":"accepted"}]},"grant":"submit","kind":"now","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}},"observed_ns":"0","seq":3}
-            {"at_ns":"0","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":4}
-            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_collected"},"seq":5}
-            {"actions":[],"at_ns":"6500000000","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":6}
-            {"actions":[{"kind":"abandon"}],"at_ns":"6500000000","event":{"kind":"tick"},"observed_ns":"6500000000","seq":7}
-            {"actions":[],"at_ns":"6500000000","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"6500000000","seq":8}
-            {"at_ns":"6500000000","note":"the run failed: the run was still going at its hard end, 6 s after it started: expected it to end within its deadline, its finalize grace, its final call's timeout and its sandboxes' startups","seq":9}
-            its last record came once the hard end had passed"#]],
+        &[Also::Racing(r#""sandbox":"agent-0""#)],
     );
+    expect![[r#"
+        failed: the run was still going at its hard end, 6 s after it started: expected it to end within its deadline, its finalize grace, its final call's timeout and its sandboxes' startups
+        payloads hold: ["xxxxxx"]
+        log.jsonl:
+        {"actions":[{"kind":"start_agents"}],"at_ns":"0","event":{"hard_end_ns":"6000000000","kind":"run_started","unix_ns":"<during execute>"},"observed_ns":"0","seq":0}
+        {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
+        {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":2}
+        {"actions":[{"kind":"reply","reply":{"kind":"call","remaining_seconds":0,"returned":{"state":"accepted"}}},{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"evaluated":{"effects":["set_submission","end_work"],"returned":[{"name":"state","value":"accepted"}]},"grant":"submit","kind":"now","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}},"observed_ns":"0","seq":3}
+        {"at_ns":"0","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":4}
+        {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_collected"},"seq":5}
+        {"actions":[{"kind":"abandon"}],"at_ns":"6500000000","event":{"kind":"tick"},"observed_ns":"6500000000","seq":6}
+        {"actions":[],"at_ns":"6500000000","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"6500000000","seq":7}
+        {"at_ns":"6500000000","note":"the run failed: the run was still going at its hard end, 6 s after it started: expected it to end within its deadline, its finalize grace, its final call's timeout and its sandboxes' startups","seq":8}
+        log.jsonl, at no fixed place:
+        {"actions":[],"at_ns":"6500000000","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"}}
+        its last record came once the hard end had passed"#]].assert_eq(&shown);
 }
 
 // Once it has started, the agent's sleep moves the clock past the hard end. Its model request then
@@ -4110,35 +4113,45 @@ fn times_out_once_its_session_has_ended() {
     // The command stalls its sandbox once it exits, which moves the clock past the 1 s timeout as
     // it takes the collect.
     ir["final"]["keywords"] = json!({ "argv": ["ops", "exit", "stall 2"] });
-    check(
-        &SimHost::new().awaiting(Duration::from_secs(1)),
-        "times-out-once-its-session-has-ended",
-        &[(PROVIDER, &Sim::new())],
-        &ir,
-        SANDBOXD,
-        &expect![[r#"
-            finished without a result
-            payloads hold: ["xxxxxx"]
-            outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}},"work_end":{"kind":"finalized"}}],"verdict":{"failure":{"kind":"timeout"},"kind":"no_result"}}
-            log.jsonl:
-            {"actions":[{"kind":"start_agents"}],"at_ns":"0","event":{"hard_end_ns":"121000000000","kind":"run_started","unix_ns":"<during execute>"},"observed_ns":"0","seq":0}
-            {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
-            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":2}
-            {"actions":[{"kind":"reply","reply":{"kind":"call","remaining_seconds":0,"returned":{"state":"accepted"}}},{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"evaluated":{"effects":["set_submission","end_work"],"returned":[{"name":"state","value":"accepted"}]},"grant":"submit","kind":"now","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}},"observed_ns":"0","seq":3}
-            {"at_ns":"0","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":4}
-            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_collected"},"seq":5}
-            {"actions":[],"at_ns":"0","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":6}
-            {"actions":[{"job":0,"kind":"start_final_call","selections":[{"role":"agent","selection":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}],"timeout_ns":"1000000000"}],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"0","seq":7}
-            {"actions":[],"at_ns":"0","event":{"job":0,"kind":"call_started"},"observed_ns":"0","seq":8}
-            {"actions":[],"at_ns":"0","event":{"argv":["ops","exit","stall 2"],"command":0,"job":0,"kind":"target_run"},"observed_ns":"0","seq":9}
-            {"actions":[],"at_ns":"0","event":{"command":0,"end":{"exited":{"code":0}},"job":0,"kind":"command_ended"},"observed_ns":"0","seq":10}
-            {"at_ns":"2000000000","note":"job 0's log/0 is incomplete: collecting /pumpkin/log/0 failed: the sandbox didn't answer before the request's deadline: expected its answer while the deadline lasts","seq":11}
-            {"actions":[],"at_ns":"2000000000","event":{"job":0,"kind":"call_timed_out"},"observed_ns":"2000000000","seq":12}
-            {"actions":[],"at_ns":"2000000000","event":{"job":0,"kind":"call_failed","reason":"the call's timeout passed"},"observed_ns":"2000000000","seq":13}
-            {"actions":[],"at_ns":"2000000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":14}
-            {"actions":[{"kind":"finish"}],"at_ns":"2000000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"2000000000","seq":15}
-            its last record came before the agent's teardown was to end"#]],
-    );
+    let dir = TestDir::new();
+    let host = SimHost::new().awaiting(Duration::from_secs(1));
+    let (record, outcome) = execute_agents(&host, 30, ir, &dir, None);
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.result, Err(decision::Failure::Timeout));
+    let log = read_log(&record);
+    assert_eq!(in_order(&log), Some(Duration::from_secs(2)));
+    let name = "times-out-once-its-session-has-ended";
+    assert_eq!(undeleted(name, &record, &log), Vec::<String>::new());
+    let written = fs::read_to_string(record.join("outcome.json")).unwrap();
+    let (_, kept) = outcome_holds(name, &finished(&outcome), &written, &log);
+    expect![[r#"{"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}},"work_end":{"kind":"finalized"}}],"verdict":{"failure":{"kind":"timeout"},"kind":"no_result"}}"#]].assert_eq(&kept.unwrap().to_string());
+    let start = log
+        .iter()
+        .position(|line| line["actions"][0]["kind"] == "start_final_call")
+        .unwrap();
+    assert_eq!(log[start]["actions"][0]["timeout_ns"], "1000000000");
+    let mut trace = Vec::new();
+    for line in &log[start..] {
+        let event = &line["event"];
+        if event["job"] == 0 || (event["kind"] == "sandbox_deleted" && event["sandbox"] == "job-0")
+        {
+            trace.push(format!(
+                "{} {event} {}",
+                line["observed_ns"], line["actions"]
+            ));
+        } else if let Some(note) = line["note"].as_str() {
+            trace.push(note.to_owned());
+        }
+    }
+    expect![[r#"
+        "0" {"job":0,"kind":"call_started"} []
+        "0" {"argv":["ops","exit","stall 2"],"command":0,"job":0,"kind":"target_run"} []
+        "0" {"command":0,"end":{"exited":{"code":0}},"job":0,"kind":"command_ended"} []
+        job 0's log/0 is incomplete: collecting /pumpkin/log/0 failed: the sandbox didn't answer before the request's deadline: expected its answer while the deadline lasts
+        "2000000000" {"job":0,"kind":"call_timed_out"} []
+        "2000000000" {"job":0,"kind":"call_failed","reason":"the call's timeout passed"} []
+        null {"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"} []
+        "2000000000" {"job":0,"kind":"call_torn_down"} [{"kind":"finish"}]"#]].assert_eq(&trace.join("\n"));
 }
 
 // The sandbox ends the session before the final call's timeout, as the call waits for its

@@ -1,26 +1,18 @@
-//! What `cargo xtask live` finds wrong in a run's record, from its parsed lines and values alone,
-//! so that its tests reach no provider.
+//! Checks recorded live runs without contacting a provider.
 
 use serde_json::Value;
 
-/// The phases that the Modal helper times of each create, in order.
+/// Keep the order in sync with the Modal helper's timings.
 const PHASES: [&str; 4] = ["lookup", "create", "tunnels", "list"];
 
-/// The phase that the Modal helper times after [`PHASES`] for a sandbox that holds assets.
 const ASSETS: &str = "assets";
 
-/// The phase that the Modal helper times last for a sandbox that holds companions.
 const COMPANIONS: &str = "companions";
 
-/// The longest that the median exchange between two containers of a sandbox may take, in
-/// milliseconds.
-// Modal's bridge carries such an exchange in about a millisecond, and a link through the gateway
-// in hundreds. So only a path inside the sandbox passes.
+// An exchange between a sandbox's containers takes about a millisecond over Modal's bridge, and
+// hundreds through the gateway, so only a path inside the sandbox passes.
 const BRIDGE_MEDIAN_MS: f64 = 50.0;
 
-/// What is wrong with each create on Modal in `lines`, a run's log, as [`create_unphased`] says, or
-/// a log without one. A sandbox holds companions if the log says its containers met, and assets if
-/// `assets`. A Modal sandbox's id starts with `sb-`, and its delete in the log names it.
 pub(crate) fn unphased(lines: &[Value], assets: bool) -> Vec<String> {
     let logged = |kind: &str, sandbox: &Value| {
         lines.iter().any(|line| {
@@ -50,9 +42,6 @@ pub(crate) fn unphased(lines: &[Value], assets: bool) -> Vec<String> {
         .collect()
 }
 
-/// What is wrong with `line`, a create on Modal in the run log, if anything. Its phases are to be
-/// those that the helper times, in order, each within the create. One begins after the create
-/// did, as the helper's interpreter starts first, unless the helper's clock and this one differ.
 fn create_unphased(line: &Value, assets: bool, companions: bool) -> Option<String> {
     let event = &line["event"];
     let wrong = |what: &str| {
@@ -100,6 +89,8 @@ fn create_unphased(line: &Value, assets: bool, companions: bool) -> Option<Strin
     if !starts.is_sorted() {
         return Some(wrong("has phases that begin out of order"));
     }
+    // The helper starts its interpreter before timing any phase. Identical start times can
+    // indicate that the clocks disagree.
     if starts.iter().all(|start| *start == began) {
         return Some(wrong(
             "has every phase at its start: expected the helper's clock to be this one",
@@ -108,9 +99,6 @@ fn create_unphased(line: &Value, assets: bool, companions: bool) -> Option<Strin
     None
 }
 
-/// What is wrong in `values`, the result of a run of `examples/companions`. That is a fact that it
-/// says doesn't hold, with what its commands said. It is also exchanges between containers whose
-/// median took [`BRIDGE_MEDIAN_MS`] or longer.
 pub(crate) fn uncompanioned(values: &[Value]) -> Vec<String> {
     let value = |name: &str| {
         (values.iter())
@@ -163,7 +151,6 @@ pub(crate) fn uncompanioned(values: &[Value]) -> Vec<String> {
     failed
 }
 
-/// What is wrong in `values`, a run's result that counts the facts that hold as `score`, of `of`.
 pub(crate) fn unscored(values: &[Value]) -> Vec<String> {
     let value = |name: &str| {
         (values.iter())

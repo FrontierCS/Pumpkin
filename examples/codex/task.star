@@ -1,5 +1,5 @@
-"""A workflow whose agent is Codex, on the model that `--arg model=<name>` names: it writes a
-greeting and submits it, and the final call scores the greeting's size."""
+"""Codex writes a greeting with the model named by `--arg model=<name>`. The final call counts
+the submitted bytes."""
 
 load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")
@@ -37,12 +37,12 @@ workflow(
             }},
         },
         {
-            "name": "judge",
+            "name": "counter",
             "image": IMAGE,
             "user": {"uid": 65532, "gid": 65532},
             "needs": {"cpu_millis": 500, "memory_bytes": 256 * MiB},
             "runtime": {"target": {"cwd": "/pumpkin/home"}},
         },
     ],
-    final = {"target": "judge", "body": final_call, "payload_max_bytes": 1 * KiB, "timeout_seconds": 60},
+    final = {"target": "counter", "body": final_call, "payload_max_bytes": 1 * KiB, "timeout_seconds": 60},
 )

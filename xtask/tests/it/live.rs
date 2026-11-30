@@ -4,15 +4,35 @@
 use std::path::Path;
 
 use expect_test::expect;
+use stdx::process::{self, Environment};
 
 use super::settings::{Provider, Settings};
 use super::{record, wait};
 
+#[test]
+fn rejects_options_for_other_live_providers() {
+    for (args, option) in [
+        (&["live", "docker", "--lost"][..], "--lost"),
+        (&["live", "--lost", "docker"], "--lost"),
+        (&["live", "ec2", "--gpu-model", "A100"], "--gpu-model"),
+        (&["live", "--gpu-model", "A100", "ec2"], "--gpu-model"),
+    ] {
+        let output = process::command(env!("CARGO_BIN_EXE_xtask"), Environment::Only(&[]))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(&format!("`{option}` is for")), "{error}");
+    }
+}
+
 /// A configuration whose controller has four Modal classes, three of them with a GPU, two of which
 /// share one, beside a controller at an address.
-const CONFIG: &str = r#"[controllers.lab]
-address = "lab.example.org:2222"
-
+const CONFIG: &str = concat!(
+    include_str!("../../../deploy/docker/client.toml"),
+    r#"
 [controllers.alice]
 region = "us-west-1"
 
@@ -22,7 +42,8 @@ classes.a100 = { gpu = "A100-40GB", gpu_model = "NVIDIA A100-SXM4-40GB", cpu_mil
 classes.a100_2 = { gpu = "A100-40GB:2", gpu_model = "NVIDIA A100-SXM4-40GB", cpu_millis = 8000, memory_bytes = 68719476736, startup_seconds = 1800 }
 classes.h100 = { gpu = "H100!", gpu_model = "NVIDIA H100 80GB HBM3", cpu_millis = 8000, memory_bytes = 68719476736, startup_seconds = 1800 }
 classes.cpu = { cpu_millis = 2000, memory_bytes = 4294967296, startup_seconds = 600 }
-"#;
+"#
+);
 
 // Each case: what the settings are, or the refusal.
 #[test]

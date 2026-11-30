@@ -1,4 +1,4 @@
-<svg width="860px" height="668px" xmlns="http://www.w3.org/2000/svg">
+<svg width="860px" height="704px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -48,49 +48,53 @@
 </tspan>
     <tspan x="10px" y="262px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--runs</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;dir&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="280px"><tspan>          The directory of the runs to reap (default: `runs` in the repository's `.pumpkin`)</tspan>
+    <tspan x="10px" y="280px"><tspan>          The directory of the runs to reap (default: `runs` in the repository's `.pumpkin`, if the</tspan>
 </tspan>
-    <tspan x="10px" y="298px">
+    <tspan x="10px" y="298px"><tspan>          configuration names no controller)</tspan>
 </tspan>
-    <tspan x="10px" y="316px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
+    <tspan x="10px" y="316px">
 </tspan>
-    <tspan x="10px" y="334px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
+    <tspan x="10px" y="334px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--controller</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="352px"><tspan>          controller)</tspan>
+    <tspan x="10px" y="352px"><tspan>          The controller of the configuration's `[controllers.&lt;name&gt;]` to reach (default: its one</tspan>
 </tspan>
-    <tspan x="10px" y="370px">
+    <tspan x="10px" y="370px"><tspan>          controller)</tspan>
 </tspan>
-    <tspan x="10px" y="388px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
+    <tspan x="10px" y="388px">
 </tspan>
-    <tspan x="10px" y="406px"><tspan>          Print help</tspan>
+    <tspan x="10px" y="406px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
 </tspan>
-    <tspan x="10px" y="424px">
+    <tspan x="10px" y="424px"><tspan>          Print help</tspan>
 </tspan>
-    <tspan x="10px" y="442px"><tspan class="fg-bright-green bold">Examples:</tspan>
+    <tspan x="10px" y="442px">
 </tspan>
-    <tspan x="10px" y="460px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin reap</tspan>
+    <tspan x="10px" y="460px"><tspan class="fg-bright-green bold">Examples:</tspan>
 </tspan>
-    <tspan x="10px" y="478px"><tspan>          Remove what the ended runs in the repository's `.pumpkin` left</tspan>
+    <tspan x="10px" y="478px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin reap</tspan>
 </tspan>
-    <tspan x="10px" y="496px">
+    <tspan x="10px" y="496px"><tspan>          Remove what the ended runs in the repository's `.pumpkin`, or the</tspan>
 </tspan>
-    <tspan x="10px" y="514px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin reap --runs runs</tspan>
+    <tspan x="10px" y="514px"><tspan>          configured controller's, left</tspan>
 </tspan>
-    <tspan x="10px" y="532px"><tspan>          Remove what the ended runs recorded in `runs` left</tspan>
+    <tspan x="10px" y="532px">
 </tspan>
-    <tspan x="10px" y="550px">
+    <tspan x="10px" y="550px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin reap --runs runs</tspan>
 </tspan>
-    <tspan x="10px" y="568px"><tspan class="fg-bright-green bold">Exit status:</tspan>
+    <tspan x="10px" y="568px"><tspan>          Remove what the ended runs recorded in `runs` left</tspan>
 </tspan>
-    <tspan x="10px" y="586px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  Nothing that the runs left remains.</tspan>
+    <tspan x="10px" y="586px">
 </tspan>
-    <tspan x="10px" y="604px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  `reap` can't reach a provider of a run, which it names, and nothing else</tspan>
+    <tspan x="10px" y="604px"><tspan class="fg-bright-green bold">Exit status:</tspan>
 </tspan>
-    <tspan x="10px" y="622px"><tspan>     failed. What the run left there may remain. The provider's Docker context</tspan>
+    <tspan x="10px" y="622px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">0</tspan><tspan>  Nothing that the runs left remains.</tspan>
 </tspan>
-    <tspan x="10px" y="640px"><tspan>     may be gone, or the configuration may no longer name the provider.</tspan>
+    <tspan x="10px" y="640px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  `reap` can't reach a provider of a run, which it names, and nothing else</tspan>
 </tspan>
-    <tspan x="10px" y="658px">
+    <tspan x="10px" y="658px"><tspan>     failed. What the run left there may remain. The provider's Docker context</tspan>
+</tspan>
+    <tspan x="10px" y="676px"><tspan>     may be gone, or the configuration may no longer name the provider.</tspan>
+</tspan>
+    <tspan x="10px" y="694px">
 </tspan>
   </text>
 

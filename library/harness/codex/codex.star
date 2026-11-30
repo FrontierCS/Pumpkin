@@ -244,11 +244,13 @@ def codex(
             "prepend_grant_help": True,
             "stdin": prompt,
             "finalize_grace_seconds": finalize_grace_seconds,
+            # section:model-route
             "egress": {"model": [{
                 "api": "responses",
                 "models": [model],
                 "request_headers": _REQUEST_HEADERS,
                 "response_headers": _RESPONSE_HEADERS,
             }]},
+            # endsection:model-route
         }},
     }

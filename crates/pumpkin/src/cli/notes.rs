@@ -90,7 +90,7 @@ pub(super) const NOTES: &[Notes] = &[
         command: &["check"],
         examples: &[
             Example {
-                line: "pumpkin check tasks/bench/task.star --arg model=model-a",
+                line: "pumpkin check tasks/greet/task.star --arg model=model-a",
                 about: "Check a task with its arg `model` set to `model-a`",
                 ..ALONE
             },
@@ -113,7 +113,7 @@ pub(super) const NOTES: &[Notes] = &[
                 ..ALONE
             },
             Example {
-                line: "pumpkin fmt --check lib tasks/bench/task.star",
+                line: "pumpkin fmt --check lib tasks/greet/task.star",
                 about: "Check that `lib` and a task's entry are formatted, and change nothing",
                 ..ALONE
             },
@@ -125,12 +125,12 @@ pub(super) const NOTES: &[Notes] = &[
         command: &["run"],
         examples: &[
             Example {
-                line: "pumpkin run tasks/bench/task.star --arg model=model-a",
+                line: "pumpkin run tasks/greet/task.star --arg model=model-a",
                 about: "Start a run of a task, and print its id",
                 ..ALONE
             },
             Example {
-                line: "pumpkin run tasks/bench/task.star --arg model=model-a --wait --outcome",
+                line: "pumpkin run tasks/greet/task.star --arg model=model-a --wait --outcome",
                 after: "\n> outcome.json",
                 about: "Start a run, follow it to its end, and save its outcome.json",
                 ..ALONE
@@ -240,7 +240,8 @@ pub(super) const NOTES: &[Notes] = &[
         examples: &[
             Example {
                 line: "pumpkin view",
-                about: "Serve the runs in the repository's `.pumpkin`",
+                about: "Serve the runs in the repository's `.pumpkin`, or the configured \
+                        controller's",
                 ..ALONE
             },
             Example {
@@ -276,7 +277,8 @@ pub(super) const NOTES: &[Notes] = &[
         examples: &[
             Example {
                 line: "pumpkin reap",
-                about: "Remove what the ended runs in the repository's `.pumpkin` left",
+                about: "Remove what the ended runs in the repository's `.pumpkin`, or the \
+                        configured controller's, left",
                 ..ALONE
             },
             Example {
@@ -306,7 +308,7 @@ pub(super) const NOTES: &[Notes] = &[
                 before: "cd ~/trees/tasks/20261108-000905-126a21e9 &&\n",
                 line: "pumpkin controller job 20261108-000905-126a21e9\n\
                        --tree 5d0c5f0e83a3c40be3e7f2b4d1f9a2b6c8e7d6a5b4c3d2e1f0a9b8c7d6e5f4a3\n\
-                       -- run tasks/bench/task.star --arg model=model-a",
+                       -- run tasks/greet/task.star --arg model=model-a",
                 about: "Run a job in its tree, as its unit does",
                 ..ALONE
             },

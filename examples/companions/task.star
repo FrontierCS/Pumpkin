@@ -1,9 +1,10 @@
-"""A check of a runner's companions, with no model, for a provider whose classes offer them.
+"""Check container users, name resolution and network isolation, and time round trips between a
+runner and its companions without a model.
 
 The final call leases a runner whose sandbox holds `companions` companions beside `main`, at
 least 1, on the needs that `cpu_millis` and `memory_mib` give. The defaults give 8 companions far
 more than the least needs that hold them. `docs/providers.md` says why for each provider that
-offers companions.
+offers companions. The task needs a provider whose classes offer companions, as only Modal's do.
 """
 
 load("//companions/final.star", "final_call")

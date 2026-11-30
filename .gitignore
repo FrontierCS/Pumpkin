@@ -1,6 +1,5 @@
 /.pumpkin/
 /bin/
 target/
-/mutants.out*
 /examples/benchmark-replay/
 __pycache__/

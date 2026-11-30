@@ -1,0 +1,13 @@
+[package]
+name = "guide"
+version.workspace = true
+description = "The marked blocks of Pumpkin's Markdown guides that sources and tests keep current"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[lints]
+workspace = true

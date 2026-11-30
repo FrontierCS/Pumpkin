@@ -159,17 +159,16 @@ impl Reader {
     }
 }
 
-/// The runs directory as a string, and `given` made absolute if one was given.
-///
-/// The second is what the commands to run next name; with the default directory they name none.
-fn runs_dir(given: Option<String>) -> Result<(String, Option<String>), String> {
-    match given {
-        Some(runs) => {
-            let named = absolute_utf8(&runs, "the runs directory")?;
-            Ok((runs, Some(named)))
-        }
-        None => Ok((default_runs()?, None)),
+/// The runs directory as a string, `given` or the default, and the same made absolute, which the
+/// commands to run next name.
+fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
+    if let Some(runs) = given {
+        let absolute = absolute_utf8(&runs, "the runs directory")?;
+        return Ok((runs, absolute));
     }
+    // The workspace's path is absolute.
+    let runs = default_runs()?;
+    Ok((runs.clone(), runs))
 }
 
 fn absolute_utf8(path: &str, what: &str) -> Result<String, String> {
@@ -234,8 +233,8 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         }
         return controller::wait(&client, prefix, printed);
     }
-    let (record, named) = found(run, runs)?;
-    follow(&record, "wait", &next::At::runs(named.as_deref()), printed)
+    let (record, runs) = found(run, runs)?;
+    follow(&record, "wait", &next::At::Runs(runs), printed)
 }
 
 fn ls(flags: cli::Ls) -> Result<Exit, String> {
@@ -251,11 +250,12 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     {
         return controller::ls(&client, &prefixes, all, json);
     }
-    let (runs, named) = runs_dir(runs)?;
-    let at = next::At::runs(named.as_deref());
+    let given = runs.is_some();
+    let (runs, absolute) = runs_dir(runs)?;
+    let at = next::At::Runs(absolute);
     let now = unix_now();
     let since = progress::listed_since(&prefixes, all, now);
-    let (listing, unlisted) = listed_in(Path::new(&runs), &prefixes, since, now, &at)?;
+    let (listing, unlisted) = listed_in(Path::new(&runs), given, &prefixes, since, now, &at)?;
     said_beside(&listing, &unlisted);
     printed_listing(&listing, &unlisted, &at, since, json)?;
     if !unlisted.is_empty() {
@@ -349,9 +349,10 @@ fn unix_now() -> UnixTime {
 /// those that can't be listed. A run that ended before `since` is listed as older, and one that
 /// another build made and this can't read is an `unread` row. Each row is made at `now`, with its
 /// commands naming the runs where `at` says. A `runs` that is missing is an empty listing unless
-/// `at` names it by `--runs`.
+/// it was `given` by `--runs`.
 fn listed_in(
     runs: &Path,
+    given: bool,
     prefixes: &[String],
     since: Option<UnixTime>,
     now: UnixTime,
@@ -359,7 +360,7 @@ fn listed_in(
 ) -> Result<(progress::Listing, Vec<progress::Unlisted>), String> {
     let mut listing = progress::Listing::default();
     let mut unlisted = Vec::new();
-    if at.dir().is_none() && !runs.try_exists().context(runs.display())? {
+    if !given && !runs.try_exists().context(runs.display())? {
         return Ok((listing, unlisted));
     }
     for (id, record) in Record::all(runs)? {
@@ -432,12 +433,12 @@ fn picked(prefixes: &[String], id: &str) -> bool {
 
 /// The record that `run` names, and the runs directory that the commands to run next name for it
 /// ([`runs_dir`]'s second).
-fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, Option<String>), String> {
+fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), String> {
     let path = match run {
         cli::RunName::Record(path) => path,
         cli::RunName::Prefix(prefix) => {
-            let (dir, named) = runs_dir(runs)?;
-            return Ok((Record::find(Path::new(&dir), &prefix)?, named));
+            let (dir, absolute) = runs_dir(runs)?;
+            return Ok((Record::find(Path::new(&dir), &prefix)?, absolute));
         }
     };
     // A path needs no runs directory, and so no `HOME`.
@@ -445,9 +446,9 @@ fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, Option<Stri
     // A record's directory is absolute, and named by its id, so it has a parent; a UTF-8 one is
     // what the commands that follow rely on.
     match record.dir().parent().and_then(Path::to_str) {
-        Some(named) => {
-            let named = named.to_owned();
-            Ok((record, Some(named)))
+        Some(runs) => {
+            let runs = runs.to_owned();
+            Ok((record, runs))
         }
         None => Err(not_utf8("the record", &path, record.dir())),
     }

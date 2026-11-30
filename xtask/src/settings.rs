@@ -1,8 +1,5 @@
-//! What `cargo xtask live` reads of `pumpkin`'s configuration when it sends runs to the person's
-//! controller that `deploy/aws` made, the one of its `[controllers.<name>]` that names a `region`.
-//! A smoke run on one of its providers reads the controller's name and region. A run on Modal also
-//! reads the profile that reaches the workspace, and the GPU of a class there. It checks that
-//! another class there has no GPU.
+//! Selects the AWS controller and provider settings that `cargo xtask live` reads from Pumpkin's
+//! configuration.
 
 use std::error::Error;
 use std::path::Path;
@@ -13,18 +10,14 @@ pub(crate) enum Provider {
     Modal,
 }
 
-/// The settings of a smoke run on `Provider`, as the configuration gives them.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) name: String,
-    /// The controller's region, which its EC2 sandboxes and their timers are in.
+    /// AWS region for the controller, its instances and their cleanup schedules.
     pub(crate) region: String,
-    /// For a run on Modal: the workspace's profile, and the model of the GPU that the smoke's GPU
-    /// runner needs.
     pub(crate) modal: Option<Modal>,
 }
 
-/// What reaches the Modal workspace of the controller's runs, and the GPU the smoke needs.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Modal {
     pub(crate) profile: String,
@@ -32,9 +25,7 @@ pub(crate) struct Modal {
 }
 
 impl Settings {
-    /// Reads `text`, the configuration at `path`, for a smoke run on `provider`, whose GPU
-    /// runner, on Modal, needs `gpu_model`, which must be the model of one of the classes of the
-    /// controller's `modal`.
+    /// Selects the sole controller with a `region` and validates its settings for the provider.
     pub(crate) fn parse(
         text: &str,
         path: &Path,
@@ -87,8 +78,6 @@ impl Settings {
 }
 
 impl Modal {
-    /// Reads `controller`, the `[controllers.<name>]` table of the configuration at `path`, of
-    /// controller `name`, for a smoke run on Modal whose GPU runner needs `gpu_model`.
     fn parse(
         name: &str,
         controller: &toml::Table,
@@ -107,8 +96,6 @@ impl Modal {
         let profile = text(modal, "profile")
             .ok_or_else(|| format!("{shown}'s `{table}` names no `profile`: name it"))?;
         let classes = modal.get("classes").and_then(toml::Value::as_table);
-        // A run on Modal also runs `examples/companions`, whose runner needs no GPU, and so only a
-        // class without one holds it.
         let without_gpu = (classes.into_iter().flatten()).any(|(_, class)| {
             class
                 .as_table()

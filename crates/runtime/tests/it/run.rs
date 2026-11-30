@@ -213,7 +213,7 @@ fn build() {
             "the build names HEAD's commit"
         );
     } else {
-        // No checkout, as cargo-mutants' copy of the tree or a source archive: no commit.
+        // No checkout, as in a source archive: no commit.
         assert_eq!(
             runtime::BUILD.to_string(),
             version,

@@ -411,6 +411,18 @@ pub(crate) enum Hosted<P = (), R = ()> {
     Payload(P),
 }
 
+impl Hosted {
+    // Each type a body writes for a value the host makes, named as Buck2 names its context's type,
+    // `ctx: AnalysisContext`:
+    // https://github.com/facebook/buck2/blob/e3dc98f84acf5f70c40b857819556baa7ec9c929/app/buck2_build_api/src/interpreter/rule_defs/context.rs#L396-L398
+    pub(crate) const TYPES: [(&'static str, Self); 4] = [
+        ("Target", Self::Target),
+        ("Runner", Self::Runner(())),
+        ("Run", Self::Run),
+        ("Payload", Self::Payload(())),
+    ];
+}
+
 impl<P, R> Hosted<P, R> {
     pub(crate) fn ty(&self) -> Hosted {
         match self {
@@ -493,29 +505,33 @@ impl Value {
         }
     }
 
-    /// How a message names this value: `None`, a bool, a number or a string by its literal, any
-    /// other by its type.
     pub(crate) fn shown(&self) -> String {
-        match &self.kind {
-            Kind::None => String::from("`None`"),
-            Kind::Bool(true) => String::from("`True`"),
-            Kind::Bool(false) => String::from("`False`"),
-            Kind::Int(int) => format!("`{int}`"),
-            Kind::Float(float) => format!("`{}`", float_text(*float)),
-            Kind::Str(text) => format!("`{}`", quote(text)),
-            Kind::List(_)
-            | Kind::Tuple(_)
-            | Kind::Dict(_)
-            | Kind::Function(_)
-            | Kind::Builtin(_)
-            | Kind::Image(_)
-            | Kind::Module(_)
-            | Kind::Hosted(_) => String::from(self.kind.describe()),
-        }
+        self.kind.shown()
     }
 }
 
 impl Kind {
+    /// How a message names this value: `None`, a bool, a number or a string by its literal, any
+    /// other by its type.
+    pub(crate) fn shown(&self) -> String {
+        match self {
+            Self::None => String::from("`None`"),
+            Self::Bool(true) => String::from("`True`"),
+            Self::Bool(false) => String::from("`False`"),
+            Self::Int(int) => format!("`{int}`"),
+            Self::Float(float) => format!("`{}`", float_text(*float)),
+            Self::Str(text) => format!("`{}`", quote(text)),
+            Self::List(_)
+            | Self::Tuple(_)
+            | Self::Dict(_)
+            | Self::Function(_)
+            | Self::Builtin(_)
+            | Self::Image(_)
+            | Self::Module(_)
+            | Self::Hosted(_) => String::from(self.describe()),
+        }
+    }
+
     pub(crate) fn describe(&self) -> &'static str {
         match self {
             Self::None => "`None`",

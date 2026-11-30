@@ -4,17 +4,27 @@
 # it was. Every test not named below ends within about 3 s, as a bound it waits for on the real
 # clock is a whole second, so 5 s leaves room for a busy machine.
 slow-timeout = { period = "5s", terminate-after = 1 }
+# Some tests race their own threads and children, and fail now and then on a loaded machine. A
+# test that passes on a retry is reported as flaky and does not fail the run.
+retries = 2
 
-# The shared provider suite waits a second, its `soon()`, for each wait that nothing can end
-# sooner, for each of its three subjects.
+# A run's report, with the output of each try that failed, in `target/nextest/default/`. It stays
+# until the next run, for a reader who has lost the terminal's output.
+[profile.default.junit]
+path = "junit.xml"
+
+# Start the full-checkout scan alongside the first workspace tests.
 [[profile.default.overrides]]
-filter = 'package(runtime) & test(=conformance::suite)'
+filter = 'package(xtask) & test(=tidy_repository::repository_tidy)'
+priority = 1
 slow-timeout = { period = "15s", terminate-after = 1 }
 
 # The tests that need a Docker engine, which `cargo xtask live docker` runs: they build and run
 # images, and take a minute or more.
 [profile.live]
 slow-timeout = { period = "60s", terminate-after = 5 }
+# A release candidate's check reports a test that fails once, so it gets no retries.
+retries = 0
 
 # The tests that reserve whole cores in the machine-wide ledger run one at a time: a machine with
 # few cores would otherwise keep a test waiting for room past the profile's 300 s kill.

@@ -1,3 +1,4 @@
+# section:submit
 """The agent's submissions."""
 
 def submit(run: Run, payload: Payload, finalize: bool = False) -> dict[str, str]:
@@ -16,6 +17,8 @@ def submit(run: Run, payload: Payload, finalize: bool = False) -> dict[str, str]
         run.end_work()
         return {"state": "accepted"}
     return {"state": "stored"}
+
+# endsection:submit
 
 def submission(name, payload_max_bytes):
     """The named grant to save and finalize this agent's file.

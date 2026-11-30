@@ -11,7 +11,7 @@ use super::logged::{Action, CallerName};
 use super::model_use::ModelUse;
 use super::progress::Sandbox;
 
-/// A call: the final call, which judges the submissions, or an agent's call of a job function.
+/// A call: the final call, which receives the submissions, or an agent's call of a job function.
 #[derive(Clone, Debug)]
 pub struct CallSpan {
     /// The agent that requested the job, absent for the final call.
@@ -79,7 +79,7 @@ impl CallSpan {
 pub enum CallOf {
     /// The agent's job function of this name.
     Function(String),
-    /// The final call, which judges the submissions.
+    /// The final call, which receives the submissions and returns the run's result.
     Final,
 }
 

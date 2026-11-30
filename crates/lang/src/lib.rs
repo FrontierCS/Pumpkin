@@ -36,6 +36,9 @@ mod pumpkin;
 mod syntax;
 mod value;
 
+#[cfg(test)]
+mod reference;
+
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;

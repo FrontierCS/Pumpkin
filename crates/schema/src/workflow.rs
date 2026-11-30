@@ -150,7 +150,7 @@ impl Workflow {
         &self.now_functions[id.0]
     }
 
-    /// How submissions are judged.
+    /// The call that receives the submissions and returns the run's result.
     pub fn final_call(&self) -> &Final {
         &self.final_call
     }

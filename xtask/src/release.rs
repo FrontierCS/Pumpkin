@@ -21,7 +21,6 @@ struct Release<'a> {
 }
 
 impl Release<'_> {
-    /// The pin of the archive in `dir`.
     fn pin(&self, dir: &Path) -> Result<String> {
         let digest = tools::sha256(&read_file(&dir.join(&self.archive))?);
         Ok(format!("{} {} {digest}\n", self.tag, self.commit))
@@ -63,7 +62,7 @@ pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
     }
 
     fs::create_dir_all(&output).context(format_args!("making {} failed", output.display()))?;
-    // Staged beside the outputs, so that a checked archive replaces a previous one by a rename.
+    // Stage on the output filesystem so each checked artifact can replace its predecessor.
     let staging = tempfile::Builder::new()
         .prefix(".build.")
         .tempdir_in(&output);
@@ -79,8 +78,6 @@ pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
     Ok(cleaned?)
 }
 
-/// Builds the archive and the launcher in `dir` and checks them. Then it moves them and their
-/// pin to `output`.
 fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let archive = &release.archive;
     let commit = &release.commit;
@@ -90,7 +87,7 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let license = root().join("dist/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))
         .context(format_args!("copying {} failed", license.display()))?;
-    // The upstream formatter includes compressed Go debug sections in its release binary.
+    // Strip the Go debug sections shipped in Buildifier's upstream release.
     let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
     let mut strip = program("strip", dir);
     ran(
@@ -145,8 +142,6 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Fails unless the archive unpacked at `dir` names `commit`. Its programs must be static x86-64
-/// executables that run.
 fn check(dir: &Path, commit: &str) -> Result<()> {
     if read_text(&dir.join("commit"))? != format!("{commit}\n") {
         return Err(format!("archived commit differs from the checkout's {commit}").into());
@@ -192,7 +187,7 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
     ran(buildifier.arg("--version"), step(STEP_TIMEOUT))?;
     let mut archived = program(bin.join(pumpkin), dir);
     let version = read(archived.arg("--version"), STEP_TIMEOUT)?;
-    // The link runs as the command that its name names.
+    // The admin hard link must dispatch by its invocation name.
     let admin = install::File::PumpkinAdmin.name();
     let admin_version = read(program(bin.join(admin), dir).arg("--version"), STEP_TIMEOUT)?;
     if admin_version.strip_prefix(admin) != version.strip_prefix(pumpkin) {
@@ -270,7 +265,6 @@ fn program(program: impl AsRef<OsStr>, dir: &Path) -> Command {
     command
 }
 
-/// What `command` printed, as it printed it.
 fn captured(command: &mut Command) -> Result<Vec<u8>> {
     let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent);
     Ok(ran(command, how)?.stdout)

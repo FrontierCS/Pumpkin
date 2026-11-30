@@ -123,7 +123,7 @@ pub(super) fn allowed(
                  it, which starts it: {}",
                 match at {
                     next::At::Controller(_) => next::of_runs("ls", at),
-                    next::At::Default | next::At::Runs(_) => "pumpkin ls".to_owned(),
+                    next::At::Runs(_) => "pumpkin ls".to_owned(),
                 }
             ),
         ),

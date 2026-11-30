@@ -45,7 +45,7 @@ use crate::{Label, Loader, Root};
 // takes one, and so does a builtin or a method that the innermost function calls, so that it
 // evaluates every file the subset accepts:
 // https://github.com/facebook/starlark-rust/blob/85e33edead0189db7a8312005ae8175a30bf155c/starlark/src/eval/runtime/evaluator.rs#L133
-const MAX_CALLS: usize = 48;
+pub(super) const MAX_CALLS: usize = 48;
 
 pub(crate) struct Evaluation<'l, 'h, L> {
     loader: &'l mut L,

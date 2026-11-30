@@ -434,6 +434,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guide"
+version = "0.0.0"
+
+[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -526,6 +530,7 @@ name = "lang"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "guide",
  "recipe",
  "schema",
  "serde",
@@ -755,6 +760,7 @@ dependencies = [
  "engine",
  "expect-test",
  "gateway",
+ "guide",
  "install",
  "jiff",
  "lang",
@@ -1425,6 +1431,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "guide",
  "install",
  "proc-macro2",
  "serde_json",

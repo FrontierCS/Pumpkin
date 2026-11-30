@@ -1,5 +1,5 @@
 """A neutral workflow whose parts a library gives."""
-
+# section:load-alias
 load(
     "//lib/parts.star",
     "AGENT",
@@ -7,7 +7,7 @@ load(
     "JUDGE_USER",
     ending = "FINAL",
 )
-
+# endsection:load-alias
 workflow(
     deadline_seconds = 3600,
     name = "neutral/loaded",

@@ -14,7 +14,7 @@ use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
 use std::{env, fs};
 
-use expect_test::{expect, expect_file};
+use expect_test::expect;
 use provider::{RunTag, Sweep as _};
 use schema::sandbox::{MODEL_PORT, SANDBOXCTL_PATH};
 use serde_json::{Value, json};
@@ -22,8 +22,9 @@ use test_support::http::{read_request, write_chunk};
 use test_support::{BUSYBOX, docker, docker_context, files, sandboxd, standard_outputs};
 
 use super::{
-    EC2, LOCAL, PUMPKIN, RUNNER, Scratch, Step, check, containers, copy_tree, docker_table, engine,
-    final_running, invocation, machine, ran, record, report, through_shell, with_room, workflow,
+    EC2, LOCAL, PUMPKIN, RUNNER, Scratch, Step, assert_docker_svg, check, containers, copy_tree,
+    docker_table, engine, final_running, invocation, machine, ran, record, report, through_shell,
+    with_room, workflow,
 };
 
 #[test]
@@ -1358,17 +1359,21 @@ fn writes_only_in_its_workspace() {
     write_hello(&scratch, &label);
     fs::hard_link(sandboxd(), scratch.0.join(".pumpkin/bin/sandboxd")).unwrap();
     let context = docker_context();
-    scratch.write("pumpkin.toml", &machine(&context));
+    let config = if context == "default" {
+        include_str!("../../../../examples/docker.toml").to_owned()
+    } else {
+        machine(&context)
+    };
+    scratch.write("examples/docker.toml", &config);
     let home = test_home(&scratch, &context);
     let temp = scratch.0.join("tmp");
     fs::create_dir(&temp).unwrap();
     let before = files(&home);
-    let config = ["--config", "pumpkin.toml"];
     let mut run = at_home(
         &scratch,
         &home,
         &temp,
-        &[&["run", HELLO, "--wait"], &config[..]].concat(),
+        &["run", HELLO, "--config", "examples/docker.toml", "--wait"],
     );
     let invoked = invocation(&run);
     let rootful = !engine(&scratch, &context).report().security.rootless;
@@ -1378,7 +1383,14 @@ fn writes_only_in_its_workspace() {
         .filter(|file| !before.contains(file))
         .collect();
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-    let (_, dir) = record(&stderr).unwrap();
+    let (id, dir) = record(&stderr).unwrap();
+    let wait = at_home(&scratch, &home, &temp, &["wait", "--outcome", id])
+        .output()
+        .unwrap();
+    assert!(wait.status.success(), "{wait:?}");
+    let outcome: Value = serde_json::from_slice(&wait.stdout).unwrap();
+    let verdict = serde_json::to_string_pretty(&outcome["verdict"]).unwrap();
+    guide::assert_docker_snapshot("docs/record.md", "hello-outcome", &format!("{verdict}\n"));
     let mut lines = vec![
         report(invoked, &output, &scratch.0, rootful),
         format!("HOME's new files: {written:?}"),
@@ -1399,8 +1411,15 @@ fn writes_only_in_its_workspace() {
     let shown = lines
         .join("\n")
         .replace(scratch.0.to_str().unwrap(), "<scratch>");
+    let (finished, _) = shown.split_once("\npumpkin: to run it again:").unwrap();
+    let summary = finished.lines().next_back().unwrap();
+    let result = summary
+        .strip_suffix(" <scratch>/.pumpkin/runs/<id>")
+        .unwrap();
+    guide::assert_docker_snapshot("README.md", "hello-summary", &format!("{result} <path>\n"));
+    let shown = shown.replacen(summary, "<Hello summary>", 1);
     expect![[r#"
-        $ env --unset=DOCKER_CONFIG TMPDIR=<scratch>/tmp env --unset=XDG_CACHE_HOME env --unset=XDG_CONFIG_HOME env --unset=XDG_DATA_HOME pumpkin run examples/hello/task.star --wait --config pumpkin.toml
+        $ env --unset=DOCKER_CONFIG TMPDIR=<scratch>/tmp env --unset=XDG_CACHE_HOME env --unset=XDG_CONFIG_HOME env --unset=XDG_DATA_HOME pumpkin run examples/hello/task.star --config examples/docker.toml --wait
         exit status: Some(0)
         pumpkin: run <id> records into <scratch>/.pumpkin/runs/<id>
         pumpkin: run <id> started
@@ -1412,25 +1431,24 @@ fn writes_only_in_its_workspace() {
         pumpkin:    <t> the work phase ended
         pumpkin:    <t> final call job 1 asked on local/container
         pumpkin:    <t> final call job 1 started
-        pumpkin:    <t> final call job 1 ended: score=6 lines=1
+        pumpkin:    <t> final call job 1 ended: bytes=6 lines=1
         pumpkin: run <id> started <t> after it was asked for, and ran <t>:
              <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
              <t> count job 0 of agent 0 on local/container, started after <t>, ran <t>: lines=1 bytes=6
-             <t> final call job 1 on local/container, started after <t>, ran <t>: score=6 lines=1
+             <t> final call job 1 on local/container, started after <t>, ran <t>: bytes=6 lines=1
           sandboxes: 3 on local/container, <t> in all, 3 created, all deleted
-        pumpkin: run <id> finished with a result (score=6 lines=1); its record is <scratch>/.pumpkin/runs/<id>
-        pumpkin: to run it again: pumpkin run --config <scratch>/pumpkin.toml <scratch>/examples/hello/task.star
+        <Hello summary>
+        pumpkin: to run it again: pumpkin run --config <scratch>/examples/docker.toml <scratch>/examples/hello/task.star
         record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/counts.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, jobs/1/got/1/result.json, jobs/1/log/0/command.stderr, jobs/1/log/0/command.stdout, jobs/1/out/result.json, jobs/1/sandbox.json, log.jsonl, outcome.json, payloads/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03, provider.json, record.json, sources/task/hello/count.star, sources/task/hello/final.star, sources/task/hello/task.star, sources/task/submit.star
         agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
         job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
         job 1's sandbox, jobs/1/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
-        outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03","size":6}},"work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":3,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":6},{"name":"lines","value":1}]}}}
+        outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03","size":6}},"work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":3,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"bytes","value":6},{"name":"lines","value":1}]}}}
         HOME's new files: []
         TMPDIR holds: []
         .pumpkin holds: bin, docker, runs
         .pumpkin/docker holds: buildx, publish-slots
         agent `agent`'s standard output:
-        {"kind":"call","job":0,"remaining":{"calls":null,"seconds":null}}
         {"kind":"status","job":0,"state":"completed","returned":{"bytes":6,"lines":1},"remaining":{"calls":null,"seconds":null}}
         {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":"<s>"}
         job 0's command 0's standard output:
@@ -1615,8 +1633,7 @@ fn misplaced_on_docker() {
     let said: String = said.flat_map(|line| [line, "\n"]).collect();
     let said =
         (said.replace(scratch.0.to_str().unwrap(), "<scratch>")).replace(&sandboxd, "<sandboxd>");
-    let svg = anstyle_svg::Term::new().render_svg(&said);
-    expect_file!["run/misplaced.svg"].assert_eq(&svg);
+    assert_docker_svg("run/misplaced.svg", &said);
 }
 
 /// A Modal provider whose one class has an A100 GPU.

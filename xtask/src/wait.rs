@@ -1,10 +1,9 @@
-//! What `cargo xtask live` reads of what `./pumpkin` says as it follows and reaps a run.
+//! Reads progress output from `pumpkin wait` and `pumpkin reap` for `cargo xtask live`.
 
-/// Whether `line`, one that `./pumpkin wait` says, is the milestone of a lease of an agent's
-/// that its runner is ready: `<grant> lease <n> of agent <m> ready`, `<grant>` the name of the
-/// lease's grant, with ` with <GPUs>` after it for a lease of GPUs, as `pumpkin`'s
-/// `progress::milestones` says it, naming the holder with `progress::lease_name`. A lease that a
-/// call's target holds says `of job <j>` instead, which this doesn't count.
+/// Whether `line`, from `pumpkin wait`, says that a lease an agent holds is ready, as Pumpkin's
+/// `progress::milestones` says it: `<grant> lease <n> of agent <m> ready`, then ` with <GPUs>` for
+/// a lease of GPUs. A lease that a call's target holds says `of job <j>` instead and is not
+/// counted, so a caller counts only the leases of its run's agents.
 pub(crate) fn lease_ready(line: &str) -> bool {
     let Some((_, after)) = line.split_once(" lease ") else {
         return false;
@@ -21,9 +20,7 @@ pub(crate) fn lease_ready(line: &str) -> bool {
         && matches!(words.next(), None | Some("with"))
 }
 
-/// Whether `stderr`, what a `./pumpkin reap` that failed said, puts the failure on other runs
-/// only: it names at least one run, as `run <id>`, the way `reap` names each run that it can't
-/// reap or whose provider it can't reach, and none of them is run `id`.
+/// Checks that `pumpkin reap` names at least one failed run and omits this run's ID.
 pub(crate) fn others_failed(stderr: &str, id: &str) -> bool {
     let named: Vec<&str> = (stderr.split("run ").skip(1))
         .filter_map(|after| {

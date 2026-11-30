@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 296" width="880" height="296" role="img" aria-labelledby="title desc">
 <title id="title">A model request, from a sandbox to the model provider</title>
-<desc id="desc">In a sandbox, the harness sends its model request, with no credential, to the model endpoint that sandboxd serves. sandboxd carries it over the sandbox's session to the driver, where the model route admits it only through an entry of the role's route that allows its model, and only while that entry's budget lasts. The upstream adds the key that the configuration names and sends the request to the model provider. The route keeps each exchange, as it passed, in the run's record.</desc>
+<desc id="desc">In a sandbox, the harness sends its model request, with no credential, to the model endpoint that sandboxd serves. sandboxd carries it over the sandbox's session to the driver, where the model route admits it if an entry of the role's route allows its model and that entry's budget is not spent. The driver adds the upstream's key and sends the request to the model provider, and keeps each exchange in the run's record.</desc>
 <style>
 :root{--bg:#ffffff;--ink:#1f2328;--mute:#59636e;--line:#818b98;--card:#f6f8fa;--hot:#0969da;--hot-bg:#ddf4ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--mute:#9198a1;--line:#6e7681;--card:#151b23;--hot:#58a6ff;--hot-bg:#10243e}}
@@ -36,11 +36,9 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <text class="zone-label" x="280" y="38">THE DRIVER</text>
 <rect class="hot" x="280" y="56" width="328" height="140" rx="10"/>
 <text class="code" x="296" y="80">route</text><text class="note" x="348" y="80">the model route</text>
-<text x="296" y="106">admits a request only through an entry of</text>
-<text x="296" y="124">the role's route that allows its model,</text>
-<text x="296" y="142">in a closed form, while the entry's budget lasts;</text>
-<text x="296" y="168" class="note">sends upstream only the admitted body, and the</text>
-<text x="296" y="184" class="note">headers that its API and its entry name</text>
+<text x="296" y="116">admits a request whose model an entry of</text>
+<text x="296" y="134">the role's route allows, until that entry's</text>
+<text x="296" y="152">budget is spent</text>
 <path class="arrow" d="M444 197V226" marker-end="url(#head)"/>
 <text class="note" x="452" y="216">keeps each exchange</text>
 <rect class="box" x="280" y="228" width="328" height="40" rx="8"/>
@@ -48,7 +46,7 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 
 <path class="arrow" d="M609 126H662" marker-end="url(#head)"/>
 <rect class="box" x="664" y="96" width="200" height="60" rx="8"/>
-<text class="name mid" x="764" y="120">the model provider</text><text class="note mid" x="764" y="138">reached with the upstream's key</text>
-<text class="note" x="664" y="180">the key stays in the driver: the</text>
-<text class="note" x="664" y="195">configuration names its file</text>
+<text class="name mid" x="764" y="120">the model provider</text><text class="note mid" x="764" y="138">at the upstream, with its key</text>
+<text class="note" x="664" y="180">the driver adds the key, from the</text>
+<text class="note" x="664" y="195">file the configuration names</text>
 </svg>

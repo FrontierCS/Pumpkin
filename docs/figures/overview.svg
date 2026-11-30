@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 408" width="880" height="408" role="img" aria-labelledby="title desc">
 <title id="title">From a task's sources to a run and its record</title>
-<desc id="desc">A task's sources, its entry file, the files it loads and its images' recipes, go to pumpkin, which evaluates them to the workflow IR and builds the images. The driver, one process for each run, reads the IR and the images, evaluates the functions' bodies from the text of the files the evaluation read, and has a provider create a sandbox for each instance of a role. A sandbox holds main and, for a runner, its companions, and each container has a session of its own to the driver, its only way out of the sandbox. The driver writes the run's record as the run goes, and pumpkin wait, pumpkin ls and the page read that record.</desc>
+<desc id="desc">pumpkin evaluates a task's sources, its entry file, the files it loads, and its Dockerfiles, to the workflow IR, and builds its images. The driver, one process for each run, has a provider, Docker, EC2, or Modal, create a sandbox for each instance of a role, and writes the run's record, which no sandbox can alter and which pumpkin wait, ls, and view read.</desc>
 <style>
 :root{--bg:#ffffff;--ink:#1f2328;--mute:#59636e;--line:#818b98;--card:#f6f8fa;--hot:#0969da;--hot-bg:#ddf4ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--mute:#9198a1;--line:#6e7681;--card:#151b23;--hot:#58a6ff;--hot-bg:#10243e}}
@@ -38,33 +38,29 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <path class="arrow" d="M388 134H426" marker-end="url(#head)"/>
 <rect class="box" x="428" y="92" width="160" height="84" rx="8"/>
 <text class="name mid" x="508" y="116">the workflow IR</text>
-<text class="note mid" x="508" y="134">data: roles, grants,</text>
-<text class="note mid" x="508" y="149">routes, bounds</text>
+<text class="note mid" x="508" y="134">roles, grants, routes,</text>
+<text class="note mid" x="508" y="149">deadline, final call</text>
 <text class="name mid" x="508" y="168">and the images</text>
 
 <path class="arrow" d="M508 177V214" marker-end="url(#head)"/>
 <rect class="hot" x="428" y="216" width="160" height="80" rx="10"/>
 <text class="name mid" x="508" y="240">the driver</text>
 <text class="note mid" x="508" y="258">one process for each run;</text>
-<text class="note mid" x="508" y="273">reads the IR; evaluates</text>
+<text class="note mid" x="508" y="273">runs the workflow; evaluates</text>
 <text class="note mid" x="508" y="288">bodies from the sources</text>
 
 <rect class="zone" x="664" y="16" width="200" height="280" rx="12"/>
 <text class="zone-label" x="680" y="38">SANDBOXES</text>
 <text class="note" x="680" y="54">one for each instance of a role,</text>
 <text class="note" x="680" y="69">made by a provider:</text>
-<text class="note" x="680" y="84">Docker, EC2 or Modal</text>
-<rect class="box" x="680" y="100" width="168" height="44" rx="8"/>
-<text class="name mid" x="764" y="127">a role's sandbox</text>
-<rect class="box" x="680" y="154" width="168" height="72" rx="8"/>
-<text class="name mid" x="764" y="175">a runner's sandbox</text>
-<rect class="box" x="692" y="186" width="48" height="28" rx="6"/>
-<text class="code mid" x="716" y="205">main</text>
-<rect class="box" x="748" y="186" width="88" height="28" rx="6"/>
-<text class="note mid" x="792" y="204">companions</text>
-<text class="note" x="680" y="248">each container has its own</text>
-<text class="note" x="680" y="263">session to the driver, its</text>
-<text class="note" x="680" y="278">only way out of the sandbox</text>
+<text class="note" x="680" y="84">Docker, EC2, or Modal</text>
+<rect class="box" x="680" y="100" width="168" height="56" rx="8"/>
+<text class="name mid" x="764" y="133">an agent's sandbox</text>
+<rect class="box" x="680" y="168" width="168" height="56" rx="8"/>
+<text class="name mid" x="764" y="201">a target's or a runner's</text>
+<text class="note" x="680" y="248">each container's session</text>
+<text class="note" x="680" y="263">carries its files, commands,</text>
+<text class="note" x="680" y="278">and any ops and model requests</text>
 <path class="arrow" d="M589 248H662" marker-end="url(#head)"/>
 <text class="note mid" x="626" y="240">creates</text>
 
@@ -75,6 +71,6 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <path class="arrow" d="M427 362H346" marker-end="url(#head)"/>
 <text class="note mid" x="386" y="354">read by</text>
 <rect class="box" x="32" y="336" width="312" height="52" rx="8"/>
-<text class="mid" x="188" y="358"><tspan class="code">pumpkin wait</tspan>, <tspan class="code">pumpkin ls</tspan> and the page</text>
-<text class="note mid" x="188" y="376">so every reader says the same of a run</text>
+<text class="mid" x="188" y="358"><tspan class="code">pumpkin wait</tspan>, <tspan class="code">ls</tspan>, and <tspan class="code">view</tspan></text>
+<text class="note mid" x="188" y="376">so they agree about a run</text>
 </svg>

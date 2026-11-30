@@ -428,8 +428,8 @@ export async function runView(id) {
     try {
       const { status, body } = await post(base + "/cancel");
       if (status === 202) return watchCancel();
-      // A server without a cancel answers that nothing is there, or that it reads by GET alone.
-      cancel.error = status === 404 || status === 405 ? "This pumpkin view doesn't serve a cancel: run `pumpkin cancel " + id + "` in a terminal instead." : body.error || "Status " + status;
+      // The server's refusal, which names where the run is.
+      cancel.error = body.error || "Status " + status;
       // A cancel of the page's own that is under way is watched, as one just started is.
       if (status === 409) {
         drawCancel();
