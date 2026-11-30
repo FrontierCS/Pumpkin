@@ -46,31 +46,7 @@ variable "classes" {
   # Each name is a bare TOML key of the settings and a Pumpkin name.
   validation {
     condition     = alltrue([for name in keys(var.classes) : can(regex("^[a-z][a-z0-9_-]{0,63}$", name))])
-    error_message = "A class's name is not 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter: give one such as `judge_60`."
-  }
-
-  default = {
-    # Targets of up to 8 CPUs (AMD EPYC 7R13, Zen 3).
-    judge = {
-      instance_type = "c6a.2xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-    }
-    # Agents and targets of up to 8 CPUs that need more memory than `judge` leaves them (Zen 3).
-    memory = {
-      instance_type = "r6a.2xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-    }
-    # Targets of 60 CPUs, and roles that need AVX-512 but no CPU model (AMD EPYC 9R14, Zen 4).
-    judge_60 = {
-      instance_type = "c7a.16xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-    }
-    # Roles sealed to the Xeon Platinum 8375C (Ice Lake), which no other role is placed in.
-    ice_lake = {
-      instance_type = "m6i.xlarge"
-      cpu_features  = ["abm", "avx", "avx2", "avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl", "bmi1", "bmi2", "cx16", "f16c", "fma", "lahf_lm", "movbe", "popcnt", "sse4_1", "sse4_2", "ssse3", "xsave"]
-      cpu_model     = "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz"
-    }
+    error_message = "A class's name is not 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter: give one such as `compute_60`."
   }
 }
 
