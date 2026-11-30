@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and check the release
-        run: cargo xtask release "$TAG"
+        run: cargo xtask release "$TAG" --reproduce
 
       - name: Publish the launcher, pin and archive
         env:

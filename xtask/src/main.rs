@@ -89,7 +89,7 @@ fn try_main() -> Result<()> {
             Ok(())
         }
         XtaskCmd::Build(args) => build(args.root, args.target.as_deref().unwrap_or(MUSL)),
-        XtaskCmd::Release(args) => release::run(&args.tag, args.publish),
+        XtaskCmd::Release(args) => release::run(&args.tag, args.publish, args.reproduce),
         XtaskCmd::InstallTools(_) => {
             tools::install()?;
             star::link().map(drop)

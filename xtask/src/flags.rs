@@ -77,6 +77,9 @@ xflags::xflags! {
             required tag: String
             /// Publish the existing assets as the latest GitHub release for this tag.
             optional --publish
+            /// Build again in a fresh target directory, with settings that the build must ignore,
+            /// and fail unless both archives match.
+            optional --reproduce
         }
         /// Fetch pinned contributor tools for offline use.
         cmd install-tools {}

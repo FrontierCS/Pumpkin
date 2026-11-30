@@ -1,6 +1,7 @@
 //! A release ships a launcher, its one-line pin and the static archive named by the pin.
 //! Publication checks all three against the tag before attaching them to a draft.
 
+use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -11,7 +12,7 @@ use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{MUSL, Result, build, ran, read, root, step, tools};
+use crate::{BUILD_TIMEOUT, MUSL, Result, build, ran, read, root, step, tools};
 
 struct Release<'a> {
     tag: &'a str,
@@ -27,7 +28,7 @@ impl Release<'_> {
     }
 }
 
-pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
+pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
     if !tag.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !tag
             .bytes()
@@ -52,12 +53,17 @@ pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
     let release = Release {
         tag,
         commit,
-        archive: format!("pumpkin-{tag}-{MUSL}.tar.xz"),
+        archive: archive_name(tag),
         launcher,
     };
 
     let output = root().join("target/release-assets").join(tag);
     if publish {
+        if reproduce {
+            return Err(
+                "`--reproduce` builds the release, and `--publish` only publishes it".into(),
+            );
+        }
         return publish_assets(&output, &release);
     }
 
@@ -75,7 +81,49 @@ pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
         .close()
         .context("removing the staging directory failed");
     built?;
-    Ok(cleaned?)
+    cleaned?;
+    if reproduce {
+        reproduced(&release, &output)?;
+    }
+    Ok(())
+}
+
+fn archive_name(tag: &str) -> String {
+    format!("pumpkin-{tag}-{MUSL}.tar.xz")
+}
+
+/// Builds the release again in a fresh target directory, under another tag, with settings that
+/// would change the binaries if the caller's environment reached the build. The archive holds no
+/// tag, so both builds must give the same bytes.
+fn reproduced(release: &Release<'_>, output: &Path) -> Result<()> {
+    let target = tempfile::Builder::new()
+        .prefix(".rebuild.")
+        .tempdir_in(root().join("target"))
+        .context("making a target directory for the rebuild failed")?;
+    let tag = format!("{}.rebuild", release.tag);
+    let xtask = env::current_exe().context("finding xtask's own executable failed")?;
+    let mut rebuild = process::command(xtask, Environment::Inherited);
+    rebuild
+        .args(["release", &tag])
+        .env("CARGO_TARGET_DIR", target.path())
+        .env("CFLAGS", "-O0")
+        .env("RUSTFLAGS", "-Copt-level=0")
+        .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0");
+    ran(&mut rebuild, step(BUILD_TIMEOUT))?;
+    let assets = root().join("target/release-assets").join(&tag);
+    let first = tools::sha256(&read_file(&output.join(&release.archive))?);
+    let second = tools::sha256(&read_file(&assets.join(archive_name(&tag)))?);
+    if first != second {
+        return Err(format!(
+            "the rebuild in {} gave an archive with the SHA-256 {second}, not {first}: compare the \
+             two archives with diffoscope",
+            assets.display()
+        )
+        .into());
+    }
+    println!("rebuilt {} with the same SHA-256", release.archive);
+    fs::remove_dir_all(&assets).context(format_args!("removing {} failed", assets.display()))?;
+    Ok(())
 }
 
 fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
