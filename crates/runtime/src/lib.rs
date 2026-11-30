@@ -141,7 +141,8 @@ impl<'r, H: Host> Run<'r, H> {
         let ModelRoutes { servings, budgets } = models;
         let routes = model::routes(placed.workflow(), servings)?;
         let capable = capable(&placed, &providers)?;
-        let capacity = Capacity::of(placed.workflow()).map_err(|overflow| overflow.message)?;
+        let capacity = Capacity::of(placed.workflow())
+            .map_err(|role| Capacity::refusal(placed.workflow(), role).message)?;
         let reserved = placed.by_provider(|name| {
             let phases = capacity.phases(&placed, name);
             (providers.get(name).reserve(&id, &phases))

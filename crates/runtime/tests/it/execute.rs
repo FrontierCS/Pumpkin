@@ -5022,7 +5022,7 @@ fn refuses_each_unheld_asset_and_unfit_provider() {
 }
 
 #[test]
-fn refuses_a_runner_needed_past_the_count() {
+fn refuses_a_role_with_too_many_sandboxes() {
     let mut ir = lease_workflow(&["exit", "0"], 30, RUNNER);
     let gpu = &mut ir["roles"][0]["runtime"]["agent"]["grants"][1];
     gpu["session"]["instances"] = json!(u32::MAX);

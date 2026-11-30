@@ -63,7 +63,9 @@ pub(super) struct Capacity {
 }
 
 impl Capacity {
-    pub(super) fn of(workflow: &Workflow) -> Result<Self, Box<ParseError>> {
+    /// Fails with the role that needs more simultaneous sandboxes than `u32::MAX`, which
+    /// [`Capacity::refusal`] words.
+    pub(super) fn of(workflow: &Workflow) -> Result<Self, RoleId> {
         let mut work = BTreeMap::new();
         let mut final_phase = BTreeMap::new();
         let final_role = workflow.final_call().target.role();
@@ -74,31 +76,14 @@ impl Capacity {
         for target in workflow.work_targets() {
             work.insert(target.role(), NonZeroU32::MIN);
         }
-        let overflow = |role| {
-            let sandbox = workflow.sandbox(role);
-            Box::new(ParseError {
-                at: At {
-                    ir: sandbox.at().clone(),
-                    source: None,
-                },
-                message: format!(
-                    "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
-                    sandbox.name,
-                    u32::MAX
-                ),
-                label: None,
-                why: Vec::new(),
-                help: Vec::new(),
-            })
-        };
         let reserve = |phase: &mut BTreeMap<_, NonZeroU32>, role, count: u32| {
             let first = phase.get(&role).map_or(0, |count| count.get());
             let total = first
                 .checked_add(count)
                 .and_then(NonZeroU32::new)
-                .ok_or_else(|| overflow(role))?;
+                .ok_or(role)?;
             phase.insert(role, total);
-            Ok::<_, Box<ParseError>>(first)
+            Ok::<_, RoleId>(first)
         };
         let mut functions = BTreeMap::new();
         for (id, function) in workflow.job_functions() {
@@ -118,7 +103,7 @@ impl Capacity {
             let count = phase[&holder]
                 .get()
                 .checked_mul(grant.instances.get())
-                .ok_or_else(|| overflow(runner))?;
+                .ok_or(runner)?;
             sessions.insert(id, reserve(phase, runner, count)?);
         }
         Ok(Self {
@@ -141,6 +126,24 @@ impl Capacity {
             })
             .filter(|phase| !phase.is_empty())
             .collect()
+    }
+
+    pub(super) fn refusal(workflow: &Workflow, role: RoleId) -> ParseError {
+        let sandbox = workflow.sandbox(role);
+        ParseError {
+            at: At {
+                ir: sandbox.at().clone(),
+                source: None,
+            },
+            message: format!(
+                "role `{}` needs more than {} simultaneous sandboxes: reduce its grants",
+                sandbox.name,
+                u32::MAX
+            ),
+            label: None,
+            why: Vec::new(),
+            help: Vec::new(),
+        }
     }
 
     fn instances(&self, role: RoleId) -> NonZeroU32 {
@@ -191,8 +194,8 @@ pub fn fits(
     let mut refused = assets::unheld(placed, &holding);
     let capacity = match Capacity::of(placed.workflow()) {
         Ok(capacity) => capacity,
-        Err(overflow) => {
-            refused.push(*overflow);
+        Err(role) => {
+            refused.push(Capacity::refusal(placed.workflow(), role));
             return Ok(ParseErrors::check(refused));
         }
     };
