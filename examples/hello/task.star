@@ -53,12 +53,12 @@ workflow(
             "runtime": {"target": {"cwd": "/workspace"}},
         },
         {
-            "name": "judge",
+            "name": "tally",
             "image": IMAGE,
             "user": {"uid": 65532, "gid": 65532},
             "needs": {"cpu_millis": 500, "memory_bytes": 256 * MiB},
             "runtime": {"target": {"cwd": "/pumpkin/home"}},
         },
     ],
-    final = {"target": "judge", "body": final_call, "payload_max_bytes": 1 * KiB, "timeout_seconds": 60},
+    final = {"target": "tally", "body": final_call, "payload_max_bytes": 1 * KiB, "timeout_seconds": 60},
 )

@@ -1,4 +1,4 @@
-"""The hypergraph team, its board and its final judge."""
+"""The hypergraph team's workflow: its board, its final call and, given `evaluations`, its `eval` job."""
 
 load("//submit.star", "submission")
 load("//team/board.star", "BOARD_GRANTS", "board")

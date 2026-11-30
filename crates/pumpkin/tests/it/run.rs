@@ -1431,11 +1431,11 @@ fn writes_only_in_its_workspace() {
         pumpkin:    <t> the work phase ended
         pumpkin:    <t> final call job 1 asked on local/container
         pumpkin:    <t> final call job 1 started
-        pumpkin:    <t> final call job 1 ended: score=6 lines=1
+        pumpkin:    <t> final call job 1 ended: bytes=6 lines=1
         pumpkin: run <id> started <t> after it was asked for, and ran <t>:
              <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
              <t> count job 0 of agent 0 on local/container, started after <t>, ran <t>: lines=1 bytes=6
-             <t> final call job 1 on local/container, started after <t>, ran <t>: score=6 lines=1
+             <t> final call job 1 on local/container, started after <t>, ran <t>: bytes=6 lines=1
           sandboxes: 3 on local/container, <t> in all, 3 created, all deleted
         <Hello summary>
         pumpkin: to run it again: pumpkin run --config <scratch>/examples/docker.toml <scratch>/examples/hello/task.star
@@ -1443,7 +1443,7 @@ fn writes_only_in_its_workspace() {
         agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
         job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
         job 1's sandbox, jobs/1/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
-        outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03","size":6}},"work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":3,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":6},{"name":"lines","value":1}]}}}
+        outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03","size":6}},"work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":3,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"bytes","value":6},{"name":"lines","value":1}]}}}
         HOME's new files: []
         TMPDIR holds: []
         .pumpkin holds: bin, docker, runs

@@ -1,4 +1,4 @@
-<svg width="844px" height="776px" xmlns="http://www.w3.org/2000/svg">
+<svg width="835px" height="776px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -24,7 +24,7 @@
 </tspan>
     <tspan x="10px" y="46px">
 </tspan>
-    <tspan x="10px" y="64px"><tspan>In each run, an agent works in a sandbox and a final call judges what it submits. The repository's</tspan>
+    <tspan x="10px" y="64px"><tspan>In each run, agents work in sandboxes and a final call returns the run's result. The repository's</tspan>
 </tspan>
     <tspan x="10px" y="82px"><tspan>`.pumpkin` directory holds the runs' records and the state of builds and providers. A command's</tspan>
 </tspan>

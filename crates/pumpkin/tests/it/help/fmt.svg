@@ -68,7 +68,7 @@
 </tspan>
     <tspan x="10px" y="442px">
 </tspan>
-    <tspan x="10px" y="460px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin fmt --check lib tasks/bench/task.star</tspan>
+    <tspan x="10px" y="460px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin fmt --check lib tasks/greet/task.star</tspan>
 </tspan>
     <tspan x="10px" y="478px"><tspan>          Check that `lib` and a task's entry are formatted, and change nothing</tspan>
 </tspan>

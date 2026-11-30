@@ -114,13 +114,13 @@
 </tspan>
     <tspan x="10px" y="856px"><tspan class="fg-bright-green bold">Examples:</tspan>
 </tspan>
-    <tspan x="10px" y="874px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/bench/task.star --arg model=model-a</tspan>
+    <tspan x="10px" y="874px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/greet/task.star --arg model=model-a</tspan>
 </tspan>
     <tspan x="10px" y="892px"><tspan>          Start a run of a task, and print its id</tspan>
 </tspan>
     <tspan x="10px" y="910px">
 </tspan>
-    <tspan x="10px" y="928px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/bench/task.star --arg model=model-a --wait --outcome</tspan><tspan> \</tspan>
+    <tspan x="10px" y="928px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin run tasks/greet/task.star --arg model=model-a --wait --outcome</tspan><tspan> \</tspan>
 </tspan>
     <tspan x="10px" y="946px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">&gt; outcome.json</tspan>
 </tspan>

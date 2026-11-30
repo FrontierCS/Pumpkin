@@ -53,7 +53,7 @@ The `verdict` records the final call. If its `kind` is `returned`, the result ho
   "result": {
     "values": [
       {
-        "name": "score",
+        "name": "bytes",
         "value": 6
       },
       {

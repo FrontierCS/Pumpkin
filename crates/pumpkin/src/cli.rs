@@ -37,7 +37,7 @@ use crate::star::Entry;
 
 /// Run workflows of agents in sandboxes.
 ///
-/// In each run, an agent works in a sandbox and a final call judges what it submits. The
+/// In each run, agents work in sandboxes and a final call returns the run's result. The
 /// repository's `.pumpkin` directory holds the runs' records and the state of builds and
 /// providers. A command's `--runs` names another directory for the records.
 #[derive(Parser)]

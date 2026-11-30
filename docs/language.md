@@ -150,7 +150,7 @@ lib/verify.star:5:5: `_verified`'s `target` can't be the payload: give a `Target
 
 <!-- endsnapshot -->
 
-`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, requiring it unless supplied a default. `package_name()` returns the entry directory below the root, such as `tasks/bench`.
+`arg` reads `--arg <name>=<value>` as `str`, `int`, or `bool`, requiring it unless supplied a default. `package_name()` returns the entry directory below the root, such as `tasks/greet`.
 
 Give `image()` its Dockerfile's path within its build context. The context is a directory below the task root, by default the entry file's directory, so an entry file at the root must give `context`. Use `mount` to map repository directories into the context and `target` to select a stage. Pass build arguments in `args` and named contexts in `contexts`. [Roles](workflows.md#roles) says what a recipe must pin.
 

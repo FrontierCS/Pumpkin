@@ -40,7 +40,7 @@ A target's `sessions` key gives its body sessions too, with fresh quotas for eac
 
 The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. Its `payload_max_bytes` caps each submission, as `run.set_submission` refuses a larger payload, so every submission fits the call. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
 
-The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `score` and `lines`. A failed final call leaves the run without a result.
+The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
 
 ## Bodies
 

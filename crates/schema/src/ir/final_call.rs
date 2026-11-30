@@ -1,4 +1,5 @@
-//! The final call judges the submissions once the work phase has ended.
+//! The final call receives the submissions once the work phase has ended and returns the run's
+//! result.
 
 use std::num::NonZeroU64;
 

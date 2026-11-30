@@ -651,7 +651,7 @@ const PACKAGE_NAME: Params<0, 0, 0> = Params {
     optional: [],
 };
 
-// `package_name()`: the entry file's directory below the root, such as `tasks/bench`, or the empty
+// `package_name()`: the entry file's directory below the root, such as `tasks/greet`, or the empty
 // string for an entry at the root.
 fn package_name(call: &Call<'_>, site: &Site<'_>) -> Result<Value, Fault> {
     PACKAGE_NAME.bind(Pumpkin::PackageName, call)?;

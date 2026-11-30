@@ -35,7 +35,7 @@ The [Hello workflow](examples/hello/task.star) submits a greeting and returns it
 
 <!-- prettier-ignore -->
 ```text
-pumpkin: run <id> finished with a result (score=6 lines=1); its record is <path>
+pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 ```
 
 <!-- endsnapshot -->

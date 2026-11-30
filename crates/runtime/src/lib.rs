@@ -476,7 +476,8 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 self.serve(Caller::Job(job));
             }
             // The keys' refusals are read as the core locks the submission, before the record of it
-            // is written, so that a refusal heard after the lock leaves the run to be judged.
+            // is written, so that a refusal heard after the lock counts against neither the agent
+            // nor the run.
             if let Some(agent) = locking.filter(|id| core.submission_locked(*id)) {
                 let held = self
                     .served
