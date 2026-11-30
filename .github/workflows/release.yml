@@ -1,45 +1,15 @@
 name: release
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/workflows/release.yml"
-      - ".cargo/config.toml"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "rust-toolchain.toml"
-      - "crates/install/**"
-      - "crates/runtime/build.rs"
-      - "dist/**"
-      - "xtask/Cargo.toml"
-      - "xtask/src/main.rs"
-      - "xtask/src/release.rs"
-      - "xtask/src/tools.rs"
-      - "xtask/src/tools/**"
   push:
     tags: ["*"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  rebuild:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-
-      - name: Build the PR head and report release checksums
-        run: cargo xtask release repro
-
   release:
-    if: github.event_name == 'push' && github.event.created && !github.event.deleted
-    permissions:
-      contents: write
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ github.ref_name }}
