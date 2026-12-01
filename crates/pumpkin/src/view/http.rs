@@ -455,7 +455,8 @@ pub(super) fn write(stream: TcpStream, response: Response, deflate: bool) -> io:
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n\
          Content-Length: {}\r\n{encoding}Vary: Accept-Encoding\r\nCache-Control: {cache}\r\n\
          X-Content-Type-Options: nosniff\r\n\
-         Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\n{challenge}Connection: close\r\n\r\n",
+         Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\n\
+         Referrer-Policy: no-referrer\r\n{challenge}Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
