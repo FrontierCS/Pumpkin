@@ -11,137 +11,133 @@ use miniz_oxide::deflate::CompressionLevel;
 use schema::ir::Sha256Digest;
 use sha2::{Digest as _, Sha256};
 
-use super::http::{self, Response};
+use super::http::{self, ContentType, Response};
 
 /// The page's files, by the path each is served at, with its type.
-const FILES: [(&str, &str, &[u8]); 25] = [
-    (
-        "/",
-        "text/html; charset=utf-8",
-        include_bytes!("page/index.html"),
-    ),
+const FILES: [(&str, ContentType, &[u8]); 25] = [
+    ("/", ContentType::Html, include_bytes!("page/index.html")),
     (
         "/app.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/app.js"),
     ),
     (
         "/diff.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/diff.js"),
     ),
     (
         "/failure.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/failure.js"),
     ),
     (
         "/h.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/h.js"),
     ),
     (
         "/inspector.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/inspector.js"),
     ),
     (
         "/key.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/key.js"),
     ),
     (
         "/lanes.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/lanes.js"),
     ),
     (
         "/ledger.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/ledger.js"),
     ),
     (
         "/list.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/list.js"),
     ),
     (
         "/log.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/log.js"),
     ),
     (
         "/payload.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/payload.js"),
     ),
     (
         "/records.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/records.js"),
     ),
     (
         "/returned.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/returned.js"),
     ),
     (
         "/rows.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/rows.js"),
     ),
     (
         "/run.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/run.js"),
     ),
     (
         "/scheme.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/scheme.js"),
     ),
     (
         "/stats.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/stats.js"),
     ),
     (
         "/steps.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/steps.js"),
     ),
     // Hanken Grotesk, for the interface, as a Latin subset of its variable weights; its
     // licence, the SIL Open Font License, is beside it.
     (
         "/hanken-grotesk.woff2",
-        "font/woff2",
+        ContentType::Woff2,
         include_bytes!("page/font/hanken-grotesk.woff2"),
     ),
     // JetBrains Mono, for what is machine-made, as a Latin subset of its variable weights; its
     // licence, the SIL Open Font License, is beside it.
     (
         "/jetbrains-mono.woff2",
-        "font/woff2",
+        ContentType::Woff2,
         include_bytes!("page/font/jetbrains-mono.woff2"),
     ),
     (
         "/style.css",
-        "text/css; charset=utf-8",
+        ContentType::Css,
         include_bytes!("page/style.css"),
     ),
     (
         "/talk.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/talk.js"),
     ),
     (
         "/timeline.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/timeline.js"),
     ),
     (
         "/trace.js",
-        "text/javascript; charset=utf-8",
+        ContentType::Javascript,
         include_bytes!("page/trace.js"),
     ),
 ];
@@ -203,7 +199,7 @@ fn entry(body: &[u8], dir: &str) -> Vec<u8> {
     let mut preloads = String::new();
     for (path, content_type, _) in FILES.iter().filter(|(path, ..)| *path != "/") {
         entry = entry.replace(&format!("\"{path}\""), &format!("\"{dir}{path}\""));
-        if content_type.starts_with("text/javascript") && *path != CLASSIC_SCRIPT {
+        if *content_type == ContentType::Javascript && *path != CLASSIC_SCRIPT {
             let _ = writeln!(
                 preloads,
                 "<link rel=\"modulepreload\" href=\"{dir}{path}\">"

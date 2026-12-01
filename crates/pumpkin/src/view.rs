@@ -43,6 +43,7 @@ use stdx::Context;
 
 use self::asked::{Asked, START, allowed, asked};
 use self::failure::Failures;
+pub(crate) use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
@@ -165,8 +166,8 @@ impl Answering {
             immutable: _,
         } = response.sent(deflate);
         Viewed {
-            status: status.into_owned(),
-            content_type: content_type.into_owned(),
+            status,
+            content_type,
             deflated,
             body,
         }
@@ -464,8 +465,8 @@ impl From<ReadError> for Failed {
 impl Failed {
     fn response(self) -> Response {
         match self {
-            Self::NotFound(error) => Response::refused("404 Not Found", &error),
-            Self::Unreadable(error) => Response::refused("500 Internal Server Error", &error),
+            Self::NotFound(error) => Response::refused(Status::NotFound, &error),
+            Self::Unreadable(error) => Response::refused(Status::InternalServerError, &error),
             Self::Refused(refused) => refused,
         }
     }
@@ -485,7 +486,7 @@ fn route(request: &Request, local: &mut Local) -> Response {
             "no"
         };
         return Response::refused(
-            "401 Unauthorized",
+            Status::Unauthorized,
             &format!(
                 "the request carries {carries} token in `{}`: give the one in the address that \
                  `pumpkin view` printed as it started",
@@ -508,7 +509,7 @@ fn route(request: &Request, local: &mut Local) -> Response {
         (Asked::Cancel { id }, _) => local.cancel(&id),
         (Asked::Cancelling { id }, _) => local.cancels.said(&id),
         (Asked::Start, Source::Here { runs_given, .. }) => Response::refused(
-            "404 Not Found",
+            Status::NotFound,
             &format!(
                 "this view serves the runs of a directory, `{runs_given}`, not a controller's: \
                  start a controller by a command that reaches it, which starts it: pumpkin ls"
@@ -517,9 +518,9 @@ fn route(request: &Request, local: &mut Local) -> Response {
         (Asked::Start, Source::Controller(viewing)) => match viewing.start() {
             Ok(()) => {
                 let said = format!("controller `{}` is starting", viewing.name());
-                Response::json(&json!({ "said": said })).with_status("202 Accepted")
+                Response::json(&json!({ "said": said })).with_status(Status::Accepted)
             }
-            Err(error) => Response::refused("502 Bad Gateway", &error),
+            Err(error) => Response::refused(Status::BadGateway, &error),
         },
         (asked, Source::Here { view, .. }) => answered(asked, view),
         (_, Source::Controller(viewing)) => asked_there(viewing, request),
@@ -546,10 +547,10 @@ fn asked_there(viewing: &mut Viewing, request: &Request) -> Response {
                 next::of_runs("ls", &next::At::Controller(viewing.name().clone()))
             );
             let stopped = json!({ "error": stopped, "start": START });
-            Response::json(&stopped).with_status("503 Service Unavailable")
+            Response::json(&stopped).with_status(Status::ServiceUnavailable)
         }
-        Err(Unviewed::Down(down)) => Response::refused("503 Service Unavailable", &down),
-        Err(Unviewed::Failed(error)) => Response::refused("502 Bad Gateway", &error),
+        Err(Unviewed::Down(down)) => Response::refused(Status::ServiceUnavailable, &down),
+        Err(Unviewed::Failed(error)) => Response::refused(Status::BadGateway, &error),
     }
 }
 
@@ -574,14 +575,14 @@ fn answered(asked: Asked, view: &mut View) -> Response {
         // Never asked of a view on a controller, as the view that asks answers these itself.
         Asked::Start => {
             return Response::refused(
-                "404 Not Found",
+                Status::NotFound,
                 "the view on a controller starts nothing: start it from the page that `pumpkin \
                  view` serves",
             );
         }
         Asked::Cancel { id } | Asked::Cancelling { id } => {
             return Response::refused(
-                "404 Not Found",
+                Status::NotFound,
                 &format!(
                     "the view on a controller answers no cancel: cancel run {} from the page \
                      that `pumpkin view` serves, or run: {}",
@@ -890,7 +891,7 @@ fn line_at(held: &Held, byte: u64, log_epoch: Option<u64>) -> Result<usize, Fail
         );
         let refused = json!({ "error": error, "log_epoch": held.log_epoch });
         return Err(Failed::Refused(
-            Response::json(&refused).with_status("409 Conflict"),
+            Response::json(&refused).with_status(Status::Conflict),
         ));
     }
     let end = held.fold.taken();
@@ -899,7 +900,7 @@ fn line_at(held: &Held, byte: u64, log_epoch: Option<u64>) -> Result<usize, Fail
     }
     held.lines.binary_search(&byte).map_err(|_| {
         Failed::Refused(Response::refused(
-            "400 Bad Request",
+            Status::BadRequest,
             &format!(
                 "byte {byte} starts no line of run {}'s log, which is read to byte {end}: \
                  expected 0, or a byte that an answer gave",

@@ -3519,17 +3519,26 @@ fn view_answers_502_for_a_reply_it_cant_read() {
         .to_vec();
     past.extend(b"{}");
     let mut body_past = Vec::new();
+    let json_type = "application/json; charset=utf-8";
     let answer = json!({
-        "type": "viewed", "status": "200 OK", "content_type": "text/plain", "deflated": false,
+        "type": "viewed", "status": "200 OK", "content_type": json_type, "deflated": false,
         "body_bytes": 256 * 1024 * 1024 + 1,
     });
     schema::frame::write(&mut body_past, &answer, &[]).unwrap();
     let mut other = Vec::new();
     schema::frame::write(&mut other, &json!({ "type": "reap" }), &[]).unwrap();
+    // A status or a type that would end its header and start another, as one that replaces the
+    // view's content security policy would.
+    let status = viewed_reply("200 OK\r\nX-Injected: 1", json_type);
+    let content_type = viewed_reply("200 OK", &format!("{json_type}\r\nX-Injected: 1"));
     let mut steps = Vec::new();
-    for reply in [past, body_past, other] {
+    for reply in [past, body_past, other, status, content_type] {
         fs::write(scratch.0.join("reply"), reply).unwrap();
-        steps.push(got(&served, &window, &[]));
+        let (head, body) = served.exchange("GET", &window, &[]);
+        assert!(!head.contains("X-Injected"), "{head}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let status = head.lines().next().unwrap();
+        steps.push(format!("GET {window}\n{status}\n{}", body["error"]));
     }
     drop(driver);
     check(
@@ -3545,8 +3554,26 @@ fn view_answers_502_for_a_reply_it_cant_read() {
             "linking to controller `alice` failed: its answer's body is of 268435457 bytes: expected 256 MiB at most"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
-            "linking to controller `alice` failed: the answer is no frame that `pumpkin controller serve` sends: it is neither an answer to the request nor a refusal: expected its frames alone on the standard output there, which a shell's startup file may write to""#]],
+            "linking to controller `alice` failed: the answer is no frame that `pumpkin controller serve` sends: it is neither an answer to the request nor a refusal: expected its frames alone on the standard output there, which a shell's startup file may write to"
+            GET /api/runs/<ended>/log?at=0
+            HTTP/1.1 502 Bad Gateway
+            "linking to controller `alice` failed: its view answered with the status `200 OK\\r\\nX-Injected: 1`, which no view of this build sends: expected one such as `200 OK`"
+            GET /api/runs/<ended>/log?at=0
+            HTTP/1.1 502 Bad Gateway
+            "linking to controller `alice` failed: its view answered with the type `application/json; charset=utf-8\\r\\nX-Injected: 1`, which no view of this build sends: expected one such as `application/json; charset=utf-8`""#]],
     );
+}
+
+/// The frames of a view's reply of `status` and `content_type`, whose body is `{}`.
+fn viewed_reply(status: &str, content_type: &str) -> Vec<u8> {
+    let answer = json!({
+        "type": "viewed", "status": status, "content_type": content_type, "deflated": false,
+        "body_bytes": 2,
+    });
+    let mut reply = Vec::new();
+    schema::frame::write(&mut reply, &answer, &[]).unwrap();
+    schema::frame::write(&mut reply, &json!(null), b"{}").unwrap();
+    reply
 }
 
 #[test]
