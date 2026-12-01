@@ -9,7 +9,7 @@ use std::path::Path;
 use schema::ir::{Image, Sha256Digest};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use stdx::Context as _;
+use stdx::{Context as _, WaitError};
 
 use crate::build::in_scratch;
 use crate::{Engine, Platform, docker, fix_reported};
@@ -32,22 +32,28 @@ impl Engine {
     /// holds copies of the static programs `binaries` alone, each by its path in the image and
     /// the file it copies, owned by root, mode 0755: one layer, no time or command, so the same
     /// files give the same image wherever it is loaded. A file of 8 GiB or more is refused.
-    pub fn load_sandboxd(&self, binaries: &[(&str, &Path)]) -> Result<Image, String> {
+    /// Checks `interrupted` while taking a publish slot.
+    pub fn load_sandboxd(
+        &self,
+        binaries: &[(&str, &Path)],
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Image, WaitError> {
         let mut read = Vec::new();
         for &(in_image, path) in binaries {
             read.push((in_image, fs::read(path).context(path.display())?));
         }
         let (archive, image) = archive(&read, &Platform::sandboxd())?;
         let context = &self.report.context;
-        let _slot = self.publishing()?;
+        let _slot = self.publishing(interrupted)?;
         in_scratch(&self.dir, "load", |scratch| {
             let file = scratch.join("image.tar");
             fs::write(&file, &archive).context(file.display())?;
             let load = ["load", "--quiet", "--input"].map(OsStr::new);
             let load = load.into_iter().chain([file.as_os_str()]);
             docker(context, load).map_err(|error| fix_reported(&error))?;
-            Ok(image)
-        })
+            Ok(())
+        })?;
+        Ok(image)
     }
 }
 

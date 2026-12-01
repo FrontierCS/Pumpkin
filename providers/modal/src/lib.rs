@@ -30,7 +30,8 @@ use aws::{Cli, Region, Repository, RepositoryName, RoleArn};
 use engine::{Platform, Pusher};
 use provider::{
     Assets, Console, Create, Creator, ImageRef, Listed, ListenDials, Listened, Listens, Meeting,
-    Provider, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
+    Undeleted,
 };
 use schema::ir::{self, GpuModel, Image, Name};
 use schema::sandbox::SANDBOXD_PATH;
@@ -364,8 +365,12 @@ impl Provider for Modal<'_> {
     /// without its entrypoint. Its reference is its id in Modal and the digest, `im-…@sha256:…`.
     /// It fails if the engine lacks the image or has it for another platform, or if Modal can't
     /// import it, as one its role may not pull.
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
-        let imported = self.import(&self.push(&[image])?, None)?;
+    fn publish_image(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError> {
+        let imported = self.import(&self.push(&[image], interrupted)?, None)?;
         let [imported] = <[String; 1]>::try_from(imported).map_err(|imported| {
             format!(
                 "the Modal helper's `import` answered {} ids for one image: expected its id",
@@ -375,8 +380,12 @@ impl Provider for Modal<'_> {
         Ok(images::reference(&imported, image))
     }
 
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String> {
-        sandboxes::publish_sandboxd(path)
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
+        sandboxes::publish_sandboxd(path).map_err(PublishError::from)
     }
 
     // A sandbox's only way in is its tunnel, where the gateway dials it.
@@ -397,13 +406,23 @@ impl Modal<'_> {
     /// Pushes each of `images`, which are distinct, to the repository, unless held there. Returns
     /// their references there, by their digests, in their order. Fails if the engine lacks one of
     /// them, or has one for another platform, before it pushes any.
-    fn push(&self, images: &[&Image]) -> Result<Vec<String>, String> {
+    fn push(
+        &self,
+        images: &[&Image],
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Vec<String>, PublishError> {
         // Modal runs `sandboxd`'s platform alone.
         let runs = "Modal runs sandboxes on";
         for image in images {
-            (self.pusher.engine()).check_platform(image, &Platform::sandboxd(), runs)?;
+            (self.pusher.engine()).check_platform(
+                image,
+                &Platform::sandboxd(),
+                runs,
+                interrupted,
+            )?;
         }
-        self.cli.publish(&self.pusher, &self.repository, images)?;
+        self.cli
+            .publish(&self.pusher, &self.repository, images, interrupted)?;
         let references = images.iter().map(|image| self.repository.reference(image));
         Ok(references.collect())
     }
@@ -451,10 +470,12 @@ impl Listens for Modal<'_> {
         &self,
         images: &[Image],
         sandboxd: &SandboxdRef,
-    ) -> Result<Vec<ImageRef>, String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Vec<ImageRef>, PublishError> {
         let sandboxd = Sandboxd::published(sandboxd, vec![SANDBOXD_PATH])?;
         let batch = Batch::of(images);
-        let pushed = self.push(&batch.distinct().collect::<Vec<_>>())?;
-        batch.references(self.import(&pushed, Some(sandboxd))?)
+        let pushed = self.push(&batch.distinct().collect::<Vec<_>>(), interrupted)?;
+        let imported = self.import(&pushed, Some(sandboxd))?;
+        batch.references(imported).map_err(PublishError::from)
     }
 }

@@ -792,7 +792,7 @@ fn take_slot(dir: &Path, id: &RunTag, sent: &Path) -> Result<Slot, String> {
     let count = slots_count();
     let marked = sent.join(WAITING);
     let mut waiting = None;
-    let slot = stdx::slots::take(dir, count, id.as_str(), |holders| {
+    let slot = stdx::slots::take(dir, count, id.as_str(), &|| false, |holders| {
         waiting = Some(Instant::now());
         File::create(&marked).context(marked.display())?;
         say(format_args!(
@@ -800,7 +800,8 @@ fn take_slot(dir: &Path, id: &RunTag, sent: &Path) -> Result<Slot, String> {
             holders.join(", ")
         ));
         Ok(())
-    })?;
+    })
+    .map_err(|error| error.to_string())?;
     if let Some(since) = waiting {
         fs::remove_file(&marked).context(marked.display())?;
         let waited = since.elapsed().as_secs();

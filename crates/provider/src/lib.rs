@@ -14,7 +14,13 @@ pub use values::{
     Undeleted, UnixTime,
 };
 
+mod assets;
 mod values;
+
+pub use assets::lock_asset;
+/// A publish returns [`PublishError::Interrupted`] when its caller asks to stop while it waits
+/// for an engine slot or an asset lock.
+pub use stdx::WaitError as PublishError;
 
 /// What a sweep of a run's sandboxes needs of a provider: to list and delete them.
 ///
@@ -70,11 +76,19 @@ pub trait Provider: Sweep + Send + Sync {
     }
 
     /// Publishes `image`, a role's, so that this provider's sandboxes can run it.
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String>;
+    fn publish_image(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError>;
 
     /// Publishes the static `sandboxd` binary at `path`, which a role's user can execute, so that
     /// this provider's sandboxes can run it.
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String>;
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError>;
 
     /// How its sandboxes meet the gateway, with the create that takes what each is given to.
     fn meeting(&self) -> Meeting<'_>;
@@ -110,7 +124,8 @@ pub trait Listens: Creator<ListenDials, Listened> {
         &self,
         images: &[Image],
         sandboxd: &SandboxdRef,
-    ) -> Result<Vec<ImageRef>, String>;
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Vec<ImageRef>, PublishError>;
 }
 
 /// What a provider whose sandboxes hold assets ([`Create::assets`]) gives from
@@ -124,13 +139,15 @@ pub trait Assets: Sync {
     /// them. It keeps them only if the bytes at each file's URL have the file's size and SHA-256.
     /// Otherwise it fails, naming the first file that didn't. It then keeps none of the files. A
     /// sandbox that it makes to fetch them carries `run`'s tag, so that `run`'s
-    /// [`list`](Sweep::list) finds one left behind.
+    /// [`list`](Sweep::list) finds one left behind. While waiting for another run to publish,
+    /// it returns [`PublishError::Interrupted`] if `interrupted` becomes true.
     fn publish_asset(
         &self,
         run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
-    ) -> Result<PublishedAsset, String>;
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<PublishedAsset, PublishError>;
 }
 
 /// Whether a hello over a private network ([`Meeting::Private`]) is from the sandbox that a create

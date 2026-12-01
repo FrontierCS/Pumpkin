@@ -3,7 +3,7 @@
 use std::fmt::Display;
 use std::sync::LockResult;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{io, panic, thread};
+use std::{fmt, io, panic, thread};
 
 pub mod env;
 pub mod net;
@@ -27,6 +27,29 @@ pub trait Context<T> {
 impl<T, E: Display> Context<T> for Result<T, E> {
     fn context(self, context: impl Display) -> Result<T, String> {
         self.map_err(|error| format!("{context}: {error}"))
+    }
+}
+
+/// Why an operation that can be interrupted while waiting did not finish.
+#[derive(Debug)]
+pub enum WaitError {
+    /// The caller asked to stop waiting.
+    Interrupted,
+    Failed(String),
+}
+
+impl From<String> for WaitError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl Display for WaitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Interrupted => f.write_str("wait interrupted"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
     }
 }
 

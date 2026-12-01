@@ -151,8 +151,12 @@ impl Fixture {
     ) -> Result<(Create, SocketDial, Registration), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
         let (dial, registration) = self.sockets.issue(&name).unwrap();
-        let image = provider().publish_image(image)?;
-        let sandboxd = provider().publish_sandboxd(sandboxd)?;
+        let image = provider()
+            .publish_image(image, &|| false)
+            .map_err(|error| error.to_string())?;
+        let sandboxd = provider()
+            .publish_sandboxd(sandboxd, &|| false)
+            .map_err(|error| error.to_string())?;
         // The provider's one class.
         let class = provider().ready().classes.keys().next().unwrap().clone();
         let by = from_now(declared_startup());
@@ -214,6 +218,29 @@ fn reached() -> &'static Result<Engine, String> {
         let context = ContextName::try_from(test_support::docker_context())?;
         Engine::connect(context, &engine_dir())
     })
+}
+
+#[test]
+#[ignore = "needs Docker: run cargo xtask live docker"]
+fn interrupted_image_publish() {
+    let dir = TestDir::new();
+    let context = ContextName::try_from(test_support::docker_context()).unwrap();
+    let engine = Engine::connect(context, dir.path()).unwrap();
+    let provider = Docker::connect(&engine, AssetCache::new(&dir.path().join("assets"))).unwrap();
+    let slots = dir.path().join("publish-slots");
+    fs::create_dir_all(&slots).unwrap();
+    let holders: Vec<_> = (0..4)
+        .map(|slot| {
+            let file = fs::File::create(slots.join(slot.to_string())).unwrap();
+            file.lock().unwrap();
+            file
+        })
+        .collect();
+    let image = Image::try_from(format!("sha256:{}", "0".repeat(64))).unwrap();
+    let waiting = std::cell::Cell::new(false);
+    let result = provider.publish_image(&image, &|| waiting.replace(true));
+    assert!(matches!(result, Err(provider::PublishError::Interrupted)));
+    drop(holders);
 }
 
 fn connected() -> &'static Result<Docker<'static>, String> {

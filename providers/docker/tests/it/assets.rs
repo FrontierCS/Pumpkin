@@ -2,6 +2,7 @@
 //! stand-in TLS edge ([`test_support::edge`]). The server behind the edge answers plain HTTP/1.1
 //! `GET`, a documented API that the cache speaks as a client, as `docs/dev/testing.md` allows.
 
+use std::cell::Cell;
 use std::fs::{DirBuilder, Permissions};
 use std::io::{BufReader, Write as _};
 use std::net::TcpStream;
@@ -12,7 +13,7 @@ use std::{fs, thread};
 
 use docker::AssetCache;
 use expect_test::{Expect, expect};
-use provider::{AssetDigest, Assets as _, PublishedAsset, RunTag};
+use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFiles, AssetPath, Sha256Digest};
 use serde_json::json;
 use test_support::asset::{B, CONFIG, SHARD};
@@ -57,17 +58,25 @@ fn digest() -> AssetDigest {
     AssetDigest::from(Sha256Digest::try_from(DIGEST.to_owned()).unwrap())
 }
 
-fn published(dir: &Path, files: &AssetFiles) -> String {
+fn publish(
+    dir: &Path,
+    files: &AssetFiles,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PublishedAsset, PublishError> {
     let cache = AssetCache::trusting(dir, &edge::root());
     let run = RunTag::try_from("run-1".to_owned()).unwrap();
-    match cache.publish_asset(&run, &digest(), files) {
+    cache.publish_asset(&run, &digest(), files, cancelled)
+}
+
+fn published(dir: &Path, files: &AssetFiles) -> String {
+    match publish(dir, files, &|| false) {
         Ok(PublishedAsset { reference, fetched }) => {
             let kept = reference
                 .as_str()
                 .replace(&dir.display().to_string(), "<cache>");
             format!("fetched: {fetched}, at {kept}")
         }
-        Err(error) => error,
+        Err(error) => error.to_string(),
     }
 }
 
@@ -208,6 +217,12 @@ fn fetches_at_once() {
     };
     let first = publishing(held);
     first_asked.recv().unwrap();
+    // Cancel a waiter after its first check while the holder is still serving its request.
+    let waited = Cell::new(false);
+    let waiting = files(free, &[(CONFIG.0, CONFIG.2, 3)]);
+    let stopped = publish(&cache, &waiting, &|| waited.replace(true));
+    assert!(matches!(stopped, Err(PublishError::Interrupted)));
+
     let second = publishing(free);
     // Whether the second waits for the lock by then or takes it later, it finds the entry.
     release.send(()).unwrap();

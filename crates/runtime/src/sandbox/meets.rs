@@ -19,8 +19,8 @@ use provider::{
 use schema::ir::{Companion, CompanionName, Container, Image, Name};
 use schema::sandbox::{OpPayloadLimit, PrivateDial, SocketDial};
 use schema::workflow::{ByProvider, CompanionId, ContainerId, Placed, Placement, RunnerId};
+use stdx::Deadline;
 use stdx::time::Clock as _;
-use stdx::{Context, Deadline};
 
 use super::{Hosting, Looks, Sandboxes, Which};
 use crate::{Clock, Host, Stopped, interruption, log};
@@ -207,14 +207,17 @@ pub(super) fn publish_companions<'p>(
         let declared: Vec<_> = workflow.runner(runner).companions().collect();
         let role = &workflow.sandbox(runner.role()).name;
         let on = &placed.placement(runner.role()).provider;
-        interruption::check()?;
         let images: Vec<Image> = (declared.iter())
             .map(|(_, companion)| companion.image.clone())
             .collect();
-        let references = listens.publish_companion_images(&images, &providers.get(on).sandboxd);
-        let references = references.context(format_args!(
-            "publishing the images of role `{role}`'s companions on provider `{on}` failed"
-        ))?;
+        let references = interruption::publish(
+            |interrupted| {
+                listens.publish_companion_images(&images, &providers.get(on).sandboxd, interrupted)
+            },
+            format_args!(
+                "publishing the images of role `{role}`'s companions on provider `{on}` failed"
+            ),
+        )?;
         if references.len() != declared.len() {
             let miscounted = format!(
                 "provider `{on}` published {} images for role `{role}`'s {} companions: expected \

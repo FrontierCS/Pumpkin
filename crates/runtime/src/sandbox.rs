@@ -339,9 +339,6 @@ impl<'p> Published<'p> {
     ) -> Result<(Self, Vec<log::AssetPublished>), Stopped> {
         let workflow = placed.workflow();
         let providers = placed.by_provider(|name| {
-            // Each publish is a provider call that a stop doesn't cut short, and one may take
-            // minutes, as a push does; so a signal is heeded before each, not after them all.
-            interruption::check()?;
             let provider = *providers.get(name);
             let meets = match provider.meeting() {
                 Meeting::Local(creator) => Meets::Sockets(creator),
@@ -356,10 +353,10 @@ impl<'p> Published<'p> {
                 }
                 Meeting::Listen(listens) => Meets::Dials(listens, dialer),
             };
-            let published = provider.publish_sandboxd(sandboxd);
-            let sandboxd = published.context(format_args!(
-                "publishing `sandboxd` on provider `{name}` failed"
-            ))?;
+            let sandboxd = interruption::publish(
+                |interrupted| provider.publish_sandboxd(sandboxd, interrupted),
+                format_args!("publishing `sandboxd` on provider `{name}` failed"),
+            )?;
             Ok::<_, Stopped>(Hosting {
                 provider,
                 sandboxd,
@@ -375,12 +372,14 @@ impl<'p> Published<'p> {
             match published.entry((on, sandbox.image.clone())) {
                 Entry::Occupied(entry) => Ok(entry.get().clone()),
                 Entry::Vacant(entry) => {
-                    interruption::check()?;
-                    let image = providers.get(on).provider.publish_image(&entry.key().1);
-                    let image = image.context(format_args!(
-                        "publishing role `{}`'s image on provider `{on}` failed",
-                        sandbox.name
-                    ))?;
+                    let provider = providers.get(on).provider;
+                    let image = interruption::publish(
+                        |interrupted| provider.publish_image(&entry.key().1, interrupted),
+                        format_args!(
+                            "publishing role `{}`'s image on provider `{on}` failed",
+                            sandbox.name
+                        ),
+                    )?;
                     Ok::<_, Stopped>(entry.insert(image).clone())
                 }
             }

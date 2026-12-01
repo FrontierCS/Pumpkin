@@ -28,8 +28,8 @@ use aws::{Bound, Cli, Region, Repository, RepositoryName, RoleArn};
 use engine::{Platform, Pusher};
 use identity::Documents;
 use provider::{
-    Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider, Ready,
-    Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
+    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
 };
 use schema::ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
@@ -351,12 +351,16 @@ impl Provider for Ec2<'_> {
     /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: the engine must have it,
     /// as the digest of a manifest for the instances' platform, which is checked before any call
     /// to AWS; and it is named as it is in the roles' repository ([`aws::Repository::reference`]).
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
+    fn publish_image(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError> {
         // The instances', whose AMIs are all for `sandboxd`'s architecture, as the envelope has it.
         let runs = "the envelope's instances run";
-        (self.pusher.engine()).check_platform(image, &Platform::sandboxd(), runs)?;
+        (self.pusher.engine()).check_platform(image, &Platform::sandboxd(), runs, interrupted)?;
         let (cli, repository) = (&self.reached.cli, &self.repositories.roles);
-        cli.publish(&self.pusher, repository, &[image])?;
+        cli.publish(&self.pusher, repository, &[image], interrupted)?;
         Ok(ImageRef::from(repository.reference(image)))
     }
 
@@ -364,12 +368,16 @@ impl Provider for Ec2<'_> {
     /// the static `ec2-boot` beside it, as `cargo xtask sandboxd` builds them: in the image that
     /// the engine loads ([`engine::Engine::load_sandboxd`]), which the same pair always gives,
     /// named as it is in `sandboxd`'s repository ([`aws::Repository::reference`]).
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String> {
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
         let boot = path.with_file_name("ec2-boot");
         let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
-        let image = self.pusher.engine().load_sandboxd(&binaries)?;
+        let image = self.pusher.engine().load_sandboxd(&binaries, interrupted)?;
         let (cli, repository) = (&self.reached.cli, &self.repositories.sandboxd);
-        cli.publish(&self.pusher, repository, &[&image])?;
+        cli.publish(&self.pusher, repository, &[&image], interrupted)?;
         Ok(SandboxdRef::from(repository.reference(&image)))
     }
 
