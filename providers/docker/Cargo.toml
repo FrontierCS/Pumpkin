@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 engine = { path = "../../crates/engine" }
+placement = { path = "../../crates/placement" }
 provider = { path = "../../crates/provider" }
 schema = { path = "../../crates/schema" }
 stdx = { path = "../../crates/stdx" }

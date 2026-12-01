@@ -405,105 +405,120 @@ fn comments_only(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A checked task's root, each path below it that checking it reached, which is all that
-/// building it reads, and its workflow.
 pub(crate) struct Reach {
     pub(crate) root: PathBuf,
     pub(crate) paths: BTreeSet<String>,
     pub(crate) workflow: Workflow,
 }
 
-/// What checking `entry`'s task with `args` reaches. The outcome is as `checked`'s.
+/// Collects the paths a controller needs to reproduce the task's workspace.
 pub(crate) fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, String> {
-    checked(entry, args, |Task { root, workflow, .. }| {
-        Ok(Ok(Reach {
-            root: root.dir.clone(),
-            paths: root.reached.clone(),
-            workflow,
-        }))
-    })
+    checked(
+        entry,
+        args,
+        |Task {
+             images: TaskImages { root, .. },
+             workflow,
+             ..
+         }| {
+            Ok(Ok(Reach {
+                root: root.dir.clone(),
+                paths: root.reached.clone(),
+                workflow,
+            }))
+        },
+    )
 }
 
-/// What [`check`] found of a task that evaluated and checked.
 pub(crate) struct Checked {
-    /// What the lint found.
     pub(crate) lint: Result<(), Problems>,
-    /// What the check of the workflow's model routes found.
-    pub(crate) models: Result<(), String>,
+    pub(crate) workflow: Workflow,
+    pub(crate) source_map: SourceMap,
 }
 
-/// Checks the task as `checked` does, then lints each of its files but the library's, by
-/// `formatter`, and checks its workflow's model routes by `models`.
+/// Returns the workflow even when lint finds problems so the caller can also report
+/// configuration errors.
 pub(crate) fn check(
     entry: &Entry,
     args: &Args,
     formatter: &Formatter,
-    models: impl FnOnce(&Workflow) -> Result<(), String> + Send,
 ) -> Result<Result<Checked, Problems>, String> {
-    checked(entry, args, |Task { plan, workflow, .. }| {
-        let lint = plan.lint(|label, text| {
-            // The standard library is checked with this `pumpkin`, and no task can change it.
-            if label.root() == lang::Root::Library {
-                return Ok(Vec::new());
-            }
-            let linted = formatter.lint(text);
-            linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
-        })?;
-        let models = models(&workflow);
-        Ok(Ok(Checked { lint, models }))
-    })
+    checked(
+        entry,
+        args,
+        |Task {
+             images: TaskImages { plan, .. },
+             workflow,
+             source_map,
+         }| {
+            let lint = plan.lint(|label, text| {
+                // The standard library is checked with this `pumpkin`, and no task can change it.
+                if label.root() == lang::Root::Library {
+                    return Ok(Vec::new());
+                }
+                let linted = formatter.lint(text);
+                linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
+            })?;
+            Ok(Ok(Checked {
+                lint,
+                workflow,
+                source_map,
+            }))
+        },
+    )
 }
 
-/// An [`engine::Admit`] that is told when a build ends while others are still running.
 pub(crate) trait Admission: engine::Admit {
+    /// Called when one image build finishes while others are still running.
     fn ended(&mut self, engine: &Engine);
+    /// Called once all images are ready, including those found in the cache.
+    fn built(&mut self, engine: &Engine, tags: &Tags) -> Result<(), String>;
 }
 
 impl Admission for () {
     fn ended(&mut self, _: &Engine) {}
+    fn built(&mut self, _: &Engine, _: &Tags) -> Result<(), String> {
+        Ok(())
+    }
 }
 
-/// The tag of each image that a task's build made.
+/// An engine tag for each image the task built or found in the cache.
 pub(crate) type Tags = BTreeMap<Image, String>;
 
-/// A task that evaluated and checked, whose files are those of the root that `checked` read.
 pub(crate) struct Task<'r> {
+    pub(crate) workflow: Workflow,
+    pub(crate) source_map: SourceMap,
+    pub(crate) images: TaskImages<'r>,
+}
+
+pub(crate) struct TaskImages<'r> {
     root: &'r mut Root,
     plan: Plan,
-    workflow: Workflow,
-    source_map: SourceMap,
-    /// What the evaluation read, from which each of the workflow's bodies is evaluated.
     sources: Sources,
 }
 
-impl Task<'_> {
-    pub(crate) fn workflow(&self) -> &Workflow {
-        &self.workflow
-    }
-
-    /// Where the task's source wrote each value of its workflow's IR.
-    pub(crate) fn source_map(&self) -> &SourceMap {
-        &self.source_map
-    }
-
-    /// Builds the task's images on `engine`, each build as `admission` admits it, and gives the
-    /// workflow with its images built, the tag of each, the sources of its bodies, and where the
-    /// source wrote each value of the workflow's IR.
+impl TaskImages<'_> {
+    /// Keeps the role assignments made before the build. Fails if the built workflow's
+    /// placement requirements changed.
     pub(crate) fn build(
         self,
+        placed: placement::Placed,
         engine: &Engine,
         admission: &mut (dyn Admission + Send),
-    ) -> Result<(Workflow, Tags, Sources, SourceMap), Problems> {
+    ) -> Result<Result<(placement::Placed, Sources), Problems>, String> {
         let Self {
             root,
             plan,
-            workflow: _,
-            source_map,
             sources,
         } = self;
         let mut builds = Builds::new(admission);
-        let built = plan.build(jobs(), |ready| builds.step(&*root, engine, ready))?;
-        Ok((built, builds.tags, sources, source_map))
+        let workflow = match plan.build(jobs(), |ready| builds.step(&*root, engine, ready)) {
+            Ok(built) => built,
+            Err(problems) => return Ok(Err(problems)),
+        };
+        let placed = placed.with_built_workflow(workflow)?;
+        builds.admission.built(engine, &builds.tags)?;
+        Ok(Ok((placed, sources)))
     }
 }
 
@@ -604,11 +619,13 @@ pub(crate) fn checked<T: Send>(
             };
         match bodies::check(&workflow, sources, args) {
             Ok(sources) => then(Task {
-                root: &mut root,
-                plan,
                 workflow,
                 source_map,
-                sources,
+                images: TaskImages {
+                    root: &mut root,
+                    plan,
+                    sources,
+                },
             }),
             Err(problems) => Ok(Err(problems)),
         }

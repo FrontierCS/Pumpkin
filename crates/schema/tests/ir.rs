@@ -9,8 +9,7 @@
     reason = "a test helper fails the test that calls it"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::collections::BTreeMap;
 
 use expect_test::{Expect, expect};
 use schema::sandbox::op::{
@@ -23,21 +22,13 @@ use schema::sandbox::{
     command_env, command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs,
     read_hello, read_route, route,
 };
-use schema::workflow::{Class, Offers, Part, Placement, UsdPerHour, Workflow};
+use schema::workflow::{UsdPerHour, Workflow};
 use schema::{ec2_boot, frame, ir};
 use serde_json::{Value, json};
 use test_support::workflow;
+use test_support::workflows::{accompanied, asset_file, companion, fixture_with, holding, leasing};
 
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-/// [`workflow`] with `value` set at `pointer`, whose parent is an object.
-fn fixture_with(pointer: &str, value: Value) -> Value {
-    let mut ir = workflow();
-    let (parent, key) = pointer.rsplit_once('/').unwrap();
-    let parent = ir.pointer_mut(parent).unwrap().as_object_mut().unwrap();
-    parent.insert(key.to_owned(), value);
-    ir
-}
 
 /// Checks what becomes of each case against `expect`, a line each.
 fn check<C: Case>(cases: impl IntoIterator<Item = C>, expect: &Expect) {
@@ -78,155 +69,6 @@ impl Case for Result<ir::Workflow, serde_json::Error> {
         }
     }
 }
-
-/// An IR placed on [`offered`]: each role, where it is placed, with its class's startup, or why
-/// the IR fails to parse or be placed.
-struct Placing(Value);
-
-impl Case for Placing {
-    fn outcome(self) -> String {
-        let ir = serde_json::from_value::<ir::Workflow>(self.0).unwrap();
-        let offered = offered();
-        let placed = Workflow::parse(&ir)
-            .and_then(|workflow| workflow.place(offered, |classes| classes))
-            .map_err(|errors| errors.to_string());
-        let (placed, providers) = match placed {
-            Ok(placed) => placed,
-            Err(error) => return error,
-        };
-        let roles = placed.workflow().roles().map(|(role, sandbox)| {
-            let name = &sandbox.name;
-            let Placement {
-                provider,
-                class,
-                declared: _,
-            } = placed.placement(role);
-            let startup = placed.startup(role);
-            format!("{name}, on `{provider}` in `{class}`, whose starts take at most {startup:?}")
-        });
-        let providers = providers
-            .iter()
-            .map(|(provider, _)| format!("`{provider}`"));
-        let roles = roles.collect::<Vec<String>>().join("; ");
-        format!(
-            "{roles}; providers {}",
-            providers.collect::<Vec<_>>().join(", ")
-        )
-    }
-}
-
-/// The trainer, needing what the case gives, placed on [`offered`] beside roles that fit
-/// its smallest class: where it is placed, or why it can't be.
-struct Needing(Value);
-
-impl Case for Needing {
-    fn outcome(self) -> String {
-        let mut ir = workflow();
-        ir["roles"][1]["needs"] = self.0.clone();
-        let ir = serde_json::from_value::<ir::Workflow>(ir).unwrap();
-        let offered = offered();
-        let placed = Workflow::parse(&ir)
-            .unwrap()
-            .place(offered, |classes| classes);
-        let at = match placed {
-            Ok((placed, _)) => {
-                let (trainer, _) = placed.workflow().roles().nth(1).unwrap();
-                let placement = placed.placement(trainer);
-                format!("`{}` `{}`", placement.provider, placement.class)
-            }
-            Err(errors) => errors.to_string(),
-        };
-        format!("{}: {at}", self.0)
-    }
-}
-
-/// The trainer, needing what the case gives, refused by [`offered`]: each error, at `task.star`,
-/// with each part of it marked as [`schema::workflow::ParseError::styled`] gives it.
-struct Styled(Value);
-
-impl Case for Styled {
-    fn outcome(self) -> String {
-        let mut ir = workflow();
-        ir["roles"][1]["needs"] = self.0;
-        let ir = serde_json::from_value::<ir::Workflow>(ir).unwrap();
-        let placed = Workflow::parse(&ir)
-            .unwrap()
-            .place(offered(), |classes| classes);
-        let errors = placed
-            .err()
-            .unwrap()
-            .in_source(|at| format!("task.star (at {at})"));
-        let marked = |part: Part, text: &str| format!("<{part:?}>{text}</{part:?}>");
-        let styled = errors.as_slice().iter().map(|error| error.styled(marked));
-        styled.collect::<Vec<String>>().join("\n")
-    }
-}
-
-/// The classes that two providers offer, as an EC2 envelope and a Modal workspace might: on
-/// `aws`, `judge`, `agent` and `judge_memory`, the last two alike, `judge_60`, and `ice_lake`,
-/// which states its CPU's model; and on `gpus`, `h100` and `h100_4`, with GPUs and companions.
-fn offered() -> BTreeMap<ir::Name, BTreeMap<ir::Name, Class>> {
-    let name = valid::<ir::Name>;
-    let flags = |flags: &[&str]| flags.iter().map(|flag| valid(flag)).collect();
-    let offers = |cpus: u64, memory_gib: u64| Offers {
-        cpu_millis: NonZeroU64::new(cpus * 1000).unwrap(),
-        memory_bytes: NonZeroU64::new(memory_gib << 30).unwrap(),
-        gpu: None,
-        cpu_features: flags(&["avx2", "sse4_2"]),
-        cpu_model: None,
-        companions: false,
-        assets: false,
-    };
-    let h100 = |count, cpus, memory_gib| {
-        let model = valid("NVIDIA H100 80GB HBM3");
-        let count = NonZeroU32::new(count).unwrap();
-        Offers {
-            gpu: Some(ir::Gpu { count, model }),
-            cpu_features: BTreeSet::new(),
-            companions: true,
-            ..offers(cpus, memory_gib)
-        }
-    };
-    let class = |provider: &str, class: &str, offers, startup_seconds| {
-        let declared = Class {
-            offers,
-            startup_seconds: NonZeroU64::new(startup_seconds).unwrap(),
-            usd_per_hour: None,
-        };
-        (name(provider), name(class), declared)
-    };
-    let avx512 = flags(&["avx2", "avx512f", "sse4_2"]);
-    let ice_lake = Offers {
-        cpu_features: avx512.clone(),
-        cpu_model: Some(valid(XEON)),
-        ..offers(4, 16)
-    };
-    let classes = [
-        class("aws", "judge", offers(8, 16), 60),
-        class("aws", "agent", offers(8, 64), 30),
-        class("aws", "judge_memory", offers(8, 64), 60),
-        class(
-            "aws",
-            "judge_60",
-            Offers {
-                cpu_features: avx512,
-                ..offers(64, 128)
-            },
-            60,
-        ),
-        class("aws", "ice_lake", ice_lake, 60),
-        class("gpus", "h100", h100(1, 8, 64), 600),
-        class("gpus", "h100_4", h100(4, 32, 256), 600),
-    ];
-    let mut offered: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
-    for (provider, class, declared) in classes {
-        offered.entry(provider).or_default().insert(class, declared);
-    }
-    offered
-}
-
-/// The CPU model that [`offered`]'s `ice_lake` states.
-const XEON: &str = "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz";
 
 /// An op's reply as JSON, which reads as the reply shown and writes back as itself, or fails to
 /// read.
@@ -344,172 +186,6 @@ impl Case for CommandEnv {
         let runs = serde_json::to_string(&command_env(&env)).unwrap();
         format!("{} runs as {runs}", self.0)
     }
-}
-
-#[test]
-#[expect(clippy::too_many_lines, reason = "most of it is the snapshots")]
-fn placement() {
-    let gib = |gib: u64| gib << 30;
-    let h100 = |count: u32| json!({ "count": count, "model": "NVIDIA H100 80GB HBM3" });
-    let small = |more: Value| {
-        let mut needs = json!({ "cpu_millis": 2000, "memory_bytes": gib(2) });
-        needs
-            .as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        Needing(needs)
-    };
-    check(
-        [
-            small(json!({})),
-            small(json!({ "cpu_millis": 8000, "memory_bytes": gib(16) })),
-            small(json!({ "cpu_millis": 8001 })),
-            small(json!({ "cpu_millis": 60_000, "memory_bytes": gib(100) })),
-            small(json!({ "memory_bytes": gib(32) })),
-            small(json!({ "cpu_features": ["avx512f"] })),
-            small(json!({ "cpu_model": XEON })),
-            small(json!({ "gpu": h100(1) })),
-            small(json!({ "gpu": h100(4), "cpu_millis": 16_000, "memory_bytes": gib(128) })),
-        ],
-        &expect![[r#"
-            {"cpu_millis":2000,"memory_bytes":2147483648}: `aws` `judge`
-            {"cpu_millis":8000,"memory_bytes":17179869184}: `aws` `judge`
-            {"cpu_millis":8001,"memory_bytes":2147483648}: `aws` `judge_60`
-            {"cpu_millis":60000,"memory_bytes":107374182400}: `aws` `judge_60`
-            {"cpu_millis":2000,"memory_bytes":34359738368}: `aws` `agent`
-            {"cpu_features":["avx512f"],"cpu_millis":2000,"memory_bytes":2147483648}: `aws` `judge_60`
-            {"cpu_millis":2000,"cpu_model":"Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz","memory_bytes":2147483648}: `aws` `ice_lake`
-            {"cpu_millis":2000,"gpu":{"count":1,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":2147483648}: `gpus` `h100`
-            {"cpu_millis":16000,"gpu":{"count":4,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":137438953472}: `gpus` `h100_4`"#]],
-    );
-    check(
-        [
-            small(json!({ "cpu_millis": 128_000 })),
-            small(json!({ "memory_bytes": gib(512) })),
-            small(json!({ "cpu_features": ["amx_tile", "avx512f"] })),
-            small(json!({ "cpu_model": XEON, "cpu_millis": 8000 })),
-            small(json!({ "cpu_model": "AMD EPYC 7R13 Processor" })),
-            small(json!({ "gpu": h100(2) })),
-        ],
-        &expect![[r#"
-            {"cpu_millis":128000,"memory_bytes":2147483648}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 128 CPUs, 2.0 GiB
-              = `aws/agent`: 8 CPUs
-              = `aws/ice_lake`: 4 CPUs, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: 8 CPUs
-              = `aws/judge_60`: 64 CPUs
-              = `aws/judge_memory`: 8 CPUs
-              = `gpus/h100`: 8 CPUs, 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = `gpus/h100_4`: 32 CPUs, 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = help: add a class with at least 128 CPUs and 2.0 GiB,
-                      or lower the role's `cpu_millis` to 64000, which `aws/judge_60` offers
-            {"cpu_millis":2000,"memory_bytes":549755813888}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 2 CPUs, 512.0 GiB
-              = `aws/agent`: 64.0 GiB
-              = `aws/ice_lake`: 16.0 GiB, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: 16.0 GiB
-              = `aws/judge_60`: 128.0 GiB
-              = `aws/judge_memory`: 64.0 GiB
-              = `gpus/h100`: 64.0 GiB, 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = `gpus/h100_4`: 256.0 GiB, 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = help: add a class with at least 2 CPUs and 512.0 GiB,
-                      or lower the role's `memory_bytes` to 137438953472 (128.0 GiB), which `aws/judge_60` offers
-            {"cpu_features":["amx_tile","avx512f"],"cpu_millis":2000,"memory_bytes":2147483648}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 2 CPUs, 2.0 GiB, the CPU flags `amx_tile`, `avx512f`
-              = `aws/agent`: without `amx_tile`, `avx512f`
-              = `aws/ice_lake`: without `amx_tile`, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: without `amx_tile`, `avx512f`
-              = `aws/judge_60`: without `amx_tile`
-              = `aws/judge_memory`: without `amx_tile`, `avx512f`
-              = `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it), without `amx_tile`, `avx512f`
-              = `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it), without `amx_tile`, `avx512f`
-              = help: add a class with the CPU flags `amx_tile`, `avx512f`, and at least 2 CPUs and 2.0 GiB
-            {"cpu_millis":8000,"cpu_model":"Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz","memory_bytes":2147483648}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 8 CPUs, 2.0 GiB, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz`
-              = `aws/agent`: no stated CPU model
-              = `aws/ice_lake`: 4 CPUs
-              = `aws/judge`: no stated CPU model
-              = `aws/judge_60`: no stated CPU model
-              = `aws/judge_memory`: no stated CPU model
-              = `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it), no stated CPU model
-              = `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it), no stated CPU model
-              = help: add a class with CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz`, and at least 8 CPUs and 2.0 GiB,
-                      or lower the role's `cpu_millis` to 4000, which `aws/ice_lake` offers
-            {"cpu_millis":2000,"cpu_model":"AMD EPYC 7R13 Processor","memory_bytes":2147483648}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 2 CPUs, 2.0 GiB, CPU `AMD EPYC 7R13 Processor`
-              = `aws/agent`: no stated CPU model
-              = `aws/ice_lake`: CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz`
-              = `aws/judge`: no stated CPU model
-              = `aws/judge_60`: no stated CPU model
-              = `aws/judge_memory`: no stated CPU model
-              = `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it), no stated CPU model
-              = `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it), no stated CPU model
-              = help: add a class with CPU `AMD EPYC 7R13 Processor`, and at least 2 CPUs and 2.0 GiB,
-                      or change the role's `cpu_model` to `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz`, which `aws/ice_lake` states
-            {"cpu_millis":2000,"gpu":{"count":2,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":2147483648}: error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 2 CPUs, 2.0 GiB, 2 × `NVIDIA H100 80GB HBM3`
-              = `aws/agent`: no GPU
-              = `aws/ice_lake`: no GPU, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: no GPU
-              = `aws/judge_60`: no GPU
-              = `aws/judge_memory`: no GPU
-              = `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3`
-              = `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3`
-              = help: add a class with 2 × `NVIDIA H100 80GB HBM3`, and at least 2 CPUs and 2.0 GiB,
-                      or change the role's `gpu` to 1 × `NVIDIA H100 80GB HBM3`, which `gpus/h100` has,
-                      or change the role's `gpu` to 4 × `NVIDIA H100 80GB HBM3`, which `gpus/h100_4` has"#]],
-    );
-    // Past what any class offers: 8 GPUs, where the most is 4, and one thousandth of a CPU over
-    // the most, 64.
-    let mut unplaced = workflow();
-    unplaced["roles"][0]["needs"]["gpu"] = h100(8);
-    unplaced["roles"][2]["needs"]["cpu_millis"] = json!(64_001);
-    check(
-        [Placing(workflow()), Placing(unplaced)],
-        &expect![[r#"
-            agent, on `aws` in `agent`, whose starts take at most 30s; trainer, on `aws` in `judge`, whose starts take at most 60s; final_judge, on `aws` in `judge`, whose starts take at most 60s; providers `aws`
-            error: role `agent` fits no class of sandbox
-              --> roles[0].needs: 8 CPUs, 32.0 GiB, 8 × `NVIDIA H100 80GB HBM3`
-              = `aws/agent`: no GPU
-              = `aws/ice_lake`: 4 CPUs, 16.0 GiB, no GPU, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: 16.0 GiB, no GPU
-              = `aws/judge_60`: no GPU
-              = `aws/judge_memory`: no GPU
-              = `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3`
-              = `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3`
-              = help: add a class with 8 × `NVIDIA H100 80GB HBM3`, and at least 8 CPUs and 32.0 GiB,
-                      or change the role's `gpu` to 1 × `NVIDIA H100 80GB HBM3`, which `gpus/h100` has,
-                      or change the role's `gpu` to 4 × `NVIDIA H100 80GB HBM3`, which `gpus/h100_4` has
-            error: role `final_judge` fits no class of sandbox
-              --> roles[2].needs: 64.001 CPUs, 2.0 GiB
-              = `aws/agent`: 8 CPUs
-              = `aws/ice_lake`: 4 CPUs, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-              = `aws/judge`: 8 CPUs
-              = `aws/judge_60`: 64 CPUs
-              = `aws/judge_memory`: 8 CPUs
-              = `gpus/h100`: 8 CPUs, 1 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = `gpus/h100_4`: 32 CPUs, 4 × `NVIDIA H100 80GB HBM3` (only for roles that need it)
-              = help: add a class with at least 64.001 CPUs and 2.0 GiB,
-                      or lower the role's `cpu_millis` to 64000, which `aws/judge_60` offers"#]],
-    );
-    check(
-        [Styled(
-            json!({ "cpu_millis": 2000, "memory_bytes": gib(2), "gpu": h100(2) }),
-        )],
-        &expect![[r#"
-        <Error>error:</Error> <Message>role `trainer` fits no class of sandbox</Message>
-          <Margin>--></Margin> task.star (at /roles/1/needs): roles[1].needs: 2 CPUs, 2.0 GiB, 2 × `NVIDIA H100 80GB HBM3`
-          <Margin>=</Margin> `aws/agent`: no GPU
-          <Margin>=</Margin> `aws/ice_lake`: no GPU, CPU `Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz` (only for roles that need it)
-          <Margin>=</Margin> `aws/judge`: no GPU
-          <Margin>=</Margin> `aws/judge_60`: no GPU
-          <Margin>=</Margin> `aws/judge_memory`: no GPU
-          <Margin>=</Margin> `gpus/h100`: 1 × `NVIDIA H100 80GB HBM3`
-          <Margin>=</Margin> `gpus/h100_4`: 4 × `NVIDIA H100 80GB HBM3`
-          <Margin>=</Margin> <Help>help:</Help> add a class with 2 × `NVIDIA H100 80GB HBM3`, and at least 2 CPUs and 2.0 GiB,
-                  or change the role's `gpu` to 1 × `NVIDIA H100 80GB HBM3`, which `gpus/h100` has,
-                  or change the role's `gpu` to 4 × `NVIDIA H100 80GB HBM3`, which `gpus/h100_4` has"#]],
-    );
 }
 
 /// Where the gateway dials a sandbox that listens: a DNS name and a port, which parse, or are
@@ -1362,6 +1038,27 @@ fn header_names() {
 }
 
 #[test]
+fn whole_mib_memory() {
+    let at = "/roles/0/needs/memory_bytes";
+    let read = |bytes| serde_json::from_value(fixture_with(at, json!(bytes))).unwrap();
+    let mut ir: ir::Workflow = read((256_u64 << 20) + 1);
+    ir.roles[2].needs.memory_bytes = std::num::NonZeroU64::MIN;
+    let errors = Workflow::parse(&ir).unwrap_err();
+    expect![[r#"
+        error: `memory_bytes` is 268435457: give a whole number of MiB (a multiple of 1048576 bytes)
+          --> roles[0].needs.memory_bytes
+        error: `memory_bytes` is 1: give a whole number of MiB (a multiple of 1048576 bytes)
+          --> roles[2].needs.memory_bytes"#]]
+    .assert_eq(&errors.to_string());
+    let workflow = Workflow::parse(&read(1 << 20)).unwrap();
+    let agent = workflow.agents().next().unwrap();
+    assert_eq!(
+        workflow.sandbox(agent.id.role()).needs.memory_bytes.mib(),
+        1
+    );
+}
+
+#[test]
 fn needs_values() {
     let needs = "/roles/0/needs";
     let gpu = |count: u32, model: &str| json!({ "count": count, "model": model });
@@ -1370,7 +1067,7 @@ fn needs_values() {
         "memory_bytes": 17_179_869_184_u64,
         "gpu": gpu(1, "NVIDIA H100 80GB HBM3"),
         "cpu_features": ["avx512bw", "avx512dq", "avx512f"],
-        "cpu_model": XEON,
+        "cpu_model": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
     });
     check(
         [
@@ -1484,19 +1181,6 @@ fn agent_files() {
             error: `/workspace/a` is also the path of /roles/0/runtime/agent/dirs/0: put each path once
               --> roles[0].runtime.agent.files[0].path"#]],
     );
-}
-
-fn asset_file(path: &str, digit: char) -> Value {
-    json!({
-        "path": path, "url": format!("https://example.com/{digit}"), "size": 963,
-        "sha256": format!("sha256:{}", digit.to_string().repeat(64)),
-    })
-}
-
-fn holding(path: &str, files: Value) -> Value {
-    let mut asset = json!({ "path": path });
-    asset["files"] = files;
-    fixture_with("/roles/1/assets", json!([asset]))
 }
 
 #[test]
@@ -1650,26 +1334,6 @@ fn grant_forms() {
     );
 }
 
-/// [`workflow`] with a runner, `gpu`, of an image of its own, that the agent leases under grant
-/// `gpu`, before its now function.
-fn leasing() -> Value {
-    let mut ir = workflow();
-    let mut runner = ir["roles"][1].clone();
-    runner["name"] = json!("gpu");
-    runner["image"] = json!(format!("sha256:{}", "3".repeat(64)));
-    runner["runtime"] = json!({ "runner": { "cwd": "/work", "env": ["CUDA=1"] } });
-    ir["roles"].as_array_mut().unwrap().push(runner);
-    let grant = json!({ "name": "gpu", "session": {
-        "runner": "gpu", "instances": 2, "instance_seconds": 900,
-        "cumulative_seconds": 1200, "commands": 32, "transfer_bytes": 1_048_576,
-    } });
-    ir["roles"][0]["runtime"]["agent"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .insert(1, grant);
-    ir
-}
-
 // A now function named `name`, of a body in the entry file.
 fn now(name: &str) -> Value {
     json!({ "name": name, "now": {
@@ -1780,21 +1444,6 @@ fn sandbox_counts() {
     );
 }
 
-/// [`leasing`]'s workflow, its runner `gpu` with `companions`.
-fn accompanied(companions: Value) -> Value {
-    let mut ir = leasing();
-    ir["roles"][3]["runtime"]["runner"]["companions"] = companions;
-    ir
-}
-
-/// A companion named `name`, of the image whose digest repeats `digit`.
-fn companion(name: &str, digit: char) -> Value {
-    json!({
-        "name": name, "image": format!("sha256:{}", digit.to_string().repeat(64)),
-        "user": { "uid": 65532, "gid": 65532 }, "cwd": "/testbed", "env": ["PORT=8001"],
-    })
-}
-
 #[test]
 fn companions() {
     let two = json!([
@@ -1830,181 +1479,6 @@ fn companions() {
             error: `gpu`'s companion `judge` runs target `trainer`'s image, sha256:2222222222222222222222222222222222222222222222222222222222222222: give the companion an image no target has
               --> roles[0].runtime.agent.grants[1].session.runner
             parsed"#]],
-    );
-}
-
-/// [`accompanied`]'s runner with so many companions and the needs given, placed on the classes
-/// offered. It shows where the runner is placed, or why it can't be.
-struct Accompanying {
-    needs: Value,
-    companions: usize,
-    offered: BTreeMap<ir::Name, BTreeMap<ir::Name, Class>>,
-}
-
-impl Case for Accompanying {
-    fn outcome(self) -> String {
-        let companions = (0..self.companions).map(|index| companion(&format!("c{index}"), '4'));
-        let mut ir = accompanied(companions.collect());
-        ir["roles"][3]["needs"] = self.needs.clone();
-        let at = Holding {
-            ir,
-            role: 3,
-            offered: self.offered,
-        }
-        .outcome();
-        format!("{} with {}: {at}", self.needs, self.companions)
-    }
-}
-
-/// [`offered`], and on `modal`, `cpu`: a class without GPUs, of 1 CPU and more memory than
-/// `aws`'s smallest, that holds companions.
-fn with_cpu() -> BTreeMap<ir::Name, BTreeMap<ir::Name, Class>> {
-    let mut offered = offered();
-    let mut cpu = offered[&valid::<ir::Name>("gpus")][&valid::<ir::Name>("h100")].clone();
-    cpu.offers.gpu = None;
-    cpu.offers.cpu_millis = NonZeroU64::new(1000).unwrap();
-    offered.insert(valid("modal"), BTreeMap::from([(valid("cpu"), cpu)]));
-    offered
-}
-
-/// [`offered`], with no class that offers companions.
-fn unoffered() -> BTreeMap<ir::Name, BTreeMap<ir::Name, Class>> {
-    let mut offered = offered();
-    for class in offered.values_mut().flat_map(BTreeMap::values_mut) {
-        class.offers.companions = false;
-    }
-    offered
-}
-
-#[test]
-fn placed_companions() {
-    let needs = |cpu_millis: u64, memory_mib: u64, gpus: u32| {
-        let mut needs = json!({ "cpu_millis": cpu_millis, "memory_bytes": memory_mib << 20 });
-        if gpus > 0 {
-            needs["gpu"] = json!({ "count": gpus, "model": "NVIDIA H100 80GB HBM3" });
-        }
-        needs
-    };
-    let on = |needs: Value, companions: usize| Accompanying {
-        needs,
-        companions,
-        offered: offered(),
-    };
-    let on_cpu = |needs: Value, companions: usize| Accompanying {
-        offered: with_cpu(),
-        ..on(needs, companions)
-    };
-    let on_unoffered = |needs: Value, companions: usize| Accompanying {
-        offered: unoffered(),
-        ..on(needs, companions)
-    };
-    check(
-        [
-            on(needs(500, 1024, 1), 15),
-            on(needs(500, 1024, 0), 1),
-            on_cpu(needs(500, 1024, 0), 1),
-            on_unoffered(needs(500, 1024, 1), 1),
-            Accompanying {
-                offered: BTreeMap::new(),
-                ..on(needs(500, 1024, 1), 1)
-            },
-        ],
-        &expect![[r#"
-            {"cpu_millis":500,"gpu":{"count":1,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":1073741824} with 15: `gpus` `h100`
-            {"cpu_millis":500,"memory_bytes":1073741824} with 1: error: role `gpu` declares companions, and no class that fits its needs offers them
-              --> roles[3].runtime.runner.companions: 1 companion
-              = help: declare none,
-                      or change its needs to fit a class that offers them
-            {"cpu_millis":500,"memory_bytes":1073741824} with 1: `modal` `cpu`
-            {"cpu_millis":500,"gpu":{"count":1,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":1073741824} with 1: error: role `gpu` declares companions, and no class of sandbox offers them
-              --> roles[3].runtime.runner.companions: 1 companion
-              = help: declare none,
-                      or run it where a class offers them
-            {"cpu_millis":500,"gpu":{"count":1,"model":"NVIDIA H100 80GB HBM3"},"memory_bytes":1073741824} with 1: error: role `agent` fits no class of sandbox
-              --> roles[0].needs: 8 CPUs, 32.0 GiB
-              = no class is offered
-              = help: add a class with at least 8 CPUs and 32.0 GiB
-            error: role `trainer` fits no class of sandbox
-              --> roles[1].needs: 8 CPUs, 2.0 GiB
-              = no class is offered
-              = help: add a class with at least 8 CPUs and 2.0 GiB
-            error: role `final_judge` fits no class of sandbox
-              --> roles[2].needs: 8 CPUs, 2.0 GiB
-              = no class is offered
-              = help: add a class with at least 8 CPUs and 2.0 GiB
-            error: role `gpu` fits no class of sandbox
-              --> roles[3].needs: 0.5 CPUs, 1.0 GiB, 1 × `NVIDIA H100 80GB HBM3`
-              = no class is offered
-              = help: add a class with 1 × `NVIDIA H100 80GB HBM3`, and at least 0.5 CPUs and 1.0 GiB"#]],
-    );
-}
-
-struct Holding {
-    ir: Value,
-    role: usize,
-    offered: BTreeMap<ir::Name, BTreeMap<ir::Name, Class>>,
-}
-
-impl Case for Holding {
-    fn outcome(self) -> String {
-        let ir = serde_json::from_value::<ir::Workflow>(self.ir).unwrap();
-        let placed = Workflow::parse(&ir)
-            .unwrap()
-            .place(self.offered, |classes| classes);
-        match placed {
-            Ok((placed, _)) => {
-                let (role, _) = placed.workflow().roles().nth(self.role).unwrap();
-                let placement = placed.placement(role);
-                format!("`{}` `{}`", placement.provider, placement.class)
-            }
-            Err(errors) => errors.to_string(),
-        }
-    }
-}
-
-fn holding_assets(
-    mut offered: BTreeMap<ir::Name, BTreeMap<ir::Name, Class>>,
-    classes: &[(&str, &str)],
-) -> BTreeMap<ir::Name, BTreeMap<ir::Name, Class>> {
-    for (provider, class) in classes {
-        let class = offered
-            .get_mut(&valid::<ir::Name>(provider))
-            .and_then(|classes| classes.get_mut(&valid::<ir::Name>(class)))
-            .unwrap();
-        class.offers.assets = true;
-    }
-    offered
-}
-
-#[test]
-fn placed_assets() {
-    let asset = |path: &str| json!({ "path": path, "files": [asset_file("config.json", 'a')] });
-    let trainer = || holding("/opt/model", json!([asset_file("config.json", 'a')]));
-    let mut runner = accompanied(json!([companion("scheduler", '4')]));
-    runner["roles"][3]["assets"] = json!([asset("/opt/a"), asset("/opt/b")]);
-    runner["roles"][3]["needs"] = json!({ "cpu_millis": 500, "memory_bytes": 1 << 30 });
-    let on = |ir: Value, role: usize, offered| Holding { ir, role, offered };
-    check(
-        [
-            on(trainer(), 1, holding_assets(offered(), &[("aws", "judge")])),
-            on(trainer(), 1, holding_assets(offered(), &[("gpus", "h100")])),
-            on(trainer(), 1, offered()),
-            on(runner, 3, holding_assets(with_cpu(), &[("aws", "judge")])),
-        ],
-        &expect![[r#"
-            `aws` `judge`
-            error: role `trainer` declares assets, and no class that fits its needs holds them
-              --> roles[1].assets: 1 asset at `/opt/model`
-              = help: declare none,
-                      or change its needs to fit a class that holds them
-            error: role `trainer` declares assets, and no class of sandbox holds them
-              --> roles[1].assets: 1 asset at `/opt/model`
-              = help: declare none,
-                      or run it where a class holds them
-            error: role `gpu` declares assets, and no class that fits its needs and holds its companions holds them
-              --> roles[3].assets: 2 assets at `/opt/a`, `/opt/b`
-              = help: declare none,
-                      or change its needs to fit a class that holds them"#]],
     );
 }
 

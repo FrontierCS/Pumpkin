@@ -90,9 +90,6 @@ pub struct Role {
     pub assets: Vec<Asset>,
     /// The user the role's commands run as.
     pub user: User,
-    /// What each of the role's sandboxes needs of the class of sandbox it is created in, which
-    /// placing the workflow finds among those that providers offer
-    /// ([`Workflow::place`](crate::workflow::Workflow::place)).
     pub needs: Needs,
     pub runtime: Runtime,
 }
@@ -105,15 +102,14 @@ pub struct User {
     pub gid: NonZeroU32,
 }
 
-/// What each instance of a role needs of its sandbox: its CPU and memory, and GPUs, a CPU's flags
-/// and a CPU's model, each of which, absent, it doesn't need.
+/// The hardware each sandbox of a role needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Needs {
+pub struct Needs<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
-    /// The memory limit.
-    pub memory_bytes: NonZeroU64,
+    /// Older records may contain any positive byte count. Execution requires whole MiB.
+    pub memory_bytes: M,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<Gpu>,
     /// The flags of the CPU that the role's commands rely on, such as `avx512f`.
@@ -124,9 +120,9 @@ pub struct Needs {
     pub cpu_model: Option<CpuModel>,
 }
 
-impl Needs {
+impl<M: Copy> Needs<M> {
     /// The limits that a provider gives each of the role's sandboxes.
-    pub fn resources(&self) -> Resources {
+    pub fn resources(&self) -> Resources<M> {
         Resources {
             cpu_millis: self.cpu_millis,
             memory_bytes: self.memory_bytes,
@@ -146,10 +142,10 @@ pub struct Gpu {
 /// gives them, and as the agent's `ops` reply says them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Resources {
+pub struct Resources<M = NonZeroU64> {
     /// The CPU limit, in thousandths of a CPU.
     pub cpu_millis: NonZeroU64,
-    pub memory_bytes: NonZeroU64,
+    pub memory_bytes: M,
 }
 
 /// The thousandths of a CPU in a CPU, the unit of a CPU limit ([`Resources::cpu_millis`]).

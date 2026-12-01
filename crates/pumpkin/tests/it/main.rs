@@ -370,18 +370,6 @@ fn check(
 /// drawings, hundreds of lines that bury the command.
 #[track_caller]
 fn assert_svg(path: &str, styled: &str) {
-    compare_svg(path, styled, "");
-}
-
-/// Compares and updates as [`assert_svg`] does, for a test that needs a Docker engine, whose
-/// command to update adds `--docker`.
-#[track_caller]
-fn assert_docker_svg(path: &str, styled: &str) {
-    compare_svg(path, styled, " --docker");
-}
-
-#[track_caller]
-fn compare_svg(path: &str, styled: &str, options: &str) {
     let svg = anstyle_svg::Term::new().render_svg(styled);
     let expect = expect_file![path];
     if std::env::var_os("UPDATE_EXPECT").is_some() || expect.data() == svg {
@@ -393,7 +381,7 @@ fn compare_svg(path: &str, styled: &str, options: &str) {
     let test = thread.name().unwrap_or("<test>");
     panic!(
         "{} differs from what the test drew: to update it, run `cargo xtask update \
-         snapshots{options} --package {} {test}`, and review the diff",
+         snapshots --package {} {test}`, and review the diff",
         file.display(),
         env!("CARGO_PKG_NAME"),
     );

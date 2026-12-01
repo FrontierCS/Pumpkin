@@ -22,12 +22,11 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use core::time::Duration;
 
+use placement::Placed;
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp, TransferEnd};
-use schema::workflow::{
-    AgentId, ContainerId, JobFunctionId, Placed, SessionId, TargetId, Workflow,
-};
+use schema::workflow::{AgentId, ContainerId, JobFunctionId, SessionId, TargetId, Workflow};
 
 mod call;
 mod jobs;

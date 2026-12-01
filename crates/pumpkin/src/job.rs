@@ -113,9 +113,7 @@ const IMDS: &str = "http://169.254.169.254/latest";
 // own.
 const IMDS_SECONDS: u64 = 10;
 
-/// Runs job `job` in its tree, as its unit does. It assembles the job's configuration and prunes.
-/// It builds the task's images under the controller's build slots. Then it runs the task, as the
-/// job's `run` says. Returns the run's exit status.
+/// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = job;
     let home = crate::home("run the job as the controller's user")?;
@@ -138,8 +136,8 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
             path.display()
         ));
     };
-    // Before the build, so that it has room. The records go first, so that the prune then removes
-    // the directory of each run's job whose record went.
+    // The records go first, so that the prune then removes the directory of each run's job whose
+    // record went.
     if let Err(error) = records::collect(&home, &jobs) {
         say(format_args!("the prune of the records failed: {error}"));
     }
@@ -532,13 +530,7 @@ pub(crate) fn ids(dir: &Path) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// Prunes what the jobs in `home` keep on the controller's volume. A job that runs has its
-/// directory in `jobs`.
-///
-/// It removes, in this order, the trees, the installs (`installs::collect`), the store's files
-/// (`store::collect`) and the jobs' directories that `retention` picks. Then, once the volume is
-/// full, it removes the images and the build cache of the engine that the configuration at `config`
-/// names (`collect`). It spares what the jobs hold.
+/// Prunes the controller's volume. Images and build cache are pruned only under disk pressure.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let now = SystemTime::now();
@@ -571,20 +563,19 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
         let dir = home.join(JOBS).join(&job.id);
         fs::remove_dir_all(&dir).context(dir.display())?;
     }
-    // The engine is reached only once there may be something to remove.
     if !disk(home)?.full() {
         return Ok(());
     }
     collect(home, &engine(config)?, jobs)
 }
 
+fn engine(config: &Path) -> Result<Engine, String> {
+    crate::configured_engine(config, crate::Reader::Follower)
+}
+
 /// When job `id` started, or `None` if its id says no time.
 pub(crate) fn started(id: &str) -> Option<SystemTime> {
     runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
-}
-
-fn engine(config: &Path) -> Result<Engine, String> {
-    crate::configured_engine(config, crate::Reader::Follower)
 }
 
 /// Removes the images of `engine` that `engine::prune::evicted` picks, each last used by the newest
@@ -631,13 +622,7 @@ fn jobs_named(jobs: &Path) -> String {
     format!("locking {} failed", jobs.display())
 }
 
-/// Builds the images of the task whose entry and args `task` gives, for job `id`. It builds on the
-/// engine of the configuration at `config`. The job's `Admission` admits each build. The job's
-/// command then finds each image by its tag. If the job built one, it lets go of the build slot
-/// that the admission took, and prunes. The job holds what it holds until it ends. Gives the
-/// task's problems, or each build that failed, said. Fails before the first build, naming the
-/// controller by the client's name for it, `controller`, if the task's roles never fit the
-/// configuration's providers.
+/// Builds under the controller's slot limit so the driver can reuse the images by tag.
 fn build_first(
     id: &RunTag,
     home: &Path,
@@ -656,40 +641,15 @@ fn build_first(
         slot: None,
     };
     let built = star::checked(entry, args, |task| {
-        let engine = engine(config)?;
-        // Before a build slot is waited for and anything is built.
-        let (workflow, source_map) = (task.workflow(), task.source_map());
-        crate::run::never_fits_controller(workflow, source_map, config, &engine, controller)?;
-        let tags = match task.build(&engine, &mut admission) {
-            Ok((_, tags, _, _)) => tags,
-            Err(problems) => return Ok(Err(problems)),
-        };
-        // By their IDs too, until the job ends, as its run publishes them, however long it waits
-        // to: their tags are held already, but another build of the same inputs may move a tag to
-        // an image of its own.
-        admission.held(tags.keys().map(Image::as_str))?;
-        // A job that built took a slot, which goes before the prune, as a job that waits for it
-        // needn't wait for that.
-        if admission.slot.take().is_some() {
-            admission.prune(&engine);
-        }
-        Ok(Ok(()))
+        crate::run::build_for_controller(task, config, controller, &mut admission)
     })?;
     built.map_err(|problems| crate::task_problems(entry, &problems))
 }
 
-/// What admits the builds of job `id` (`star::Admission`).
-///
-/// It holds each image that the builds look up by its tag. The tag goes in the job's `HELD`, in
-/// its directory in `jobs`, under the shared lock of `jobs` (`open_jobs`). Once the builds have
-/// ended, it holds each image they found or built by its ID too. It takes one of the controller's
-/// build slots (`take_slot`) as the first build starts, and keeps the slot until its holder lets
-/// go. It prunes (`collect`) as each build starts, and as each ends while others run. Then it
-/// refuses to start a build while more than `REFUSED_PERCENT` of the volume is used. The refusal
-/// names the records that their members haven't copied, which no prune removes.
+/// A job shares one slot across all its builds. A job with only cache hits needs no slot.
 struct Admission<'j> {
     id: &'j RunTag,
-    /// The client's name for the controller, which the commands that a refusal names name.
+    /// Use the client's name for the controller in commands the client can run.
     controller: &'j crate::controller::Name,
     home: &'j Path,
     jobs: &'j Path,
@@ -767,6 +727,17 @@ impl engine::Admit for Admission<'_> {
 impl star::Admission for Admission<'_> {
     fn ended(&mut self, engine: &Engine) {
         self.prune(engine);
+    }
+
+    fn built(&mut self, engine: &Engine, tags: &star::Tags) -> Result<(), String> {
+        // Hold images by ID until the job ends. Another build can move a tag before the run
+        // publishes the image.
+        self.held(tags.keys().map(Image::as_str))?;
+        // Release the slot first so the next job can build while this one prunes.
+        if self.slot.take().is_some() {
+            self.prune(engine);
+        }
+        Ok(())
     }
 }
 

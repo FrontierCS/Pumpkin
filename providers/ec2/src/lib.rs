@@ -77,6 +77,14 @@ pub struct Settings {
     timer: Timer,
 }
 
+pub const POLICY: placement::Policy = placement::Policy {
+    classes: placement::Classes::Configurable(|sandbox, companions| {
+        sandbox.needs.gpu.is_none() && companions == 0 && sandbox.assets.is_empty()
+    }),
+    companions: None,
+    asset_path: None,
+};
+
 impl Settings {
     /// The classes of sandbox that the envelope offers, by name, which [`Provider::ready`] gives
     /// once [`Ec2::connect`] has reached it.

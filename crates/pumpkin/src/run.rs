@@ -12,15 +12,16 @@ use std::time::SystemTime;
 use docker::{AssetCache, Docker};
 use ec2::Ec2;
 use engine::Engine;
-use gateway::{Dialer, Listener};
+use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
-use provider::{Meeting, Provider, RunTag};
+use placement::{ByProvider, Placed};
+use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
 use schema::sandbox::HELLO_TIMEOUT;
-use schema::workflow::{ByProvider, ByRole, Class, ParseErrors, Placed, Workflow};
+use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
 
 use crate::bodies::{Bodies, Sources};
@@ -155,22 +156,12 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         sandboxd,
         wait: _,
     } = run;
-    // The task, `sandboxd`, the configuration and its upstream's key are checked before the engine
-    // is reached, so a mistake in one needs no engine and makes no record. The roles are placed
-    // before any image is built, so a role that fits no class that the providers offer is refused
-    // before anything is built or reserved. What only a provider refuses, such as a `sandboxd` it
-    // can't mount, is refused once the record exists.
     let (runs, _) = runs_dir(runs)?;
     let sandboxd = Sandboxd::find(sandboxd.map(PathBuf::from))?;
     let config = config_path(config)?;
-    // Held here once reached, as the providers connected to it outlive the thread that checks and
-    // builds the task.
+    // Connected providers borrow the engine for the rest of the run.
     let mut engine = None;
-    let prepared = star::checked(&entry, &args, |task| {
-        prepared(task, Path::new(entry.path()), &config, &mut engine, reader)
-    });
-    let prepared =
-        prepared.and_then(|built| built.map_err(|problems| task_problems(&entry, &problems)));
+    let prepared = build_local(&entry, &args, &config, &mut engine, reader);
     let Prepared {
         placed,
         placed_on,
@@ -180,7 +171,10 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         budgets,
         prices,
     } = prepared.map_err(|error| refused(error, again.as_deref()))?;
-    let private = listen(&placed_on, &gateway, &config)?;
+    let private = gateway
+        .as_ref()
+        .map(|address| listen(address, &config))
+        .transpose()?;
     // Before the record is begun, so that a signal that comes once it is begun stops the run,
     // which records it, rather than ending the driver and leaving the run lost.
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
@@ -282,18 +276,37 @@ struct Prepared<'e> {
     placed: Placed,
     placed_on: ByProvider<Connected<'e>>,
     sources: Sources,
-    gateway: config::Gateway,
+    gateway: Option<GatewayAddress>,
     servings: ByRole<Vec<route::Serving>>,
     budgets: Budgets,
     prices: BTreeMap<ModelName, TokenPrices>,
 }
 
-fn prepared<'e>(
-    task: star::Task<'_>,
-    entry: &Path,
+fn build_local<'e>(
+    entry: &star::Entry,
+    args: &lang::Args,
     config: &Path,
     engine: &'e mut Option<Engine>,
     reader: Reader,
+) -> Result<Prepared<'e>, String> {
+    let offered = Offered::Here {
+        entry: Path::new(entry.path()),
+        config,
+    };
+    star::checked(entry, args, |task| {
+        build(task, config, &offered, engine, reader, &mut ())
+    })?
+    .map_err(|problems| task_problems(entry, &problems))
+}
+
+/// Reject tasks that cannot fit before they take a build slot or build an image.
+fn build<'e>(
+    task: star::Task<'_>,
+    config: &Path,
+    offered: &Offered<'_>,
+    engine: &'e mut Option<Engine>,
+    reader: Reader,
+    admission: &mut (dyn star::Admission + Send),
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
     let config::Config {
         docker: config::Docker { context },
@@ -305,116 +318,191 @@ fn prepared<'e>(
         servings,
         budgets,
         prices,
-    } = upstreams
-        .models(task.workflow())
-        .context(config.display())?;
+    } = upstreams.models(&task.workflow).context(config.display())?;
+    let selected = select(
+        task.workflow,
+        &task.source_map,
+        &providers,
+        &gateway,
+        offered,
+    )?;
     let engine = &*engine.insert(crate::engine(context, reader)?);
-    let here = Offered::Here { entry, config };
-    let reached = reached(task.workflow(), task.source_map(), providers, engine, &here)?;
-    let (workflow, _, sources, source_map) = match task.build(engine, &mut ()) {
+    let private = selected.private();
+    let (placed, placed_on) = selected.connect(engine, &task.source_map, offered)?;
+    let fits = runtime::fits(&placed, &placed_on.as_ref().map(Connected::provider));
+    fits.context(offered.source())?
+        .map_err(|errors| unfit(errors, &task.source_map, offered))?;
+    let (placed, sources) = match task.images.build(placed, engine, admission)? {
         Ok(built) => built,
         Err(problems) => return Ok(Err(problems)),
     };
-    // Only `Workflow::place` makes a `Placed`, so the workflow with its images built is placed
-    // again, on the providers reached. A build changes no role's needs, so each role is placed
-    // where it was.
-    let (placed, placed_on) = place(workflow, &source_map, reached, Connected::classes, &here)?;
     Ok(Ok(Prepared {
         placed,
         placed_on,
         sources,
-        gateway,
+        gateway: private,
         servings,
         budgets,
         prices,
     }))
 }
 
-/// The providers of `providers` that the roles of `workflow` are placed on, each reached on
-/// `engine`. Fails, before the task is built and anything is reserved, if a role fits no class that
-/// they offer, a provider can't be reached, or one could never hold the roles that run at once
-/// ([`runtime::fits`]), and says each problem as `offered` has it. A run that fits once other runs
-/// end passes.
-fn reached<'e>(
-    workflow: &Workflow,
+enum Selected<'a> {
+    /// Docker's class is known, but placement needs the host's capacity and CPU flags.
+    Host { name: &'a Name, workflow: Workflow },
+    Declared {
+        placed: Placed,
+        providers: ByProvider<Remote<'a>>,
+        private: Option<GatewayAddress>,
+    },
+}
+
+enum Remote<'a> {
+    Ec2(&'a ec2::Settings),
+    Modal(&'a modal::Settings),
+}
+
+struct Declaration<'a> {
+    remote: Remote<'a>,
+    classes: BTreeMap<Name, Class>,
+    policy: placement::Policy,
+}
+
+fn select<'a>(
+    workflow: Workflow,
     source_map: &SourceMap,
-    providers: config::Providers<config::Kind>,
-    engine: &'e Engine,
+    providers: &'a config::Providers<config::Kind>,
+    gateway: &config::Gateway,
     offered: &Offered<'_>,
-) -> Result<BTreeMap<Name, Connected<'e>>, String> {
-    // The engine's own provider is reached here, so that an engine that can't run sandboxes is
-    // refused before any image is built.
-    let offers = (providers.into_by_name().into_iter())
-        .map(|(name, kind)| {
-            let offer = Offer::new(&name, kind, engine)?;
-            Ok((name, offer))
-        })
-        .collect::<Result<_, String>>()?;
-    let (_, placed_on) = place(
-        workflow.clone(),
-        source_map,
-        offers,
-        Offer::classes,
-        offered,
-    )?;
-    // Each provider that a role is placed on is reached here, so that one that can't be reached is
-    // refused before any image is built. A provider that no role is placed on is never reached.
-    let reached = (placed_on.into_iter())
-        .map(|(name, offer)| {
-            let connected = Connected::new(&name, offer, engine)?;
-            Ok((name, connected))
-        })
-        .collect::<Result<_, String>>()?;
-    let (placed, placed_on) = place(
-        workflow.clone(),
-        source_map,
-        reached,
-        Connected::classes,
-        offered,
-    )?;
-    let fits = runtime::fits(&placed, &placed_on.as_ref().map(Connected::provider));
-    let fits = fits.map_err(|error| match offered {
-        Offered::Here { config, .. } => format!("{}: {error}", config.display()),
-        Offered::Controller { name, .. } => format!("controller `{name}`: {error}"),
-    })?;
-    fits.map_err(|refused| unfit(refused, source_map, offered))?;
-    Ok(placed_on.into_iter().collect())
-}
-
-/// A provider that the configuration names, as the roles are placed: the machine's engine,
-/// reached, whose one class is what the engine has; or another, unreached, with the classes that
-/// its settings state.
-enum Offer<'e> {
-    Docker(Docker<'e>),
-    Ec2(ec2::Settings, BTreeMap<Name, Class>),
-    Modal(modal::Settings, BTreeMap<Name, Class>),
-}
-
-impl<'e> Offer<'e> {
-    fn new(name: &Name, kind: config::Kind, engine: &'e Engine) -> Result<Self, String> {
-        let offer = match kind {
-            config::Kind::Docker(config::Empty {}) => {
-                let assets =
-                    Workspace::find().map(|workspace| AssetCache::new(&workspace.docker_assets()));
-                let docker = assets.and_then(|assets| Docker::connect(engine, assets));
-                Self::Docker(docker.context(format_args!("reaching provider `{name}` failed"))?)
+) -> Result<Selected<'a>, String> {
+    let mut declarations = BTreeMap::new();
+    for (name, kind) in providers.by_name() {
+        let (remote, classes, policy) = match kind {
+            config::Kind::Docker(_) => {
+                // The configuration parser requires Docker to be the sole provider.
+                docker::HOST
+                    .check(&workflow, name)
+                    .map_err(|errors| misplaced(errors, source_map, offered))?;
+                return Ok(Selected::Host { name, workflow });
             }
-            config::Kind::Ec2(settings) => {
-                let classes = settings.classes();
-                Self::Ec2(settings, classes)
-            }
+            config::Kind::Ec2(settings) => (Remote::Ec2(settings), settings.classes(), ec2::POLICY),
             config::Kind::Modal(settings) => {
-                let classes = settings.classes();
-                Self::Modal(settings, classes)
+                (Remote::Modal(settings), settings.classes(), modal::POLICY)
             }
         };
-        Ok(offer)
+        declarations.insert(
+            name.clone(),
+            Declaration {
+                remote,
+                classes,
+                policy,
+            },
+        );
+    }
+    let (placed, selected) = placement::place(workflow, declarations, |d| placement::Offer {
+        classes: &d.classes,
+        policy: d.policy,
+    })
+    .map_err(|errors| misplaced(errors, source_map, offered))?;
+    let selected = selected.map(|d| d.remote);
+    let private: Vec<_> = selected
+        .iter()
+        .filter_map(|(name, remote)| match remote {
+            Remote::Ec2(_) => Some(format!("`{name}`")),
+            Remote::Modal(_) => None,
+        })
+        .collect();
+    let address = if private.is_empty() {
+        None
+    } else {
+        let s = if private.len() == 1 { "" } else { "s" };
+        Some(gateway.private.ok_or_else(|| format!(
+            "{}: roles are placed on provider{s} {}, whose sandboxes dial the gateway on a private \
+             network, but `[gateway]` names no `private` address: name the address of this \
+             machine's that they dial", offered.source(), private.join(", ")
+        ))?)
+    };
+    Ok(Selected::Declared {
+        placed,
+        providers: selected,
+        private: address,
+    })
+}
+
+pub(crate) fn check_placement(
+    workflow: Workflow,
+    source_map: &SourceMap,
+    providers: &config::Providers<config::Kind>,
+    gateway: &config::Gateway,
+    entry: &Path,
+    config: &Path,
+) -> Result<(), String> {
+    select(
+        workflow,
+        source_map,
+        providers,
+        gateway,
+        &Offered::Here { entry, config },
+    )
+    .map(drop)
+}
+
+impl Selected<'_> {
+    fn private(&self) -> Option<GatewayAddress> {
+        match self {
+            Self::Host { .. } => None,
+            Self::Declared { private, .. } => *private,
+        }
     }
 
-    fn classes(&self) -> &BTreeMap<Name, Class> {
+    fn connect<'e>(
+        self,
+        engine: &'e Engine,
+        source_map: &SourceMap,
+        offered: &Offered<'_>,
+    ) -> Result<(Placed, ByProvider<Connected<'e>>), String> {
         match self {
-            Self::Docker(docker) => &docker.ready().classes,
-            Self::Ec2(_, classes) | Self::Modal(_, classes) => classes,
+            Self::Host { name, workflow } => {
+                let assets =
+                    Workspace::find().map(|workspace| AssetCache::new(&workspace.docker_assets()));
+                let docker = assets
+                    .and_then(|assets| Docker::connect(engine, assets))
+                    .context(format_args!("reaching provider `{name}` failed"))?;
+                placement::place(
+                    workflow,
+                    BTreeMap::from([(name.clone(), Connected::Docker(docker))]),
+                    |c| placement::Offer {
+                        classes: &c.provider().ready().classes,
+                        policy: docker::HOST.policy,
+                    },
+                )
+                .map_err(|errors| misplaced(errors, source_map, offered))
+            }
+            Self::Declared {
+                placed, providers, ..
+            } => {
+                let connected = providers.try_map(|name, remote| {
+                    let connected = match remote {
+                        Remote::Ec2(settings) => Workspace::find()
+                            .and_then(|workspace| {
+                                Ec2::connect(settings, engine.pusher()?, &workspace.ec2())
+                            })
+                            .map(Connected::Ec2),
+                        Remote::Modal(settings) => modal_helper()
+                            .and_then(|helper| {
+                                Modal::connect(
+                                    settings,
+                                    &helper,
+                                    &Workspace::find()?.modal(),
+                                    engine.pusher()?,
+                                )
+                            })
+                            .map(Connected::Modal),
+                    };
+                    connected.context(format_args!("reaching provider `{name}` failed"))
+                })?;
+                Ok((placed, connected))
+            }
         }
     }
 }
@@ -425,33 +513,13 @@ enum Connected<'e> {
     Modal(Modal<'e>),
 }
 
-impl<'e> Connected<'e> {
-    fn new(name: &Name, offer: Offer<'e>, engine: &'e Engine) -> Result<Self, String> {
-        let connected = match offer {
-            Offer::Docker(docker) => Ok(Self::Docker(docker)),
-            Offer::Ec2(settings, _) => Workspace::find()
-                .and_then(|workspace| Ec2::connect(&settings, engine.pusher()?, &workspace.ec2()))
-                .map(Self::Ec2),
-            Offer::Modal(settings, _) => modal_helper()
-                .and_then(|helper| {
-                    let pusher = engine.pusher()?;
-                    Modal::connect(&settings, &helper, &Workspace::find()?.modal(), pusher)
-                })
-                .map(Self::Modal),
-        };
-        connected.context(format_args!("reaching provider `{name}` failed"))
-    }
-
+impl Connected<'_> {
     fn provider(&self) -> &dyn Provider {
         match self {
             Self::Docker(docker) => docker,
             Self::Ec2(ec2) => ec2,
             Self::Modal(modal) => modal,
         }
-    }
-
-    fn classes(&self) -> &BTreeMap<Name, Class> {
-        &self.provider().ready().classes
     }
 
     /// Whether publishing what its sandboxes run pushes it from the machine's engine, which may
@@ -464,26 +532,19 @@ impl<'e> Connected<'e> {
     }
 }
 
-/// `workflow` placed in the classes that `classes` gives of each of `providers`, which `offered`
-/// offers. It comes with each provider that it places a role on. Otherwise it fails as
-/// [`misplaced`] does.
-fn place<P>(
-    workflow: Workflow,
-    source_map: &SourceMap,
-    providers: BTreeMap<Name, P>,
-    classes: impl Fn(&P) -> &BTreeMap<Name, Class>,
-    offered: &Offered<'_>,
-) -> Result<(Placed, ByProvider<P>), String> {
-    (workflow.place(providers, classes)).map_err(|errors| misplaced(errors, source_map, offered))
+/// Placement errors name the operator's configuration or the controller as the client knows it.
+enum Offered<'a> {
+    Here { entry: &'a Path, config: &'a Path },
+    Controller { name: &'a controller::Name },
 }
 
-/// Who offers the sandboxes of a run that a refusal of it names.
-enum Offered<'a> {
-    /// The providers of the configuration at `config`, to the operator of the task whose entry is
-    /// at `entry`.
-    Here { entry: &'a Path, config: &'a Path },
-    /// A controller, to its member, by the name that the member's configuration gives it.
-    Controller { name: &'a controller::Name },
+impl Offered<'_> {
+    fn source(&self) -> String {
+        match self {
+            Self::Here { config, .. } => config.display().to_string(),
+            Self::Controller { name } => format!("controller `{name}`"),
+        }
+    }
 }
 
 fn misplaced(errors: ParseErrors, source_map: &SourceMap, offered: &Offered<'_>) -> String {
@@ -500,8 +561,7 @@ fn misplaced(errors: ParseErrors, source_map: &SourceMap, offered: &Offered<'_>)
              offers has"
         ),
     };
-    say(closing_problems(format_args!("{has}"), count));
-    "to read how a configuration offers a class: pumpkin help config".to_owned()
+    closing_problems(format_args!("{has}"), count)
 }
 
 fn unfit(errors: ParseErrors, source_map: &SourceMap, offered: &Offered<'_>) -> String {
@@ -528,25 +588,23 @@ fn say_each(errors: ParseErrors, source_map: &SourceMap) {
     }
 }
 
-/// Fails as [`reached`] does, to the member of the controller that they name `controller`, if
-/// the roles of `workflow` never fit the providers of the configuration at `config`, which it
-/// reaches on `engine`. Each misfit is where `source_map` places it.
-pub(crate) fn never_fits_controller(
-    workflow: &Workflow,
-    source_map: &SourceMap,
+pub(crate) fn build_for_controller(
+    task: star::Task<'_>,
     config: &Path,
-    engine: &Engine,
     controller: &controller::Name,
-) -> Result<(), String> {
-    let config::Config {
-        docker: _,
-        providers,
-        gateway: _,
-        upstreams: _,
-    } = config::read(config)?;
+    admission: &mut (dyn star::Admission + Send),
+) -> Result<Result<(), lang::Problems>, String> {
     let offered = Offered::Controller { name: controller };
-    reached(workflow, source_map, providers, engine, &offered)?;
-    Ok(())
+    let mut engine = None;
+    let built = build(
+        task,
+        config,
+        &offered,
+        &mut engine,
+        Reader::Follower,
+        admission,
+    )?;
+    Ok(built.map(drop))
 }
 
 /// What the driver fails with, refused `error` before the record is begun: once it has said
@@ -560,39 +618,12 @@ fn refused(error: String, again: Option<&str>) -> String {
     format!("to run it again: {again}")
 }
 
-/// The listener that the sandboxes of the providers in `placed_on` dial, for those that dial over
-/// a private network, and `None` if none does.
-fn listen(
-    placed_on: &ByProvider<Connected<'_>>,
-    gateway: &config::Gateway,
-    config: &Path,
-) -> Result<Option<Listener>, String> {
-    let mut private = Vec::new();
-    for (name, connected) in placed_on.iter() {
-        match connected.provider().meeting() {
-            Meeting::Local(_) | Meeting::Listen(_) => {}
-            Meeting::Private(_) => private.push(format!("`{name}`")),
-        }
-    }
-    if private.is_empty() {
-        return Ok(None);
-    }
-    let Some(address) = &gateway.private else {
-        let s = if private.len() == 1 { "" } else { "s" };
-        return Err(format!(
-            "{}: roles are placed on provider{s} {}, whose sandboxes dial the gateway on a private \
-             network, but `[gateway]` names no `private` address: name the address of this \
-             machine's that they dial",
-            config.display(),
-            private.join(", ")
-        ));
-    };
-    let bound = Listener::bind(address, HELLO_TIMEOUT).map_err(|error| {
+fn listen(address: &GatewayAddress, config: &Path) -> Result<Listener, String> {
+    Listener::bind(address, HELLO_TIMEOUT).map_err(|error| {
         format!(
             "{}: {error}: name in `[gateway] private` an address of this machine's where no other \
              run listens",
             config.display()
         )
-    })?;
-    Ok(Some(bound))
+    })
 }

@@ -19,6 +19,7 @@ use std::{fs, iter};
 use decision::{Outcome, lasts};
 use expect_test::{Expect, expect};
 use gateway::Dialer;
+use placement::Placed;
 use provider::{
     AssetDigest, Assets, Console, Create, Created, Creator, ImageRef, Listed, ListenDials,
     Listened, Listens, Meeting, Provider, PublishError, PublishedAsset, Ready, Reservation, Role,
@@ -31,7 +32,7 @@ use runtime::{
 };
 use schema::ir::{self, AssetFiles, AssetPath, Image, ModelName};
 use schema::sandbox::{RESULT_MAX_DEPTH, SocketDial};
-use schema::workflow::{ByRole, Placed, Workflow};
+use schema::workflow::{ByRole, Workflow};
 use serde_json::{Value, json};
 use stdx::Deadline;
 use test_support::asset::{B, CONFIG, SHARD};

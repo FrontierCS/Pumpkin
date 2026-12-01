@@ -52,13 +52,11 @@ use crate::star::Entry;
 enum Parsed {
     /// Check tasks without building or running them.
     ///
-    /// `check` evaluates each task's entry file and the files it loads with the given `--arg`s.
-    /// Every task gets the same `--arg`s. It then checks each image's recipe and the workflow, and
-    /// lints the files it read. With the machine's configuration, where there is one, it checks
-    /// that an upstream serves each model of each role's route, and prices each model that a
-    /// budget counts. It says every problem in every task, and prints nothing when it finds none.
-    /// It reads only files below each task's root and the configuration. It reaches no Docker
-    /// engine or network, so an image's build can still fail.
+    /// Evaluate each entry with the same `--arg`s, check its workflow and image recipes, and lint
+    /// the files it loads. If configured, check model routes and the prices used by budgets.
+    /// With `[providers]`, check which classes fit and whether a role placed on EC2 has a
+    /// private gateway address. This needs neither Docker nor the network. `run` checks the
+    /// Docker host's capacity and CPU flags. Success prints nothing.
     Check(Check),
     /// Format `.star` files.
     ///
@@ -70,13 +68,11 @@ enum Parsed {
     Fmt(Fmt),
     /// Build a task and start a run of it.
     ///
-    /// `run` starts a driver process, which builds the task's images, places each role on a
-    /// provider and drives the run. `run` prints the run's id once the run has started,
-    /// and the run goes on without `run`.
+    /// For a local run, the driver places the roles before building the images. By default,
+    /// `run` prints the run ID after startup and exits. The driver continues in the background.
     ///
-    /// With `[controllers.<name>]` in the configuration, `run` sends the task to the controller,
-    /// which builds and runs it. `run` then prints the id at once and returns before the build.
-    /// `pumpkin wait` follows the build and the run. `--runs` and `--sandboxd` are refused.
+    /// With a controller, `run` prints the ID as soon as the job is submitted. Use `pumpkin wait`
+    /// to follow the build and the run. Controller runs refuse `--runs` and `--sandboxd`.
     Run(Run),
     /// Wait for a run to end and say how it ended.
     ///
@@ -578,8 +574,7 @@ pub(crate) struct Check {
     pub(crate) entries: Vec<Entry>,
     #[command(flatten)]
     pub(crate) args: TaskArgs,
-    /// The machine's configuration, which `pumpkin help config` describes, to check the model
-    /// routes against (default: `$HOME/.config/pumpkin/pumpkin.toml`, if it exists).
+    /// Check against this configuration (default: `$HOME/.config/pumpkin/pumpkin.toml` if present).
     #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT))]
     pub(crate) config: Option<String>,
 }

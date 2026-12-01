@@ -94,10 +94,11 @@ impl Workflow {
                 arguments: now.body.arguments.clone(),
             })
         });
+        let sandbox = self.sandbox(role);
         OpsReply {
-            role: self.sandbox(role).name.clone(),
+            role: sandbox.name.clone(),
             remaining_seconds,
-            resources: (self.sandbox(role).needs).resources(),
+            resources: sandbox.needs.resources().into(),
             grants: (jobs.chain(leases)).chain(now).collect(),
         }
     }

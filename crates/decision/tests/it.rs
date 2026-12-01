@@ -62,10 +62,12 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
     edit(&mut ir);
     let ir: ir::Workflow = serde_json::from_value(ir).unwrap();
     let offered = offered();
-    let (placed, _) = Workflow::parse(&ir)
-        .unwrap()
-        .place(offered, |classes| classes)
-        .unwrap();
+    let (placed, _) = placement::place(
+        Workflow::parse(&ir).unwrap(),
+        offered,
+        placement::Offer::declared,
+    )
+    .unwrap();
     let mut run = Run {
         workflow: placed.workflow(),
         ops: 0,

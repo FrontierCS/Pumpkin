@@ -462,26 +462,41 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
         config,
     } = flags;
     let formatter = style::Formatter::beside()?;
-    let upstreams = check_upstreams(config.as_deref())?;
+    let settings = check_config(config.as_deref())?;
     let mut failed = Vec::new();
     for entry in &entries {
-        let models = |workflow: &schema::workflow::Workflow| match &upstreams {
-            Some((path, upstreams)) => {
-                (upstreams.models(workflow).map(drop)).context(path.display())
-            }
-            None => Ok(()),
-        };
-        match star::check(entry, &args, &formatter, models) {
+        match star::check(entry, &args, &formatter) {
             Ok(Ok(star::Checked {
-                lint: Ok(()),
-                models: Ok(()),
-            })) => continue,
-            Ok(Ok(star::Checked { lint, models })) => {
+                lint,
+                workflow,
+                source_map,
+            })) => {
+                let mut passed = true;
                 if let Err(problems) = lint {
                     say(task_problems(entry, &problems));
+                    passed = false;
                 }
-                if let Err(error) = models {
-                    say(format_args!("{entry}: {error}"));
+                if let Some((path, config)) = &settings {
+                    if let Err(error) = config.upstreams.models(&workflow) {
+                        say(format_args!("{entry}: {}: {error}", path.display()));
+                        passed = false;
+                    }
+                    if let Some((providers, gateway)) = &config.local
+                        && let Err(error) = run::check_placement(
+                            workflow,
+                            &source_map,
+                            providers,
+                            gateway,
+                            Path::new(entry.path()),
+                            path,
+                        )
+                    {
+                        say(error);
+                        passed = false;
+                    }
+                }
+                if passed {
+                    continue;
                 }
             }
             Ok(Err(problems)) => say(task_problems(entry, &problems)),
@@ -507,20 +522,18 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     Err(format!("to check {them} again: {again}"))
 }
 
-/// The configuration whose upstreams `check` checks each workflow's model routes against, and its
-/// path: the file that `config` names, or else the default one, unless there is none.
-fn check_upstreams(config: Option<&str>) -> Result<Option<(PathBuf, config::Upstreams)>, String> {
+/// A missing default configuration is fine. A missing file named with `--config` is an error.
+fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForCheck)>, String> {
     let path = match config {
         Some(config) => PathBuf::from(config),
         None => match default_config() {
-            // A file that can't be looked up is read, which says why.
+            // If the lookup fails, try reading the file so the operator sees the error.
             Ok(path) if path.try_exists().unwrap_or(true) => path,
-            // A machine with no configuration, or no `HOME`, has no upstreams to check against.
             Ok(_) | Err(_) => return Ok(None),
         },
     };
-    let upstreams = config::upstreams(&path)?;
-    Ok(Some((path, upstreams)))
+    let config = config::for_check(&path)?;
+    Ok(Some((path, config)))
 }
 
 fn arg_flags(args: &lang::Args) -> impl Iterator<Item = String> {

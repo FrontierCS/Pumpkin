@@ -12,7 +12,15 @@ The driver runs on the operator's machine or a controller. Its Docker engine bui
 
 ## Placing a run
 
-A role's `needs` describes the CPU, memory, and any GPU or CPU features its sandbox requires. The driver chooses the smallest configured class that meets those requirements and supports the role's companions and assets. It compares memory, then CPU, then provider and class name. If a role fits nowhere, the driver reports the mismatch before building any images.
+Pumpkin chooses the smallest fitting class for each role. It compares offered memory first, then CPU. Provider name and class name break ties in lexical order.
+
+- A class must offer at least the requested CPU and memory and have every requested CPU flag. The sandbox receives the role's limits even in a larger class.
+- The stated CPU model, GPU model, and GPU count must match the role's request, including when the role requests none.
+- The class must support every companion and each asset's mount path. On Modal, the companion limit depends on the role's CPU and memory limits.
+
+If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting it fails the run even if a larger Modal class also fits.
+
+`pumpkin check` uses the providers in the machine's configuration without contacting them. For example, it can reject a Docker runner with companions. Before building, `run` checks Docker's actual capacity and CPU flags and whether roles that run together fit on the host's cores. Controller jobs check placement before waiting for a build slot.
 
 ## The Docker provider
 
@@ -66,7 +74,7 @@ Members are not isolated from one another. Every member's job runs as the contro
 
 With one controller configured, `pumpkin run` selects it. With several, pass `--controller NAME` to `run` and to later commands, using the name from `[controllers.<name>]`.
 
-The client uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation and helper programs if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job. A job whose roles could never fit the controller's providers fails before it waits for a build slot.
+The client uploads the repository files under the paths the task uses, including files ignored by Git. It also uploads its Pumpkin installation and helper programs if the controller lacks that build. The controller builds the images and runs the driver in a separate systemd unit for each job.
 
 With each job, the client sends these credentials and settings, and nothing else of its configuration:
 

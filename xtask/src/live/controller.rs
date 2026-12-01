@@ -406,8 +406,6 @@ fn smoke(compose: &Compose, client: &Client) -> Result<()> {
 /// Allows time for source upload, job startup and Docker placement before expecting a refusal.
 const REFUSED_BY: Duration = Duration::from_secs(30);
 
-/// Checks refusal before any build when a single role or a pair of concurrent roles exceeds
-/// capacity.
 fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
     let online = compose.exec(&["getconf", "_NPROCESSORS_ONLN"])?;
     let cpus: u64 = (online.trim().parse())
@@ -422,7 +420,11 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
         )
     };
     let probes = [
-        ("wide", needing(1, cpus + 1), "fits no class of sandbox"),
+        (
+            "wide",
+            needing(1, cpus + 1),
+            "lower the role's `cpu_millis`",
+        ),
         ("pair", needing(2, cpus / 2 + 1), "need more whole cores"),
     ];
     let images = || compose.exec(&["docker", "image", "ls", "--all", "--quiet"]);

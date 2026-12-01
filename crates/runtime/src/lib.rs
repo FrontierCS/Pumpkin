@@ -19,11 +19,12 @@ use std::time::Duration;
 
 use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request, lasts};
 use gateway::{Arrival, Dialer, Listener, RefusedOp, Trees};
+use placement::{ByProvider, Placed};
 use provider::{Provider, Reservation, RunTag, UnixTime};
 use route::Serving;
 use schema::ir::{Label, ModelName};
 use schema::sandbox::op::OpReply;
-use schema::workflow::{AgentId, ByProvider, ByRole, Placed, RoleId, TargetId, Workflow};
+use schema::workflow::{AgentId, ByRole, RoleId, TargetId, Workflow};
 use stdx::Context;
 use stdx::time::Clock as _;
 

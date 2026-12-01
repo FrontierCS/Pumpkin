@@ -2,13 +2,25 @@
 
 use std::fmt;
 
+const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+
 /// `bytes` in the largest binary unit that holds at least one of it, to a tenth, as "16.0 MiB".
 /// Below a KiB, it counts the bytes. Every size that Pumpkin says is said so.
 pub fn size(bytes: u64) -> String {
-    let units = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
-    let Some((unit, name)) = units.into_iter().find(|(unit, _)| bytes >= *unit) else {
-        return counted(bytes, "byte");
-    };
+    let unit = UNITS.into_iter().find(|&(unit, _)| bytes >= unit);
+    unit.map_or_else(|| counted(bytes, "byte"), |unit| in_tenths(bytes, unit))
+}
+
+/// Like [`size`], but in a smaller unit when a tenth of the larger one would round `bytes`.
+pub fn exact_size(bytes: u64) -> String {
+    let exact = |unit| (bytes * 10).is_multiple_of(unit);
+    let unit = UNITS
+        .into_iter()
+        .find(|&(unit, _)| bytes >= unit && exact(unit));
+    unit.map_or_else(|| counted(bytes, "byte"), |unit| in_tenths(bytes, unit))
+}
+
+fn in_tenths(bytes: u64, (unit, name): (u64, &str)) -> String {
     let tenths = bytes * 10 / unit;
     format!("{}.{} {name}", tenths / 10, tenths % 10)
 }

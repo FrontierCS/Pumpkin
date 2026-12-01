@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 decision = { path = "../decision" }
 gateway = { path = "../gateway" }
+placement = { path = "../placement" }
 provider = { path = "../provider" }
 route = { path = "../route" }
 rustix = { workspace = true, features = ["process"] }

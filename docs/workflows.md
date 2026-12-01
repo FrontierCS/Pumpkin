@@ -6,7 +6,7 @@ A workflow sets out a run: its roles, their grants, the work deadline, and the f
 
 ## Roles
 
-Each role is a template for sandboxes: an image, a non-root user, and the resources each sandbox needs. Pumpkin uses those requirements to [place the role](providers.md#placing-a-run). The `runtime` key determines what runs in the sandbox.
+Each role is a template for sandboxes: an image, a non-root user, and the resources each sandbox needs. Pumpkin uses those requirements to [place the role](providers.md#placing-a-run). Set `needs.memory_bytes` to a positive multiple of 1 MiB, such as `256 * MiB`. The `runtime` key determines what runs in the sandbox.
 
 - An **agent** starts its command once. Its `grants` name the functions it can call, and its `egress` sets its [model route](models.md). Each agent ends when it exits, when its finalize grace ends, or at the shared work deadline (`deadline_seconds`), whichever comes first.
 - A **target** runs commands sent by a call's body. Its `lifetime` key says which calls share a sandbox. The default, `per_call`, gives each call a fresh sandbox. A [work target](glossary.md#work-target), `work_phase`, keeps one sandbox for all of work. That sandbox serves one body at a time and keeps files between calls. Commands on a work target cannot make ops or model requests. A work target's processes can outlive a call, so Pumpkin could not tell which job made a request.

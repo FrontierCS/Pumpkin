@@ -113,7 +113,7 @@ impl Drop for Sockets {
 /// network admits sandboxes on, or 0, for one that the kernel picks as the listener binds, which
 /// the listener's dials then name: 0 suits the loopback, or a network that admits the kernel's
 /// ephemeral range.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct GatewayAddress(SocketAddr);
 
 impl TryFrom<SocketAddr> for GatewayAddress {

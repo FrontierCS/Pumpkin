@@ -585,7 +585,7 @@ fn cpus() {
         "cpus",
         |fixture| {
             let sized = |name: &str, cpus: u64| Role {
-                resources: Resources {
+                resources: schema::workflow::Resources {
                     cpu_millis: NonZeroU64::new(cpus * 1000).unwrap(),
                     ..suite_role(name).resources
                 },

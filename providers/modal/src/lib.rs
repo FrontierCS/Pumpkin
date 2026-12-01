@@ -41,7 +41,7 @@ use serde_json::json;
 use stdx::Deadline;
 
 use crate::assets::Fills;
-use crate::create::{Sandboxd, companions_held, memory_mib};
+use crate::create::Sandboxd;
 use crate::helper::{ASK_TIMEOUT, ConfigFile, Helper, IMPORT_TIMEOUT, Profile, Request};
 use crate::iam::ECR;
 use crate::images::Batch;
@@ -69,6 +69,14 @@ pub struct Settings {
     dials_from: Ipv4Addr,
     classes: BTreeMap<Name, SandboxClass>,
 }
+
+pub const POLICY: placement::Policy = placement::Policy {
+    classes: placement::Classes::Configurable(|sandbox, _| {
+        sandbox.needs.cpu_features.is_empty() && sandbox.needs.cpu_model.is_none()
+    }),
+    companions: Some(create::COMPANIONS),
+    asset_path: Some(create::asset_held),
+};
 
 impl Settings {
     /// The classes of sandbox that the settings state, by name, which [`Provider::ready`] gives
@@ -343,20 +351,9 @@ impl Provider for Modal<'_> {
         &self.ready
     }
 
-    // Each sandbox has resources of its own, which no other run shares, so a run holds nothing
-    // beforehand. A role whose memory Modal can't give is refused here, before anything is
-    // published for it, not at each of its creates.
-    fn reserve(&self, _run: &RunTag, phases: &[Vec<Role>]) -> Result<Reservation, String> {
-        for role in phases.iter().flatten() {
-            memory_mib(role)?;
-        }
+    // Modal allocates resources per sandbox at creation.
+    fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
         Ok(Reservation::new(()))
-    }
-
-    // Modal refuses a companion past what its sandbox holds only at the create, after every image
-    // is published. So a run that declares more is refused here, before any is built.
-    fn fits(&self, phases: &[Vec<Role>]) -> Result<(), String> {
-        phases.iter().flatten().try_for_each(companions_held)
     }
 
     /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: the engine must have it,
