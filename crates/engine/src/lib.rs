@@ -21,6 +21,7 @@ use schema::ir::{Image, MILLIS_PER_CPU, Resources, User};
 use schema::sandbox::{PUMPKIN_BYTES, pumpkin_dir};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use stdx::WaitError;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
 mod build;
@@ -335,26 +336,28 @@ impl Engine {
     /// `platform`, which `runs`, such as `the provider runs sandboxes on`, says what runs.
     ///
     /// Refuses an image for another platform, one the engine lacks (it pulls none), and one that
-    /// names anything but a manifest, such as an index.
+    /// names anything but a manifest, such as an index. Checks `interrupted` while taking a
+    /// publish slot.
     pub fn check_platform(
         &self,
         image: &Image,
         platform: &Platform,
         runs: &str,
-    ) -> Result<(), String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), WaitError> {
+        let _slot = self.publishing(interrupted)?;
         // An image of another platform would run, if at all, only under emulation, beside a
         // `sandboxd` built for this one.
         let of = self.platform_of(image)?;
         if of != *platform {
-            return Err(format!(
+            return Err(WaitError::Failed(format!(
                 "{image} is an image for {of}, but {runs} {platform}: name an image for {platform}"
-            ));
+            )));
         }
         Ok(())
     }
 
     fn platform_of(&self, image: &Image) -> Result<Platform, String> {
-        let _slot = self.publishing()?;
         let context = &self.report.context;
         let name = context.as_str();
         let inspect = [
@@ -416,10 +419,10 @@ impl Engine {
     // Takes one of the engine's publish slots ([`PUBLISH_SLOTS`]), held until the file returned is
     // dropped; the first time that this engine waits for one, it says so, and which processes hold
     // them.
-    fn publishing(&self) -> Result<fs::File, String> {
+    fn publishing(&self, interrupted: &dyn Fn() -> bool) -> Result<fs::File, WaitError> {
         let dir = self.dir.join(PUBLISH_SLOTS_DIR);
         let holder = format!("process {}", std::process::id());
-        stdx::slots::take(&dir, PUBLISH_SLOTS, &holder, |holders| {
+        stdx::slots::take(&dir, PUBLISH_SLOTS, &holder, interrupted, |holders| {
             if !self.said_waiting.swap(true, Ordering::Relaxed) {
                 // As `pumpkin` says everything else: a standard error that can't be written is left
                 // unwritten, as the publish goes on all the same.
@@ -555,24 +558,25 @@ impl<'e> Pusher<'e> {
     /// Pushes `image`, an image the engine has, by its ID, to `repository`, such as `team/app`, of
     /// the registry that `login` names, as `<registry>/<repository>:<tag>`, which the image keeps
     /// as a tag; with `login`'s credentials, which reach that push alone: neither the operator's
-    /// Docker configuration nor a credential store holds them.
+    /// Docker configuration nor a credential store holds them. Checks `interrupted` while taking
+    /// a publish slot.
     pub fn push(
         &self,
         image: &Image,
         login: &Login,
         repository: &str,
         tag: &str,
-    ) -> Result<(), String> {
-        let _slot = self.engine.publishing()?;
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), WaitError> {
+        let _slot = self.engine.publishing(interrupted)?;
         let context = &self.engine.report.context;
         let target = format!("{}/{repository}:{tag}", login.registry);
         let tagged = docker(context, ["tag", "--", image.as_str(), &target]);
         let push = ["push", "--quiet", "--", &target];
         let pushed =
             tagged.and_then(|_| docker_as(context, push, Bound::Within(PUSH_TIMEOUT), Some(login)));
-        pushed
-            .map(drop)
-            .map_err(|error| format!("pushing `{target}` failed: {}", fix_reported(&error)))
+        pushed.map_err(|error| format!("pushing `{target}` failed: {}", fix_reported(&error)))?;
+        Ok(())
     }
 }
 

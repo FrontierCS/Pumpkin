@@ -757,18 +757,18 @@ fn slots() {
     let dir = scratch();
     let count = NonZeroUsize::new(2).unwrap();
     let free = |_: &[String]| Err("waited, though a slot was free".to_owned());
-    let first = stdx::slots::take(dir.path(), count, "first", free).unwrap();
+    let first = stdx::slots::take(dir.path(), count, "first", &|| false, free).unwrap();
     let unnamed = File::create(dir.path().join("1")).unwrap();
     unnamed.lock().unwrap();
     let mut heard = Vec::new();
-    let _late = stdx::slots::take(dir.path(), count, "late", |holders| {
+    let _late = stdx::slots::take(dir.path(), count, "late", &|| false, |holders| {
         heard = holders.to_vec();
         drop(first);
         Ok(())
     })
     .unwrap();
     let held = |_: &[String]| Err("given up".to_owned());
-    let refused = stdx::slots::take(dir.path(), count, "refused", held).map(drop);
+    let refused = stdx::slots::take(dir.path(), count, "refused", &|| false, held).map(drop);
     let mut slots: Vec<String> = (fs::read_dir(dir.path()).unwrap())
         .map(|entry| {
             let name = entry.unwrap().file_name().into_string().unwrap();
@@ -784,7 +784,31 @@ fn slots() {
     ];
     expect![[r#"
         the late one, waiting, heard: ["first", "1"]
-        the refused one: Err("given up")
+        the refused one: Err(Failed("given up"))
         the slots, by their holders: 0: "late", 1: """#]]
     .assert_eq(&shown.join("\n"));
+}
+
+#[test]
+fn interrupted_slot_wait() {
+    let dir = scratch();
+    let slot = dir.path().join("0");
+    let count = NonZeroUsize::MIN;
+    let free = |_: &[String]| Err("waited, though a slot was free".to_owned());
+    let first = stdx::slots::take(dir.path(), count, "first", &|| false, free).unwrap();
+    let notified = std::cell::Cell::new(false);
+    let taken = stdx::slots::take(dir.path(), count, "waiting", &|| notified.get(), |_| {
+        notified.set(true);
+        Ok(())
+    });
+    assert!(matches!(taken, Err(stdx::WaitError::Interrupted)));
+
+    drop(first);
+    let taken = stdx::slots::take(dir.path(), count, "interrupted", &|| true, free);
+    assert!(matches!(taken, Err(stdx::WaitError::Interrupted)));
+    assert_eq!(fs::read_to_string(&slot).unwrap(), "first");
+    let open = File::open(&slot).unwrap();
+    let interrupted = stdx::slots::try_lock(&open, &slot, &|| true);
+    assert!(matches!(interrupted, Err(stdx::WaitError::Interrupted)));
+    stdx::slots::take(dir.path(), count, "next", &|| false, free).unwrap();
 }

@@ -20,7 +20,7 @@ use schema::ir::Image;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::process::{self, Echo, Environment, Failure, Run};
-use stdx::{Context as _, Deadline};
+use stdx::{Context as _, Deadline, WaitError};
 
 use crate::iam::{Call, Ecr};
 
@@ -486,19 +486,25 @@ impl Cli {
     /// Makes `repository` hold each of `images`, which are distinct images of `engine`'s. It pushes
     /// each from the engine unless ECR answers that the repository holds it already, by its
     /// digest. The push tags the image with its digest's hexadecimal digits. It fails if the
-    /// repository holds no image by an image's digest once its push ends.
+    /// repository holds no image by an image's digest once its push ends. A push waiting for an
+    /// engine publishing slot returns [`WaitError::Interrupted`] if `interrupted` becomes true.
     pub fn publish(
         &self,
         engine: &Pusher<'_>,
         repository: &Repository,
         images: &[&Image],
-    ) -> Result<(), String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), WaitError> {
         let answer = self.look_up(repository, images);
         for image in images {
             if holds(repository, image, &answer)? {
                 continue;
             }
-            let pushed = self.push(engine, repository, image);
+            let pushed = match self.push(engine, repository, image, interrupted) {
+                Ok(()) => Ok(()),
+                Err(WaitError::Failed(reason)) => Err(reason),
+                Err(WaitError::Interrupted) => return Err(WaitError::Interrupted),
+            };
             // Another publisher, such as a run that starts at once with the same image, may have
             // pushed it since: then this push fails, as the repository's tags can't be moved, and
             // the repository holds the image all the same.
@@ -547,7 +553,8 @@ impl Cli {
         pusher: &Pusher<'_>,
         repository: &Repository,
         image: &Image,
-    ) -> Result<(), String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<(), WaitError> {
         // The password is good for the registry of the account and region `aws` calls, which
         // holds every repository there.
         let password = self.run(&repository.ecr.login, &[], Bound::Call)?;
@@ -560,7 +567,7 @@ impl Cli {
         // A tag that its image's digest names names one image, as the repository's tags can't
         // be moved. The digits alone: `sha256-` and the digits is the tag of the index of the
         // image's referrers, such as its signatures, where a registry has no referrers API.
-        pusher.push(image, &login, &repository.name.0, image.hex())
+        pusher.push(image, &login, &repository.name.0, image.hex(), interrupted)
     }
 
     fn command(&self, call: &Call, args: &[&str]) -> Command {

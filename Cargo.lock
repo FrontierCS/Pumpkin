@@ -744,6 +744,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
+ "stdx",
 ]
 
 [[package]]

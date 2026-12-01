@@ -44,8 +44,9 @@ use std::{fs, io, iter};
 
 use provider::{
     AssetDigest, AssetRef, Assets, CompanionDial, Console, Create, Created, Creator, HeldAsset,
-    ImageRef, Listed, ListenDials, Listened, Listens, Meeting, Phase, Provider, PublishedAsset,
-    Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted, UnixTime,
+    ImageRef, Listed, ListenDials, Listened, Listens, Meeting, Phase, Provider, PublishError,
+    PublishedAsset, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    UnixTime,
 };
 use schema::frame;
 use schema::ir::{
@@ -873,21 +874,31 @@ impl Provider for Sim {
         Ok(())
     }
 
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
+    fn publish_image(
+        &self,
+        image: &Image,
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError> {
         if *image == self::image(UNPUBLISHED) {
             return Err(format!(
                 "{image} can't be published by the simulated provider: name another image"
-            ));
+            )
+            .into());
         }
         self.state().published.push(format!("image {image}"));
         Ok(ImageRef::from(format!("{}:{image}", self.platform)))
     }
 
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String> {
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
         if path.as_os_str() == UNPUBLISHED {
             return Err(format!(
                 "{UNPUBLISHED} can't be published by the simulated provider: name another path"
-            ));
+            )
+            .into());
         }
         let path = path.display();
         self.state().published.push(format!("sandboxd {path}"));
@@ -940,7 +951,7 @@ impl Assets for Sim {
         digest: &AssetDigest,
         files: &AssetFiles,
         _interrupted: &dyn Fn() -> bool,
-    ) -> Result<PublishedAsset, provider::PublishError> {
+    ) -> Result<PublishedAsset, PublishError> {
         let paths: Vec<&str> = (files.as_slice().iter())
             .map(|file| file.path.as_str())
             .collect();
@@ -1007,7 +1018,8 @@ impl Listens for Sim {
         &self,
         images: &[Image],
         sandboxd: &SandboxdRef,
-    ) -> Result<Vec<ImageRef>, String> {
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<Vec<ImageRef>, PublishError> {
         self.own("the `sandboxd`", sandboxd.as_str())?;
         let mut state = self.state();
         let published = images.iter().map(|image| {

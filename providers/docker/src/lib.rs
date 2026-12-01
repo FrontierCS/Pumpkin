@@ -26,7 +26,7 @@ pub use assets::AssetCache;
 use engine::{ContextName, Engine, REMOVE_TIMEOUT, confinement, docker, docker_to, fix_reported};
 use provider::{
     Assets, Console, Create, Created, Creator, HeldAsset, ImageRef, Listed, Meeting, Provider,
-    Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
 };
 use schema::ir::{Image, Name};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
@@ -163,19 +163,26 @@ impl Provider for Docker<'_> {
 
     // A sandbox runs what the engine has, as it pulls nothing, so a publish checks that the
     // engine has the image, for its own platform, and names it as it is.
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
+    fn publish_image(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError> {
         let report = self.engine.report();
         let runs = format!("the engine of context `{}` runs", report.context.as_str());
-        (self.engine).check_platform(image, &report.platform, &runs)?;
+        (self.engine).check_platform(image, &report.platform, &runs, interrupted)?;
         Ok(ImageRef::from(image.to_string()))
     }
 
     // A sandbox mounts `sandboxd` from the host, so a publish checks that it can be mounted, and
     // names it by its path, resolved.
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String> {
-        (mountable(path, SANDBOXD_PATH))
-            .context("publishing `sandboxd` failed")
-            .map(SandboxdRef::from)
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
+        let path = mountable(path, SANDBOXD_PATH).context("publishing `sandboxd` failed")?;
+        Ok(SandboxdRef::from(path))
     }
 
     // A container reaches the host only through the socket mounted into it.

@@ -44,6 +44,22 @@ pub(super) fn check() -> Result<(), Stopped> {
     signal().map_or(Ok(()), |signal| Err(Stopped::Interrupted(signal)))
 }
 
+/// Checks for a signal before publishing, and lets a provider waiting for a lock check again.
+pub(super) fn publish<T>(
+    call: impl FnOnce(&dyn Fn() -> bool) -> Result<T, provider::PublishError>,
+    context: fmt::Arguments<'_>,
+) -> Result<T, Stopped> {
+    check()?;
+    call(&|| signal().is_some()).map_err(|error| {
+        if let provider::PublishError::Interrupted = error
+            && let Some(signal) = signal()
+        {
+            return Stopped::Interrupted(signal);
+        }
+        Stopped::Failed(format!("{context}: {error}"))
+    })
+}
+
 /// Why a run stopped without an outcome, as its `outcome.json` records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {

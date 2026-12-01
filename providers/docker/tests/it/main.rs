@@ -151,8 +151,12 @@ impl Fixture {
     ) -> Result<(Create, SocketDial, Registration), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
         let (dial, registration) = self.sockets.issue(&name).unwrap();
-        let image = provider().publish_image(image)?;
-        let sandboxd = provider().publish_sandboxd(sandboxd)?;
+        let image = provider()
+            .publish_image(image, &|| false)
+            .map_err(|error| error.to_string())?;
+        let sandboxd = provider()
+            .publish_sandboxd(sandboxd, &|| false)
+            .map_err(|error| error.to_string())?;
         // The provider's one class.
         let class = provider().ready().classes.keys().next().unwrap().clone();
         let by = from_now(declared_startup());

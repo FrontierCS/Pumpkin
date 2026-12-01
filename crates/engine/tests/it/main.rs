@@ -145,8 +145,9 @@ fn platforms() {
                 ("index", index.clone()),
                 ("foreign", foreign.clone()),
             ] {
-                let refused = engine().check_platform(&image, platform, "the engine runs");
-                let refused = redact(fixture, &refused.unwrap_err());
+                let refused =
+                    engine().check_platform(&image, platform, "the engine runs", &|| false);
+                let refused = redact(fixture, &refused.unwrap_err().to_string());
                 let refused =
                     (shown.iter()).fold(refused, |refused, (from, to)| refused.replace(from, to));
                 lines.push(format!("{what}: {refused}"));
@@ -188,7 +189,7 @@ fn builds() {
             fs::remove_dir_all(&running).unwrap();
             let built = Image::try_from(builds.seen[0].clone()).unwrap();
             let platform = &engine().report().platform;
-            let checked = engine().check_platform(&built, platform, "the engine runs");
+            let checked = engine().check_platform(&built, platform, "the engine runs", &|| false);
             lines.push(format!("for the engine's platform: {checked:?}"));
             let [first] = <[String; 1]>::try_from(builds.tags(&builds.seen[0])).unwrap();
             run(&["image", "rm", &first]);

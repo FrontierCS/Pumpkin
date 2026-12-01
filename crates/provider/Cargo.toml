@@ -10,6 +10,7 @@ test = false
 doctest = false
 
 [dependencies]
+stdx = { path = "../stdx" }
 schema = { path = "../schema" }
 serde.workspace = true
 serde_json.workspace = true

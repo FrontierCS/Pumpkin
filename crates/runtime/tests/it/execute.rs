@@ -133,12 +133,20 @@ impl Provider for Interrupting<'_> {
         self.sim.reserve(run, phases)
     }
 
-    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
-        self.sim.publish_image(image)
+    fn publish_image(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<ImageRef, PublishError> {
+        self.sim.publish_image(image, interrupted)
     }
 
-    fn publish_sandboxd(&self, path: &Path) -> Result<SandboxdRef, String> {
-        self.sim.publish_sandboxd(path)
+    fn publish_sandboxd(
+        &self,
+        path: &Path,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
+        self.sim.publish_sandboxd(path, interrupted)
     }
 
     fn meeting(&self) -> Meeting<'_> {
@@ -199,8 +207,10 @@ impl Listens for Interrupting<'_> {
         &self,
         images: &[Image],
         sandboxd: &SandboxdRef,
-    ) -> Result<Vec<ImageRef>, String> {
-        self.sim.publish_companion_images(images, sandboxd)
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Vec<ImageRef>, PublishError> {
+        self.sim
+            .publish_companion_images(images, sandboxd, interrupted)
     }
 }
 

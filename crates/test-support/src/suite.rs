@@ -24,8 +24,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use expect_test::expect;
 use gateway::{Arrival, Dialer, Put, Registration, Session, Sockets};
 use provider::{
-    Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, Reservation, Role,
-    RunTag, SandboxId, SandboxdRef, UnixTime,
+    Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, PublishError,
+    Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
 };
 use schema::ir::{AbsolutePath, Argv, Env, Image, Name, Resources, User};
 use schema::sandbox::{Launch, RelativePath, file_mode};
@@ -158,11 +158,15 @@ fn run(name: &str, subject: &dyn Subject) -> String {
     let mut lines = vec![
         format!(
             "publishing an image it can't reach: {}",
-            published(&suite.connect().publish_image(&unreachable_image))
+            published(&suite.connect().publish_image(&unreachable_image, &|| false))
         ),
         format!(
             "publishing a `sandboxd` it can't reach: {}",
-            published(&suite.connect().publish_sandboxd(&unreachable_sandboxd))
+            published(
+                &suite
+                    .connect()
+                    .publish_sandboxd(&unreachable_sandboxd, &|| false)
+            )
         ),
     ];
     // Each publish is a call on an instance of its own, gone before any create, as each create's
@@ -171,8 +175,11 @@ fn run(name: &str, subject: &dyn Subject) -> String {
     // Another run's publish of the same, which the platform holds already.
     let theirs = suite.publish(&image, &sandboxd);
     let (image, sandboxd) = ours;
-    let mute = suite.connect().publish_sandboxd(&mute).unwrap();
-    let broken = suite.connect().publish_sandboxd(&broken).unwrap();
+    let mute = suite.connect().publish_sandboxd(&mute, &|| false).unwrap();
+    let broken = suite
+        .connect()
+        .publish_sandboxd(&broken, &|| false)
+        .unwrap();
     // A provider that holds nothing for runs makes such a create as any other, so it isn't made.
     let refused = !subject.reserves()
         || (suite.create("unheld", &image, &sandboxd, from_now(suite.startup()))).is_err();
@@ -334,10 +341,11 @@ fn late(suite: &mut Suite<'_>, image: &ImageRef, sandboxd: &SandboxdRef) -> Vec<
     vec![format!("late: {failed}; {found}"), deleted]
 }
 
-fn published<T>(published: &Result<T, String>) -> &'static str {
+fn published<T>(published: &Result<T, PublishError>) -> &'static str {
     match published {
         Ok(_) => "published",
-        Err(_) => "refused",
+        Err(PublishError::Failed(_)) => "refused",
+        Err(PublishError::Interrupted) => "interrupted",
     }
 }
 
@@ -422,8 +430,12 @@ impl<'a> Suite<'a> {
     }
 
     fn publish(&self, image: &Image, sandboxd: &Path) -> (ImageRef, SandboxdRef) {
-        let image = self.connect().publish_image(image).unwrap();
-        (image, self.connect().publish_sandboxd(sandboxd).unwrap())
+        let image = self.connect().publish_image(image, &|| false).unwrap();
+        let sandboxd = self
+            .connect()
+            .publish_sandboxd(sandboxd, &|| false)
+            .unwrap();
+        (image, sandboxd)
     }
 
     fn create(

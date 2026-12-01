@@ -89,23 +89,16 @@ pub(super) fn publish(
             let reference = match published.entry((on, digest(files))) {
                 Entry::Occupied(entry) => entry.get().clone(),
                 Entry::Vacant(entry) => {
-                    interruption::check()?;
                     let digest = &entry.key().1;
                     let began = Machine.now();
-                    let interrupted = || interruption::signal().is_some();
-                    let publish = assets.publish_asset(run, digest, files, &interrupted);
-                    let PublishedAsset { reference, fetched } = publish.map_err(|error| {
-                        if let provider::PublishError::Interrupted = error
-                            && let Some(signal) = interruption::signal()
-                        {
-                            return Stopped::Interrupted(signal);
-                        }
-                        Stopped::Failed(format!(
+                    let PublishedAsset { reference, fetched } = interruption::publish(
+                        |interrupted| assets.publish_asset(run, digest, files, interrupted),
+                        format_args!(
                             "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` \
-                             failed: {error}",
+                             failed",
                             sandbox.name
-                        ))
-                    })?;
+                        ),
+                    )?;
                     logged.push(AssetPublished {
                         provider: on.clone(),
                         digest: digest.clone(),
