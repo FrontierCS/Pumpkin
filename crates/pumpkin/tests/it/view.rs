@@ -1534,6 +1534,24 @@ fn windows_a_log_by_its_bytes() {
     );
 }
 
+/// The value of the header `name` in the answer's `head`, or `none`.
+fn header(head: &str, name: &str) -> String {
+    let line = head
+        .lines()
+        .find(|line| line.starts_with(&format!("{name}: ")));
+    line.map_or("none", |line| &line[name.len() + 2..])
+        .to_owned()
+}
+
+/// The policies that the answer's `head` states, which every answer of the view states alike.
+fn policy(head: &str) -> String {
+    format!(
+        "policy: {}\nreferrer: {}",
+        header(head, "Content-Security-Policy"),
+        header(head, "Referrer-Policy"),
+    )
+}
+
 /// The paths of the files that the page's file at `path`, whose text is `body`, names.
 fn loaded(path: &str, body: &str) -> Vec<String> {
     let dir = &path[..=path.rfind('/').unwrap()];
@@ -1564,13 +1582,7 @@ fn serves_the_page() {
     while let Some(path) = paths.get(at).cloned() {
         at += 1;
         let (head, body) = served.exchange_bytes("GET", &path, &no_token);
-        let header = |name: &str| {
-            let line = head
-                .lines()
-                .find(|line| line.starts_with(&format!("{name}: ")));
-            line.map_or("none", |line| &line[name.len() + 2..])
-                .to_owned()
-        };
+        let header = |name| header(&head, name);
         let answered = format!(
             "{} {}; {}",
             head.lines().next().unwrap(),
@@ -1578,7 +1590,7 @@ fn serves_the_page() {
             header("Cache-Control"),
         );
         assert_eq!(header("Content-Length"), body.len().to_string(), "{path}");
-        let policy = format!("policy: {}", header("Content-Security-Policy"));
+        let policy = policy(&head);
         if path == "/" {
             steps.push(format!("{path}: {answered}"));
             steps.push(policy.clone());
@@ -1620,6 +1632,8 @@ fn serves_the_page() {
     let other = format!("/{}/app.js", "0".repeat(64));
     let app = format!("{dir}/app.js");
     for (path, headers) in [
+        ("/api/runs", &[][..]),
+        ("/api/runs", &[("X-Pumpkin-Token", "")][..]),
         ("/nothing.js", &[][..]),
         ("/app.js", &[][..]),
         (&other, &[][..]),
@@ -1627,7 +1641,9 @@ fn serves_the_page() {
         ("/", &[("Host", "pumpkin.example")][..]),
         (&app, &[("Host", "pumpkin.example:80")][..]),
     ] {
-        let (status, body) = served.get_with(path, headers);
+        let (head, body) = served.exchange("GET", path, headers);
+        assert_eq!(steps[1], policy(&head), "{path} {headers:?}");
+        let status = head.lines().next().unwrap();
         steps.push(format!("{path} {headers:?}: {status} {body}"));
     }
     check(
@@ -1638,12 +1654,15 @@ fn serves_the_page() {
         &expect![[r#"
             /: HTTP/1.1 200 OK text/html; charset=utf-8; no-store
             policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+            referrer: no-referrer
             head: <script src="/<digest>/scheme.js"></script>
             head: <link rel="stylesheet" href="/<digest>/style.css">
             head: <script type="module" src="/<digest>/app.js"></script>
             /<digest>/*.css: HTTP/1.1 200 OK text/css; charset=utf-8; public, max-age=31536000, immutable
             /<digest>/*.js: HTTP/1.1 200 OK text/javascript; charset=utf-8; public, max-age=31536000, immutable
             /<digest>/*.woff2: HTTP/1.1 200 OK font/woff2; public, max-age=31536000, immutable
+            /api/runs []: HTTP/1.1 200 OK {"next":null,"runs":[]}
+            /api/runs [("X-Pumpkin-Token", "")]: HTTP/1.1 401 Unauthorized {"error":"the request carries no token in `X-Pumpkin-Token`: give the one in the address that `pumpkin view` printed as it started"}
             /nothing.js []: HTTP/1.1 404 Not Found {"error":"nothing is at `/nothing.js`: expected the page at `/`, or the runs at `/api/runs` and below it"}
             /app.js []: HTTP/1.1 404 Not Found {"error":"nothing is at `/app.js`: expected the page at `/`, or the runs at `/api/runs` and below it"}
             /0000000000000000000000000000000000000000000000000000000000000000/app.js []: HTTP/1.1 404 Not Found {"error":"nothing is at `/0000000000000000000000000000000000000000000000000000000000000000/app.js`: expected the page at `/`, or the runs at `/api/runs` and below it"}
