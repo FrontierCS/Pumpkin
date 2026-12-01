@@ -168,8 +168,8 @@ fn lost_on_docker() {
             $ pumpkin wait <id> --runs runs
             exit status: Some(1)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>
-              sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
+                   <t> agent on local/container, started at <t>
+                sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
             pumpkin: run <id> is lost: its driver ended without writing outcome.json, so nothing says how it ended; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
             pumpkin: to remove what it left: pumpkin cancel --runs <scratch>/runs <id>
@@ -180,8 +180,8 @@ fn lost_on_docker() {
             pumpkin: run <id> left its socket directory, now removed: <scratch>/runs/<id>/sockets
             pumpkin: run <id> was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>
-              sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
+                   <t> agent on local/container, started at <t>
+                sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
             pumpkin: run <id> failed: its driver ended without an outcome; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
             $ pumpkin reap --runs runs
@@ -255,8 +255,8 @@ fn signaled_on_docker() {
             $ pumpkin wait <id> --runs runs
             exit status: Some(1)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>
-              sandboxes: 1 on local/container, <t> in all, 1 created, all deleted
+                   <t> agent on local/container, started at <t>
+                sandboxes: 1 on local/container, <t> in all, 1 created, all deleted
             pumpkin: run <id> was interrupted by SIGTERM; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
             the run log's last note: "the run was interrupted by SIGTERM"

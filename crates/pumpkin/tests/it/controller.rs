@@ -957,10 +957,10 @@ fn target_refusals() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../optional.toml
             exit status: Some(1)
             pumpkin: ../optional.toml: TOML parse error at line 2, column 11
-              |
-            2 | address = "-oProxyCommand=true:22"
-              |           ^^^^^^^^^^^^^^^^^^^^^^^^
-            `-oProxyCommand=true:22` is not a controller's address: give its host and the port of its `sshd`, such as `lab.example.org:2222` or `192.0.2.1:2222`
+                |
+              2 | address = "-oProxyCommand=true:22"
+                |           ^^^^^^^^^^^^^^^^^^^^^^^^
+              `-oProxyCommand=true:22` is not a controller's address: give its host and the port of its `sshd`, such as `lab.example.org:2222` or `192.0.2.1:2222`
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star --config ../interface.toml
             exit status: Some(1)
             pumpkin: ../interface.toml: `[controllers.alice]` names `ssh_interface` beside `address`, but only a controller that deploy/aws made has addresses to choose from: remove `ssh_interface`
@@ -1770,9 +1770,9 @@ fn follow_carries_on() {
         &lines.join("\n"),
         &[(id.as_str(), "<id>")],
         &expect![[r#"
-            cut within the log: "pumpkin: controller `alice` didn't answer: ended within the answer: following job <id> again now, attempt 2 of 7\nbuilding<NUL>task\nstep 1\nstep 1\npublish\n"
-            cut after the log: "building<NUL>task\nstep 1\nstep 1\npublish\npumpkin: controller `alice` didn't answer: ended before the answer: following job <id> again now, attempt 2 of 7\n"
-            cut within the ending: "building<NUL>task\nstep 1\nstep 1\npublish\npumpkin: controller `alice` didn't answer: ended within the answer: following job <id> again now, attempt 2 of 7\n""#]],
+            cut within the log: "pumpkin: controller `alice` didn't answer: ended within the answer: following job <id> again now, attempt 2 of 7\nbuilding\\0task\nstep 1\nstep 1\npublish\n"
+            cut after the log: "building\\0task\nstep 1\nstep 1\npublish\npumpkin: controller `alice` didn't answer: ended before the answer: following job <id> again now, attempt 2 of 7\n"
+            cut within the ending: "building\\0task\nstep 1\nstep 1\npublish\npumpkin: controller `alice` didn't answer: ended within the answer: following job <id> again now, attempt 2 of 7\n""#]],
     );
 }
 
@@ -2483,8 +2483,8 @@ fn wait_names_its_run_there() {
             $ pumpkin wait 20261107
             exit status: Some(1)
             pumpkin: `20261107` matches 2 runs: name one by more of its id
-              20261107-120000-1b8a0001
-              20261107-130000-2c9b0002
+                20261107-120000-1b8a0001
+                20261107-130000-2c9b0002
             $ pumpkin wait 9f
             exit status: Some(1)
             pumpkin: no run on controller `alice` matches `9f`: name an id, a unique prefix of an id or of its random digits, or a record's path
@@ -2684,8 +2684,8 @@ fn cancel_prefers_own_run() {
             $ pumpkin cancel --any-member 0b00
             exit status: Some(1)
             pumpkin: `0b00` matches 2 runs: name one by more of its id
-              <alice's>
-              <bob's>
+                <alice's>
+                <bob's>
             --user stop pumpkin-job-<bob's>"#]],
     );
 }
@@ -2811,12 +2811,12 @@ fn serve_refuses_member() {
             $ pumpkin ls
             exit status: Some(1)
             pumpkin: the link to controller `alice` wrote to its standard error:
-              error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-              pumpkin: to read how to use it: pumpkin controller serve --help
+                error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
+                pumpkin: to read how to use it: pumpkin controller serve --help
             pumpkin: controller `alice` didn't answer: ended before its hello: opening it again now, attempt 2 of 8
             pumpkin: the link to controller `alice` wrote to its standard error:
-              error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
-              pumpkin: to read how to use it: pumpkin controller serve --help
+                error: invalid value 'Bad!' for '--member <member>': `Bad!` is not a member's name: give one of 1 to 32 of a-z, 0-9 and `-`, starting with a letter
+                pumpkin: to read how to use it: pumpkin controller serve --help
             pumpkin: controller `alice` didn't answer: ended before its hello"#]],
     );
 }
@@ -3447,7 +3447,7 @@ fn views_the_controllers_runs_over_a_reopened_connection() {
         ],
         &expect![[r#"
             pumpkin: serving controller `alice`'s runs to this machine alone, until stopped, at
-                http://127.0.0.1:<port>/?t=<token>
+                  http://127.0.0.1:<port>/?t=<token>
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 200 OK
             next: <log bytes>, end: <log bytes>

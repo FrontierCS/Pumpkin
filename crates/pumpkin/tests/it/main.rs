@@ -539,7 +539,7 @@ fn steady(said: &[&str]) -> Vec<String> {
         let first =
             line.starts_with("pumpkin: run ") && line.ends_with(':') && line.contains(" ran ");
         summary = first || (summary && line.starts_with("  "));
-        if summary && line.starts_with("  driver: ") {
+        if summary && line.starts_with("    driver: ") {
             let read = !line.contains("unread") && !line.contains("job:");
             assert!(read, "the driver's figures are unread, or a job's: {line}");
             return None;

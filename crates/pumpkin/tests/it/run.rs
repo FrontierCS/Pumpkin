@@ -448,32 +448,32 @@ fn wait_for_each_run(scratch: &Scratch, sandboxd: &str) {
             $ pumpkin wait <id> --runs runs
             exit status: Some(0)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                        model: 1 request, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: score=1
-                        model: 1 request, all answered 200; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-              model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                          model: 1 request, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 1 good answer, by the median, <t> to the end
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=1
+                          model: 1 request, all answered 200; no response reported its tokens; of 1 good answer, by the median, <t> to the end
+                model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=1); its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/asks/task.star
             $ pumpkin wait <id> --runs runs
             exit status: Some(0)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=3); its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/submits/task.star
             $ pumpkin wait <id> --runs runs
             exit status: Some(3)
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished without a result: the final call gave none (error: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
-                18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
-                   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
+                  18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
+                     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                  in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/fails/task.star"#]],
     );
 }
@@ -596,7 +596,7 @@ fn refusals() {
                 the IR's /roles/1
             pumpkin: a~b/tasks/task.star: the task has 3 problems
             pumpkin: to run it again: pumpkin run --runs '<scratch>/two
-            lines' --config '<scratch>/my served.toml' --sandboxd <scratch>/sandboxd '<scratch>/a~b/tasks/task.star'
+              lines' --config '<scratch>/my served.toml' --sandboxd <scratch>/sandboxd '<scratch>/a~b/tasks/task.star'
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unserved.toml
             exit status: Some(1)
             pumpkin: unserved.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: list them all under one
@@ -733,82 +733,82 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config nameless.toml
             exit status: Some(1)
             pumpkin: nameless.toml: TOML parse error at line 2, column 11
-              |
-            2 | context = ""
-              |           ^^
-            the Docker context's name is empty: name one that `docker context ls` lists
+                |
+              2 | context = ""
+                |           ^^
+              the Docker context's name is empty: name one that `docker context ls` lists
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/nameless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config broken.toml
             exit status: Some(1)
             pumpkin: broken.toml: TOML parse error at line 4, column 19
-              |
-            4 | [upstreams.gateway
-              |                   ^
-            unclosed table, expected `]`
+                |
+              4 | [upstreams.gateway
+                |                   ^
+              unclosed table, expected `]`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/broken.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config inline.toml
             exit status: Some(1)
             pumpkin: inline.toml: TOML parse error at line 6, column 1
-              |
-            6 | key = "sk-1"
-              | ^^^
-            unknown field `key`, expected one of `url`, `key_file`, `models`
+                |
+              6 | key = "sk-1"
+                | ^^^
+              unknown field `key`, expected one of `url`, `key_file`, `models`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/inline.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config priced.toml
             exit status: Some(1)
             pumpkin: priced.toml: TOML parse error at line 7, column 73
-              |
-            7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", price = 1 }]
-              |                                                                         ^^^^^
-            unknown field `price`, expected one of `name`, `upstream_name`, `usd_per_mtok`
+                |
+              7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", price = 1 }]
+                |                                                                         ^^^^^
+              unknown field `price`, expected one of `name`, `upstream_name`, `usd_per_mtok`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/priced.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config keyless.toml
             exit status: Some(1)
             pumpkin: keyless.toml: TOML parse error at line 4, column 1
-              |
-            4 | [upstreams.gateway]
-              | ^^^^^^^^^^^^^^^^^^^
-            missing field `key_file`
+                |
+              4 | [upstreams.gateway]
+                | ^^^^^^^^^^^^^^^^^^^
+              missing field `key_file`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/keyless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config invalid.toml
             exit status: Some(1)
             pumpkin: invalid.toml: TOML parse error at line 4, column 12
-              |
-            4 | [upstreams.Gateway]
-              |            ^^^^^^^
-            `Gateway` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
+                |
+              4 | [upstreams.Gateway]
+                |            ^^^^^^^
+              `Gateway` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/invalid.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config negative.toml
             exit status: Some(1)
             pumpkin: negative.toml: TOML parse error at line 7, column 88
-              |
-            7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = -1, output = 10 } }]
-              |                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            `input` is -1, not a price in US dollars a million tokens: give one from 0 to 1000000, such as 1.25
+                |
+              7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = -1, output = 10 } }]
+                |                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+              `input` is -1, not a price in US dollars a million tokens: give one from 0 to 1000000, such as 1.25
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/negative.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config outputless.toml
             exit status: Some(1)
             pumpkin: outputless.toml: TOML parse error at line 7, column 88
-              |
-            7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25 } }]
-              |                                                                                        ^^^^^^^^^^^^^^^^
-            missing field `output`
+                |
+              7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25 } }]
+                |                                                                                        ^^^^^^^^^^^^^^^^
+              missing field `output`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/outputless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config reasoned.toml
             exit status: Some(1)
             pumpkin: reasoned.toml: TOML parse error at line 7, column 117
-              |
-            7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25, output = 10, reasoning = 10 } }]
-              |                                                                                                                     ^^^^^^^^^
-            unknown field `reasoning`, expected one of `input`, `cached`, `cache_write`, `output`
+                |
+              7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25, output = 10, reasoning = 10 } }]
+                |                                                                                                                     ^^^^^^^^^
+              unknown field `reasoning`, expected one of `input`, `cached`, `cache_write`, `output`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/reasoned.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config twice.toml
             exit status: Some(1)
             pumpkin: twice.toml: TOML parse error at line 9, column 12
-              |
-            9 | [upstreams.gateway]
-              |            ^^^^^^^
-            duplicate key
+                |
+              9 | [upstreams.gateway]
+                |            ^^^^^^^
+              duplicate key
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/twice.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config again.toml
             exit status: Some(1)
@@ -817,18 +817,18 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config query.toml
             exit status: Some(1)
             pumpkin: query.toml: TOML parse error at line 5, column 7
-              |
-            5 | url = "https://models.example.com/v1?project=1"
-              |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
+                |
+              5 | url = "https://models.example.com/v1?project=1"
+                |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+              the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/query.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config fragment.toml
             exit status: Some(1)
             pumpkin: fragment.toml: TOML parse error at line 5, column 7
-              |
-            5 | url = "https://models.example.com/v1#v2"
-              |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
+                |
+              5 | url = "https://models.example.com/v1#v2"
+                |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+              the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/fragment.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unserved.toml
             exit status: Some(1)
@@ -841,10 +841,10 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config podman.toml
             exit status: Some(1)
             pumpkin: podman.toml: TOML parse error at line 9, column 18
-              |
-            9 | [providers.local.podman]
-              |                  ^^^^^^
-            unknown variant `podman`, expected one of `docker`, `ec2`, `modal`
+                |
+              9 | [providers.local.podman]
+                |                  ^^^^^^
+              unknown variant `podman`, expected one of `docker`, `ec2`, `modal`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/podman.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config context.toml
             exit status: Some(1)
@@ -853,10 +853,10 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config valued.toml
             exit status: Some(1)
             pumpkin: valued.toml: TOML parse error at line 10, column 10
-               |
-            10 | docker = true
-               |          ^^^^
-            invalid type: boolean `true`, expected an empty table, as the provider's kind takes no settings
+                 |
+              10 | docker = true
+                 |          ^^^^
+              invalid type: boolean `true`, expected an empty table, as the provider's kind takes no settings
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/valued.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config second.toml
             exit status: Some(1)
@@ -873,66 +873,66 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config regional.toml
             exit status: Some(1)
             pumpkin: regional.toml: TOML parse error at line 5, column 10
-              |
-            5 | region = "us_west_1"
-              |          ^^^^^^^^^^^
-            `us_west_1` is not an AWS region: use one such as `us-west-1`
+                |
+              5 | region = "us_west_1"
+                |          ^^^^^^^^^^^
+              `us_west_1` is not an AWS region: use one such as `us-west-1`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/regional.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config template-named.toml
             exit status: Some(1)
             pumpkin: template-named.toml: TOML parse error at line 6, column 34
-              |
-            6 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
-              |                                  ^^^^^^^^^^^^^^^
-            `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
+                |
+              6 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
+                |                                  ^^^^^^^^^^^^^^^
+              `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/template-named.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config group-slashed.toml
             exit status: Some(1)
             pumpkin: group-slashed.toml: TOML parse error at line 8, column 19
-              |
-            8 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
-              |                   ^^^^^^^^^^^^^^^
-            `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
+                |
+              8 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
+                |                   ^^^^^^^^^^^^^^^
+              `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/group-slashed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config repository-cased.toml
             exit status: Some(1)
             pumpkin: repository-cased.toml: TOML parse error at line 7, column 26
-              |
-            7 | repositories = { roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
-              |                          ^^^^^^^^^^^^^^^
-            `pumpkin/Roles` is not an ECR repository's name: use one such as `pumpkin/roles`, of 2 to 256 bytes: lowercase letters and digits, split by `/`, `.`, `_`, `__` or a run of `-`
+                |
+              7 | repositories = { roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
+                |                          ^^^^^^^^^^^^^^^
+              `pumpkin/Roles` is not an ECR repository's name: use one such as `pumpkin/roles`, of 2 to 256 bytes: lowercase letters and digits, split by `/`, `.`, `_`, `__` or a run of `-`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/repository-cased.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
-              |
-            4 | [providers.gpus.modal]
-              | ^^^^^^^^^^^^^^^^^^^^^^
-            missing field `images`
+                |
+              4 | [providers.gpus.modal]
+                | ^^^^^^^^^^^^^^^^^^^^^^
+              missing field `images`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unimaged.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unspecified.toml
             exit status: Some(1)
             pumpkin: unspecified.toml: TOML parse error at line 5, column 11
-              |
-            5 | private = "0.0.0.0:7433"
-              |           ^^^^^^^^^^^^^^
-            the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
+                |
+              5 | private = "0.0.0.0:7433"
+                |           ^^^^^^^^^^^^^^
+              the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unspecified.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config portless.toml
             exit status: Some(1)
             pumpkin: portless.toml: TOML parse error at line 5, column 11
-              |
-            5 | private = "172.31.0.10"
-              |           ^^^^^^^^^^^^^
-            `172.31.0.10` is not an IP address and a port: name one such as `172.31.0.10:7433`
+                |
+              5 | private = "172.31.0.10"
+                |           ^^^^^^^^^^^^^
+              `172.31.0.10` is not an IP address and a port: name one such as `172.31.0.10:7433`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/portless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config public.toml
             exit status: Some(1)
             pumpkin: public.toml: TOML parse error at line 5, column 1
-              |
-            5 | public = "203.0.113.1:7433"
-              | ^^^^^^
-            unknown field `public`, expected `private`
+                |
+              5 | public = "203.0.113.1:7433"
+                | ^^^^^^
+              unknown field `public`, expected `private`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/public.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config docked.toml
             exit status: Some(1)
@@ -1261,12 +1261,12 @@ fn runs_on_docker() {
             pumpkin:    <t> final call job 0 started
             pumpkin:    <t> final call job 0 ended: score=1
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                        model: 1 request, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: score=1
-                        model: 1 request, all answered 200; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-              model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                          model: 1 request, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 1 good answer, by the median, <t> to the end
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=1
+                          model: 1 request, all answered 200; no response reported its tokens; of 1 good answer, by the median, <t> to the end
+                model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=1); its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/asks/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/answer, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/result.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/answer, jobs/0/out/result.json, jobs/0/sandbox.json, log.jsonl, model/0.request, model/0.response, model/1.request, model/1.response, model/items/06651be039f9e5a47490f8ea118fd0931e7824702c693557a77a7df2d5114aa4, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/asks/final.star, sources/task/asks/submit.star, sources/task/asks/task.star, sources/task/lib/train.star
@@ -1289,9 +1289,9 @@ fn runs_on_docker() {
             pumpkin:    <t> final call job 0 started
             pumpkin:    <t> final call job 0 ended: score=0
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: score=0
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=0
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=0); its record is <scratch>/.pumpkin/runs/<id>
             pumpkin: to run it again: pumpkin run --sandboxd <sandboxd> <scratch>/exits/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/out/, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/, provider.json, record.json, sources/task/exits/final.star, sources/task/exits/submit.star, sources/task/exits/task.star, sources/task/lib/train.star
@@ -1309,9 +1309,9 @@ fn runs_on_docker() {
             pumpkin:    <t> final call job 0 started
             pumpkin:    <t> final call job 0 ended: score=3
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=3); its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/submits/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/result.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/result.json, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/lib/train.star, sources/task/submits/final.star, sources/task/submits/submit.star, sources/task/submits/task.star
@@ -1329,13 +1329,13 @@ fn runs_on_docker() {
             pumpkin:    <t> final call job 0 started
             pumpkin:    <t> final call job 0 ended: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
-              sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
+                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished without a result: the final call gave none (error: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
-                18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
-                   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
+                  18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
+                     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                  in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/fails/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/fails/final.star, sources/task/fails/submit.star, sources/task/fails/task.star, sources/task/lib/train.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
@@ -1433,10 +1433,10 @@ fn writes_only_in_its_workspace() {
         pumpkin:    <t> final call job 1 started
         pumpkin:    <t> final call job 1 ended: bytes=6 lines=1
         pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-             <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-             <t> count job 0 of agent 0 on local/container, started after <t>, ran <t>: lines=1 bytes=6
-             <t> final call job 1 on local/container, started after <t>, ran <t>: bytes=6 lines=1
-          sandboxes: 3 on local/container, <t> in all, 3 created, all deleted
+               <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+               <t> count job 0 of agent 0 on local/container, started after <t>, ran <t>: lines=1 bytes=6
+               <t> final call job 1 on local/container, started after <t>, ran <t>: bytes=6 lines=1
+            sandboxes: 3 on local/container, <t> in all, 3 created, all deleted
         <Hello summary>
         pumpkin: to run it again: pumpkin run --config <scratch>/examples/docker.toml <scratch>/examples/hello/task.star
         record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/counts.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, jobs/1/got/1/result.json, jobs/1/log/0/command.stderr, jobs/1/log/0/command.stdout, jobs/1/out/result.json, jobs/1/sandbox.json, log.jsonl, outcome.json, payloads/5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03, provider.json, record.json, sources/task/hello/count.star, sources/task/hello/final.star, sources/task/hello/task.star, sources/task/submit.star
@@ -1466,9 +1466,9 @@ fn unbuilt_on_docker() {
     let mut ir = workflow("", &["true"]);
     ir["roles"][2]["image"] = json!(RUNNER);
     scratch.write_task("unbuilt", &ir);
-    let failing = format!(
-        "FROM {BUSYBOX}\nLABEL {label}\nRUN echo failing && echo 'error: the step failed' >&2 && false\n"
-    );
+    // The step's error sets the window's title, then colours its word as a compiler does.
+    let error = r"printf '\033]0;title\007\033[31merror:\033[0m the step failed\n' >&2";
+    let failing = format!("FROM {BUSYBOX}\nLABEL {label}\nRUN echo failing && {error} && false\n");
     for recipe in ["unbuilt/Dockerfile", "unbuilt/runner/Dockerfile"] {
         scratch.write(recipe, &failing);
     }
@@ -1504,11 +1504,15 @@ fn unbuilt_on_docker() {
         ..output
     };
     let echoed = written.iter().any(|line| line.contains("RUN echo failing"));
-    let failed = (written.iter()).any(|line| line.ends_with("error: the step failed"));
+    // The step's own line, not BuildKit's echo of its command. BuildKit's plain output starts each
+    // line with the step's number and its time.
+    let failed = (written.iter())
+        .find(|line| line.contains("the step failed") && !line.contains("printf"))
+        .and_then(|line| line.splitn(3, ' ').nth(2));
     let lines = [
         report(invoked, &output, &scratch.0, rootful),
         format!("the builds said: {builds:#?}"),
-        format!("what `docker build` wrote is said: its step {echoed}, its error {failed}"),
+        format!("what `docker build` wrote is said: its step {echoed}, its error as {failed:?}"),
         format!("a record was made: {}", scratch.0.join("runs").exists()),
     ];
     check(
@@ -1533,7 +1537,7 @@ fn unbuilt_on_docker() {
                 "pumpkin: the build of an image in pumpkin/unbuilt failed",
                 "pumpkin: the build of an image in pumpkin/unbuilt/runner failed",
             ]
-            what `docker build` wrote is said: its step true, its error true
+            what `docker build` wrote is said: its step true, its error as Some("\\u{1b}]0;title\\u{7}\\u{1b}[31merror:\\u{1b}[0m the step failed")
             a record was made: false"#]],
     );
 }
@@ -1608,19 +1612,19 @@ fn misplaced_on_docker() {
             $ pumpkin run misfit/task.star --sandboxd <sandboxd> --runs runs --config pumpkin.toml
             exit status: Some(1)
             pumpkin: error: role `agent` fits no class of sandbox
-              --> misfit/task.star:9:57: roles[0].needs: 8 CPUs, 32.0 GiB, 1 × `NVIDIA H100 80GB HBM3`
-              = `a100/a100`: 1 × `NVIDIA A100-SXM4-80GB`
-              = `aws/agent`: no GPU
-              = `aws/judge`: 13.4 GiB, no GPU
-              = help: add a class with 1 × `NVIDIA H100 80GB HBM3`, and at least 8 CPUs and 32.0 GiB,
-                      or change the role's `gpu` to 1 × `NVIDIA A100-SXM4-80GB`, which `a100/a100` has
+                --> misfit/task.star:9:57: roles[0].needs: 8 CPUs, 32.0 GiB, 1 × `NVIDIA H100 80GB HBM3`
+                = `a100/a100`: 1 × `NVIDIA A100-SXM4-80GB`
+                = `aws/agent`: no GPU
+                = `aws/judge`: 13.4 GiB, no GPU
+                = help: add a class with 1 × `NVIDIA H100 80GB HBM3`, and at least 8 CPUs and 32.0 GiB,
+                        or change the role's `gpu` to 1 × `NVIDIA A100-SXM4-80GB`, which `a100/a100` has
             pumpkin: error: role `trainer` fits no class of sandbox
-              --> misfit/task.star:9:869: roles[1].needs: 64 CPUs, 2.0 GiB
-              = `a100/a100`: 8 CPUs, 1 × `NVIDIA A100-SXM4-80GB` (only for roles that need it)
-              = `aws/agent`: 32 CPUs
-              = `aws/judge`: 8 CPUs
-              = help: add a class with at least 64 CPUs and 2.0 GiB,
-                      or lower the role's `cpu_millis` to 32000, which `aws/agent` offers
+                --> misfit/task.star:9:869: roles[1].needs: 64 CPUs, 2.0 GiB
+                = `a100/a100`: 8 CPUs, 1 × `NVIDIA A100-SXM4-80GB` (only for roles that need it)
+                = `aws/agent`: 32 CPUs
+                = `aws/judge`: 8 CPUs
+                = help: add a class with at least 64 CPUs and 2.0 GiB,
+                        or lower the role's `cpu_millis` to 32000, which `aws/agent` offers
             pumpkin: misfit/task.star: placing the workflow's roles in the classes that pumpkin.toml's providers offer has 2 problems
             pumpkin: to read how a configuration offers a class: pumpkin help config
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/misfit/task.star"#]],
@@ -1691,11 +1695,11 @@ fn holds_assets_read_only() {
         pumpkin:    <t> sandbox lease 1 of job 0 ended: closed by its holder
         pumpkin:    <t> final call job 0 ended: held=3 of=3 pinned=true refused=true unchanged=true mounted="ro" unexpected={}
         pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-             <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-             <t> final call job 0 on local/container, started after <t>, ran <t>: held=3 of=3 pinned=true refused=true unchanged=true mounted="ro" unexpected={}
-             <t>   sandbox lease 0 of job 0 on local/container, <t>: charged <t>, <t> of it busy, 2 commands, the last `sh -c \ncd "$1" || exit 1\nfile=$2\ntry() {\n  said=$(sh -c …` exited 0; closed by its holder
-             <t>   sandbox lease 1 of job 0 on local/container, <t>: charged <t>, <t> of it busy, 1 command, the last `sh -c cd "$1" && shift && sha256sum "$@" sh /opt/model LICEN…` exited 0; closed by its holder
-          sandboxes: 4 on local/container, <t> in all, leases charged <t>, <t> of it busy, 4 created, all deleted
+               <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+               <t> final call job 0 on local/container, started after <t>, ran <t>: held=3 of=3 pinned=true refused=true unchanged=true mounted="ro" unexpected={}
+               <t>   sandbox lease 0 of job 0 on local/container, <t>: charged <t>, <t> of it busy, 2 commands, the last `sh -c \ncd "$1" || exit 1\nfile=$2\ntry() {\n  said=$(sh -c …` exited 0; closed by its holder
+               <t>   sandbox lease 1 of job 0 on local/container, <t>: charged <t>, <t> of it busy, 1 command, the last `sh -c cd "$1" && shift && sha256sum "$@" sh /opt/model LICEN…` exited 0; closed by its holder
+            sandboxes: 4 on local/container, <t> in all, leases charged <t>, <t> of it busy, 4 created, all deleted
         pumpkin: run <id> finished with a result (held=3 of=3 pinned=true refused=true unchanged=true mounted="ro" unexpected={}); its record is <scratch>/.pumpkin/runs/<id>
         pumpkin: to run it again: pumpkin run --config <scratch>/pumpkin.toml <scratch>/examples/assets/task.star
         record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/out/, jobs/0/sandbox.json, leases/0/log/0/command.stderr, leases/0/log/0/command.stdout, leases/0/log/1/command.stderr, leases/0/log/1/command.stdout, leases/0/out/, leases/0/sandbox.json, leases/1/log/0/command.stderr, leases/1/log/0/command.stdout, leases/1/out/, leases/1/sandbox.json, log.jsonl, outcome.json, payloads/, provider.json, record.json, sources/task/assets/final.star, sources/task/assets/task.star
@@ -2087,11 +2091,11 @@ fn ops_on_docker() {
             pumpkin:    <t> final call job 2 started
             pumpkin:    <t> final call job 2 ended: score=6
             pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                 <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                 <t> train job 0 of agent 0 on local/container, started after <t>, ran <t>: failed: the call's timeout passed (timed out)
-                 <t> train job 1 of agent 0 on local/container, started after <t>, ran <t>: bytes=6
-                 <t> final call job 2 on local/container, started after <t>, ran <t>: score=6
-              sandboxes: 4 on local/container, <t> in all, 4 created, all deleted
+                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
+                   <t> train job 0 of agent 0 on local/container, started after <t>, ran <t>: failed: the call's timeout passed (timed out)
+                   <t> train job 1 of agent 0 on local/container, started after <t>, ran <t>: bytes=6
+                   <t> final call job 2 on local/container, started after <t>, ran <t>: score=6
+                sandboxes: 4 on local/container, <t> in all, 4 created, all deleted
             pumpkin: run <id> finished with a result (score=6); its record is <scratch>/<runs>/<id>
             pumpkin: to run it again: pumpkin run --runs '<scratch>/<runs>' --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/ops/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, jobs/1/got/1/result.json, jobs/1/log/0/command.stderr, jobs/1/log/0/command.stdout, jobs/1/out/, jobs/1/sandbox.json, jobs/2/got/1/result.json, jobs/2/log/0/command.stderr, jobs/2/log/0/command.stdout, jobs/2/out/evidence.txt, jobs/2/out/result.json, jobs/2/sandbox.json, log.jsonl, outcome.json, payloads/5e0cf7bd1dfa3831788b0cf6dedcdd228fba6f34dc238d371e746567e80bc7b6, payloads/b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd, provider.json, record.json, sources/task/lib/train.star, sources/task/ops/final.star, sources/task/ops/submit.star, sources/task/ops/task.star

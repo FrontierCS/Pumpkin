@@ -11,7 +11,7 @@ use serde_json::Value;
 use stdx::Context;
 
 use crate::cli::Exit;
-use crate::{advise, next, print, progress, say, to_stderr};
+use crate::{advise, next, print, progress, say};
 
 /// What a command that says how a run ended prints on the standard output.
 #[derive(Clone, Copy)]
@@ -194,10 +194,7 @@ pub(crate) fn end(
 
 fn summarize(record: &Record) {
     match progress::summary(record) {
-        Ok(Some(summary)) => {
-            // Its first line is `pumpkin`'s, and the rest are indented beneath it.
-            to_stderr(format!("pumpkin: {summary}").as_bytes());
-        }
+        Ok(Some(summary)) => say(summary),
         Ok(None) => {}
         Err(error) => say(format_args!("the run's summary can't be read: {error}")),
     }

@@ -18,6 +18,7 @@ use runtime::{
 use schema::ir::Name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stdx::terminal::Text;
 
 mod agent;
 mod child;
@@ -199,7 +200,7 @@ pub(crate) fn unread(unread: &[runtime::Unread]) -> Option<String> {
     Some(format!(
         "{} of its log can't be read by this pumpkin, the first at {}",
         crate::counted(unread.len(), "part"),
-        crate::escaped(&first.to_string())
+        Text::line(&first.to_string())
     ))
 }
 
@@ -472,10 +473,7 @@ fn number_shown(number: f64) -> String {
 /// How a call that failed for `reason` ended, in words: `failed: ` and the reason, escaped onto
 /// one line and cut after [`TEXT_SHOWN_BYTES`].
 pub(crate) fn call_failed(reason: &str) -> String {
-    format!(
-        "failed: {}",
-        clipped(crate::Escaped(reason), TEXT_SHOWN_BYTES)
-    )
+    format!("failed: {}", clipped(Text::line(reason), TEXT_SHOWN_BYTES))
 }
 
 /// What a call's result shows, or `a result` if it shows nothing.
@@ -571,7 +569,7 @@ pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Option<String> {
             }
         }
         Err(error) => {
-            let error = crate::escaped(&error.to_string());
+            let error = Text::line(&error.to_string());
             let _ = writeln!(summary, "  its budgets can't be read: {error}");
         }
     }
@@ -599,7 +597,7 @@ fn shared_summary(summary: &mut String, progress: &Progress) {
 
 pub(crate) fn work_target_line(service: &runtime::SharedSpan) -> String {
     let state = if let Some(reason) = &service.failure {
-        format!("failed: {}", crate::escaped(reason))
+        format!("failed: {}", Text::line(reason))
     } else if service.sandbox.gone.is_some() {
         "ended".to_owned()
     } else if service.sandbox.started.is_some() {

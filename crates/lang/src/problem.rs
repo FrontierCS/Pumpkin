@@ -186,6 +186,8 @@ impl Sources {
             text,
         } = self.locate(*at);
         let file = file(&self.0[at.file.0].label);
+        // Indented, a message's later lines can't pass for another problem's, or for `pumpkin`'s.
+        let message = message.replace('\n', "\n    ");
         write!(f, "{file}:{line}:{column}: {message}")?;
         let width = format!("{line}").len();
         write!(f, "\n    {line} | {text}\n    {:width$} | ", "")?;

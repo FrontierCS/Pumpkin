@@ -6,6 +6,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::num::NonZeroUsize;
 use std::os::fd::{AsFd, OwnedFd};
@@ -21,6 +22,7 @@ use rustix::net::sockopt;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use stdx::Deadline;
 use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
+use stdx::terminal::{Relay, Text};
 
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
 /// stand-in has started its process by then.
@@ -811,4 +813,49 @@ fn interrupted_slot_wait() {
     let interrupted = stdx::slots::try_lock(&open, &slot, &|| true);
     assert!(matches!(interrupted, Err(stdx::WaitError::Interrupted)));
     stdx::slots::take(dir.path(), count, "next", &|| false, free).unwrap();
+}
+
+#[test]
+fn escapes_text_for_a_terminal() {
+    // A file's name that sets the window's title, moves to the line's start, reverses what
+    // follows, and starts a style with the 8-bit CSI.
+    let quoted = "a\u{1b}]0;title\u{7}\r\u{202e}b\nc\td\u{9b}1m\u{7f}";
+    // Text that code styled, beside a screen cleared and a style that its end cuts.
+    let styled = "\u{1b}[1;31merror:\u{1b}[0m \u{1b}[2J\u{1b}[31";
+    let message = Text::escaped("failed:\n  as indented\npumpkin: forged\n\nlast\n");
+    let shown = [
+        Text::escaped(quoted),
+        Text::escaped("a line that ends with CRLF\r\nand one that returns\r"),
+        Text::line(quoted),
+        Text::styled(styled),
+        Text::said("pumpkin", &message),
+    ];
+    let shown: Vec<String> = (shown.iter())
+        .map(|text| format!("{:?}", text.as_str()))
+        .collect();
+    expect![[r#"
+        "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\nc\td\\u{9b}1m\\u{7f}"
+        "a line that ends with CRLF\r\nand one that returns\\r"
+        "a\\u{1b}]0;title\\u{7}\\r\\u{202e}b\\nc\td\\u{9b}1m\\u{7f}"
+        "\u{1b}[1;31merror:\u{1b}[0m \\u{1b}[2J\\u{1b}[31"
+        "pumpkin: failed:\n    as indented\n  pumpkin: forged\n\n  last\n""#]]
+    .assert_eq(&shown.join("\n"));
+}
+
+#[test]
+fn relays_whole_characters() {
+    let mut relayed = Vec::new();
+    let mut relay = Relay::new(&mut relayed);
+    // A character that two writes split, a style, a byte that starts no character, a CRLF that
+    // two writes split, then a line that ends only with the relay's end.
+    relay.write_all(b"\xe2\x9c").unwrap();
+    relay.write_all(b"\x94 \x1b[31mred\xff\r").unwrap();
+    relay.write_all(b"\n\x1b]0;title\x07half").unwrap();
+    relay.end_line().unwrap();
+    relay.end_line().unwrap();
+    // A character that the relay's end cuts.
+    relay.write_all(b"cut\xe2\x9c").unwrap();
+    relay.end_line().unwrap();
+    expect![[r#""✔ \\u{1b}[31mred�\r\n\\u{1b}]0;title\\u{7}half\ncut�\n""#]]
+        .assert_eq(&format!("{:?}", String::from_utf8(relayed).unwrap()));
 }

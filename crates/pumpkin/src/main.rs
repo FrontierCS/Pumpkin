@@ -2,8 +2,9 @@
 //! small commands and what the modules share to speak to the person at the terminal.
 //!
 //! What a command says about itself goes to the standard error as lines that start `pumpkin: `
-//! ([`say`]); what it prints for a person or a program to read, such as a run's id or outcome,
-//! goes to the standard output ([`print()`]).
+//! ([`say`]). What it prints for a person to read, such as its help, goes to the standard output
+//! as text for a terminal ([`print_painted`]). What it prints for a program to read, such as a
+//! run's id or outcome, goes there as it is ([`print()`]).
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use rustix::fs::Mode;
 use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
 use stdx::Context;
+use stdx::terminal::{self, Text};
 use workspace::Workspace;
 
 use crate::cli::Exit;
@@ -112,7 +114,7 @@ fn main() -> Exit {
 fn printed(text: &StyledStr) -> Result<Exit, String> {
     // clap's own printing writes the help in many pieces. `head` can close the pipe between two of
     // them, and the next write fails. `print` writes the help in one `write_all`.
-    print(styled(text).as_bytes()).context("printing to the standard output failed")?;
+    print_painted(&styled(text)).context("printing to the standard output failed")?;
     Ok(Exit::Success)
 }
 
@@ -120,7 +122,7 @@ fn printed(text: &StyledStr) -> Result<Exit, String> {
 /// [`Exit::Usage`], whose code is clap's for a usage error.
 fn usage_error(refusal: cli::Refusal) -> Exit {
     let cli::Refusal { error, help } = refusal;
-    to_stderr(error.render().to_string().as_bytes());
+    show(&Text::escaped(&error.render().to_string()));
     say(format_args!("to read how to use it: {help}"));
     Exit::Usage
 }
@@ -275,24 +277,23 @@ fn printed_listing(
     json: bool,
 ) -> Result<(), String> {
     let (styled, width) = terminal();
-    let printed = if json {
+    if json {
         // Indented where the output is styled, for a person, and compact for a program, as gh
         // prints its own:
         // https://github.com/cli/cli/blob/529111a21612ff1e29dc45e567a157df24e0e243/pkg/cmdutil/json_flags.go#L225-L257
-        progress::json(listing, unlisted, styled)
-    } else {
-        let scope = match since {
-            Some(_) => progress::Scope::Day,
-            None => progress::Scope::Every,
-        };
-        let layout = progress::Layout {
-            scope,
-            width,
-            styled,
-        };
-        progress::lines(listing, at, &layout)
+        let printed = progress::json(listing, unlisted, styled);
+        return print(printed.as_bytes()).context("printing the runs failed");
+    }
+    let scope = match since {
+        Some(_) => progress::Scope::Day,
+        None => progress::Scope::Every,
     };
-    print(printed.as_bytes()).context("printing the runs failed")
+    let layout = progress::Layout {
+        scope,
+        width,
+        styled,
+    };
+    print_painted(&progress::lines(listing, at, &layout)).context("printing the runs failed")
 }
 
 /// Whether what goes to the standard output is styled, as anstream decides it for clap's help. Then
@@ -532,31 +533,8 @@ fn arg_flags(args: &lang::Args) -> impl Iterator<Item = String> {
 fn task_problems(entry: &star::Entry, problems: &lang::Problems) -> String {
     // Each problem reads as its first line names its place and those after show it, so only the
     // line that closes them is said as `pumpkin`'s.
-    to_stderr(format!("{problems}\n").as_bytes());
+    show(&Text::escaped(&format!("{problems}\n")));
     closing_problems(format_args!("{entry}: the task has"), problems.count())
-}
-
-/// `text`, which a sandbox may have shaped, on one line for a terminal, as [`Escaped`] shows it.
-fn escaped(text: &str) -> String {
-    Escaped(text).to_string()
-}
-
-/// Shows its text on one line for a terminal: each control character but a tab escaped, a
-/// newline as `\n`. It writes a character at a time, so a write that fails stops it there.
-struct Escaped<'a>(&'a str);
-
-impl fmt::Display for Escaped<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
-            // Control characters would steer the operator's terminal.
-            if c.is_control() && c != '\t' {
-                write!(f, "{}", c.escape_debug())?;
-            } else {
-                fmt::Write::write_char(f, c)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn default_runs() -> Result<String, String> {
@@ -640,6 +618,10 @@ fn print(bytes: &[u8]) -> io::Result<()> {
     stdout.flush()
 }
 
+fn print_painted(painted: &str) -> io::Result<()> {
+    terminal::print(&Text::styled(painted))
+}
+
 /// `text`, without its ANSI styles where clap would print its own help without them.
 fn styled(text: &StyledStr) -> String {
     // clap decides through anstream, as here.
@@ -656,13 +638,20 @@ fn advise(to: &str, command: &str) {
     say(format_args!("to {to}: {command}"));
 }
 
-/// Writes `message` as a line on the standard error, and ignores a failure to write it.
 fn say(message: impl fmt::Display) {
-    to_stderr(format!("pumpkin: {message}\n").as_bytes());
+    said(&Text::escaped(&message.to_string()));
 }
 
-fn to_stderr(bytes: &[u8]) {
+fn say_painted(painted: &str) {
+    said(&Text::styled(painted));
+}
+
+fn said(message: &Text) {
     // Writing to a terminal that has hung up fails, and `eprintln!` would panic; the exit
     // status and the run's record still say how it ended.
-    let _ = io::stderr().write_all(bytes);
+    let _ = terminal::say("pumpkin", message);
+}
+
+fn show(text: &Text) {
+    let _ = terminal::show(text);
 }

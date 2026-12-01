@@ -59,9 +59,9 @@ fn cancels() {
             $ pumpkin cancel 0b0000 --runs runs
             exit status: Some(1)
             pumpkin: `0b0000` matches 3 runs: name one by more of its id
-              20261108-120000-0b000001
-              20261108-120100-0b000002
-              20261108-120200-0b000003
+                20261108-120000-0b000001
+                20261108-120100-0b000002
+                20261108-120200-0b000003
             $ pumpkin cancel nothing --runs runs
             exit status: Some(1)
             pumpkin: no run in runs matches `nothing`: name an id, a unique prefix of an id or of its random digits, or a record's path

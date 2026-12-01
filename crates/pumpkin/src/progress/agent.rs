@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use runtime::{AgentSpan, CallerName};
+use stdx::terminal::Text;
 
 use super::child::exited;
 use super::model::{answered, failed_upstream, model};
@@ -71,7 +72,7 @@ pub(crate) fn line(agent: &AgentSpan) -> String {
             let _ = write!(line, ", {} at {}", exited(*status), clock(*at));
         }
         Some((at, runtime::AgentEnd::Failed(reason))) => {
-            let reason = crate::escaped(reason);
+            let reason = Text::line(reason);
             let _ = write!(line, ", failed at {}: {reason}", clock(*at));
         }
         None => {}
