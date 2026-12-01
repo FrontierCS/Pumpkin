@@ -220,6 +220,29 @@ fn reached() -> &'static Result<Engine, String> {
     })
 }
 
+#[test]
+#[ignore = "needs Docker: run cargo xtask live docker"]
+fn interrupted_image_publish() {
+    let dir = TestDir::new();
+    let context = ContextName::try_from(test_support::docker_context()).unwrap();
+    let engine = Engine::connect(context, dir.path()).unwrap();
+    let provider = Docker::connect(&engine, AssetCache::new(&dir.path().join("assets"))).unwrap();
+    let slots = dir.path().join("publish-slots");
+    fs::create_dir_all(&slots).unwrap();
+    let holders: Vec<_> = (0..4)
+        .map(|slot| {
+            let file = fs::File::create(slots.join(slot.to_string())).unwrap();
+            file.lock().unwrap();
+            file
+        })
+        .collect();
+    let image = Image::try_from(format!("sha256:{}", "0".repeat(64))).unwrap();
+    let waiting = std::cell::Cell::new(false);
+    let result = provider.publish_image(&image, &|| waiting.replace(true));
+    assert!(matches!(result, Err(provider::PublishError::Interrupted)));
+    drop(holders);
+}
+
 fn connected() -> &'static Result<Docker<'static>, String> {
     static PROVIDER: OnceLock<Result<Docker<'static>, String>> = OnceLock::new();
     PROVIDER.get_or_init(|| Docker::connect(reached().as_ref().map_err(String::clone)?, cache()))

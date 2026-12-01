@@ -35,7 +35,6 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 pub enum WaitError {
     /// The caller asked to stop waiting.
     Interrupted,
-    /// The operation failed.
     Failed(String),
 }
 
