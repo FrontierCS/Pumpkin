@@ -20,15 +20,16 @@ use decision::{Outcome, lasts};
 use expect_test::{Expect, expect};
 use gateway::Dialer;
 use provider::{
-    Assets, Console, Create, Created, Creator, ImageRef, Listed, ListenDials, Listened, Listens,
-    Meeting, Provider, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    AssetDigest, Assets, Console, Create, Created, Creator, ImageRef, Listed, ListenDials,
+    Listened, Listens, Meeting, Provider, PublishError, PublishedAsset, Ready, Reservation, Role,
+    RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
 };
 use route::Serving;
 use runtime::{
     DriverUse, Host, JobUse, ModelRoutes, Reaped, Record, Recorded, Run, System, TokenPrices,
     new_id,
 };
-use schema::ir::{self, Image, ModelName};
+use schema::ir::{self, AssetFiles, AssetPath, Image, ModelName};
 use schema::sandbox::{RESULT_MAX_DEPTH, SocketDial};
 use schema::workflow::{ByRole, Placed, Workflow};
 use serde_json::{Value, json};
@@ -65,6 +66,7 @@ const WAITED: u64 = 60;
 enum At {
     Created(&'static str),
     Delete,
+    PublishAsset,
     AgentStarted,
     SwapPayloads,
     Logged(&'static str),
@@ -150,11 +152,33 @@ impl Provider for Interrupting<'_> {
     }
 
     fn assets(&self) -> Option<&dyn Assets> {
-        self.sim.assets()
+        self.sim.assets().map(|_| self as &dyn Assets)
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
         self.sim.console(run, id)
+    }
+}
+
+impl Assets for Interrupting<'_> {
+    fn holds(&self, path: &AssetPath) -> Result<(), String> {
+        self.sim.holds(path)
+    }
+
+    fn publish_asset(
+        &self,
+        run: &RunTag,
+        digest: &AssetDigest,
+        files: &AssetFiles,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<PublishedAsset, PublishError> {
+        if self.at == Some(At::PublishAsset) {
+            assert!(!interrupted(), "the publish began without a signal");
+            interrupt();
+            assert!(interrupted(), "the publish should see SIGTERM");
+            return Err(PublishError::Interrupted);
+        }
+        self.sim.publish_asset(run, digest, files, interrupted)
     }
 }
 
@@ -4982,6 +5006,28 @@ fn holds_each_roles_assets() {
         job-0 holds asset:sha256:eeb0cd7d8c9d9d34ac22ea13505d7249a4f9f8408c491c32a4c2d2d300bf2efa at /opt/b
         {"actions":[],"at_ns":"0","event":{"digest":"sha256:db7e6a1a23aacc416c441bbb070046f249bf5b5d7fb72273e956c45deb0a9d6e","fetched":true,"kind":"asset_published","provider":"simulated","took_ns":"<ns>"},"seq":1}
         {"actions":[],"at_ns":"0","event":{"digest":"sha256:eeb0cd7d8c9d9d34ac22ea13505d7249a4f9f8408c491c32a4c2d2d300bf2efa","fetched":true,"kind":"asset_published","provider":"simulated","took_ns":"<ns>"},"seq":2}"#]].assert_eq(&shown.join("\n"));
+}
+
+#[test]
+fn interrupted_during_asset_publish() {
+    let mut ir = workflow(&["exit", "0"]);
+    let file = asset_file("https://example.com", CONFIG);
+    ir["roles"][0]["assets"] = json!([{ "path": "/opt/model", "files": [file] }]);
+    let shown = executed(
+        &SimHost::new(),
+        "interrupted-during-asset-publish",
+        &[(PROVIDER, &Sim::new().holding_assets())],
+        &ir,
+        SANDBOXD,
+        &[Also::Interrupted(At::PublishAsset), Also::Listing],
+    );
+    expect![[r#"
+        was interrupted by SIGTERM
+        it started: false
+        it returned within 60 s: true
+        record: driver.log, driver.pid, ir.json, outcome.json, provider.json, record.json
+        log.jsonl:"#]]
+    .assert_eq(&shown);
 }
 
 // A provider whose class holds assets where it publishes none is refused before any image is
