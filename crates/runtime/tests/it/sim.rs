@@ -939,7 +939,8 @@ impl Assets for Sim {
         _run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
-    ) -> Result<PublishedAsset, String> {
+        _interrupted: &dyn Fn() -> bool,
+    ) -> Result<PublishedAsset, provider::PublishError> {
         let paths: Vec<&str> = (files.as_slice().iter())
             .map(|file| file.path.as_str())
             .collect();

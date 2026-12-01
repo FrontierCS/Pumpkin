@@ -6,13 +6,13 @@
 //! files it mounts. The machine records each image's id ([`Fills`]), and reuses it while Modal
 //! holds the image. It fills a digest once, however many runs publish it at once.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use provider::{AssetDigest, AssetRef, Assets, PublishedAsset, RunTag};
+use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFiles, AssetPath, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
@@ -52,12 +52,12 @@ impl Fills {
     // one in its marker file:
     // https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/rules/repository/RepositoryDelegatorFunction.java#L563-L588
     // https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/rules/repository/RepositoryDelegatorFunction.java#L622-L627
-    // The wait for the lock has no bound, as Go's module cache waits for its lock:
-    // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/fetch.go#L183
-    // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/cache.go#L149-L158
-    // A holder lets go within a `held` call and a fill. The kernel releases its `flock` once its
-    // process ends, however it ends.
-    fn lock(&self, digest: &AssetDigest, how: &Filling) -> Result<Record<'_>, String> {
+    fn lock(
+        &self,
+        digest: &AssetDigest,
+        how: &Filling,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Record<'_>, PublishError> {
         let how = serde_json::to_vec(how)
             .map_err(|error| format!("writing a fill's request as JSON failed: {error}"))?;
         let how = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&how)));
@@ -68,11 +68,7 @@ impl Fills {
             .create(&self.dir);
         made.context(self.dir.display())?;
         let lock = self.dir.join(format!(".{name}.lock"));
-        let lock = (OpenOptions::new().create(true).truncate(false).write(true))
-            .mode(0o600)
-            .open(&lock)
-            .and_then(|file| file.lock().map(|()| file))
-            .context(lock.display())?;
+        let lock = provider::lock_asset(&lock, interrupted)?;
         Ok(Record {
             dir: &self.dir,
             name,
@@ -123,10 +119,11 @@ impl Assets for Modal<'_> {
         run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
-    ) -> Result<PublishedAsset, String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<PublishedAsset, PublishError> {
         let helper = &self.reached.helper;
         let fill = create::fill(run, files, FILL_TIMEOUT);
-        let record = self.fills.lock(digest, &fill.how)?;
+        let record = self.fills.lock(digest, &fill.how, interrupted)?;
         if let Some(image) = record.image()? {
             let request = Request::Held {
                 image: image.as_str(),

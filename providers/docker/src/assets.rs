@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read as _, Write};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use engine::READ_ONLY_TMP;
-use provider::{AssetDigest, AssetRef, Assets, PublishedAsset, RunTag};
+use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
@@ -147,35 +147,24 @@ impl Assets for AssetCache {
         _run: &RunTag,
         digest: &AssetDigest,
         files: &AssetFiles,
-    ) -> Result<PublishedAsset, String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<PublishedAsset, PublishError> {
         let entry = self.dir.join(digest.hex());
         let Some(reference) = entry.to_str().map(|entry| AssetRef::from(entry.to_owned())) else {
             return Err(format!(
                 "{} isn't UTF-8, as the engine's API takes a path: keep the workspace at a path \
                  of UTF-8",
                 entry.display()
-            ));
+            )
+            .into());
         };
         let made = DirBuilder::new()
             .mode(0o700)
             .recursive(true)
             .create(&self.dir);
         made.context(self.dir.display())?;
-        // The wait for the lock has no bound, as Go's module cache waits on its own lock:
-        // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/fetch.go#L183
-        // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/cache.go#L149-L158
-        // The holder's downloads end within `FETCH_TIMEOUT`. `File::lock` is `flock(2)`, whose lock
-        // ends once its descriptor and every copy of it are closed:
-        // https://github.com/rust-lang/rust/blob/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/fs.rs#L825-L830
-        // The kernel closes a process's descriptors as it ends, however it ends. Rust opens each
-        // file close-on-exec, so no child process holds a copy:
-        // https://github.com/rust-lang/rust/blob/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/sys/fs/unix.rs#L1233
         let lock = self.dir.join(format!(".{}.lock", digest.hex()));
-        let lock = (OpenOptions::new().create(true).truncate(false).write(true))
-            .mode(0o600)
-            .open(&lock)
-            .and_then(|file| file.lock().map(|()| file))
-            .context(lock.display())?;
+        let lock = provider::lock_asset(&lock, interrupted)?;
         // A publish that held the lock first may have made the entry while this one waited. Only
         // a fetch that checked each file renames its staging directory to the entry. Go checks
         // again after its wait too:

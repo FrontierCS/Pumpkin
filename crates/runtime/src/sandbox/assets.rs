@@ -7,7 +7,6 @@ use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Provider, PublishedAsse
 use schema::ir::{Asset, AssetFiles, Name, Sha256Digest};
 use schema::workflow::{At, ByProvider, ParseError, Placed, Placement, RoleId};
 use sha2::{Digest as _, Sha256};
-use stdx::Context as _;
 use stdx::time::{Clock as _, Machine};
 
 use crate::log::AssetPublished;
@@ -93,12 +92,20 @@ pub(super) fn publish(
                     interruption::check()?;
                     let digest = &entry.key().1;
                     let began = Machine.now();
-                    let publish = assets.publish_asset(run, digest, files);
-                    let PublishedAsset { reference, fetched } = publish.context(format_args!(
-                        "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` \
-                         failed",
-                        sandbox.name
-                    ))?;
+                    let interrupted = || interruption::signal().is_some();
+                    let publish = assets.publish_asset(run, digest, files, &interrupted);
+                    let PublishedAsset { reference, fetched } = publish.map_err(|error| {
+                        if let provider::PublishError::Interrupted = error
+                            && let Some(signal) = interruption::signal()
+                        {
+                            return Stopped::Interrupted(signal);
+                        }
+                        Stopped::Failed(format!(
+                            "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` \
+                             failed: {error}",
+                            sandbox.name
+                        ))
+                    })?;
                     logged.push(AssetPublished {
                         provider: on.clone(),
                         digest: digest.clone(),
