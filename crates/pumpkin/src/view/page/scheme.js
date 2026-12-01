@@ -28,8 +28,9 @@
     const name = () => {
       const now = root.dataset.scheme ?? "system";
       const next = SCHEMES[(SCHEMES.indexOf(now) + 1) % SCHEMES.length];
-      choice.title = "The page's colours: " + WORDS[now] + ". Press for " + WORDS[next] + ".";
-      choice.setAttribute("aria-label", choice.title);
+      const said = "The page's colours: " + WORDS[now] + ". Press for " + WORDS[next] + ".";
+      choice.setAttribute("title", said);
+      choice.setAttribute("aria-label", said);
     };
     name();
     choice.addEventListener("click", () => {

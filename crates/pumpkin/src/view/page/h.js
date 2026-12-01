@@ -1,11 +1,16 @@
 // What the page's views share: making elements, the address, reading the server, following a live
 // run, the units of numbers and times, and the grips that size the panes. This browser keeps the
-// panes' lengths. Text from a record is only ever set as text, by `h` and `svg`, never as markup.
+// panes' lengths. Text from a record is only ever set as text, never as markup, and escaped by
+// `shown`.
 //
 // Every word or phrase of the interface (a tab, a button, a menu's option, a column's head, a
 // field's name, a state, a title, a hover's text) is in sentence case: its first letter a capital,
 // the rest in lower case. A name from the records or the code keeps its spelling: a run's id, a
 // caller, a role, a record's kind, a tool, a unit (`tok/s`), an acronym (`TTFT`, `API`).
+
+import { shown } from "./text.js";
+
+export { shown };
 
 // How long after a read's reply the next poll of a live run goes.
 export const POLL_MS = 1500;
@@ -16,6 +21,10 @@ export const POLL_MS = 1500;
 // page resumes soon after a dropped connection, which is routine.
 const AGAIN_FIRST_MS = 5000;
 const AGAIN_MOST_MS = 60000;
+
+// The attributes that a person reads, which `set` shows as `shown` does. The others, such as an
+// option's value, hold data that the page compares.
+const READ = new Set(["title", "aria-label", "placeholder", "alt"]);
 
 /** @typedef {string | number | Node | null | undefined | false} Child */
 /** @typedef {Record<string, any>} Attrs */
@@ -28,14 +37,14 @@ export const byId = (id) => /** @type {HTMLElement} */ (document.getElementById(
 // the style object, as the page's policy refuses a `style` attribute; null, undefined and false
 // none at all.
 /** @param {Element} node @param {Attrs | null | undefined} attrs */
-function set(node, attrs) {
+export function set(node, attrs) {
   for (const [name, value] of Object.entries(attrs || {})) {
     if (value === null || value === undefined || value === false) continue;
     if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
     else if (name === "style") {
       const style = /** @type {HTMLElement} */ (node).style;
       for (const [property, setTo] of Object.entries(value)) style.setProperty(property, String(setTo));
-    } else node.setAttribute(name, value === true ? "" : String(value));
+    } else node.setAttribute(name, value === true ? "" : READ.has(name) ? shown(String(value)) : String(value));
   }
 }
 
@@ -43,7 +52,7 @@ function set(node, attrs) {
 function append(node, children) {
   for (const child of children.flat()) {
     if (child === null || child === undefined || child === false) continue;
-    node.append(child instanceof Node ? child : String(child));
+    node.append(child instanceof Node ? child : shown(String(child)));
   }
 }
 
@@ -72,6 +81,15 @@ export function fill(node, ...children) {
 
 /** @param {...(Child | Child[])} nodes */
 export const show = (...nodes) => fill(byId("app"), ...nodes);
+
+/** @param {Node} node @param {string} text */
+export function setText(node, text) {
+  const said = shown(text);
+  if (node.textContent !== said) node.textContent = said;
+}
+
+/** @param {CanvasRenderingContext2D} g @param {string} text @param {number} x @param {number} y */
+export const label = (g, text, x, y) => g.fillText(shown(text), x, y);
 
 // ---- a card of what matters less: what a part of the page holds back until the pointer or the
 // focus is on it, drawn beside it, above everything else. A card takes no pointer, so it holds
@@ -288,7 +306,7 @@ export function follow(read) {
       return;
     }
     notice.classList.remove("error");
-    notice.textContent = sentence(started.body.said) + ": this page reads again in " + AGAIN_FIRST_MS / 1000 + " s.";
+    setText(notice, sentence(started.body.said) + ": this page reads again in " + AGAIN_FIRST_MS / 1000 + " s.");
     // A read under way waits `againMs` once it fails; a wait that is set is cut to the first.
     if (timer === null) againMs = AGAIN_FIRST_MS;
     else {

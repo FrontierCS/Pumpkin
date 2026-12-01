@@ -13,7 +13,7 @@
 // a drag selects a range, a click a step, the wheel zooms about the pointer; a zoomed window is
 // panned by dragging it along the strip, or by the wheel across.
 
-import { clock, h, route, sentence, setQuery, span } from "./h.js";
+import { clock, h, label, route, sentence, set, setQuery, setText, span } from "./h.js";
 import { IN_FLIGHT, Steps } from "./steps.js";
 
 /**
@@ -318,8 +318,8 @@ export class Timeline {
     /** @type {Record<string, string>} */
     const k = Object.fromEntries(FACES.map((name) => [name, style.getPropertyValue(name).trim()]));
     COLOURS.forEach((name, index) => (k[name] = getComputedStyle(this.inks.children[index]).color));
-    this.unit.textContent = this.proj === "step" ? "Step" : "Time";
-    this.unit.title = this.proj === "step" ? "By step: every step as wide as the next. Click for time, every step as long as it took" : "By time: every step as long as it took, on the run's clock. Click for steps, every step as wide as the next";
+    setText(this.unit, this.proj === "step" ? "Step" : "Time");
+    set(this.unit, { title: this.proj === "step" ? "By step: every step as wide as the next. Click for time, every step as long as it took" : "By time: every step as long as it took, on the run's clock. Click for steps, every step as wide as the next" });
     const lanes = [...this.labels.children].map((lane) => {
       const box = /** @type {HTMLElement} */ (lane);
       return { top: box.offsetTop, height: box.offsetHeight };
@@ -448,7 +448,7 @@ export class Timeline {
         g.beginPath();
         g.rect(from, tools.top, to - from, tools.height);
         g.clip();
-        g.fillText(look.steps.calls(l.rows[tool.slot]), Math.max(from, 0) + 3, tools.top + tools.height / 2);
+        label(g, look.steps.calls(l.rows[tool.slot]), Math.max(from, 0) + 3, tools.top + tools.height / 2);
         g.restore();
       }
     }
@@ -456,7 +456,7 @@ export class Timeline {
     // The ops lane: each op's span, or a line saying it has none.
     if (look.ops && !look.ops.op.length) {
       g.fillStyle = k["--dim"];
-      g.fillText("None brokered for this caller", 3, ops.top + ops.height / 2);
+      label(g, "None brokered for this caller", 3, ops.top + ops.height / 2);
     }
     if (look.ops) {
       const o = look.ops;
@@ -506,7 +506,7 @@ export class Timeline {
       g.fillRect(px, axis.top, 1, 4);
       const text = tick.label;
       const w = g.measureText(text).width;
-      g.fillText(text, clamp(px - w / 2, 0, width - w), axis.top + axis.height / 2 + 1);
+      label(g, text, clamp(px - w / 2, 0, width - w), axis.top + axis.height / 2 + 1);
     }
 
     // The strip: the whole trace, and the window in view.

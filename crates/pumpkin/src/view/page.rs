@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use super::http::{self, ContentType, Response};
 
 /// The page's files, by the path each is served at, with its type.
-const FILES: [(&str, ContentType, &[u8]); 25] = [
+const FILES: [(&str, ContentType, &[u8]); 26] = [
     ("/", ContentType::Html, include_bytes!("page/index.html")),
     (
         "/app.js",
@@ -129,6 +129,11 @@ const FILES: [(&str, ContentType, &[u8]); 25] = [
         "/talk.js",
         ContentType::Javascript,
         include_bytes!("page/talk.js"),
+    ),
+    (
+        "/text.js",
+        ContentType::Javascript,
+        include_bytes!("page/text.js"),
     ),
     (
         "/timeline.js",

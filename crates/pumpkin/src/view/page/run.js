@@ -8,7 +8,7 @@
 // refusal of the byte, or a log shorter than it, means the log started over. The page then reads
 // the run again from its start.
 
-import { byId, bytes, card, cardRows, clock, count, fill, follow, get, grip, h, plural, POLL_MS, post, Refused, route, sentence, setKeys, setQuery, show, span, tone, typing, utc } from "./h.js";
+import { byId, bytes, card, cardRows, clock, count, fill, follow, get, grip, h, plural, POLL_MS, post, Refused, route, sentence, setKeys, setQuery, setText, show, span, tone, typing, utc } from "./h.js";
 import { drawKinds, folded, holds, lanesOf, pastWindow, recordRow, saidOf } from "./records.js";
 import { drawResult } from "./returned.js";
 import { RowList } from "./rows.js";
@@ -284,7 +284,7 @@ export async function runView(id) {
     if (kind) parts.push("of kind " + kind);
     if (needle) parts.push("holding “" + needle + "”");
     const reading = state.caught ? "" : ", reading the log: " + bytes(state.cursor) + " of " + bytes(data.end);
-    counted.textContent = shown.length.toLocaleString("en-US") + " of " + plural(state.records.length, "record") + (parts.length ? ", " + parts.join(", ") : "") + reading;
+    setText(counted, shown.length.toLocaleString("en-US") + " of " + plural(state.records.length, "record") + (parts.length ? ", " + parts.join(", ") : "") + reading);
     fill(all, parts.length ? h("button", { title: "Remove every filter", onclick: () => ((search.value = ""), setQuery({ from: null, to: null, lane: null, role: null, kind: null, q: null }), redraw()) }, "Show all") : null);
     drawKinds(kinds, state, kind);
     const selected = query.get("sel");
@@ -519,7 +519,7 @@ export async function runView(id) {
       else if (state.records.length - state.drawnAt >= DRAW_EVERY_RECORDS) {
         state.drawnAt = state.records.length;
         redraw();
-      } else counted.textContent = plural(state.records.length, "record") + ", reading the log: " + bytes(state.cursor) + " of " + bytes(data.end);
+      } else setText(counted, plural(state.records.length, "record") + ", reading the log: " + bytes(state.cursor) + " of " + bytes(data.end));
       return 0;
     }
     if (!state.caught) caughtUp();
@@ -557,7 +557,7 @@ export async function runView(id) {
       // log.
       if (error instanceof Refused && (error.status === 409 || error.status === 400) && state.data) {
         again0();
-        startedOver.textContent = "The log started over: read again from its start.";
+        setText(startedOver, "The log started over: read again from its start.");
         return 0;
       }
       throw error;

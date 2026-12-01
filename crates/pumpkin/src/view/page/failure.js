@@ -3,7 +3,7 @@
 // subject left, and the reason, as the server cuts strings; and the one mark that the lanes and
 // the diagram carry on the subject. Nothing here reads a reason's words, or asks what kind a subject is.
 
-import { bytes, clock, fill, getText, h, plural, sentence, svg, utc } from "./h.js";
+import { bytes, clock, fill, getText, h, plural, sentence, setText, svg, utc } from "./h.js";
 
 /**
  * @typedef {object} Failure a failure that the record states, or a run's ending without a result
@@ -54,14 +54,14 @@ function left(piece, base) {
   fold.addEventListener("toggle", async () => {
     if (!fold.open || read) return;
     read = true;
-    shown.textContent = "Reading…";
+    setText(shown, "Reading…");
     try {
       const text = await getText(base + "/" + piece.path);
-      shown.textContent = text.length > LEFT_SHOWN ? text.slice(0, LEFT_SHOWN) : text;
+      setText(shown, text.length > LEFT_SHOWN ? text.slice(0, LEFT_SHOWN) : text);
       if (text.length > LEFT_SHOWN) fold.append(h("p", { class: "hint" }, "The first " + bytes(LEFT_SHOWN) + " shown"));
     } catch (error) {
       read = false;
-      shown.textContent = "Reading it failed: " + (error instanceof Error ? error.message : String(error));
+      setText(shown, "Reading it failed: " + (error instanceof Error ? error.message : String(error)));
     }
   });
   return fold;
