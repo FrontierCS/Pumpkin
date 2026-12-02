@@ -167,7 +167,7 @@ struct InstanceClass {
     template: TemplateId,
     version: NonZeroU64,
     vcpus: NonZeroU64,
-    memory_mib: NonZeroU64,
+    memory_mib: MemoryMib,
     #[serde(default)]
     cpu_features: BTreeSet<CpuFlag>,
     cpu_model: Option<CpuModel>,
@@ -184,7 +184,7 @@ impl InstanceClass {
     /// instance, as a CPU limit only throttles; and bytes of memory, all of its memory but what
     /// the instance keeps for itself ([`reserved_mib`]).
     fn role_limits(&self) -> (NonZeroU64, NonZeroU64) {
-        let memory_mib = self.memory_mib.get();
+        let memory_mib = self.memory_mib.0.get();
         let Some(left_mib) = NonZeroU64::new(memory_mib - reserved_mib(memory_mib)) else {
             unreachable!(
                 "an instance of {memory_mib} MiB keeps all of it, though it keeps a quarter at most"
@@ -194,6 +194,26 @@ impl InstanceClass {
             self.vcpus.saturating_mul(MILLIS_PER_CPU),
             left_mib.saturating_mul(MIB),
         )
+    }
+}
+
+/// An instance type's memory in MiB, few enough that its bytes fit in a `u64`, so that no
+/// arithmetic on it overflows.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(try_from = "NonZeroU64")]
+struct MemoryMib(NonZeroU64);
+
+impl TryFrom<NonZeroU64> for MemoryMib {
+    type Error = String;
+
+    fn try_from(mib: NonZeroU64) -> Result<Self, String> {
+        let most = u64::MAX / MIB.get();
+        if mib.get() > most {
+            return Err(format!(
+                "`memory_mib` is {mib}: give at most {most}, the most MiB whose bytes fit in 64 bits"
+            ));
+        }
+        Ok(Self(mib))
     }
 }
 

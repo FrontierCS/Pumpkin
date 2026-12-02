@@ -13,7 +13,7 @@ pub fn size(bytes: u64) -> String {
 
 /// Like [`size`], but in a smaller unit when a tenth of the larger one would round `bytes`.
 pub fn exact_size(bytes: u64) -> String {
-    let exact = |unit| (bytes * 10).is_multiple_of(unit);
+    let exact = |unit| (u128::from(bytes) * 10).is_multiple_of(u128::from(unit));
     let unit = UNITS
         .into_iter()
         .find(|&(unit, _)| bytes >= unit && exact(unit));
@@ -21,8 +21,13 @@ pub fn exact_size(bytes: u64) -> String {
 }
 
 fn in_tenths(bytes: u64, (unit, name): (u64, &str)) -> String {
-    let tenths = bytes * 10 / unit;
+    let tenths = tenths(bytes, unit);
     format!("{}.{} {name}", tenths / 10, tenths % 10)
+}
+
+/// In `u128`, where ten times any `u64` fits.
+fn tenths(bytes: u64, unit: u64) -> u128 {
+    u128::from(bytes) * 10 / u128::from(unit)
 }
 
 /// `count` and `noun`, plural unless `count` is 1, as "1 problem", "2 problems", "2 entries" or

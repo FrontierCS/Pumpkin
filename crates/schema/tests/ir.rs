@@ -1038,6 +1038,15 @@ fn header_names() {
 }
 
 #[test]
+fn largest_sizes() {
+    assert_eq!(schema::words::size(u64::MAX), "17179869183.9 GiB");
+    assert_eq!(
+        schema::words::exact_size(u64::MAX),
+        "18446744073709551615 bytes"
+    );
+}
+
+#[test]
 fn whole_mib_memory() {
     let at = "/roles/0/needs/memory_bytes";
     let read = |bytes| serde_json::from_value(fixture_with(at, json!(bytes))).unwrap();
