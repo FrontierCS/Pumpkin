@@ -27,8 +27,9 @@ use provider::{
     Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, PublishError,
     Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
 };
-use schema::ir::{AbsolutePath, Argv, Env, Image, Name, Resources, User};
+use schema::ir::{AbsolutePath, Argv, Env, Image, Name, User};
 use schema::sandbox::{Launch, RelativePath, file_mode};
+use schema::workflow::Resources;
 use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 

@@ -30,7 +30,11 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 ### `crates/schema`
 
-`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked, and `Placed` adds each role's provider and class. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+
+### `crates/placement`
+
+A `Placed` workflow assigns each role to a provider and class. Providers supply their classes and rules, so placement does no I/O.
 
 ### `crates/decision`
 

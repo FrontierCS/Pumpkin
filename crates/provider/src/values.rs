@@ -5,9 +5,9 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use schema::ir::{AssetPath, CompanionName, Name, Resources, Sha256Digest, User};
+use schema::ir::{AssetPath, CompanionName, Name, Sha256Digest, User};
 use schema::sandbox::{Endpoint, Listening, Relayed};
-use schema::workflow::Class;
+use schema::workflow::{Class, Resources};
 use serde::Serialize;
 use serde_json::Value;
 

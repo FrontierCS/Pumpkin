@@ -81,6 +81,38 @@ const REGION: &str = "us-west-1";
 const INSTANCE: &str = "i-0123456789abcdef0";
 const PRIVATE_IP: &str = "10.0.1.5";
 
+#[test]
+fn memory_mib_bound() {
+    let most = u64::MAX >> 20;
+    let classes = |memory_mib: u64| {
+        let raw = serde_json::json!({
+            "region": REGION,
+            "repositories": { "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
+            "timer": {
+                "group": "pumpkin",
+                "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",
+            },
+            "classes": { "cpu": {
+                "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": memory_mib,
+            } },
+        });
+        let settings = serde_json::from_value::<ec2::Settings>(raw);
+        let offered = settings.map(|settings| {
+            let classes = settings.classes();
+            classes[&schema::ir::Name::from_static("cpu")]
+                .offers
+                .memory_bytes
+        });
+        format!("{memory_mib} MiB: {offered:?}")
+    };
+    check(
+        [classes(most), classes(most + 1)],
+        &expect![[r#"
+        17592186044415 MiB: Ok(18077809184977453056)
+        17592186044416 MiB: Err(Error("`memory_mib` is 17592186044416: give at most 17592186044415, the most MiB whose bytes fit in 64 bits", line: 0, column: 0))"#]],
+    );
+}
+
 fn check(lines: impl IntoIterator<Item = String>, expect: &Expect) {
     let lines: Vec<String> = lines.into_iter().collect();
     expect.assert_eq(&lines.join("\n"));

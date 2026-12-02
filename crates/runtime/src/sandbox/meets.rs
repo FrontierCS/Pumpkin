@@ -12,13 +12,14 @@ use std::time::Duration;
 use std::{io, iter, panic, thread};
 
 use gateway::{Arrival, Dialer, Listener, Session, Sockets};
+use placement::{ByProvider, Placed, Placement};
 use provider::{
     Admits, CompanionDial, Create, Created, Creator, ImageRef, ListenDials, Listened, Listens,
     Provider, SandboxId,
 };
 use schema::ir::{Companion, CompanionName, Container, Image, Name};
 use schema::sandbox::{OpPayloadLimit, PrivateDial, SocketDial};
-use schema::workflow::{ByProvider, CompanionId, ContainerId, Placed, Placement, RunnerId};
+use schema::workflow::{CompanionId, ContainerId, RunnerId};
 use stdx::Deadline;
 use stdx::time::Clock as _;
 
@@ -173,7 +174,7 @@ pub(crate) fn listening<'p>(
         let Placement {
             provider: on,
             class,
-            declared: _,
+            startup: _,
         } = placed.placement(runner.role());
         let provider: &'p dyn Provider = *providers.get(on);
         let listens = match provider.meeting() {

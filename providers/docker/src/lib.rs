@@ -40,9 +40,18 @@ use crate::cpus::Cpus;
 mod assets;
 mod cpus;
 
-/// The name of the provider's one class of sandbox, a container on the engine's host, which
-/// gives a role as many CPUs as the provider gives sandboxes, and as much memory as the host has.
-const CLASS: Name = Name::from_static("container");
+pub const HOST: placement::Host = placement::Host {
+    class: Name::from_static("container"),
+    policy: placement::Policy {
+        classes: placement::Classes::Fixed(
+            "run on a Docker engine with enough CPU and memory for this role",
+        ),
+        companions: None,
+        asset_path: Some(assets::asset_held),
+    },
+    companions: false,
+    assets: true,
+};
 
 const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::new(540).unwrap();
 
@@ -90,17 +99,7 @@ impl<'e> Docker<'e> {
         // The engine runs on this machine's kernel, as its containers mount this machine's paths,
         // so its CPUs are those the kernel here lists.
         let cpus = Cpus::of_machine(id)?;
-        let offers = Offers {
-            cpu_millis: cpus.cpu_millis(),
-            memory_bytes,
-            gpu: None,
-            cpu_features: cpus::flags()?,
-            // A class that states its CPU's model is offered only to roles that need that model,
-            // and the engine has this one class, which every role is to fit.
-            cpu_model: None,
-            companions: false,
-            assets: true,
-        };
+        let offers = HOST.offers(cpus.cpu_millis(), memory_bytes, cpus::flags()?);
         Ok(Self {
             engine,
             ready: ready(report, offers),
@@ -249,7 +248,7 @@ fn ready(report: &engine::Report, offers: Offers) -> Ready {
     };
     Ready {
         report: json!(report),
-        classes: BTreeMap::from([(CLASS, class)]),
+        classes: BTreeMap::from([(HOST.class, class)]),
     }
 }
 
@@ -261,7 +260,6 @@ fn create_args(create: &Create, dial: &SocketDial, cpus: &Cpus) -> Result<Vec<St
         name: sandbox_name,
         role,
         instance,
-        // The provider has one class (`CLASS`), so every container is of it.
         class: _,
         image,
         assets,

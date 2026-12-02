@@ -14,7 +14,6 @@ mod body;
 mod conformance;
 mod fixtures;
 mod guides;
-mod placing;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
@@ -567,6 +566,26 @@ workflow(
                 3 | CPU_MILLIS = 0
                   |              ^
                 the IR's /roles/1/needs/cpu_millis"#]],
+    );
+    check(
+        r#"
+#- //bad/memory/task.star
+load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
+
+MEMORY = MiB + 1
+
+workflow(
+    name = "neutral/memory",
+    roles = [AGENT, FINAL_TARGET | {"needs": {"cpu_millis": 500, "memory_bytes": MEMORY}}],
+    final = FINAL,
+    deadline_seconds = 3600,
+)
+"#,
+        &expect![[r#"
+            bad/memory/task.star:3:10: `memory_bytes` is 1048577: give a whole number of MiB (a multiple of 1048576 bytes)
+                3 | MEMORY = MiB + 1
+                  |          ^^^^^^^
+                the IR's /roles/1/needs/memory_bytes"#]],
     );
     check(
         r#"

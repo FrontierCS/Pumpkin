@@ -1,4 +1,4 @@
-<svg width="852px" height="668px" xmlns="http://www.w3.org/2000/svg">
+<svg width="860px" height="650px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -24,73 +24,71 @@
 </tspan>
     <tspan x="10px" y="46px">
 </tspan>
-    <tspan x="10px" y="64px"><tspan>`check` evaluates each task's entry file and the files it loads with the given `--arg`s. Every task</tspan>
+    <tspan x="10px" y="64px"><tspan>Evaluate each entry with the same `--arg`s, check its workflow and image recipes, and lint the files</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>gets the same `--arg`s. It then checks each image's recipe and the workflow, and lints the files it</tspan>
+    <tspan x="10px" y="82px"><tspan>it loads. If configured, check model routes and the prices used by budgets. With `[providers]`,</tspan>
 </tspan>
-    <tspan x="10px" y="100px"><tspan>read. With the machine's configuration, where there is one, it checks that an upstream serves each</tspan>
+    <tspan x="10px" y="100px"><tspan>check which classes fit and whether a role placed on EC2 has a private gateway address. This needs</tspan>
 </tspan>
-    <tspan x="10px" y="118px"><tspan>model of each role's route, and prices each model that a budget counts. It says every problem in</tspan>
+    <tspan x="10px" y="118px"><tspan>neither Docker nor the network. `run` checks the Docker host's capacity and CPU flags. Success</tspan>
 </tspan>
-    <tspan x="10px" y="136px"><tspan>every task, and prints nothing when it finds none. It reads only files below each task's root and</tspan>
+    <tspan x="10px" y="136px"><tspan>prints nothing.</tspan>
 </tspan>
-    <tspan x="10px" y="154px"><tspan>the configuration. It reaches no Docker engine or network, so an image's build can still fail.</tspan>
+    <tspan x="10px" y="154px">
 </tspan>
-    <tspan x="10px" y="172px">
+    <tspan x="10px" y="172px"><tspan class="fg-bright-green bold">Usage:</tspan><tspan> </tspan><tspan class="fg-bright-cyan bold">pumpkin check</tspan><tspan> </tspan><tspan class="fg-cyan">[OPTIONS]</tspan><tspan> </tspan><tspan class="fg-cyan">&lt;entry&gt;...</tspan>
 </tspan>
-    <tspan x="10px" y="190px"><tspan class="fg-bright-green bold">Usage:</tspan><tspan> </tspan><tspan class="fg-bright-cyan bold">pumpkin check</tspan><tspan> </tspan><tspan class="fg-cyan">[OPTIONS]</tspan><tspan> </tspan><tspan class="fg-cyan">&lt;entry&gt;...</tspan>
+    <tspan x="10px" y="190px">
 </tspan>
-    <tspan x="10px" y="208px">
+    <tspan x="10px" y="208px"><tspan class="fg-bright-green bold">Arguments:</tspan>
 </tspan>
-    <tspan x="10px" y="226px"><tspan class="fg-bright-green bold">Arguments:</tspan>
+    <tspan x="10px" y="226px"><tspan>  </tspan><tspan class="fg-cyan">&lt;entry&gt;...</tspan>
 </tspan>
-    <tspan x="10px" y="244px"><tspan>  </tspan><tspan class="fg-cyan">&lt;entry&gt;...</tspan>
+    <tspan x="10px" y="244px"><tspan>          A task's entry file, below the nearest directory that holds PUMPKIN.star</tspan>
 </tspan>
-    <tspan x="10px" y="262px"><tspan>          A task's entry file, below the nearest directory that holds PUMPKIN.star</tspan>
+    <tspan x="10px" y="262px">
 </tspan>
-    <tspan x="10px" y="280px">
+    <tspan x="10px" y="280px"><tspan class="fg-bright-green bold">Options:</tspan>
 </tspan>
-    <tspan x="10px" y="298px"><tspan class="fg-bright-green bold">Options:</tspan>
+    <tspan x="10px" y="298px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--arg</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;=&lt;value&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="316px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--arg</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;name&gt;=&lt;value&gt;</tspan>
+    <tspan x="10px" y="316px"><tspan>          Set the arg that an `arg()` call declares as &lt;name&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="334px"><tspan>          Set the arg that an `arg()` call declares as &lt;name&gt;</tspan>
+    <tspan x="10px" y="334px">
 </tspan>
-    <tspan x="10px" y="352px">
+    <tspan x="10px" y="352px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="370px"><tspan>      </tspan><tspan class="fg-bright-cyan bold">--config</tspan><tspan class="fg-cyan"> </tspan><tspan class="fg-cyan">&lt;file&gt;</tspan>
+    <tspan x="10px" y="370px"><tspan>          Check against this configuration (default: `$HOME/.config/pumpkin/pumpkin.toml` if</tspan>
 </tspan>
-    <tspan x="10px" y="388px"><tspan>          The machine's configuration, which `pumpkin help config` describes, to check the model</tspan>
+    <tspan x="10px" y="388px"><tspan>          present)</tspan>
 </tspan>
-    <tspan x="10px" y="406px"><tspan>          routes against (default: `$HOME/.config/pumpkin/pumpkin.toml`, if it exists)</tspan>
+    <tspan x="10px" y="406px">
 </tspan>
-    <tspan x="10px" y="424px">
+    <tspan x="10px" y="424px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
 </tspan>
-    <tspan x="10px" y="442px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">-h</tspan><tspan>, </tspan><tspan class="fg-bright-cyan bold">--help</tspan>
+    <tspan x="10px" y="442px"><tspan>          Print help</tspan>
 </tspan>
-    <tspan x="10px" y="460px"><tspan>          Print help</tspan>
+    <tspan x="10px" y="460px">
 </tspan>
-    <tspan x="10px" y="478px">
+    <tspan x="10px" y="478px"><tspan class="fg-bright-green bold">Examples:</tspan>
 </tspan>
-    <tspan x="10px" y="496px"><tspan class="fg-bright-green bold">Examples:</tspan>
+    <tspan x="10px" y="496px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin check tasks/greet/task.star --arg model=model-a</tspan>
 </tspan>
-    <tspan x="10px" y="514px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin check tasks/greet/task.star --arg model=model-a</tspan>
+    <tspan x="10px" y="514px"><tspan>          Check a task with its arg `model` set to `model-a`</tspan>
 </tspan>
-    <tspan x="10px" y="532px"><tspan>          Check a task with its arg `model` set to `model-a`</tspan>
+    <tspan x="10px" y="532px">
 </tspan>
-    <tspan x="10px" y="550px">
+    <tspan x="10px" y="550px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin check tasks/*/task.star --arg model=model-a</tspan>
 </tspan>
-    <tspan x="10px" y="568px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin check tasks/*/task.star --arg model=model-a</tspan>
+    <tspan x="10px" y="568px"><tspan>          Check every task in `tasks`, each with the same arg</tspan>
 </tspan>
-    <tspan x="10px" y="586px"><tspan>          Check every task in `tasks`, each with the same arg</tspan>
+    <tspan x="10px" y="586px">
 </tspan>
-    <tspan x="10px" y="604px">
+    <tspan x="10px" y="604px"><tspan>The lint's rules:</tspan>
 </tspan>
-    <tspan x="10px" y="622px"><tspan>The lint's rules:</tspan>
+    <tspan x="10px" y="622px"><tspan>https://github.com/FrontierCS/Pumpkin/blob/main/docs/language.md#formatting-and-the-lint</tspan>
 </tspan>
-    <tspan x="10px" y="640px"><tspan>https://github.com/FrontierCS/Pumpkin/blob/main/docs/language.md#formatting-and-the-lint</tspan>
-</tspan>
-    <tspan x="10px" y="658px">
+    <tspan x="10px" y="640px">
 </tspan>
   </text>
 

@@ -16,8 +16,9 @@ use std::time::Duration;
 use std::{fmt, fs};
 
 use base64::Engine as _;
-use schema::ir::{Image, MILLIS_PER_CPU, Resources, User};
+use schema::ir::{Image, MILLIS_PER_CPU, User};
 use schema::sandbox::{PUMPKIN_BYTES, pumpkin_dir};
+use schema::workflow::Resources;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::WaitError;

@@ -1,5 +1,4 @@
-//! A run's record: the directory, named by the run's id, in the runs directory, and the files in
-//! it, which [`Record`] reads back.
+//! A run's files live in a directory named for its ID.
 //!
 //! - `record.json`, written first: `record_version`, which a reader refuses if it isn't its own;
 //!   `args`, the words that started the run; and, if it names the build that made it, `pumpkin`,
@@ -35,11 +34,12 @@ use decision::PayloadRef;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
+use placement::{ByProvider, Placed, Placement};
 use provider::{Provider, Ready, RunTag, SandboxId, Sweep, Undeleted, UnixTime};
 use route::Serving;
 use schema::ir::{self, Api, GpuModel, ModelName, Name, Sha256Digest};
 use schema::sandbox::{log_dir, out_dir};
-use schema::workflow::{ByProvider, ByRole, Class, Placed, Placement, Workflow};
+use schema::workflow::{ByRole, Class, Workflow};
 use serde_json::{Map, Value, json};
 use stdx::Context;
 
@@ -983,7 +983,7 @@ pub(super) fn provided(
         let Placement {
             provider,
             class,
-            declared: _,
+            startup: _,
         } = placed.placement(role);
         let at = json!({ "provider": provider, "class": class });
         (sandbox.name.to_string(), at)

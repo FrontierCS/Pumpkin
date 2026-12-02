@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use placement::{ByProvider, Placed, Placement};
 use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Provider, PublishedAsset, RunTag};
 use schema::ir::{Asset, AssetFiles, Name, Sha256Digest};
-use schema::workflow::{At, ByProvider, ParseError, Placed, Placement, RoleId};
+use schema::workflow::{At, ParseError, RoleId};
 use sha2::{Digest as _, Sha256};
 use stdx::time::{Clock as _, Machine};
 
@@ -29,7 +30,7 @@ pub(crate) fn holding<'p>(
         let Placement {
             provider: on,
             class,
-            declared: _,
+            startup: _,
         } = placed.placement(role);
         let provider: &'p dyn Provider = *providers.get(on);
         // Placing put the role in a class that holds assets, so the provider is at fault.

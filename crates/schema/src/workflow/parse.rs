@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::errors::{Errors, Reported};
 use super::{
-    Agent, AgentId, Capacity, Final, Holder, JobFunction, NowFunction, ParseErrors, RoleId, Runner,
-    RunnerId, Sandbox, Session, Target, TargetId, Workflow,
+    Agent, AgentId, Capacity, Final, Holder, JobFunction, Needs, NowFunction, ParseErrors, RoleId,
+    Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
 };
 use crate::ir::{self, JsonPointer, Name, RolePath};
 use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES};
@@ -25,7 +25,8 @@ impl Workflow {
 struct Parser<'ir> {
     errors: Errors,
     role_ids: BTreeMap<&'ir str, RoleId>,
-    roles: Vec<Sandbox>,
+    /// Even a role with invalid needs has an id and may be named by a grant.
+    roles: &'ir [ir::Role],
     agents: Vec<DeclaredAgent<'ir>>,
     targets: BTreeMap<RoleId, Target>,
     runners: BTreeMap<RoleId, Runner>,
@@ -50,7 +51,8 @@ struct DeclaredAgent<'ir> {
 
 impl<'ir> Parser<'ir> {
     fn workflow(mut self, ir: &'ir ir::Workflow) -> Result<Workflow, ParseErrors> {
-        self.roles(&ir.roles);
+        self.roles = &ir.roles;
+        let roles = self.sandboxes();
         let agents = std::mem::take(&mut self.agents);
         if agents.is_empty() {
             self.errors.report(
@@ -74,7 +76,7 @@ impl<'ir> Parser<'ir> {
             .errors
             .finish(final_call.and_then(|call| Ok((call, sessions?))))?;
         let capacity = Capacity::of(
-            &self.roles,
+            &roles,
             agents.iter().map(|declared| declared.agent.id),
             &self.targets,
             &self.job_functions,
@@ -83,7 +85,7 @@ impl<'ir> Parser<'ir> {
         )?;
         let mut workflow = Workflow {
             ir: ir.clone(),
-            roles: self.roles,
+            roles,
             agents: BTreeMap::new(),
             targets: self.targets,
             runners: self.runners,
@@ -109,7 +111,9 @@ impl<'ir> Parser<'ir> {
         Ok(workflow)
     }
 
-    fn roles(&mut self, roles: &'ir [ir::Role]) {
+    fn sandboxes(&mut self) -> Vec<Sandbox> {
+        let roles = self.roles;
+        let mut sandboxes = Vec::with_capacity(roles.len());
         let list = JsonPointer::root().token("roles");
         let names = roles.iter().map(|role| &role.name);
         self.errors.unique(names, |index| list.token(index));
@@ -124,14 +128,20 @@ impl<'ir> Parser<'ir> {
                 runtime,
             } = role;
             self.assets(&at, assets);
-            self.roles.push(Sandbox {
-                name: name.clone(),
-                image: image.clone(),
-                assets: assets.clone(),
-                user: *user,
-                needs: needs.clone(),
-                at: at.clone(),
-            });
+            match Needs::try_from(needs) {
+                Ok(needs) => sandboxes.push(Sandbox {
+                    name: name.clone(),
+                    image: image.clone(),
+                    assets: assets.clone(),
+                    user: *user,
+                    needs,
+                    at: at.clone(),
+                }),
+                Err(message) => {
+                    self.errors
+                        .report(at.token("needs").token("memory_bytes"), message);
+                }
+            }
             let runtime_at = at.token("runtime");
             match runtime {
                 ir::Runtime::Agent(agent) => {
@@ -143,6 +153,7 @@ impl<'ir> Parser<'ir> {
             // A name given twice, which `unique` has reported, resolves to its first role.
             self.role_ids.entry(name.as_str()).or_insert(id);
         }
+        sandboxes
     }
 
     fn assets(&mut self, role: &JsonPointer, assets: &[ir::Asset]) {

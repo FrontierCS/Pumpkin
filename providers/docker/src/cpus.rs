@@ -24,7 +24,8 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use provider::{Reservation, Role, RunTag};
-use schema::ir::{CpuFlag, MILLIS_PER_CPU, Name, Resources};
+use schema::ir::{CpuFlag, MILLIS_PER_CPU, Name};
+use schema::workflow::Resources;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 

@@ -665,14 +665,11 @@ pub(super) fn topic(parts: &[Part]) -> String {
 pub(super) const CONFIG: &[Part] = &[
     Part {
         text: "\
-pumpkin.toml is the machine's configuration, which `pumpkin run` reads, and
-`pumpkin check` too, for the model routes. It is
-the file that --config names, by default $HOME/.config/pumpkin/pumpkin.toml. It
-is TOML, with the tables below. Every key is required unless it says what its
-absence means. [gateway] and the [upstreams.<name>] tables may be left out. Any
-other key is refused. On a machine whose runs go to the person's controllers,
-[controllers.<name>] takes the place of [docker], [providers.<name>.<kind>]
-and [gateway].
+The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Use
+--config to select another file for `pumpkin check` or `pumpkin run`.
+The tables below list the accepted keys. For local runs,
+use [docker] and [providers.<name>.<kind>], with [gateway] when needed.
+For controller runs, use [controllers.<name>]. Both accept [upstreams.<name>].
 
 Example, of a machine whose runs go to EC2 and Modal:
 
@@ -777,11 +774,10 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
                     ),
                     (
                         "classes",
-                        "The classes of sandbox, by name. There is at least one. Each class has \
-                         these keys: `template` is the ID of its launch template, and `version` \
-                         the template's version that its instances launch from. `vcpus` and \
-                         `memory_mib` are its instance type's CPUs and memory in MiB. A role gets \
-                         all the CPUs, and all the memory but a share that the instance keeps. \
+                        "Sandbox classes, by name. `template` and `version` select the launch \
+                         template and version used by the class's instances. `vcpus` and \
+                         `memory_mib` give the instance's CPU count and memory in MiB. The class \
+                         offers all its CPUs and reserves some memory for the instance. \
                          `cpu_features` are its CPU's flags, and `cpu_model` is its CPU's model, \
                          as /proc/cpuinfo names them. Without `cpu_features`, the class states no \
                          flag. Without `cpu_model`, it states no model. A class that states a \
@@ -834,16 +830,14 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
                     ),
                     (
                         "classes",
-                        "The classes of sandbox, by name. There is at least one. Each class has \
-                         `cpu_millis`, `memory_bytes` in whole MiB and `startup_seconds`. A class \
+                        "Sandbox classes, by name. `cpu_millis` and `memory_bytes` are upper limits \
+                         for each role. `startup_seconds` bounds sandbox startup time. A class \
                          with a GPU has `gpu`, as Modal names one, such as \"H100!\", or \
                          \"A100-80GB:2\" for two. It then has `gpu_model`, the model as nvidia-smi \
                          names it, such as \"NVIDIA H100 80GB HBM3\". A class with a GPU is \
-                         offered only to roles that need its GPUs. A class holds as many of a \
-                         runner's companions as Modal allows for the role's needs. A run that \
-                         declares more is refused before anything is built, and told what would \
-                         hold them. `usd_per_hour` is what a sandbox costs an \
-                         hour. With it, `ls` and a run's summary price the class's sandboxes.",
+                         offered only to roles that need its GPUs. A runner's CPU and memory \
+                         limits determine how many companions it can have. With `usd_per_hour`, \
+                         `ls` and the run summary show the cost of the class's sandboxes.",
                     ),
                 ],
             },
@@ -853,10 +847,9 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
         text: "[gateway] is where the gateway meets the sandboxes that dial it over a network:",
         rows: &[Row {
             literal: "private",
-            about: "The address, ip:port, that the sandboxes of an ec2 provider dial. It is one \
-                    of this machine's addresses on the envelope's network, at a port that the \
-                    envelope's security group admits. A run listens there while it places a role \
-                    on such a provider, so only one such run can go at a time.",
+            about: "Required when a role is placed on EC2. Give ip:port using this machine's \
+                    address on the envelope's network and a port its security group allows. If \
+                    the group allows ephemeral ports, port 0 lets the kernel choose a free one.",
             keys: &[],
         }],
     },

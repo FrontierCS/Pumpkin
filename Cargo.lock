@@ -263,6 +263,7 @@ name = "decision"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "placement",
  "schema",
  "serde_json",
  "test-support",
@@ -322,6 +323,7 @@ dependencies = [
  "engine",
  "expect-test",
  "gateway",
+ "placement",
  "provider",
  "recipe",
  "schema",
@@ -342,6 +344,7 @@ dependencies = [
  "engine",
  "expect-test",
  "jiff",
+ "placement",
  "provider",
  "ring",
  "schema",
@@ -627,6 +630,7 @@ dependencies = [
  "aws",
  "engine",
  "expect-test",
+ "placement",
  "provider",
  "schema",
  "serde",
@@ -707,6 +711,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "placement"
+version = "0.0.0"
+dependencies = [
+ "schema",
+ "serde_json",
+ "test-support",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -771,6 +784,7 @@ dependencies = [
  "mimalloc",
  "miniz_oxide",
  "modal",
+ "placement",
  "provider",
  "recipe",
  "retention",
@@ -861,6 +875,7 @@ dependencies = [
  "expect-test",
  "gateway",
  "jiff",
+ "placement",
  "provider",
  "route",
  "rustix",

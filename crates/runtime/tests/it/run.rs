@@ -14,11 +14,12 @@ use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use expect_test::{Expect, expect};
+use placement::{ByProvider, Placed};
 use provider::{Provider, Ready};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{ModelRoutes, Record, Recorded, Run, System, new_id};
 use schema::ir::{self, Api, ModelName, Name};
-use schema::workflow::{ByProvider, ByRole, Placed, Workflow};
+use schema::workflow::{ByRole, Workflow};
 use serde_json::Value;
 use stdx::process::Environment;
 use test_support::{TestDir, files, unrouted, workflow};
@@ -133,7 +134,9 @@ pub(crate) fn placed_on(
         .map(|(provider, ready)| (Name::try_from((*provider).to_owned()).unwrap(), *ready))
         .collect();
     let workflow = Workflow::parse(ir).map_err(|errors| errors.to_string())?;
-    let placed = workflow.place(offered, |ready| &ready.classes);
+    let placed = placement::place(workflow, offered, |ready| {
+        placement::Offer::declared(&ready.classes)
+    });
     let (placed, _) = placed.map_err(|errors| errors.to_string())?;
     Ok(placed)
 }
@@ -454,6 +457,18 @@ pub(crate) fn begin_record(record: &Path) {
     fs::create_dir_all(record).unwrap();
     let version = r#"{"record_version":"pumpkin.record/v1","args":[]}"#;
     fs::write(record.join("record.json"), version).unwrap();
+}
+
+#[test]
+fn reads_byte_granular_memory_in_record() {
+    let dir = TestDir::new();
+    let record = dir.path().join("20261114-120000-00000001");
+    begin_record(&record);
+    let mut ir = workflow();
+    ir["roles"][0]["needs"]["memory_bytes"] = 1_048_577.into();
+    fs::write(record.join("ir.json"), ir.to_string()).unwrap();
+    let old = Record::open(&record).unwrap().ir().unwrap().unwrap();
+    assert_eq!(old.roles[0].needs.memory_bytes.get(), 1_048_577);
 }
 
 /// Pretty-printed JSON on one line.

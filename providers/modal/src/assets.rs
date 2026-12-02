@@ -109,7 +109,7 @@ impl Assets for Modal<'_> {
     // A path where the role's image has a file passes, as this isn't given the image. The create's
     // mount refuses it.
     fn holds(&self, path: &AssetPath) -> Result<(), String> {
-        create::asset_held(path)
+        create::asset_held(path).map_err(|reason| format!("{reason}: hold the asset outside it"))
     }
 
     /// Publishes `files` as [`Assets::publish_asset`] asks, once any other publish of `digest` on

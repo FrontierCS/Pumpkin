@@ -8,21 +8,21 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use placement::CompanionLimit;
 use provider::{
-    CompanionDial, Create, Created, HeldAsset, ListenDials, Listened, Phase, Role, RunTag,
-    SandboxId, SandboxdRef, UnixTime,
+    CompanionDial, Create, Created, HeldAsset, ListenDials, Listened, Phase, RunTag, SandboxId,
+    SandboxdRef, UnixTime,
 };
 use schema::ir::{AssetFile, AssetFiles, AssetPath, User};
 use schema::sandbox::{
     Endpoint, LISTEN_PORT, Listening, Relayed, SANDBOXCTL_PATH, SANDBOXD_GRANT, SANDBOXD_PATH,
     SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY,
 };
+use schema::words::counted;
+use schema::workflow::{MemoryBytes, Resources};
 use serde::{Deserialize, Serialize};
 
 use crate::images::{ImageId, asset_image, imported};
-
-/// The bytes in a MiB, the unit in which Modal gives a sandbox memory.
-const MIB: u64 = 1024 * 1024;
 
 /// The port at which `main`'s `sandboxd` relays to the sandbox's companions, behind a tunnel of
 /// its own.
@@ -32,93 +32,42 @@ const RELAY_PORT: u16 = 7435;
 /// What a published `sandboxd`'s reference holds between its path and its digest.
 const DIGEST: &str = "@sha256:";
 
-pub(crate) fn memory_mib(role: &Role) -> Result<u64, String> {
-    let memory_bytes = role.resources.memory_bytes.get();
-    if !memory_bytes.is_multiple_of(MIB) {
-        return Err(format!(
-            "role `{}` asks for {memory_bytes} bytes of memory, which Modal gives in whole MiB: \
-             ask for a multiple of {MIB}",
-            role.name
-        ));
-    }
-    Ok(memory_bytes / MIB)
+// The CPU and memory thresholds come from testing which reservations Modal accepts.
+const CPU_MILLIS_PER_COMPANION: u64 = 32;
+const MEMORY_BYTES_PER_COMPANION: u64 = 32 * MemoryBytes::PER_MIB;
+// Modal documents the overall sidecar cap at https://modal.com/docs/guide/sandbox-sidecars
+const MAX_COMPANIONS: usize = 250;
+
+fn companions_held(resources: Resources) -> usize {
+    let Resources {
+        cpu_millis,
+        memory_bytes,
+    } = resources;
+    let count = |amount: u64, each: u64| usize::try_from(amount / each).unwrap_or(usize::MAX);
+    let by_cpu = count(cpu_millis.get(), CPU_MILLIS_PER_COMPANION);
+    let by_memory = count(memory_bytes.get(), MEMORY_BYTES_PER_COMPANION);
+    MAX_COMPANIONS.min(by_cpu).min(by_memory)
 }
 
-/// How many companions a sandbox holds beside its own container, each a sidecar of Modal's. It
-/// holds one for each `cpu_millis_each` thousandths of a CPU and `memory_bytes_each` that its role
-/// needs, and `most` at most.
-struct Companions {
-    cpu_millis_each: u64,
-    memory_bytes_each: u64,
-    most: usize,
-}
-
-/// The companions that a sandbox of any class holds.
-// Modal refuses a sidecar past what the sandbox reserves: its refusal says "limit is derived from
-// sandbox reservation". It counts no container of the sandbox's own. Its refusals at that edge
-// show that each sidecar takes 32 thousandths of a CPU and 32 MiB of the reservation. Its guide
-// caps them at 250 whatever the reservation: https://modal.com/docs/guide/sandbox-sidecars
-// A sandbox reserves what its role needs (`request`), which is what `companions_held` counts by.
-const COMPANIONS: Companions = Companions {
-    cpu_millis_each: 32,
-    memory_bytes_each: 32 * MIB,
-    most: 250,
-};
-
-/// Fails if `role` declares more companions than its sandboxes hold ([`COMPANIONS`]), saying what
-/// would hold them.
-pub(crate) fn companions_held(role: &Role) -> Result<(), String> {
-    let Companions {
-        cpu_millis_each,
-        memory_bytes_each,
-        most,
-    } = COMPANIONS;
-    let (cpu_millis, memory_bytes) = (role.resources.cpu_millis, role.resources.memory_bytes);
-    let fewest = (cpu_millis.get() / cpu_millis_each).min(memory_bytes.get() / memory_bytes_each);
-    // A count past `usize::MAX` is past `most` too.
-    let held = usize::try_from(fewest).unwrap_or(usize::MAX).min(most);
-    let declared = role.companions;
-    if declared <= held {
-        return Ok(());
+fn companion_reason(resources: Resources, held: usize) -> String {
+    if held == MAX_COMPANIONS {
+        return format!("a Modal sandbox holds at most {MAX_COMPANIONS} companions");
     }
-    let s = if declared == 1 { "" } else { "s" };
-    let asked = format!("role `{}` declares {declared} companion{s}", role.name);
-    let fewer = match held {
-        0 => "declare none".to_owned(),
-        _ => format!("declare at most {held}"),
-    };
-    if held == most {
-        return Err(format!(
-            "{asked}, and a Modal sandbox holds at most {most}: {fewer}"
-        ));
-    }
-    let holds = format!(
-        "{asked}, and a Modal sandbox holds {held} for needs of {cpu_millis} thousandths of a \
-         CPU and {}",
+    let Resources {
+        cpu_millis,
+        memory_bytes,
+    } = resources;
+    format!(
+        "a Modal sandbox holds {} for needs of {cpu_millis} thousandths of a CPU and {}",
+        counted(held, "companion"),
         binary(memory_bytes.get())
-    );
-    if declared > most {
-        return Err(format!("{holds}: {fewer}"));
-    }
-    // In `u128`, where no product of a count and an amount overflows.
-    let each = |amount: u64| declared as u128 * u128::from(amount);
-    // Only what falls short.
-    let cpu = (each(cpu_millis_each) > u128::from(cpu_millis.get()))
-        .then(|| format!("{} thousandths of a CPU", each(cpu_millis_each)));
-    let memory = (each(memory_bytes_each) > u128::from(memory_bytes.get()))
-        .then(|| binary(each(memory_bytes_each)));
-    let more = match (cpu, memory) {
-        (Some(cpu), None) => cpu,
-        (None, Some(memory)) => memory,
-        (Some(cpu), Some(memory)) => format!("{cpu} and {memory}"),
-        // `held`, below `most`, is the fewer of the counts that the CPU and the memory give, each
-        // rounded down. So `declared`, which is more, takes more than the role needs of one.
-        (None, None) => {
-            unreachable!("a sandbox short of companions below its cap is short of CPU or memory")
-        }
-    };
-    Err(format!("{holds}: need at least {more}, or {fewer}"))
+    )
 }
+
+pub(crate) const COMPANIONS: CompanionLimit = CompanionLimit {
+    capacity: companions_held,
+    explain: companion_reason,
+};
 
 /// `bytes` exactly, in the largest binary unit that divides it, as "3 GiB" or "1536 MiB".
 fn binary(bytes: impl Into<u128>) -> String {
@@ -140,9 +89,7 @@ const MODAL_FILES: &str = "/__modal";
 pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
     let rest = path.as_str().strip_prefix(MODAL_FILES);
     if rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
-        return Err(format!(
-            "Modal keeps its own files in `{MODAL_FILES}`: hold the asset outside it"
-        ));
+        return Err(format!("Modal keeps its own files in `{MODAL_FILES}`"));
     }
     Ok(())
 }
@@ -280,6 +227,10 @@ pub(crate) fn request<'a>(
             image: asset_image(reference)?,
         })
     });
+    let Resources {
+        cpu_millis,
+        memory_bytes,
+    } = role.resources;
     Ok(Request {
         run: run.as_str(),
         role: role.name.as_str(),
@@ -290,8 +241,8 @@ pub(crate) fn request<'a>(
             env: BTreeMap::from([(SANDBOXD_GRANT, grant.digits())]),
         },
         ports,
-        cpu_millis: role.resources.cpu_millis.get(),
-        memory_mib: memory_mib(role)?,
+        cpu_millis: cpu_millis.get(),
+        memory_mib: memory_bytes.mib(),
         gpu,
         hard_end: hard_end.since_epoch().as_secs(),
         source: format!("{source}/32"),

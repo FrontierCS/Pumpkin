@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use decision::{JobId, LeaseId};
 use gateway::{Arrival, Dialer, Listener, Session, Sockets};
+use placement::{ByProvider, Placed};
 use provider::{
     Create, Created, ImageRef, Listed, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef,
     Sweep, Undeleted, UnixTime,
@@ -28,8 +29,7 @@ use schema::sandbox::{
     command_stdout, pumpkin_dir,
 };
 use schema::workflow::{
-    AgentId, At, ByProvider, ByRole, ContainerId, ParseError, ParseErrors, Placed, RoleId,
-    RunnerId, TargetId, Workflow,
+    AgentId, At, ByRole, ContainerId, ParseError, ParseErrors, RoleId, RunnerId, TargetId, Workflow,
 };
 use serde::{Deserialize, Deserializer, de};
 use stdx::time::Clock as _;
@@ -70,17 +70,12 @@ pub(super) fn phases(placed: &Placed, provider: &Name) -> Vec<Vec<Role>> {
 
 fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZeroU32) -> Role {
     let sandbox = workflow.sandbox(role);
-    // Only a runner declares companions, and a session names each runner.
-    let runner = (workflow.sessions()).find(|(_, session)| session.runner.role() == role);
-    let companions = runner.map_or(0, |(_, session)| {
-        workflow.runner(session.runner).companions().len()
-    });
     Role {
         name: sandbox.name.clone(),
         user: sandbox.user,
         resources: sandbox.needs.resources(),
         instances,
-        companions,
+        companions: workflow.companions(role),
     }
 }
 

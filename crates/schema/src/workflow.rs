@@ -1,11 +1,5 @@
-//! A workflow parsed from its IR: references resolved to typed ids, every time readable as a
-//! [`Duration`], and the rules that span its parts checked.
-//!
-//! A [`Placed`] workflow has each of its roles on a provider, in the smallest class of sandbox
-//! offered that fits it. A [`Workflow`] can only be made by [`Workflow::parse`], and a [`Placed`]
-//! by [`Workflow::place`], so code that acts on one need not check again what they established.
-//! Each kind of part has its own id type, so that, for example, the role a [`JobFunction`]
-//! targets is known to be a [`Target`]. Ids are only valid for the workflow that issued them.
+//! [`Workflow::parse`] checks the IR and resolves references to typed IDs. Each ID is valid
+//! only in the workflow that issued it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -15,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ir::{
     AbsolutePath, Asset, Command, Companion, CpuFlag, CpuModel, Dir, Env, File, Gpu, Image,
-    JsonPointer, ModelRoute, Name, Needs, TargetLifetime, User, WorkflowName,
+    JsonPointer, ModelRoute, Name, TargetLifetime, User, WorkflowName,
 };
 use crate::sandbox::OpPayloadLimit;
 
@@ -23,7 +17,6 @@ mod capacity;
 mod errors;
 mod ops;
 mod parse;
-mod place;
 
 pub use capacity::Capacity;
 pub use errors::{At, ParseError, ParseErrors, Part};
@@ -95,6 +88,13 @@ impl Workflow {
         target.and_then(Option::as_ref)
     }
 
+    /// Returns zero for agents and targets.
+    pub fn companions(&self, role: RoleId) -> usize {
+        self.runners
+            .get(&role)
+            .map_or(0, |runner| runner.companions.len())
+    }
+
     /// Each role, by its id, and its sandbox, in the IR's order.
     pub fn roles(&self) -> impl Iterator<Item = (RoleId, &Sandbox)> {
         (self.roles.iter().enumerate()).map(|(index, sandbox)| (RoleId(index), sandbox))
@@ -107,6 +107,23 @@ impl Workflow {
         f: impl FnMut((RoleId, &Sandbox)) -> Result<T, E>,
     ) -> Result<ByRole<T>, E> {
         self.roles().map(f).collect::<Result<_, _>>().map(ByRole)
+    }
+
+    /// Checks every role in declaration order, returning all errors or one value per role.
+    pub fn check_roles<T>(
+        &self,
+        mut check: impl FnMut((RoleId, &Sandbox)) -> Result<T, Box<ParseError>>,
+    ) -> Result<ByRole<T>, ParseErrors> {
+        let mut values = Vec::with_capacity(self.roles.len());
+        let mut errors = Vec::new();
+        for role in self.roles() {
+            match check(role) {
+                Ok(value) => values.push(value),
+                Err(error) => errors.push(*error),
+            }
+        }
+        ParseErrors::check(errors)?;
+        Ok(ByRole(values))
     }
 
     /// Each agent's job functions, in the IR's order.
@@ -163,52 +180,6 @@ impl Workflow {
     }
 }
 
-/// A parsed workflow whose every role is placed on a provider, in a class of sandbox that the
-/// provider offers, and that the role fits ([`Workflow::place`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Placed {
-    workflow: Workflow,
-    placements: ByRole<Placement>,
-}
-
-impl Placed {
-    pub fn workflow(&self) -> &Workflow {
-        &self.workflow
-    }
-
-    pub fn placement(&self, role: RoleId) -> &Placement {
-        self.placements.get(role)
-    }
-
-    /// The longest a start of one of `role`'s sandboxes takes: its class's
-    /// [`startup_seconds`](Class::startup_seconds).
-    pub fn startup(&self, role: RoleId) -> Duration {
-        Duration::from_secs(self.placement(role).declared.startup_seconds.get())
-    }
-
-    /// What `f` makes of each provider that a role is placed on, by its name, in the order of
-    /// their names. Fails with `f`'s first error, calling `f` on no provider after it.
-    pub fn by_provider<T, E>(
-        &self,
-        mut f: impl FnMut(&Name) -> Result<T, E>,
-    ) -> Result<ByProvider<T>, E> {
-        let placements = self.placements.0.iter();
-        let providers: BTreeSet<&Name> = placements.map(|placement| &placement.provider).collect();
-        let made = (providers.into_iter()).map(|provider| Ok((provider.clone(), f(provider)?)));
-        Ok(ByProvider(made.collect::<Result<_, _>>()?))
-    }
-}
-
-/// Where a role is placed, or may be: in a class of sandbox that a provider declares.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Placement {
-    /// The provider, by the name the run knows it by.
-    pub provider: Name,
-    /// The class, by the name the provider declares it by (`provider::Ready::classes`).
-    pub class: Name,
-    pub declared: Class,
-}
-
 /// A class of sandbox that a provider creates, such as a size of machine, and what a run may
 /// rely on of its sandboxes, which a role is placed in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -258,10 +229,7 @@ impl From<UsdPerHour> for f64 {
     }
 }
 
-/// What a class of sandbox offers the roles of its sandboxes, as its provider states it.
-///
-/// It is the most CPU and memory that a role may need, its GPUs, and its CPU's flags and model,
-/// which a role's [needs](crate::ir::Needs) are matched against ([`Workflow::place`]).
+/// The resources and features a provider offers per sandbox of this class.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Offers {
     /// In thousandths of a CPU.
@@ -277,42 +245,6 @@ pub struct Offers {
     pub companions: bool,
     /// Whether each sandbox holds a role's assets ([`ir::Role::assets`](crate::ir::Role::assets)).
     pub assets: bool,
-}
-
-/// A value for each provider that a [`Placed`] workflow places a role on: what its placing gave
-/// of each ([`Workflow::place`]), or what [`Placed::by_provider`] made of each.
-#[derive(Debug)]
-pub struct ByProvider<T>(BTreeMap<Name, T>);
-
-impl<T> ByProvider<T> {
-    /// The value for `provider`, a provider that the placed workflow places a role on.
-    pub fn get(&self, provider: &Name) -> &T {
-        &self.0[provider]
-    }
-
-    /// Each provider's value, by the provider's name, in the order of their names.
-    pub fn iter(&self) -> impl Iterator<Item = (&Name, &T)> {
-        self.0.iter()
-    }
-
-    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> ByProvider<U> {
-        let mapped = self.0.into_iter().map(|(name, value)| (name, f(value)));
-        ByProvider(mapped.collect())
-    }
-
-    pub fn as_ref(&self) -> ByProvider<&T> {
-        let borrowed = self.0.iter().map(|(name, value)| (name.clone(), value));
-        ByProvider(borrowed.collect())
-    }
-}
-
-impl<T> IntoIterator for ByProvider<T> {
-    type Item = (Name, T);
-    type IntoIter = std::collections::btree_map::IntoIter<Name, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
 }
 
 /// A role of any kind, by its place among the IR's roles.
@@ -359,6 +291,10 @@ impl RunnerId {
 pub struct ByRole<T>(Vec<T>);
 
 impl<T> ByRole<T> {
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter()
+    }
+
     /// The value for `role`, a role of the workflow that made this.
     pub fn get(&self, role: RoleId) -> &T {
         &self.0[role.0]
@@ -379,6 +315,80 @@ pub struct NowFunctionId(usize);
 pub enum JobOf {
     Function(JobFunctionId),
     Final,
+}
+
+pub type Needs = crate::ir::Needs<MemoryBytes>;
+
+impl TryFrom<&crate::ir::Needs> for Needs {
+    type Error = String;
+
+    fn try_from(needs: &crate::ir::Needs) -> Result<Self, String> {
+        let crate::ir::Needs {
+            cpu_millis,
+            memory_bytes,
+            gpu,
+            cpu_features,
+            cpu_model,
+        } = needs;
+        Ok(Self {
+            cpu_millis: *cpu_millis,
+            memory_bytes: MemoryBytes::try_from(*memory_bytes)?,
+            gpu: gpu.clone(),
+            cpu_features: cpu_features.clone(),
+            cpu_model: cpu_model.clone(),
+        })
+    }
+}
+
+pub type Resources = crate::ir::Resources<MemoryBytes>;
+
+impl From<Resources> for crate::ir::Resources {
+    fn from(resources: Resources) -> Self {
+        let Resources {
+            cpu_millis,
+            memory_bytes,
+        } = resources;
+        Self {
+            cpu_millis,
+            memory_bytes: memory_bytes.0,
+        }
+    }
+}
+
+/// A positive multiple of one MiB, stored in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "NonZeroU64")]
+pub struct MemoryBytes(NonZeroU64);
+
+impl MemoryBytes {
+    pub const PER_MIB: u64 = 1 << 20;
+
+    /// Rounds down to whole MiB. Returns `None` below one MiB.
+    pub fn floor(bytes: NonZeroU64) -> Option<Self> {
+        NonZeroU64::new(bytes.get() - bytes.get() % Self::PER_MIB).map(Self)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    pub fn mib(self) -> u64 {
+        self.get() / Self::PER_MIB
+    }
+}
+
+impl TryFrom<NonZeroU64> for MemoryBytes {
+    type Error = String;
+
+    fn try_from(bytes: NonZeroU64) -> Result<Self, String> {
+        if bytes.get().is_multiple_of(Self::PER_MIB) {
+            return Ok(Self(bytes));
+        }
+        Err(format!(
+            "`memory_bytes` is {bytes}: give a whole number of MiB (a multiple of {} bytes)",
+            Self::PER_MIB
+        ))
+    }
 }
 
 /// What every role has: the sandbox its instances run in.

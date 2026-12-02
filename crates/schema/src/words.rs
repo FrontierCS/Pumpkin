@@ -2,15 +2,32 @@
 
 use std::fmt;
 
+const UNITS: [(u64, &str); 3] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+
 /// `bytes` in the largest binary unit that holds at least one of it, to a tenth, as "16.0 MiB".
 /// Below a KiB, it counts the bytes. Every size that Pumpkin says is said so.
 pub fn size(bytes: u64) -> String {
-    let units = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
-    let Some((unit, name)) = units.into_iter().find(|(unit, _)| bytes >= *unit) else {
-        return counted(bytes, "byte");
-    };
-    let tenths = bytes * 10 / unit;
+    let unit = UNITS.into_iter().find(|&(unit, _)| bytes >= unit);
+    unit.map_or_else(|| counted(bytes, "byte"), |unit| in_tenths(bytes, unit))
+}
+
+/// Like [`size`], but in a smaller unit when a tenth of the larger one would round `bytes`.
+pub fn exact_size(bytes: u64) -> String {
+    let exact = |unit| (u128::from(bytes) * 10).is_multiple_of(u128::from(unit));
+    let unit = UNITS
+        .into_iter()
+        .find(|&(unit, _)| bytes >= unit && exact(unit));
+    unit.map_or_else(|| counted(bytes, "byte"), |unit| in_tenths(bytes, unit))
+}
+
+fn in_tenths(bytes: u64, (unit, name): (u64, &str)) -> String {
+    let tenths = tenths(bytes, unit);
     format!("{}.{} {name}", tenths / 10, tenths % 10)
+}
+
+/// In `u128`, where ten times any `u64` fits.
+fn tenths(bytes: u64, unit: u64) -> u128 {
+    u128::from(bytes) * 10 / u128::from(unit)
 }
 
 /// `count` and `noun`, plural unless `count` is 1, as "1 problem", "2 problems", "2 entries" or

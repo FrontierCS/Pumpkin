@@ -130,15 +130,20 @@ impl AssetCache {
     }
 }
 
+pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
+    if path.as_str() == READ_ONLY_TMP {
+        return Err(format!(
+            "each sandbox has an empty read-only tmpfs at `{READ_ONLY_TMP}`"
+        ));
+    }
+    Ok(())
+}
+
 impl Assets for AssetCache {
     fn holds(&self, path: &AssetPath) -> Result<(), String> {
-        if path.as_str() == READ_ONLY_TMP {
-            return Err(format!(
-                "each sandbox has an empty read-only tmpfs at `{READ_ONLY_TMP}`: hold the asset at \
-                 another path, such as one below `{READ_ONLY_TMP}`"
-            ));
-        }
-        Ok(())
+        asset_held(path).map_err(|reason| {
+            format!("{reason}: hold the asset at another path, such as one below `{READ_ONLY_TMP}`")
+        })
     }
 
     // It makes no sandbox, so it has nothing to tag with the run.

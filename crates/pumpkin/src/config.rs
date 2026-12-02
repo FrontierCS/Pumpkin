@@ -288,10 +288,6 @@ impl<T> Providers<T> {
         &self.0
     }
 
-    pub(crate) fn into_by_name(self) -> BTreeMap<Name, T> {
-        self.0
-    }
-
     pub(crate) fn get(&self, name: &Name) -> Option<&T> {
         self.0.get(name)
     }
@@ -457,13 +453,28 @@ fn text(path: &Path) -> Result<String, String> {
     })
 }
 
-/// The upstreams of the configuration in the file at `path`, whether its runs stay on this machine
-/// or go to a controller. Fails, naming the file, if it isn't a configuration.
-pub(crate) fn upstreams(path: &Path) -> Result<Upstreams, String> {
-    match target(path, &text(path)?)? {
-        Target::Machine(Config { upstreams, .. })
-        | Target::Controllers(Controllers { upstreams, .. }) => Ok(upstreams),
-    }
+pub(crate) struct ForCheck {
+    pub(crate) upstreams: Upstreams,
+    /// Only a machine configuration has these settings. A controller assembles them for each job.
+    pub(crate) local: Option<(Providers<Kind>, Gateway)>,
+}
+
+pub(crate) fn for_check(path: &Path) -> Result<ForCheck, String> {
+    Ok(match target(path, &text(path)?)? {
+        Target::Machine(Config {
+            providers,
+            gateway,
+            upstreams,
+            ..
+        }) => ForCheck {
+            upstreams,
+            local: Some((providers, gateway)),
+        },
+        Target::Controllers(Controllers { upstreams, .. }) => ForCheck {
+            upstreams,
+            local: None,
+        },
+    })
 }
 
 /// The machine's configuration that `text`, the file at `path`, holds, failing as [`read`] does.
