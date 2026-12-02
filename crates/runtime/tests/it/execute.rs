@@ -157,6 +157,9 @@ impl Provider for Interrupting<'_> {
             Meeting::Private(_) => {
                 panic!("the simulated provider's sandboxes dial no private address")
             }
+            Meeting::Attach(_) => {
+                panic!("the simulated provider's sandboxes attach through no stream")
+            }
         }
     }
 
@@ -426,7 +429,10 @@ fn executed_ir<H: Shown>(
         sim.records(&record, host.time());
     }
     let interrupting = interrupting(providers, at, &record);
-    let on = providers_of(&placed, |name| named(&interrupting, name));
+    let on = providers_of(&placed, |name| {
+        let provider: &Interrupting = named(&interrupting, name);
+        provider as &dyn Provider
+    });
     let prices = prices();
     let (models, recorded) = kept(&placed, &servings, &prices);
     let run = Run::prepare(host, placed.clone(), on, runs.path(), id, models, recorded).unwrap();
@@ -475,6 +481,17 @@ fn executed_ir<H: Shown>(
         // run's last record, and so may a hang-up that its answer follows.
         lines.push(format!("a stalled stream's client hung up {at}"));
     }
+    shown_paths(&record, &partial, &sockets, address, &lines)
+}
+
+/// `lines` with each path replaced by the name that the test shows in its place.
+fn shown_paths(
+    record: &Path,
+    partial: &Path,
+    sockets: &Path,
+    address: Option<String>,
+    lines: &[String],
+) -> String {
     let runs_dir = record.parent().unwrap().display().to_string();
     let mut names = vec![
         (sockets.display().to_string(), "<sockets>"),

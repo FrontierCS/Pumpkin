@@ -243,7 +243,7 @@ enum DialError {
     Never(io::Error),
 }
 
-fn random_grant() -> io::Result<RegistrationGrant> {
+pub(super) fn random_grant() -> io::Result<RegistrationGrant> {
     let mut bytes = [0; REGISTRATION_GRANT_BYTES];
     File::open(RANDOM)
         .and_then(|mut random| random.read_exact(&mut bytes))

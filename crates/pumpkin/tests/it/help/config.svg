@@ -1,4 +1,4 @@
-<svg width="740px" height="4322px" xmlns="http://www.w3.org/2000/svg">
+<svg width="740px" height="4952px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -216,11 +216,11 @@
 </tspan>
     <tspan x="10px" y="1792px"><tspan>                     only provider: a machine runs its roles either on its own</tspan>
 </tspan>
-    <tspan x="10px" y="1810px"><tspan>                     engine or on providers of kind ec2 and modal. Its one</tspan>
+    <tspan x="10px" y="1810px"><tspan>                     engine or on providers of kind ec2, modal, and rayrun. Its</tspan>
 </tspan>
-    <tspan x="10px" y="1828px"><tspan>                     class, `container`, offers the machine's online CPUs and</tspan>
+    <tspan x="10px" y="1828px"><tspan>                     one class, `container`, offers the machine's online CPUs</tspan>
 </tspan>
-    <tspan x="10px" y="1846px"><tspan>                     its memory. It offers the CPU flags that /proc/cpuinfo</tspan>
+    <tspan x="10px" y="1846px"><tspan>                     and its memory. It offers the CPU flags that /proc/cpuinfo</tspan>
 </tspan>
     <tspan x="10px" y="1864px"><tspan>                     lists for every CPU, no CPU model and no GPU.</tspan>
 </tspan>
@@ -332,169 +332,239 @@
 </tspan>
     <tspan x="10px" y="2836px"><tspan>                       run summary show the cost of the class's sandboxes.</tspan>
 </tspan>
-    <tspan x="10px" y="2854px">
+    <tspan x="10px" y="2854px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">rayrun</tspan><tspan>             Sandboxes on rayrun, which the provider reaches at `url`</tspan>
 </tspan>
-    <tspan x="10px" y="2872px"><tspan>[gateway] is where the gateway meets the sandboxes that dial it over a network:</tspan>
+    <tspan x="10px" y="2872px"><tspan>                     with the API token in `token_file`. Each sandbox's image is</tspan>
 </tspan>
-    <tspan x="10px" y="2890px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">private</tspan><tspan>            Required when a role is placed on EC2. Give ip:port using</tspan>
+    <tspan x="10px" y="2890px"><tspan>                     a Docker archive that the engine of [docker] saves and</tspan>
 </tspan>
-    <tspan x="10px" y="2908px"><tspan>                     this machine's address on the envelope's network and a port</tspan>
+    <tspan x="10px" y="2908px"><tspan>                     rayrun imports. The sandbox's `sandboxd` listens on</tspan>
 </tspan>
-    <tspan x="10px" y="2926px"><tspan>                     its security group allows. If the group allows ephemeral</tspan>
+    <tspan x="10px" y="2926px"><tspan>                     `attach_port`, and the provider opens rayrun's attach</tspan>
 </tspan>
-    <tspan x="10px" y="2944px"><tspan>                     ports, port 0 lets the kernel choose a free one.</tspan>
+    <tspan x="10px" y="2944px"><tspan>                     stream to it, which carries the gateway's session. Its</tspan>
 </tspan>
-    <tspan x="10px" y="2962px">
+    <tspan x="10px" y="2962px"><tspan>                     settings:</tspan>
 </tspan>
-    <tspan x="10px" y="2980px"><tspan>[upstreams.&lt;name&gt;] is an upstream that a workflow's model route may reach:</tspan>
+    <tspan x="10px" y="2980px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">url</tspan><tspan>                The rayrun API's base URL, such as</tspan>
 </tspan>
-    <tspan x="10px" y="2998px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">url</tspan><tspan>                The base URL of its API: the URL of the API's endpoint</tspan>
+    <tspan x="10px" y="2998px"><tspan>                       https://api.rayrunos.com/v1.</tspan>
 </tspan>
-    <tspan x="10px" y="3016px"><tspan>                     without the endpoint's own path, such as</tspan>
+    <tspan x="10px" y="3016px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">token_file</tspan><tspan>         The file that holds the API token. Write the token alone,</tspan>
 </tspan>
-    <tspan x="10px" y="3034px"><tspan>                     https://api.anthropic.com/v1 for Anthropic's Messages API.</tspan>
+    <tspan x="10px" y="3034px"><tspan>                       readable by this user alone. A relative path is relative</tspan>
 </tspan>
-    <tspan x="10px" y="3052px"><tspan>                     It is https, or http to a loopback IP address, such as</tspan>
+    <tspan x="10px" y="3052px"><tspan>                       to this configuration file's directory; on a controller,</tspan>
 </tspan>
-    <tspan x="10px" y="3070px"><tspan>                     127.0.0.1 but not localhost.</tspan>
+    <tspan x="10px" y="3070px"><tspan>                       name an absolute path, because a job writes its settings</tspan>
 </tspan>
-    <tspan x="10px" y="3088px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">key_file</tspan><tspan>           The file that holds its key, below this file's directory</tspan>
+    <tspan x="10px" y="3088px"><tspan>                       into a directory of its own.</tspan>
 </tspan>
-    <tspan x="10px" y="3106px"><tspan>                     unless the path is absolute. The route sends the key in the</tspan>
+    <tspan x="10px" y="3106px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">ca_file</tspan><tspan>            The DER certificate that the provider trusts as the API's</tspan>
 </tspan>
-    <tspan x="10px" y="3124px"><tspan>                     header that its API takes for it.</tspan>
+    <tspan x="10px" y="3124px"><tspan>                       CA, for a rayrun deployment of its own. Without it, the</tspan>
 </tspan>
-    <tspan x="10px" y="3142px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">models</tspan><tspan>             The models it serves. Each has the `name` that a route</tspan>
+    <tspan x="10px" y="3142px"><tspan>                       provider trusts Web PKI's roots. A relative path is</tspan>
 </tspan>
-    <tspan x="10px" y="3160px"><tspan>                     allows and the `upstream_name` that the upstream takes for</tspan>
+    <tspan x="10px" y="3160px"><tspan>                       relative to this configuration file's directory; on a</tspan>
 </tspan>
-    <tspan x="10px" y="3178px"><tspan>                     it. `usd_per_mtok` is optional. It says what the model's</tspan>
+    <tspan x="10px" y="3178px"><tspan>                       controller, name an absolute path.</tspan>
 </tspan>
-    <tspan x="10px" y="3196px"><tspan>                     tokens cost in US dollars a million: `input` and `output`,</tspan>
+    <tspan x="10px" y="3196px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">image_prefix</tspan><tspan>       The prefix of the names under which rayrun holds the</tspan>
 </tspan>
-    <tspan x="10px" y="3214px"><tspan>                     and `cached` and `cache_write`, the input that the upstream</tspan>
+    <tspan x="10px" y="3214px"><tspan>                       images that this provider imports. It keeps one image per</tspan>
 </tspan>
-    <tspan x="10px" y="3232px"><tspan>                     read from its cache and wrote to it. Reasoning counts as</tspan>
+    <tspan x="10px" y="3232px"><tspan>                       image digest and attach port.</tspan>
 </tspan>
-    <tspan x="10px" y="3250px"><tspan>                     output. A model without `usd_per_mtok` has no cost. Neither</tspan>
+    <tspan x="10px" y="3250px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">workspace_mb</tspan><tspan>       The size of each sandbox's workspace in MiB. Without it,</tspan>
 </tspan>
-    <tspan x="10px" y="3268px"><tspan>                     has a model whose responses report a kind of token that its</tspan>
+    <tspan x="10px" y="3268px"><tspan>                       32768.</tspan>
 </tspan>
-    <tspan x="10px" y="3286px"><tspan>                     prices lack. No model is listed twice, under one upstream</tspan>
+    <tspan x="10px" y="3286px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">attach_port</tspan><tspan>        The port at which each sandbox's `sandboxd` listens, and</tspan>
 </tspan>
-    <tspan x="10px" y="3304px"><tspan>                     or two.</tspan>
+    <tspan x="10px" y="3304px"><tspan>                       which the image must declare. Without it, 7434.</tspan>
 </tspan>
-    <tspan x="10px" y="3322px">
+    <tspan x="10px" y="3322px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">startup_seconds</tspan><tspan>    The most seconds that a sandbox's start may take. Without</tspan>
 </tspan>
-    <tspan x="10px" y="3340px"><tspan>Each entry of a workflow's model route reaches the one upstream that serves</tspan>
+    <tspan x="10px" y="3340px"><tspan>                       it, 120. A class may name its own.</tspan>
 </tspan>
-    <tspan x="10px" y="3358px"><tspan>every model it allows.</tspan>
+    <tspan x="10px" y="3358px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">classes</tspan><tspan>            The classes of sandbox, by name. There is at least one.</tspan>
 </tspan>
-    <tspan x="10px" y="3376px">
+    <tspan x="10px" y="3376px"><tspan>                       Each class has `cpu_cores`, whole cores from 1 to 32, and</tspan>
 </tspan>
-    <tspan x="10px" y="3394px"><tspan>On a controller, each job reads its configuration from the controller's</tspan>
+    <tspan x="10px" y="3394px"><tspan>                       `memory_mb`, at least 512. A class may name its own</tspan>
 </tspan>
-    <tspan x="10px" y="3412px"><tspan>settings, which deploy/aws writes, or the admin of a controller on Docker. The</tspan>
+    <tspan x="10px" y="3412px"><tspan>                       `startup_seconds`. `usd_per_hour` is what a sandbox costs</tspan>
 </tspan>
-    <tspan x="10px" y="3430px"><tspan>job sets [gateway] itself. The client sends [upstreams] and the controller's</tspan>
+    <tspan x="10px" y="3430px"><tspan>                       an hour. With it, `ls` and a run's summary price the</tspan>
 </tspan>
-    <tspan x="10px" y="3448px"><tspan>modal. The settings name `envelope`, the version of the envelope that wrote</tspan>
+    <tspan x="10px" y="3448px"><tspan>                       class's sandboxes. Rayrun has no GPUs and no companions,</tspan>
 </tspan>
-    <tspan x="10px" y="3466px"><tspan>them. deploy/aws's README says which versions a job takes. The admin sets</tspan>
+    <tspan x="10px" y="3466px"><tspan>                       and its sandboxes hold assets.</tspan>
 </tspan>
-    <tspan x="10px" y="3484px"><tspan>`draining = true` for a cutover. Each job is then refused as it starts, and the</tspan>
+    <tspan x="10px" y="3484px">
 </tspan>
-    <tspan x="10px" y="3502px"><tspan>jobs that run go on to their ends.</tspan>
+    <tspan x="10px" y="3502px"><tspan>[gateway] is where the gateway meets the sandboxes that dial it over a network:</tspan>
 </tspan>
-    <tspan x="10px" y="3520px">
+    <tspan x="10px" y="3520px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">private</tspan><tspan>            Required when a role is placed on EC2. Give ip:port using</tspan>
 </tspan>
-    <tspan x="10px" y="3538px"><tspan>[controllers.&lt;name&gt;] is a controller of the person's, which deploy/aws or</tspan>
+    <tspan x="10px" y="3538px"><tspan>                     this machine's address on the envelope's network and a port</tspan>
 </tspan>
-    <tspan x="10px" y="3556px"><tspan>deploy/docker makes. &lt;name&gt; is its name, as its settings' [deployment] name it.</tspan>
+    <tspan x="10px" y="3556px"><tspan>                     its security group allows. If the group allows ephemeral</tspan>
 </tspan>
-    <tspan x="10px" y="3574px"><tspan>`run`, `wait`, `ls`, `cancel`, `view` and `reap` go to the one that --controller</tspan>
+    <tspan x="10px" y="3574px"><tspan>                     ports, port 0 lets the kernel choose a free one.</tspan>
 </tspan>
-    <tspan x="10px" y="3592px"><tspan>names, as each one's help says. Without --controller, they go to the</tspan>
+    <tspan x="10px" y="3592px">
 </tspan>
-    <tspan x="10px" y="3610px"><tspan>configuration's one controller, and refuse if it names several. Copies of a</tspan>
+    <tspan x="10px" y="3610px"><tspan>[upstreams.&lt;name&gt;] is an upstream that a workflow's model route may reach:</tspan>
 </tspan>
-    <tspan x="10px" y="3628px"><tspan>controller's runs' records are in &lt;name&gt; in the runs directory. Each run is sent</tspan>
+    <tspan x="10px" y="3628px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">url</tspan><tspan>                The base URL of its API: the URL of the API's endpoint</tspan>
 </tspan>
-    <tspan x="10px" y="3646px"><tspan>the [upstreams.&lt;name&gt;] tables, their keys, the controller's modal and Modal's</tspan>
+    <tspan x="10px" y="3646px"><tspan>                     without the endpoint's own path, such as</tspan>
 </tspan>
-    <tspan x="10px" y="3664px"><tspan>configuration file. They go into a directory of the run's own in the</tspan>
+    <tspan x="10px" y="3664px"><tspan>                     https://api.anthropic.com/v1 for Anthropic's Messages API.</tspan>
 </tspan>
-    <tspan x="10px" y="3682px"><tspan>controller's tmpfs, which the run's end removes. The job runs the client's</tspan>
+    <tspan x="10px" y="3682px"><tspan>                     It is https, or http to a loopback IP address, such as</tspan>
 </tspan>
-    <tspan x="10px" y="3700px"><tspan>install with the controller's settings and modal. The client uses ssh,</tspan>
+    <tspan x="10px" y="3700px"><tspan>                     127.0.0.1 but not localhost.</tspan>
 </tspan>
-    <tspan x="10px" y="3718px"><tspan>ssh-keygen and git from PATH, and AWS CLI v2 for `region`. It sends the task's</tspan>
+    <tspan x="10px" y="3718px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">key_file</tspan><tspan>           The file that holds its key, below this file's directory</tspan>
 </tspan>
-    <tspan x="10px" y="3736px"><tspan>files and starts its job over SSH. It uses up to four connections for large task</tspan>
+    <tspan x="10px" y="3736px"><tspan>                     unless the path is absolute. The route sends the key in the</tspan>
 </tspan>
-    <tspan x="10px" y="3754px"><tspan>uploads. The first command creates a key. The controller admits the key once its</tspan>
+    <tspan x="10px" y="3754px"><tspan>                     header that its API takes for it.</tspan>
 </tspan>
-    <tspan x="10px" y="3772px"><tspan>admin lists it under the person's name in the controller's members' list. Until</tspan>
+    <tspan x="10px" y="3772px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">models</tspan><tspan>             The models it serves. Each has the `name` that a route</tspan>
 </tspan>
-    <tspan x="10px" y="3790px"><tspan>then, each command is refused with the line to send the admin. The client keeps</tspan>
+    <tspan x="10px" y="3790px"><tspan>                     allows and the `upstream_name` that the upstream takes for</tspan>
 </tspan>
-    <tspan x="10px" y="3808px"><tspan>that key and the pinned host key in $HOME/.config/pumpkin/ssh/.</tspan>
+    <tspan x="10px" y="3808px"><tspan>                     it. `usd_per_mtok` is optional. It says what the model's</tspan>
 </tspan>
-    <tspan x="10px" y="3826px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">region</tspan><tspan>             The region that deploy/aws was applied in, for a controller</tspan>
+    <tspan x="10px" y="3826px"><tspan>                     tokens cost in US dollars a million: `input` and `output`,</tspan>
 </tspan>
-    <tspan x="10px" y="3844px"><tspan>                     that deploy/aws made. The client finds it there by its tag,</tspan>
+    <tspan x="10px" y="3844px"><tspan>                     and `cached` and `cache_write`, the input that the upstream</tspan>
 </tspan>
-    <tspan x="10px" y="3862px"><tspan>                     starts it if it is stopped, and reaches it at the address</tspan>
+    <tspan x="10px" y="3862px"><tspan>                     read from its cache and wrote to it. Reasoning counts as</tspan>
 </tspan>
-    <tspan x="10px" y="3880px"><tspan>                     that `ssh_interface` names.</tspan>
+    <tspan x="10px" y="3880px"><tspan>                     output. A model without `usd_per_mtok` has no cost. Neither</tspan>
 </tspan>
-    <tspan x="10px" y="3898px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">ssh_interface</tspan><tspan>      Which address of a controller that deploy/aws made the</tspan>
+    <tspan x="10px" y="3898px"><tspan>                     has a model whose responses report a kind of token that its</tspan>
 </tspan>
-    <tspan x="10px" y="3916px"><tspan>                     client reaches its sshd at, as each command reads it from</tspan>
+    <tspan x="10px" y="3916px"><tspan>                     prices lack. No model is listed twice, under one upstream</tspan>
 </tspan>
-    <tspan x="10px" y="3934px"><tspan>                     EC2. `private_ip`, the default, is its private address,</tspan>
+    <tspan x="10px" y="3934px"><tspan>                     or two.</tspan>
 </tspan>
-    <tspan x="10px" y="3952px"><tspan>                     which a machine in the controller's VPC reaches, or one</tspan>
+    <tspan x="10px" y="3952px">
 </tspan>
-    <tspan x="10px" y="3970px"><tspan>                     behind a VPN that translates its addresses into the VPC's.</tspan>
+    <tspan x="10px" y="3970px"><tspan>Each entry of a workflow's model route reaches the one upstream that serves</tspan>
 </tspan>
-    <tspan x="10px" y="3988px"><tspan>                     `public_ip` is the public IPv4 address that EC2 gives it at</tspan>
+    <tspan x="10px" y="3988px"><tspan>every model it allows.</tspan>
 </tspan>
-    <tspan x="10px" y="4006px"><tspan>                     each start, which a machine reaches from an address that</tspan>
+    <tspan x="10px" y="4006px">
 </tspan>
-    <tspan x="10px" y="4024px"><tspan>                     deploy/aws's `ssh_from` lists. A configuration that names</tspan>
+    <tspan x="10px" y="4024px"><tspan>On a controller, each job reads its configuration from the controller's</tspan>
 </tspan>
-    <tspan x="10px" y="4042px"><tspan>                     `address` names no `ssh_interface`.</tspan>
+    <tspan x="10px" y="4042px"><tspan>settings, which deploy/aws writes, or the admin of a controller on Docker. The</tspan>
 </tspan>
-    <tspan x="10px" y="4060px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">address</tspan><tspan>            The host and port, host:port, of a controller's sshd at a</tspan>
+    <tspan x="10px" y="4060px"><tspan>job sets [gateway] itself. The client sends [upstreams] and the controller's</tspan>
 </tspan>
-    <tspan x="10px" y="4078px"><tspan>                     fixed address, such as the port that deploy/docker</tspan>
+    <tspan x="10px" y="4078px"><tspan>modal. The settings name `envelope`, the version of the envelope that wrote</tspan>
 </tspan>
-    <tspan x="10px" y="4096px"><tspan>                     publishes. The client never starts it. A configuration</tspan>
+    <tspan x="10px" y="4096px"><tspan>them. deploy/aws's README says which versions a job takes. The admin sets</tspan>
 </tspan>
-    <tspan x="10px" y="4114px"><tspan>                     names `region` or `address`, not both.</tspan>
+    <tspan x="10px" y="4114px"><tspan>`draining = true` for a cutover. Each job is then refused as it starts, and the</tspan>
 </tspan>
-    <tspan x="10px" y="4132px">
+    <tspan x="10px" y="4132px"><tspan>jobs that run go on to their ends.</tspan>
 </tspan>
-    <tspan x="10px" y="4150px"><tspan>[controllers.&lt;name&gt;.modal] is the Modal provider that the controller's runs may</tspan>
+    <tspan x="10px" y="4150px">
 </tspan>
-    <tspan x="10px" y="4168px"><tspan>place roles on, if any, on a controller that deploy/aws made. It takes the</tspan>
+    <tspan x="10px" y="4168px"><tspan>[controllers.&lt;name&gt;] is a controller of the person's, which deploy/aws or</tspan>
 </tspan>
-    <tspan x="10px" y="4186px"><tspan>settings of a provider of kind modal, but `images`, which the module's settings</tspan>
+    <tspan x="10px" y="4186px"><tspan>deploy/docker makes. &lt;name&gt; is its name, as its settings' [deployment] name it.</tspan>
 </tspan>
-    <tspan x="10px" y="4204px"><tspan>give, and `dials_from`, which each run sets:</tspan>
+    <tspan x="10px" y="4204px"><tspan>`run`, `wait`, `ls`, `cancel`, `view` and `reap` go to the one that --controller</tspan>
 </tspan>
-    <tspan x="10px" y="4222px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">profile</tspan><tspan>            As modal's. The profile is in Modal's configuration file,</tspan>
+    <tspan x="10px" y="4222px"><tspan>names, as each one's help says. Without --controller, they go to the</tspan>
 </tspan>
-    <tspan x="10px" y="4240px"><tspan>                     ~/.modal.toml. Each run is sent that file if it is there.</tspan>
+    <tspan x="10px" y="4240px"><tspan>configuration's one controller, and refuse if it names several. Copies of a</tspan>
 </tspan>
-    <tspan x="10px" y="4258px"><tspan>                     Its workspace is one that deploy/aws's `modal_workspaces`</tspan>
+    <tspan x="10px" y="4258px"><tspan>controller's runs' records are in &lt;name&gt; in the runs directory. Each run is sent</tspan>
 </tspan>
-    <tspan x="10px" y="4276px"><tspan>                     lists.</tspan>
+    <tspan x="10px" y="4276px"><tspan>the [upstreams.&lt;name&gt;] tables, their keys, the controller's modal and Modal's</tspan>
 </tspan>
-    <tspan x="10px" y="4294px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">classes</tspan><tspan>            As modal's.</tspan>
+    <tspan x="10px" y="4294px"><tspan>configuration file. They go into a directory of the run's own in the</tspan>
 </tspan>
-    <tspan x="10px" y="4312px">
+    <tspan x="10px" y="4312px"><tspan>controller's tmpfs, which the run's end removes. The job runs the client's</tspan>
+</tspan>
+    <tspan x="10px" y="4330px"><tspan>install with the controller's settings and modal. The client uses ssh,</tspan>
+</tspan>
+    <tspan x="10px" y="4348px"><tspan>ssh-keygen and git from PATH, and AWS CLI v2 for `region`. It sends the task's</tspan>
+</tspan>
+    <tspan x="10px" y="4366px"><tspan>files and starts its job over SSH. It uses up to four connections for large task</tspan>
+</tspan>
+    <tspan x="10px" y="4384px"><tspan>uploads. The first command creates a key. The controller admits the key once its</tspan>
+</tspan>
+    <tspan x="10px" y="4402px"><tspan>admin lists it under the person's name in the controller's members' list. Until</tspan>
+</tspan>
+    <tspan x="10px" y="4420px"><tspan>then, each command is refused with the line to send the admin. The client keeps</tspan>
+</tspan>
+    <tspan x="10px" y="4438px"><tspan>that key and the pinned host key in $HOME/.config/pumpkin/ssh/.</tspan>
+</tspan>
+    <tspan x="10px" y="4456px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">region</tspan><tspan>             The region that deploy/aws was applied in, for a controller</tspan>
+</tspan>
+    <tspan x="10px" y="4474px"><tspan>                     that deploy/aws made. The client finds it there by its tag,</tspan>
+</tspan>
+    <tspan x="10px" y="4492px"><tspan>                     starts it if it is stopped, and reaches it at the address</tspan>
+</tspan>
+    <tspan x="10px" y="4510px"><tspan>                     that `ssh_interface` names.</tspan>
+</tspan>
+    <tspan x="10px" y="4528px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">ssh_interface</tspan><tspan>      Which address of a controller that deploy/aws made the</tspan>
+</tspan>
+    <tspan x="10px" y="4546px"><tspan>                     client reaches its sshd at, as each command reads it from</tspan>
+</tspan>
+    <tspan x="10px" y="4564px"><tspan>                     EC2. `private_ip`, the default, is its private address,</tspan>
+</tspan>
+    <tspan x="10px" y="4582px"><tspan>                     which a machine in the controller's VPC reaches, or one</tspan>
+</tspan>
+    <tspan x="10px" y="4600px"><tspan>                     behind a VPN that translates its addresses into the VPC's.</tspan>
+</tspan>
+    <tspan x="10px" y="4618px"><tspan>                     `public_ip` is the public IPv4 address that EC2 gives it at</tspan>
+</tspan>
+    <tspan x="10px" y="4636px"><tspan>                     each start, which a machine reaches from an address that</tspan>
+</tspan>
+    <tspan x="10px" y="4654px"><tspan>                     deploy/aws's `ssh_from` lists. A configuration that names</tspan>
+</tspan>
+    <tspan x="10px" y="4672px"><tspan>                     `address` names no `ssh_interface`.</tspan>
+</tspan>
+    <tspan x="10px" y="4690px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">address</tspan><tspan>            The host and port, host:port, of a controller's sshd at a</tspan>
+</tspan>
+    <tspan x="10px" y="4708px"><tspan>                     fixed address, such as the port that deploy/docker</tspan>
+</tspan>
+    <tspan x="10px" y="4726px"><tspan>                     publishes. The client never starts it. A configuration</tspan>
+</tspan>
+    <tspan x="10px" y="4744px"><tspan>                     names `region` or `address`, not both.</tspan>
+</tspan>
+    <tspan x="10px" y="4762px">
+</tspan>
+    <tspan x="10px" y="4780px"><tspan>[controllers.&lt;name&gt;.modal] is the Modal provider that the controller's runs may</tspan>
+</tspan>
+    <tspan x="10px" y="4798px"><tspan>place roles on, if any, on a controller that deploy/aws made. It takes the</tspan>
+</tspan>
+    <tspan x="10px" y="4816px"><tspan>settings of a provider of kind modal, but `images`, which the module's settings</tspan>
+</tspan>
+    <tspan x="10px" y="4834px"><tspan>give, and `dials_from`, which each run sets:</tspan>
+</tspan>
+    <tspan x="10px" y="4852px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">profile</tspan><tspan>            As modal's. The profile is in Modal's configuration file,</tspan>
+</tspan>
+    <tspan x="10px" y="4870px"><tspan>                     ~/.modal.toml. Each run is sent that file if it is there.</tspan>
+</tspan>
+    <tspan x="10px" y="4888px"><tspan>                     Its workspace is one that deploy/aws's `modal_workspaces`</tspan>
+</tspan>
+    <tspan x="10px" y="4906px"><tspan>                     lists.</tspan>
+</tspan>
+    <tspan x="10px" y="4924px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">classes</tspan><tspan>            As modal's.</tspan>
+</tspan>
+    <tspan x="10px" y="4942px">
 </tspan>
   </text>
 

@@ -192,7 +192,7 @@ Choosing for each [role](#role) the [provider](#provider) and the smallest [clas
 
 ### Provider
 
-Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are Docker, EC2, and Modal ([providers](providers.md)).
+Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are Docker, EC2, Modal, and Rayrun ([providers](providers.md)).
 
 ### Prune
 

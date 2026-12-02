@@ -17,6 +17,7 @@ use lang::SourceMap;
 use modal::Modal;
 use placement::{ByProvider, Placed};
 use provider::{Provider, RunTag};
+use rayrun::Rayrun;
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
@@ -366,6 +367,7 @@ enum Remote<'a> {
         settings: &'a modal::Settings,
         registry: &'a RegistryConfig,
     },
+    Rayrun(&'a rayrun::Settings),
 }
 
 struct Declaration<'a> {
@@ -401,6 +403,9 @@ fn select<'a>(
                 settings.classes(),
                 modal::POLICY,
             ),
+            config::Kind::Rayrun(settings) => {
+                (Remote::Rayrun(settings), settings.classes(), rayrun::POLICY)
+            }
         };
         declarations.insert(
             name.clone(),
@@ -421,7 +426,7 @@ fn select<'a>(
         .iter()
         .filter_map(|(name, remote)| match remote {
             Remote::Ec2 { .. } => Some(format!("`{name}`")),
-            Remote::Modal { .. } => None,
+            Remote::Modal { .. } | Remote::Rayrun(_) => None,
         })
         .collect();
     let address = if private.is_empty() {
@@ -516,6 +521,11 @@ impl Selected<'_> {
                                 )
                             })
                             .map(Connected::Modal),
+                        Remote::Rayrun(settings) => Workspace::find()
+                            .and_then(|workspace| {
+                                Rayrun::connect(settings, engine, &workspace.rayrun_assets())
+                            })
+                            .map(Connected::Rayrun),
                     };
                     connected.context(format_args!("reaching provider `{name}` failed"))
                 })?;
@@ -529,6 +539,7 @@ enum Connected<'e> {
     Docker(Docker<'e>),
     Ec2(Ec2<'e>),
     Modal(Modal<'e>),
+    Rayrun(Rayrun<'e>),
 }
 
 impl Connected<'_> {
@@ -537,6 +548,7 @@ impl Connected<'_> {
             Self::Docker(docker) => docker,
             Self::Ec2(ec2) => ec2,
             Self::Modal(modal) => modal,
+            Self::Rayrun(rayrun) => rayrun,
         }
     }
 
@@ -545,7 +557,7 @@ impl Connected<'_> {
     fn pushes(&self) -> bool {
         match self {
             Self::Docker(_) => false,
-            Self::Ec2(_) | Self::Modal(_) => true,
+            Self::Ec2(_) | Self::Modal(_) | Self::Rayrun(_) => true,
         }
     }
 }
