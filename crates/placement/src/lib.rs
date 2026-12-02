@@ -1,6 +1,7 @@
 //! Assign each workflow role to the smallest sandbox class it fits.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use schema::ir::{JsonPointer, Name};
 use schema::words;
@@ -71,7 +72,7 @@ pub fn place<P>(
         Ok(Placement {
             provider: c.provider.clone(),
             class: c.class.clone(),
-            declared: (*declared).clone(),
+            startup: Duration::from_secs(declared.startup_seconds.get()),
         })
     })?;
     let used: BTreeSet<_> = placements.values().map(|p| &p.provider).collect();
@@ -145,7 +146,7 @@ impl<'a> From<&'a Host> for Facts<'a> {
 
 struct Rejected<'a> {
     candidate: &'a Candidate<'a>,
-    unmet: Vec<misfit::Need>,
+    unmet: Vec<misfit::Need<'a>>,
     features: Vec<(Feature, String)>,
 }
 
@@ -174,7 +175,7 @@ where
     }
     // Keep error messages in name order even when class sizes change.
     rejected.sort_by_key(|r| (r.candidate.provider, r.candidate.class));
-    Err(Box::new(refusal(sandbox, companions, &rejected, policies)))
+    Err(Box::new(refusal(sandbox, companions, rejected, policies)))
 }
 
 enum Feature {
@@ -255,30 +256,14 @@ fn features(
 fn refusal(
     sandbox: &Sandbox,
     companions: usize,
-    rejected: &[Rejected<'_>],
+    rejected: Vec<Rejected<'_>>,
     policies: &[(&Name, Policy)],
 ) -> ParseError {
     let needs = &sandbox.needs;
-    let mut why = Vec::new();
-    for r in rejected {
-        let missing = r
-            .unmet
-            .iter()
-            .map(|n| n.offered(needs))
-            .chain(r.features.iter().map(|(_, reason)| reason.clone()));
-        why.push(format!(
-            "{}: {}",
-            r.candidate.name(),
-            missing.collect::<Vec<_>>().join(", ")
-        ));
-    }
-    if rejected.is_empty() {
-        why.push("no class is offered".to_owned());
-    }
     let fitting: Vec<_> = rejected.iter().filter(|r| r.unmet.is_empty()).collect();
     let mut help = change_features(&fitting);
     help.extend(add_class(sandbox, companions, policies));
-    help.extend(misfit::changes(sandbox, companions, rejected));
+    help.extend(misfit::changes(sandbox, companions, &rejected));
     if help.is_empty()
         || policies
             .iter()
@@ -301,6 +286,16 @@ fn refusal(
         || (sandbox.at().token("needs"), Some(misfit::stated(needs))),
         |(feature, _)| feature.at(sandbox, companions),
     );
+    let mut why = Vec::new();
+    if rejected.is_empty() {
+        why.push("no class is offered".to_owned());
+    }
+    for r in rejected {
+        let missing: Vec<String> = (r.unmet.iter().map(|n| n.offered(needs)))
+            .chain(r.features.into_iter().map(|(_, reason)| reason))
+            .collect();
+        why.push(format!("{}: {}", r.candidate.name(), missing.join(", ")));
+    }
     ParseError {
         at: At {
             ir: at,
@@ -345,7 +340,7 @@ fn add_class(sandbox: &Sandbox, companions: usize, policies: &[(&Name, Policy)])
         .iter()
         .filter(|(_, p)| {
             matches!(p.classes, Classes::Configurable(can) if can(sandbox, companions))
-                && p.holds_companions(&sandbox.needs, companions)
+                && p.holds_companions(sandbox.needs.resources(), companions)
                 && p.asset_path
                     .is_none_or(|check| sandbox.assets.iter().all(|a| check(&a.path).is_ok()))
         })

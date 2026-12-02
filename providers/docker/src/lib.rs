@@ -49,9 +49,6 @@ pub const HOST: placement::Host = placement::Host {
         companions: None,
         asset_path: Some(assets::asset_held),
     },
-    gpu: None,
-    // Naming a model would exclude roles that ask for no particular CPU model.
-    cpu_model: None,
     companions: false,
     assets: true,
 };

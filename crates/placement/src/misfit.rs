@@ -5,22 +5,23 @@ use std::num::NonZeroU64;
 
 use schema::ir::{CpuFlag, CpuModel, Gpu, MILLIS_PER_CPU};
 use schema::words;
-use schema::workflow::{MemoryBytes, Needs, Sandbox};
+use schema::workflow::{MemoryBytes, Needs, Resources, Sandbox};
 
 use crate::{Classes, Facts, Rejected};
 
-pub(super) enum Need {
+/// What a class offers in place of what the role needs.
+pub(super) enum Need<'a> {
     Cpu(NonZeroU64),
     Memory(NonZeroU64),
-    Gpu(Option<Gpu>),
-    CpuFeatures(Vec<CpuFlag>),
-    CpuModel(Option<CpuModel>),
+    Gpu(Option<&'a Gpu>),
+    CpuFeatures(&'a BTreeSet<CpuFlag>),
+    CpuModel(Option<&'a CpuModel>),
 }
 
-pub(super) fn unmet(needs: &Needs, facts: Facts<'_>) -> Vec<Need> {
+pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>) -> Vec<Need<'a>> {
     let (measured, gpu, cpu_model) = match facts {
-        Facts::Declared(offers) => (Some(offers), &offers.gpu, &offers.cpu_model),
-        Facts::Unmeasured(host) => (None, &host.gpu, &host.cpu_model),
+        Facts::Declared(offers) => (Some(offers), offers.gpu.as_ref(), offers.cpu_model.as_ref()),
+        Facts::Unmeasured(_) => (None, None, None),
     };
     let mut missing = Vec::new();
     if let Some(offers) = measured {
@@ -31,26 +32,21 @@ pub(super) fn unmet(needs: &Needs, facts: Facts<'_>) -> Vec<Need> {
             missing.push(Need::Memory(offers.memory_bytes));
         }
     }
-    if &needs.gpu != gpu {
-        missing.push(Need::Gpu(gpu.clone()));
+    if needs.gpu.as_ref() != gpu {
+        missing.push(Need::Gpu(gpu));
     }
-    if let Some(offers) = measured {
-        let missing_flags: Vec<_> = needs
-            .cpu_features
-            .difference(&offers.cpu_features)
-            .cloned()
-            .collect();
-        if !missing_flags.is_empty() {
-            missing.push(Need::CpuFeatures(missing_flags));
-        }
+    if let Some(offers) = measured
+        && !needs.cpu_features.is_subset(&offers.cpu_features)
+    {
+        missing.push(Need::CpuFeatures(&offers.cpu_features));
     }
-    if &needs.cpu_model != cpu_model {
-        missing.push(Need::CpuModel(cpu_model.clone()));
+    if needs.cpu_model.as_ref() != cpu_model {
+        missing.push(Need::CpuModel(cpu_model));
     }
     missing
 }
 
-impl Need {
+impl Need<'_> {
     pub(super) fn offered(&self, needs: &Needs) -> String {
         match self {
             Self::Cpu(cpu) => cpus(*cpu),
@@ -65,7 +61,9 @@ impl Need {
                 format!("CPU `{model}` (only for roles that need it)")
             }
             Self::CpuModel(Some(model)) => format!("CPU `{model}`"),
-            Self::CpuFeatures(missing) => format!("without {}", flags(missing)),
+            Self::CpuFeatures(offered) => {
+                format!("without {}", flags(needs.cpu_features.difference(offered)))
+            }
         }
     }
 }
@@ -83,18 +81,15 @@ pub(super) fn changes(
         if !r.features.is_empty() {
             continue;
         }
-        // A smaller request can leave too few resources for the role's companions.
-        let fits_companions =
-            |adjusted: &Needs| r.candidate.policy.holds_companions(adjusted, companions);
         let class = r.candidate.name();
         let (cpu, memory) = match r.unmet.as_slice() {
             [Need::Cpu(cpu)] => (Some(*cpu), None),
             [Need::Memory(bytes)] => (None, Some(*bytes)),
             [Need::Cpu(cpu), Need::Memory(bytes)] => (Some(*cpu), Some(*bytes)),
+            // The class holds the role's companions, and another GPU or CPU model leaves the
+            // role's resources as they are.
             other => {
-                if let Some((adjusted, hardware, change)) =
-                    alternative(&sandbox.needs, other, &class)
-                    && fits_companions(&adjusted)
+                if let Some((hardware, change)) = alternative(&sandbox.needs, other, &class)
                     && seen.insert(hardware)
                 {
                     changes.push(change);
@@ -107,10 +102,11 @@ pub(super) fn changes(
         {
             changes.push(change.to_owned());
         }
-        let Some((adjusted, fields)) = reduction(&sandbox.needs, cpu, memory) else {
+        let Some((adjusted, fields)) = reduction(sandbox.needs.resources(), cpu, memory) else {
             continue;
         };
-        if !fits_companions(&adjusted) {
+        // A smaller request can leave too few resources for the role's companions.
+        if !r.candidate.policy.holds_companions(adjusted, companions) {
             continue;
         }
         let size = (adjusted.cpu_millis, adjusted.memory_bytes.get());
@@ -128,33 +124,27 @@ pub(super) fn changes(
 }
 
 /// Suggest a different GPU or CPU model only if the role already asks for one.
-fn alternative(needs: &Needs, unmet: &[Need], class: &str) -> Option<(Needs, String, String)> {
-    let mut adjusted = needs.clone();
-    let (hardware, help) = match unmet {
+fn alternative(needs: &Needs, unmet: &[Need<'_>], class: &str) -> Option<(String, String)> {
+    match unmet {
         [Need::Gpu(Some(gpu))] if needs.gpu.is_some() => {
-            adjusted.gpu = Some(gpu.clone());
             let hardware = gpus(gpu);
             let help = format!("change the role's `gpu` to {hardware}, which {class} has");
-            (hardware, help)
+            Some((hardware, help))
         }
-        [Need::CpuModel(Some(model))] if needs.cpu_model.is_some() => {
-            adjusted.cpu_model = Some(model.clone());
-            (
-                model.to_string(),
-                format!("change the role's `cpu_model` to `{model}`, which {class} states"),
-            )
-        }
-        _ => return None,
-    };
-    Some((adjusted, hardware, help))
+        [Need::CpuModel(Some(model))] if needs.cpu_model.is_some() => Some((
+            model.to_string(),
+            format!("change the role's `cpu_model` to `{model}`, which {class} states"),
+        )),
+        _ => None,
+    }
 }
 
 fn reduction(
-    needs: &Needs,
+    resources: Resources,
     cpu: Option<NonZeroU64>,
     memory: Option<NonZeroU64>,
-) -> Option<(Needs, String)> {
-    let mut adjusted = needs.clone();
+) -> Option<(Resources, String)> {
+    let mut adjusted = resources;
     let mut fields = Vec::new();
     if let Some(cpu) = cpu {
         adjusted.cpu_millis = cpu;

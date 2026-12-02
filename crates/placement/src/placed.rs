@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use schema::ir::Name;
-use schema::workflow::{ByRole, Class, RoleId, Workflow};
+use schema::workflow::{ByRole, RoleId, Workflow};
 
 /// A workflow with a provider and class assigned to every role.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ impl Placed {
 
     /// The chosen class's startup time limit.
     pub fn startup(&self, role: RoleId) -> Duration {
-        Duration::from_secs(self.placement(role).declared.startup_seconds.get())
+        self.placement(role).startup
     }
 
     /// Calls `f` once per used provider in name order, stopping at the first error.
@@ -69,7 +69,7 @@ impl Placed {
 pub struct Placement {
     pub provider: Name,
     pub class: Name,
-    pub declared: Class,
+    pub startup: Duration,
 }
 
 /// One value per provider used by a [`Placed`] workflow.

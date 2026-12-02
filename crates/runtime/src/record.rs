@@ -983,7 +983,7 @@ pub(super) fn provided(
         let Placement {
             provider,
             class,
-            declared: _,
+            startup: _,
         } = placed.placement(role);
         let at = json!({ "provider": provider, "class": class });
         (sandbox.name.to_string(), at)

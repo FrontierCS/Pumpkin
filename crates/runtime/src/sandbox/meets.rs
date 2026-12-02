@@ -174,7 +174,7 @@ pub(crate) fn listening<'p>(
         let Placement {
             provider: on,
             class,
-            declared: _,
+            startup: _,
         } = placed.placement(runner.role());
         let provider: &'p dyn Provider = *providers.get(on);
         let listens = match provider.meeting() {
