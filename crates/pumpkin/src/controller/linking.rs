@@ -2,7 +2,6 @@
 //! An opening repairs the destination if needed, and a cut request is retried from its progress.
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
@@ -13,13 +12,8 @@ use stdx::process::{Bound, Echo, Failure, Run};
 use stdx::terminal::Text;
 
 use super::{AGAIN, Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
-use crate::link::{self, Link, Request, Unanswered};
+use crate::link::{self, Link, Request, Said, Unanswered};
 use crate::{manifest, say, workspace};
-
-// The most of what a link's standard error holds that a failed link says: enough for a clap usage
-// error or a panic's message. Kubernetes bounds a response's warnings at 4 Ki runes:
-// https://github.com/kubernetes/kubernetes/blob/ab69524f795c42094a6630298ff53f3c3ebab7f4/staging/src/k8s.io/apiserver/pkg/endpoints/filters/warning.go#L39-L42
-const REMOTE_TAIL_BYTES: u64 = 4096;
 
 /// This build's files, which the controller installs whole. The controller runs their `pumpkin`
 /// as `serve`. They are this build's executable, and whichever of an install's other files lie
@@ -86,11 +80,6 @@ impl From<String> for Unlinked {
 
 pub(super) struct Linked {
     link: Link,
-    // OpenSSH puts only its own diagnostics here.
-    diagnostics: tempfile::NamedTempFile,
-    // What the command there writes to its standard error, which `ssh` writes to its own, with
-    // what `ssh` says before it reads `-E`.
-    remote: tempfile::NamedTempFile,
 }
 
 impl Linked {
@@ -136,8 +125,7 @@ impl Linked {
         reached: &Reached,
         read: impl FnOnce(&mut Link) -> Result<T, Unanswered>,
     ) -> Result<T, Unlinked> {
-        read(&mut self.link)
-            .map_err(|error| unlinked(reached, &self.diagnostics, Some(&self.remote), error))
+        read(&mut self.link).map_err(|error| unlinked(reached, &mut self.link, error))
     }
 
     fn connect(
@@ -145,28 +133,13 @@ impl Linked {
         key: &Sha256Digest,
         at: &Located,
     ) -> Result<Option<Self>, Unlinked> {
-        let diagnostics = reached.location.diagnostics()?;
-        let remote = reached.location.diagnostics()?;
-        // Never this process's own standard error. OpenSSH makes each of its standard streams that
-        // isn't a terminal non-blocking, and blocking again only as it closes it, which an `ssh`
-        // killed, or ended by a fatal error, never does. A write to a stream left so fails with
-        // `WouldBlock`, in each process that shares it, as under `2>&1`.
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/ssh.c#L2234-L2251
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L514-L540
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L636-L645
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/clientloop.c#L2901-L2908
-        let stderr = remote.as_file().try_clone();
-        let stderr = stderr.context(remote.path().display())?;
         let mut ssh = Reached::ssh_command();
-        ssh.arg("-E").arg(diagnostics.path());
         reached.remote(&mut ssh, at, &link::command(key));
-        match Link::open(ssh, stderr) {
-            Ok(link) => Ok(link.map(|link| Self {
-                link,
-                diagnostics,
-                remote,
-            })),
-            Err(error) => Err(unlinked(reached, &diagnostics, Some(&remote), error)),
+        let mut link = Link::start(ssh).map_err(|error| failed(reached, &error))?;
+        match link.hello() {
+            Ok(true) => Ok(Some(Self { link })),
+            Ok(false) => Ok(None),
+            Err(error) => Err(unlinked(reached, &mut link, error)),
         }
     }
 }
@@ -284,33 +257,43 @@ impl Reached {
     }
 }
 
-/// Why a link to `reached` gave no answer, `error`, with the last line of `ssh`'s `diagnostics`.
-/// Says first what the link's standard error, `remote`, holds, if anything.
-fn unlinked(
-    reached: &Reached,
-    diagnostics: &tempfile::NamedTempFile,
-    remote: Option<&tempfile::NamedTempFile>,
-    error: Unanswered,
-) -> Unlinked {
+/// Why `link`, a link to `reached`, gave no answer, `error`, with what its `ssh` wrote last.
+fn unlinked(reached: &Reached, link: &mut Link, error: Unanswered) -> Unlinked {
+    let said = link.said(&error);
+    unanswered(reached, &said, error)
+}
+
+/// Why an `ssh` to `reached` gave no answer, `error`, with the error of its own that it wrote
+/// last to its standard error, `said`, if it ended with one. Says first what else it wrote.
+fn unanswered(reached: &Reached, said: &Said, error: Unanswered) -> Unlinked {
     let name = &reached.name;
-    if let Some(said) = remote.and_then(said_there) {
+    let text = String::from_utf8_lossy(&said.tail);
+    let mut lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+    if said.cut && lines.len() > 1 {
+        // The tail starts within this line.
+        lines.remove(0);
+    }
+    let last = if said.ssh_failed { lines.pop() } else { None };
+    // OpenSSH's fatal when the server's host key cannot be verified. Before it, a changed key
+    // gets a warning of many lines, which a repair may settle, and `host_refused` tells of.
+    // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L104
+    let host_refused = last == Some("Host key verification failed.");
+    if !lines.is_empty() && !host_refused {
+        let lines = lines.iter().map(|line| format!("  {}", Text::line(line)));
+        let lines = (said.cut.then(|| "  …".to_owned()).into_iter()).chain(lines);
         say(format_args!(
-            "the link to controller `{name}` wrote to its standard error:\n{said}"
+            "the link to controller `{name}` wrote to its standard error:\n{}",
+            lines.collect::<Vec<String>>().join("\n")
         ));
     }
     match error {
         Unanswered::Unreached(ended) => {
-            let line = last_line(diagnostics);
-            // OpenSSH's fatal when the server's host key cannot be verified.
-            // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L104
-            let host_refused = line.as_deref() == Some("Host key verification failed.");
             // OpenSSH's fatal when the server refuses every key, in its own form, which an error of
             // another program that `ssh` runs, such as `Permission denied (os error 13)`, isn't.
             // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshconnect2.c#L543
-            let denied = line
-                .as_ref()
+            let denied = last
                 .is_some_and(|line| line.contains(": Permission denied (") && line.ends_with(")."));
-            let said = line.map_or(ended, |line| format!("ssh says: {line}"));
+            let said = last.map_or(ended, |line| format!("ssh says: {line}"));
             let said = format!("controller `{name}` didn't answer: {said}");
             if host_refused {
                 Unlinked::HostKey(reached.host_refused(&said))
@@ -318,59 +301,15 @@ fn unlinked(
                 Unlinked::Cut { said, denied }
             }
         }
-        Unanswered::Failed(error) => {
-            Unlinked::Failed(format!("linking to controller `{name}` failed: {error}"))
-        }
+        Unanswered::Failed(error) => failed(reached, &error),
     }
 }
 
-fn last_line(file: &tempfile::NamedTempFile) -> Option<String> {
-    // OpenSSH's MSGBUFSIZ is 1024. Leave room for the timestamp and a line ending.
-    const TAIL_BYTES: u64 = 2048;
-    let mut file = file.reopen().ok()?;
-    let size = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(TAIL_BYTES)))
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .last()
-        .map(str::to_owned)
-}
-
-/// The lines of `remote`, a link's standard error, each escaped and indented, but those before the
-/// last [`REMOTE_TAIL_BYTES`], which a line of `…` stands for; `None` if it holds none or can't be
-/// read.
-fn said_there(remote: &tempfile::NamedTempFile) -> Option<String> {
-    let mut file = remote.reopen().ok()?;
-    let size = file.metadata().ok()?.len();
-    let cut = size > REMOTE_TAIL_BYTES;
-    // From the byte before the tail, which says whether the tail starts a line.
-    let from = size.saturating_sub(REMOTE_TAIL_BYTES + 1);
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(REMOTE_TAIL_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let mut tail = bytes.as_slice();
-    if cut {
-        // A line that starts before the tail is left out, unless the tail holds no other.
-        let start = match tail.iter().position(|&byte| byte == b'\n') {
-            Some(at) if at + 1 < tail.len() => at + 1,
-            Some(_) | None => 1,
-        };
-        tail = &tail[start..];
-    }
-    let text = String::from_utf8_lossy(tail);
-    let lines = (text.lines().filter(|line| !line.is_empty()))
-        .map(|line| format!("  {}", Text::line(line)));
-    let lines: Vec<String> = cut
-        .then(|| "  …".to_owned())
-        .into_iter()
-        .chain(lines)
-        .collect();
-    (lines.len() > usize::from(cut)).then(|| lines.join("\n"))
+fn failed(reached: &Reached, error: &str) -> Unlinked {
+    Unlinked::Failed(format!(
+        "linking to controller `{}` failed: {error}",
+        reached.name
+    ))
 }
 
 /// Uploads `build`'s files to the controller, as the install whose `serve` a link runs there.
@@ -380,23 +319,23 @@ fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinke
         "controller `{name}` has no serve of this pumpkin: installing it there"
     ));
     let archive = manifest::archive(&build.files)?;
-    let diagnostics = reached.location.diagnostics()?;
     let mut ssh = Reached::ssh_command();
-    ssh.arg("-E").arg(diagnostics.path());
     reached.remote(&mut ssh, at, &link::installing(&build.hashed.manifest));
     let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).input(&archive);
     match stdx::process::run(&mut ssh, how) {
         Ok(_) => Ok(()),
-        // Only the install writes to standard error, as `ssh` writes its diagnostics to a file.
-        Err(failure @ Failure::Exited { .. }) if !failure.reported().is_empty() => Err(
-            Unlinked::Failed(format!("installing serve failed: {}", failure.unadvised())),
-        ),
-        Err(Failure::Exited { .. }) => Err(unlinked(
-            reached,
-            &diagnostics,
-            None,
-            Unanswered::Unreached("ended during the install".to_owned()),
-        )),
+        // A cut, if `ssh` says so, or if nothing says why the install failed.
+        Err(Failure::Exited { output, .. })
+            if link::ssh_failed(output.status) || output.stderr.trim_ascii().is_empty() =>
+        {
+            let said = Said::whole(output.stderr, output.status);
+            let ended = Unanswered::Unreached("ended during the install".to_owned());
+            Err(unanswered(reached, &said, ended))
+        }
+        Err(failure @ Failure::Exited { .. }) => Err(Unlinked::Failed(format!(
+            "installing serve failed: {}",
+            failure.unadvised()
+        ))),
         Err(
             failure @ (Failure::Unstarted { .. }
             | Failure::Unwatched { .. }
