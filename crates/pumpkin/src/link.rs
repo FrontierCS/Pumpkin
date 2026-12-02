@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
+use crate::view::{ContentType, Status};
 use crate::{config, manifest, workspace};
 
 // Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
@@ -584,8 +585,8 @@ impl Request for ViewRequest {
         } = viewed;
         let body_bytes = body.len() as u64;
         let head = ViewedHead::Viewed {
-            status,
-            content_type,
+            status: status.text().to_owned(),
+            content_type: content_type.text().to_owned(),
             deflated,
             body_bytes,
         };
@@ -599,6 +600,21 @@ impl Request for ViewRequest {
             deflated,
             body_bytes,
         } = head;
+        // The client's view writes both into the head of its own response, so text that no view
+        // sends, such as a line break that starts another header, is refused.
+        let unsent = |what: &str, text: &str, like: &str| {
+            Unanswered::Failed(format!(
+                "its view answered with the {what} `{}`, which no view of this build sends: \
+                 expected one such as `{like}`",
+                text.escape_debug()
+            ))
+        };
+        let Some(status) = Status::parsed(&status) else {
+            return Err(unsent("status", &status, Status::Ok.text()));
+        };
+        let Some(content_type) = ContentType::parsed(&content_type) else {
+            return Err(unsent("type", &content_type, ContentType::Json.text()));
+        };
         let body = link.body(body_bytes)?;
         Ok(Viewed {
             status,
@@ -611,9 +627,8 @@ impl Request for ViewRequest {
 
 /// The view's reply, as its HTTP gives it.
 pub(crate) struct Viewed {
-    /// The status line's code and reason.
-    pub(crate) status: String,
-    pub(crate) content_type: String,
+    pub(crate) status: Status,
+    pub(crate) content_type: ContentType,
     pub(crate) deflated: bool,
     pub(crate) body: Vec<u8>,
 }

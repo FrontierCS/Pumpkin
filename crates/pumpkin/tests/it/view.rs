@@ -69,7 +69,13 @@ impl Served {
         (head.lines().next().unwrap().to_owned(), body)
     }
 
-    fn exchange(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> (String, String) {
+    /// As `ask`, but returns the whole head.
+    pub(super) fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> (String, String) {
         let (head, body) = self.exchange_bytes(method, path, headers);
         (head, String::from_utf8(body).unwrap())
     }

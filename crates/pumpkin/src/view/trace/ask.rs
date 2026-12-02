@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
 use serde_json::{Value, json};
 
-use super::super::http::{Request, Response};
+use super::super::http::{ContentType, Request, Response, Status};
 use super::super::{Failed, Held, View, line_at};
 use super::json::{EntryKind, exchange_json};
 use super::{Address, Exchanges, TRACE_PASSES, Trace, diff, stats};
@@ -80,7 +80,7 @@ pub(in crate::view) enum Side {
 /// is there, or a number, caller, kind or digest is none.
 #[expect(clippy::too_many_lines, reason = "an arm for each of its paths")]
 pub(in crate::view) fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response> {
-    let bad = |message: String| Response::refused("400 Bad Request", &message);
+    let bad = |message: String| Response::refused(Status::BadRequest, &message);
     let caller = |caller: &str| {
         // A caller has one name, as the log writes it, so `job-01` is none.
         let parsed = named::<CallerName>(caller)
@@ -223,7 +223,7 @@ pub(in crate::view) fn asked(parts: &[&str], request: &Request) -> Result<Asked,
             })?,
         }),
         _ => Err(Response::refused(
-            "404 Not Found",
+            Status::NotFound,
             &format!(
                 "nothing is at `{}`: expected a run's `trace/<caller>/steps`, `…/entries`, \
                  `…/entry`, `…/search`, `…/stats` or `…/ops`, `exchange/<n>`, `item/<hex>`, `payload/<hex>`, or `diff`",
@@ -303,15 +303,12 @@ impl View {
             }
             Asked::Item { digest } => {
                 let bytes = held.record.kept_item(digest).map_err(Failed::NotFound)?;
-                return Ok(Answer::Bytes(Response::bytes(
-                    "application/json; charset=utf-8",
-                    bytes,
-                )));
+                return Ok(Answer::Bytes(Response::bytes(ContentType::Json, bytes)));
             }
             Asked::Payload { digest } => {
                 let bytes = held.record.payload(digest).map_err(Failed::NotFound)?;
                 return Ok(Answer::Bytes(Response::bytes(
-                    "application/octet-stream",
+                    ContentType::OctetStream,
                     bytes,
                 )));
             }
@@ -434,7 +431,7 @@ fn caller_of(id: &provider::RunTag, held: &Held, a: u64, b: u64) -> Result<Calle
     let caller = caller_of(a)?;
     if caller_of(b)? != caller {
         return Err(Failed::Refused(Response::refused(
-            "400 Bad Request",
+            Status::BadRequest,
             &format!(
                 "request {a} is of {caller} and request {b} of another caller: expected two \
                  requests of one trace"
@@ -464,7 +461,7 @@ fn exchange_bytes(
     };
     let bytes = bytes.map_err(Failed::NotFound)?;
     Ok(Answer::Bytes(Response::bytes(
-        "application/octet-stream",
+        ContentType::OctetStream,
         bytes,
     )))
 }

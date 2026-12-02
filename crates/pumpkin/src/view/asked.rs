@@ -3,7 +3,7 @@
 
 use provider::RunTag;
 
-use super::http::{self, Method, Request, Response};
+use super::http::{self, Method, Request, Response, Status};
 use super::trace;
 use crate::next;
 
@@ -49,9 +49,9 @@ pub(super) fn asked(request: &Request) -> Result<Asked, Response> {
             "nothing is at `{path}`: expected the page at `/`, or the runs at `/api/runs` and \
              below it"
         );
-        Response::refused("404 Not Found", &message)
+        Response::refused(Status::NotFound, &message)
     };
-    let bad = |message: String| Response::refused("400 Bad Request", &message);
+    let bad = |message: String| Response::refused(Status::BadRequest, &message);
     if path == START {
         return Ok(Asked::Start);
     }
@@ -135,7 +135,7 @@ pub(super) fn allowed(
         | Asked::Trace { .. } => {
             return match request.method {
                 Method::Post => refused(
-                    "405 Method Not Allowed",
+                    Status::MethodNotAllowed,
                     format!(
                         "`{}` is read by `GET`: only a run's cancel, `/api/runs/<id>/cancel`, and \
                          the controller's start, `{START}`, take `POST`",
@@ -157,10 +157,10 @@ pub(super) fn allowed(
                 Some(origin) => format!("comes from `{origin}`, a page of another site"),
                 None => "carries no `Origin`, which a browser sends".to_owned(),
             };
-            refused("403 Forbidden", format!("{what} {from}: {instead}"))
+            refused(Status::Forbidden, format!("{what} {from}: {instead}"))
         }
         Method::Get => refused(
-            "405 Method Not Allowed",
+            Status::MethodNotAllowed,
             format!("{what} is sent by `POST`, as the page sends it: {instead}"),
         ),
     }

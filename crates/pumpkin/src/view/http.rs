@@ -2,7 +2,7 @@
 //! or a `POST` with no body, answered whole, with its length, deflated if the request accepts it
 //! and that is shorter, and the connection closed, one at a time.
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Borrow;
 use std::io::{self, BufRead as _, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -38,6 +38,61 @@ pub(super) const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src
 
 /// The request header that carries the view's token.
 pub(super) const TOKEN_HEADER: &str = "X-Pumpkin-Token";
+
+// A controller's view's status and type are parsed into these before they are relayed, so that
+// they can't add a header to the head.
+macro_rules! spelled {
+    ($(#[$doc:meta])* $kind:ident { $($value:ident = $text:literal,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum $kind {
+            $($value,)*
+        }
+
+        impl $kind {
+            pub(crate) const fn text(self) -> &'static str {
+                match self {
+                    $(Self::$value => $text,)*
+                }
+            }
+
+            pub(crate) fn parsed(text: &str) -> Option<Self> {
+                match text {
+                    $($text => Some(Self::$value),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+spelled! {
+    Status {
+        Ok = "200 OK",
+        Accepted = "202 Accepted",
+        BadRequest = "400 Bad Request",
+        Unauthorized = "401 Unauthorized",
+        Forbidden = "403 Forbidden",
+        NotFound = "404 Not Found",
+        MethodNotAllowed = "405 Method Not Allowed",
+        Conflict = "409 Conflict",
+        ContentTooLarge = "413 Content Too Large",
+        InternalServerError = "500 Internal Server Error",
+        BadGateway = "502 Bad Gateway",
+        ServiceUnavailable = "503 Service Unavailable",
+    }
+}
+
+spelled! {
+    ContentType {
+        Json = "application/json; charset=utf-8",
+        OctetStream = "application/octet-stream",
+        Html = "text/html; charset=utf-8",
+        Javascript = "text/javascript; charset=utf-8",
+        Css = "text/css; charset=utf-8",
+        Woff2 = "font/woff2",
+    }
+}
 
 /// A request read by `read`, or a `GET` built by `Request::get`.
 pub(super) struct Request {
@@ -88,7 +143,7 @@ impl Request {
         };
         value.parse().map(Some).map_err(|_| {
             Response::refused(
-                "400 Bad Request",
+                Status::BadRequest,
                 &format!("`{name}` is `{value}`: expected a whole number"),
             )
         })
@@ -97,8 +152,8 @@ impl Request {
 
 /// What the server answers: a status, a body and how the body is encoded.
 pub(super) struct Response {
-    status: Cow<'static, str>,
-    content_type: Cow<'static, str>,
+    status: Status,
+    content_type: ContentType,
     body: Body,
     immutable: bool,
 }
@@ -123,37 +178,34 @@ impl Response {
     }
 
     pub(super) fn json_text(text: String) -> Self {
-        Self::bytes("application/json; charset=utf-8", text.into_bytes())
+        Self::bytes(ContentType::Json, text.into_bytes())
     }
 
     /// This response under another status.
-    pub(super) fn with_status(self, status: &'static str) -> Self {
-        Self {
-            status: Cow::Borrowed(status),
-            ..self
-        }
+    pub(super) fn with_status(self, status: Status) -> Self {
+        Self { status, ..self }
     }
 
     /// An upstream view's response, passed on with the status, type and encoding it came with.
     pub(super) fn relayed(
-        status: String,
-        content_type: String,
+        status: Status,
+        content_type: ContentType,
         body: Vec<u8>,
         deflated: bool,
     ) -> Self {
         Self {
-            status: Cow::Owned(status),
-            content_type: Cow::Owned(content_type),
+            status,
+            content_type,
             body: Body::Relayed { body, deflated },
             immutable: false,
         }
     }
 
     /// A `200 OK` with `body`, of `content_type`.
-    pub(super) fn bytes(content_type: &'static str, body: Vec<u8>) -> Self {
+    pub(super) fn bytes(content_type: ContentType, body: Vec<u8>) -> Self {
         Self {
-            status: Cow::Borrowed("200 OK"),
-            content_type: Cow::Borrowed(content_type),
+            status: Status::Ok,
+            content_type,
             body: Body::Made(body),
             immutable: false,
         }
@@ -161,13 +213,13 @@ impl Response {
 
     /// A `200 OK` for a file whose compressed form, if smaller, is made once by the caller.
     pub(super) fn file(
-        content_type: &'static str,
+        content_type: ContentType,
         body: Vec<u8>,
         deflated: Option<Vec<u8>>,
     ) -> Self {
         Self {
-            status: Cow::Borrowed("200 OK"),
-            content_type: Cow::Borrowed(content_type),
+            status: Status::Ok,
+            content_type,
             body: Body::Held {
                 plain: body,
                 deflated,
@@ -185,11 +237,11 @@ impl Response {
     }
 
     /// A response of `status` whose JSON body names `message`, for a request that can't be served.
-    pub(super) fn refused(status: &'static str, message: &str) -> Self {
+    pub(super) fn refused(status: Status, message: &str) -> Self {
         let body = serde_json::json!({ "error": message }).to_string();
         Self {
-            status: Cow::Borrowed(status),
-            content_type: Cow::Borrowed("application/json; charset=utf-8"),
+            status,
+            content_type: ContentType::Json,
             body: Body::Made(body.into_bytes()),
             immutable: false,
         }
@@ -197,8 +249,8 @@ impl Response {
 }
 
 pub(super) struct Sent {
-    pub(super) status: Cow<'static, str>,
-    pub(super) content_type: Cow<'static, str>,
+    pub(super) status: Status,
+    pub(super) content_type: ContentType,
     pub(super) body: Vec<u8>,
     pub(super) deflated: bool,
     pub(super) immutable: bool,
@@ -274,7 +326,7 @@ pub(super) fn read(stream: &TcpStream, due: Instant) -> io::Result<Result<Reques
         let mut header = String::new();
         if head.read_line(&mut header)? == 0 {
             return Ok(Err(Response::refused(
-                "400 Bad Request",
+                Status::BadRequest,
                 "the request's head is cut short, or longer than 64 KiB: expected a browser's \
                  request",
             )));
@@ -301,7 +353,7 @@ pub(super) fn read(stream: &TcpStream, due: Instant) -> io::Result<Result<Reques
     let mut words = line.split_whitespace();
     let (Some(method), Some(target)) = (words.next(), words.next()) else {
         return Ok(Err(Response::refused(
-            "400 Bad Request",
+            Status::BadRequest,
             "the request has no method and path: expected `GET <path> HTTP/1.1`",
         )));
     };
@@ -333,7 +385,7 @@ fn pairs(query: &str) -> Result<Vec<(String, String)>, Response> {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let Some(value) = decoded(value) else {
             return Err(Response::refused(
-                "400 Bad Request",
+                Status::BadRequest,
                 &format!(
                     "the query's `{name}` is `{value}`, which is no text as a form encodes it: \
                      expected `%` before two hexadecimal digits, of UTF-8"
@@ -351,7 +403,7 @@ fn parsed(method: &str, length: Option<&str>) -> Result<(Method, u64), Response>
         "POST" => Method::Post,
         _ => {
             return Err(Response::refused(
-                "405 Method Not Allowed",
+                Status::MethodNotAllowed,
                 &format!(
                     "the method is `{method}`: the view is read by `GET`, and cancels a run by \
                      `POST`"
@@ -363,7 +415,7 @@ fn parsed(method: &str, length: Option<&str>) -> Result<(Method, u64), Response>
         None => Ok((method, 0)),
         Some(Ok(bytes)) if bytes <= BODY_MAX_BYTES => Ok((method, bytes)),
         Some(_) => Err(Response::refused(
-            "413 Content Too Large",
+            Status::ContentTooLarge,
             &format!(
                 "the request's `Content-Length` is `{}`: expected a body of at most \
                  {BODY_MAX_BYTES} bytes",
@@ -407,7 +459,7 @@ fn on_loopback(host: Option<&str>) -> Result<(), Response> {
         None => "names no host".to_owned(),
     };
     Err(Response::refused(
-        "403 Forbidden",
+        Status::Forbidden,
         &format!(
             "the request {named}: expected one of {}, this machine's loopback, at which the view \
              is served",
@@ -437,7 +489,7 @@ pub(super) fn write(stream: TcpStream, response: Response, deflate: bool) -> io:
         due: Instant::now() + STALL,
     };
     // A 401 must name how to authenticate (RFC 9110, section 15.5.2): by the token's header.
-    let challenge = if status.starts_with("401 ") {
+    let challenge = if status == Status::Unauthorized {
         format!("WWW-Authenticate: {TOKEN_HEADER}\r\n")
     } else {
         String::new()
@@ -451,6 +503,7 @@ pub(super) fn write(stream: TcpStream, response: Response, deflate: bool) -> io:
     } else {
         "no-store"
     };
+    let (status, content_type) = (status.text(), content_type.text());
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n\
          Content-Length: {}\r\n{encoding}Vary: Accept-Encoding\r\nCache-Control: {cache}\r\n\

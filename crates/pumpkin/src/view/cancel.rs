@@ -16,7 +16,7 @@ use stdx::Context as _;
 use stdx::process::Environment;
 use tempfile::TempDir;
 
-use super::http::Response;
+use super::http::{Response, Status};
 use crate::{next, workspace};
 
 /// The most bytes of a cancel's output that the page reads: a cancel says a few lines.
@@ -55,7 +55,7 @@ impl Cancels {
         match under_way {
             Ok(true) => {
                 return Response::refused(
-                    "409 Conflict",
+                    Status::Conflict,
                     &format!(
                         "the page's cancel of run {0} goes on: read what it says: GET \
                          /api/runs/{0}/cancelling",
@@ -64,11 +64,11 @@ impl Cancels {
                 );
             }
             Ok(false) => {}
-            Err(error) => return Response::refused("500 Internal Server Error", &error),
+            Err(error) => return Response::refused(Status::InternalServerError, &error),
         }
         match self.started(id, at) {
-            Ok(()) => self.said(id).with_status("202 Accepted"),
-            Err(error) => Response::refused("500 Internal Server Error", &error),
+            Ok(()) => self.said(id).with_status(Status::Accepted),
+            Err(error) => Response::refused(Status::InternalServerError, &error),
         }
     }
 
@@ -77,7 +77,7 @@ impl Cancels {
     pub(super) fn said(&mut self, id: &RunTag) -> Response {
         let Some(cancel) = self.by_run.get_mut(id.as_str()) else {
             return Response::refused(
-                "404 Not Found",
+                Status::NotFound,
                 &format!(
                     "the page started no cancel of run {0}: cancel it from the page, by POST \
                      /api/runs/{0}/cancel",
@@ -94,7 +94,7 @@ impl Cancels {
         });
         match said {
             Ok(said) => Response::json(&said),
-            Err(error) => Response::refused("500 Internal Server Error", &error),
+            Err(error) => Response::refused(Status::InternalServerError, &error),
         }
     }
 
