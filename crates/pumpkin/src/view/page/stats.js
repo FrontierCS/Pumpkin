@@ -3,7 +3,7 @@
 // order (`sort=<column>`, `-` first for the largest first) and the row selected (`srow=<request
 // or thread>`); choosing a row selects its step or thread in the Steps tab (`go`).
 
-import { count, fill, get, h, plural, route, setQuery, span, usd } from "./h.js";
+import { count, fill, get, h, plural, route, setQuery, setText, span, usd } from "./h.js";
 import { RowList } from "./rows.js";
 
 /**
@@ -187,18 +187,18 @@ export function statsView(ctx) {
       });
     }
     state.max = Math.max(0, ...rows.model_ns.map((v) => v ?? 0));
-    status.textContent = plural(length, by());
+    setText(status, plural(length, by()));
     const selected = query.get("srow");
     list.set(state.order, selected === null ? -1 : state.order.findIndex((r) => keyOf(r) === selected));
     if (selected !== null) list.select(list.selected, true);
   };
 
   const read = async () => {
-    status.textContent = "Reading the statistics…";
+    setText(status, "Reading the statistics…");
     try {
       state.reply = await get(ctx.api + "/stats?by=" + by());
     } catch (error) {
-      status.textContent = "Reading the statistics failed: " + (error instanceof Error ? error.message : String(error));
+      setText(status, "Reading the statistics failed: " + (error instanceof Error ? error.message : String(error)));
       return;
     }
     draw();

@@ -22,6 +22,7 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
     let rustfmt = report.record(fmt::rustfmt(true));
     let prettier = report.record(fmt::prettier(repo, true)).flatten();
     let tsc = report.record(typescript(repo));
+    let page = report.record(page_tests(repo));
     let terraform = report.record(Terraform::prepare());
     let star = report.record(star::link().and_then(|link| Ok((link, star::files(repo)?))));
     let mut nextest = report.record(tools::fetched(tools::NEXTEST));
@@ -35,6 +36,7 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
         (Check::Rustfmt, rustfmt),
         (Check::Prettier, prettier),
         (Check::TypeScript, tsc),
+        (Check::PageTests, page),
     ] {
         if let Some(command) = command {
             check.start(&mut runs, command);
@@ -78,6 +80,7 @@ pub(super) fn run(repo: &Repo<'_>) -> Result<()> {
             Check::Rustfmt
             | Check::Prettier
             | Check::TypeScript
+            | Check::PageTests
             | Check::TerraformValidate(_)
             | Check::Nextest
             | Check::Doctests
@@ -142,6 +145,17 @@ fn typescript(repo: &Repo<'_>) -> Result<Command> {
     Ok(tsc)
 }
 
+/// The page script's tests that need no browser, each `*.test.js` beside it, which Node's own
+/// runner finds and runs.
+fn page_tests(repo: &Repo<'_>) -> Result<Command> {
+    let node = tools::fetched(tools::NODE)?;
+    let mut tests = process::command(node, process::Environment::Only(&[]));
+    tests
+        .current_dir(repo.root.join("crates/pumpkin/src/view/page"))
+        .arg("--test");
+    Ok(tests)
+}
+
 fn test_build() -> Command {
     cargo(&[
         "test",
@@ -185,6 +199,7 @@ enum Check<'a> {
     Rustfmt,
     Prettier,
     TypeScript,
+    PageTests,
     TerraformFmt(&'a Terraform),
     TerraformInit(&'a Terraform, &'static str),
     TerraformValidate(&'static str),
@@ -203,6 +218,7 @@ impl Check<'_> {
             Self::Rustfmt => "cargo fmt",
             Self::Prettier => "prettier",
             Self::TypeScript => "tsc",
+            Self::PageTests => "node --test",
             Self::TerraformFmt(_) => "terraform fmt",
             Self::TerraformInit(_, dir) => return format!("terraform init {dir}"),
             Self::TerraformValidate(dir) => return format!("terraform validate {dir}"),
@@ -299,6 +315,7 @@ impl Report {
                     | Check::Rustfmt
                     | Check::Prettier
                     | Check::TypeScript
+                    | Check::PageTests
                     | Check::TerraformFmt(_)
                     | Check::TerraformInit(..)
                     | Check::TerraformValidate(_) => {}

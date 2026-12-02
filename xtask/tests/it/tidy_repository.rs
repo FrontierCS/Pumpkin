@@ -1,4 +1,5 @@
-//! Repository checks for Rust comments, documentation, figures and integration test layout.
+//! Repository checks for Rust comments, documentation, figures, integration test layout and the
+//! view's page.
 //!
 //! Rust tokens distinguish comments from string literals. A doc comment is a token.
 //! Other comments occupy the gaps between tokens.
@@ -19,6 +20,7 @@ mod figures;
 pub(crate) mod limits;
 mod links;
 mod markdown;
+mod page;
 mod retired_words;
 mod snapshots;
 
@@ -84,6 +86,7 @@ pub(crate) fn check(
     problems.extend(links::relative(repo, &documents)?);
     problems.extend(limits::check(repo, ceilings, &listed)?);
     problems.extend(links::check(repo, &listed)?);
+    problems.extend(page::check(repo, &listed)?);
     problems.extend(retired_words::check(
         rules,
         &texts(repo, &listed, documents)?,

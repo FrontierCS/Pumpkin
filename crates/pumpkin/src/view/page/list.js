@@ -2,7 +2,7 @@
 // the first page read again while a run in it is live, each row's cells changed where they differ,
 // so that a selection of a row's text stays.
 
-import { POLL_MS, count, fill, follow, get, h, plural, sentence, setKeys, show, tone, typing } from "./h.js";
+import { count, fill, follow, get, h, plural, POLL_MS, sentence, setKeys, setText, show, shown, tone, typing } from "./h.js";
 import { returnedView } from "./returned.js";
 
 /**
@@ -113,7 +113,7 @@ export async function runsView() {
     }
     const td = /** @type {HTMLTableCellElement} */ (tr.firstElementChild);
     td.colSpan = columns().length;
-    if (td.textContent !== said) td.textContent = said;
+    setText(td, said);
     return [tr];
   };
   const toggle = (/** @type {string} */ id) => {
@@ -194,11 +194,11 @@ export async function runsView() {
     want.forEach((cell, at) => {
       const td = /** @type {HTMLElement} */ (tr.children[at]);
       attr(td, "class", cell.cls || null);
-      attr(td, "title", cell.title);
+      attr(td, "title", cell.title === null ? null : shown(cell.title));
       attr(td, "colspan", cell.span === undefined ? null : String(cell.span));
       if (cell.mark !== undefined) attr(/** @type {Element} */ (td.firstElementChild), "class", cell.mark);
       const text = /** @type {Text} */ (td.lastChild);
-      if (text.data !== cell.text) text.data = cell.text;
+      setText(text, cell.text);
     });
     return tr;
   };

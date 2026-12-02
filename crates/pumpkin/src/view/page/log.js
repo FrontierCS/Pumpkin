@@ -5,7 +5,7 @@
 // (`go`); another shows itself beside the list. The log is read to its end each time the tab is
 // shown.
 
-import { bytes, fill, get, h, plural, route, setQuery } from "./h.js";
+import { bytes, fill, get, h, plural, route, setQuery, setText } from "./h.js";
 import { drawKinds, folded, holds, lanesOf, pastWindow, recordRow } from "./records.js";
 import { RowList } from "./rows.js";
 
@@ -70,7 +70,7 @@ export function logView(ctx) {
     const items = folded(shown, state.open);
     list.set(items, holder ? items.indexOf(holder) : -1);
     if (holder) list.select(list.selected, true);
-    counted.textContent = shown.length.toLocaleString("en-US") + " of " + plural(state.records.length, "record") + " of " + lane;
+    setText(counted, shown.length.toLocaleString("en-US") + " of " + plural(state.records.length, "record") + " of " + lane);
     fill(
       record,
       holder
@@ -87,13 +87,13 @@ export function logView(ctx) {
       const run = await get(ctx.base);
       if (state.epoch !== run.log_epoch) Object.assign(state, { records: [], cursor: 0, epoch: run.log_epoch });
       while (state.cursor < run.end) {
-        counted.textContent = "Reading the log: " + bytes(state.cursor) + " of " + bytes(run.end);
+        setText(counted, "Reading the log: " + bytes(state.cursor) + " of " + bytes(run.end));
         /** @type {Window} */
         const window = await get(ctx.base + "/log?at=" + state.cursor + "&log_epoch=" + run.log_epoch);
         state.records.push(...pastWindow(window, state).filter((r) => lanesOf(r).has(lane)));
       }
     } catch (error) {
-      counted.textContent = "Reading the log failed: " + (error instanceof Error ? error.message : String(error));
+      setText(counted, "Reading the log failed: " + (error instanceof Error ? error.message : String(error)));
       return;
     }
     draw();

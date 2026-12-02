@@ -12,7 +12,7 @@
 // ended: a step that comes again replaces its row, and its entries are read again, the old ones
 // shown until the new come.
 
-import { POLL_MS, Refused, byId, fill, follow, get, grip, h, plural, route, sentence, setKeys, setQuery, show, tone, typing } from "./h.js";
+import { byId, fill, follow, get, grip, h, plural, POLL_MS, Refused, route, sentence, setKeys, setQuery, setText, show, tone, typing } from "./h.js";
 import { forgetExchanges, inspect } from "./inspector.js";
 import { drawRow, keyOf, layout, matches, stepFolded, threadFolded } from "./ledger.js";
 import { logView } from "./log.js";
@@ -294,7 +294,7 @@ export async function traceView(id, caller) {
         resume = window.next;
       } while (resume);
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) status.textContent = "Reading entries failed: " + (error instanceof Error ? error.message : String(error));
+      if (!(error instanceof DOMException && error.name === "AbortError")) setText(status, "Reading entries failed: " + (error instanceof Error ? error.message : String(error)));
       return;
     } finally {
       state.reading.splice(state.reading.indexOf(reading), 1);
@@ -360,7 +360,7 @@ export async function traceView(id, caller) {
       h("button", { class: shape.fold === fold ? "on" : null, title, onclick: () => setFold(shape.fold === fold ? "" : fold) }, sentence(fold));
     fill(folds, h("span", { class: "dim" }, "Fold"), steps.reply.threads > 1 ? level("threads", "Fold every thread to its header") : null, level("steps", "Fold every step to its header"), level("calls", "Fold each step's tool calls and outputs into one row"));
     const reading = state.reading.length ? " · reading entries…" : "";
-    status.textContent = plural(steps.length, "step") + (steps.reply.threads > 1 ? " · " + plural(steps.reply.threads, "thread") : "") + reading;
+    setText(status, plural(steps.length, "step") + (steps.reply.threads > 1 ? " · " + plural(steps.reply.threads, "thread") : "") + reading);
   };
 
   const drawThreads = () => {
@@ -520,12 +520,12 @@ export async function traceView(id, caller) {
     state.searched = needle;
     if (!needle) {
       Object.assign(state, { hits: [], hitCount: 0, hitAt: -1, marks: null });
-      found.textContent = "";
+      setText(found, "");
       list.paint(true);
       timeline.draw();
       return;
     }
-    found.textContent = "Searching…";
+    setText(found, "Searching…");
     const one = (shape.kind ? "&kind=" + shape.kind : "") + (shape.thread !== null ? "&thread=" + shape.thread : "");
     /** @type {{ count: number, hits: Hit[] }} */
     let reply;
@@ -534,7 +534,7 @@ export async function traceView(id, caller) {
     } catch (error) {
       if (state.searched !== needle) return;
       Object.assign(state, { hits: [], hitCount: 0, hitAt: -1, marks: null });
-      found.textContent = (error instanceof Refused ? "Search refused: " : "Search failed: ") + (error instanceof Error ? error.message : String(error));
+      setText(found, (error instanceof Refused ? "Search refused: " : "Search failed: ") + (error instanceof Error ? error.message : String(error)));
       list.paint(true);
       return;
     }
@@ -548,8 +548,8 @@ export async function traceView(id, caller) {
   };
   const drawFound = () => {
     const { hits, hitCount, hitAt } = state;
-    if (!hitCount) return void (found.textContent = state.searched ? "No match" : "");
-    found.textContent = (hitAt >= 0 ? hitAt + 1 + " of " : "") + matches(hitCount) + (hits.length < hitCount ? " (the first " + hits.length.toLocaleString("en-US") + " marked)" : "");
+    if (!hitCount) return void setText(found, state.searched ? "No match" : "");
+    setText(found, (hitAt >= 0 ? hitAt + 1 + " of " : "") + matches(hitCount) + (hits.length < hitCount ? " (the first " + hits.length.toLocaleString("en-US") + " marked)" : ""));
   };
   const goHit = async (/** @type {number} */ by) => {
     if ((search.value.trim() ? search.value : "") !== state.searched) await runSearch(search.value);
@@ -624,7 +624,7 @@ export async function traceView(id, caller) {
     forgetExchanges();
     setQuery({ thread: null, ot: null, os: null, sel: null });
     shape = shapeOf();
-    startedOver.textContent = "The run's log started over: the trace is read again from its start.";
+    setText(startedOver, "The run's log started over: the trace is read again from its start.");
   };
   // The run ended: its verdict is read again.
   const ended = async () => {

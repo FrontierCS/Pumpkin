@@ -832,3 +832,32 @@ fn prose() {
     write(root, "draft.md", "One idea. Another.\n");
     tidy::prose::check(&paths[..1]).unwrap();
 }
+
+#[test]
+fn page_text() {
+    use Standing::Tracked;
+    let page = "crates/pumpkin/src/view/page/";
+    let setter = "node.textContent = shown(text);\n".to_owned();
+    let script = "node.textContent = said;\nnode.title += \"more\";\nnode.innerHTML=said;\n\
+                  if (node.textContent === said) g.fillText(said, 0, 0);\n\
+                  // node.textContent = said;\nnode.titled = said;\nstate.data = said;\n\
+                  node.ariaLabel = said;\nnode.setAttribute(\"title\", said);\n\
+                  node.setAttribute(\"class\", said);\n"
+        .to_owned();
+    check(
+        &[
+            (&format!("{page}h.js"), setter, Tracked),
+            (&format!("{page}list.js"), script.clone(), Tracked),
+            (&format!("{page}scheme.js"), script.clone(), Tracked),
+            ("elsewhere/list.js", script, Tracked),
+        ],
+        tidy,
+        &expect![[r#"
+            crates/pumpkin/src/view/page/list.js:1: `.textContent =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/pumpkin/src/view/page/list.js:2: `.title =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/pumpkin/src/view/page/list.js:3: `.innerHTML =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/pumpkin/src/view/page/list.js:4: `fillText(` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/pumpkin/src/view/page/list.js:8: `.ariaLabel =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/pumpkin/src/view/page/list.js:9: `setAttribute("title"` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped"#]],
+    );
+}
