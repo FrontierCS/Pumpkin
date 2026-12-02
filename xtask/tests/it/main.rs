@@ -19,12 +19,8 @@ mod aws_certificates;
 mod doc_examples;
 mod entry;
 mod live;
-#[path = "../../src/live/record.rs"]
-mod record;
 #[path = "../../src/repo.rs"]
 mod repo;
-#[path = "../../src/settings.rs"]
-mod settings;
 #[path = "../../src/tidy.rs"]
 mod tidy;
 mod tidy_repository;

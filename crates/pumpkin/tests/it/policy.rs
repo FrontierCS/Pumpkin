@@ -64,14 +64,6 @@ fn client() {
 }
 
 #[test]
-fn contributor() {
-    check(
-        "contributor",
-        &expect_file!["../../../../deploy/aws/policies/contributor.json.tftpl"],
-    );
-}
-
-#[test]
 fn check_principal() {
     expect![[r#"
         {

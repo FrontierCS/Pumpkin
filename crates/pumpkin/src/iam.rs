@@ -23,9 +23,6 @@ pub(crate) enum Principal {
     Client,
     /// What `pumpkin-admin check` needs to read the deployment.
     Check,
-    /// What a contributor's `cargo xtask live` needs: the client's, the check's and
-    /// `scheduler:ListSchedules`.
-    Contributor,
 }
 
 pub(crate) const SETTINGS: Placeholder = Placeholder::new(
@@ -144,15 +141,9 @@ const CONTROLLER_PROFILE: Placeholder = Placeholder::new(
 const CONTROLLER_ROLE: Placeholder =
     Placeholder::new("controller_role_arn", "the ARN of the controller's role");
 
-/// What `cargo xtask live` allows itself beyond the client's calls and the check's: it lists the
-/// schedules of the timer that a run left, as `aws scheduler list-schedules` does, which
-/// `xtask` runs itself.
-const LIST_SCHEDULES: Allow = Allow::new(&["scheduler:ListSchedules"], &[Resource::Any]);
-
 /// What IAM must allow `principal`.
 // A call that its crate declares but lists in no principal's statements compiles all the same.
-// IAM then refuses it. `cargo xtask live ec2` and `cargo xtask live modal` show that as AWS's
-// `AccessDenied` once a deployment applies these policies.
+// IAM then refuses it with `AccessDenied` once a deployment applies these policies.
 pub(crate) fn allows(principal: Principal) -> Vec<&'static Allow> {
     match principal {
         Principal::Controller => controller(true),
@@ -179,12 +170,6 @@ pub(crate) fn allows(principal: Principal) -> Vec<&'static Allow> {
                 .flat_map(Call::allows)
                 .chain(ec2::iam::checker())
                 .collect()
-        }
-        Principal::Contributor => {
-            let mut allows = self::allows(Principal::Client);
-            allows.extend(self::allows(Principal::Check));
-            allows.push(&LIST_SCHEDULES);
-            allows
         }
     }
 }

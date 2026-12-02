@@ -327,7 +327,7 @@ fn list(compose: &Compose, clients: &[&Client]) -> Result<()> {
 
 fn apart(compose: &Compose, client: &Client, other: &Client) -> Result<()> {
     let pumpkin = |args: &[&str]| client.pumpkin(args);
-    let id = holding(&pumpkin, None)?;
+    let id = holding(&pumpkin)?;
     let Said { passed, said } = other.said(&["cancel", &id])?;
     let refusal = format!("run {id} on controller `{NAME}` is {}'s", client.member);
     let mut failed = Vec::new();
@@ -388,7 +388,7 @@ fn smoke(compose: &Compose, client: &Client) -> Result<()> {
         ));
     }
     let record = client.repo.join(".pumpkin/runs").join(NAME).join(&id);
-    failed.extend(checked(&record, |values| probed(values, false)));
+    failed.extend(checked(&record, probed));
     let left = left(compose, &id)?;
     if !left.is_empty() {
         failed.push(format!("left of the run: containers {}", left.join(", ")));
@@ -479,7 +479,7 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
 /// Recreates the controller with existing volumes, as an upgrade would, to check boot-time reaping.
 fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
     let pumpkin = |args: &[&str]| client.pumpkin(args);
-    let id = holding(&pumpkin, None)?;
+    let id = holding(&pumpkin)?;
     let alias = format!("[127.0.0.1]:{}", compose.port);
     kill_job(&client.home, "127.0.0.1", Some(compose.port), &alias, &id)?;
     println!("xtask: run {id} is lost: its job was killed; making the controller's container anew");

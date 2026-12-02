@@ -112,4 +112,4 @@ Errors follow the [error conventions](dev/style.md#errors-and-assertions). Input
 
 ### Testing
 
-`cargo xtask ci` reaches no Docker engine or cloud, so it tests the core, gateway, route, and runtime with local processes, loopback sockets, and a simulated host and provider. It uses the network only to fetch pinned crates and tools on first use. `cargo xtask install-tools` fetches the tools in advance. `cargo xtask live` tests real environments ([testing guide](dev/testing.md)).
+`cargo xtask ci` reaches no Docker engine or cloud, so it tests the core, gateway, route, and runtime with local processes, loopback sockets, and a simulated host and provider. It uses the network only to fetch pinned crates and tools on first use. `cargo xtask install-tools` fetches the tools in advance. `cargo xtask live` runs the checks that need Docker.

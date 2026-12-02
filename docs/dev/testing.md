@@ -2,7 +2,7 @@
 
 This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `crates/schema/tests/ir.rs` or `crates/pumpkin/tests/it/`. The one unit test, `language_reference` in `crates/lang/src/reference.rs`, generates the language guide's snapshot tables.
 
-Test behavior a caller relies on through its public interface. Test the runtime against its simulated `Provider`, but test what Docker, AWS, or Modal answer only against the real program, through `cargo xtask live`. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
+Test behavior a caller relies on through its public interface. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
 
