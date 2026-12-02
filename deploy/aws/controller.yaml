@@ -64,6 +64,17 @@ bootcmd:
 # Compressed, as EC2 takes at most 16 KiB of user data:
 # https://github.com/canonical/cloud-init/blob/905d10891051496bd196798b2a8e0d77f161db74/cloudinit/config/cc_write_files.py#L139
 write_files:
+  # NVMe sends RESIZE=1 on a live capacity change. The original virtio-blk patch used the
+  # same event in a udev rule to grow ext4: https://lkml.rescloud.iu.edu/1302.3/01467.html
+  # The grow service stays active after it runs. Queue a restart so it grows the filesystem
+  # again and udev can finish processing the event, as systemd does for its console setup:
+  # https://github.com/systemd/systemd/blob/ca78951bd398e191ebc4550710e33ef34190514e/rules.d/90-vconsole.rules.in#L12
+  - path: /etc/udev/rules.d/90-pumpkin-growfs.rules
+    permissions: "0644"
+    content: |
+      ACTION=="change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{RESIZE}=="1", \
+        ENV{ID_SERIAL_SHORT}=="${replace(volume_id, "-", "")}", \
+        RUN+="/usr/bin/systemctl --no-block restart systemd-growfs@srv-pumpkin.service"
   - path: /usr/local/lib/pumpkin-controller/install.sh
     permissions: "0755"
     encoding: gz+b64
@@ -85,6 +96,7 @@ runcmd:
     set -o errexit
     trap '[ $? -eq 0 ] || shutdown --poweroff +30 "the first boot of the controller failed"' EXIT
     mountpoint --quiet /srv/pumpkin
+    udevadm control --reload
     /usr/local/lib/pumpkin-controller/install.sh sources
     /usr/local/lib/pumpkin-controller/install.sh docker unzip
     cd "$(mktemp --directory)"
