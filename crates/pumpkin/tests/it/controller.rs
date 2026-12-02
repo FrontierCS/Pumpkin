@@ -243,19 +243,21 @@ const SHARED: &str = "repo/.pumpkin/controller/alice.us-west-1";
 const KEY: &str = "sk-client-stand-in";
 
 // Runs the controller command in the test's home, with cuts before the requested byte on either
-// stream. Each before-N action runs just before the Nth connection. A client home with a
+// stream, which end it with 255, as OpenSSH's own errors do. Each before-N action runs just
+// before the Nth connection. A client home with a
 // `.member` is a key that the admin lists under that member, so the command runs as the
 // controller's forced command runs it. A `refused` file refuses every key, as `sshd` refuses a key
 // that is unlisted. As OpenSSH does, it makes its standard error non-blocking, and leaves it so. It
 // copies the command's standard error to its own, as `sshd` and `ssh` do, and to `stderr` beside.
 // A `link-pid` file gets the pid of the command, which `serve` runs as.
+// After a cut of its output, the command that runs on holds none of the `ssh`'s standard error,
+// as nothing outlives an OpenSSH that holds its.
 const SSH: &str = r#"#!/bin/sh
 dir=${0%/*}
 printf '%s\n' "$@" >> "$dir/argv"
 dd oflag=nonblock count=0 status=none >&2
 while :; do
     case $1 in
-        -E) diagnostics=$2; shift 2 ;;
         -o|-F|-i) shift 2 ;;
         *) break ;;
     esac
@@ -269,7 +271,7 @@ printf '%s\n' "$first" >> "$dir/scripts"
 calls=$(wc --lines < "$dir/scripts")
 if [ -f "$dir/before-$calls" ]; then sh "$dir/before-$calls"; rm "$dir/before-$calls"; fi
 if [ -f "$dir/refused" ]; then
-    echo "$at: Permission denied (publickey)." >> "${diagnostics:-/dev/stderr}"
+    echo "$at: Permission denied (publickey)." >&2
     exit 255
 fi
 mkfifo "$dir/stderr-$$"
@@ -281,13 +283,13 @@ cd "$dir/../home" || exit 1
 export HOME="$PWD" XDG_RUNTIME_DIR="$dir/../run"
 if mv "$dir/cut-in" "$dir/cut-in-$$" 2>/dev/null; then
     stdbuf --output=0 head --bytes="$(cat "$dir/cut-in-$$")" | /bin/sh -c "$command" "$@"
-    exit 1
+    exit 255
 fi
 if mv "$dir/cut-out" "$dir/cut-out-$$" 2>/dev/null; then
     exec 3<&0; mkfifo "$dir/fifo-$$"
-    /bin/sh -c "$command" "$@" <&3 > "$dir/fifo-$$" &
+    /bin/sh -c "$command" "$@" <&3 > "$dir/fifo-$$" 2>> "$dir/stderr" 4>&- &
     dd bs=1 count="$(cat "$dir/cut-out-$$")" status=none < "$dir/fifo-$$"
-    exit 1
+    exit 255
 fi
 # The command runs apart, so that the output ends only once its standard error is copied, as
 # `ssh` writes what `sshd` sent before it ends; a test may stop it by its pid.

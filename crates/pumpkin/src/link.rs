@@ -18,11 +18,13 @@
 //! ([`installing`]) and links again.
 
 pub(crate) mod copy;
+mod said;
 pub(crate) mod store;
 
-use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::thread;
 
 use members::Member;
 use schema::frame::{self, MAX_BODY_BYTES};
@@ -31,6 +33,8 @@ use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use self::said::Saying;
+pub(crate) use self::said::{Said, ssh_failed};
 use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
@@ -758,28 +762,69 @@ pub(crate) struct Link {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    said: Arc<Saying>,
 }
 
 impl Link {
-    /// Runs `ssh`, an `ssh` that runs [`command`], with `stderr` as its standard error, which
-    /// `serve`'s goes to as well, and reads its hello: `None` if it is [`Hello::Absent`].
-    pub(crate) fn open(mut ssh: Command, stderr: File) -> Result<Option<Self>, Unanswered> {
-        let child = stdx::process::spawn(&mut ssh, Stdio::piped(), Stdio::piped(), stderr.into());
-        let mut child = child.map_err(Unanswered::Failed)?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    /// Runs `ssh`, an `ssh` that runs [`command`]; an error says why it didn't start.
+    pub(crate) fn start(mut ssh: Command) -> Result<Self, String> {
+        // A pipe, never this process's own standard error. OpenSSH makes each of its standard
+        // streams that isn't a terminal non-blocking, and blocking again only as it closes it,
+        // which an `ssh` killed, or ended by a fatal error, never does. A write to a stream left
+        // so fails with `WouldBlock`, in each process that shares it, as under `2>&1`.
+        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/ssh.c#L2234-L2251
+        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L514-L540
+        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L636-L645
+        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/clientloop.c#L2901-L2908
+        let piped = Stdio::piped;
+        let mut child = stdx::process::spawn(&mut ssh, piped(), piped(), piped())?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
             unreachable!(
-                "the child's standard input or output is missing, though both are piped just above"
+                "a standard stream of the child is missing, though all are piped just above"
             )
         };
         let mut link = Self {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            said: Arc::default(),
         };
-        match link.received("its hello")? {
-            Hello::Serving => Ok(Some(link)),
-            Hello::Absent => Ok(None),
+        let said = Arc::clone(&link.said);
+        let reader = thread::Builder::new().name("ssh-stderr".to_owned());
+        match reader.spawn(move || said.keep(stderr)) {
+            Ok(_) => Ok(link),
+            Err(error) => {
+                link.end();
+                Err(format!(
+                    "starting the thread that reads `ssh`'s standard error failed: {error}"
+                ))
+            }
         }
+    }
+
+    /// Reads `serve`'s hello: whether it is there, which [`Hello::Absent`] says it isn't.
+    pub(crate) fn hello(&mut self) -> Result<bool, Unanswered> {
+        Ok(match self.received("its hello")? {
+            Hello::Serving => true,
+            Hello::Absent => false,
+        })
+    }
+
+    /// What the `ssh` wrote to its standard error before the link gave `error`, which ends it. An
+    /// `ssh` that a cut ends says why last, so after [`Unanswered::Unreached`] this first waits
+    /// for the `ssh` to end, but not for long.
+    pub(crate) fn said(&mut self, error: &Unanswered) -> Said {
+        let mut said = (self.said).taken(matches!(error, Unanswered::Unreached(_)));
+        self.end();
+        said.ssh_failed = matches!(self.child.wait(), Ok(status) if ssh_failed(status));
+        said
+    }
+
+    fn end(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// Sends one request and its body.
@@ -901,7 +946,6 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         // What it was asked is answered or given up on, and a `serve` still there ends with it.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.end();
     }
 }
