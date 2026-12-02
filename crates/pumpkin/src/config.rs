@@ -207,6 +207,7 @@ pub(crate) enum Kind {
     Docker(Empty),
     Ec2(ec2::Settings),
     Modal(modal::Settings),
+    Rayrun(rayrun::Settings),
 }
 
 // Without `deny_unknown_fields`, as `Tables`.
@@ -253,7 +254,9 @@ impl Providers<Kind> {
         for (name, kind) in &providers {
             match kind {
                 Kind::Docker(Empty {}) => docker.push(format!("`{name}`")),
-                Kind::Ec2(_) | Kind::Modal(_) => remote.push(format!("`{name}`")),
+                Kind::Ec2(_) | Kind::Modal(_) | Kind::Rayrun(_) => {
+                    remote.push(format!("`{name}`"));
+                }
             }
         }
         // Each would be the machine's one engine, under another name, and would list the others'
@@ -596,9 +599,9 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let (
         Tables {
             docker,
-            providers,
             gateway,
             mut upstreams,
+            mut providers,
             controllers,
         },
         unknown,
@@ -611,6 +614,13 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let dir = path.parent().unwrap_or(Path::new(""));
     for upstream in upstreams.0.values_mut() {
         upstream.key_file = dir.join(&upstream.key_file);
+    }
+    if let Some(providers) = &mut providers {
+        for kind in providers.values_mut() {
+            if let Kind::Rayrun(settings) = kind {
+                settings.resolve(dir);
+            }
+        }
     }
     if let Some(controllers) = controllers {
         let beside: Vec<&str> = [
@@ -630,22 +640,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
                 beside.join(" and ")
             ));
         }
-        if controllers.is_empty() {
-            return Err(format!(
-                "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, \
-                 as `pumpkin help config` says",
-                path.display()
-            ));
-        }
-        let controllers = (controllers.into_iter())
-            .map(|(name, table)| Ok((name.clone(), Controller::of(name, table)?)))
-            .collect::<Result<_, String>>()
-            .context(path.display())?;
-        return Ok(Target::Controllers(Controllers {
-            by_name: controllers,
-            upstreams,
-            path: path.to_owned(),
-        }));
+        return with_controllers(path, controllers, upstreams);
     }
     let missing = |table: &str| {
         format!(
@@ -662,6 +657,30 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         providers,
         gateway: gateway.unwrap_or_default(),
         upstreams,
+    }))
+}
+
+/// The target of a configuration that names controllers, refusing a table that names none.
+fn with_controllers(
+    path: &Path,
+    controllers: BTreeMap<crate::controller::Name, ControllerTable>,
+    upstreams: Upstreams,
+) -> Result<Target, String> {
+    if controllers.is_empty() {
+        return Err(format!(
+            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as \
+             `pumpkin help config` says",
+            path.display()
+        ));
+    }
+    let controllers = (controllers.into_iter())
+        .map(|(name, table)| Ok((name.clone(), Controller::of(name, table)?)))
+        .collect::<Result<_, String>>()
+        .context(path.display())?;
+    Ok(Target::Controllers(Controllers {
+        by_name: controllers,
+        upstreams,
+        path: path.to_owned(),
     }))
 }
 

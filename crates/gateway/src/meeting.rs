@@ -454,6 +454,44 @@ fn present(
     }
 }
 
+/// Issues the registration of a sandbox whose session a provider carries to the gateway as a
+/// stream, such as over an API tunnel.
+#[derive(Debug)]
+pub struct Attach;
+
+impl Attach {
+    /// Issues the grant of one sandbox, which its create gives its `sandboxd`, and an
+    /// [`Unattached`] that takes the stream to that sandbox's session.
+    pub fn issue() -> io::Result<(RegistrationGrant, Unattached)> {
+        let grant = dial::random_grant()?;
+        Ok((grant.clone(), Unattached { grant }))
+    }
+}
+
+/// A grant issued for a sandbox whose stream the provider opens only once it is created.
+#[derive(Debug)]
+pub struct Unattached {
+    grant: RegistrationGrant,
+}
+
+impl Unattached {
+    /// Registers `stream`, a connection to the sandbox's `sandboxd`, so that the gateway answers
+    /// the sandbox's hello with `grant`.
+    pub fn at(self, stream: TcpStream) -> Registration {
+        let Self { grant } = self;
+        Registration {
+            meeting: Meeting::Attached(Attached { stream, grant }),
+        }
+    }
+}
+
+/// A sandbox that a provider's stream connects to, with the grant its `sandboxd` expects.
+#[derive(Debug)]
+struct Attached {
+    stream: TcpStream,
+    grant: RegistrationGrant,
+}
+
 /// Where one sandbox meets the gateway, and the accept of the session it opens there.
 ///
 /// Dropping the registration ends the meeting: it removes the socket, or ends the wait for the
@@ -468,6 +506,7 @@ enum Meeting {
     Socket(SocketListener),
     Private(Awaiting),
     Dial(Dialed),
+    Attached(Attached),
 }
 
 impl Registration {
@@ -495,6 +534,18 @@ impl Registration {
             Meeting::Private(awaiting) => (awaiting.presented(by, &stopped)?, None),
             // A `sandboxd` that listens serves only a peer that answers its hello with its grant.
             Meeting::Dial(dialed) => (dialed.connected(by, &stopped)?, Some(dialed.grant)),
+            Meeting::Attached(Attached { stream, grant }) => {
+                let connection = Connection::Tcp(stream);
+                let hello = read_hello(&connection, by, &stopped)
+                    .map_err(|error| refuse(&connection, by, error))?;
+                let (Hello { gpus }, None) = hello else {
+                    let message = "the hello presents an attestation on a stream of the \
+                                   sandbox's own, which identifies it: expected none there";
+                    let error = io::Error::new(io::ErrorKind::InvalidData, message);
+                    return Err(refuse(&connection, by, error));
+                };
+                (Met { connection, gpus }, Some(grant))
+            }
         };
         welcome(&connection, by, grant)?;
         // `arrivals` is unbounded, so the reader never waits on its owner; the protocol bounds what

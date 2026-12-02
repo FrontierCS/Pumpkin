@@ -502,6 +502,10 @@ impl<'a> Suite<'a> {
                 "the suite meets no sandbox that dials a private address: run it on a provider \
                  whose sandboxes dial a socket, or listen"
             ),
+            Meeting::Attach(_) => panic!(
+                "the suite meets no sandbox through a provider's stream: run it on a provider \
+                 whose sandboxes dial a socket, or listen"
+            ),
         }
     }
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 408" width="880" height="408" role="img" aria-labelledby="title desc">
 <title id="title">From a task's sources to a run and its record</title>
-<desc id="desc">pumpkin evaluates a task's sources, its entry file, the files it loads, and its Dockerfiles, to the workflow IR, and builds its images. The driver, one process for each run, has a provider, Docker, EC2, or Modal, create a sandbox for each instance of a role, and writes the run's record, which no sandbox can alter and which pumpkin wait, ls, and view read.</desc>
+<desc id="desc">pumpkin evaluates a task's sources, its entry file, the files it loads, and its Dockerfiles, to the workflow IR, and builds its images. The driver, one process for each run, has a provider, Docker, EC2, Modal, or Rayrun, create a sandbox for each instance of a role, and writes the run's record, which no sandbox can alter and which pumpkin wait, ls, and view read.</desc>
 <style>
 :root{--bg:#ffffff;--ink:#1f2328;--mute:#59636e;--line:#818b98;--card:#f6f8fa;--hot:#0969da;--hot-bg:#ddf4ff}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1117;--ink:#e6edf3;--mute:#9198a1;--line:#6e7681;--card:#151b23;--hot:#58a6ff;--hot-bg:#10243e}}
@@ -53,7 +53,7 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <text class="zone-label" x="680" y="38">SANDBOXES</text>
 <text class="note" x="680" y="54">one for each instance of a role,</text>
 <text class="note" x="680" y="69">made by a provider:</text>
-<text class="note" x="680" y="84">Docker, EC2, or Modal</text>
+<text class="note" x="680" y="84">Docker, EC2, Modal, or Rayrun</text>
 <rect class="box" x="680" y="100" width="168" height="56" rx="8"/>
 <text class="name mid" x="764" y="133">an agent's sandbox</text>
 <rect class="box" x="680" y="168" width="168" height="56" rx="8"/>

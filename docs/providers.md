@@ -1,14 +1,15 @@
 # Providers and the controller
 
-A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are Docker, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
+A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are Docker, EC2, Modal, and Rayrun. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-The driver runs on the operator's machine or a controller. Its Docker engine builds every image and tags it with a digest of its inputs. For EC2 or Modal, the driver pushes the images to the deployment's ECR repositories, which EC2 instances pull from and Modal imports from. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+The driver runs on the operator's machine or a controller. Its Docker engine builds every image and tags it with a digest of its inputs. For EC2 or Modal, the driver pushes the images to the deployment's ECR repositories, which EC2 instances pull from and Modal imports from. For Rayrun, the driver saves each image and has rayrun import it. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
 | Provider | A sandbox is                       | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
 | -------- | ---------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
 | Docker   | a container on the driver's engine | loopback only              | no   | yes    | no         | when the driver exits       |
 | EC2      | a container on its own instance    | the gateway only           | no   | no     | no         | by the hard end             |
 | Modal    | a Modal sandbox                    | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
+| Rayrun   | a rayrun sandbox                   | nothing                    | no   | yes    | no         | by the hard end             |
 
 ## Placing a run
 
@@ -26,7 +27,7 @@ If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting i
 
 The Docker provider runs confined containers on the driver's engine, with only loopback networking. The containers share the machine's kernel, so code that escapes one reaches the machine and its keys. Its one class, `container`, offers the machine's CPUs and memory, and no GPU. It mounts assets read-only from `.pumpkin/assets/` on the driver's machine.
 
-It must be the configuration's only provider, so that where a role is placed never depends on the machine's memory. A Docker provider beside an EC2 or Modal one is refused, with the advice to keep it alone or remove it. To use both, keep a configuration file for each and choose one with `--config`.
+It must be the configuration's only provider, so that where a role is placed never depends on the machine's memory. A Docker provider beside an EC2, Modal, or Rayrun one is refused, with the advice to keep it alone or remove it. To use both, keep a configuration file for each and choose one with `--config`.
 
 Each run reserves whole cores, which other Pumpkin runs on the engine cannot use until it ends. If too few cores remain, retry when another run finishes. Use rootless Docker: `pumpkin run` warns about a root engine, because its `docker` group is root-equivalent.
 
@@ -48,6 +49,18 @@ Each container has its own files, processes, address, and loopback. Containers r
 
 The containers share sandbox memory, so exhausting it can end one companion or the whole sandbox. Code in `main` can also end the [relay](glossary.md#relay) carrying a companion's session, which fails the [lease](glossary.md#lease).
 
+## The Rayrun provider
+
+Pumpkin reaches rayrun's API, such as `https://api.rayrunos.com/v1`, with an API token from a file. It saves each role's image from the local engine as a Docker archive, and rayrun imports it and builds a rootfs that its sandboxes run. The provider names each import after the image's digest and attach port, so a later run reuses it. It leaves each imported image in the tenant; remove it there when no run needs it.
+
+Each sandbox runs its role's `sandboxd`, which listens on the port that the provider's settings name. The provider opens rayrun's attach endpoint to that port and carries the gateway's session over it; the sandbox needs no inbound address of its own, and the gateway needs no private listener. The image must declare the port, so the attach endpoint can't reach any other service. Rayrun mounts each sandbox's workspace at `/workspace`; the provider gives it to the role's user before `sandboxd` starts.
+
+A class offers whole `cpu_cores`, 1 to 32, and `memory_mb`, 512 or more. Rayrun has no GPUs, so a role that needs one fits no class. Its sandboxes hold no companions, so a runner that declares them must run elsewhere. Its classes hold assets: the provider uploads each asset's files through the sandbox's workdir and copies them to their paths, read-only, before `sandboxd` starts. The image must have `/bin/sh`, `mkdir`, `chown`, `chmod`, and `install`, and `cp` if the role holds assets. Rayrun mounts the workspace at `/workspace`, so an asset there would be hidden; the provider refuses such a path. Each sandbox has a workspace, 32 GiB unless the settings name another size; stopped sandboxes keep their disks and still count against the rayrun tenant's storage quota.
+
+At each sandbox's hard end, rayrun destroys it, which bounds a run's storage after its driver dies. The driver deletes its sandboxes when the run ends.
+
+On a controller, name an absolute `token_file` and `ca_file` in the Rayrun settings. A job writes the controller's settings into a directory of its own, so a relative path would name a file there, not beside the controller's settings.
+
 ## How long a sandbox can last
 
 A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes may exist, so it bounds what they cost. Counted from the run's start, after its images are published, it is the sum of:
@@ -57,7 +70,7 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The Docker provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
+EC2, Modal, and Rayrun end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. Rayrun destroys each sandbox at its maximum lifetime, which the provider sets to the hard end; its sweeper may destroy it up to a minute after. The Docker provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
 
 ## The controller
 

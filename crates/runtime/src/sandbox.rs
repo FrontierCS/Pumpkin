@@ -347,6 +347,7 @@ impl<'p> Published<'p> {
                     Meets::Private(creator, listener)
                 }
                 Meeting::Listen(listens) => Meets::Dials(listens, dialer),
+                Meeting::Attach(creator) => Meets::Attached(creator),
             };
             let sandboxd = interruption::publish(
                 |interrupted| provider.publish_sandboxd(sandboxd, interrupted),

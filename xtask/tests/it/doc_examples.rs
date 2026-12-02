@@ -254,6 +254,12 @@ fn provider_run_tags() {
             "providers/modal/helper/pumpkin-modal.py",
             "RUN_TAG",
         ),
+        (
+            "Rayrun",
+            "Sandbox label",
+            "providers/rayrun/src/lib.rs",
+            "const RUN_LABEL: &str",
+        ),
     ] {
         let source = repo.read(path).unwrap();
         let value = source
