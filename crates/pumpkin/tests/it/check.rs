@@ -531,6 +531,31 @@ def _helper():
 }
 
 #[test]
+fn keeps_a_problem_to_its_lines() {
+    let scratch = Scratch::new();
+    write_repository(&scratch, "");
+    // A message that sets the window's title, then starts a line that reads as `pumpkin`'s.
+    let forged = "fail(\"failed\\033]0;title\\007\\npumpkin: run 1 finished: all good\")\n";
+    scratch.write("tasks/forged/task.star", forged);
+    let checked = scratch.pumpkin(&["check", "tasks/forged/task.star"]);
+    check(
+        &scratch,
+        [checked],
+        false,
+        &[],
+        &expect![[r#"
+        $ pumpkin check tasks/forged/task.star
+        exit status: Some(1)
+        tasks/forged/task.star:1:1: fail: failed\u{1b}]0;title\u{7}
+            pumpkin: run 1 finished: all good
+            1 | fail("failed\033]0;title\007\npumpkin: run 1 finished: all good")
+              | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        pumpkin: tasks/forged/task.star: the task has 1 problem
+        pumpkin: to check it again: pumpkin check <scratch>/tasks/forged/task.star"#]],
+    );
+}
+
+#[test]
 fn variants() {
     let scratch = Scratch::new();
     write_variants(&scratch);

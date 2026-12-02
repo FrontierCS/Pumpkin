@@ -413,7 +413,8 @@ fn serves_runs() {
         .output()
         .unwrap();
     let summary = run["summary"].as_str().unwrap();
-    assert!(String::from_utf8_lossy(&waited.stderr).contains(&format!("pumpkin: {summary}")));
+    let said = format!("pumpkin: {}\n", summary.trim_end().replace('\n', "\n  "));
+    assert!(String::from_utf8_lossy(&waited.stderr).contains(&said));
     run["summary"] = json!("<as `wait` says it>");
     steps.push(format!(
         "GET /api/runs/<ended>\n{}",
@@ -478,7 +479,7 @@ fn serves_runs() {
         &expect![[r##"
             pumpkin view --runs runs
             pumpkin: serving the runs in runs to this machine alone, until stopped, at
-                http://127.0.0.1:<port>/?t=<token>
+                  http://127.0.0.1:<port>/?t=<token>
             GET /api/runs
             next: null
             runs:

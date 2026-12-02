@@ -4,7 +4,8 @@
 use anstream::stream::RawStream;
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
-use schema::workflow::{ParseError, Part};
+use schema::workflow::{At, ParseError, Part};
+use stdx::terminal::Text;
 
 pub(crate) const HEAD: Style = Style::new().bold();
 pub(crate) const DIM: Style = Style::new().dimmed();
@@ -27,16 +28,39 @@ pub(crate) fn styled(stream: &impl RawStream) -> bool {
 pub(crate) struct Paint(pub(crate) bool);
 
 impl Paint {
+    /// `text` escaped, then styled where the lines are.
+    // Styles come from code, never from the text styled, as in TigerBeetle's `echo`:
+    // https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/src/stdx/shell.zig#L150-L183
     pub(crate) fn on(&self, style: Style, text: &str) -> String {
-        if self.0 && !text.is_empty() {
+        let text = Text::escaped(text);
+        if self.0 && !text.as_str().is_empty() {
             format!("{style}{text}{style:#}")
         } else {
-            text.to_owned()
+            text.to_string()
         }
     }
 
     /// `error`'s lines, styled in the palette.
     pub(crate) fn error(&self, error: &ParseError) -> String {
+        let ParseError {
+            at: At { ir, source },
+            message,
+            label,
+            why,
+            help,
+        } = error;
+        // `styled` passes only the parts it styles through `on`, so the rest are escaped here.
+        let escaped = |text: &String| Text::escaped(text).to_string();
+        let error = ParseError {
+            at: At {
+                ir: ir.clone(),
+                source: source.as_ref().map(escaped),
+            },
+            message: message.clone(),
+            label: label.as_ref().map(escaped),
+            why: why.iter().map(escaped).collect(),
+            help: help.iter().map(escaped).collect(),
+        };
         // As rustc shows them: `error` red, what is wrong bold, and `help` cyan. Its margin is
         // blue, which the palette lacks, so it is dimmed here.
         // https://github.com/rust-lang/rust/blob/897e37553bba8b42751c67658967889d11ecd120/compiler/rustc_errors/src/lib.rs#L1586-L1605

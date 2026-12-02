@@ -2,6 +2,9 @@
 //! the next link reads again from the run's record are shown once.
 
 use std::collections::BTreeSet;
+use std::io::{self, Stderr, Write as _};
+
+use stdx::terminal::Relay;
 
 use super::Reached;
 use super::linking::Build;
@@ -13,7 +16,12 @@ pub(super) enum Finished {
 }
 
 pub(super) fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Finished, String> {
-    let mut shown = Shown::default();
+    let mut shown = Shown {
+        log_bytes: 0,
+        asked: false,
+        relay: Relay::new(io::stderr()),
+        said: BTreeSet::new(),
+    };
     let what = format!("following job {id}");
     reached
         .carrying_on(build, &what, |reached, linked, _, progress| {
@@ -24,11 +32,10 @@ pub(super) fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Fini
         .map_err(|message| format!("controller `{}` refused: {message}", reached.name))
 }
 
-#[derive(Default)]
 struct Shown {
     log_bytes: u64,
     asked: bool,
-    mid_line: bool,
+    relay: Relay<Stderr>,
     said: BTreeSet<String>,
 }
 
@@ -63,11 +70,11 @@ impl Shown {
             }
             let end = match item {
                 Followed::Logged => {
-                    let Some(last) = body.last() else {
+                    if body.is_empty() {
                         return Err(Unanswered::Failed("a logged frame has no bytes".to_owned()));
-                    };
-                    crate::to_stderr(&body);
-                    self.mid_line = *last != b'\n';
+                    }
+                    // Showing the log is best effort, as `say` is.
+                    let _ = self.relay.write_all(&body);
                     self.log_bytes += body.len() as u64;
                     progress();
                     continue;
@@ -92,9 +99,6 @@ impl Shown {
     }
 
     fn end_line(&mut self) {
-        if self.mid_line {
-            crate::to_stderr(b"\n");
-            self.mid_line = false;
-        }
+        let _ = self.relay.end_line();
     }
 }

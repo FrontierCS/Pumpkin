@@ -32,7 +32,8 @@ use crate::sandboxd::Sandboxd;
 use crate::workspace::Workspace;
 use crate::{
     Reader, absolute_utf8, advise, arg_flags, cli, closing_problems, config, config_path,
-    controller, driver, job, modal_helper, next, print, runs_dir, say, star, task_problems,
+    controller, driver, job, modal_helper, next, print, runs_dir, say, say_painted, star,
+    task_problems,
 };
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {
@@ -523,7 +524,7 @@ fn say_each(errors: ParseErrors, source_map: &SourceMap) {
     let errors = errors.in_source(|at| source_map.place(at));
     let paint = Paint(paint::styled(&io::stderr()));
     for error in errors.as_slice() {
-        say(paint.error(error));
+        say_painted(&paint.error(error));
     }
 }
 

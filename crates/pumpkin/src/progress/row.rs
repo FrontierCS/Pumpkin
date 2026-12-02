@@ -75,7 +75,7 @@ pub(crate) struct Spent {
 
 /// The tokens of a run's model requests. `input` and `output` are `None` if requests were made and
 /// no response reported its tokens, which is not none used.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Tokens {
     pub(crate) input: Option<u64>,
     pub(crate) output: Option<u64>,

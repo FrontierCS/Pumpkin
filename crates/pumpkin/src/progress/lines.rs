@@ -11,6 +11,7 @@ use std::time::Duration;
 use anstyle::Style;
 use serde::Serialize;
 use serde_json::Value;
+use stdx::terminal::Text;
 
 use super::{
     Entry, Listing, RESULT_SHOWN_BYTES, Row, Spent, State, Step, Unlisted, column_span,
@@ -51,7 +52,11 @@ pub(crate) struct Layout {
 /// The lines of `ls` of `listing`, laid out as `layout` says, their commands naming the runs
 /// where `at` says. A listing of no run gives none.
 pub(crate) fn lines(listing: &Listing, at: &next::At, layout: &Layout) -> String {
-    let rows: Vec<&Row> = listing.runs.values().rev().filter_map(Entry::row).collect();
+    let rows: Vec<Row> = (listing.runs.values().rev())
+        .filter_map(Entry::row)
+        .map(escaped)
+        .collect();
+    let rows: Vec<&Row> = rows.iter().collect();
     let older = (listing.runs.values())
         .filter(|entry| matches!(entry, Entry::Older))
         .count();
@@ -168,6 +173,67 @@ impl Widths {
             widths.usd = widths.usd.max(spent(row.spent).chars().count());
         }
         widths
+    }
+}
+
+/// `row` with its text escaped, before `ls` measures its columns.
+fn escaped(row: &Row) -> Row {
+    let Row {
+        id,
+        member,
+        task,
+        state,
+        phase,
+        steps,
+        ran_seconds,
+        spent,
+        requests,
+        tokens,
+        result,
+        note,
+        unread,
+    } = row;
+    let line = |text: &String| Text::line(text).to_string();
+    let step = |step: &Step| {
+        let Step {
+            name,
+            seconds,
+            bound_seconds,
+            past_bound,
+            doing,
+        } = step;
+        Step {
+            name: line(name),
+            seconds: *seconds,
+            bound_seconds: *bound_seconds,
+            past_bound: *past_bound,
+            doing: line(doing),
+        }
+    };
+    // Newlines stay, so that `fitted` still leaves out a value of several lines.
+    let value = |returned: &super::row::Returned| super::row::Returned {
+        name: returned.name.clone(),
+        value: match &returned.value {
+            Value::String(text) => Value::String(Text::escaped(text).to_string()),
+            other => other.clone(),
+        },
+    };
+    Row {
+        id: line(id),
+        member: member.clone(),
+        task: task.as_ref().map(line),
+        state: *state,
+        phase: phase.as_ref().map(step),
+        steps: steps.iter().map(step).collect(),
+        ran_seconds: *ran_seconds,
+        spent: *spent,
+        requests: *requests,
+        tokens: *tokens,
+        result: result
+            .as_ref()
+            .map(|values| values.iter().map(value).collect()),
+        note: note.as_ref().map(line),
+        unread: unread.as_ref().map(line),
     }
 }
 

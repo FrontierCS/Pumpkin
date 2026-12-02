@@ -6,7 +6,7 @@
 //! back each as it ends, so that the caller can start what depends on it while the rest run on.
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use super::Failure;
 use super::command::{name, shown};
 use super::watch::{Group, Waited, Watched, wait_one};
 use crate::Deadline;
+use crate::terminal::{self, Text};
 
 // Every run states its bound, as each of TigerBeetle's `exec` and `exec_options` runs within a
 // timeout, which `exec_options` lets its caller change:
@@ -307,8 +308,9 @@ fn start<I: AsRef<[u8]>>(
 }
 
 fn echoed(command: &Command) -> io::Result<()> {
-    let line = format!("$ {}\n", shown(command));
-    (io::stderr().write_all(line.as_bytes()))
+    // On one line, as a newline in an argument would start another.
+    let line = format!("{}\n", Text::line(&format!("$ {}", shown(command))));
+    terminal::show(&Text::escaped(&line))
         .map_err(|error| io::Error::new(error.kind(), format!("echoing it failed: {error}")))
 }
 

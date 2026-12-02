@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use runtime::{DriverUse, JobUse, Record};
+use stdx::terminal::Text;
 
 use super::model::seconds;
 
@@ -29,7 +30,7 @@ pub(super) fn summarize(summary: &mut String, record: &Record) {
             )
         }
         Err(error) => {
-            let error = crate::escaped(&error.to_string());
+            let error = Text::line(&error.to_string());
             writeln!(summary, "  what its driver used can't be read: {error}")
         }
     };

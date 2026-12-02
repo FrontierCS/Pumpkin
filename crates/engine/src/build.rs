@@ -38,6 +38,7 @@ use schema::ir::{Image, Sha256Digest};
 use schema::sandbox::RelativePath;
 use sha2::{Digest, Sha256};
 use stdx::Context;
+use stdx::terminal::Relay;
 use tempfile::TempDir;
 
 use crate::{ContextName, Engine, docker, docker_command, fix_reported, image_id};
@@ -376,12 +377,12 @@ pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>
 
 impl Building {
     fn shown(&self) -> Result<(), String> {
-        let output = self.scratch.path().join("output");
-        let mut output = File::open(&output).context(output.display())?;
-        let mut stderr = io::stderr().lock();
-        // A standard error that can't be written leaves the output unshown, as `pumpkin` leaves
-        // whatever else it says, and the build's outcome still stands.
-        let _ = io::copy(&mut output, &mut stderr).and_then(|_| stderr.flush());
+        let path = self.scratch.path().join("output");
+        let mut output = File::open(&path).context(path.display())?;
+        let mut relay = Relay::new(io::stderr().lock());
+        // Showing the output is best effort: the build's outcome stands either way.
+        let _ = io::copy(&mut output, &mut relay);
+        let _ = relay.end_line();
         Ok(())
     }
 

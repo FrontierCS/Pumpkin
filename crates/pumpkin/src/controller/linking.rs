@@ -10,6 +10,7 @@ use std::time::Duration;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Failure, Run};
+use stdx::terminal::Text;
 
 use super::{AGAIN, Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 use crate::link::{self, Link, Request, Unanswered};
@@ -363,7 +364,7 @@ fn said_there(remote: &tempfile::NamedTempFile) -> Option<String> {
     }
     let text = String::from_utf8_lossy(tail);
     let lines = (text.lines().filter(|line| !line.is_empty()))
-        .map(|line| format!("  {}", crate::escaped(line)));
+        .map(|line| format!("  {}", Text::line(line)));
     let lines: Vec<String> = cut
         .then(|| "  …".to_owned())
         .into_iter()

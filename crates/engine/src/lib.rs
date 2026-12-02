@@ -8,13 +8,12 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io::Write as _;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{fmt, fs, io};
+use std::{fmt, fs};
 
 use base64::Engine as _;
 use schema::ir::{Image, MILLIS_PER_CPU, Resources, User};
@@ -23,6 +22,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::WaitError;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
+use stdx::terminal::{self, Text};
 
 mod build;
 pub mod prune;
@@ -426,11 +426,11 @@ impl Engine {
             if !self.said_waiting.swap(true, Ordering::Relaxed) {
                 // As `pumpkin` says everything else: a standard error that can't be written is left
                 // unwritten, as the publish goes on all the same.
-                let _ = writeln!(
-                    io::stderr(),
-                    "pumpkin: waiting for a publish slot: all {PUBLISH_SLOTS} held, by {}",
+                let waiting = format!(
+                    "waiting for a publish slot: all {PUBLISH_SLOTS} held, by {}",
                     holders.join(", ")
                 );
+                let _ = terminal::say("pumpkin", &Text::escaped(&waiting));
             }
             Ok(())
         })

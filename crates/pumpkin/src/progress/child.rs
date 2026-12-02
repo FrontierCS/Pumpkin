@@ -8,6 +8,7 @@ use runtime::{CallEnd, CallOf, CallSpan, Closed, Direction, LeaseSpan, Work};
 use schema::ir::Container;
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
+use stdx::terminal::Text;
 
 use super::{clipped, placed, result, span};
 
@@ -117,7 +118,7 @@ pub(super) const STOPPED: &str = "deleted as the run stopped";
 
 pub(super) fn lease_end(lease: &LeaseSpan) -> String {
     match (&lease.failed, lease.closed) {
-        (Some(reason), _) => format!("failed: {}", crate::escaped(reason)),
+        (Some(reason), _) => format!("failed: {}", Text::line(reason)),
         (None, Some((_, Closed::Asked))) => "closed by its holder".to_owned(),
         (None, Some((_, Closed::WorkEnded))) => "closed as the work phase ended".to_owned(),
         (None, Some((_, Closed::CallEnded))) => "closed as its call ended".to_owned(),
@@ -128,7 +129,7 @@ pub(super) fn lease_end(lease: &LeaseSpan) -> String {
 }
 
 pub(super) fn command(work: &Work) -> String {
-    let shown = |text: &str, bytes| clipped(crate::Escaped(text), bytes);
+    let shown = |text: &str, bytes| clipped(Text::line(text), bytes);
     let (what, ended) = match work {
         Work::Command {
             argv,
@@ -165,7 +166,7 @@ pub(super) fn command(work: &Work) -> String {
                     crate::counted(*entries, "entry"),
                     crate::counted(*bytes, "byte")
                 ),
-                TransferEnd::Failed(reason) => format!("failed: {}", crate::escaped(reason)),
+                TransferEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
             });
             (what, ended)
         }
