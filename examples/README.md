@@ -26,4 +26,4 @@ For a task that uses a model, add an [upstream](../docs/models.md#upstreams-and-
 
 Model spending is uncapped unless you set a budget. For example, `--arg budget_microusd=500000` gives each agent a $0.50 model budget, which requires the model's prices in the configuration.
 
-The [hypergraph](hypergraph/README.md), [team](team/README.md), and [benchmark](hypergraph-benchmark/README.md) guides give their run commands and a checker that verifies each run's record. The `controller`, `ec2`, and `modal` targets of `cargo xtask live` run Smoke through a controller to check a release candidate, as `cargo xtask release --help` describes.
+The [hypergraph](hypergraph/README.md), [team](team/README.md), and [benchmark](hypergraph-benchmark/README.md) guides give their run commands and a checker that verifies each run's record. `cargo xtask live controller` runs Smoke through a local controller to check a release candidate, as `cargo xtask release --help` describes.

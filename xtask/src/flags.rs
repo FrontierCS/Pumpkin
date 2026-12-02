@@ -39,20 +39,14 @@ xflags::xflags! {
         }
         /// Rewrite the EC2 provider's certificate table from AWS.
         cmd aws-certificates {}
-        /// EC2 and Modal run paid workloads on the configured controller.
+        /// Run checks that need Docker.
         cmd live {
-            /// For Modal, select the GPU model of a configured class.
-            optional --gpu-model model: String
-            /// Kill the controller job. Allow 95 min and up to $1 on EC2 or $4 on Modal.
+            /// For `controller`, kill the smoke job and check that the controller reaps it.
             optional --lost
             /// Run the ignored tests on PUMPKIN_DOCKER_CONTEXT or the default context.
             cmd docker {}
             /// Start a local controller, run examples/smoke and check its members.
             cmd controller {}
-            /// Check the deployment and run examples/smoke on EC2.
-            cmd ec2 {}
-            /// Check the deployment and run examples/smoke, companions and assets on Modal.
-            cmd modal {}
         }
         /// Build static sandboxd and ec2-boot binaries and print the path of sandboxd.
         cmd sandboxd {}
@@ -66,12 +60,8 @@ xflags::xflags! {
         /// Build the archive, launcher and pin from HEAD in target/release-assets/<tag>/.
         ///
         /// Check a release candidate from a clean checkout of its commit, before teams upgrade.
-        /// Run these `cargo xtask` commands, and record the commit, the run IDs and the results:
-        /// 1. `live docker`, `live controller` and `live controller --lost`, needing only Docker.
-        /// 2. `live ec2 --lost` and `live modal --gpu-model <model> --lost`, paid runs on the
-        ///    team's configured controller, with the GPU model of one of its Modal classes. Each
-        ///    kills its smoke job, waits for the sandboxes to expire, and runs `pumpkin reap`
-        ///    across the controller.
+        /// Run `live docker`, `live controller` and `live controller --lost`, which need only
+        /// Docker, and record the commit, the run IDs and the results.
         cmd release {
             /// Use any tag for a local build. Pushing a tag runs the release workflow.
             required tag: String

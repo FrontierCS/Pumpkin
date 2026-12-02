@@ -19,21 +19,3 @@ pub(crate) fn lease_ready(line: &str) -> bool {
         && words.next() == Some("ready")
         && matches!(words.next(), None | Some("with"))
 }
-
-/// Checks that `pumpkin reap` names at least one failed run and omits this run's ID.
-pub(crate) fn others_failed(stderr: &str, id: &str) -> bool {
-    let named: Vec<&str> = (stderr.split("run ").skip(1))
-        .filter_map(|after| {
-            let run = after
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-                .next()?;
-            let parts: Vec<&str> = run.split('-').collect();
-            // A run's id: its start's day and time, then 8 random hex digits.
-            let shaped = matches!(parts[..], [day, time, random]
-                if day.len() == 8 && time.len() == 6 && random.len() == 8
-                    && run.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit()));
-            shaped.then_some(run)
-        })
-        .collect();
-    !named.is_empty() && !named.contains(&id)
-}

@@ -1,6 +1,6 @@
 //! `ec2-boot`, which refuses user data it can't read before it runs a command. What it runs on
-//! an instance, `docker`, `nft`, `busctl` and the metadata's `curl`, is left to `cargo xtask live
-//! ec2`, as each EC2 sandbox boots by it. The test runs `ec2-boot start` in a directory of its
+//! an instance, `docker`, `nft`, `busctl` and the metadata's `curl`, runs only on a real instance,
+//! so this test leaves it out. The test runs `ec2-boot start` in a directory of its
 //! own, below which it keeps its files, as it keeps them below `/` on an instance.
 
 #![expect(

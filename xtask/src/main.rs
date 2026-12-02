@@ -27,7 +27,6 @@ mod fmt;
 mod live;
 mod release;
 mod repo;
-mod settings;
 mod star;
 mod terraform;
 mod tidy;
@@ -69,22 +68,11 @@ fn try_main() -> Result<()> {
         },
         XtaskCmd::AwsCertificates(_) => aws_certificates::write(),
         XtaskCmd::Live(args) => match args.subcommand {
-            LiveCmd::Docker(_) | LiveCmd::Controller(_) | LiveCmd::Ec2(_)
-                if args.gpu_model.is_some() =>
-            {
-                Err("`--gpu-model` is for `cargo xtask live modal` alone: leave it out".into())
-            }
             LiveCmd::Docker(_) if args.lost => {
-                Err("`--lost` is for `controller`, `ec2` and `modal`: leave it out".into())
+                Err("`--lost` is for `controller`: leave it out".into())
             }
             LiveCmd::Docker(_) => live::docker(),
             LiveCmd::Controller(_) => live::controller(args.lost),
-            LiveCmd::Ec2(_) => live::smoke(settings::Provider::Ec2, None, args.lost),
-            LiveCmd::Modal(_) => live::smoke(
-                settings::Provider::Modal,
-                args.gpu_model.as_deref(),
-                args.lost,
-            ),
         },
         XtaskCmd::Sandboxd(_) => {
             println!("{}", sandboxd()?.display());
