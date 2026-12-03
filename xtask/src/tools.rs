@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -131,25 +132,58 @@ const RELEASES: [Release; 9] = [
     AWS_PROVIDER,
 ];
 
+const HOST_CC: &str = "host-cc";
+const MUSL_CC: &str = "musl-cc";
+
+pub(crate) fn run_compiler_driver() -> Result<()> {
+    let mut args = env::args_os();
+    let invoked = args.next().map(PathBuf::from);
+    let flags: &[&str] = match invoked
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+    {
+        Some(HOST_CC) => &["--target=x86_64-linux-gnu.2.17"],
+        Some(MUSL_CC) => &["--target=x86_64-linux-musl", "-fno-sanitize=all"],
+        _ => return Ok(()),
+    };
+    let zig = env::var_os("PUMPKIN_ZIG").ok_or("compiler driver needs PUMPKIN_ZIG")?;
+    // Zig uses the last target, including when cc-rs supplies one.
+    let error = stdx::process::command(&zig, Environment::Inherited)
+        .arg("cc")
+        .args(args)
+        .args(flags)
+        .exec();
+    Err(format!("running {} cc failed: {error}", Path::new(&zig).display()).into())
+}
+
 /// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
 pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
     let target = target_dir()?;
     musl_rustflags(build, &target)?;
+    let drivers = target.join("musl-cc");
+    fs::create_dir_all(&drivers)
+        .map_err(|error| format!("making {} failed: {error}", drivers.display()))?;
+    let xtask = env::current_exe()?;
+    for name in [HOST_CC, MUSL_CC] {
+        // A hard link survives Cargo replacing xtask. Copy the running image if its name
+        // has already disappeared or the target is on another filesystem.
+        replace(&drivers.join(name), |path| {
+            fs::hard_link(&xtask, path).or_else(|_| fs::copy("/proc/self/exe", path).map(drop))
+        })?;
+    }
     build
         .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
         .env("ZIG_GLOBAL_CACHE_DIR", target.join("musl-cc/cache"))
         .env("PUMPKIN_ZIG", &zig)
-        .env(
-            "CC_x86_64_unknown_linux_musl",
-            root().join("xtask/zig/musl-cc"),
-        )
+        .env("CC_x86_64_unknown_linux_musl", drivers.join(MUSL_CC))
         // Keep the executable path intact even when the cache directory contains spaces.
         .env("AR_x86_64_unknown_linux_musl", &zig)
         .env("ARFLAGS_x86_64_unknown_linux_musl", "ar")
         .env(
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-            root().join("xtask/zig/host-cc"),
+            drivers.join(HOST_CC),
         )
         .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
         // mimalloc prints __DATE__ and __TIME__. cc-rs tracks CFLAGS for warm builds.
