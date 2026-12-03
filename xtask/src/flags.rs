@@ -67,6 +67,8 @@ xflags::xflags! {
             required tag: String
             /// Publish the existing assets as the latest GitHub release for this tag.
             optional --publish
+            /// Rebuild from this checkout and compare the pin and archive with the published tag.
+            optional --reproduce
         }
         /// Fetch pinned contributor tools for offline use.
         cmd install-tools {}

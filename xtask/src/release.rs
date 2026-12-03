@@ -27,7 +27,10 @@ impl Release<'_> {
     }
 }
 
-pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
+pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
+    if publish && reproduce {
+        return Err("choose either --publish or --reproduce".into());
+    }
     if !tag.starts_with(|c: char| c.is_ascii_alphanumeric())
         || !tag
             .bytes()
@@ -70,12 +73,44 @@ pub(super) fn run(tag: &str, publish: bool) -> Result<()> {
         "making a directory in {} failed",
         output.display()
     ))?;
-    let built = package(staging.path(), &output, &release);
-    let cleaned = staging
+    package(staging.path(), &output, &release)?;
+    if reproduce {
+        compare_published(&output, staging.path(), &release)?;
+    }
+    Ok(staging
         .close()
-        .context("removing the staging directory failed");
-    built?;
-    Ok(cleaned?)
+        .context("removing the staging directory failed")?)
+}
+
+fn compare_published(rebuilt: &Path, published: &Path, release: &Release<'_>) -> Result<()> {
+    let mut download = program("gh", root());
+    download
+        .args([
+            "release",
+            "download",
+            release.tag,
+            "--pattern",
+            "pumpkinversion",
+            "--pattern",
+            &release.archive,
+            "--dir",
+        ])
+        .arg(published);
+    ran(&mut download, step(STEP_TIMEOUT))?;
+    for name in ["pumpkinversion", &release.archive] {
+        let expected = read_file(&published.join(name))?;
+        let actual = read_file(&rebuilt.join(name))?;
+        if actual != expected {
+            return Err(format!(
+                "{name} differs for tag {}: published SHA-256 {}, rebuilt SHA-256 {}",
+                release.tag,
+                tools::sha256(&expected),
+                tools::sha256(&actual),
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
@@ -89,29 +124,21 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         .context(format_args!("copying {} failed", license.display()))?;
     // Strip the Go debug sections shipped in Buildifier's upstream release.
     let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
-    let mut strip = program("strip", dir);
+    let libdir = tools::rustc(&["--print", "target-libdir"])?;
+    let tools_dir = Path::new(&libdir)
+        .parent()
+        .ok_or("rustc reported no tool directory")?;
+    let mut strip = program(tools_dir.join("bin/rust-objcopy"), dir);
     ran(
         strip.args(["--strip-debug", &buildifier]),
         step(STEP_TIMEOUT),
     )?;
 
-    let mut tar = program("tar", dir);
-    tar.args(["--create", "--file", archive, "--directory", "dist"])
-        .args([
-            "--sort=name",
-            "--mtime=@0",
-            "--owner=0",
-            "--group=0",
-            "--numeric-owner",
-        ])
-        .arg("--mode=u=rwX,go=rX")
-        .args(["--use-compress-program", "xz --threads=1"])
-        .args(["bin", "buildifier-LICENSE", "commit"]);
-    ran(&mut tar, step(STEP_TIMEOUT))?;
+    create_archive(&dist, &dir.join(archive))?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--xz",
         "--file",
@@ -140,6 +167,39 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         ))?;
     }
     Ok(())
+}
+
+fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
+    // build() sets the installed files' modes. Give the other members fixed modes as well.
+    for (name, mode) in [
+        ("bin", 0o755),
+        ("buildifier-LICENSE", 0o644),
+        ("commit", 0o644),
+    ] {
+        let path = dist.join(name);
+        fs::set_permissions(&path, Permissions::from_mode(mode)).context(path.display())?;
+    }
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dist)
+        .args(["--create", "--file"])
+        .arg(archive)
+        .args([
+            "--format=gnutar",
+            "--mtime=@0",
+            "--uid=0",
+            "--gid=0",
+            "--uname=",
+            "--gname=",
+        ])
+        .args(["--xz", "--options=xz:threads=1", "--no-recursion", "bin"]);
+    // Name order keeps the archive compact and puts pumpkin before its admin hard link.
+    let mut files = install::File::ALL;
+    files.sort_unstable_by_key(|file| file.name());
+    for file in files {
+        tar.arg(Path::new("bin").join(file.name()));
+    }
+    tar.args(["buildifier-LICENSE", "commit"]);
+    ran(&mut tar, step(STEP_TIMEOUT)).map(drop)
 }
 
 fn check(dir: &Path, commit: &str) -> Result<()> {
@@ -220,8 +280,8 @@ fn publish_assets(dir: &Path, release: &Release<'_>) -> Result<()> {
             format!("pumpkinversion differs from the pin for tag {tag} and {archive}").into(),
         );
     }
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--to-stdout",
         "--xz",

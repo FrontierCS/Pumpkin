@@ -38,9 +38,6 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MUSL: &str = "x86_64-unknown-linux-musl";
 
 fn main() -> ExitCode {
-    if let Some(failed) = tools::run_as_musl_cc() {
-        return failed;
-    }
     match try_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -51,6 +48,7 @@ fn main() -> ExitCode {
 }
 
 fn try_main() -> Result<()> {
+    tools::run_compiler_driver()?;
     let repo = Repo { root: root() };
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),
@@ -79,7 +77,7 @@ fn try_main() -> Result<()> {
             Ok(())
         }
         XtaskCmd::Build(args) => build(args.root, args.target.as_deref().unwrap_or(MUSL)),
-        XtaskCmd::Release(args) => release::run(&args.tag, args.publish),
+        XtaskCmd::Release(args) => release::run(&args.tag, args.publish, args.reproduce),
         XtaskCmd::InstallTools(_) => {
             tools::install()?;
             star::link().map(drop)
@@ -198,9 +196,8 @@ fn sandboxd() -> Result<PathBuf> {
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     let mut build = cargo(&["build", "--release", "--locked", "--package", package]);
     build.args(["--target", target]);
-    // ring needs a C compiler for the musl target.
     if target == MUSL {
-        tools::musl_cc(&mut build)?;
+        tools::musl_build(&mut build)?;
     }
     let artifacts = executables(build)?;
     let mut named = artifacts
