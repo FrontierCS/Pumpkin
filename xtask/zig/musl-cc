@@ -1,0 +1,3 @@
+#!/bin/sh
+# cc-rs may supply its own target. Zig uses the last one.
+exec "$PUMPKIN_ZIG" cc "$@" --target=x86_64-linux-musl -fno-sanitize=all

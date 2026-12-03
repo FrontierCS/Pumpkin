@@ -38,9 +38,6 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MUSL: &str = "x86_64-unknown-linux-musl";
 
 fn main() -> ExitCode {
-    if let Some(failed) = tools::run_as_musl_cc() {
-        return failed;
-    }
     match try_main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -198,9 +195,8 @@ fn sandboxd() -> Result<PathBuf> {
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     let mut build = cargo(&["build", "--release", "--locked", "--package", package]);
     build.args(["--target", target]);
-    // ring needs a C compiler for the musl target.
     if target == MUSL {
-        tools::musl_cc(&mut build)?;
+        tools::musl_build(&mut build)?;
     }
     let artifacts = executables(build)?;
     let mut named = artifacts

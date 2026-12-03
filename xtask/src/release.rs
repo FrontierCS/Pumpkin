@@ -89,29 +89,21 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         .context(format_args!("copying {} failed", license.display()))?;
     // Strip the Go debug sections shipped in Buildifier's upstream release.
     let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
-    let mut strip = program("strip", dir);
+    let libdir = tools::rustc(&["--print", "target-libdir"])?;
+    let tools_dir = Path::new(&libdir)
+        .parent()
+        .ok_or("rustc reported no tool directory")?;
+    let mut strip = program(tools_dir.join("bin/rust-objcopy"), dir);
     ran(
         strip.args(["--strip-debug", &buildifier]),
         step(STEP_TIMEOUT),
     )?;
 
-    let mut tar = program("tar", dir);
-    tar.args(["--create", "--file", archive, "--directory", "dist"])
-        .args([
-            "--sort=name",
-            "--mtime=@0",
-            "--owner=0",
-            "--group=0",
-            "--numeric-owner",
-        ])
-        .arg("--mode=u=rwX,go=rX")
-        .args(["--use-compress-program", "xz --threads=1"])
-        .args(["bin", "buildifier-LICENSE", "commit"]);
-    ran(&mut tar, step(STEP_TIMEOUT))?;
+    create_archive(&dist, &dir.join(archive))?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--xz",
         "--file",
@@ -130,7 +122,9 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         "making {} executable failed",
         launcher.display()
     ))?;
-    write(&dir.join("pumpkinversion"), release.pin(dir)?)?;
+    let pin = release.pin(dir)?;
+    print!("{pin}");
+    write(&dir.join("pumpkinversion"), pin)?;
     for name in ["pumpkin", "pumpkinversion", archive] {
         let (from, to) = (dir.join(name), output.join(name));
         fs::rename(&from, &to).context(format_args!(
@@ -140,6 +134,39 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         ))?;
     }
     Ok(())
+}
+
+fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
+    // build() sets the installed files' modes. Give the other members fixed modes as well.
+    for (name, mode) in [
+        ("bin", 0o755),
+        ("buildifier-LICENSE", 0o644),
+        ("commit", 0o644),
+    ] {
+        let path = dist.join(name);
+        fs::set_permissions(&path, Permissions::from_mode(mode)).context(path.display())?;
+    }
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dist)
+        .args(["--create", "--file"])
+        .arg(archive)
+        .args([
+            "--format=gnutar",
+            "--mtime=@0",
+            "--uid=0",
+            "--gid=0",
+            "--uname=",
+            "--gname=",
+        ])
+        .args(["--xz", "--options=xz:threads=1", "--no-recursion", "bin"]);
+    // Name order keeps the archive compact and puts pumpkin before its admin hard link.
+    let mut files = install::File::ALL;
+    files.sort_unstable_by_key(|file| file.name());
+    for file in files {
+        tar.arg(Path::new("bin").join(file.name()));
+    }
+    tar.args(["buildifier-LICENSE", "commit"]);
+    ran(&mut tar, step(STEP_TIMEOUT)).map(drop)
 }
 
 fn check(dir: &Path, commit: &str) -> Result<()> {
@@ -168,6 +195,8 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             }
             continue;
         }
+        let digest = tools::sha256(&read_file(&dir.join("bin").join(name))?);
+        println!("{digest}  bin/{name}");
         let mut described = program("file", dir);
         described
             .args(["--brief", &format!("bin/{name}")])
@@ -220,8 +249,8 @@ fn publish_assets(dir: &Path, release: &Release<'_>) -> Result<()> {
             format!("pumpkinversion differs from the pin for tag {tag} and {archive}").into(),
         );
     }
-    let mut tar = program("tar", dir);
-    tar.args([
+    let mut tar = tools::bsdtar()?;
+    tar.current_dir(dir).args([
         "--extract",
         "--to-stdout",
         "--xz",

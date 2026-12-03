@@ -8,9 +8,8 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, process};
 
@@ -37,6 +36,15 @@ pub(crate) struct Release {
     /// Path to the executable within an archive.
     member: Option<&'static str>,
 }
+
+/// Statically linked libarchive and liblzma. The SHA-256 is the GitHub release asset's digest.
+const BSDTAR: Release = Release {
+    name: "bsdtar",
+    version: "3.8.1-3",
+    url: "https://github.com/hermeticbuild/bsdtar-prebuilt/releases/download/v3.8.1-3/tar_linux_amd64",
+    sha256: "ae24dbc3ecf6ad628c2fdd205a52347fd4446589e750469766669e25cb80e22b",
+    member: None,
+};
 
 pub(crate) const BUILDIFIER: Release = Release {
     name: "buildifier",
@@ -111,7 +119,8 @@ const AWS_PROVIDER: Release = Release {
     member: Some("terraform-provider-aws_v6.72.0_x5"),
 };
 
-const RELEASES: [Release; 8] = [
+const RELEASES: [Release; 9] = [
+    BSDTAR,
     BUILDIFIER,
     NODE,
     PRETTIER,
@@ -122,24 +131,84 @@ const RELEASES: [Release; 8] = [
     AWS_PROVIDER,
 ];
 
-const MUSL_CC: &str = "x86_64-linux-musl-cc";
-
-/// Uses Zig for musl C compilation and leaves final linking to the host compiler.
-pub(crate) fn musl_cc(build: &mut Command) -> Result<()> {
+/// Uses the pinned Zig C compiler and Rust linker for the static release binaries.
+pub(crate) fn musl_build(build: &mut Command) -> Result<()> {
     let zig = fetched(ZIG)?;
-    let dir = target_dir()?.join("musl-cc");
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("making {} failed: {error}", dir.display()))?;
-    // cc-rs drops the `cc` argument of `zig cc` during flag and compiler-family checks.
-    let cc = dir.join(MUSL_CC);
-    let xtask = env::current_exe()
-        .map_err(|error| format!("finding xtask's own executable failed: {error}"))?;
-    replace(&cc, |made| symlink(&xtask, made))?;
-    replace(&dir.join("zig"), |made| symlink(&zig, made))?;
+    let target = target_dir()?;
+    musl_rustflags(build, &target)?;
     build
         .env("ZIG_LIB_DIR", zig.with_file_name("lib"))
-        .env("ZIG_GLOBAL_CACHE_DIR", dir.join("cache"))
-        .env("CC_x86_64_unknown_linux_musl", cc);
+        .env("ZIG_GLOBAL_CACHE_DIR", target.join("musl-cc/cache"))
+        .env("PUMPKIN_ZIG", &zig)
+        .env(
+            "CC_x86_64_unknown_linux_musl",
+            root().join("xtask/zig/musl-cc"),
+        )
+        // Keep the executable path intact even when the cache directory contains spaces.
+        .env("AR_x86_64_unknown_linux_musl", &zig)
+        .env("ARFLAGS_x86_64_unknown_linux_musl", "ar")
+        .env(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            root().join("xtask/zig/host-cc"),
+        )
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
+        // mimalloc prints __DATE__ and __TIME__. cc-rs tracks CFLAGS for warm builds.
+        .env(
+            "CFLAGS_x86_64_unknown_linux_musl",
+            "-Xclang -source-date-epoch -Xclang 0",
+        );
+    Ok(())
+}
+
+pub(crate) fn rustc(args: &[&str]) -> Result<String> {
+    let mut command = stdx::process::command("rustc", Environment::Inherited);
+    crate::read(command.current_dir(root()).args(args), STEP_TIMEOUT)
+}
+
+fn musl_rustflags(build: &mut Command, target: &Path) -> Result<()> {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
+        .ok_or("cannot locate Cargo's source cache: set CARGO_HOME")?;
+    let sysroot = rustc(&["--print", "sysroot"])?;
+    let version = rustc(&["--version", "--verbose"])?;
+    let hash = version
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+        .ok_or("rustc reported no commit hash")?;
+    // With rust-src installed rustc uses its local paths. Otherwise it uses /rustc/<hash>.
+    let sources = Path::new(&sysroot).join("lib/rustlib/src/rust");
+    let cargo_home = root().join(cargo_home);
+    let canonical_home = cargo_home
+        .canonicalize()
+        .map_err(|error| format!("resolving {} failed: {error}", cargo_home.display()))?;
+    build.env("CARGO_HOME", &canonical_home);
+    let rust_sources = format!("/rustc/{hash}");
+    let mut remaps = [
+        (root(), "."),
+        (&canonical_home, "/cargo"),
+        (target, "/target"),
+        (&sources, rust_sources.as_str()),
+    ];
+    // rustc applies the last matching rule. A cache may live inside the checkout.
+    remaps.sort_by_key(|(from, _)| from.components().count());
+    // An inherited RUSTFLAGS (even an empty one) takes precedence over target rustflags in
+    // Cargo config. Use Cargo's encoded form so static builds always get these exact flags.
+    let mut flags = Vec::new();
+    for (from, to) in remaps {
+        let path = from
+            .to_str()
+            .filter(|s| !s.contains('\x1f'))
+            .ok_or_else(|| {
+                format!(
+                    "cannot pass {} to Cargo: use a UTF-8 path without unit separators",
+                    from.display()
+                )
+            })?;
+        flags.push(format!("--remap-path-prefix={path}={to}"));
+    }
+    build.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
     Ok(())
 }
 
@@ -164,28 +233,6 @@ pub(crate) fn terraform_plugins() -> Result<PathBuf> {
     };
     replace(&dir.join("linux_amd64"), |made| symlink(entry, made))?;
     Ok(plugins)
-}
-
-/// Dispatches to Zig when invoked through the [`MUSL_CC`] symlink. Successful `exec` never returns.
-pub(crate) fn run_as_musl_cc() -> Option<ExitCode> {
-    let mut args = env::args_os();
-    let cc = PathBuf::from(args.next()?);
-    if cc.file_name()? != MUSL_CC {
-        return None;
-    }
-    let zig = cc.with_file_name("zig");
-    // Zig uses the last `--target`, overriding the Rust target spelling supplied by cc-rs.
-    let error = stdx::process::command(&zig, Environment::Inherited)
-        .arg("cc")
-        .args(args)
-        .args(["--target=x86_64-linux-musl", "-fno-sanitize=all"])
-        .exec();
-    eprintln!(
-        "xtask: running {} failed: {error}: remove the cache entry that it leads to, then run \
-         `cargo xtask install-tools` to fetch it again",
-        zig.display()
-    );
-    Some(ExitCode::FAILURE)
 }
 
 pub(crate) fn install() -> Result<()> {
@@ -358,6 +405,13 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex
 }
 
+pub(crate) fn bsdtar() -> Result<Command> {
+    Ok(stdx::process::command(
+        fetched(BSDTAR)?,
+        Environment::Only(&[]),
+    ))
+}
+
 /// Unpacks `archive` into `dir`, as a zip if its name ends in `.zip` and as a tar otherwise, then
 /// removes the archive.
 pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
@@ -367,7 +421,11 @@ pub(crate) fn unpack(archive: &Path, dir: &Path) -> Result<()> {
         unzip.arg("-q").arg(archive).arg("-d").arg(dir);
         unzip
     } else {
-        let mut tar = stdx::process::command("tar", Environment::Inherited);
+        let mut tar = if archive.extension() == Some(OsStr::new("xz")) {
+            bsdtar()?
+        } else {
+            stdx::process::command("tar", Environment::Inherited)
+        };
         tar.args(["--extract", "--file"])
             .arg(archive)
             .arg("--directory")
