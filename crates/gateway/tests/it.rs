@@ -28,6 +28,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, iter, panic};
 
 use expect_test::{Expect, expect};
+use gateway::meeting::Attach;
 use gateway::{
     Arrival, Dialer, GatewayAddress, IncomingModelRequest, IncomingOp, Listener, Process, Put,
     Registration, Sockets, Unattested, Unreached,
@@ -1931,6 +1932,29 @@ fn dials() {
             a certificate the dialer doesn't trust: Err("InvalidData: the gateway can't trust the sandbox's endpoint localhost:$PORT: the TLS handshake failed: invalid peer certificate: UnknownIssuer: expected TLS 1.3 from `localhost`, with a certificate trusted for it"); Err(InvalidData)
             stopped: Err("Other: the accept was stopped before the gateway reached the sandbox at localhost:$PORT: expected its sandboxd to listen there before the stop")"#]],
     );
+}
+
+#[test]
+fn attaches() {
+    let (grant, unattached) = Attach::issue().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = TcpStream::connect(address).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    let sandbox = thread::spawn(move || {
+        frame::write(&mut &peer, &json!(hello()), &[]).unwrap();
+        frame::read::<HelloReply>(&mut &peer)
+            .unwrap()
+            .map(|(answer, _)| answer)
+    });
+    let (sender, _) = mpsc::channel();
+    let session =
+        unattached
+            .at(client)
+            .accept((&Machine, hung()), None, false, sender, |a| a, || false);
+    let heard = sandbox.join().unwrap();
+    assert!(session.is_ok(), "{:?}", session.err());
+    assert_eq!(heard, Some(HelloReply::Accepted { grant: Some(grant) }));
 }
 
 fn untrusted() -> String {

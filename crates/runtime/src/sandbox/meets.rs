@@ -14,8 +14,8 @@ use std::{io, iter, panic, thread};
 use gateway::{Arrival, Dialer, Listener, Session, Sockets};
 use placement::{ByProvider, Placed, Placement};
 use provider::{
-    Admits, CompanionDial, Create, Created, Creator, ImageRef, ListenDials, Listened, Listens,
-    Provider, SandboxId,
+    Admits, AttachDial, Attached, CompanionDial, Create, Created, Creator, ImageRef, ListenDials,
+    Listened, Listens, Provider, SandboxId,
 };
 use schema::ir::{Companion, CompanionName, Container, Image, Name};
 use schema::sandbox::{OpPayloadLimit, PrivateDial, SocketDial};
@@ -40,6 +40,7 @@ pub(super) enum Meets<'p> {
         &'p Listener,
     ),
     Dials(&'p dyn Listens, &'p Dialer),
+    Attached(&'p dyn Creator<AttachDial, Attached>),
 }
 
 impl Meets<'_> {
@@ -75,6 +76,11 @@ impl Meets<'_> {
                     relay: _,
                 } = listens.create(create, dials)?;
                 Ok((created, unreached.at(main)))
+            }
+            Self::Attached(creator) => {
+                let (grant, unattached) = gateway::meeting::Attach::issue().map_err(issued)?;
+                let attached = creator.create(create, AttachDial { grant })?;
+                Ok((attached.created, unattached.at(attached.stream)))
             }
         }
     }
@@ -179,7 +185,9 @@ pub(crate) fn listening<'p>(
         let provider: &'p dyn Provider = *providers.get(on);
         let listens = match provider.meeting() {
             provider::Meeting::Listen(listens) => listens,
-            provider::Meeting::Local(_) | provider::Meeting::Private(_) => {
+            provider::Meeting::Local(_)
+            | provider::Meeting::Private(_)
+            | provider::Meeting::Attach(_) => {
                 return Err(format!(
                     "provider `{on}`'s class `{class}` holds companions, and its sandboxes don't \
                      listen: expected only a provider whose sandboxes listen to offer companions"

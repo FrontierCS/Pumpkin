@@ -3,7 +3,7 @@
 Pumpkin provides abstraction and orchestration for workflows of agents: one or more commands, such as AI coding agents, each in its own sandbox.
 
 - **Abstraction.** You declare a workflow in [Starlark](docs/language.md): its agents, the functions you grant each, the models each may use, and a final call that returns the run's result.
-- **Orchestration.** Pumpkin runs each sandbox through a [provider](docs/providers.md): Docker, EC2, or [Modal](https://modal.com). It checks each call against its grant, refuses model requests outside a route or once their budget is spent, and ends the agents' work at the workflow's deadline.
+- **Orchestration.** Pumpkin runs each sandbox through a [provider](docs/providers.md): Docker, EC2, [Modal](https://modal.com), or [Rayrun](https://rayrunos.com). It checks each call against its grant, refuses model requests outside a route or once their budget is spent, and ends the agents' work at the workflow's deadline.
 - **Isolation.** Pumpkin gives no sandbox a model provider key or a way to alter the run's record: its model requests go through Pumpkin. Each provider confines its sandboxes' network, and its section of the providers guide says what they can still reach.
 
 ![pumpkin evaluates a task's sources to the workflow IR and builds its images. The driver, one process for each run, has a provider create a sandbox for each instance of a role. It writes the record, which no sandbox can alter and which pumpkin wait, ls, and view read.](docs/figures/overview.svg)

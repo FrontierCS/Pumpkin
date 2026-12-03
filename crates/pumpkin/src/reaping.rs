@@ -9,6 +9,7 @@ use ec2::Ec2;
 use engine::ContextName;
 use modal::Modal;
 use provider::{SandboxId, Sweep};
+use rayrun::Rayrun;
 use runtime::{Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
@@ -515,6 +516,9 @@ impl Reaching {
                     Modal::reach(settings, config, &helper, &Workspace::find()?.modal())
                 })
                 .map(|reached| Box::new(reached) as _),
+            Some(config::Kind::Rayrun(settings)) => {
+                Rayrun::reach(settings).map(|reached| Box::new(reached) as _)
+            }
         };
         self.reached.insert(reachable.clone(), reached);
         Ok(Ok(reachable))

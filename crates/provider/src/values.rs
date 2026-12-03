@@ -2,11 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::TcpStream;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schema::ir::{AssetPath, CompanionName, Name, Sha256Digest, User};
-use schema::sandbox::{Endpoint, Listening, Relayed};
+use schema::sandbox::{Endpoint, Listening, RegistrationGrant, Relayed};
 use schema::workflow::{Class, Resources};
 use serde::Serialize;
 use serde_json::Value;
@@ -236,6 +237,21 @@ pub struct Created {
     /// The steps of the create that the provider timed, for the run's record alone. A provider
     /// that times none gives none.
     pub phases: Vec<Phase>,
+}
+
+/// What a create of an attaching sandbox is given: the grant that its `sandboxd` is given as
+/// `SANDBOXD_GRANT`, and that the gateway answers the sandbox's hello with.
+#[derive(Debug)]
+pub struct AttachDial {
+    pub grant: RegistrationGrant,
+}
+
+/// What the create returns: the sandbox, and a stream connected to its `sandboxd`, on which the
+/// gateway carries the session.
+#[derive(Debug)]
+pub struct Attached {
+    pub created: Created,
+    pub stream: TcpStream,
 }
 
 /// What the containers of a sandbox that listens are given to meet the gateway by
