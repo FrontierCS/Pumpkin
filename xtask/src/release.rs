@@ -110,10 +110,6 @@ fn compare_published(rebuilt: &Path, published: &Path, release: &Release<'_>) ->
             .into());
         }
     }
-    println!(
-        "Reproduced the published pin and archive for {}",
-        release.tag
-    );
     Ok(())
 }
 
@@ -161,9 +157,7 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
         "making {} executable failed",
         launcher.display()
     ))?;
-    let pin = release.pin(dir)?;
-    print!("{pin}");
-    write(&dir.join("pumpkinversion"), pin)?;
+    write(&dir.join("pumpkinversion"), release.pin(dir)?)?;
     for name in ["pumpkin", "pumpkinversion", archive] {
         let (from, to) = (dir.join(name), output.join(name));
         fs::rename(&from, &to).context(format_args!(
@@ -234,8 +228,6 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             }
             continue;
         }
-        let digest = tools::sha256(&read_file(&dir.join("bin").join(name))?);
-        println!("{digest}  bin/{name}");
         let mut described = program("file", dir);
         described
             .args(["--brief", &format!("bin/{name}")])
