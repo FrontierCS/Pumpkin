@@ -39,17 +39,8 @@ jobs:
           path: rebuild
           persist-credentials: false
 
-      - name: Rebuild the tag
-        working-directory: rebuild
-        run: cargo xtask release "$TAG"
-
-      - name: Compare the published pin and archive with the rebuild
+      - name: Reproduce the published release
         working-directory: rebuild
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          assets="target/release-assets/$TAG"
-          archive="pumpkin-$TAG-x86_64-unknown-linux-musl.tar.xz"
-          gh release download "$TAG" --pattern pumpkinversion --pattern "$archive" --dir "$RUNNER_TEMP"
-          diff --unified "$RUNNER_TEMP/pumpkinversion" "$assets/pumpkinversion"
-          cmp "$RUNNER_TEMP/$archive" "$assets/$archive"
+        run: cargo xtask release "$TAG" --reproduce
