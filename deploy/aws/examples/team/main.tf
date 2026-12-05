@@ -1,7 +1,4 @@
-# A team's root, which calls the module. The module's README.md says how to use it. `cargo xtask
-# ci` validates this root against the module beside it, as the GitHub runner module validates its
-# examples
-# (https://github.com/github-aws-runners/terraform-aws-github-runner/blob/f975153d6749b2ea2ddebc8d8cf5911196a1973a/.github/workflows/terraform.yml#L281-L318).
+# A team's root that calls the module (README.md). `cargo xtask ci` validates it.
 
 terraform {
   required_version = ">= 1.15.9"
@@ -17,16 +14,14 @@ locals {
 
 provider "aws" {
   region = "us-west-1"
-  # Every resource names its team, so that teams' envelopes in one account stay apart.
+  # Keeps teams' envelopes in one account apart.
   default_tags {
     tags = { "pumpkin:envelope" = local.name }
   }
 }
 
 module "pumpkin" {
-  # A team's own root gives the module's source at a release's tag, as Vault's examples do
-  # (https://github.com/hashicorp/terraform-aws-vault/blob/96afcb4ad7166182ef33398d54db5eaa9d1f79c3/examples/vault-cluster-private/main.tf#L18-L19):
-  # "git::https://github.com/FrontierCS/Pumpkin.git//deploy/aws?ref=<tag>".
+  # In a team's root: "git::https://github.com/FrontierCS/Pumpkin.git//deploy/aws?ref=<tag>".
   source = "../.."
 
   name             = local.name
@@ -40,10 +35,7 @@ module "pumpkin" {
   }
   pumpkin_release = var.pumpkin_release
 
-  # The team's classes of sandbox, under names of its choosing: here 8 CPUs with 16 GiB, and 8 CPUs
-  # with 64 GiB (both AMD EPYC 7R13). The CPU flags are as `/proc/cpuinfo` shows them on the
-  # instance type. A class with `usd_per_hour` is counted in the costs that `ls` and a run's
-  # summary show.
+  # Named by the team. `usd_per_hour` adds the class to the costs that `ls` shows.
   classes = {
     compute = {
       instance_type = "c6a.2xlarge"

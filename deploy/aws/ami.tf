@@ -1,9 +1,5 @@
-# The AMI that the sandboxes boot, baked once by EC2 Image Builder: Amazon Linux 2023 at a named
-# release, with Docker, ECR's credential helper and nftables, which each sandbox's boot runs. The
-# AMI installs the helper without configuring it. Each boot's user data configures it. AL2023's
-# package repositories are fixed to the release of the AMI that they run on, so the release pins
-# the version of every package installed here. A change to `packages` or `release` also bumps
-# `version`, which names the component and the recipe, and bakes a new AMI.
+# The sandboxes' AMI. The AL2023 release pins every package's version. Bump `version`, which names
+# the component and recipe, with any change to `packages` or `release`; that bakes a new AMI.
 locals {
   ami_build = {
     release  = "2023.12.20261102.0"
@@ -48,8 +44,6 @@ resource "aws_imagebuilder_image_recipe" "pumpkin" {
   }
 }
 
-# The build instance: Image Builder drives it through SSM, and it reaches the release's
-# repositories over HTTPS, as a sandbox reaches ECR.
 resource "aws_iam_role" "image_builder" {
   name               = "${local.prefix}-image-builder"
   description        = "Pumpkin's AMI build instance"
@@ -76,19 +70,18 @@ resource "aws_imagebuilder_infrastructure_configuration" "pumpkin" {
   security_group_ids            = [aws_security_group.sandbox.id]
   terminate_instance_on_failure = true
 
-  # Tokens required, within one hop, as Image Builder's security best practices ask.
   instance_metadata_options {
     http_tokens                 = "required"
     http_put_response_hop_limit = 1
   }
 }
 
-# A new image leaves the old AMI registered, as README.md's teardown says.
+# A new image leaves the old AMI registered (README.md, teardown).
 resource "aws_imagebuilder_image" "pumpkin" {
   image_recipe_arn                 = aws_imagebuilder_image_recipe.pumpkin.arn
   infrastructure_configuration_arn = aws_imagebuilder_infrastructure_configuration.pumpkin.arn
 
-  # The recipe has no test component, so a test phase would only boot the AMI once more.
+  # No test component, so a test phase would only boot it again.
   image_tests_configuration {
     image_tests_enabled = false
   }

@@ -1,6 +1,5 @@
-# The EC2 envelope that the `ec2` provider's module doc, "The envelope", relies on.
+# The EC2 envelope that the `ec2` provider's module doc describes.
 
-# A sandbox's instance pulls its role's image and the `sandboxd` image, and may do nothing else.
 resource "aws_iam_role" "sandbox" {
   name               = "${local.prefix}-sandbox"
   description        = "Pumpkin sandbox instances: pull their images"
@@ -21,7 +20,6 @@ resource "aws_iam_instance_profile" "sandbox" {
   role = aws_iam_role.sandbox.name
 }
 
-# Each class's instance type, for the CPUs and memory that the settings state.
 data "aws_ec2_instance_type" "class" {
   for_each = var.classes
 
@@ -40,7 +38,7 @@ resource "aws_launch_template" "class" {
     arn = aws_iam_instance_profile.sandbox.arn
   }
 
-  # A public address, through which pulls reach ECR over the internet gateway.
+  # Pulls reach ECR through the internet gateway.
   network_interfaces {
     device_index                = 0
     subnet_id                   = var.subnet_id
@@ -55,13 +53,14 @@ resource "aws_launch_template" "class" {
     ebs {
       volume_size           = var.root_volume_gib
       volume_type           = "gp3"
+      throughput            = each.value.root_volume_throughput
+      iops                  = each.value.root_volume_iops
       encrypted             = true
       delete_on_termination = true
     }
   }
 
-  # `sandboxd` is built for x86-64 alone, and EC2 serves the latest serial console, which a
-  # sandbox's console reads, only on the Nitro System, its bare metal types included.
+  # `sandboxd` is x86-64 only, and the serial console that `pumpkin` reads needs Nitro.
   lifecycle {
     precondition {
       condition = alltrue([
@@ -73,8 +72,7 @@ resource "aws_launch_template" "class" {
   }
 }
 
-# The timer outside each instance's guest: one-shot schedules in this group terminate an instance
-# at its run's hard end, with the role below.
+# One-shot schedules here terminate each instance at its run's hard end, from outside the guest.
 resource "aws_scheduler_schedule_group" "timer" {
   name = local.prefix
 }
@@ -82,7 +80,7 @@ resource "aws_scheduler_schedule_group" "timer" {
 resource "aws_iam_role" "timer" {
   name        = "${local.prefix}-timer"
   description = "Pumpkin's timer: terminate a sandbox instance at its run's hard end"
-  # Scheduler assumes it only for this group's schedules, as its confused deputy guide asks.
+  # Only for this group's schedules, against the confused deputy problem.
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
