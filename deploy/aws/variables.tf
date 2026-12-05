@@ -29,24 +29,30 @@ variable "modal_workspaces" {
   }
 }
 
-# The classes of sandbox: the instance type of each, and the CPU flags and model it offers a role,
-# as `/proc/cpuinfo` names them. The flags are the x86-64 levels the instance's CPU meets (v2:
-# cx16 to ssse3, v3: abm to xsave, v4: the avx512 ones), which the tasks' needs name. A class's
-# `usd_per_hour` is what its instance type costs an hour in the region, as AWS's pricing page
-# gives it.
+# `cpu_features` are the `/proc/cpuinfo` flags of the x86-64 levels the CPU meets (v2: cx16 to
+# ssse3, v3: abm to xsave, v4: avx512*), which the tasks' needs name. Raise a class's root volume
+# throughput and IOPS when its roles pull images of many GB: a pull is bound by the volume, not
+# the network. gp3 allows at most 0.25 MiB/s per IOPS.
 variable "classes" {
-  description = "The classes of sandbox, by name: each one's instance type, CPU flags and, for roles that require it alone, CPU model; and, if given, what an instance costs an hour, in US dollars."
+  description = "The classes of sandbox, by name: instance type, CPU flags, optional CPU model, optional price per hour in USD, and optional root volume throughput (MiB/s) and IOPS, which default to gp3's baseline of 125 and 3000."
   type = map(object({
-    instance_type = string
-    cpu_features  = set(string)
-    cpu_model     = optional(string)
-    usd_per_hour  = optional(number)
+    instance_type          = string
+    cpu_features           = set(string)
+    cpu_model              = optional(string)
+    usd_per_hour           = optional(number)
+    root_volume_throughput = optional(number, 125)
+    root_volume_iops       = optional(number, 3000)
   }))
 
   # Each name is a bare TOML key of the settings and a Pumpkin name.
   validation {
     condition     = alltrue([for name in keys(var.classes) : can(regex("^[a-z][a-z0-9_-]{0,63}$", name))])
     error_message = "A class's name is not 1 to 64 of a-z, 0-9, `_` and `-`, starting with a letter: give one such as `compute_60`."
+  }
+
+  validation {
+    condition     = alltrue([for class in values(var.classes) : class.root_volume_throughput >= 125 && class.root_volume_iops >= 3000 && class.root_volume_throughput * 4 <= class.root_volume_iops])
+    error_message = "A class's root volume needs at least 125 MiB/s and 3000 IOPS, and at most 0.25 MiB/s per IOPS: for 1000 MiB/s, give at least 4000 IOPS."
   }
 }
 

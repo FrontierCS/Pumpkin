@@ -55,6 +55,8 @@ resource "aws_launch_template" "class" {
     ebs {
       volume_size           = var.root_volume_gib
       volume_type           = "gp3"
+      throughput            = each.value.root_volume_throughput
+      iops                  = each.value.root_volume_iops
       encrypted             = true
       delete_on_termination = true
     }
