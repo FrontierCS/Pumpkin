@@ -67,13 +67,12 @@ impl TryFrom<PathBuf> for ConfigFile {
 pub(crate) enum Request<'a> {
     /// Reaches the workspace that the profile names.
     Ready,
-    /// Imports the image at each of `references`, a reference by digest, which Modal pulls with
-    /// the AWS role `role_arn` in `region`, in one call. With `sandboxd`, it builds that into
-    /// each. Answers their ids, in the order of `references`.
+    /// Imports the image at each of `references`, a reference by digest, using the named Modal
+    /// secret when given. With `sandboxd`, it builds that into each. Answers their ids, in the
+    /// order of `references`.
     Import {
         references: Vec<&'a str>,
-        role_arn: &'a str,
-        region: &'a str,
+        secret: Option<&'a str>,
         sandboxd: Option<Sandboxd<'a>>,
     },
     /// Creates a sandbox, and answers its id, its tunnels and the phases of the create that it

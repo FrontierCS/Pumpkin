@@ -28,8 +28,8 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use aws::iam::Filling;
-use aws::{Cli, ParameterArn, Problem, Region};
+use aws::iam::{Allow, Filling};
+use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 
@@ -61,7 +61,15 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
     filling.set(&iam::SETTINGS, settings.as_str().to_owned());
     let Read { config, deployment } = read(&cli, settings, &mut found.problems);
     let mut controller = None;
-    if let Some(Deployment { name, members }) = deployment {
+    if let Some(Deployment {
+        name,
+        members,
+        modal_pull_role,
+    }) = deployment
+    {
+        if let Some(role) = modal_pull_role {
+            filling.set(&iam::MODAL_PULL_ROLE, role.as_str().to_owned());
+        }
         match members {
             Source::Parameter(members) => {
                 self::members(&members, &name, &mut found.problems);
@@ -78,15 +86,12 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
         }
         controller = self::controller(&cli, settings.region(), &name, &mut found);
     }
-    // The controller's jobs make the Modal provider's calls only if the settings name one.
-    let runs_modal = (config.iter().flat_map(|config| config.providers.by_name()))
-        .any(|(_, kind)| matches!(kind, Kind::Modal(_)));
     let mut principals = Vec::new();
     if let Some(Controller { id, role }) = controller {
         let arn = filling.arn("ec2", &format!("instance/{id}"));
         filling.set(&iam::CONTROLLER, arn);
-        principals
-            .extend(role.map(|role| (Principal::Controller, role, iam::controller(runs_modal))));
+        let allows = controller_allows(config.as_ref());
+        principals.extend(role.map(|role| (Principal::Controller, role, allows)));
     }
     if let Some(config) = &config {
         providers(config, &mut filling, &mut found.problems);
@@ -95,7 +100,7 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
     let roles = [
         (Principal::Timer, &ec2::iam::TIMER_ROLE),
         (Principal::Sandbox, &ec2::iam::SANDBOX_ROLE),
-        (Principal::ModalPull, &modal::iam::PULL_ROLE),
+        (Principal::ModalPull, &iam::MODAL_PULL_ROLE),
     ];
     for (principal, role) in roles {
         let arn = filling.get(role).map(str::to_owned);
@@ -116,14 +121,51 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
     })
 }
 
+/// What IAM must allow the controller's role: Modal's ECR repository only if `config` names a
+/// Modal provider backed by ECR, and the ECR build cache repository only if an ECR registry
+/// declares `cache`.
+fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
+    let mut providers = config.iter().flat_map(|config| config.providers.by_name());
+    let (mut runs_modal, mut uses_cache) = (false, false);
+    for (_, kind) in &mut providers {
+        match kind {
+            Kind::Ec2 { registry, .. } => {
+                uses_cache |=
+                    registry.cache.is_some() && EcrHost::parse(registry.address.host()).is_some();
+            }
+            Kind::Modal { registry, .. } if EcrHost::parse(registry.address.host()).is_some() => {
+                runs_modal = true;
+                uses_cache |= registry.cache.is_some();
+            }
+            Kind::Modal { .. } | Kind::Docker(_) => {}
+        }
+    }
+    iam::controller(runs_modal, uses_cache)
+}
+
 /// Fills in `filling` the placeholders of the policies of the providers of `config`, each problem
 /// of a read in `problems`.
 fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>) {
     for (name, kind) in config.providers.by_name() {
         let found = match kind {
-            Kind::Ec2(settings) => ec2::envelope::fill(settings, filling),
-            Kind::Modal(settings) => {
-                modal::envelope::fill(settings, filling);
+            Kind::Ec2 { settings, registry } => {
+                if let Some(cache) = &registry.cache
+                    && let Some(ecr) = EcrHost::parse(registry.address.host())
+                {
+                    filling.set(&iam::CACHE_REPOSITORY, ecr.repository_arn(cache.as_str()));
+                }
+                ec2::envelope::fill(settings, registry, filling)
+            }
+            Kind::Modal { settings, registry } => {
+                if let Some(ecr) = EcrHost::parse(registry.address.host()) {
+                    filling.set(
+                        &iam::MODAL_REPOSITORY,
+                        ecr.repository_arn(settings.images().repository.as_str()),
+                    );
+                    if let Some(cache) = &registry.cache {
+                        filling.set(&iam::CACHE_REPOSITORY, ecr.repository_arn(cache.as_str()));
+                    }
+                }
                 Vec::new()
             }
             Kind::Docker(_) => Vec::new(),

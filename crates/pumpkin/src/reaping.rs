@@ -506,10 +506,10 @@ impl Reaching {
                     path.display()
                 ));
             }
-            Some(config::Kind::Ec2(settings)) => {
+            Some(config::Kind::Ec2 { settings, .. }) => {
                 Ec2::reach(settings).map(|reached| Box::new(reached) as _)
             }
-            Some(config::Kind::Modal(settings)) => (modal_helper())
+            Some(config::Kind::Modal { settings, .. }) => (modal_helper())
                 .and_then(|helper| {
                     let config = self.modal_config.as_deref();
                     Modal::reach(settings, config, &helper, &Workspace::find()?.modal())

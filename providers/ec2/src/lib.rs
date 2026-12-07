@@ -24,9 +24,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
-use aws::{Bound, Cli, Region, Repository, RepositoryName, RoleArn};
+use aws::{Bound, Cli, Region, RoleArn};
 use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
-use engine::{Platform, Pusher};
+use engine::{Platform, Pusher, Registry, RepositoryName};
 use identity::Documents;
 use provider::{
     Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
@@ -38,7 +38,7 @@ use schema::workflow::{Class, Offers, UsdPerHour};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::iam::{CALLS, ECR};
+use crate::iam::CALLS;
 
 pub mod envelope;
 pub mod iam;
@@ -62,7 +62,7 @@ const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 ///
 /// ```toml
 /// region = "us-west-1"
-/// repositories = { roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
+/// images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
 /// timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
 /// classes.cpu = { template = "lt-0123456789abcdef0", version = 1, vcpus = 8, memory_mib = 8192 }
 /// ```
@@ -73,8 +73,20 @@ pub struct Settings {
     /// The region of the envelope, which every call to AWS names.
     region: Region,
     classes: BTreeMap<Name, InstanceClass>,
-    repositories: Repositories<RepositoryName>,
+    images: Images,
     timer: Timer,
+}
+
+/// The registry and repositories holding role and `sandboxd` images.
+// Without `deny_unknown_fields`, as `Settings`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Images {
+    /// The name of the registry in `[registries.<name>]`.
+    pub registry: Name,
+    /// The roles' images.
+    pub roles: RepositoryName,
+    /// The images that each hold a static `sandboxd`.
+    pub sandboxd: RepositoryName,
 }
 
 pub const POLICY: placement::Policy = placement::Policy {
@@ -86,6 +98,10 @@ pub const POLICY: placement::Policy = placement::Policy {
 };
 
 impl Settings {
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
     /// The classes of sandbox that the envelope offers, by name, which [`Provider::ready`] gives
     /// once [`Ec2::connect`] has reached it.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
@@ -143,16 +159,6 @@ impl TryFrom<String> for GroupName {
         }
         Ok(Self(name))
     }
-}
-
-/// The envelope's image repositories, one for each kind of image a sandbox pulls, each as a `T`.
-// Without `deny_unknown_fields`, as `Settings`.
-#[derive(Debug, Deserialize)]
-struct Repositories<T> {
-    /// The roles' images.
-    roles: T,
-    /// The images that each hold a static `sandboxd`.
-    sandboxd: T,
 }
 
 /// An instance class, as the envelope made it: its launch template, at the version that each
@@ -280,7 +286,8 @@ pub struct Ec2<'e> {
     reached: Reached,
     pusher: Pusher<'e>,
     classes: BTreeMap<Name, InstanceClass>,
-    repositories: Repositories<Repository>,
+    registry: Registry,
+    images: Images,
     /// The timer's role, which each instance's schedule runs with.
     timer_role: RoleArn,
     ready: Ready,
@@ -290,31 +297,33 @@ pub struct Ec2<'e> {
 }
 
 impl<'e> Ec2<'e> {
-    /// Reaches the envelope that `settings` name, with `pusher`, the Docker engine that the
-    /// provider publishes from, once AWS answers to the command line's credentials and describes
-    /// the repositories. It writes in `dir`,
-    /// made once a launch needs it, each launch's user data, while `aws` reads it. It fails if AWS
-    /// describes no repository that the settings name, or the region is one that the provider
-    /// holds no key of AWS's for.
-    pub fn connect(settings: &Settings, pusher: Pusher<'e>, dir: &Path) -> Result<Self, String> {
+    /// Reaches the envelope that `settings` name, with `registry` and `pusher`, once AWS answers
+    /// to the command line's credentials and both repositories are reachable in `registry`.
+    pub fn connect(
+        settings: &Settings,
+        registry: Registry,
+        pusher: Pusher<'e>,
+        dir: &Path,
+    ) -> Result<Self, String> {
         let Settings {
             region,
             classes,
-            repositories,
+            images,
             timer,
         } = settings;
         let cli = Cli::connect(region.clone())?;
         let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Call)?;
         // The instances are launched in the caller's account, which their documents name.
         let documents = Documents::of_region(region.as_str(), account.clone())?;
-        let repositories = described_repositories(&cli, repositories)?;
+        registry.check_repository(&images.roles)?;
+        registry.check_repository(&images.sandboxd)?;
         let Timer { group, role_arn } = timer.clone();
         let report = json!({
             "account": account,
             "caller": arn,
             "repositories": {
-                "roles": repositories.roles.uri(),
-                "sandboxd": repositories.sandboxd.uri(),
+                "roles": format!("{}/{}", registry.address(), images.roles),
+                "sandboxd": format!("{}/{}", registry.address(), images.sandboxd),
             },
             "timer": { "group": group.0, "role_arn": role_arn },
         });
@@ -322,7 +331,8 @@ impl<'e> Ec2<'e> {
             reached: Reached { cli, group },
             pusher,
             classes: classes.clone(),
-            repositories,
+            registry,
+            images: images.clone(),
             timer_role: role_arn,
             ready: Ready {
                 report,
@@ -376,9 +386,6 @@ impl Provider for Ec2<'_> {
         Ok(Reservation::new(()))
     }
 
-    /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: the engine must have it,
-    /// as the digest of a manifest for the instances' platform, which is checked before any call
-    /// to AWS; and it is named as it is in the roles' repository ([`aws::Repository::reference`]).
     fn publish_image(
         &self,
         image: &Image,
@@ -387,15 +394,16 @@ impl Provider for Ec2<'_> {
         // The instances', whose AMIs are all for `sandboxd`'s architecture, as the envelope has it.
         let runs = "the envelope's instances run";
         (self.pusher.engine()).check_platform(image, &Platform::sandboxd(), runs, interrupted)?;
-        let (cli, repository) = (&self.reached.cli, &self.repositories.roles);
-        cli.publish(&self.pusher, repository, &[image], interrupted)?;
-        Ok(ImageRef::from(repository.reference(image)))
+        let reference = engine::registry::publish(
+            &self.registry,
+            &self.pusher,
+            &self.images.roles,
+            image,
+            interrupted,
+        )?;
+        Ok(ImageRef::from(reference))
     }
 
-    /// Publishes the static `sandboxd` at `path`, as [`Provider::publish_sandboxd`] asks, with
-    /// the static `ec2-boot` beside it, as `cargo xtask sandboxd` builds them: in the image that
-    /// the engine loads ([`engine::Engine::load_sandboxd`]), which the same pair always gives,
-    /// named as it is in `sandboxd`'s repository ([`aws::Repository::reference`]).
     fn publish_sandboxd(
         &self,
         path: &Path,
@@ -404,9 +412,14 @@ impl Provider for Ec2<'_> {
         let boot = path.with_file_name("ec2-boot");
         let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
         let image = self.pusher.engine().load_sandboxd(&binaries, interrupted)?;
-        let (cli, repository) = (&self.reached.cli, &self.repositories.sandboxd);
-        cli.publish(&self.pusher, repository, &[&image], interrupted)?;
-        Ok(SandboxdRef::from(repository.reference(&image)))
+        let reference = engine::registry::publish(
+            &self.registry,
+            &self.pusher,
+            &self.images.sandboxd,
+            &image,
+            interrupted,
+        )?;
+        Ok(SandboxdRef::from(reference))
     }
 
     // An instance reaches the gateway's host only on the envelope's network.
@@ -436,16 +449,4 @@ impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
 struct Identity {
     account: String,
     arn: String,
-}
-
-fn described_repositories(
-    cli: &Cli,
-    repositories: &Repositories<RepositoryName>,
-) -> Result<Repositories<Repository>, String> {
-    let Repositories { roles, sandboxd } = repositories;
-    let [roles, sandboxd] = cli.repositories(&ECR, [roles, sandboxd])?;
-    Ok(Repositories {
-        roles: roles?,
-        sandboxd: sandboxd?,
-    })
 }

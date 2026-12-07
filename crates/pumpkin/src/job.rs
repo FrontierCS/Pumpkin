@@ -19,7 +19,7 @@
 //! job holds (`HELD`): what a job holds goes with it, however it ends. This module reads these for
 //! the prune, and `retention` decides which of them it removes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -419,9 +419,38 @@ fn take_modal(
         .get_mut("providers")
         .and_then(toml::Value::as_table_mut);
     let Some(sent) = sent else {
+        let mut removed_registries = BTreeSet::new();
+        let mut kept_registries = BTreeSet::new();
         if let Some(providers) = providers {
-            providers
-                .retain(|_, kinds| kinds.get("modal").and_then(toml::Value::as_table).is_none());
+            providers.retain(|_, kinds| {
+                let is_modal = kinds.get("modal").and_then(toml::Value::as_table).is_some();
+                if let Some(table) = kinds.as_table() {
+                    for provider in table.values() {
+                        if let Some(reg) = provider
+                            .get("images")
+                            .and_then(|images| images.get("registry"))
+                            .and_then(toml::Value::as_str)
+                        {
+                            if is_modal {
+                                removed_registries.insert(reg.to_owned());
+                            } else {
+                                kept_registries.insert(reg.to_owned());
+                            }
+                        }
+                    }
+                }
+                !is_modal
+            });
+        }
+        if let Some(registries) = tables
+            .get_mut("registries")
+            .and_then(toml::Value::as_table_mut)
+        {
+            for reg in removed_registries {
+                if !kept_registries.contains(&reg) {
+                    registries.remove(&reg);
+                }
+            }
         }
         return Ok(());
     };

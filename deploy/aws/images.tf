@@ -1,29 +1,41 @@
-# Images are tagged by digest, so tags never move. A destroy deletes the images too.
+# Images are tagged by digest, so tags never move. Only the controller accesses `cache`.
 resource "aws_ecr_repository" "images" {
-  for_each = toset(["roles", "sandboxd"])
+  for_each = toset(["roles", "sandboxd", "cache"])
 
   name                 = "${local.prefix}/${each.key}"
   image_tag_mutability = "IMMUTABLE"
   force_delete         = true
 }
 
-# Pumpkin pushes only tagged images, so this removes only strays.
 resource "aws_ecr_lifecycle_policy" "images" {
   for_each = aws_ecr_repository.images
 
   repository = each.value.name
   policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Expire untagged images 14 days after their push"
-      selection = {
-        tagStatus   = "untagged"
-        countType   = "sinceImagePushed"
-        countUnit   = "days"
-        countNumber = 14
-      }
-      action = { type = "expire" }
-    }]
+    rules = concat(
+      [{
+        rulePriority = 1
+        description  = "Expire untagged images after push"
+        selection = {
+          tagStatus   = "untagged"
+          countType   = "sinceImagePushed"
+          countUnit   = "days"
+          countNumber = each.key != "sandboxd" && var.image_retention_days != null ? min(14, var.image_retention_days) : 14
+        }
+        action = { type = "expire" }
+      }],
+      each.key != "sandboxd" && var.image_retention_days != null ? [{
+        rulePriority = 2
+        description  = "Expire images ${var.image_retention_days} days after their push"
+        selection = {
+          tagStatus   = "any"
+          countType   = "sinceImagePushed"
+          countUnit   = "days"
+          countNumber = var.image_retention_days
+        }
+        action = { type = "expire" }
+      }] : [],
+    )
   })
 }
 

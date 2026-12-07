@@ -1,6 +1,5 @@
-//! AWS's command line, `aws`, as Pumpkin's providers run it ([`Cli`]), with ECR's repositories
-//! on it, the IAM roles that providers name in their settings ([`RoleArn`]), SSM's parameters
-//! ([`ParameterArn`]), and EC2's instance metadata ([`imds`]).
+//! AWS's command line, `aws`, as Pumpkin runs it ([`Cli`]), parsed AWS identifiers, and EC2's
+//! instance metadata ([`imds`]).
 //!
 //! `Cli` runs only a declared [`Call`], which states what IAM must allow of it. So a principal's
 //! policy is what its code's calls state ([`iam::policy`]).
@@ -14,15 +13,13 @@ use std::fmt;
 use std::process::Command;
 use std::time::Duration;
 
-use engine::{Login, MANIFEST_TYPES, Pusher};
 pub use problem::Problem;
-use schema::ir::Image;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use stdx::Deadline;
 use stdx::process::{self, Echo, Environment, Failure, Run};
-use stdx::{Context as _, Deadline, WaitError};
 
-use crate::iam::{Call, Ecr};
+use crate::iam::Call;
 
 pub mod iam;
 pub mod imds;
@@ -55,19 +52,8 @@ const CALL_ENVIRONMENT: Environment = Environment::Only(&[
     "AWS_SHARED_CREDENTIALS_FILE",
 ]);
 
-/// The user name of every login to ECR, whose password `aws ecr get-login-password` gives.
-const ECR_USER: &str = "AWS";
-
-/// The failure code by which ECR says it holds no image by the identifier it was asked.
-const NOT_FOUND: &str = "ImageNotFound";
-
-/// The most images that one `aws ecr batch-get-image` asks for.
-// ECR's BatchGetImage takes 1 to 100 image ids:
-// https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_BatchGetImage.html
-const MAX_LOOKUP_IMAGES: usize = 100;
-
 /// An AWS region, such as `us-west-1`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Region(String);
 
@@ -93,41 +79,60 @@ impl TryFrom<String> for Region {
     }
 }
 
-/// The name of an ECR repository, such as `pumpkin/roles`, in ECR's grammar of names.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "String")]
-pub struct RepositoryName(String);
-
-impl RepositoryName {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
+/// An AWS ECR registry host, such as `123456789012.dkr.ecr.us-west-1.amazonaws.com`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcrHost {
+    partition: &'static str,
+    region: Region,
+    account: String,
 }
 
-impl TryFrom<String> for RepositoryName {
-    type Error = String;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        // ECR's grammar: 2 to 256 bytes of components split by `/`. A component is words of
-        // lowercase letters and digits, split by `.`, `_`, `__` or a run of `-`:
-        // https://github.com/boto/botocore/blob/45d5dde95e31f22f0ffeea5a790ea2ea79d1035c/botocore/data/ecr/2015-09-21/service-2.json#L4709-L4714
-        let word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-        let component = |component: &str| {
-            component.starts_with(word)
-                && component.ends_with(word)
-                && component.split(word).all(|separator| {
-                    matches!(separator, "." | "_" | "__") || separator.bytes().all(|b| b == b'-')
-                })
+impl EcrHost {
+    pub fn parse(host: &str) -> Option<Self> {
+        let lower = host.to_ascii_lowercase();
+        let (account, rest, dualstack) = if let Some((a, r)) = lower.split_once(".dkr.ecr.") {
+            (a, r, false)
+        } else if let Some((a, r)) = lower.split_once(".dkr.ecr-fips.") {
+            (a, r, false)
+        } else if let Some((a, r)) = lower.split_once(".dkr-ecr.") {
+            (a, r, true)
+        } else if let Some((a, r)) = lower.split_once(".dkr-ecr-fips.") {
+            (a, r, true)
+        } else {
+            return None;
         };
-        if !(2..=256).contains(&name.len()) || !name.split('/').all(component) {
-            return Err(format!(
-                "`{}` is not an ECR repository's name: use one such as `pumpkin/roles`, of 2 to \
-                 256 bytes: lowercase letters and digits, split by `/`, `.`, `_`, `__` or a run \
-                 of `-`",
-                name.escape_debug()
-            ));
+        if account.len() != 12 || !account.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
-        Ok(Self(name))
+        let (region, suffix) = rest.split_once('.')?;
+        let partition = match (dualstack, suffix) {
+            (false, "amazonaws.com") | (true, "on.aws") => {
+                if region.starts_with("us-gov-") {
+                    "aws-us-gov"
+                } else {
+                    "aws"
+                }
+            }
+            (false, "amazonaws.com.cn") => "aws-cn",
+            (false, "c2s.ic.gov") => "aws-iso",
+            (false, "sc2s.sgov.gov") => "aws-iso-b",
+            _ => return None,
+        };
+        let region = Region::try_from(region.to_owned()).ok()?;
+        Some(Self {
+            partition,
+            region,
+            account: account.to_owned(),
+        })
+    }
+
+    pub fn repository_arn(&self, repository: &str) -> String {
+        format!(
+            "arn:{}:ecr:{}:{}:repository/{repository}",
+            self.partition,
+            self.region.as_str(),
+            self.account
+        )
     }
 }
 
@@ -264,38 +269,6 @@ impl TryFrom<String> for ParameterArn {
     }
 }
 
-/// An ECR repository, as AWS describes it ([`Cli::repositories`]).
-#[derive(Debug, Serialize)]
-pub struct Repository {
-    name: RepositoryName,
-    /// Its URI, `<registry>/<name>`, which every image in it is named under.
-    uri: String,
-    #[serde(skip)]
-    ecr: &'static Ecr,
-}
-
-impl Repository {
-    pub fn name(&self) -> &RepositoryName {
-        &self.name
-    }
-
-    pub fn uri(&self) -> &str {
-        &self.uri
-    }
-
-    /// Its registry, which its URI names first.
-    pub fn registry(&self) -> &str {
-        let uri = &self.uri;
-        uri.split_once('/').map_or(uri, |(registry, _)| registry)
-    }
-
-    /// The reference of `image` in it, by its digest: `<URI>@<image>`. A pull by the reference
-    /// finds the image once [`Cli::publish`] has published it here.
-    pub fn reference(&self, image: &Image) -> String {
-        format!("{}@{image}", self.uri)
-    }
-}
-
 /// An IAM instance profile, as IAM describes it ([`Cli::instance_profile`]).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -326,51 +299,6 @@ pub enum Bound {
 pub struct Cli {
     region: Region,
     version: String,
-}
-
-/// What `aws ecr describe-repositories` prints.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EcrRepositories {
-    repositories: Vec<EcrRepository>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EcrRepository {
-    repository_name: String,
-    repository_uri: String,
-}
-
-/// What `aws ecr batch-get-image` prints of the images it was asked for: those it found, and a
-/// failure for each other. Either list is left out when empty.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BatchImages {
-    #[serde(default)]
-    images: Vec<FoundImage>,
-    #[serde(default)]
-    failures: Vec<ImageFailure>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FoundImage {
-    image_id: ImageId,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImageFailure {
-    image_id: ImageId,
-    failure_code: String,
-    failure_reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImageId {
-    image_digest: Option<String>,
 }
 
 impl Cli {
@@ -456,121 +384,6 @@ impl Cli {
         }
     }
 
-    /// The repositories that `names` name, in their order. One call of `ecr`'s describes each.
-    /// Each keeps `ecr`'s calls, with which an image is published to it. Fails if AWS describes
-    /// none of a name, and says why.
-    pub fn repositories<const N: usize>(
-        &self,
-        ecr: &'static Ecr,
-        names: [&RepositoryName; N],
-    ) -> Result<[Result<Repository, String>; N], String> {
-        let mut args = vec!["--repository-names"];
-        args.extend(names.iter().map(|name| name.as_str()));
-        let EcrRepositories { repositories } = self.json(&ecr.describe, &args, Bound::Call)?;
-        Ok(names.map(|name| {
-            let found =
-                (repositories.iter()).find(|repository| repository.repository_name == name.0);
-            let Some(found) = found else {
-                return Err(format!(
-                    "AWS described no repository `{}`: expected each repository named to exist",
-                    name.0
-                ));
-            };
-            Ok(Repository {
-                name: name.clone(),
-                uri: found.repository_uri.clone(),
-                ecr,
-            })
-        }))
-    }
-
-    /// Makes `repository` hold each of `images`, which are distinct images of `engine`'s. It pushes
-    /// each from the engine unless ECR answers that the repository holds it already, by its
-    /// digest. The push tags the image with its digest's hexadecimal digits. It fails if the
-    /// repository holds no image by an image's digest once its push ends. A push waiting for an
-    /// engine publishing slot returns [`WaitError::Interrupted`] if `interrupted` becomes true.
-    pub fn publish(
-        &self,
-        engine: &Pusher<'_>,
-        repository: &Repository,
-        images: &[&Image],
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<(), WaitError> {
-        let answer = self.look_up(repository, images);
-        for image in images {
-            if holds(repository, image, &answer)? {
-                continue;
-            }
-            let pushed = match self.push(engine, repository, image, interrupted) {
-                Ok(()) => Ok(()),
-                Err(WaitError::Failed(reason)) => Err(reason),
-                Err(WaitError::Interrupted) => return Err(WaitError::Interrupted),
-            };
-            // Another publisher, such as a run that starts at once with the same image, may have
-            // pushed it since: then this push fails, as the repository's tags can't be moved, and
-            // the repository holds the image all the same.
-            let held = holds(repository, image, &self.look_up(repository, &[image]));
-            match (pushed, held) {
-                (_, Ok(true)) => Ok(()),
-                (Ok(()), Ok(false)) => Err(format!(
-                    "repository `{}` holds no image {image} once it was pushed there: expected \
-                     the push to keep the image's manifest, as the containerd image store does",
-                    repository.name.0
-                )),
-                (Err(pushing), Ok(false)) => Err(pushing),
-                (Ok(()), Err(looking)) => Err(looking),
-                (Err(pushing), Err(looking)) => Err(format!("{pushing}; and then {looking}")),
-            }?;
-        }
-        Ok(())
-    }
-
-    /// What `aws ecr batch-get-image` answers for `images` in `repository`, by their digests. It
-    /// asks in calls of at most [`MAX_LOOKUP_IMAGES`] images each. It fails with the error of the
-    /// first call that fails. It makes no call when `images` is empty.
-    fn look_up(&self, repository: &Repository, images: &[&Image]) -> Result<BatchImages, String> {
-        let mut answer = BatchImages {
-            images: Vec::new(),
-            failures: Vec::new(),
-        };
-        for chunk in images.chunks(MAX_LOOKUP_IMAGES) {
-            let ids: Vec<String> = (chunk.iter())
-                .map(|image| format!("imageDigest={image}"))
-                .collect();
-            let mut args = vec!["--repository-name", &repository.name.0, "--image-ids"];
-            args.extend(ids.iter().map(String::as_str));
-            args.push("--accepted-media-types");
-            args.extend(MANIFEST_TYPES);
-            let BatchImages { images, failures } =
-                self.json(&repository.ecr.holds, &args, Bound::Call)?;
-            answer.images.extend(images);
-            answer.failures.extend(failures);
-        }
-        Ok(answer)
-    }
-
-    fn push(
-        &self,
-        pusher: &Pusher<'_>,
-        repository: &Repository,
-        image: &Image,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<(), WaitError> {
-        // The password is good for the registry of the account and region `aws` calls, which
-        // holds every repository there.
-        let password = self.run(&repository.ecr.login, &[], Bound::Call)?;
-        let password = String::from_utf8_lossy(&password).trim().to_owned();
-        let login = Login::new(
-            repository.registry().to_owned(),
-            ECR_USER.to_owned(),
-            password,
-        );
-        // A tag that its image's digest names names one image, as the repository's tags can't
-        // be moved. The digits alone: `sha256-` and the digits is the tag of the index of the
-        // image's referrers, such as its signatures, where a registry has no referrers API.
-        pusher.push(image, &login, &repository.name.0, image.hex(), interrupted)
-    }
-
     fn command(&self, call: &Call, args: &[&str]) -> Command {
         let mut command = aws();
         // After `args`, so that a failure is named by the command they give, as `aws` takes its
@@ -586,47 +399,6 @@ impl Cli {
         ]);
         command
     }
-}
-
-/// Whether `repository` holds `image`, by its digest, as `answer` says: with the image, or with a
-/// failure whose code is [`NOT_FOUND`] for it. `answer` is what a lookup of images that include it
-/// answered ([`Cli::look_up`]).
-fn holds(
-    repository: &Repository,
-    image: &Image,
-    answer: &Result<BatchImages, String>,
-) -> Result<bool, String> {
-    let looking = format_args!(
-        "looking up {image} in repository `{}` failed",
-        repository.name.0
-    );
-    let BatchImages { images, failures } = answer.as_ref().context(looking)?;
-    let ours = |id: &ImageId| id.image_digest.as_deref() == Some(image.as_str());
-    if images.iter().any(|found| ours(&found.image_id)) {
-        return Ok(true);
-    }
-    let absent =
-        |failure: &ImageFailure| ours(&failure.image_id) && failure.failure_code == NOT_FOUND;
-    if failures.iter().any(absent) {
-        return Ok(false);
-    }
-    // A failure that names no digest may be of any image the lookup asked for.
-    let mine = |failure: &&ImageFailure| {
-        let id = &failure.image_id;
-        id.image_digest.is_none() || ours(id)
-    };
-    let reported = failures.iter().filter(mine).map(|failure| {
-        let reason = failure.failure_reason.as_deref().unwrap_or_default();
-        format!(
-            "`{}` ({})",
-            failure.failure_code,
-            reason.trim_end_matches('.')
-        )
-    });
-    Err(format!(
-        "{looking}: ECR reports {}: expected the image, or `{NOT_FOUND}` for it",
-        reported.collect::<Vec<_>>().join("; ")
-    ))
 }
 
 fn aws() -> Command {

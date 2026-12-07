@@ -90,9 +90,9 @@ Whatever a sandbox runs is untrusted. A sandbox reaches the host only through it
 
 A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said.
 
-No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 and Modal pull private images with IAM roles of their own. The record keeps no request header's value, only dropped header names and the provider's request ID.
+No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only two kinds of secret in a child's environment: ECR's short-lived token for `docker push`, and the session secrets `sandboxd` takes before any command.
+Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only two kinds of secret in a child's environment: registry credentials for `docker push`, and the session secrets `sandboxd` takes before any command.
 
 ### Deadlines and spending bounds
 

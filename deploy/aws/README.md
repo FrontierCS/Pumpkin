@@ -71,6 +71,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 - `terraform output -raw client_config` prints the `[controllers.<name>]` table for each member's `~/.config/pumpkin/pumpkin.toml`. Members add `[upstreams]` and, for Modal runs, `[controllers.<name>.modal]`, as `./pumpkin help config` explains.
 - `terraform output -raw client_policy_arn` names the IAM policy a member's machine needs. Attach it through the team's root, or set `role` to the machine's IAM role name and run `aws iam attach-role-policy --role-name "$role" --policy-arn "$(terraform output -raw client_policy_arn)"`. For an IAM user, use `attach-user-policy` with `--user-name`. See [the client policy](policies/client.json.tftpl).
+- `terraform output -raw modal_secret_command` prints the `modal secret create` command each Modal workspace runs once so Modal can pull role images from ECR.
 
 ## Members
 
@@ -97,7 +98,7 @@ Changing `pumpkin_release` replaces the controller instance, so do it in a [cuto
 
 If the first boot fails, the controller powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
-The settings carry an `envelope` version, `M.m`. This module writes `1.1`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^1.1` for 1.1 or any later 1.x.
+The settings carry an `envelope` version, `M.m`. This module writes `2.0`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^2.0` for 2.0 or any later 2.x.
 
 ### Changes
 

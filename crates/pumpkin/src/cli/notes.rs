@@ -676,9 +676,17 @@ Example, of a machine whose runs go to EC2 and Modal:
     [docker]
     context = \"default\"
 
+    [registries.aws]
+    address = \"123456789012.dkr.ecr.us-west-1.amazonaws.com\"
+    credential_helper = \"ecr-login\"
+
     [providers.aws.ec2]
     region = \"us-west-1\"
-    repositories = { roles = \"pumpkin/roles\", sandboxd = \"pumpkin/sandboxd\" }
+
+    [providers.aws.ec2.images]
+    registry = \"aws\"
+    roles = \"pumpkin/roles\"
+    sandboxd = \"pumpkin/sandboxd\"
 
     [providers.aws.ec2.timer]
     group = \"pumpkin\"
@@ -696,9 +704,9 @@ Example, of a machine whose runs go to EC2 and Modal:
     dials_from = \"203.0.113.7\"
 
     [providers.gpus.modal.images]
-    region = \"us-west-1\"
+    registry = \"aws\"
     repository = \"pumpkin/roles\"
-    role_arn = \"arn:aws:iam::123456789012:role/pumpkin-modal-pull\"
+    secret = \"pumpkin-registry\"
 
     [providers.gpus.modal.classes.a100]
     gpu = \"A100-80GB\"
@@ -745,6 +753,27 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
         }],
     },
     Part {
+        text: "[registries.<name>] is an OCI registry that providers publish and pull images from:",
+        rows: &[
+            Row {
+                literal: "address",
+                about: "Registry host or host:port without a scheme, such as `ghcr.io` or an ECR \
+                        endpoint.",
+                keys: &[],
+            },
+            Row {
+                literal: "credential_helper",
+                about: "Optional suffix of `docker-credential-<name>` on PATH, such as `ecr-login`.",
+                keys: &[],
+            },
+            Row {
+                literal: "cache",
+                about: "Optional controller-only repository for build cache.",
+                keys: &[],
+            },
+        ],
+    },
+    Part {
         text: "[providers.<name>.<kind>] is a provider that the machine's runs may place roles \
                on. <name> names it, and <kind> is its kind. A leased runner has its class's startup \
                to be frozen and collected once its lease ends. The provider's table holds the \
@@ -788,9 +817,9 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
                          start may take 1740 seconds.",
                     ),
                     (
-                        "repositories",
-                        "The envelope's ECR repositories: `roles` holds the roles' images, and \
-                         `sandboxd` the images that hold sandboxd.",
+                        "images",
+                        "Where the envelope's images live: `registry` names `[registries.<name>]`, \
+                         `roles` holds role images, and `sandboxd` holds sandboxd images.",
                     ),
                     (
                         "timer",
@@ -802,11 +831,9 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
             },
             Row {
                 literal: "modal",
-                about: "Sandboxes in a Modal workspace. Modal imports their images from an ECR \
-                        repository, which the engine of [docker] pushes them to. Each sandbox \
-                        listens behind Modal's TLS tunnel, which the run dials. The provider runs \
-                        Modal's helper, pumpkin-modal.py, beside `pumpkin`, with `uv` from PATH. \
-                        It runs `aws`, AWS CLI v2, as ec2 does. Its settings:",
+                about: "Sandboxes in a Modal workspace. Modal imports images from an OCI registry \
+                        that the engine of [docker] pushes to. Each sandbox listens behind Modal's \
+                        TLS tunnel. The provider runs pumpkin-modal.py with `uv` from PATH:",
                 keys: &[
                     (
                         "profile",
@@ -824,9 +851,9 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
                     ),
                     (
                         "images",
-                        "Where Modal imports images from. `region` is an AWS region, and \
-                         `repository` an ECR repository there. `role_arn` is the ARN of the AWS \
-                         role that Modal pulls with, which trusts Modal's identity.",
+                        "Where Modal imports images from: `registry` names `[registries.<name>]`, \
+                         `repository` is the repository there, and optional `secret` names a \
+                         Modal secret for private registries.",
                     ),
                     (
                         "classes",

@@ -219,41 +219,24 @@ impl Call {
     }
 }
 
-/// The calls on ECR of a user of some repositories, and what IAM must allow of them.
-///
-/// They describe the repositories ([`Cli::repositories`](crate::Cli::repositories)). They
-/// publish an image to one ([`Cli::publish`](crate::Cli::publish)). The engine makes that push
-/// with the password of a login to ECR.
+/// What IAM must allow on ECR `repositories`.
 #[derive(Debug)]
 pub struct Ecr {
-    pub(crate) describe: Call,
-    pub(crate) holds: Call,
-    pub(crate) login: Call,
-    push: Allow,
+    login: Allow,
+    access: Allow,
 }
 
 impl Ecr {
-    /// The calls on `repositories`, the ARNs of the repositories that they name.
-    pub const fn on(repositories: &'static [Resource]) -> Self {
+    /// Push and pull access on `repositories`.
+    pub const fn push_pull(repositories: &'static [Resource]) -> Self {
         Self {
-            describe: Call::new(
-                ["ecr", "describe-repositories"],
-                Allow::new(&["ecr:DescribeRepositories"], repositories),
-            ),
-            holds: Call::new(
-                ["ecr", "batch-get-image"],
-                Allow::new(&["ecr:BatchGetImage"], repositories),
-            ),
-            login: Call::new(
-                ["ecr", "get-login-password"],
-                Allow::new(&["ecr:GetAuthorizationToken"], &[Resource::Any]),
-            ),
-            // ECR's policy for a push:
-            // https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-push-iam.html
-            push: Allow::new(
+            login: Allow::new(&["ecr:GetAuthorizationToken"], &[Resource::Any]),
+            access: Allow::new(
                 &[
                     "ecr:BatchCheckLayerAvailability",
+                    "ecr:BatchGetImage",
                     "ecr:CompleteLayerUpload",
+                    "ecr:GetDownloadUrlForLayer",
                     "ecr:InitiateLayerUpload",
                     "ecr:PutImage",
                     "ecr:UploadLayerPart",
@@ -263,17 +246,19 @@ impl Ecr {
         }
     }
 
-    /// What IAM must allow of these calls.
+    /// Pull-only access on `repositories`.
+    pub const fn pull(repositories: &'static [Resource]) -> Self {
+        Self {
+            login: Allow::new(&["ecr:GetAuthorizationToken"], &[Resource::Any]),
+            access: Allow::new(
+                &["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+                repositories,
+            ),
+        }
+    }
+
+    /// What IAM must allow for this ECR access.
     pub fn allows(&self) -> impl Iterator<Item = &Allow> {
-        let Self {
-            describe,
-            holds,
-            login,
-            push,
-        } = self;
-        [describe, holds, login]
-            .into_iter()
-            .flat_map(Call::allows)
-            .chain([push])
+        [&self.login, &self.access].into_iter()
     }
 }

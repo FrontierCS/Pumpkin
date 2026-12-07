@@ -26,7 +26,11 @@ pub(crate) fn members() -> Result<Exit, String> {
 /// Copies the members' keys, as the module says, for the controller whose settings are in
 /// `settings`. Says so if the keys changed.
 pub(super) fn copy(settings: &Source) -> Result<(), String> {
-    let Deployment { name, members } = deployment(settings)?;
+    let Deployment {
+        name,
+        members,
+        modal_pull_role: _,
+    } = deployment(settings)?;
     let list = members.read(&HOST.members)?;
     let keys = Members::parse(&list).map_err(|why| {
         format!(

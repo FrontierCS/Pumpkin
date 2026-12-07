@@ -95,10 +95,10 @@ const RUN_TAGGED: Condition = Condition::new(
     Values::Are(&[Part::Text("false")]),
 );
 
-/// The calls on the envelope's repositories.
-pub(crate) const ECR: Ecr = Ecr::on(REPOSITORIES);
+/// The IAM access needed to publish images to the envelope's ECR repositories.
+pub(crate) const ECR: Ecr = Ecr::push_pull(REPOSITORIES);
 
-/// The provider's calls on AWS but those on ECR ([`ECR`]).
+/// The provider's `aws` CLI calls.
 pub(crate) struct Calls {
     pub(crate) identity: Call,
     pub(crate) launch: Call,
@@ -252,12 +252,6 @@ pub fn timer() -> impl Iterator<Item = &'static Allow> {
 // pull-through cache needs:
 // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEC2ContainerRegistryPullOnly.html
 pub fn sandbox() -> impl Iterator<Item = &'static Allow> {
-    static PULLS: [Allow; 2] = [
-        Allow::new(&["ecr:GetAuthorizationToken"], &[Resource::Any]),
-        Allow::new(
-            &["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
-            REPOSITORIES,
-        ),
-    ];
-    PULLS.iter()
+    static PULLS: Ecr = Ecr::pull(REPOSITORIES);
+    PULLS.allows()
 }

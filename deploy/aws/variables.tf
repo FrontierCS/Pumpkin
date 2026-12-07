@@ -104,6 +104,18 @@ variable "controller_engine_volume_throughput" {
   default     = 500
 }
 
+variable "image_retention_days" {
+  description = "Days after push before ECR expires images in `roles` and `cache`. Set to `null` to keep images indefinitely."
+  type        = number
+  default     = 30
+  nullable    = true
+
+  validation {
+    condition     = var.image_retention_days == null || (var.image_retention_days >= 1 && floor(var.image_retention_days) == var.image_retention_days)
+    error_message = "image_retention_days must be null or a whole number of days >= 1."
+  }
+}
+
 variable "pumpkin_release" {
   description = "A release's `pumpkinversion` line (`<tag> <commit> <sha256>`), installed at the controller's first boot. Changing it replaces the controller: do it in a cutover (README.md, Versions)."
   type        = string

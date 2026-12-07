@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use ec2_boot::{ATTESTATION_DIR, BOOT_IN_IMAGE, CONSOLE_PREFIX, Start};
+use engine::{CredentialHelper, RegistryAddress};
 use serde_json::{Value, json};
 
 const BOOT: &str = include_str!("pumpkin-ec2-boot.service");
@@ -41,7 +42,11 @@ const _: () = assert!(
 ///
 /// The image of `sandboxd` is empty, or holds a byte that a systemd command line reads as syntax,
 /// or a part of the user data holds its boundary.
-pub(crate) fn user_data(start: &Start, registry: &str) -> Result<String, String> {
+pub(crate) fn user_data(
+    start: &Start,
+    registry: &RegistryAddress,
+    credential_helper: Option<&CredentialHelper>,
+) -> Result<String, String> {
     let sandboxd = exec_word(&start.sandboxd_image).map_err(|why| {
         format!(
             "the image of sandboxd `{}` {why}: expected a reference of letters, digits and \
@@ -64,9 +69,12 @@ pub(crate) fn user_data(start: &Start, registry: &str) -> Result<String, String>
         unit.replace(placeholder, value)
     });
     let boots_once = BOOTS_ONCE.replace("@ATTESTATION_DIR@", ATTESTATION_DIR);
-    // Docker asks ECR's credential helper for the registry's token on each pull, by the
-    // instance's role. The AMI only installs the helper, so the boot names it for the registry.
-    let docker = json!({ "credHelpers": { registry: "ecr-login" } }).to_string();
+    let docker = match credential_helper {
+        Some(helper) => {
+            json!({ "credHelpers": { registry.as_str(): helper.as_str() } }).to_string()
+        }
+        None => "{}".to_owned(),
+    };
     let config = json!({
         "write_files": [
             // Kept for a later boot, which it ends.

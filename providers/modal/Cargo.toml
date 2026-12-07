@@ -10,7 +10,6 @@ test = false
 doctest = false
 
 [dependencies]
-aws = { path = "../../crates/aws" }
 engine = { path = "../../crates/engine" }
 placement = { path = "../../crates/placement" }
 provider = { path = "../../crates/provider" }
