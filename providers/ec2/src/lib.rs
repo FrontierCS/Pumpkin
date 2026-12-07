@@ -25,13 +25,13 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use aws::{Bound, Cli, Region, Repository, RepositoryName, RoleArn};
+use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
 use engine::{Platform, Pusher};
 use identity::Documents;
 use provider::{
     Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
     PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
 };
-use schema::ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
 use schema::sandbox::PrivateDial;
 use schema::workflow::{Class, Offers, UsdPerHour};

@@ -7,6 +7,7 @@
 // https://github.com/k3s-io/k3s/blob/647ad6706757349803c34d1e33bc3e7384c68544/install.sh#L1027-L1033
 // https://github.com/kubernetes/kubernetes/blob/8db047b9682a763d9110f321919afdd6e522fe72/cmd/kubeadm/app/constants/constants.go#L303-L308
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -62,6 +63,38 @@ impl Target {
             Self::Docker { .. } => false,
         }
     }
+
+    /// Whether installation checks that the host's ephemeral ports match `deploy/aws`'s gateway
+    /// security group.
+    pub(super) const fn checks_gateway_ports(&self) -> bool {
+        match self {
+            Self::Ec2 { .. } => true,
+            Self::Docker { .. } => false,
+        }
+    }
+
+    /// This controller's private IPv4 address, from EC2's instance metadata service.
+    pub(crate) fn local_ipv4(&self) -> Result<Ipv4Addr, String> {
+        match self {
+            Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4(),
+            Self::Docker { .. } => Err(no_imds("private IPv4 address")),
+        }
+    }
+
+    /// This controller's public IPv4 address, from EC2's instance metadata service.
+    pub(crate) fn public_ipv4(&self) -> Result<Ipv4Addr, String> {
+        match self {
+            Self::Ec2 { .. } => aws::imds::Imds::ec2().public_ipv4(),
+            Self::Docker { .. } => Err(no_imds("public IPv4 address")),
+        }
+    }
+}
+
+fn no_imds(what: &str) -> String {
+    format!(
+        "a Docker controller has no EC2 instance metadata service for its {what}: run jobs that \
+         need one on an EC2 controller"
+    )
 }
 
 /// What a controller runs on, as `pumpkin-admin install` and the host file name it.

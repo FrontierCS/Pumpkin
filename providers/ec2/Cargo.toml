@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 aws = { path = "../../crates/aws" }
+ec2-boot = { path = "boot" }
 engine = { path = "../../crates/engine" }
 placement = { path = "../../crates/placement" }
 provider = { path = "../../crates/provider" }

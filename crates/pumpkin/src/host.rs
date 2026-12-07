@@ -119,7 +119,7 @@ const SYSTEM_TIMEOUT: Duration = Duration::from_mins(2);
 ///
 /// # Errors
 ///
-/// Fails if it doesn't run as root, if the host's ephemeral ports aren't the gateway's, if the
+/// Fails if it doesn't run as root, if an EC2 host's ephemeral ports aren't the gateway's, if the
 /// provisioner's part is missing, or if a step fails. The steps before the failed one stay done.
 /// The install copies the members' keys first, so settings that name no members' keys change
 /// nothing, and a copy that fails leaves `sshd` as it was.
@@ -130,7 +130,9 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    ports()?;
+    if target.checks_gateway_ports() {
+        ports()?;
+    }
     members::copy(&target.settings())?;
     file::write(target)?;
     user()?;

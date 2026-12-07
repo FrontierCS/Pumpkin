@@ -13,8 +13,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Stdio;
 
+use ec2_boot::{Start, USER_DATA_FILE, boot_lines, start_in, user_data};
 use expect_test::{Expect, expect};
-use schema::ec2_boot::{Start, USER_DATA_FILE, user_data};
 use stdx::process::Environment;
 use test_support::TestDir;
 
@@ -123,4 +123,69 @@ fn refuses_a_start_it_cant_read() {
             root/run/pumpkin/attestation.env: missing
             root/opt/pumpkin/sandboxd: missing"#]],
     );
+}
+
+#[test]
+fn ec2_boot_user_data() {
+    let start = Start {
+        hard_end_unix_seconds: 2,
+        pulls_by_unix_seconds: 1,
+        role_image: "roles@sha256:aa".to_owned(),
+        sandboxd_image: "sandboxd@sha256:bb".to_owned(),
+        confinement: vec![],
+        gateway: "172.31.0.10:7433".parse().unwrap(),
+        ops: false,
+        model: false,
+    };
+    let outcomes: Vec<String> = [
+        "#cloud-config\n{}\n",
+        "#cloud-config\n# --pumpkin-ec2-part\n",
+    ]
+    .into_iter()
+    .map(|cloud_config| match user_data(cloud_config, &start) {
+        Ok(data) => {
+            let read = start_in(&data).unwrap();
+            assert_eq!(read.gateway, start.gateway);
+            data
+        }
+        Err(error) => error,
+    })
+    .collect();
+    expect![[r#"
+        Content-Type: multipart/mixed; boundary="pumpkin-ec2-part"
+        MIME-Version: 1.0
+
+        --pumpkin-ec2-part
+        Content-Type: text/cloud-config
+
+        #cloud-config
+        {}
+
+        --pumpkin-ec2-part
+        Content-Type: application/x-pumpkin-ec2-start
+
+        pumpkin-ec2 start
+        {"hard_end_unix_seconds":2,"pulls_by_unix_seconds":1,"role_image":"roles@sha256:aa","sandboxd_image":"sandboxd@sha256:bb","confinement":[],"gateway":"172.31.0.10:7433","ops":false,"model":false}
+        --pumpkin-ec2-part--
+
+        the user data's cloud-config holds `--pumpkin-ec2-part`, the parts' boundary: expected none"#]]
+    .assert_eq(&outcomes.join("\n"));
+}
+
+#[test]
+fn ec2_boot_console() {
+    let outcomes: Vec<String> = [
+        "pumpkin-ec2: docker 25.0.18\n[  OK  ] Started docker.service.\n",
+        "ip-172-31-0-9 login: pumpkin-ec2: the boot's unit ended: success exited 0",
+    ]
+    .into_iter()
+    .map(|console| {
+        let lines: Vec<&str> = boot_lines(console).collect();
+        format!("{console:?}: {}", lines.join(" | "))
+    })
+    .collect();
+    expect![[r#"
+        "pumpkin-ec2: docker 25.0.18\n[  OK  ] Started docker.service.\n": pumpkin-ec2: docker 25.0.18
+        "ip-172-31-0-9 login: pumpkin-ec2: the boot's unit ended: success exited 0": pumpkin-ec2: the boot's unit ended: success exited 0"#]]
+    .assert_eq(&outcomes.join("\n"));
 }

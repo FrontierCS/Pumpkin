@@ -13,12 +13,12 @@ use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use ec2_boot::Identity;
 use expect_test::{Expect, expect};
 use identity::{Documents, IDENTITY_CERTIFICATES};
 use ring::digest::{SHA256, digest};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
-use schema::ec2_boot::Identity;
 use schema::sandbox::Attestation;
 
 mod envelope;

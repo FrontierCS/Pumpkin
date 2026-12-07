@@ -22,7 +22,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 use std::{env, fmt};
 
-use schema::ec2_boot::{
+use ec2_boot::{
     ATTESTATION_DIR, CONSOLE_PREFIX, Identity, SANDBOXD_IN_IMAGE, Start, USER_DATA_FILE, start_in,
 };
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_ATTESTATION, SANDBOXD_PATH};
