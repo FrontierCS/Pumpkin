@@ -37,10 +37,11 @@ impl fmt::Display for Version {
 }
 
 /// The oldest envelope that this build takes. It takes any later minor of its major too.
-pub(super) const OLDEST: Version = Version { major: 1, minor: 1 };
+pub(super) const OLDEST: Version = Version { major: 2, minor: 0 };
 
-// The newest envelope whose keys this build knows: 1.1 adds `[deployment]`.
-const NEWEST: Version = Version { major: 1, minor: 1 };
+// The newest envelope whose keys this build knows: 2.0 is a breaking major bump replacing
+// `ec2.repositories` and `modal.images` with `[registries.<name>]`.
+const NEWEST: Version = Version { major: 2, minor: 0 };
 
 const _: () = assert!(OLDEST.major == NEWEST.major && !OLDEST.later(NEWEST));
 
@@ -53,6 +54,8 @@ pub(crate) struct Deployment {
     pub(crate) name: Name,
     /// The list of the members' keys: an SSM parameter, or a file of the host's.
     pub(crate) members: Source,
+    /// The IAM role Modal assumes to pull images from ECR, when deployed on AWS with Modal.
+    pub(crate) modal_pull_role: Option<aws::RoleArn>,
 }
 
 /// Parses `value`, the text of a controller's settings named as `named`, as TOML's tables.

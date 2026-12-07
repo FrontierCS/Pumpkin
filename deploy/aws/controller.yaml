@@ -59,7 +59,7 @@ runcmd:
     for dir in /srv/pumpkin /srv/engine /var/lib/docker /var/lib/containerd; do mountpoint --quiet "$dir"; done
     udevadm control --reload
     /usr/local/lib/pumpkin-controller/install.sh sources
-    /usr/local/lib/pumpkin-controller/install.sh docker unzip
+    /usr/local/lib/pumpkin-controller/install.sh docker unzip amazon-ecr-credential-helper
     cd "$(mktemp --directory)"
     curl --fail --silent --show-error --location --proto '=https' --output awscli.zip \
         https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${aws_cli_version}.zip

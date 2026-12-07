@@ -1,8 +1,8 @@
 //! The Modal provider: a sandbox for a role as a sandbox in a Modal workspace.
 //!
-//! A role's image reaches Modal as Modal imports it from an ECR repository (`Images`), so no AWS
-//! credential of the operator's reaches Modal. The provider keeps to a run's own sandboxes by the
-//! tag that carries its run.
+//! A role's image reaches Modal as Modal imports it from an OCI registry (`Images`), using an
+//! optional Modal secret for private registries. The provider keeps to a run's own sandboxes by
+//! the tag that carries its run.
 //!
 //! The provider reaches Modal only through its helper (`helper`), a Python program on Modal's
 //! SDK, run once for each call, which reaches the workspace with the profile's token, from Modal's
@@ -14,9 +14,9 @@
 //!
 //! ```toml
 //! profile = "pumpkin"
-//! images.region = "us-west-1"
+//! images.registry = "aws"
 //! images.repository = "pumpkin/roles"
-//! images.role_arn = "arn:aws:iam::123456789012:role/pumpkin-modal-pull"
+//! images.secret = "pumpkin-registry"
 //! dials_from = "203.0.113.7"
 //! classes.cpu = { cpu_millis = 2000, memory_bytes = 4294967296, startup_seconds = 600 }
 //! ```
@@ -26,8 +26,7 @@ use std::net::Ipv4Addr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
-use aws::{Cli, Region, Repository, RepositoryName, RoleArn};
-use engine::{Platform, Pusher};
+use engine::{Platform, Pusher, Registry, RepositoryName};
 use provider::{
     Assets, Console, Create, Creator, ImageRef, Listed, ListenDials, Listened, Listens, Meeting,
     Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
@@ -43,14 +42,11 @@ use stdx::Deadline;
 use crate::assets::Fills;
 use crate::create::Sandboxd;
 use crate::helper::{ASK_TIMEOUT, ConfigFile, Helper, IMPORT_TIMEOUT, Profile, Request};
-use crate::iam::ECR;
 use crate::images::Batch;
 
 mod assets;
 mod create;
-pub mod envelope;
 mod helper;
-pub mod iam;
 mod images;
 mod sandboxes;
 
@@ -79,6 +75,10 @@ pub const POLICY: placement::Policy = placement::Policy {
 };
 
 impl Settings {
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
     /// The classes of sandbox that the settings state, by name, which [`Provider::ready`] gives
     /// once [`Modal::connect`] has reached the workspace.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
@@ -89,14 +89,45 @@ impl Settings {
     }
 }
 
-/// Where Modal imports the provider's images from: an ECR repository in `region`, which Modal
-/// pulls from with the AWS role `role_arn`, which it assumes by its own identity.
+/// The name of a Modal secret.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SecretName(String);
+
+impl SecretName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<SecretName> for String {
+    fn from(name: SecretName) -> Self {
+        name.0
+    }
+}
+
+impl TryFrom<String> for SecretName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.is_empty() || name.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err(format!(
+                "`{}` is not a Modal secret name: give a non-empty name without whitespace, such \
+                 as `pumpkin-registry`",
+                name.escape_debug()
+            ));
+        }
+        Ok(Self(name))
+    }
+}
+
+/// Where Modal imports the provider's images from.
 // Without `deny_unknown_fields`, as `Settings`.
 #[derive(Clone, Debug, Deserialize)]
-struct Images {
-    region: Region,
-    repository: RepositoryName,
-    role_arn: RoleArn,
+pub struct Images {
+    pub registry: Name,
+    pub repository: RepositoryName,
+    pub secret: Option<SecretName>,
 }
 
 /// A class of sandbox as its table holds it: its GPU, if any, as Modal takes it and as
@@ -239,15 +270,14 @@ impl From<SandboxClass> for ClassTable {
 /// pushed there.
 ///
 /// Each call but an asset's publish returns within a bound, a create's at the create's deadline
-/// ([`Create::by`]). A delete waits for each sandbox to finish. `aws` and `docker` are bounded as
-/// [`aws::Bound::Call`] and [`engine::Engine`] bound them.
+/// ([`Create::by`]). A delete waits for each sandbox to finish. Registry and `docker` calls are
+/// bounded as [`engine::Registry`] and [`engine::Engine`] bound them.
 #[derive(Debug)]
 pub struct Modal<'e> {
     reached: Reached,
-    cli: Cli,
+    registry: Registry,
     pusher: Pusher<'e>,
     images: Images,
-    repository: Repository,
     dials_from: Ipv4Addr,
     classes: BTreeMap<Name, SandboxClass>,
     ready: Ready,
@@ -264,11 +294,10 @@ struct Described {
 
 impl<'e> Modal<'e> {
     /// Reaches the workspace that `settings`' profile reaches, through the helper at `script`,
-    /// whose lock is beside it, and the settings' repository, with `pusher`, the engine it
-    /// publishes from. It writes in `dir` what `uv` fetches, and the ids of its assets' images. It
-    /// fails if Modal's configuration lacks the profile, or AWS describes no such repository.
+    /// whose lock is beside it, and checks the settings' repository in `registry`.
     pub fn connect(
         settings: &Settings,
+        registry: Registry,
         script: &Path,
         dir: &Path,
         pusher: Pusher<'e>,
@@ -282,25 +311,22 @@ impl<'e> Modal<'e> {
         } = settings;
         let helper = Helper::new(script, dir, profile.clone(), config.clone());
         let Described { workspace } = helper.call(&Request::Ready, Deadline::after(ASK_TIMEOUT))?;
-        let cli = Cli::connect(images.region.clone())?;
-        let [repository] = cli.repositories(&ECR, [&images.repository])?;
-        let repository = repository?;
+        registry.check_repository(&images.repository)?;
         let ready = Ready {
             report: json!({
                 "profile": profile,
                 "workspace": workspace,
-                "images": { "role_arn": images.role_arn },
-                "repository": repository.uri(),
+                "images": { "secret": images.secret },
+                "repository": format!("{}/{}", registry.address(), images.repository),
                 "dials_from": dials_from,
             }),
             classes: settings.classes(),
         };
         Ok(Self {
             reached: Reached { helper },
-            cli,
+            registry,
             pusher,
             images: images.clone(),
-            repository,
             dials_from: *dials_from,
             classes: classes.clone(),
             ready,
@@ -358,10 +384,10 @@ impl Provider for Modal<'_> {
 
     /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: the engine must have it,
     /// for `sandboxd`'s platform, checked first; it is pushed to the repository unless held there
-    /// ([`aws::Cli::publish`]), and Modal imports it from there by its digest, at every publish,
-    /// without its entrypoint. Its reference is its id in Modal and the digest, `im-…@sha256:…`.
-    /// It fails if the engine lacks the image or has it for another platform, or if Modal can't
-    /// import it, as one its role may not pull.
+    /// ([`engine::registry::publish`]), and Modal imports it from there by its digest, at every
+    /// publish, without its entrypoint. Its reference is its id in Modal and the digest,
+    /// `im-…@sha256:…`. It fails if the engine lacks the image or has it for another platform, or
+    /// if Modal can't import it.
     fn publish_image(
         &self,
         image: &Image,
@@ -418,10 +444,18 @@ impl Modal<'_> {
                 interrupted,
             )?;
         }
-        self.cli
-            .publish(&self.pusher, &self.repository, images, interrupted)?;
-        let references = images.iter().map(|image| self.repository.reference(image));
-        Ok(references.collect())
+        let mut references = Vec::with_capacity(images.len());
+        for image in images {
+            let reference = engine::registry::publish(
+                &self.registry,
+                &self.pusher,
+                &self.images.repository,
+                image,
+                interrupted,
+            )?;
+            references.push(reference);
+        }
+        Ok(references)
     }
 
     /// Has Modal import the image at each of `references`, which [`push`](Self::push) gave, with
@@ -432,18 +466,14 @@ impl Modal<'_> {
         references: &[String],
         sandboxd: Option<Sandboxd<'_>>,
     ) -> Result<Vec<String>, String> {
-        let Images {
-            region, role_arn, ..
-        } = &self.images;
         let request = Request::Import {
             references: references.iter().map(String::as_str).collect(),
-            role_arn: role_arn.as_str(),
-            region: region.as_str(),
+            secret: self.images.secret.as_ref().map(SecretName::as_str),
             sandboxd,
         };
         let expected = format!(
-            "expected Modal to import `{}` within {} s, as long as its credentials to pull from \
-             ECR last: an image whose largest layers copy slowly can't finish",
+            "expected Modal to import `{}` within {} s: an image whose largest layers copy slowly \
+             may exceed the registry's pull token lifetime",
             references.join("`, `"),
             IMPORT_TIMEOUT.as_secs()
         );

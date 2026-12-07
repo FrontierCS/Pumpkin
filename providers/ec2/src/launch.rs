@@ -104,7 +104,11 @@ impl Ec2<'_> {
         let by = Deadline::at_unix(by.since_epoch());
         // Each step has the one before it done: the timer bounds an instance as soon as it exists,
         // and the create returns only an instance that its run's list finds, as a sweep needs.
-        let user_data = user_data(&start, self.repositories.roles.registry())?;
+        let user_data = user_data(
+            &start,
+            self.registry.address(),
+            self.registry.credential_helper(),
+        )?;
         let tags = tag_specifications(run, name, role_name);
         let id = self.launch(class, run, name, &tags, &user_data, by)?;
         self.set_timer(run, &id, hard_end, by)?;

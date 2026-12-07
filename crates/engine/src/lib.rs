@@ -9,13 +9,13 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::num::{NonZeroU64, NonZeroUsize};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use base64::Engine as _;
 use schema::ir::{Image, MILLIS_PER_CPU, User};
 use schema::sandbox::{PUMPKIN_BYTES, pumpkin_dir};
 use schema::workflow::Resources;
@@ -34,7 +34,8 @@ pub use build::{
     Admit, BuildContext, Building, Built, Recipe, Started, finish, mounted, sweep_dir,
 };
 pub use registry::{
-    CredentialHelper, ManifestRef, Registry, RegistryAddress, RegistryConfig, RepositoryName, Tag,
+    CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
+    RepositoryName, Tag, publish,
 };
 
 // How long a `docker` command that is neither a create's nor a removal may run before it is
@@ -149,51 +150,6 @@ impl fmt::Display for Platform {
 impl Serialize for Platform {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
-    }
-}
-
-/// The credentials of an image registry, with which [`Pusher::push`] pushes to it. Its `Debug`
-/// shows no password.
-pub struct Login {
-    registry: String,
-    username: String,
-    password: String,
-}
-
-impl Login {
-    /// The credentials for `registry`, named as Docker names it in an image's name, such as
-    /// `registry.example` or `127.0.0.1:5000`.
-    pub fn new(registry: String, username: String, password: String) -> Self {
-        Self {
-            registry,
-            username,
-            password,
-        }
-    }
-
-    fn auth_config(&self) -> String {
-        let Self {
-            registry,
-            username,
-            password,
-        } = self;
-        let auth =
-            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-        serde_json::json!({ "auths": { registry: { "auth": auth } } }).to_string()
-    }
-}
-
-impl fmt::Debug for Login {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            registry,
-            username,
-            password: _,
-        } = self;
-        (f.debug_struct("Login"))
-            .field("registry", registry)
-            .field("username", username)
-            .finish_non_exhaustive()
     }
 }
 
@@ -579,26 +535,39 @@ impl<'e> Pusher<'e> {
         self.engine
     }
 
-    /// Pushes `image`, an image the engine has, by its ID, to `repository`, such as `team/app`, of
-    /// the registry that `login` names, as `<registry>/<repository>:<tag>`, which the image keeps
-    /// as a tag; with `login`'s credentials, which reach that push alone: neither the operator's
-    /// Docker configuration nor a credential store holds them. Checks `interrupted` while taking
-    /// a publish slot.
+    /// Pushes `image` by its ID to `<registry>/<repository>:<tag>`, using `login` or anonymously
+    /// without host Docker credentials. Checks `interrupted` while taking a publish slot.
     pub fn push(
         &self,
         image: &Image,
-        login: &Login,
-        repository: &str,
-        tag: &str,
+        registry: &RegistryAddress,
+        login: Option<&Login>,
+        repository: &RepositoryName,
+        tag: &Tag,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), WaitError> {
         let _slot = self.engine.publishing(interrupted)?;
         let context = &self.engine.report.context;
-        let target = format!("{}/{repository}:{tag}", login.registry);
+        let target = format!("{registry}/{repository}:{tag}");
         let tagged = docker(context, ["tag", "--", image.as_str(), &target]);
         let push = ["push", "--quiet", "--", &target];
-        let pushed =
-            tagged.and_then(|_| docker_as(context, push, Bound::Within(PUSH_TIMEOUT), Some(login)));
+        let pushed = match (tagged, login) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Some(login)) => {
+                let auth = login.auth_config(registry);
+                docker_as(context, push, Bound::Within(PUSH_TIMEOUT), Some(&auth))
+            }
+            (Ok(_), None) => {
+                let isolated =
+                    isolated_docker_config(&self.engine.dir).map_err(WaitError::Failed)?;
+                let mut command = docker_command(context, push);
+                command.env("DOCKER_CONFIG", isolated.path());
+                process::run(
+                    &mut command,
+                    Run::new(Bound::Within(PUSH_TIMEOUT), Echo::Silent),
+                )
+            }
+        };
         pushed.map_err(|error| format!("pushing `{target}` failed: {}", fix_reported(&error)))?;
         Ok(())
     }
@@ -869,19 +838,69 @@ where
     command
 }
 
+fn isolated_docker_config(dir: &Path) -> Result<tempfile::TempDir, String> {
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("creating {} failed: {error}", dir.display()))?;
+    let temp = tempfile::Builder::new()
+        .prefix("pumpkin-anon-docker-")
+        .tempdir_in(dir)
+        .map_err(|error| {
+            format!(
+                "creating anonymous DOCKER_CONFIG in {} failed: {error}",
+                dir.display()
+            )
+        })?;
+    fs::write(temp.path().join("config.json"), "{}\n").map_err(|error| {
+        format!(
+            "writing {} failed: {error}",
+            temp.path().join("config.json").display()
+        )
+    })?;
+    let source = std::env::var_os("DOCKER_CONFIG")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".docker"))
+        });
+    if let Some(contexts) = source.map(|base| base.join("contexts")) {
+        match fs::canonicalize(&contexts) {
+            Ok(target) => {
+                let link = temp.path().join("contexts");
+                symlink(&target, &link).map_err(|error| {
+                    format!(
+                        "symlinking {} to {} failed: {error}",
+                        link.display(),
+                        target.display()
+                    )
+                })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "resolving Docker contexts directory {} failed: {error}",
+                    contexts.display()
+                ));
+            }
+        }
+    }
+    Ok(temp)
+}
+
 fn docker_as<I, S>(
     context: &ContextName,
     args: I,
     bound: Bound,
-    login: Option<&Login>,
+    auth_config: Option<&str>,
 ) -> Result<Output, Failure>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut command = docker_command(context, args);
-    if let Some(login) = login {
-        command.env("DOCKER_AUTH_CONFIG", login.auth_config());
+    if let Some(auth_config) = auth_config {
+        command.env("DOCKER_AUTH_CONFIG", auth_config);
     }
     process::run(&mut command, Run::new(bound, Echo::Silent))
 }

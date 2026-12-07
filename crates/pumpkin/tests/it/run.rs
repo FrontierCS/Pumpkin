@@ -700,6 +700,7 @@ fn configurations() {
         "template-named",
         "group-slashed",
         "repository-cased",
+        "unused-registry",
         "unimaged",
         "unspecified",
         "portless",
@@ -870,40 +871,44 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/mixed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config bundled.toml
             exit status: Some(1)
-            pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.repositories.bundles`: remove it, as `pumpkin help config` says what each table takes
+            pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as `pumpkin help config` says what each table takes
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/bundled.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config regional.toml
             exit status: Some(1)
-            pumpkin: regional.toml: TOML parse error at line 5, column 10
+            pumpkin: regional.toml: TOML parse error at line 9, column 10
                 |
-              5 | region = "us_west_1"
+              9 | region = "us_west_1"
                 |          ^^^^^^^^^^^
               `us_west_1` is not an AWS region: use one such as `us-west-1`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/regional.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config template-named.toml
             exit status: Some(1)
-            pumpkin: template-named.toml: TOML parse error at line 6, column 34
-                |
-              6 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
-                |                                  ^^^^^^^^^^^^^^^
+            pumpkin: template-named.toml: TOML parse error at line 10, column 34
+                 |
+              10 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
+                 |                                  ^^^^^^^^^^^^^^^
               `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/template-named.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config group-slashed.toml
             exit status: Some(1)
-            pumpkin: group-slashed.toml: TOML parse error at line 8, column 19
-                |
-              8 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
-                |                   ^^^^^^^^^^^^^^^
+            pumpkin: group-slashed.toml: TOML parse error at line 12, column 19
+                 |
+              12 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
+                 |                   ^^^^^^^^^^^^^^^
               `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/group-slashed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config repository-cased.toml
             exit status: Some(1)
-            pumpkin: repository-cased.toml: TOML parse error at line 7, column 26
-                |
-              7 | repositories = { roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
-                |                          ^^^^^^^^^^^^^^^
-              `pumpkin/Roles` is not an ECR repository's name: use one such as `pumpkin/roles`, of 2 to 256 bytes: lowercase letters and digits, split by `/`, `.`, `_`, `__` or a run of `-`
+            pumpkin: repository-cased.toml: TOML parse error at line 11, column 38
+                 |
+              11 | images = { registry = "aws", roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
+                 |                                      ^^^^^^^^^^^^^^^
+              `pumpkin/Roles` is not an OCI repository name: use lowercase letters and digits split by `/`, `.`, `_`, `__`, or `-`, such as `pumpkin/roles`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/repository-cased.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
+            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unused-registry.toml
+            exit status: Some(1)
+            pumpkin: unused-registry.toml: `[registries.extra]` is unused: reference it from a provider's `images.registry` or remove it
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unused-registry.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
@@ -1078,6 +1083,10 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         (
             "repository-cased",
             EC2.replace("\"pumpkin/roles\"", "\"pumpkin/Roles\""),
+        ),
+        (
+            "unused-registry",
+            "[registries.extra]\naddress = \"ghcr.io\"\n".to_owned(),
         ),
         (
             "unimaged",
@@ -1613,9 +1622,13 @@ fn misplaced_without_docker() {
 }
 
 /// A Modal provider whose one class has an A100 GPU.
-const A100: &str = r#"[providers.a100.modal]
+const A100: &str = r#"[registries.modal]
+address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
+credential_helper = "ecr-login"
+
+[providers.a100.modal]
 profile = "pumpkin"
-images = { region = "us-west-1", repository = "pumpkin/roles", role_arn = "arn:aws:iam::123456789012:role/pumpkin-modal-pull" }
+images = { registry = "modal", repository = "pumpkin/roles", secret = "pumpkin-registry" }
 dials_from = "203.0.113.7"
 classes.a100 = { gpu = "A100-80GB", gpu_model = "NVIDIA A100-SXM4-80GB", cpu_millis = 8000, memory_bytes = 85899345920, startup_seconds = 1800 }
 "#;

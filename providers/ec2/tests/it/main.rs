@@ -87,7 +87,7 @@ fn memory_mib_bound() {
     let classes = |memory_mib: u64| {
         let raw = serde_json::json!({
             "region": REGION,
-            "repositories": { "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
+            "images": { "registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
             "timer": {
                 "group": "pumpkin",
                 "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",

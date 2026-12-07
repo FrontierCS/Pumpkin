@@ -98,8 +98,10 @@ def imported(modal, request: dict) -> list[str]:
     app = modal.App.lookup(APP, create_if_missing=True)
 
     def build(reference: str) -> str:
-        secret = modal.Secret.from_dict(
-            {"AWS_ROLE_ARN": request["role_arn"], "AWS_REGION": request["region"]}
+        secret = (
+            modal.Secret.from_name(request["secret"])
+            if request["secret"] is not None
+            else None
         )
         # Modal runs an image's ENTRYPOINT with a container's command as its arguments, and no
         # role's sandbox runs its image's own (`schema::ir`), so the import leaves the image none.

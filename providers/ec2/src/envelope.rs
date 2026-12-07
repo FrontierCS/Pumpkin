@@ -8,7 +8,8 @@
 //! fail on what a hand edit breaks.
 
 use aws::iam::Filling;
-use aws::{Bound, Cli, InstanceProfile, Problem};
+use aws::{Bound, Cli, EcrHost, InstanceProfile, Problem};
+use engine::RegistryConfig;
 use schema::ir::Name;
 use serde::Deserialize;
 use templates::{Data, Named};
@@ -17,7 +18,7 @@ use crate::iam::{
     CHECKS, INSTANCE_TYPES, LAUNCH_TEMPLATES, ROLES_REPOSITORY, SANDBOX_PROFILE, SANDBOX_ROLE,
     SANDBOXD_REPOSITORY, TIMER_GROUP, TIMER_ROLE,
 };
-use crate::{InstanceClass, Repositories, Settings, Timer};
+use crate::{Images, InstanceClass, Settings, Timer};
 
 mod templates;
 
@@ -38,11 +39,13 @@ struct Version {
 /// Fills in `filling` the placeholders of the provider's policies with what they stand for in the
 /// envelope that `settings` name, with read-only calls on AWS. Returns a problem for each read
 /// that fails.
-pub fn fill(settings: &Settings, filling: &mut Filling) -> Vec<Problem> {
+pub fn fill(settings: &Settings, registry: &RegistryConfig, filling: &mut Filling) -> Vec<Problem> {
     let Settings {
         region,
         classes,
-        repositories: Repositories { roles, sandboxd },
+        images: Images {
+            roles, sandboxd, ..
+        },
         timer: Timer { group, role_arn },
     } = settings;
     filling.set(&TIMER_ROLE, role_arn.as_str().to_owned());
@@ -50,9 +53,9 @@ pub fn fill(settings: &Settings, filling: &mut Filling) -> Vec<Problem> {
     let arns = (classes.values())
         .map(|class| filling.arn("ec2", &format!("launch-template/{}", class.template.0)));
     filling.list(&LAUNCH_TEMPLATES, arns.collect());
-    for (placeholder, name) in [(&ROLES_REPOSITORY, roles), (&SANDBOXD_REPOSITORY, sandboxd)] {
-        let arn = filling.arn("ecr", &format!("repository/{}", name.as_str()));
-        filling.set(placeholder, arn);
+    if let Some(ecr) = EcrHost::parse(registry.address.host()) {
+        filling.set(&ROLES_REPOSITORY, ecr.repository_arn(roles.as_str()));
+        filling.set(&SANDBOXD_REPOSITORY, ecr.repository_arn(sandboxd.as_str()));
     }
     let cli = match Cli::connect(region.clone()) {
         Ok(cli) => cli,

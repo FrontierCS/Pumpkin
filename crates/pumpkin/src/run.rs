@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use docker::{AssetCache, Docker};
 use ec2::Ec2;
-use engine::Engine;
+use engine::{Engine, Registry, RegistryConfig};
 use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
@@ -358,8 +358,14 @@ enum Selected<'a> {
 }
 
 enum Remote<'a> {
-    Ec2(&'a ec2::Settings),
-    Modal(&'a modal::Settings),
+    Ec2 {
+        settings: &'a ec2::Settings,
+        registry: &'a RegistryConfig,
+    },
+    Modal {
+        settings: &'a modal::Settings,
+        registry: &'a RegistryConfig,
+    },
 }
 
 struct Declaration<'a> {
@@ -385,10 +391,16 @@ fn select<'a>(
                     .map_err(|errors| misplaced(errors, source_map, offered))?;
                 return Ok(Selected::Host { name, workflow });
             }
-            config::Kind::Ec2(settings) => (Remote::Ec2(settings), settings.classes(), ec2::POLICY),
-            config::Kind::Modal(settings) => {
-                (Remote::Modal(settings), settings.classes(), modal::POLICY)
-            }
+            config::Kind::Ec2 { settings, registry } => (
+                Remote::Ec2 { settings, registry },
+                settings.classes(),
+                ec2::POLICY,
+            ),
+            config::Kind::Modal { settings, registry } => (
+                Remote::Modal { settings, registry },
+                settings.classes(),
+                modal::POLICY,
+            ),
         };
         declarations.insert(
             name.clone(),
@@ -408,8 +420,8 @@ fn select<'a>(
     let private: Vec<_> = selected
         .iter()
         .filter_map(|(name, remote)| match remote {
-            Remote::Ec2(_) => Some(format!("`{name}`")),
-            Remote::Modal(_) => None,
+            Remote::Ec2 { .. } => Some(format!("`{name}`")),
+            Remote::Modal { .. } => None,
         })
         .collect();
     let address = if private.is_empty() {
@@ -483,15 +495,21 @@ impl Selected<'_> {
             } => {
                 let connected = providers.try_map(|name, remote| {
                     let connected = match remote {
-                        Remote::Ec2(settings) => Workspace::find()
+                        Remote::Ec2 { settings, registry } => Workspace::find()
                             .and_then(|workspace| {
-                                Ec2::connect(settings, engine.pusher()?, &workspace.ec2())
+                                Ec2::connect(
+                                    settings,
+                                    Registry::new(registry.clone())?,
+                                    engine.pusher()?,
+                                    &workspace.ec2(),
+                                )
                             })
                             .map(Connected::Ec2),
-                        Remote::Modal(settings) => modal_helper()
+                        Remote::Modal { settings, registry } => modal_helper()
                             .and_then(|helper| {
                                 Modal::connect(
                                     settings,
+                                    Registry::new(registry.clone())?,
                                     &helper,
                                     &Workspace::find()?.modal(),
                                     engine.pusher()?,

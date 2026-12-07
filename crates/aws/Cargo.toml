@@ -1,7 +1,7 @@
 [package]
 name = "aws"
 version.workspace = true
-description = "AWS's command line as Pumpkin's providers run it, and the push of an image to ECR by its digest"
+description = "AWS's command line as Pumpkin's providers and admin tools run it"
 edition.workspace = true
 publish.workspace = true
 
@@ -10,8 +10,6 @@ test = false
 doctest = false
 
 [dependencies]
-engine = { path = "../engine" }
-schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 serde.workspace = true
 serde_json.workspace = true

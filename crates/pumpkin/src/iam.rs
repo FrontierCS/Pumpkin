@@ -4,7 +4,7 @@
 //! makes its jobs' calls: they run the providers and read their settings. The providers'
 //! other principals make their own calls. A client's calls reach its controller.
 
-use aws::iam::{self, Allow, Call, Fill, Placeholder, Resource};
+use aws::iam::{self, Allow, Call, Ecr, Fill, Placeholder, Resource};
 use clap::ValueEnum;
 
 /// A principal of a deployment of the controller, or a part of one, whose policy
@@ -39,6 +39,27 @@ pub(crate) const MEMBERS: Placeholder = Placeholder::new(
     "members_parameter_arn",
     "the ARN of the SSM parameter of the controller's members",
 );
+
+pub(crate) const CACHE_REPOSITORY: Placeholder = Placeholder::new(
+    "cache_repository_arn",
+    "the ARN of the controller's build cache repository",
+);
+
+pub(crate) const MODAL_REPOSITORY: Placeholder = Placeholder::new(
+    "modal_repository_arn",
+    "the ARN of the repository that Modal imports images from",
+);
+
+pub(crate) const MODAL_PULL_ROLE: Placeholder = Placeholder::new(
+    "modal_pull_role_arn",
+    "the ARN of the role that Modal assumes to import images",
+);
+
+const CACHE_REPOSITORIES: &[Resource] = &[Resource::Arn(&CACHE_REPOSITORY)];
+const MODAL_REPOSITORIES: &[Resource] = &[Resource::Arn(&MODAL_REPOSITORY)];
+const CACHE_ECR: Ecr = Ecr::push_pull(CACHE_REPOSITORIES);
+const MODAL_ECR: Ecr = Ecr::push_pull(MODAL_REPOSITORIES);
+const MODAL_PULL: Ecr = Ecr::pull(MODAL_REPOSITORIES);
 
 impl Principal {
     /// Its name, as `pumpkin-admin policy` takes it.
@@ -127,7 +148,7 @@ pub(crate) const CHECK: Check = Check {
                 Resource::Arn(&CONTROLLER_ROLE),
                 Resource::Arn(&ec2::iam::TIMER_ROLE),
                 Resource::Arn(&ec2::iam::SANDBOX_ROLE),
-                Resource::Arn(&modal::iam::PULL_ROLE),
+                Resource::Arn(&MODAL_PULL_ROLE),
             ],
         ),
     ),
@@ -146,10 +167,10 @@ const CONTROLLER_ROLE: Placeholder =
 // IAM then refuses it with `AccessDenied` once a deployment applies these policies.
 pub(crate) fn allows(principal: Principal) -> Vec<&'static Allow> {
     match principal {
-        Principal::Controller => controller(true),
+        Principal::Controller => controller(true, true),
         Principal::Timer => ec2::iam::timer().collect(),
         Principal::Sandbox => ec2::iam::sandbox().collect(),
-        Principal::ModalPull => modal::iam::puller().collect(),
+        Principal::ModalPull => MODAL_PULL.allows().collect(),
         Principal::Client => {
             let Client { describe, start } = &CLIENT;
             [describe, start]
@@ -174,16 +195,19 @@ pub(crate) fn allows(principal: Principal) -> Vec<&'static Allow> {
     }
 }
 
-/// What IAM must allow the controller's role, whose jobs run the Modal provider if `runs_modal`.
-pub(crate) fn controller(runs_modal: bool) -> Vec<&'static Allow> {
+/// What IAM must allow the controller's role, whose jobs publish to Modal's ECR repository if
+/// `runs_modal` and to an ECR build cache repository if `uses_cache`.
+pub(crate) fn controller(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> {
     let Job { settings } = &JOB;
     let Host {
         settings: host_settings,
         members,
     } = &HOST;
-    let modal_calls = runs_modal.then(modal::iam::caller).into_iter().flatten();
+    let cache_access = uses_cache.then(|| CACHE_ECR.allows()).into_iter().flatten();
+    let modal_access = runs_modal.then(|| MODAL_ECR.allows()).into_iter().flatten();
     (ec2::iam::caller())
-        .chain(modal_calls)
+        .chain(cache_access)
+        .chain(modal_access)
         .chain(settings.allows())
         .chain(host_settings.allows())
         .chain(members.allows())

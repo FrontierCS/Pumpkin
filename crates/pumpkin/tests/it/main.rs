@@ -1310,10 +1310,14 @@ fn docker_table(context: &str) -> String {
 
 const LOCAL: &str = "[providers.local.docker]\n";
 
-const EC2: &str = r#"[providers.aws.ec2]
+const EC2: &str = r#"[registries.aws]
+address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
+credential_helper = "ecr-login"
+
+[providers.aws.ec2]
 region = "us-west-1"
 classes = { agent = { template = "lt-0aaaaaaaaaaaaaaaa", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
-repositories = { roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
+images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
 timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
 "#;
 

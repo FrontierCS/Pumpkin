@@ -21,3 +21,13 @@ output "client_policy_arn" {
   value       = aws_iam_policy.client.arn
 }
 
+output "modal_secret_command" {
+  description = "One-time command each Modal workspace runs to create the ECR pull secret."
+  value = length(aws_iam_role.modal_pull) > 0 ? join(" ", [
+    "modal secret create",
+    local.modal_secret,
+    "AWS_ROLE_ARN=${aws_iam_role.modal_pull[0].arn}",
+    "AWS_REGION=${local.region}",
+  ]) : null
+}
+

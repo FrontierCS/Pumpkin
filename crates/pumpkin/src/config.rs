@@ -13,7 +13,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use engine::ContextName;
+use engine::{ContextName, RegistryConfig};
 use gateway::GatewayAddress;
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -55,7 +55,8 @@ struct Controllers {
 #[derive(Deserialize)]
 struct Tables {
     docker: Option<Docker>,
-    providers: Option<BTreeMap<Name, Kind>>,
+    registries: Option<BTreeMap<Name, RegistryConfig>>,
+    providers: Option<BTreeMap<Name, RawKind>>,
     gateway: Option<Gateway>,
     #[serde(default)]
     upstreams: Upstreams,
@@ -203,10 +204,22 @@ pub(crate) struct Docker {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+enum RawKind {
     Docker(Empty),
     Ec2(ec2::Settings),
     Modal(modal::Settings),
+}
+
+pub(crate) enum Kind {
+    Docker(Empty),
+    Ec2 {
+        settings: ec2::Settings,
+        registry: RegistryConfig,
+    },
+    Modal {
+        settings: modal::Settings,
+        registry: RegistryConfig,
+    },
 }
 
 // Without `deny_unknown_fields`, as `Tables`.
@@ -248,13 +261,35 @@ struct Model {
 }
 
 impl Providers<Kind> {
-    fn new(providers: BTreeMap<Name, Kind>) -> Result<Self, String> {
+    fn new(
+        raw: BTreeMap<Name, RawKind>,
+        registries: &BTreeMap<Name, RegistryConfig>,
+    ) -> Result<Self, String> {
+        let mut providers = BTreeMap::new();
+        let mut used_registries = BTreeSet::new();
         let (mut docker, mut remote) = (Vec::new(), Vec::new());
-        for (name, kind) in &providers {
-            match kind {
-                Kind::Docker(Empty {}) => docker.push(format!("`{name}`")),
-                Kind::Ec2(_) | Kind::Modal(_) => remote.push(format!("`{name}`")),
-            }
+        for (name, kind) in raw {
+            let resolved = match kind {
+                RawKind::Docker(empty) => {
+                    docker.push(format!("`{name}`"));
+                    Kind::Docker(empty)
+                }
+                RawKind::Ec2(settings) => {
+                    remote.push(format!("`{name}`"));
+                    let registry_name = &settings.images().registry;
+                    let registry = resolve_registry(&name, registry_name, registries)?;
+                    used_registries.insert(registry_name.clone());
+                    Kind::Ec2 { settings, registry }
+                }
+                RawKind::Modal(settings) => {
+                    remote.push(format!("`{name}`"));
+                    let registry_name = &settings.images().registry;
+                    let registry = resolve_registry(&name, registry_name, registries)?;
+                    used_registries.insert(registry_name.clone());
+                    Kind::Modal { settings, registry }
+                }
+            };
+            providers.insert(name, resolved);
         }
         // Each would be the machine's one engine, under another name, and would list the others'
         // sandboxes of a run as its own.
@@ -277,6 +312,22 @@ impl Providers<Kind> {
                 "provider {local} is of kind `docker`, beside {}: a machine runs its roles either \
                  on its own engine or on other providers, so keep {local} alone, or remove it",
                 remote.join(" and ")
+            ));
+        }
+        let unused: Vec<String> = registries
+            .keys()
+            .filter(|name| !used_registries.contains(*name))
+            .map(|name| format!("`[registries.{name}]`"))
+            .collect();
+        if !unused.is_empty() {
+            let (is, it) = if unused.len() == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            return Err(format!(
+                "{} {is} unused: reference {it} from a provider's `images.registry` or remove {it}",
+                unused.join(", ")
             ));
         }
         Ok(Self(providers))
@@ -596,6 +647,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let (
         Tables {
             docker,
+            registries,
             providers,
             gateway,
             mut upstreams,
@@ -613,39 +665,17 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         upstream.key_file = dir.join(&upstream.key_file);
     }
     if let Some(controllers) = controllers {
-        let beside: Vec<&str> = [
-            ("`[docker]`", docker.is_some()),
-            ("`[providers]`", providers.is_some()),
-            ("`[gateway]`", gateway.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(table, given)| given.then_some(table))
-        .collect();
-        if !beside.is_empty() {
-            return Err(format!(
-                "{}: it names `[controllers]` beside {}: a machine's runs go either to its \
-                 controllers or to its own providers, so keep `[controllers]`, beside \
-                 `[upstreams]`, or remove it",
-                path.display(),
-                beside.join(" and ")
-            ));
-        }
-        if controllers.is_empty() {
-            return Err(format!(
-                "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, \
-                 as `pumpkin help config` says",
-                path.display()
-            ));
-        }
-        let controllers = (controllers.into_iter())
-            .map(|(name, table)| Ok((name.clone(), Controller::of(name, table)?)))
-            .collect::<Result<_, String>>()
-            .context(path.display())?;
-        return Ok(Target::Controllers(Controllers {
-            by_name: controllers,
+        return controllers_target(
+            path,
+            controllers,
             upstreams,
-            path: path.to_owned(),
-        }));
+            &[
+                ("`[docker]`", docker.is_some()),
+                ("`[registries]`", registries.is_some()),
+                ("`[providers]`", providers.is_some()),
+                ("`[gateway]`", gateway.is_some()),
+            ],
+        );
     }
     let missing = |table: &str| {
         format!(
@@ -655,14 +685,65 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         )
     };
     let docker = docker.ok_or_else(|| missing("docker"))?;
+    let registries = registries.unwrap_or_default();
     let providers = providers.ok_or_else(|| missing("providers.<name>.<kind>"))?;
-    let providers = Providers::new(providers).context(path.display())?;
+    let providers = Providers::new(providers, &registries).context(path.display())?;
     Ok(Target::Machine(Config {
         docker,
         providers,
         gateway: gateway.unwrap_or_default(),
         upstreams,
     }))
+}
+
+fn controllers_target(
+    path: &Path,
+    controllers: BTreeMap<crate::controller::Name, ControllerTable>,
+    upstreams: Upstreams,
+    machine_tables: &[(&str, bool)],
+) -> Result<Target, String> {
+    let beside: Vec<&str> = machine_tables
+        .iter()
+        .filter_map(|(table, given)| given.then_some(*table))
+        .collect();
+    if !beside.is_empty() {
+        return Err(format!(
+            "{}: it names `[controllers]` beside {}: a machine's runs go either to its \
+             controllers or to its own providers, so keep `[controllers]`, beside `[upstreams]`, \
+             or remove it",
+            path.display(),
+            beside.join(" and ")
+        ));
+    }
+    if controllers.is_empty() {
+        return Err(format!(
+            "{}: `[controllers]` names no controller: name each in `[controllers.<name>]`, as \
+             `pumpkin help config` says",
+            path.display()
+        ));
+    }
+    let controllers = (controllers.into_iter())
+        .map(|(name, table)| Ok((name.clone(), Controller::of(name, table)?)))
+        .collect::<Result<_, String>>()
+        .context(path.display())?;
+    Ok(Target::Controllers(Controllers {
+        by_name: controllers,
+        upstreams,
+        path: path.to_owned(),
+    }))
+}
+
+fn resolve_registry(
+    provider: &Name,
+    registry: &Name,
+    registries: &BTreeMap<Name, RegistryConfig>,
+) -> Result<RegistryConfig, String> {
+    registries.get(registry).cloned().ok_or_else(|| {
+        format!(
+            "provider `{provider}` names registry `{registry}`, which `[registries]` doesn't \
+             declare: add `[registries.{registry}]`"
+        )
+    })
 }
 
 /// Fails if `unknown` names any key, naming `path` and each key. `unknown` holds the keys that no

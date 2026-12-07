@@ -21,6 +21,7 @@ resource "aws_iam_role_policy" "controller" {
     modal_repository_arn    = aws_ecr_repository.images["roles"].arn
     roles_repository_arn    = aws_ecr_repository.images["roles"].arn
     sandboxd_repository_arn = aws_ecr_repository.images["sandboxd"].arn
+    cache_repository_arn    = aws_ecr_repository.images["cache"].arn
     sandbox_profile_arn     = aws_iam_instance_profile.sandbox.arn
     sandbox_role_arn        = aws_iam_role.sandbox.arn
     timer_group             = aws_scheduler_schedule_group.timer.name
@@ -35,15 +36,17 @@ resource "aws_iam_instance_profile" "controller" {
 
 # TOML dotted keys. `jsonencode` writes valid TOML strings and arrays.
 locals {
-  modal_settings = flatten([for role in aws_iam_role.modal_pull : [
+  registry_address = split("/", aws_ecr_repository.images["roles"].repository_url)[0]
+  modal_secret     = "${local.prefix}-registry"
+  modal_settings = flatten([for _ in aws_iam_role.modal_pull : [
     "",
     "[providers.modal.modal]",
-    "images = { region = ${jsonencode(local.region)}, repository = ${jsonencode(aws_ecr_repository.images["roles"].name)}, role_arn = ${jsonencode(role.arn)} }",
+    "images = { registry = \"aws\", repository = ${jsonencode(aws_ecr_repository.images["roles"].name)}, secret = ${jsonencode(local.modal_secret)} }",
   ]])
   ec2_settings = concat(
     [
       "region = ${jsonencode(local.region)}",
-      "repositories = { roles = ${jsonencode(aws_ecr_repository.images["roles"].name)}, sandboxd = ${jsonencode(aws_ecr_repository.images["sandboxd"].name)} }",
+      "images = { registry = \"aws\", roles = ${jsonencode(aws_ecr_repository.images["roles"].name)}, sandboxd = ${jsonencode(aws_ecr_repository.images["sandboxd"].name)} }",
       "timer = { group = ${jsonencode(aws_scheduler_schedule_group.timer.name)}, role_arn = ${jsonencode(aws_iam_role.timer.arn)} }",
     ],
     [for class, template in aws_launch_template.class : join("", [
@@ -64,15 +67,26 @@ resource "aws_ssm_parameter" "settings" {
   type = "String"
   tier = "Advanced"
   value = join("\n", concat(
-    ["envelope = \"1.1\""],
+    ["envelope = \"2.0\""],
     var.draining ? ["draining = true"] : [],
     [
       "",
       "[deployment]",
       "name = ${jsonencode(var.name)}",
       "members = ${jsonencode(aws_ssm_parameter.members.arn)}",
+    ],
+    [for role in aws_iam_role.modal_pull : "modal_pull_role = ${jsonencode(role.arn)}"],
+    [
       "",
-      "[docker]", "context = \"default\"", "", "[providers.aws.ec2]",
+      "[docker]",
+      "context = \"default\"",
+      "",
+      "[registries.aws]",
+      "address = ${jsonencode(local.registry_address)}",
+      "credential_helper = \"ecr-login\"",
+      "cache = ${jsonencode(aws_ecr_repository.images["cache"].name)}",
+      "",
+      "[providers.aws.ec2]",
     ],
     local.ec2_settings,
     local.modal_settings,
