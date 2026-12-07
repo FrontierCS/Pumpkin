@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
@@ -36,14 +36,15 @@ use schema::ir::{Image, Sha256Digest};
 use schema::sandbox::RelativePath;
 use sha2::{Digest, Sha256};
 use stdx::Context;
-use stdx::terminal::Relay;
-use tempfile::TempDir;
 
-use crate::buildkit::{
-    RegistryTarget, RegistryTargets, lookup_registry_targets, parse_metadata_digest,
-};
+use crate::buildkit::RegistryTarget;
 use crate::registry::{CredentialHelper, RegistryAddress, Tag};
-use crate::{ContextName, Engine, Platform, docker, docker_command, fix_reported, image_id};
+use crate::{Engine, Platform, docker_command, fix_reported, image_id};
+
+mod running;
+
+pub(crate) use running::{BuildOutput, ChildGroup, Scratch, in_scratch};
+pub use running::{Building, cancel_all, finish, sweep_dir, try_finish};
 
 // Git's two modes for a regular file, as a checkout under a 022 umask gives them, so that one
 // commit has one tag whatever the umask of its checkout. The build reads the staged bits that the
@@ -117,7 +118,7 @@ fn options() -> impl Iterator<Item = String> {
 
 /// An image that [`Engine::build`] or [`crate::BuildKit::start_to_registry`] built or found, so
 /// that a build may be [`Given`] it as a named context.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Built {
     image: Image,
     tag: String,
@@ -211,7 +212,7 @@ pub fn mounted<'m, 'p, D>(
 }
 
 /// A build's recipe, a Dockerfile.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Recipe {
     /// The regular file at this path in the context.
     File(RelativePath),
@@ -233,6 +234,138 @@ impl Hold for () {
     }
 }
 
+/// Checked build inputs and their deterministic digest, ready for cache lookup or building
+/// without re-reading the context.
+#[derive(Debug)]
+pub struct PreparedBuild {
+    pub(crate) inputs: Inputs,
+    pub(crate) recipe: Recipe,
+    pub(crate) given: Given<String>,
+    pub(crate) platform: Option<Platform>,
+    pub(crate) digest: Tag,
+    pub(crate) logical_tag: String,
+    pub(crate) repository: String,
+}
+
+impl PreparedBuild {
+    /// Reads `context`, checks `recipe` against `given` (where each named context is its parent's
+    /// logical tag) and optional `platform`, and computes the deterministic input digest and
+    /// `<repository>:<digest>` tag.
+    pub fn prepare(
+        context: &BuildContext,
+        recipe: &Recipe,
+        given: &Given<&str>,
+        repository: &str,
+        platform: Option<&Platform>,
+    ) -> Result<Self, String> {
+        let inputs = Inputs::checked(read_context(context)?, None, recipe, given, platform)?;
+        let digest = inputs.tag();
+        let logical_tag = format!("{repository}:{digest}");
+        let owned_given = Given {
+            target: given.target.clone(),
+            args: given.args.clone(),
+            contexts: given
+                .contexts
+                .iter()
+                .map(|(name, tag)| (name.clone(), (*tag).to_owned()))
+                .collect(),
+        };
+        Ok(Self {
+            inputs,
+            recipe: recipe.clone(),
+            given: owned_given,
+            platform: platform.cloned(),
+            digest,
+            logical_tag,
+            repository: repository.to_owned(),
+        })
+    }
+
+    /// The deterministic input digest (`<hex>`).
+    pub fn digest(&self) -> &Tag {
+        &self.digest
+    }
+
+    /// The logical tag `<repository>:<digest>`, which child builds key their inputs on.
+    pub fn tag(&self) -> &str {
+        &self.logical_tag
+    }
+
+    /// Recomputes inputs and digest if any built parent context differs from the tags recorded
+    /// during [`Self::prepare`] (for example after an ancestor drifted on disk while staging).
+    pub(crate) fn refresh_for_contexts<B: std::borrow::Borrow<Built>>(
+        &mut self,
+        contexts: &BTreeMap<String, B>,
+    ) -> Result<(), String> {
+        let unchanged = self.given.contexts.len() == contexts.len()
+            && self.given.contexts.iter().all(|(name, expected)| {
+                contexts
+                    .get(name)
+                    .is_some_and(|b| b.borrow().tag() == expected)
+            });
+        if unchanged {
+            return Ok(());
+        }
+        let updated_tags: Given<&str> = Given {
+            target: self.given.target.clone(),
+            args: self.given.args.clone(),
+            contexts: contexts
+                .iter()
+                .map(|(name, built)| (name.clone(), built.borrow().tag()))
+                .collect(),
+        };
+        let entries = std::mem::take(&mut self.inputs.entries);
+        let inputs = Inputs::checked(
+            entries,
+            None,
+            &self.recipe,
+            &updated_tags,
+            self.platform.as_ref(),
+        )?;
+        let digest = inputs.tag();
+        let logical_tag = format!("{}:{digest}", self.repository);
+        self.inputs = inputs;
+        self.digest = digest;
+        self.logical_tag = logical_tag;
+        self.given.contexts = contexts
+            .iter()
+            .map(|(name, built)| (name.clone(), built.borrow().tag().to_owned()))
+            .collect();
+        Ok(())
+    }
+
+    pub(crate) fn update_digest(&mut self, digest: Tag) {
+        self.logical_tag = format!("{}:{digest}", self.repository);
+        self.digest = digest;
+    }
+
+    pub(crate) fn given_built<'b, B: std::borrow::Borrow<Built>>(
+        &self,
+        contexts: &'b BTreeMap<String, B>,
+    ) -> Given<&'b Built> {
+        Given {
+            target: self.given.target.clone(),
+            args: self.given.args.clone(),
+            contexts: contexts
+                .iter()
+                .map(|(name, built)| (name.clone(), built.borrow()))
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn given_tags<'a>(given: &'a Given<&'a Built>) -> Given<&'a str> {
+    Given {
+        target: given.target.clone(),
+        args: given.args.clone(),
+        contexts: given
+            .contexts
+            .iter()
+            .map(|(name, built)| (name.clone(), built.tag()))
+            .collect(),
+    }
+}
+
 impl Engine {
     /// The image that `recipe` builds with `context`, given `given`, tagged `<repository>:<hex>`,
     /// as [`Engine::start`] starts its build, once that build has ended ([`finish`]).
@@ -247,6 +380,22 @@ impl Engine {
             Started::Found(built) => Ok(built),
             Started::Building(building) => finish(&mut Vec::from([((), building)])).1,
         }
+    }
+
+    /// Holds `prepared`'s tag and looks up an already-built image under it in the engine.
+    pub fn probe(
+        &self,
+        prepared: &PreparedBuild,
+        hold: &mut dyn Hold,
+    ) -> Result<Option<Built>, String> {
+        if let Some(platform) = &prepared.platform {
+            return Err(format!(
+                "local Docker builds do not take an explicit target platform (`{platform}`)"
+            ));
+        }
+        // Before the look, so that a prune that would remove what it finds spares it.
+        hold.hold(prepared.tag())?;
+        self.tagged(prepared.tag())
     }
 
     /// Starts the build of the image that `recipe`, once [`recipe::check`] passes it, builds with
@@ -266,23 +415,64 @@ impl Engine {
     ) -> Result<Started, String> {
         // An image found by the tag was built from a stage whose inputs are those the context's own
         // files give now, so only a build needs a stage.
-        let inputs = Inputs::checked(read_context(context)?, None, recipe, given, None)?;
-        let tag = format!("{repository}:{}", inputs.tag());
-        // Before the look, so that a prune that would remove what it finds spares it.
-        hold.hold(&tag)?;
-        if let Some(built) = self.tagged(&tag)? {
+        let prepared =
+            PreparedBuild::prepare(context, recipe, &given_tags(given), repository, None)?;
+        self.start_prepared(prepared, &given.contexts, hold)
+    }
+
+    /// Starts a build from already-checked [`PreparedBuild`] inputs and resolved parent contexts,
+    /// refreshing the digest if parent tags or context files drifted since
+    /// [`PreparedBuild::prepare`].
+    pub fn start_prepared(
+        &self,
+        mut prepared: PreparedBuild,
+        contexts: &BTreeMap<String, &Built>,
+        hold: &mut dyn Hold,
+    ) -> Result<Started, String> {
+        if let Some(platform) = &prepared.platform {
+            return Err(format!(
+                "local Docker builds do not take an explicit target platform (`{platform}`)"
+            ));
+        }
+        prepared.refresh_for_contexts(contexts)?;
+        if let Some(built) = self.probe(&prepared, hold)? {
             return Ok(Started::Found(built));
         }
+        let given = prepared.given_built(contexts);
         let scratch = Scratch::make(&self.dir, &self.staging)?;
-        match self.start_in(&scratch, inputs, recipe, given, repository) {
-            Ok((child, recipe, tag)) => Ok(Started::Building(Building {
-                child,
+        let staged = match stage_inputs(&scratch, prepared.inputs, &prepared.recipe, &given, None) {
+            Ok(staged) => staged,
+            Err(error) => return scratch.remove(Err(error)),
+        };
+        let staged_tag = format!("{}:{}", prepared.repository, staged.digest);
+        if staged.digest != prepared.digest {
+            // Context files changed on disk between `prepare` and staging: hold the staged tag
+            // before probing so pruning spares it, and reuse an existing image if present.
+            if let Err(error) = hold.hold(&staged_tag) {
+                return scratch.remove(Err(error));
+            }
+            match self.tagged(&staged_tag) {
+                Ok(Some(built)) => return scratch.remove(Ok(Started::Found(built))),
+                Ok(None) => {}
+                Err(error) => return scratch.remove(Err(error)),
+            }
+        }
+        match start_untagged(
+            self,
+            &staged.stage,
+            &staged.file,
+            &given,
+            scratch.build_dir(),
+        ) {
+            Ok(child) => Ok(Started::Building(Building {
+                child: ChildGroup::new(child),
                 scratch,
-                recipe,
+                recipe: staged.shown,
                 output: BuildOutput::Local {
-                    tag,
+                    tag: staged_tag,
                     context: self.report.context.clone(),
                 },
+                _inflight_lock: None,
             })),
             Err(error) => scratch.remove(Err(error)),
         }
@@ -299,19 +489,14 @@ impl Engine {
         let image = Image::try_from(id)?;
         Ok(Some(Built::local(image, tag.to_owned())))
     }
+}
 
-    fn start_in(
-        &self,
-        scratch: &Scratch,
-        inputs: Inputs,
-        recipe: &Recipe,
-        given: &Given<&Built>,
-        repository: &str,
-    ) -> Result<(Child, String, String), String> {
-        let (stage, file, shown, digest) = stage_inputs(scratch, inputs, recipe, given, None)?;
-        let child = start_untagged(self, &stage, &file, given, scratch.build_dir())?;
-        Ok((child, shown, format!("{repository}:{digest}")))
-    }
+pub(crate) struct StagedInputs {
+    pub(crate) stage: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) shown: String,
+    pub(crate) digest: Tag,
+    pub(crate) staged: Inputs,
 }
 
 pub(crate) fn stage_inputs(
@@ -320,20 +505,26 @@ pub(crate) fn stage_inputs(
     recipe: &Recipe,
     given: &Given<&Built>,
     platform: Option<&Platform>,
-) -> Result<(PathBuf, PathBuf, String, Tag), String> {
+) -> Result<StagedInputs, String> {
     let staging = scratch.stage_dir().join("context");
     // The stage is this build's alone, so the bytes the check reads there are those the digest
     // covers and the build reads, which may differ from those `inputs` read.
     let entries = inputs.stage(&staging)?;
-    let staged = Inputs::checked(entries, Some(&staging), recipe, given, platform)?;
-    let tag = staged.tag();
+    let staged = Inputs::checked(
+        entries,
+        Some(&staging),
+        recipe,
+        &given_tags(given),
+        platform,
+    )?;
+    let digest = staged.tag();
     // Named by its digest: Buildx keys what it sends of a build's directories, its context's
     // and its recipe's, by the name of the context's directory alone, and the machine, and
     // BuildKit skips each file it sent under that key before whose size, mode and time are as
     // they were. Every staged file has the same time, so no two stages of other files may share
     // that name, as `reproducible`, a test of a file changed to another of the same size,
     // checks.
-    let stage = scratch.stage_dir().join(tag.as_str());
+    let stage = scratch.stage_dir().join(digest.as_str());
     fs::rename(&staging, &stage).context(format!(
         "{} to {}",
         staging.display(),
@@ -349,7 +540,13 @@ pub(crate) fn stage_inputs(
             (file, "its recipe's text".to_owned())
         }
     };
-    Ok((stage, file, shown, tag))
+    Ok(StagedInputs {
+        stage,
+        file,
+        shown,
+        digest,
+        staged,
+    })
 }
 
 /// What [`Engine::start`] or [`crate::BuildKit::start_to_registry`] gives: a found image or a
@@ -360,284 +557,6 @@ pub enum Started {
     Found(Built),
     /// The started build (`docker build` or `buildctl build`), running.
     Building(Building),
-}
-
-#[derive(Debug)]
-pub(crate) enum Scratch {
-    Shared(TempDir),
-    Split { build: TempDir, stage: TempDir },
-}
-
-impl Scratch {
-    pub(crate) fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
-        let build = make_scratch(build_dir, "build")?;
-        match staging {
-            crate::Staging::InEngineDir => Ok(Self::Shared(build)),
-            crate::Staging::Separate(stage_dir) => match make_scratch(stage_dir, "stage") {
-                Ok(stage) => Ok(Self::Split { build, stage }),
-                Err(error) => removed(build, "build", Err(error)),
-            },
-        }
-    }
-
-    pub(crate) fn build_dir(&self) -> &Path {
-        match self {
-            Self::Shared(build) | Self::Split { build, .. } => build.path(),
-        }
-    }
-
-    pub(crate) fn stage_dir(&self) -> &Path {
-        match self {
-            Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path(),
-        }
-    }
-
-    pub(crate) fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
-        match self {
-            Self::Shared(build) => removed(build, "build", done),
-            Self::Split { build, stage } => {
-                let done = removed(stage, "stage", done);
-                removed(build, "build", done)
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum BuildOutput {
-    Local {
-        tag: String,
-        context: ContextName,
-    },
-    Registry {
-        targets: Box<RegistryTargets>,
-        tag: Tag,
-        logical_tag: String,
-    },
-}
-
-/// A build that [`Engine::start`] or [`crate::BuildKit::start_to_registry`] has started, and
-/// [`finish`] waits for.
-#[derive(Debug)]
-pub struct Building {
-    pub(crate) child: Child,
-    pub(crate) scratch: Scratch,
-    pub(crate) recipe: String,
-    pub(crate) output: BuildOutput,
-}
-
-/// Waits until one of `building` has ended, takes it out, and gives its key with its image.
-///
-/// A failed build has all it wrote put on standard error at once, as `make --output-sync` does.
-///
-/// # Panics
-///
-/// If `building` is empty, as none of it would ever end.
-pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>) {
-    let mut children: Vec<&mut Child> = (building.iter_mut()).map(|(_, b)| &mut b.child).collect();
-    let (index, status) = stdx::process::wait_any(&mut children);
-    let (key, mut ended) = building.remove(index);
-    let program = match ended.output {
-        BuildOutput::Local { .. } => "docker build",
-        BuildOutput::Registry { .. } => "buildctl build",
-    };
-    let built = match status {
-        // A build that succeeds says nothing that its image doesn't: only a failure's output tells
-        // the operator something to act on.
-        Ok(status) if status.success() => ended.built(),
-        Ok(status) => match ended.recover_immutable() {
-            Some(built) => Ok(built),
-            None => ended.shown().and_then(|output| {
-                let advice = match output {
-                    FailureOutput::NoSpace => {
-                        "the build ran out of disk space: move large weights or datasets into \
-                         Pumpkin assets, or free space on the engine's disk"
-                            .to_owned()
-                    }
-                    FailureOutput::Other => format!("fix what {program} reports"),
-                };
-                Err(format!(
-                    "`{program}` of {} failed with {status}: its output above says why: {advice}",
-                    ended.recipe
-                ))
-            }),
-        },
-        Err(error) => {
-            // Killed, and reaped, so that it stops using its directory before it is removed.
-            let _ = ended.child.kill().and_then(|()| ended.child.wait());
-            Err(format!(
-                "`{program}` of {} can't be waited for, so it is killed: {error}",
-                ended.recipe
-            ))
-        }
-    };
-    (key, ended.scratch.remove(built))
-}
-
-impl Building {
-    fn shown(&self) -> Result<FailureOutput, String> {
-        let path = self.scratch.build_dir().join("output");
-        let mut output = File::open(&path).context(path.display())?;
-        let mut relay = Relay::new(io::stderr().lock());
-        let mut scanner = EnospcScan::new();
-        let mut buf = [0_u8; 8192];
-        loop {
-            match io::Read::read(&mut output, &mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    scanner.push(&buf[..n]);
-                    // Showing the output is best effort: the build's outcome stands either way.
-                    let _ = relay.write_all(&buf[..n]);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-        let _ = relay.end_line();
-        Ok(scanner.outcome())
-    }
-
-    fn recover_immutable(&self) -> Option<Built> {
-        let BuildOutput::Registry {
-            targets,
-            tag,
-            logical_tag,
-        } = &self.output
-        else {
-            return None;
-        };
-        let found = lookup_registry_targets(targets, tag).ok().flatten()?;
-        Some(Built::in_registry(
-            found,
-            logical_tag.clone(),
-            targets.primary(),
-        ))
-    }
-
-    fn built(&self) -> Result<Built, String> {
-        match &self.output {
-            BuildOutput::Local { tag, context } => {
-                let id_file = self.scratch.build_dir().join("id");
-                let id = fs::read_to_string(&id_file).map_err(|error| {
-                    format!(
-                        "the ID of the image `docker build` built can't be read from {}: {error}: \
-                         the build should have written it there",
-                        id_file.display()
-                    )
-                })?;
-                // In the containerd image store, which `Engine::connect` requires, the ID of an
-                // image built for the engine's platform alone, with no attestation (`OPTIONS`), is
-                // its manifest's digest.
-                let image = Image::try_from(id.trim().to_owned())?;
-                // The tag moves only if an image of the same inputs has it: one that another build
-                // tagged since the lookup, or one of what the context's files changed to since
-                // they were read. And it is `docker tag`'s, not the build's: in the containerd
-                // image store, a tag that a build moves to its image drops the image the tag
-                // named, which a run may still be using, whereas one that `docker tag` moves
-                // leaves that image, untagged.
-                let tagged = docker(context, ["tag", "--", image.as_str(), tag]);
-                tagged.map_err(|error| {
-                    format!("{image} can't be tagged `{tag}`: {}", fix_reported(&error))
-                })?;
-                Ok(Built::local(image, tag.clone()))
-            }
-            BuildOutput::Registry {
-                targets,
-                logical_tag,
-                ..
-            } => {
-                let metadata = self.scratch.build_dir().join("metadata.json");
-                let bytes = fs::read(&metadata).map_err(|error| {
-                    format!(
-                        "the metadata `buildctl build` wrote can't be read from {}: {error}: \
-                         the build should have written it there",
-                        metadata.display()
-                    )
-                })?;
-                let image = parse_metadata_digest(&bytes, &metadata)?;
-                Ok(Built::in_registry(
-                    image,
-                    logical_tag.clone(),
-                    targets.primary(),
-                ))
-            }
-        }
-    }
-}
-
-pub(crate) fn in_scratch<T>(
-    dir: &Path,
-    task: &str,
-    run: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, String> {
-    let scratch = make_scratch(dir, task)?;
-    let done = run(scratch.path());
-    removed(scratch, task, done)
-}
-
-// A process killed during its task leaves this directory, with what the task put there, such as a
-// build's stage, a copy of the whole context, behind, until another process sweeps it.
-fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {
-    fs::create_dir_all(dir).context(dir.display())?;
-    sweep_dir(dir);
-    tempfile::Builder::new()
-        .prefix(&format!("pumpkin-{task}-{}-", std::process::id()))
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(dir)
-        .map_err(|error| {
-            format!(
-                "a directory for the {task} can't be made in {}: {error}: let this user make one \
-                 there",
-                dir.display()
-            )
-        })
-}
-
-/// Removes scratch directories in `dir` left behind by ended processes of this user.
-pub fn sweep_dir(dir: &Path) {
-    let Ok(self_meta) = fs::metadata("/proc/self") else {
-        return;
-    };
-    let uid = self_meta.uid();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(scratch_pid) else {
-            continue;
-        };
-        let ended = !Path::new("/proc").join(pid.to_string()).exists();
-        let path = entry.path();
-        let theirs =
-            fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir() && found.uid() == uid);
-        if ended && theirs {
-            let _ = fs::remove_dir_all(&path);
-        }
-    }
-}
-
-fn scratch_pid(name: &str) -> Option<u32> {
-    let mut words = name.rsplitn(3, '-');
-    let (word, pid, task) = (words.next()?, words.next()?, words.next()?);
-    let task = task.strip_prefix("pumpkin-")?;
-    let named = !task.is_empty() && task.bytes().all(|b| b.is_ascii_lowercase());
-    let digits = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
-    (named && digits && !word.is_empty()).then(|| pid.parse().ok())?
-}
-
-fn removed<T>(scratch: TempDir, task: &str, done: Result<T, String>) -> Result<T, String> {
-    let path = scratch.path().to_owned();
-    let left = |removing: io::Error| {
-        format!(
-            "{} can't be removed after the {task}: {removing}: remove it",
-            path.display()
-        )
-    };
-    match (done, scratch.close()) {
-        (done, Ok(())) => done,
-        (Ok(_), Err(removing)) => Err(left(removing)),
-        (Err(error), Err(removing)) => Err(format!("{error}; and {}", left(removing))),
-    }
 }
 
 fn flags_for_given(given: &Given<&Built>) -> Vec<String> {
@@ -692,17 +611,19 @@ fn start_untagged(
     // Buildx keeps a state of its own, the builds' references and this machine's ID among it, in
     // the engine's directory, rather than in Docker's configuration.
     command.env("BUILDX_CONFIG", engine.dir.join("buildx"));
-    // In this process's group, so that the terminal's interrupt reaches it too: a session that
-    // BuildKit cancels once its client is gone.
-    stdx::process::spawn(&mut command, Stdio::null(), file.into(), errors.into())
+    // In its own process group so dropping `Building` terminates both `docker build` and any
+    // helper processes it spawns.
+    stdx::process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
 }
 
+#[derive(Debug)]
 pub(crate) struct Inputs {
     recipe: String,
     given: Vec<String>,
     entries: BTreeMap<String, Entry>,
 }
 
+#[derive(Debug)]
 pub(crate) enum Entry {
     Dir,
     File {
@@ -749,7 +670,7 @@ impl Inputs {
         mut entries: BTreeMap<String, Entry>,
         stage: Option<&Path>,
         recipe: &Recipe,
-        given: &Given<&Built>,
+        given: &Given<&str>,
         platform: Option<&Platform>,
     ) -> Result<Self, String> {
         let recipe = match recipe {
@@ -788,8 +709,7 @@ impl Inputs {
         let target = target.iter().map(|target| format!("target {target}"));
         let args = (args.iter())
             .map(|(name, value)| format!("arg {name} {}", hex(Sha256::digest(value).into())));
-        let contexts =
-            (contexts.iter()).map(|(name, built)| format!("context {name} {}", built.tag()));
+        let contexts = (contexts.iter()).map(|(name, tag)| format!("context {name} {tag}"));
         let lines = platform.chain(target).chain(args).chain(contexts).collect();
         Ok(Self {
             recipe,
@@ -951,46 +871,4 @@ impl io::Write for Hasher {
 
 pub(crate) fn hex(sha256: [u8; 32]) -> String {
     Sha256Digest::from(sha256).hex().to_owned()
-}
-
-const NO_SPACE: &[u8] = b"no space left on device";
-
-enum FailureOutput {
-    NoSpace,
-    Other,
-}
-
-enum EnospcScan {
-    Scanning(Vec<u8>),
-    Found,
-}
-
-impl EnospcScan {
-    fn new() -> Self {
-        Self::Scanning(Vec::new())
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        let Self::Scanning(tail) = self else {
-            return;
-        };
-        let mut window = Vec::with_capacity(tail.len() + bytes.len());
-        window.extend_from_slice(tail);
-        window.extend(bytes.iter().map(u8::to_ascii_lowercase));
-        if window.windows(NO_SPACE.len()).any(|w| w == NO_SPACE) {
-            *self = Self::Found;
-            return;
-        }
-        let keep = NO_SPACE.len() - 1;
-        let start = window.len().saturating_sub(keep);
-        tail.clear();
-        tail.extend_from_slice(&window[start..]);
-    }
-
-    fn outcome(self) -> FailureOutput {
-        match self {
-            Self::Found => FailureOutput::NoSpace,
-            Self::Scanning(_) => FailureOutput::Other,
-        }
-    }
 }

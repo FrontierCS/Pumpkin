@@ -17,13 +17,16 @@ use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
 use crate::build::{
-    BUILD_TIME, BuildContext, BuildOutput, Building, Built, Inputs, Recipe, Scratch, Started,
-    file_sha256, hex, in_scratch, read_context, set_build_time, stage_inputs,
+    BUILD_TIME, Built, Recipe, Scratch, StagedInputs, file_sha256, hex, in_scratch, set_build_time,
 };
 use crate::registry::{
     CredentialHelper, ManifestRef, Registry, RegistryAddress, RepositoryName, Tag,
 };
 use crate::{CALL_TIMEOUT, PUSH_TIMEOUT, Platform, Staging, fix_reported};
+
+mod inflight;
+
+pub use inflight::{PendingBuild, TryStarted};
 
 const SANDBOXD_FORM: &str = "pumpkin-sandboxd/1";
 
@@ -239,61 +242,17 @@ impl BuildKit {
         ))
     }
 
-    /// Starts building `recipe` with `context` and `given` for `platform`, exporting to every
-    /// target in `targets` under tag `<input_digest>`. Skips if every target already holds that
-    /// tag with the same digest.
-    pub fn start_to_registry(
-        &self,
-        context: &BuildContext,
-        recipe: &Recipe,
-        given: &Given<&Built>,
-        logical_repository: &str,
-        targets: &RegistryTargets,
-        platform: &Platform,
-    ) -> Result<Started, String> {
-        self.check_platform_supported(platform)?;
-        let inputs = Inputs::checked(read_context(context)?, None, recipe, given, Some(platform))?;
-        let tag = inputs.tag();
-        let logical_tag = format!("{logical_repository}:{tag}");
-        if let Some(found) = lookup_registry_targets(targets, &tag)? {
-            return Ok(Started::Found(Built::in_registry(
-                found,
-                logical_tag,
-                targets.primary(),
-            )));
-        }
-        let scratch = Scratch::make(&self.dir, &self.staging)?;
-        match self.start_in(&scratch, inputs, recipe, given, targets, platform) {
-            Ok((child, shown, staged_tag)) => {
-                let logical_tag = format!("{logical_repository}:{staged_tag}");
-                Ok(Started::Building(Building {
-                    child,
-                    scratch,
-                    recipe: shown,
-                    output: BuildOutput::Registry {
-                        targets: Box::new(targets.clone()),
-                        tag: staged_tag,
-                        logical_tag,
-                    },
-                }))
-            }
-            Err(error) => scratch.remove(Err(error)),
-        }
-    }
-
-    fn start_in(
+    fn launch_staged(
         &self,
         scratch: &Scratch,
-        inputs: Inputs,
+        staged: &StagedInputs,
         recipe: &Recipe,
         given: &Given<&Built>,
         targets: &RegistryTargets,
         platform: &Platform,
-    ) -> Result<(std::process::Child, String, Tag), String> {
-        let (stage, _file, shown, tag) =
-            stage_inputs(scratch, inputs, recipe, given, Some(platform))?;
+    ) -> Result<std::process::Child, String> {
         let (dockerfile_dir, filename) = match recipe {
-            Recipe::File(path) => (stage.as_path(), path.as_str()),
+            Recipe::File(path) => (staged.stage.as_path(), path.as_str()),
             Recipe::Text(_) => (scratch.build_dir(), "Dockerfile"),
         };
         let docker_cfg = scratch.build_dir().join("docker");
@@ -309,9 +268,9 @@ impl BuildKit {
             "--opt".to_owned(),
             format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs()),
         ]);
-        let output_spec = registry_output_spec(targets, &tag);
+        let output_spec = registry_output_spec(targets, &staged.digest);
         let metadata = scratch.build_dir().join("metadata.json");
-        let context_mount = local_mount("context", &stage);
+        let context_mount = local_mount("context", &staged.stage);
         let dockerfile_mount = local_mount("dockerfile", dockerfile_dir);
         let args = [
             OsStr::new("build"),
@@ -333,8 +292,7 @@ impl BuildKit {
         let file = File::create(&output).context(output.display())?;
         let errors = file.try_clone().context(output.display())?;
         let mut command = buildctl_command(&self.host, &docker_cfg, args);
-        let child = stdx::process::spawn(&mut command, Stdio::null(), file.into(), errors.into())?;
-        Ok((child, shown, tag))
+        stdx::process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
     }
 
     /// Ensures an image holding `binaries` for [`Platform::sandboxd`] is present in `target`,

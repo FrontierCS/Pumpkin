@@ -2,11 +2,12 @@
 //! the run has started.
 //!
 //! `run` starts the driver by executing itself as `pumpkin driver`, a hidden command, in the
-//! process group `run` is in, and the driver first asks the kernel to kill it if `run` ends
-//! ([`die_with_run`]). So until the run has started, what ends `run`, a signal from its
-//! terminal or one sent to it alone, ends the driver too. The driver
-//! reads the configuration and the upstream's key itself: the key never crosses argv, the
-//! environment or the pipe.
+//! process group `run` is in, and the driver first asks the kernel to send it SIGTERM if `run`
+//! ends ([`die_with_run`]). While `run` waits for the driver to start the run, `run` catches
+//! SIGINT, SIGTERM and SIGHUP, forwards the signal to the driver, and waits for the driver to
+//! cancel any active build process groups and exit before `run` exits. The driver reads the
+//! configuration and the upstream's key itself: the key never crosses argv, the environment or
+//! the pipe.
 //!
 //! The driver's arguments are `run`'s process ID, the run's id, which `run` mints
 //! ([`runtime::new_id`]), who reads what it says ([`crate::Reader`]), and, after `--`, `run`'s
@@ -19,14 +20,16 @@
 use std::env;
 use std::ffi::{CStr, OsString};
 use std::fs::OpenOptions;
-use std::io::{self, BufRead as _, BufReader, PipeReader};
+use std::io::{self, PipeReader, Read as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 
 use provider::RunTag;
 use runtime::Record;
-use rustix::process::{Signal, set_parent_process_death_signal};
+use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process, set_parent_process_death_signal};
 use rustix::stdio::{dup2_stderr, dup2_stdout};
 use stdx::Context;
 use stdx::process::Environment;
@@ -43,7 +46,8 @@ const STARTED: &str = "started";
 /// A driver that `run` has started, and not yet heard from.
 pub(crate) struct Driver {
     child: Child,
-    pipe: BufReader<PipeReader>,
+    pipe: PipeReader,
+    buf: Vec<u8>,
 }
 
 pub(crate) enum Handoff {
@@ -89,15 +93,23 @@ impl Driver {
         drop(command);
         Ok(Self {
             child,
-            pipe: BufReader::new(pipe),
+            pipe,
+            buf: Vec::new(),
         })
     }
 
     /// Waits until the driver has started the run, whose record it makes in `runs`, or ended.
+    ///
+    /// Catches SIGINT, SIGTERM and SIGHUP while waiting so `run` forwards them to the driver and
+    /// waits for the driver to terminate its build process groups cleanly before exiting, then
+    /// restores the previous signal actions before returning.
     pub(crate) fn started(mut self, runs: &Path) -> Result<Handoff, String> {
-        let id = self.line()?;
+        let _signals = stdx::signal::catch_scoped(&[Signal::INT, Signal::TERM, Signal::HUP])
+            .context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
+        let mut forwarded = None;
+        let id = self.line(&mut forwarded)?;
         if let Some(id) = &id
-            && self.line()?.as_deref() == Some(STARTED)
+            && self.line(&mut forwarded)?.as_deref() == Some(STARTED)
         {
             return Ok(Handoff::Started(Record::open(&runs.join(id))?));
         }
@@ -107,20 +119,68 @@ impl Driver {
     }
 
     /// The next line from the driver, if it sent one before it closed the pipe.
-    fn line(&mut self) -> Result<Option<String>, String> {
-        let mut line = String::new();
-        (self.pipe.read_line(&mut line)).context("reading from the driver failed")?;
-        // The driver writes each line whole in one `write` shorter than `PIPE_BUF`, so a line
-        // comes whole or not at all.
-        Ok(line.strip_suffix('\n').map(str::to_owned))
+    fn line(&mut self, forwarded: &mut Option<Signal>) -> Result<Option<String>, String> {
+        loop {
+            if let Some(newline) = self.buf.iter().position(|&b| b == b'\n') {
+                let line = String::from_utf8(self.buf[..newline].to_vec())
+                    .map_err(|error| format!("reading from the driver failed: {error}"))?;
+                self.buf.drain(..=newline);
+                return Ok(Some(line));
+            }
+            if forwarded.is_none()
+                && let Some(signal) = stdx::signal::caught()
+            {
+                // If the driver already wrote its handoff line before the signal arrived, read it
+                // rather than signalling an already-detached driver.
+                let ready = self.poll_pipe(Some(&Timespec::default()))?;
+                if !ready {
+                    *forwarded = Some(signal);
+                    self.forward_signal(signal);
+                }
+            }
+            if !self.poll_pipe(None)? {
+                continue;
+            }
+            let mut chunk = [0_u8; 256];
+            match self.pipe.read(&mut chunk) {
+                Ok(0) => return Ok(None),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(format!("reading from the driver failed: {error}")),
+            }
+        }
+    }
+
+    /// Waits on the driver pipe, returning `true` when readable or closed and `false` on `EINTR`
+    /// or a non-blocking poll with no events.
+    fn poll_pipe(&self, timeout: Option<&Timespec>) -> Result<bool, String> {
+        let mut fds = [PollFd::new(&self.pipe, PollFlags::IN)];
+        match rustix::event::poll(&mut fds, timeout) {
+            Ok(0) | Err(Errno::INTR) => Ok(false),
+            Ok(_) => Ok(fds[0]
+                .revents()
+                .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)),
+            Err(error) => Err(format!(
+                "waiting for the driver failed: {}",
+                io::Error::from(error)
+            )),
+        }
+    }
+
+    fn forward_signal(&self, signal: Signal) {
+        if let Some(pid) = Pid::from_raw(self.child.id().cast_signed()) {
+            let _ = kill_process(pid, signal);
+        }
     }
 }
 
-/// Asks the kernel to kill the driver, by SIGKILL, when `run`, whose process ID is `run_pid`,
+/// Asks the kernel to send SIGTERM to the driver when `run`, whose process ID is `run_pid`,
 /// ends, until [`announce`] withdraws that. `run` spawns the driver from its main thread, which
 /// lasts as long as `run` does. Fails if `run` has ended already.
 pub(crate) fn die_with_run(run_pid: u32) -> Result<(), String> {
-    let asked = set_parent_process_death_signal(Some(Signal::KILL));
+    // SIGTERM (not SIGKILL) lets the driver catch parent death, cancel active build process
+    // groups cleanly, and remove scratch directories even if `run` is killed abruptly.
+    let asked = set_parent_process_death_signal(Some(Signal::TERM));
     asked.context("asking the kernel to end the driver with `run` failed")?;
     // If `run` ended before the kernel was asked, the signal is not coming.
     if std::os::unix::process::parent_id() != run_pid {

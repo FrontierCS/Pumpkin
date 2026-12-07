@@ -27,9 +27,13 @@ mod buildkit;
 pub mod prune;
 pub mod registry;
 
-pub use build::{BuildContext, Building, Built, Hold, Recipe, Started, finish, mounted, sweep_dir};
+pub use build::{
+    BuildContext, Building, Built, Hold, PreparedBuild, Recipe, Started, cancel_all, finish,
+    mounted, sweep_dir, try_finish,
+};
 pub use buildkit::{
-    BuildKit, BuildKitConfig, BuildKitHost, RegistryTarget, RegistryTargets, sandboxd_tag,
+    BuildKit, BuildKitConfig, BuildKitHost, PendingBuild, RegistryTarget, RegistryTargets,
+    TryStarted, sandboxd_tag,
 };
 pub use registry::{
     CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
