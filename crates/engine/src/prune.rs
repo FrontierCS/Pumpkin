@@ -1,12 +1,10 @@
-//! Which of an engine's images a prune removes, so that they stay within its disk, and when the
-//! disk is too full for a build to start.
+//! Which of an engine's images a prune removes, so that they stay within its disk.
 //!
 //! Once more than [`HIGH_PERCENT`] of the disk is used, the least recently used images that live
-//! runs and builds don't hold ([`Held`]), until their sizes bring the use down to
+//! runs and builds don't hold ([`Held`]) are removed until their sizes bring the use down to
 //! `LOW_PERCENT` ([`evicted`]). The build cache is then pruned to the same mark
 //! ([`Engine::prune_build_cache`](crate::Engine::prune_build_cache)), which also frees the
-//! layers that it shared with the images removed. Past [`REFUSED_PERCENT`], as once a prune has
-//! left the disk there, a build is refused ([`Disk::refused`]).
+//! layers that it shared with the images removed.
 
 use std::collections::BTreeSet;
 
@@ -22,13 +20,7 @@ pub const HIGH_PERCENT: u64 = 80;
 // Low enough to leave room for the builds of several tasks, as of jobs that build at once.
 pub(crate) const LOW_PERCENT: u64 = 60;
 
-/// The share of the disk used, in percent, past which a build is refused.
-// The kubelet's default hard eviction threshold for the disk that holds its images,
-// `imagefs.available<15%`, past which it admits no pod.
-pub const REFUSED_PERCENT: u64 = 85;
-
-const _: () = assert!(LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT < REFUSED_PERCENT);
-const _: () = assert!(REFUSED_PERCENT <= 100);
+const _: () = assert!(LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT <= 100);
 
 /// The disk that an engine keeps its images and build cache on.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -42,11 +34,6 @@ impl Disk {
     /// Whether more than [`HIGH_PERCENT`] of the disk is used, so that a prune removes images.
     pub fn full(self) -> bool {
         self.used_bytes() > self.size_bytes / 100 * HIGH_PERCENT
-    }
-
-    /// Whether more than [`REFUSED_PERCENT`] of the disk is used, so that a build is refused.
-    pub fn refused(self) -> bool {
-        self.used_bytes() > self.size_bytes / 100 * REFUSED_PERCENT
     }
 
     /// What is free of the disk once `LOW_PERCENT` of it is used, in bytes.

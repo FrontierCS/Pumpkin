@@ -96,19 +96,8 @@ impl Row {
             asked.map(|asked| now.since_epoch().saturating_sub(asked).as_secs())
         };
         let (state, phase, note) = match listed {
-            Listed::Waiting { waiting_since } => {
-                let waited = now.since(*waiting_since).as_secs();
-                let phase = unbounded("waiting", Some(waited), "for a build slot");
-                (State::Waiting, Some(phase), None)
-            }
-            Listed::Building { held_since } => {
-                let phase = match held_since {
-                    Some(since) => {
-                        let held = now.since(*since).as_secs();
-                        unbounded("building", Some(held), "holding a build slot")
-                    }
-                    None => unbounded("building", age(runtime::minted(id)), ""),
-                };
+            Listed::Building => {
+                let phase = unbounded("building", age(runtime::minted(id)), "");
                 (State::Building, Some(phase), None)
             }
             Listed::Unstarted => {

@@ -13,7 +13,7 @@ use std::{env, fmt, fs};
 
 use anstream::{AutoStream, ColorChoice};
 use clap::builder::StyledStr;
-use engine::{ContextName, Engine};
+use engine::{BuildKit, BuildKitConfig, ContextName, Engine};
 use provider::UnixTime;
 use runtime::{ReadError, Record};
 use rustix::fs::Mode;
@@ -481,11 +481,11 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                         say(format_args!("{entry}: {}: {error}", path.display()));
                         passed = false;
                     }
-                    if let Some((providers, gateway)) = &config.local
+                    if let Some((execution, gateway)) = &config.local
                         && let Err(error) = run::check_placement(
                             workflow,
                             &source_map,
-                            providers,
+                            execution,
                             gateway,
                             Path::new(entry.path()),
                             path,
@@ -566,16 +566,6 @@ fn config_path(given: Option<String>) -> Result<PathBuf, String> {
     given.map_or_else(default_config, |config| Ok(PathBuf::from(config)))
 }
 
-fn configured_engine(path: &Path, reader: Reader) -> Result<Engine, String> {
-    let config::Config {
-        docker: config::Docker { context },
-        providers: _,
-        gateway: _,
-        upstreams: _,
-    } = config::read(path)?;
-    engine(context, reader)
-}
-
 fn default_config() -> Result<PathBuf, String> {
     Ok(home("name the configuration with `--config`")?.join(".config/pumpkin/pumpkin.toml"))
 }
@@ -611,7 +601,7 @@ fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
     format!("{has} {problems}")
 }
 
-fn engine(context: ContextName, reader: Reader) -> Result<Engine, String> {
+pub(crate) fn docker_engine(context: ContextName, reader: Reader) -> Result<Engine, String> {
     let workspace = Workspace::find()?;
     let mut engine = Engine::connect(context, &workspace.docker())?;
     if reader == Reader::Follower
@@ -631,6 +621,19 @@ fn engine(context: ContextName, reader: Reader) -> Result<Engine, String> {
         ));
     }
     Ok(engine)
+}
+
+pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, String> {
+    let workspace = Workspace::find()?;
+    let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
+    if reader == Reader::Follower
+        && let Some(scratch) = job::Volumes::discover(workspace.repository())?
+            .staging_dir()
+            .map(Path::to_owned)
+    {
+        buildkit = buildkit.with_staging_dir(scratch);
+    }
+    Ok(buildkit)
 }
 
 fn print(bytes: &[u8]) -> io::Result<()> {

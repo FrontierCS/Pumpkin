@@ -419,7 +419,7 @@ fn printed_id(id: &str) -> Result<(), String> {
 /// there, each configuration read once.
 struct Reaching {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, String>>,
-    configurations: BTreeMap<PathBuf, Result<config::Providers<config::Kind>, String>>,
+    configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
     /// Modal's configuration file for every provider of kind `modal`, in place of the one that
     /// a run's configuration names, as a client sends it with a cancel or a reap.
     modal_config: Option<PathBuf>,
@@ -483,21 +483,21 @@ impl Reaching {
             let parsed = config::parse(&path, &text).map_err(|error| {
                 format!("{error}: put the configuration back there as it was when the run ran")
             });
-            parsed.map(|config| config.providers)
+            parsed.map(|config| config.execution)
         });
-        let providers = match read {
-            Ok(providers) => providers,
+        let execution = match read {
+            Ok(execution) => execution,
             Err(error) => return Ok(Err(error.clone())),
         };
-        let reached: Result<Box<dyn Sweep>, String> = match providers.get(name) {
-            None => {
-                return Ok(Err(format!(
-                    "the configuration that ran it, {}, names no provider `{name}`: put its \
-                     `[providers.{name}]` table back there, as it was when the run ran",
-                    path.display()
-                )));
-            }
-            Some(config::Kind::Docker(config::Empty {})) => {
+        let missing = || {
+            format!(
+                "the configuration that ran it, {}, names no provider `{name}`: put its \
+                 `[providers.{name}]` table back there, as it was when the run ran",
+                path.display()
+            )
+        };
+        let reached: Result<Box<dyn Sweep>, String> = match execution {
+            config::Execution::LocalDocker { provider, .. } if provider == name => {
                 return Err(format!(
                     "{}/provider.json names no Docker context of provider `{name}`, which the \
                      configuration that ran it, {}, names of kind `docker`: expected the report \
@@ -506,15 +506,19 @@ impl Reaching {
                     path.display()
                 ));
             }
-            Some(config::Kind::Ec2 { settings, .. }) => {
-                Ec2::reach(settings).map(|reached| Box::new(reached) as _)
-            }
-            Some(config::Kind::Modal { settings, .. }) => (modal_helper())
-                .and_then(|helper| {
-                    let config = self.modal_config.as_deref();
-                    Modal::reach(settings, config, &helper, &Workspace::find()?.modal())
-                })
-                .map(|reached| Box::new(reached) as _),
+            config::Execution::LocalDocker { .. } => return Ok(Err(missing())),
+            config::Execution::Remote { providers, .. } => match providers.get(name) {
+                None => return Ok(Err(missing())),
+                Some(config::RemoteKind::Ec2 { settings, .. }) => {
+                    Ec2::reach(settings).map(|reached| Box::new(reached) as _)
+                }
+                Some(config::RemoteKind::Modal { settings, .. }) => (modal_helper())
+                    .and_then(|helper| {
+                        let config = self.modal_config.as_deref();
+                        Modal::reach(settings, config, &helper, &Workspace::find()?.modal())
+                    })
+                    .map(|reached| Box::new(reached) as _),
+            },
         };
         self.reached.insert(reachable.clone(), reached);
         Ok(Ok(reachable))

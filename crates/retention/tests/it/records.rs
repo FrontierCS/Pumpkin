@@ -16,7 +16,6 @@ fn check(cases: &[(&str, Option<SystemTime>, bool, bool)], expect: &Expect) {
         })
         .collect();
     let removed = records::removed(&records, now());
-    let uncopied = records::uncopied(&records);
     for &(id, copied) in &removed {
         let named = |record: &Record| record.id == id && record.copied == Some(copied);
         assert!(
@@ -24,19 +23,11 @@ fn check(cases: &[(&str, Option<SystemTime>, bool, bool)], expect: &Expect) {
             "{id} is removed as of another copy"
         );
     }
-    assert!(
-        uncopied
-            .iter()
-            .all(|id| removed.iter().all(|(gone, _)| gone != id)),
-        "a record is both uncopied and removed"
-    );
     let lines: Vec<String> = (records.iter())
         .map(|record| {
             let id = record.id.as_str();
             let fate = if removed.iter().any(|&(gone, _)| gone == id) {
                 "removed"
-            } else if uncopied.contains(&id) {
-                "kept, uncopied"
             } else {
                 "kept"
             };
@@ -85,7 +76,7 @@ fn records_last_until_copied_then_kept() {
             copied 15 days ago, its job runs: kept
             copied 15 days ago, gone: kept
             copied after now: kept
-            never copied: kept, uncopied
+            never copied: kept
             never copied, its job runs: kept
             never copied, gone: kept"#]],
     );

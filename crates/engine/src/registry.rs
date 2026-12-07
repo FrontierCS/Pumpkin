@@ -1,19 +1,19 @@
-//! OCI image registries: configuration, credentials, and publishing.
+//! OCI image registries: configuration, credentials, and manifest lookup.
 
 mod helper;
 mod oci;
+mod platform;
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
-use schema::ir::Image;
+use schema::ir::{Image, Sha256Digest};
 use serde::{Deserialize, Serialize};
-use stdx::WaitError;
 
+pub(crate) use self::helper::docker_credential_key;
 pub use self::oci::Registry;
-use crate::Pusher;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Host {
@@ -80,6 +80,10 @@ impl RegistryAddress {
 
     pub fn is_loopback(&self) -> bool {
         self.host.is_loopback()
+    }
+
+    pub(crate) fn has_port(&self) -> bool {
+        self.port.is_some()
     }
 }
 
@@ -314,6 +318,12 @@ impl From<&Image> for Tag {
     }
 }
 
+impl From<&Sha256Digest> for Tag {
+    fn from(digest: &Sha256Digest) -> Self {
+        Self(digest.hex().to_owned())
+    }
+}
+
 impl fmt::Display for Tag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -382,7 +392,7 @@ impl fmt::Display for ManifestRef<'_> {
 pub struct RegistryConfig {
     pub address: RegistryAddress,
     pub credential_helper: Option<CredentialHelper>,
-    /// Controller-only repository for build cache.
+    /// Optional repository for shared build-context images under `[buildkit]`.
     pub cache: Option<RepositoryName>,
 }
 
@@ -429,21 +439,6 @@ impl Login {
     pub(crate) fn credentials(&self) -> &Credentials {
         &self.credentials
     }
-
-    pub(crate) fn auth_config(&self, registry: &RegistryAddress) -> String {
-        let entry = match &self.credentials {
-            Credentials::Basic { username, password } => {
-                let auth = base64::engine::general_purpose::STANDARD
-                    .encode(format!("{username}:{password}"));
-                serde_json::json!({ "auth": auth })
-            }
-            Credentials::IdentityToken(token) => {
-                serde_json::json!({ "identitytoken": token })
-            }
-        };
-        let key = helper::docker_credential_key(registry);
-        serde_json::json!({ "auths": { key: entry } }).to_string()
-    }
 }
 
 impl fmt::Debug for Login {
@@ -459,74 +454,4 @@ impl fmt::Debug for Login {
         }
         s.finish_non_exhaustive()
     }
-}
-
-/// Publishes `image` to `repository` in `registry`, returning its digest reference.
-///
-/// Skips pushing if already present, verifies the digest afterward, and tolerates concurrent
-/// pushes of the same digest.
-pub fn publish(
-    registry: &Registry,
-    pusher: &Pusher<'_>,
-    repository: &RepositoryName,
-    image: &Image,
-    interrupted: &dyn Fn() -> bool,
-) -> Result<String, WaitError> {
-    let tag = Tag::from(image);
-    let reference = ManifestRef::Tag(&tag);
-    if let Some(found) = registry
-        .manifest_digest(repository, reference)
-        .map_err(WaitError::Failed)?
-    {
-        return checked_digest(registry, repository, image, &found).map_err(WaitError::Failed);
-    }
-    let login = registry.login().map_err(WaitError::Failed)?;
-    let result = pusher.push(
-        image,
-        registry.address(),
-        login.as_ref(),
-        repository,
-        &tag,
-        interrupted,
-    );
-    match result {
-        Ok(()) => {
-            let verified = registry
-                .manifest_digest(repository, reference)
-                .map_err(WaitError::Failed)?;
-            let Some(found) = verified else {
-                return Err(WaitError::Failed(format!(
-                    "`{}/{repository}:{tag}` holds no manifest after push: expected {image}",
-                    registry.address()
-                )));
-            };
-            checked_digest(registry, repository, image, &found).map_err(WaitError::Failed)
-        }
-        Err(WaitError::Interrupted) => Err(WaitError::Interrupted),
-        Err(WaitError::Failed(error)) => {
-            // Another writer may have won an IMMUTABLE tag race with the same manifest.
-            if let Ok(Some(found)) = registry.manifest_digest(repository, reference)
-                && found == *image
-            {
-                return Ok(registry.reference(repository, image));
-            }
-            Err(WaitError::Failed(error))
-        }
-    }
-}
-
-fn checked_digest(
-    registry: &Registry,
-    repository: &RepositoryName,
-    expected: &Image,
-    found: &Image,
-) -> Result<String, String> {
-    if found != expected {
-        return Err(format!(
-            "`{}/{repository}:{}` holds {found}, not {expected}",
-            registry.address(),
-            expected.hex()
-        ));
-    }
-    Ok(registry.reference(repository, expected))
 }

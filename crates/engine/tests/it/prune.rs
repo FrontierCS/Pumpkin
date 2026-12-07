@@ -1,7 +1,7 @@
 //! Which of an engine's images a prune removes, without Docker: none until the disk is full;
 //! then, of those that live runs and builds don't hold, by their IDs or tags, nor, while a build
 //! is under way, untagged, the least recently used, until their sizes bring the disk's use down
-//! to the low mark; and whether a build is refused, past the refusal mark.
+//! to the low mark.
 
 use std::collections::BTreeSet;
 
@@ -65,16 +65,11 @@ fn check(cases: &[Case<'_>], untagged: char, expect: &Expect) {
         } else {
             digits.join(" ")
         };
-        let refused = if disk.refused() {
-            "; a build is refused"
-        } else {
-            ""
-        };
         let shown = if disk.full() {
             let free = disk.low_free_bytes();
-            format!("{name}: removes {removed}; the build cache down to {free} bytes free{refused}")
+            format!("{name}: removes {removed}; the build cache down to {free} bytes free")
         } else {
-            format!("{name}: not full, removes {removed}{refused}")
+            format!("{name}: not full, removes {removed}")
         };
         lines.push(shown);
     }
@@ -189,15 +184,15 @@ fn evicted() {
             past it, a and c held: removes b d; the build cache down to 40000 bytes free
             past it, a live, b held: removes c d; the build cache down to 40000 bytes free
             at the refusal mark: removes a b c; the build cache down to 40000 bytes free
-            past it: removes a b c; the build cache down to 40000 bytes free; a build is refused
-            all used, but a live: removes a; the build cache down to 40000 bytes free; a build is refused
-            all used, all held: removes nothing; the build cache down to 40000 bytes free; a build is refused
+            past it: removes a b c; the build cache down to 40000 bytes free
+            all used, but a live: removes a; the build cache down to 40000 bytes free
+            all used, all held: removes nothing; the build cache down to 40000 bytes free
             held, but untagged: removes e; the build cache down to 40000 bytes free
             untagged, held by its ID: removes nothing; the build cache down to 40000 bytes free
             untagged, while a build is under way: removes nothing; the build cache down to 40000 bytes free
             tagged, while a build is under way: removes a b c; the build cache down to 40000 bytes free
             ties: removes a c e f; the build cache down to 40000 bytes free
             one large: removes a; the build cache down to 40000 bytes free
-            no images: removes nothing; the build cache down to 40000 bytes free; a build is refused"#]],
+            no images: removes nothing; the build cache down to 40000 bytes free"#]],
     );
 }

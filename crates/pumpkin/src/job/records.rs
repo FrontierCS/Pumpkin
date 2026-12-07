@@ -16,7 +16,7 @@ use runtime::Record;
 use stdx::Context as _;
 
 use super::{JOBS, ids};
-use crate::{counted, next, say, size};
+use crate::{counted, say, size};
 
 // The file in a run's job's directory that notes the member's copy of the run's record. It is
 // there once the run's member holds a whole copy. Its time is when they last copied it.
@@ -92,50 +92,6 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// What a refusal for want of room adds about the records that their members haven't copied. No
-/// prune removes them (`retention::records::uncopied`). It counts the records whose jobs in `home`
-/// have ended, as their directories in `jobs` are gone. It says how many there are, the room they
-/// take, and the command that copies the oldest. It adds nothing if there are none. If it can't
-/// tell, it adds nothing and says why. The command names the controller as `controller`, the
-/// client's name for it.
-pub(super) fn uncopied(home: &Path, jobs: &Path, controller: &crate::controller::Name) -> String {
-    match uncopied_in(home, jobs, controller) {
-        Ok(Some(uncopied)) => format!("; {uncopied}"),
-        Ok(None) => String::new(),
-        Err(error) => {
-            say(format_args!(
-                "finding the records that their members haven't copied failed: {error}"
-            ));
-            String::new()
-        }
-    }
-}
-
-fn uncopied_in(
-    home: &Path,
-    jobs: &Path,
-    controller: &crate::controller::Name,
-) -> Result<Option<String>, String> {
-    let runs = PathBuf::from(crate::default_runs()?);
-    let mut records = Vec::new();
-    for id in ids(&home.join(JOBS))? {
-        records.push(observed(&runs, jobs, &id, copied(home, &id)?)?);
-    }
-    let uncopied = retention::records::uncopied(&records);
-    let uncopied_bytes: u64 = (uncopied.iter()).map(|id| size_bytes(&runs.join(id))).sum();
-    // Ids sort as their runs started.
-    let Some(oldest) = uncopied.first() else {
-        return Ok(None);
-    };
-    Ok(Some(format!(
-        "the records of {} that their members haven't copied take {}, and each lasts until its \
-         member copies it, then {KEPT_DAYS} days; to copy the oldest: {}",
-        counted(uncopied.len(), "ended run"),
-        size(uncopied_bytes),
-        next::of_run("wait", &next::At::Controller(controller.clone()), oldest)
-    )))
 }
 
 /// Observes run `id` for `retention`: whether its job runs, as its directory in `jobs` says, and

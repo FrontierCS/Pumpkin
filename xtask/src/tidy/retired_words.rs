@@ -6,7 +6,6 @@ pub(crate) const RULES: &[Retired] = &[
         replacement: "sandbox",
         exceptions: &[
             "crates/decision/src/ops.rs",
-            "crates/engine/src/prune.rs",
             "crates/schema/src/ir/container.rs",
         ],
     },

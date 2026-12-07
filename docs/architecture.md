@@ -11,7 +11,7 @@ Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A fi
 A run takes five steps.
 
 1. Pumpkin evaluates the task's Starlark to its images and a workflow IR, which declares roles, grants, model routes, the work deadline, and the final call.
-2. One driver process runs the workflow, on the operator's machine or a controller. That machine's Docker engine builds the images, and providers create a sandbox per role instance.
+2. One driver process runs the workflow, on the operator's machine or a controller. Local Docker runs build on the Docker engine (`[docker]`); remote providers (`ec2`, `modal`) build with a standalone BuildKit daemon (`[buildkit]`) directly to an OCI registry, and providers create a sandbox per role instance.
 3. In each container, `sandboxd` meets the driver's gateway by dialing it or by being dialed. It holds a session that carries files, commands, ops, and model requests.
 4. The decision core turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
 5. Once all agents' work has ended, the final call runs on its own target and returns the result. The runtime deletes the sandboxes and writes the outcome.
@@ -78,7 +78,7 @@ In `pumpkin`, `run.rs` and `driver.rs` start a local run and its driver, and `co
 
 `guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources. `xtask` and the tests of `lang` and `pumpkin` use it. Only tests depend on `test-support`, which holds shared test code such as the `Provider` conformance suite. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
 
-The [AWS](../deploy/aws/README.md) and [Docker](../deploy/docker/README.md) deployments make a controller on EC2 or in a privileged container. A Docker controller's jobs use only its inner engine, so paths, CPU reservations, and pruning mean the same as on EC2.
+The [AWS](../deploy/aws/README.md) and [Docker](../deploy/docker/README.md) deployments make a controller on EC2 or in a privileged container. An AWS controller builds with a standalone BuildKit daemon directly to ECR; a Docker controller's jobs use only its inner Docker engine.
 
 ## Cross-cutting concerns
 
@@ -92,7 +92,7 @@ A sandbox is known by how it meets the gateway. It dials a private socket, prese
 
 No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only two kinds of secret in a child's environment: registry credentials for `docker push`, and the session secrets `sandboxd` takes before any command.
+Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
 
 ### Deadlines and spending bounds
 

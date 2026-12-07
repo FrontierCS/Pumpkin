@@ -13,8 +13,8 @@ use schema::sandbox::RESULT_MAX_BYTES;
 use serde_json::{Value, json};
 
 use super::{
-    Prices, Scratch, Step, asked, check, cut, days_ago, in_companion, lease_places, lock_driver,
-    logged, payload, poll, returned, whole_log, write_record, write_run,
+    Prices, Scratch, Step, asked, check, cut, in_companion, lease_places, lock_driver, logged,
+    payload, poll, returned, whole_log, write_record, write_run,
 };
 
 /// A `pumpkin view` process that listens on loopback, and is killed when dropped.
@@ -731,27 +731,21 @@ fn answers_over_a_pipe() {
 #[test]
 fn lists_the_jobs_whose_runs_have_no_record() {
     let scratch = Scratch::new();
-    let (ended, waiting, building, unstarted) = (
+    let (ended, building, unstarted) = (
         "20261107-120000-1b8a0001",
-        "20261107-130000-2c9b0004",
         "20261107-130100-2c9b0005",
         "20261107-130200-2c9b0006",
     );
-    for id in [ended, waiting, building, unstarted] {
+    for id in [ended, building, unstarted] {
         scratch.write(&format!("jobs/{id}/log"), "");
         scratch.write(&format!("jobs/{id}/member"), "alice\n");
     }
-    for (id, marker) in [(waiting, "waiting"), (building, "building")] {
-        let path = format!("run/pumpkin/{id}/{marker}");
-        scratch.write(&path, "");
-        days_ago(&scratch.0.join(path), 1);
-    }
+    fs::create_dir_all(scratch.0.join(format!("run/pumpkin/{building}"))).unwrap();
     let mut piped = Piped::start(&scratch);
     let mut listed = || {
         let (head, body) = piped.ask("/api/runs", false);
         let listed: Value = serde_json::from_slice(&body).unwrap();
         let rows = listed["runs"].as_array().unwrap().iter().map(|row| {
-            // A job's phase lasts as long as its marker is old, which moves.
             let said = match (&row["phase"], &row["note"]) {
                 (Value::Object(phase), _) => format!("{} {}", phase["name"], phase["doing"]),
                 (_, Value::String(note)) => note.clone(),
@@ -779,13 +773,11 @@ fn lists_the_jobs_whose_runs_have_no_record() {
         &expect![[r#"
             GET /api/runs, before any run's record: 200 OK
               20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-130200-2c9b0006
-              20261107-130100-2c9b0005 alice building: "building" "holding a build slot"
-              20261107-130000-2c9b0004 alice waiting: "waiting" "for a build slot"
+              20261107-130100-2c9b0005 alice building: "building" ""
               20261107-120000-1b8a0001 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-120000-1b8a0001
             GET /api/runs, once 20261107-120000-1b8a0001's is begun: 200 OK
               20261107-130200-2c9b0006 alice unstarted: its job ended before the run started: to see why: pumpkin wait --controller alice 20261107-130200-2c9b0006
-              20261107-130100-2c9b0005 alice building: "building" "holding a build slot"
-              20261107-130000-2c9b0004 alice waiting: "waiting" "for a build slot"
+              20261107-130100-2c9b0005 alice building: "building" ""
               20261107-120000-1b8a0001 alice finished: result [{"name":"score","value":7.0},{"name":"metrics","value":{"solved":3}}]"#]],
     );
 }

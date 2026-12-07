@@ -8,7 +8,6 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::num::NonZeroUsize;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -752,67 +751,28 @@ fn tcp_options() {
         .assert_eq(&read.join(", "));
 }
 
-// With each of 2 slots held, the second by a holder yet to name itself, a take waits for the
-// first let go; with each held again, a take whose `waiting` fails fails with its error.
 #[test]
-fn slots() {
+fn try_lock_contends_and_releases_on_interrupt() {
     let dir = scratch();
-    let count = NonZeroUsize::new(2).unwrap();
-    let free = |_: &[String]| Err("waited, though a slot was free".to_owned());
-    let first = stdx::slots::take(dir.path(), count, "first", &|| false, free).unwrap();
-    let unnamed = File::create(dir.path().join("1")).unwrap();
-    unnamed.lock().unwrap();
-    let mut heard = Vec::new();
-    let _late = stdx::slots::take(dir.path(), count, "late", &|| false, |holders| {
-        heard = holders.to_vec();
-        drop(first);
-        Ok(())
-    })
-    .unwrap();
-    let held = |_: &[String]| Err("given up".to_owned());
-    let refused = stdx::slots::take(dir.path(), count, "refused", &|| false, held).map(drop);
-    let mut slots: Vec<String> = (fs::read_dir(dir.path()).unwrap())
-        .map(|entry| {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            let holder = fs::read_to_string(dir.path().join(&name)).unwrap();
-            format!("{name}: {holder:?}")
-        })
-        .collect();
-    slots.sort();
-    let shown = [
-        format!("the late one, waiting, heard: {heard:?}"),
-        format!("the refused one: {refused:?}"),
-        format!("the slots, by their holders: {}", slots.join(", ")),
-    ];
-    expect![[r#"
-        the late one, waiting, heard: ["first", "1"]
-        the refused one: Err(Failed("given up"))
-        the slots, by their holders: 0: "late", 1: """#]]
-    .assert_eq(&shown.join("\n"));
-}
+    let slot = dir.path().join("lock");
+    let first = File::create(&slot).unwrap();
+    assert!(stdx::slots::try_lock(&first, &slot, &|| false).unwrap());
 
-#[test]
-fn interrupted_slot_wait() {
-    let dir = scratch();
-    let slot = dir.path().join("0");
-    let count = NonZeroUsize::MIN;
-    let free = |_: &[String]| Err("waited, though a slot was free".to_owned());
-    let first = stdx::slots::take(dir.path(), count, "first", &|| false, free).unwrap();
-    let notified = std::cell::Cell::new(false);
-    let taken = stdx::slots::take(dir.path(), count, "waiting", &|| notified.get(), |_| {
-        notified.set(true);
-        Ok(())
-    });
-    assert!(matches!(taken, Err(stdx::WaitError::Interrupted)));
+    let second = File::open(&slot).unwrap();
+    assert!(!stdx::slots::try_lock(&second, &slot, &|| false).unwrap());
+    assert!(matches!(
+        stdx::slots::try_lock(&second, &slot, &|| true),
+        Err(stdx::WaitError::Interrupted)
+    ));
 
     drop(first);
-    let taken = stdx::slots::take(dir.path(), count, "interrupted", &|| true, free);
-    assert!(matches!(taken, Err(stdx::WaitError::Interrupted)));
-    assert_eq!(fs::read_to_string(&slot).unwrap(), "first");
-    let open = File::open(&slot).unwrap();
-    let interrupted = stdx::slots::try_lock(&open, &slot, &|| true);
-    assert!(matches!(interrupted, Err(stdx::WaitError::Interrupted)));
-    stdx::slots::take(dir.path(), count, "next", &|| false, free).unwrap();
+    assert!(matches!(
+        stdx::slots::try_lock(&second, &slot, &|| true),
+        Err(stdx::WaitError::Interrupted)
+    ));
+    // Interruption unlocked the newly acquired descriptor so another caller can lock it.
+    let third = File::open(&slot).unwrap();
+    assert!(stdx::slots::try_lock(&third, &slot, &|| false).unwrap());
 }
 
 #[test]

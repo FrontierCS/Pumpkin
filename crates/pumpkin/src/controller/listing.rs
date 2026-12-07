@@ -27,9 +27,8 @@ pub(crate) fn scratch() -> Result<TempDir, String> {
 /// Lists the runs of the controller whose ids start with one of `prefixes`, as `ls` lists those
 /// of this machine, and as JSON if `json`. With no prefix and not `all`, it leaves out those that
 /// ended over a day ago (`progress::listed_since`). It lists the jobs yet to start a run, as
-/// `waiting` for a build slot, `building`, or `unstarted` once they have ended. It adds the copies
-/// here of the runs that the controller lacks. Fails, after listing the rest, if a run can't be
-/// listed.
+/// `building`, or `unstarted` once they have ended. It adds the copies here of the runs that the
+/// controller lacks. Fails, after listing the rest, if a run can't be listed.
 pub(crate) fn ls(
     client: &config::Client,
     prefixes: &[String],

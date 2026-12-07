@@ -36,16 +36,19 @@ use serde::{Deserialize, forward_to_deserialize_any};
 
 use crate::problem::{Fault, Sources, list};
 use crate::syntax::Type;
-use crate::value::{Entry, Function, Key, Kind, Span, Value, escape, quote};
+use crate::value::{Entry, Function, ImageId, Key, Kind, Span, Value, escape, quote};
 
-/// The IR's workflow that `fields`, the dict of the keyword arguments of `workflow()`, gives, and
-/// where `sources` wrote each of its values. An image in it is the ID at its place in `images`. A
-/// fault is at the value that is wrong, and notes where in the IR it is.
+pub(crate) type ImageRefs = Vec<(JsonPointer, ImageId)>;
+
+/// The IR's workflow that `fields`, the dict of the keyword arguments of `workflow()`, gives, where
+/// `sources` wrote each of its values, and each `Kind::Image` encountered with its JSON Pointer.
+/// An image in it is the ID at its place in `images`. A fault is at the value that is wrong, and
+/// notes where in the IR it is.
 pub(crate) fn workflow(
     fields: &Value,
-    images: &[ir::Image],
+    images: &[Option<ir::Image>],
     sources: &Sources,
-) -> Result<(ir::Workflow, SourceMap), Fault> {
+) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
     // The fields of `ir::Workflow` that a workflow's writer gives.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -57,12 +60,14 @@ pub(crate) fn workflow(
         final_call: ir::Final,
     }
     let mut spans = BTreeMap::new();
+    let mut image_refs = Vec::new();
     let de = De {
         value: fields,
         pointer: JsonPointer::root(),
         images,
         sources,
         spans: &mut spans,
+        image_refs: &mut image_refs,
     };
     let Fields {
         name,
@@ -95,7 +100,7 @@ pub(crate) fn workflow(
         whole: fields.span,
         spans,
     };
-    Ok((workflow, map))
+    Ok((workflow, map, image_refs))
 }
 
 /// Where a task's source wrote each value of its workflow's IR, by the value's place in the IR.
@@ -369,10 +374,12 @@ struct De<'v, 'm> {
     value: &'v Value,
     /// Where `value` is in the IR.
     pointer: JsonPointer,
-    images: &'v [ir::Image],
+    images: &'v [Option<ir::Image>],
     sources: &'v Sources,
     /// The span of each value read so far, at its place in the IR.
     spans: &'m mut BTreeMap<JsonPointer, Span>,
+    /// Each `Kind::Image` encountered, with its place in the IR.
+    image_refs: &'m mut Vec<(JsonPointer, ImageId)>,
 }
 
 impl<'v> De<'v, '_> {
@@ -386,6 +393,7 @@ impl<'v> De<'v, '_> {
             images: self.images,
             sources: self.sources,
             spans: self.spans,
+            image_refs: self.image_refs,
         }
     }
 
@@ -426,6 +434,17 @@ impl<'v> De<'v, '_> {
         de::Deserializer::deserialize_map(body, visitor).map_err(de::Error::custom)
     }
 
+    fn image(&mut self, image: ImageId) -> Result<&'v str, Error> {
+        self.image_refs.push((self.pointer.clone(), image));
+        let Some(resolved) = self.images.get(image.0).and_then(Option::as_ref) else {
+            return Err(de::Error::custom(format!(
+                "image {} was not resolved before deserializing the workflow",
+                image.0
+            )));
+        };
+        Ok(resolved.as_str())
+    }
+
     fn mismatch(&self, expected: &str) -> Error {
         let found = String::from(self.value.kind.describe());
         let expected = String::from(expected);
@@ -446,14 +465,17 @@ macro_rules! forward {
 impl<'de> de::Deserializer<'de> for De<'_, '_> {
     type Error = Error;
 
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+    fn deserialize_any<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Error> {
         match &self.value.kind {
             Kind::None => visitor.visit_unit(),
             Kind::Bool(bool) => visitor.visit_bool(*bool),
             Kind::Int(int) => visitor.visit_i64(*int),
             Kind::Float(float) => visitor.visit_f64(*float),
             Kind::Str(text) => visitor.visit_str(text),
-            Kind::Image(image) => visitor.visit_str(self.images[image.0].as_str()),
+            Kind::Image(image) => {
+                let resolved = self.image(*image)?;
+                visitor.visit_str(resolved)
+            }
             Kind::List(items) | Kind::Tuple(items) => seq(self, items, visitor),
             Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
             Kind::Function(function) => self.body(function, true, visitor),
@@ -484,10 +506,13 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
             deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
     }
 
-    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+    fn deserialize_str<V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value, Error> {
         match &self.value.kind {
             Kind::Str(text) => visitor.visit_str(text),
-            Kind::Image(image) => visitor.visit_str(self.images[image.0].as_str()),
+            Kind::Image(image) => {
+                let resolved = self.image(*image)?;
+                visitor.visit_str(resolved)
+            }
             _ => Err(self.mismatch("a string")),
         }
     }

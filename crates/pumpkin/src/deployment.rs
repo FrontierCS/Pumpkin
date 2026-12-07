@@ -34,7 +34,7 @@ use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 
 use crate::cli::Exit;
-use crate::config::{self, Config, Kind};
+use crate::config::{self, Config, Execution, RemoteKind};
 use crate::controller::{self, Name};
 use crate::iam::{self, CHECK, Principal};
 use crate::job::{self, Deployment, Source, Taken};
@@ -125,19 +125,26 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
 /// Modal provider backed by ECR, and the ECR build cache repository only if an ECR registry
 /// declares `cache`.
 fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
-    let mut providers = config.iter().flat_map(|config| config.providers.by_name());
+    let providers = config
+        .into_iter()
+        .filter_map(|config| match &config.execution {
+            Execution::LocalDocker { .. } => None,
+            Execution::Remote { providers, .. } => Some(providers.by_name()),
+        });
     let (mut runs_modal, mut uses_cache) = (false, false);
-    for (_, kind) in &mut providers {
+    for (_, kind) in providers.flatten() {
         match kind {
-            Kind::Ec2 { registry, .. } => {
+            RemoteKind::Ec2 { registry, .. } => {
                 uses_cache |=
                     registry.cache.is_some() && EcrHost::parse(registry.address.host()).is_some();
             }
-            Kind::Modal { registry, .. } if EcrHost::parse(registry.address.host()).is_some() => {
+            RemoteKind::Modal { registry, .. }
+                if EcrHost::parse(registry.address.host()).is_some() =>
+            {
                 runs_modal = true;
                 uses_cache |= registry.cache.is_some();
             }
-            Kind::Modal { .. } | Kind::Docker(_) => {}
+            RemoteKind::Modal { .. } => {}
         }
     }
     iam::controller(runs_modal, uses_cache)
@@ -146,9 +153,12 @@ fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
 /// Fills in `filling` the placeholders of the policies of the providers of `config`, each problem
 /// of a read in `problems`.
 fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>) {
-    for (name, kind) in config.providers.by_name() {
+    let Execution::Remote { providers, .. } = &config.execution else {
+        return;
+    };
+    for (name, kind) in providers.by_name() {
         let found = match kind {
-            Kind::Ec2 { settings, registry } => {
+            RemoteKind::Ec2 { settings, registry } => {
                 if let Some(cache) = &registry.cache
                     && let Some(ecr) = EcrHost::parse(registry.address.host())
                 {
@@ -156,7 +166,7 @@ fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>
                 }
                 ec2::envelope::fill(settings, registry, filling)
             }
-            Kind::Modal { settings, registry } => {
+            RemoteKind::Modal { settings, registry } => {
                 if let Some(ecr) = EcrHost::parse(registry.address.host()) {
                     filling.set(
                         &iam::MODAL_REPOSITORY,
@@ -168,7 +178,6 @@ fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>
                 }
                 Vec::new()
             }
-            Kind::Docker(_) => Vec::new(),
         };
         let named = found.into_iter();
         problems

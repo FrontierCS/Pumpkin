@@ -22,7 +22,7 @@ use test_support::http::{read_request, write_chunk};
 use test_support::{BUSYBOX, docker, docker_context, files, sandboxd, standard_outputs};
 
 use super::{
-    EC2, LOCAL, PUMPKIN, RUNNER, Scratch, Step, assert_svg, check, containers, copy_tree,
+    BUILDKIT, EC2, LOCAL, PUMPKIN, RUNNER, Scratch, Step, assert_svg, check, containers, copy_tree,
     docker_table, engine, final_running, invocation, machine, ran, record, report, through_shell,
     with_room, workflow,
 };
@@ -731,7 +731,7 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/missing.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config undocked.toml
             exit status: Some(1)
-            pumpkin: undocked.toml: `[docker]` is missing: name it, or `[controllers.<name>]`, as `pumpkin help config` says
+            pumpkin: undocked.toml: neither `[docker]` nor `[buildkit]` is named: name `[docker]`, `[buildkit]`, or `[controllers.<name>]`, as `pumpkin help config` says
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/undocked.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config nameless.toml
             exit status: Some(1)
@@ -867,7 +867,7 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/second.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config mixed.toml
             exit status: Some(1)
-            pumpkin: mixed.toml: provider `local` is of kind `docker`, beside `aws`: a machine runs its roles either on its own engine or on other providers, so keep `local` alone, or remove it
+            pumpkin: mixed.toml: provider `local` is of kind `docker`, beside `aws`: a machine runs its roles either on its own engine with `[docker]` or on remote providers (`ec2` and `modal`) with `[buildkit]`, so keep `local` alone, or remove it and use `[buildkit]`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/mixed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config bundled.toml
             exit status: Some(1)
@@ -907,7 +907,7 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/repository-cased.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unused-registry.toml
             exit status: Some(1)
-            pumpkin: unused-registry.toml: `[registries.extra]` is unused: reference it from a provider's `images.registry` or remove it
+            pumpkin: unused-registry.toml: `[registries]` can't be used with `[docker]`: remove `[registries]`, or use `[buildkit]` with remote providers (`ec2` and `modal`)
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unused-registry.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unimaged.toml
             exit status: Some(1)
@@ -1458,7 +1458,7 @@ fn writes_only_in_its_workspace() {
         HOME's new files: []
         TMPDIR holds: []
         .pumpkin holds: bin, docker, runs
-        .pumpkin/docker holds: buildx, publish-slots
+        .pumpkin/docker holds: buildx
         agent `agent`'s standard output:
         {"kind":"status","job":0,"state":"completed","returned":{"bytes":6,"lines":1},"remaining":{"calls":null,"seconds":null}}
         {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":"<s>"}
@@ -1534,10 +1534,10 @@ fn unbuilt_on_docker() {
         &expect![[r#"
             $ pumpkin run unbuilt/task.star --sandboxd <sandboxd> --runs runs --config pumpkin.toml
             exit status: Some(1)
-            unbuilt/task.star:5:9: building the image failed: `docker build` of `Dockerfile` failed with exit status: 1: its output above says why: fix what Docker reports
+            unbuilt/task.star:5:9: building the image failed: `docker build` of `Dockerfile` failed with exit status: 1: its output above says why: fix what docker build reports
                 5 | IMAGE = image("Dockerfile")
                   |         ^^^^^^^^^^^^^^^^^^^
-            unbuilt/task.star:6:10: building the image failed: `docker build` of `runner/Dockerfile` failed with exit status: 1: its output above says why: fix what Docker reports
+            unbuilt/task.star:6:10: building the image failed: `docker build` of `runner/Dockerfile` failed with exit status: 1: its output above says why: fix what docker build reports
                 6 | RUNNER = image("runner/Dockerfile")
                   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
             pumpkin: unbuilt/task.star: the task has 2 problems
@@ -1554,40 +1554,49 @@ fn unbuilt_on_docker() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn unplaced_provider_unreached_on_docker() {
+fn unplaced_provider_unreached() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().into_os_string().into_string().unwrap();
-    let label = format!("pumpkin.test=unplaced-{}", std::process::id());
-    let _images = Labelled(label.clone());
+    scratch.write_sandboxd("sandboxd");
     scratch.write_task("unbuilt", &workflow("", &["true"]));
-    let failing = format!("FROM {BUSYBOX}\nLABEL {label}\nRUN false\n");
+    let failing = format!("FROM {BUSYBOX}\nRUN false\n");
     scratch.write("unbuilt/Dockerfile", &failing);
-    let context = docker_context();
+    // Stub `buildctl` so BuildKit connects without a live daemon, reaching provider connect.
+    let buildctl = r#"#!/bin/sh
+if [ "$1" = --addr ] && [ "$3" = debug ] && [ "$4" = workers ]; then
+    printf '[{"id":"stub","platforms":[{"os":"linux","architecture":"amd64"}]}]\n'
+    exit 0
+fi
+exit 1
+"#;
+    scratch.write_executable("bin/buildctl", buildctl.as_bytes());
     // `a100`'s one class has GPUs, which no role needs, and it sorts before `aws`, which the AWS
     // guard keeps unreachable, so a run that reached every provider would reach `a100` first.
-    let config = format!(
-        "{}\n{EC2}\n{A100}\n[gateway]\nprivate = \"172.31.0.10:7433\"",
-        docker_table(&context)
-    );
+    let config = format!("{BUILDKIT}\n{EC2}\n{A100}\n[gateway]\nprivate = \"172.31.0.10:7433\"");
     scratch.write("pumpkin.toml", &config);
-    let rootful = !engine(&scratch, &context).report().security.rootless;
-    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star", "--sandboxd", &sandboxd]);
+    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star", "--sandboxd", "sandboxd"]);
     run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
+    let path = env::join_paths([
+        scratch.0.with_file_name(super::AWS_GUARD),
+        scratch.0.join("bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ])
+    .unwrap();
+    run.env("PATH", &path);
     let lines = [
-        ran(run, &scratch.0, rootful),
+        ran(run, &scratch.0, false),
         format!("a record was made: {}", scratch.0.join("runs").exists()),
     ];
     check(
         &scratch,
         lines.map(Step::Ran),
-        rootful,
-        &[(&sandboxd[..], "<sandboxd>")],
+        false,
+        &[],
         &expect![[r#"
-            $ pumpkin run unbuilt/task.star --sandboxd <sandboxd> --runs runs --config pumpkin.toml
+            $ pumpkin run unbuilt/task.star --sandboxd sandboxd --runs runs --config pumpkin.toml
             exit status: Some(1)
             pumpkin: reaching provider `aws` failed: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/unbuilt/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <scratch>/sandboxd <scratch>/unbuilt/task.star
             a record was made: false"#]],
     );
 }
@@ -1602,10 +1611,7 @@ fn misplaced_without_docker() {
         json!({ "cpu_millis": 8000, "memory_bytes": 32_u64 << 30, "gpu": h100 });
     ir["roles"][1]["needs"] = json!({ "cpu_millis": 64_000, "memory_bytes": 2_u64 << 30 });
     scratch.write_task("misfit", &ir);
-    scratch.write(
-        "pumpkin.toml",
-        &format!("{}\n{EC2}\n{A100}", docker_table("missing")),
-    );
+    scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}\n{A100}"));
     let run = || {
         let mut run = scratch.pumpkin(&["run", "misfit/task.star", "--sandboxd", "sandboxd"]);
         run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
@@ -2130,6 +2136,153 @@ fn ops_on_docker() {
             job 1's command 0's standard output:
             job 2's command 0's standard output:
             judged 6 bytes as 65532, with HOME=/pumpkin/home, in /pumpkin/home"#]],
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of it is the cases and their snapshot"
+)]
+fn buildkit_configuration() {
+    let scratch = Scratch::new();
+    scratch.write_task("task", &workflow("", &["true"]));
+    scratch.write_sandboxd("sandboxd");
+    let ec2 = r#"
+[registries.aws]
+address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
+credential_helper = "ecr-login"
+cache = "pumpkin/cache"
+
+[providers.aws.ec2]
+region = "us-west-1"
+images = { registry = "aws", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
+timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
+
+[providers.aws.ec2.classes.cpu]
+template = "lt-0123456789abcdef0"
+version = 1
+vcpus = 4
+memory_mib = 8192
+
+[gateway]
+private = "172.31.0.10:7433"
+"#;
+    scratch.write(
+        "both.toml",
+        &format!(
+            "[docker]\ncontext = \"default\"\n[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n{ec2}"
+        ),
+    );
+    scratch.write("neither.toml", ec2);
+    scratch.write(
+        "docker-ec2.toml",
+        &format!("[docker]\ncontext = \"default\"\n{ec2}"),
+    );
+    scratch.write(
+        "docker-remotes.toml",
+        &format!("[docker]\ncontext = \"default\"\n{ec2}\n{A100}"),
+    );
+    scratch.write(
+        "docker-registries.toml",
+        "[docker]\ncontext = \"default\"\n[registries.extra]\naddress = \"ghcr.io\"\n[providers.local.docker]\n",
+    );
+    scratch.write(
+        "bk-docker-provider.toml",
+        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[providers.local.docker]\n",
+    );
+    scratch.write(
+        "bk-two-docker.toml",
+        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[providers.a.docker]\n[providers.b.docker]\n",
+    );
+    scratch.write(
+        "bk-controllers.toml",
+        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[controllers.team]\naddress = \"127.0.0.1:2222\"\n",
+    );
+    scratch.write(
+        "bk-bad-host.toml",
+        &format!("[buildkit]\nhost = \"http://127.0.0.1:1234\"\n{ec2}"),
+    );
+    scratch.write(
+        "bk-unused-registry.toml",
+        &format!(
+            "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n[registries.extra]\naddress = \"ghcr.io\"\n{ec2}"
+        ),
+    );
+    scratch.write(
+        "bk-valid.toml",
+        &format!("[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n{ec2}"),
+    );
+    let mut run_valid = scratch.pumpkin(&[
+        "run",
+        "task/task.star",
+        "--sandboxd",
+        "sandboxd",
+        "--runs",
+        "runs",
+        "--config",
+        "bk-valid.toml",
+    ]);
+    run_valid.env("PATH", scratch.0.join("nowhere"));
+    let commands = [
+        "both.toml",
+        "neither.toml",
+        "docker-ec2.toml",
+        "docker-remotes.toml",
+        "docker-registries.toml",
+        "bk-docker-provider.toml",
+        "bk-two-docker.toml",
+        "bk-controllers.toml",
+        "bk-bad-host.toml",
+        "bk-unused-registry.toml",
+    ]
+    .into_iter()
+    .map(|cfg| scratch.pumpkin(&["check", "task/task.star", "--config", cfg]))
+    .chain([run_valid]);
+    check(
+        &scratch,
+        commands,
+        false,
+        &[],
+        &expect![[r#"
+            $ pumpkin check task/task.star --config both.toml
+            exit status: Some(1)
+            pumpkin: both.toml: it names both `[docker]` and `[buildkit]`: keep `[docker]` or `[buildkit]`, not both
+            $ pumpkin check task/task.star --config neither.toml
+            exit status: Some(1)
+            pumpkin: neither.toml: neither `[docker]` nor `[buildkit]` is named: name `[docker]`, `[buildkit]`, or `[controllers.<name>]`, as `pumpkin help config` says
+            $ pumpkin check task/task.star --config docker-ec2.toml
+            exit status: Some(1)
+            pumpkin: docker-ec2.toml: provider `aws` is of kind `ec2`, which requires `[buildkit]`, not `[docker]`: replace `[docker]` with `[buildkit]` for remote providers (`ec2` and `modal`), or use a `docker` provider
+            $ pumpkin check task/task.star --config docker-remotes.toml
+            exit status: Some(1)
+            pumpkin: docker-remotes.toml: providers `a100` and `aws` are remote providers (`ec2` and `modal`), which require `[buildkit]`, not `[docker]`: replace `[docker]` with `[buildkit]`, or use a `docker` provider
+            $ pumpkin check task/task.star --config docker-registries.toml
+            exit status: Some(1)
+            pumpkin: docker-registries.toml: `[registries]` can't be used with `[docker]`: remove `[registries]`, or use `[buildkit]` with remote providers (`ec2` and `modal`)
+            $ pumpkin check task/task.star --config bk-docker-provider.toml
+            exit status: Some(1)
+            pumpkin: bk-docker-provider.toml: provider `local` is of kind `docker`, which needs `[docker]`, not `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove `local`
+            $ pumpkin check task/task.star --config bk-two-docker.toml
+            exit status: Some(1)
+            pumpkin: bk-two-docker.toml: providers `a` and `b` are of kind `docker`, which needs `[docker]`, not `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove them
+            $ pumpkin check task/task.star --config bk-controllers.toml
+            exit status: Some(1)
+            pumpkin: bk-controllers.toml: it names `[controllers]` beside `[buildkit]`: a machine's runs go either to its controllers or to its own providers, so keep `[controllers]`, beside `[upstreams]`, or remove it
+            $ pumpkin check task/task.star --config bk-bad-host.toml
+            exit status: Some(1)
+            pumpkin: bk-bad-host.toml: TOML parse error at line 2, column 8
+                |
+              2 | host = "http://127.0.0.1:1234"
+                |        ^^^^^^^^^^^^^^^^^^^^^^^
+              `http://127.0.0.1:1234` is not a BuildKit host (scheme must be `unix://` or `tcp://`): give `unix://<absolute-path>` such as `unix:///run/buildkit/buildkitd.sock` or `tcp://<host>:<port>`
+            $ pumpkin check task/task.star --config bk-unused-registry.toml
+            exit status: Some(1)
+            pumpkin: bk-unused-registry.toml: `[registries.extra]` is unused: reference it from a provider's `images.registry` or remove it
+            $ PATH=<scratch>/nowhere pumpkin run task/task.star --sandboxd sandboxd --runs runs --config bk-valid.toml
+            exit status: Some(1)
+            pumpkin: reaching BuildKit daemon at `unix:///run/buildkit/buildkitd.sock` failed: `buildctl debug workers` didn't start: No such file or directory (os error 2): install `buildctl` on `PATH`
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/bk-valid.toml --sandboxd <scratch>/sandboxd <scratch>/task/task.star"#]],
     );
 }
 

@@ -26,7 +26,7 @@ use std::net::Ipv4Addr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
-use engine::{Platform, Pusher, Registry, RepositoryName};
+use engine::{Platform, Registry, RepositoryName};
 use provider::{
     Assets, Console, Create, Creator, ImageRef, Listed, ListenDials, Listened, Listens, Meeting,
     Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
@@ -265,18 +265,16 @@ impl From<SandboxClass> for ClassTable {
     }
 }
 
-/// The Modal workspace, reached, which every sandbox of the provider's runs in, the repository
-/// it imports images from, and the operator's Docker engine, which holds them until they are
-/// pushed there.
+/// The Modal workspace, reached, which every sandbox of the provider's runs in, and the OCI
+/// repository it imports images from.
 ///
 /// Each call but an asset's publish returns within a bound, a create's at the create's deadline
-/// ([`Create::by`]). A delete waits for each sandbox to finish. Registry and `docker` calls are
-/// bounded as [`engine::Registry`] and [`engine::Engine`] bound them.
+/// ([`Create::by`]). A delete waits for each sandbox to finish. Registry calls are bounded as
+/// [`engine::Registry`] bounds them.
 #[derive(Debug)]
-pub struct Modal<'e> {
+pub struct Modal {
     reached: Reached,
     registry: Registry,
-    pusher: Pusher<'e>,
     images: Images,
     dials_from: Ipv4Addr,
     classes: BTreeMap<Name, SandboxClass>,
@@ -292,7 +290,7 @@ struct Described {
     workspace: Option<String>,
 }
 
-impl<'e> Modal<'e> {
+impl Modal {
     /// Reaches the workspace that `settings`' profile reaches, through the helper at `script`,
     /// whose lock is beside it, and checks the settings' repository in `registry`.
     pub fn connect(
@@ -300,7 +298,6 @@ impl<'e> Modal<'e> {
         registry: Registry,
         script: &Path,
         dir: &Path,
-        pusher: Pusher<'e>,
     ) -> Result<Self, String> {
         let Settings {
             profile,
@@ -325,7 +322,6 @@ impl<'e> Modal<'e> {
         Ok(Self {
             reached: Reached { helper },
             registry,
-            pusher,
             images: images.clone(),
             dials_from: *dials_from,
             classes: classes.clone(),
@@ -355,7 +351,7 @@ impl<'e> Modal<'e> {
     }
 }
 
-impl Sweep for Modal<'_> {
+impl Sweep for Modal {
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
         self.reached.delete(run, ids)
     }
@@ -372,7 +368,7 @@ pub struct Reached {
     helper: Helper,
 }
 
-impl Provider for Modal<'_> {
+impl Provider for Modal {
     fn ready(&self) -> &Ready {
         &self.ready
     }
@@ -382,12 +378,9 @@ impl Provider for Modal<'_> {
         Ok(Reservation::new(()))
     }
 
-    /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: the engine must have it,
-    /// for `sandboxd`'s platform, checked first; it is pushed to the repository unless held there
-    /// ([`engine::registry::publish`]), and Modal imports it from there by its digest, at every
-    /// publish, without its entrypoint. Its reference is its id in Modal and the digest,
-    /// `im-…@sha256:…`. It fails if the engine lacks the image or has it for another platform, or
-    /// if Modal can't import it.
+    /// Publishes `image`, a role's, as [`Provider::publish_image`] asks: verifies it is in the
+    /// repository for `sandboxd`'s platform, then has Modal import it from there by its digest,
+    /// without its entrypoint. Its reference is its id in Modal and the digest, `im-…@sha256:…`.
     fn publish_image(
         &self,
         image: &Image,
@@ -425,10 +418,9 @@ impl Provider for Modal<'_> {
     }
 }
 
-impl Modal<'_> {
-    /// Pushes each of `images`, which are distinct, to the repository, unless held there. Returns
-    /// their references there, by their digests, in their order. Fails if the engine lacks one of
-    /// them, or has one for another platform, before it pushes any.
+impl Modal {
+    /// Verifies each of `images`, which are distinct, in the repository for `sandboxd`'s platform
+    /// and returns their digest references in order.
     fn push(
         &self,
         images: &[&Image],
@@ -436,24 +428,20 @@ impl Modal<'_> {
     ) -> Result<Vec<String>, PublishError> {
         // Modal runs `sandboxd`'s platform alone.
         let runs = "Modal runs sandboxes on";
-        for image in images {
-            (self.pusher.engine()).check_platform(
-                image,
-                &Platform::sandboxd(),
-                runs,
-                interrupted,
-            )?;
-        }
         let mut references = Vec::with_capacity(images.len());
         for image in images {
-            let reference = engine::registry::publish(
-                &self.registry,
-                &self.pusher,
-                &self.images.repository,
-                image,
-                interrupted,
-            )?;
-            references.push(reference);
+            if interrupted() {
+                return Err(PublishError::Interrupted);
+            }
+            self.registry
+                .check_manifest_platform(
+                    &self.images.repository,
+                    image,
+                    &Platform::sandboxd(),
+                    runs,
+                )
+                .map_err(PublishError::Failed)?;
+            references.push(self.registry.reference(&self.images.repository, image));
         }
         Ok(references)
     }
@@ -482,13 +470,13 @@ impl Modal<'_> {
     }
 }
 
-impl Creator<ListenDials, Listened> for Modal<'_> {
+impl Creator<ListenDials, Listened> for Modal {
     fn create(&self, create: &Create, dials: ListenDials) -> Result<Listened, String> {
         self.create_sandbox(create, &dials)
     }
 }
 
-impl Listens for Modal<'_> {
+impl Listens for Modal {
     /// Publishes `images` as [`Listens::publish_companion_images`] asks. Each is pushed as a
     /// role's is ([`Provider::publish_image`]), once however often `images` names it. Modal then
     /// imports them all in one call, and builds `sandboxd` into each. A sidecar starts only from an

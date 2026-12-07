@@ -105,7 +105,7 @@ impl Record<'_> {
     }
 }
 
-impl Assets for Modal<'_> {
+impl Assets for Modal {
     // A path where the role's image has a file passes, as this isn't given the image. The create's
     // mount refuses it.
     fn holds(&self, path: &AssetPath) -> Result<(), String> {

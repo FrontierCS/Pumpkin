@@ -78,8 +78,8 @@ resource "aws_ssm_parameter" "settings" {
     [for role in aws_iam_role.modal_pull : "modal_pull_role = ${jsonencode(role.arn)}"],
     [
       "",
-      "[docker]",
-      "context = \"default\"",
+      "[buildkit]",
+      "host = \"unix:///run/buildkit/buildkitd.sock\"",
       "",
       "[registries.aws]",
       "address = ${jsonencode(local.registry_address)}",
@@ -103,7 +103,7 @@ resource "aws_ssm_parameter" "members" {
   value = coalesce(join("", flatten([for member, keys in var.members : [for key in keys : "${member} ${key}\n"]])), "\n")
 }
 
-# Ubuntu 24.04, as current when the controller is made. install.sh adds Docker's own packages.
+# Ubuntu 24.04, as current when the controller is made. install.sh adds BuildKit and the packages that jobs run.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 }
@@ -119,17 +119,20 @@ resource "terraform_data" "pumpkin_release" {
 # - Terraform's AWS provider gives volume attachment 5 minutes, matching the udevadm timeout.
 # - `mkfs.ext4` only guards against existing filesystems on a terminal, so `blkid --probe` exit 2
 #   (no signature; since util-linux 2.39 also unreadable or ambiguous) decides alone.
-# - fstab omits `nofail` so a boot missing a volume stops before Docker or sshd start on root.
+# - fstab omits `nofail` so a boot missing a volume stops before buildkitd or sshd start on root.
 locals {
   controller_user_data_values = {
-    install_script  = base64gzip(file("${path.module}/../controller/install.sh"))
-    docker_key      = base64gzip(file("${path.module}/../controller/docker.asc"))
-    aws_cli_version = local.controller_versions.aws_cli
-    aws_cli_sha256  = local.controller_versions.aws_cli_sha256
-    uv_version      = local.controller_versions.uv
-    uv_sha256       = local.controller_versions.uv_sha256
-    pumpkin_release = var.pumpkin_release
-    settings_arn    = aws_ssm_parameter.settings.arn
+    install_script          = base64gzip(file("${path.module}/../controller/install.sh"))
+    aws_cli_version         = local.controller_versions.aws_cli
+    aws_cli_sha256          = local.controller_versions.aws_cli_sha256
+    uv_version              = local.controller_versions.uv
+    uv_sha256               = local.controller_versions.uv_sha256
+    pumpkin_release         = var.pumpkin_release
+    settings_arn            = aws_ssm_parameter.settings.arn
+    build_parallelism       = var.controller_build_parallelism
+    buildkit_reserved_space = var.controller_buildkit_reserved_space
+    buildkit_max_used_space = var.controller_buildkit_max_used_space
+    buildkit_min_free_space = var.controller_buildkit_min_free_space
   }
   controller_user_data = templatefile("${path.module}/controller.yaml", merge(
     local.controller_user_data_values,
@@ -208,7 +211,7 @@ resource "aws_ebs_volume" "controller" {
   }
 }
 
-# Engine images, build cache, and build staging.
+# BuildKit cache and build staging.
 resource "aws_ebs_volume" "engine" {
   availability_zone = data.aws_subnet.controller.availability_zone
   type              = "gp3"

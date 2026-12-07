@@ -4904,3 +4904,161 @@ X = image("Dockerfile", context = ".")
                   |                                   ^^^^^^^^^^^^^^^^^"#]],
     );
 }
+
+struct PlanTestFiles(&'static str);
+
+impl Loader for PlanTestFiles {
+    fn load(&mut self, label: &Label) -> Result<String, String> {
+        match label.path() {
+            "task.star" => Ok(self.0.to_owned()),
+            "lib.star" => Ok("def finish(h, s):\n    return {}\n".to_owned()),
+            other => Err(format!("unexpected file {other}")),
+        }
+    }
+}
+
+struct BuiltId(schema::ir::Image);
+
+impl AsRef<schema::ir::Image> for BuiltId {
+    fn as_ref(&self) -> &schema::ir::Image {
+        &self.0
+    }
+}
+
+const IMAGE_USES_WORKFLOW: &str = r#"
+load("//lib.star", "finish")
+
+UNUSED = image("unused/Dockerfile", context = "//images")
+BASE = image("base/Dockerfile", context = "//images")
+AGENT = image("agent/Dockerfile", context = "//images", contexts = {"base": BASE})
+COMPANION = image("companion/Dockerfile", context = "//images")
+OTHER_USED = image("other/Dockerfile", context = "//images")
+LITERAL_LOW_HEX = "sha256:00000000000000000000000000000000000000000000000000000000000000ff"
+LITERAL_JUDGE = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+workflow(
+    name = "uses-test",
+    deadline_seconds = 60,
+    roles = [
+        {
+            "name": "agent",
+            "image": AGENT,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {
+                "agent": {
+                    "command": {"argv": ["/bin/sh", "-c", OTHER_USED], "cwd": "/"},
+                    "stdin": "",
+                    "files": [],
+                    "finalize_grace_seconds": 10,
+                    "grants": [{
+                        "name": "run",
+                        "session": {
+                            "runner": "runner",
+                            "instances": 1,
+                            "instance_seconds": 60,
+                            "transfer_bytes": 1048576,
+                        },
+                    }],
+                }
+            },
+        },
+        {
+            "name": "runner",
+            "image": LITERAL_LOW_HEX,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {
+                "runner": {
+                    "cwd": "/",
+                    "companions": [{
+                        "name": "helper",
+                        "image": COMPANION,
+                        "user": {"uid": 1000, "gid": 1000},
+                        "cwd": "/",
+                    }],
+                }
+            },
+        },
+        {
+            "name": "judge",
+            "image": LITERAL_JUDGE,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {"target": {"cwd": "/"}},
+        },
+    ],
+    final = {"target": "judge", "body": finish, "payload_max_bytes": 16384, "timeout_seconds": 30},
+)
+"#;
+
+#[test]
+fn plan_image_uses_and_skips_unused() {
+    let entry = Label::parse("//task.star").unwrap();
+    let args = Args::parse(std::iter::empty()).unwrap();
+    let plan = lang::evaluate(
+        &entry,
+        &mut PlanTestFiles(IMAGE_USES_WORKFLOW),
+        &args,
+        Bounds::WORKFLOW,
+    )
+    .unwrap();
+    let (checked, _) = plan.check(|_, _| Vec::new()).unwrap();
+    let roles: BTreeMap<&str, schema::workflow::RoleId> = checked
+        .roles()
+        .map(|(id, sandbox)| (sandbox.name.as_str(), id))
+        .collect();
+
+    let mut assigned = Vec::new();
+    let targeted = plan
+        .with_targets(|uses, downstream: &[&String]| {
+            let label = match (uses, downstream) {
+                ([lang::ImageUse::Role(role)], []) if *role == roles["agent"] => "agent".to_owned(),
+                ([lang::ImageUse::Role(role)], []) if *role == roles["runner"] => {
+                    "runner".to_owned()
+                }
+                ([lang::ImageUse::Other], []) => "other".to_owned(),
+                ([], [parent]) => format!("shared<-{parent}"),
+                other => panic!("unexpected image uses and downstream targets: {other:?}"),
+            };
+            assigned.push(label.clone());
+            Ok::<_, ()>(label)
+        })
+        .unwrap()
+        .unwrap();
+    // Reverse topological order: OTHER_USED (4), COMPANION (3), AGENT (2), BASE (1); UNUSED (0)
+    // is never visited.
+    assert_eq!(assigned, vec!["other", "runner", "agent", "shared<-agent"]);
+
+    let mut built = Vec::new();
+    let built_workflow = targeted
+        .build(JOBS, |ready| {
+            ready
+                .into_iter()
+                .map(|(index, _, target)| {
+                    built.push((index, target.clone()));
+                    let id = schema::ir::Image::try_from(format!("sha256:{:064x}", 0x1000 + index))
+                        .unwrap();
+                    (index, Ok(BuiltId(id)))
+                })
+                .collect()
+        })
+        .unwrap();
+    built.sort_by_key(|(index, _)| *index);
+    // UNUSED (index 0) is skipped; BASE (1), AGENT (2), COMPANION (3), and OTHER_USED (4) are
+    // built with their paired targets.
+    assert_eq!(
+        built,
+        vec![
+            (1, "shared<-agent".to_owned()),
+            (2, "agent".to_owned()),
+            (3, "runner".to_owned()),
+            (4, "other".to_owned()),
+        ]
+    );
+    // Literal low-hex digest stays untouched and never collides with Plan indices.
+    assert_eq!(
+        built_workflow.ir().roles[1].image.as_str(),
+        "sha256:00000000000000000000000000000000000000000000000000000000000000ff"
+    );
+}

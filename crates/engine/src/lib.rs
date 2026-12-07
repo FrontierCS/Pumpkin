@@ -1,5 +1,5 @@
-//! The operator's Docker engine, on which Pumpkin builds the images that its sandboxes run,
-//! whichever provider runs them, and from which it publishes them.
+//! The operator's Docker engine for local Docker runs and the standalone BuildKit daemon for
+//! remote OCI registries.
 //!
 //! [`Engine`] runs `docker` as an ordinary user, and writes outside the engine only in the
 //! directory it is given. It needs Docker 28.0 or later, the first whose `docker image inspect`
@@ -8,13 +8,11 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::os::unix::fs::symlink;
+use std::fmt;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use std::{fmt, fs};
 
 use schema::ir::{Image, MILLIS_PER_CPU, User};
 use schema::sandbox::{PUMPKIN_BYTES, pumpkin_dir};
@@ -23,19 +21,19 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::WaitError;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
-use stdx::terminal::{self, Text};
 
 mod build;
+mod buildkit;
 pub mod prune;
 pub mod registry;
-mod sandboxd;
 
-pub use build::{
-    Admit, BuildContext, Building, Built, Recipe, Started, finish, mounted, sweep_dir,
+pub use build::{BuildContext, Building, Built, Hold, Recipe, Started, finish, mounted, sweep_dir};
+pub use buildkit::{
+    BuildKit, BuildKitConfig, BuildKitHost, RegistryTarget, RegistryTargets, sandboxd_tag,
 };
 pub use registry::{
     CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
-    RepositoryName, Tag, publish,
+    RepositoryName, Tag,
 };
 
 // How long a `docker` command that is neither a create's nor a removal may run before it is
@@ -55,22 +53,6 @@ pub const REMOVE_TIMEOUT: Duration = Duration::from_mins(10);
 // this one is sized only to turn a push that hangs into a failure, rather than a wait without end.
 // A later push of the image uploads only the layers the registry still lacks.
 const PUSH_TIMEOUT: Duration = Duration::from_hours(2);
-
-// The first release of Docker's command line whose push takes its login from its environment
-// alone, from `DOCKER_AUTH_CONFIG` ([`Pusher`]). An older one ignores the variable, and pushes with
-// whatever the operator's own configuration holds for the registry, such as another identity's,
-// from a credential helper.
-const PUSHING_CLI: [u64; 3] = [28, 3, 0];
-
-// How many of the calls on the engine that publish an image run at once, of every `pumpkin` whose
-// engine has the same directory, as of a workspace: a look at an image's platform, a push and a
-// load of `sandboxd`'s image. The rest wait for a slot. Few, and the same on any machine, as the
-// engine's API, not its CPUs, is what they wait on, and too many calls at once have hung an engine
-// until it was restarted. A push already uploads up to 5 layers at once, dockerd's default
-// `max-concurrent-uploads`, so 4 keep up to 20 uploads going.
-const PUBLISH_SLOTS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
-
-const PUBLISH_SLOTS_DIR: &str = "publish-slots";
 
 // The most the container's log may hold, in bytes, in one file. The log is kept on the host's
 // disk, outside the container's other limits, so it is capped whatever writes there, with the
@@ -130,6 +112,10 @@ pub struct Platform {
 }
 
 impl Platform {
+    pub(crate) fn new(os: String, architecture: String) -> Self {
+        Self { os, architecture }
+    }
+
     /// Linux on x86-64, `linux/amd64`: the platform of the static `sandboxd`, which is built for it
     /// alone.
     pub fn sandboxd() -> Self {
@@ -144,6 +130,35 @@ impl fmt::Display for Platform {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { os, architecture } = self;
         write!(f, "{os}/{architecture}")
+    }
+}
+
+impl TryFrom<String> for Platform {
+    type Error = String;
+
+    fn try_from(platform: String) -> Result<Self, Self::Error> {
+        let valid_part = |part: &str| {
+            !part.is_empty()
+                && part.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+        };
+        let Some((os, architecture)) = platform.split_once('/') else {
+            return Err(format!(
+                "`{}` is not a platform: give `<os>/<architecture>`, such as `linux/amd64`",
+                platform.escape_debug()
+            ));
+        };
+        if !valid_part(os) || !valid_part(architecture) {
+            return Err(format!(
+                "`{}` is not a platform: give `<os>/<architecture>`, such as `linux/amd64`",
+                platform.escape_debug()
+            ));
+        }
+        Ok(Self {
+            os: os.to_owned(),
+            architecture: architecture.to_owned(),
+        })
     }
 }
 
@@ -166,8 +181,6 @@ pub struct Engine {
     host: Result<Host, String>,
     dir: PathBuf,
     staging: Staging,
-    // Atomic, as the run's threads share the engine, through its providers.
-    said_waiting: AtomicBool,
 }
 
 /// The engine, as `docker` describes it before anything starts.
@@ -252,8 +265,8 @@ struct ClientInfoJson {
 impl Engine {
     /// Reaches the engine through `context`, and reports it, refusing one that keeps no containerd
     /// image store. What it writes on this machine goes in `dir`, made once something needs it.
-    /// Each build and load gets a directory of its own there while it runs. Buildx keeps its state
-    /// in `buildx`, and the publish slots' lock files are in `publish-slots`.
+    /// Each build gets a directory of its own there while it runs, and Buildx keeps its state in
+    /// `buildx`.
     pub fn connect(context: ContextName, dir: &Path) -> Result<Self, String> {
         let Reach { endpoint, info } = reach(&context)?;
         let InfoJson {
@@ -281,7 +294,6 @@ impl Engine {
             host: read_info(&info),
             dir: dir.to_owned(),
             staging: Staging::InEngineDir,
-            said_waiting: AtomicBool::new(false),
         })
     }
 
@@ -316,8 +328,7 @@ impl Engine {
     /// `platform`, which `runs`, such as `the provider runs sandboxes on`, says what runs.
     ///
     /// Refuses an image for another platform, one the engine lacks (it pulls none), and one that
-    /// names anything but a manifest, such as an index. Checks `interrupted` while taking a
-    /// publish slot.
+    /// names anything but a manifest, such as an index.
     pub fn check_platform(
         &self,
         image: &Image,
@@ -325,7 +336,9 @@ impl Engine {
         runs: &str,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<(), WaitError> {
-        let _slot = self.publishing(interrupted)?;
+        if interrupted() {
+            return Err(WaitError::Interrupted);
+        }
         // An image of another platform would run, if at all, only under emulation, beside a
         // `sandboxd` built for this one.
         let of = self.platform_of(image)?;
@@ -394,26 +407,6 @@ impl Engine {
         }
         // Without a variant, such as arm's `v7`, as the engine's own platform names none.
         Ok(Platform { os, architecture })
-    }
-
-    // Takes one of the engine's publish slots ([`PUBLISH_SLOTS`]), held until the file returned is
-    // dropped; the first time that this engine waits for one, it says so, and which processes hold
-    // them.
-    fn publishing(&self, interrupted: &dyn Fn() -> bool) -> Result<fs::File, WaitError> {
-        let dir = self.dir.join(PUBLISH_SLOTS_DIR);
-        let holder = format!("process {}", std::process::id());
-        stdx::slots::take(&dir, PUBLISH_SLOTS, &holder, interrupted, |holders| {
-            if !self.said_waiting.swap(true, Ordering::Relaxed) {
-                // As `pumpkin` says everything else: a standard error that can't be written is left
-                // unwritten, as the publish goes on all the same.
-                let waiting = format!(
-                    "waiting for a publish slot: all {PUBLISH_SLOTS} held, by {}",
-                    holders.join(", ")
-                );
-                let _ = terminal::say("pumpkin", &Text::escaped(&waiting));
-            }
-            Ok(())
-        })
     }
 
     /// Each image that the engine has, by its ID, as [`Engine::inspected`] gives it.
@@ -491,85 +484,6 @@ impl Engine {
             Bound::Within(REMOVE_TIMEOUT),
         );
         pruned.map(|_| ()).map_err(|error| fix_reported(&error))
-    }
-
-    /// The engine, as one that can [push](Pusher::push), if its Docker command line is 28.3.0 or
-    /// later (`PUSHING_CLI`).
-    pub fn pusher(&self) -> Result<Pusher<'_>, String> {
-        let version = &self.report.client_version;
-        // As semantic versioning orders versions, such as `28.3.1`, `28.3.0-rc.1` or
-        // `26.1.5+dfsg1`: build metadata doesn't count, and a pre-release comes before its release,
-        // as `28.3.0-rc.1`, which ignores the variable, does.
-        let release = version
-            .split_once('+')
-            .map_or(version.as_str(), |(release, _)| release);
-        let (release, pre) = release
-            .split_once('-')
-            .map_or((release, false), |(release, _)| (release, true));
-        let numbers: Option<Vec<u64>> = release.split('.').map(|part| part.parse().ok()).collect();
-        let recent = numbers
-            .and_then(|numbers| <[u64; 3]>::try_from(numbers).ok())
-            .is_some_and(|numbers| numbers > PUSHING_CLI || (numbers == PUSHING_CLI && !pre));
-        if recent {
-            return Ok(Pusher { engine: self });
-        }
-        let [major, minor, patch] = PUSHING_CLI;
-        Err(format!(
-            "the Docker command line of context `{}` is `{}`: expected {major}.{minor}.{patch} or \
-             later, the first whose push takes its login from its environment alone",
-            self.report.context.as_str(),
-            version.escape_debug()
-        ))
-    }
-}
-
-/// An [`Engine`] whose Docker command line can push with a [`Login`] that reaches that push alone
-/// ([`Engine::pusher`]).
-#[derive(Debug)]
-pub struct Pusher<'e> {
-    engine: &'e Engine,
-}
-
-impl<'e> Pusher<'e> {
-    pub fn engine(&self) -> &'e Engine {
-        self.engine
-    }
-
-    /// Pushes `image` by its ID to `<registry>/<repository>:<tag>`, using `login` or anonymously
-    /// without host Docker credentials. Checks `interrupted` while taking a publish slot.
-    pub fn push(
-        &self,
-        image: &Image,
-        registry: &RegistryAddress,
-        login: Option<&Login>,
-        repository: &RepositoryName,
-        tag: &Tag,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<(), WaitError> {
-        let _slot = self.engine.publishing(interrupted)?;
-        let context = &self.engine.report.context;
-        let target = format!("{registry}/{repository}:{tag}");
-        let tagged = docker(context, ["tag", "--", image.as_str(), &target]);
-        let push = ["push", "--quiet", "--", &target];
-        let pushed = match (tagged, login) {
-            (Err(error), _) => Err(error),
-            (Ok(_), Some(login)) => {
-                let auth = login.auth_config(registry);
-                docker_as(context, push, Bound::Within(PUSH_TIMEOUT), Some(&auth))
-            }
-            (Ok(_), None) => {
-                let isolated =
-                    isolated_docker_config(&self.engine.dir).map_err(WaitError::Failed)?;
-                let mut command = docker_command(context, push);
-                command.env("DOCKER_CONFIG", isolated.path());
-                process::run(
-                    &mut command,
-                    Run::new(Bound::Within(PUSH_TIMEOUT), Echo::Silent),
-                )
-            }
-        };
-        pushed.map_err(|error| format!("pushing `{target}` failed: {}", fix_reported(&error)))?;
-        Ok(())
     }
 }
 
@@ -819,7 +733,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    docker_as(context, args, bound, None)
+    let mut command = docker_command(context, args);
+    process::run(&mut command, Run::new(bound, Echo::Silent))
 }
 
 fn docker_command<I, S>(context: &ContextName, args: I) -> Command
@@ -836,71 +751,4 @@ where
     // https://github.com/docker/cli/blob/f9ced58158d5e0b358052432244b483774a1983d/cli/command/cli.go#L453-L471
     command.env("DOCKER_CONTEXT", context.as_str()).args(args);
     command
-}
-
-fn isolated_docker_config(dir: &Path) -> Result<tempfile::TempDir, String> {
-    fs::create_dir_all(dir)
-        .map_err(|error| format!("creating {} failed: {error}", dir.display()))?;
-    let temp = tempfile::Builder::new()
-        .prefix("pumpkin-anon-docker-")
-        .tempdir_in(dir)
-        .map_err(|error| {
-            format!(
-                "creating anonymous DOCKER_CONFIG in {} failed: {error}",
-                dir.display()
-            )
-        })?;
-    fs::write(temp.path().join("config.json"), "{}\n").map_err(|error| {
-        format!(
-            "writing {} failed: {error}",
-            temp.path().join("config.json").display()
-        )
-    })?;
-    let source = std::env::var_os("DOCKER_CONFIG")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".docker"))
-        });
-    if let Some(contexts) = source.map(|base| base.join("contexts")) {
-        match fs::canonicalize(&contexts) {
-            Ok(target) => {
-                let link = temp.path().join("contexts");
-                symlink(&target, &link).map_err(|error| {
-                    format!(
-                        "symlinking {} to {} failed: {error}",
-                        link.display(),
-                        target.display()
-                    )
-                })?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "resolving Docker contexts directory {} failed: {error}",
-                    contexts.display()
-                ));
-            }
-        }
-    }
-    Ok(temp)
-}
-
-fn docker_as<I, S>(
-    context: &ContextName,
-    args: I,
-    bound: Bound,
-    auth_config: Option<&str>,
-) -> Result<Output, Failure>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let mut command = docker_command(context, args);
-    if let Some(auth_config) = auth_config {
-        command.env("DOCKER_AUTH_CONFIG", auth_config);
-    }
-    process::run(&mut command, Run::new(bound, Echo::Silent))
 }

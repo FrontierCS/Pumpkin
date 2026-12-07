@@ -87,10 +87,8 @@ impl Entry {
 /// A run as `ls` shows it: a job of a controller that has yet to start the run, or a run that
 /// has a record.
 pub(crate) enum Listed {
-    /// A job on the controller that builds the run, with when it took a build slot if it holds one.
-    Building { held_since: Option<UnixTime> },
-    /// A job on the controller that has waited for a build slot since `waiting_since`.
-    Waiting { waiting_since: UnixTime },
+    /// A job on the controller whose unit is still running before its run has a record.
+    Building,
     /// A job on the controller that has ended, whose run has no record in the controller's runs
     /// directory.
     Unstarted,
@@ -155,7 +153,6 @@ impl Listed {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum State {
-    Waiting,
     Building,
     Running,
     Finished,
@@ -169,7 +166,6 @@ pub(crate) enum State {
 impl State {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Waiting => "waiting",
             Self::Building => "building",
             Self::Running => "running",
             Self::Finished => "finished",
@@ -184,7 +180,7 @@ impl State {
     /// Whether a run in this state is live, or its job is yet to start it.
     pub(crate) fn live(self) -> bool {
         match self {
-            Self::Waiting | Self::Building | Self::Running => true,
+            Self::Building | Self::Running => true,
             Self::Finished
             | Self::Failed
             | Self::Interrupted
