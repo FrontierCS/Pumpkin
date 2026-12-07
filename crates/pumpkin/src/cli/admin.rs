@@ -27,9 +27,9 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 
 /// Administer a Pumpkin controller.
 ///
-/// The controller's admin runs `install` as root, from the release they pin. The admin runs
+/// The controller's admin runs `install` and `active` as root on the controller. The admin runs
 /// `check`, `check-members` and `policy` anywhere. The units that `install` writes run
-/// `boot-all`, `idle` and `members`.
+/// `boot-all`, `idle`, `members` and `release`.
 #[derive(Parser)]
 #[command(
     name = NAME,
@@ -42,9 +42,9 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 enum Parsed {
     /// Install the controller host's software, as root.
     ///
-    /// `install` makes the user `pumpkin`, lingering. It installs this
-    /// `pumpkin-admin`, the host file /etc/pumpkin/controller.toml, the units that run `boot-all`,
-    /// `members` and, on `ec2`, `idle`, and sshd's settings, which admit only the members' keys.
+    /// `install` makes the user `pumpkin`, lingering, and installs this `pumpkin-admin`, the host
+    /// file /etc/pumpkin/controller.toml, the units for `boot-all`, `members` and, on `ec2`,
+    /// `idle` and `release`, and sshd's settings, which admit only the members' keys.
     ///
     /// It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it
     /// needs AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what
@@ -89,6 +89,18 @@ enum Parsed {
     Idle,
     /// Copy the members' keys, which sshd admits, from SSM.
     Members,
+    /// Sync the controller's release from the pin in its settings.
+    Release,
+    /// List active jobs on the controller, or wait until none remain.
+    ///
+    /// `active` reads the controller user's active job units and runtime directories, printing
+    /// each job's id, member, state, release and envelope. It prints nothing and exits 0 when no
+    /// jobs are active. With `--wait`, it polls until all active jobs end.
+    Active {
+        /// Poll until no active jobs remain. Ctrl-C detaches without stopping any job.
+        #[arg(long)]
+        wait: bool,
+    },
     /// Check a directory of the members' keys, as a team's repository keeps them.
     ///
     /// `check-members` reads each `<member>.pub` file in the directory. Each of its lines is one
@@ -141,6 +153,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         Parsed::BootAll => Command::BootAll,
         Parsed::Idle => Command::Idle,
         Parsed::Members => Command::Members,
+        Parsed::Release => Command::Release,
+        Parsed::Active { wait } => Command::Active { wait },
         Parsed::CheckMembers { dir } => Command::CheckMembers(dir),
     })
 }

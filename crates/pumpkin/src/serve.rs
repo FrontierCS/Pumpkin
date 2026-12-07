@@ -286,10 +286,16 @@ pub(crate) fn up_seconds() -> Result<u64, String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
+    let (draining, drain_reason) = match crate::job::drain_status(&crate::iam::JOB.settings) {
+        Some(crate::job::DrainCheck::Draining { reason, .. }) => (true, reason),
+        Some(crate::job::DrainCheck::Active) | None => (false, None),
+    };
     Ok(Health {
         up_seconds,
         disks,
         boot: crate::job::boot_state(home),
+        draining,
+        drain_reason,
     })
 }
 

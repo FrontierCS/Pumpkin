@@ -3732,3 +3732,90 @@ fn ls_reports_separate_engine_volume() {
             pumpkin: controller `alice`: up <t>, 0 jobs, disk 12% records, 64% engine"#]],
     );
 }
+
+fn ls_with_health(health_json: &serde_json::Value) -> (Scratch, String) {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let hex = served(&scratch);
+    let mut reply = Vec::new();
+    schema::frame::write(&mut reply, &serde_json::json!({"type": "serving"}), &[]).unwrap();
+    schema::frame::write(&mut reply, health_json, &[]).unwrap();
+    let body = br#"{"listing":{"runs":{},"older":0},"unlisted":[]}"#;
+    schema::frame::write(
+        &mut reply,
+        &serde_json::json!({"type": "listed", "body_bytes": body.len()}),
+        &[],
+    )
+    .unwrap();
+    schema::frame::write(&mut reply, &serde_json::Value::Null, body).unwrap();
+    let reply_path = scratch.0.join("reply.bin");
+    fs::write(&reply_path, &reply).unwrap();
+    let serve_rel = format!("home/.pumpkin/{hex}/bin/pumpkin");
+    fs::remove_file(scratch.0.join(&serve_rel)).unwrap();
+    scratch.write_executable(
+        &serve_rel,
+        format!(
+            "#!/bin/sh\ncat '{}'\ncat >/dev/null\n",
+            reply_path.display()
+        )
+        .as_bytes(),
+    );
+    let output = ls_ran(&scratch, &client, &[]);
+    (scratch, output)
+}
+
+#[test]
+fn ls_reports_draining_with_and_without_reason() {
+    let (scratch, output) = ls_with_health(&serde_json::json!({
+        "type": "health",
+        "up_seconds": 120,
+        "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
+        "boot": {"type": "done"},
+        "draining": true,
+    }));
+    check(
+        &scratch,
+        &output,
+        &[],
+        &expect![[r#"
+            $ pumpkin ls
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining"#]],
+    );
+
+    let (scratch, output) = ls_with_health(&serde_json::json!({
+        "type": "health",
+        "up_seconds": 120,
+        "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
+        "boot": {"type": "done"},
+        "draining": true,
+        "drain_reason": "upgrading host",
+    }));
+    check(
+        &scratch,
+        &output,
+        &[],
+        &expect![[r#"
+            $ pumpkin ls
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining: upgrading host"#]],
+    );
+
+    let (scratch, output) = ls_with_health(&serde_json::json!({
+        "type": "health",
+        "up_seconds": 120,
+        "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
+        "boot": {"type": "done"},
+        "draining": true,
+        "drain_reason": "upgrading\nhost\tnow\r",
+    }));
+    check(
+        &scratch,
+        &output,
+        &[],
+        &expect![[r#"
+            $ pumpkin ls
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining: upgrading host now"#]],
+    );
+}

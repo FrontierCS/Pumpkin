@@ -42,6 +42,7 @@ mod members;
 mod policy;
 mod reap;
 mod run;
+mod upgrades;
 mod view;
 mod wait;
 

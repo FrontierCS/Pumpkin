@@ -186,8 +186,9 @@ enum Action {
 
 /// What a command line asks for. `Job`, `Boot` and `Serve` are the controller's own side,
 /// `pumpkin controller <action>`. `Driver` is the process that `run` starts. `Install`,
-/// `CheckDeployment`, `BootAll`, `Idle`, `Members` and `CheckMembers` are `pumpkin-admin`'s.
-/// `Help` and `Print` are for the standard output: `Print` holds the version, a topic or a policy.
+/// `CheckDeployment`, `BootAll`, `Idle`, `Members`, `Release`, `Active` and `CheckMembers` are
+/// `pumpkin-admin`'s. `Help` and `Print` are for the standard output: `Print` holds the version, a
+/// topic or a policy.
 pub(crate) enum Command {
     Run(Run),
     Wait(Wait),
@@ -205,6 +206,8 @@ pub(crate) enum Command {
     BootAll,
     Idle,
     Members,
+    Release,
+    Active { wait: bool },
     CheckMembers(PathBuf),
     Serve(Member),
     Help(Help),
@@ -231,6 +234,8 @@ impl Command {
             | Self::BootAll
             | Self::Idle
             | Self::Members
+            | Self::Release
+            | Self::Active { .. }
             | Self::CheckMembers(_)
             | Self::Serve(_)
             | Self::Help(_)

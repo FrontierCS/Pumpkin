@@ -13,7 +13,7 @@ use std::net::Ipv4Addr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use engine::prune::{HIGH_PERCENT, Held};
@@ -41,7 +41,10 @@ mod volumes;
 pub(crate) use boot::{BOOT_LOG, BOOT_UNIT, boot, state as boot_state};
 pub(crate) use member::{member, run_member, write_member};
 pub(crate) use records::mark_copied;
-pub(crate) use settings::{Deployment, Taken, deployment, tables as settings_tables, take};
+pub(crate) use settings::{
+    Deployment, ReleasePin, Taken, deployment, drained, sanitize_single_line,
+    tables as settings_tables, take,
+};
 pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
 pub(crate) use volumes::{EngineMount, Volumes};
@@ -70,6 +73,39 @@ pub(crate) const SENT_MODAL: &str = "modal.toml";
 
 // Image digests and tags pinned in a job's tmpfs dir while it runs.
 const HELD: &str = "held";
+
+/// Observed drain state of the controller from its settings.
+pub(crate) enum DrainCheck {
+    Active,
+    Draining {
+        named: String,
+        reason: Option<String>,
+    },
+}
+
+// Bound best-effort drain checks so an unreachable SSM endpoint cannot stall `pumpkin ls`,
+// fail-fast job starts, or `pumpkin-admin active --wait`.
+const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Best-effort read of the controller's drain state, bounded by [`DRAIN_CHECK_TIMEOUT`]. Returns
+/// `None` when the host file is absent or the settings cannot be read within the bound.
+pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainCheck> {
+    let target = crate::host::target_if_present().ok()??;
+    let source = target.settings();
+    let bound = aws::Bound::By(stdx::Deadline::after(DRAIN_CHECK_TIMEOUT));
+    let value = source.read_bounded(call, bound).ok()?;
+    let named = format!("the controller's settings, {source},");
+    let mut tables = settings::tables(&value, &named).ok()?;
+    let taken = settings::take(&mut tables, &named).ok()?;
+    if taken.draining {
+        Some(DrainCheck::Draining {
+            named,
+            reason: taken.drain_reason,
+        })
+    } else {
+        Some(DrainCheck::Active)
+    }
+}
 
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
@@ -252,9 +288,10 @@ fn assemble(
     let Taken {
         version: envelope,
         draining,
+        drain_reason,
     } = settings::take(&mut tables, &named)?;
     if draining {
-        return Err(settings::drained(&named));
+        return Err(settings::drained(&named, drain_reason.as_deref()));
     }
     // Only query IMDS when an EC2 provider is configured.
     let private = names_kind(&tables, "ec2")

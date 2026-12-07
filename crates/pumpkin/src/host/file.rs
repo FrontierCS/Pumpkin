@@ -56,6 +56,14 @@ impl Target {
         }
     }
 
+    /// Whether the controller syncs its release in place from its settings.
+    pub(super) const fn syncs_release(&self) -> bool {
+        match self {
+            Self::Ec2 { .. } => true,
+            Self::Containerd { .. } => false,
+        }
+    }
+
     /// Whether the controller stops once idle.
     pub(super) const fn idles(&self) -> bool {
         match self {
@@ -118,23 +126,29 @@ struct HostFile {
 
 /// The controller's target, as the host file names it.
 pub(crate) fn target() -> Result<Target, String> {
+    target_if_present()?.ok_or_else(|| {
+        format!(
+            "{FILE} is missing, and it names the controller's settings: the controller's admin \
+             writes it with `sudo pumpkin-admin install`"
+        )
+    })
+}
+
+/// Reads the controller's target if the host file exists, returning `None` when it is absent.
+pub(crate) fn target_if_present() -> Result<Option<Target>, String> {
     let path = Path::new(FILE);
     let again = "the controller's admin writes it again with `sudo pumpkin-admin install`";
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{} is missing, and it names the controller's settings: the controller's admin \
-                 writes it with `sudo pumpkin-admin install`",
-                path.display()
-            ));
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context(path.display()),
     };
     let refused = |error: String| format!("{} is refused: {error}: {again}", path.display());
     let HostFile { target, settings } = toml::from_str(&text)
         .map_err(|error: toml::de::Error| refused(error.to_string().trim_end().to_owned()))?;
-    Target::new(target.unwrap_or(Kind::Ec2), settings).map_err(refused)
+    Target::new(target.unwrap_or(Kind::Ec2), settings)
+        .map(Some)
+        .map_err(refused)
 }
 
 /// Writes the host file to name `target`, as [`super::wrote`] does. Returns true if it wrote.

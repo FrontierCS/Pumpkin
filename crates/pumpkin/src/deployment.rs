@@ -65,6 +65,7 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
         name,
         members,
         modal_pull_role,
+        release: _,
     }) = deployment
     {
         if let Some(role) = modal_pull_role {
@@ -225,6 +226,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         Taken {
             version,
             draining: _,
+            drain_reason: _,
         },
     ) = match taken {
         Ok(taken) => taken,

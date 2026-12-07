@@ -48,6 +48,10 @@ pub(crate) struct Health {
     pub(crate) up_seconds: u64,
     pub(crate) disks: HealthDisks,
     pub(crate) boot: Boot,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) draining: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) drain_reason: Option<String>,
 }
 
 /// The state of the controller's boot, the unit `pumpkin-boot.service`, as `systemctl` gives it.

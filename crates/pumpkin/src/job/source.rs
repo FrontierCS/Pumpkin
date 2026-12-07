@@ -54,10 +54,15 @@ impl fmt::Display for Source {
 impl Source {
     /// The document's text. A parameter is read as `call` declares.
     pub(crate) fn read(&self, call: &'static Call) -> Result<String, String> {
+        self.read_bounded(call, Bound::Call)
+    }
+
+    /// The document's text, bounding any SSM calls by `bound`.
+    pub(crate) fn read_bounded(&self, call: &'static Call, bound: Bound) -> Result<String, String> {
         match self {
             Self::Parameter(arn) => {
-                let cli = Cli::connect(arn.region().clone())?;
-                parameter_value(&cli, call, arn.as_str())
+                let cli = Cli::connect_bounded(arn.region().clone(), bound)?;
+                parameter_value_bounded(&cli, call, arn.as_str(), bound)
             }
             Self::File(path) => {
                 let read = |error| format!("{}: {error}", path.display());
@@ -97,6 +102,15 @@ pub(crate) fn parameter_value(
     call: &'static Call,
     name: &str,
 ) -> Result<String, String> {
-    let got: GotParameter = cli.json(call, &["--name", name], Bound::Call)?;
+    parameter_value_bounded(cli, call, name, Bound::Call)
+}
+
+fn parameter_value_bounded(
+    cli: &Cli,
+    call: &'static Call,
+    name: &str,
+    bound: Bound,
+) -> Result<String, String> {
+    let got: GotParameter = cli.json(call, &["--name", name], bound)?;
     Ok(got.parameter.value)
 }

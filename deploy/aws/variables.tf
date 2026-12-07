@@ -162,7 +162,7 @@ variable "image_retention_days" {
 }
 
 variable "pumpkin_release" {
-  description = "A release's `pumpkinversion` line (`<tag> <commit> <sha256>`), installed at the controller's first boot. Changing it replaces the controller: do it in a cutover (README.md, Versions)."
+  description = "A release's `pumpkinversion` line (`<tag> <commit> <sha256>`). Installed at the controller's first boot and synced in place within a minute on running controllers without replacing the instance (README.md, Versions)."
   type        = string
 
   validation {
@@ -196,4 +196,16 @@ variable "draining" {
   description = "Refuse new jobs and let running ones finish, for a cutover."
   type        = bool
   default     = false
+}
+
+variable "drain_reason" {
+  description = "Optional single-line note shown to users when `draining = true` (at most 256 characters)."
+  type        = string
+  default     = null
+  nullable    = true
+
+  validation {
+    condition     = var.drain_reason == null || (length(var.drain_reason) <= 256 && !can(regex("[[:cntrl:]]", var.drain_reason)) && trimspace(var.drain_reason) != "")
+    error_message = "drain_reason must be null or a non-empty single-line string of at most 256 characters with no control characters."
+  }
 }

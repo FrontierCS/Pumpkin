@@ -24,11 +24,11 @@
 </tspan>
     <tspan x="10px" y="46px">
 </tspan>
-    <tspan x="10px" y="64px"><tspan>`install` makes the user `pumpkin`, lingering. It installs this `pumpkin-admin`, the host file</tspan>
+    <tspan x="10px" y="64px"><tspan>`install` makes the user `pumpkin`, lingering, and installs this `pumpkin-admin`, the host file</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>/etc/pumpkin/controller.toml, the units that run `boot-all`, `members` and, on `ec2`, `idle`, and</tspan>
+    <tspan x="10px" y="82px"><tspan>/etc/pumpkin/controller.toml, the units for `boot-all`, `members` and, on `ec2`, `idle` and</tspan>
 </tspan>
-    <tspan x="10px" y="100px"><tspan>sshd's settings, which admit only the members' keys.</tspan>
+    <tspan x="10px" y="100px"><tspan>`release`, and sshd's settings, which admit only the members' keys.</tspan>
 </tspan>
     <tspan x="10px" y="118px">
 </tspan>
