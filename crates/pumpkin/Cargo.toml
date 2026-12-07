@@ -23,6 +23,7 @@ members = { path = "../members" }
 modal = { path = "../../providers/modal" }
 placement = { path = "../placement" }
 provider = { path = "../provider" }
+rayrun = { path = "../../providers/rayrun" }
 recipe = { path = "../recipe" }
 retention = { path = "../retention" }
 route = { path = "../route" }

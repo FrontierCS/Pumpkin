@@ -56,6 +56,10 @@ pub const REMOVE_TIMEOUT: Duration = Duration::from_mins(10);
 // A later push of the image uploads only the layers the registry still lacks.
 const PUSH_TIMEOUT: Duration = Duration::from_hours(2);
 
+// How long a save may run before it is killed: it writes the image's layers to a file on the
+// engine's host, whose size is the image's, as a push's is.
+const SAVE_TIMEOUT: Duration = Duration::from_hours(2);
+
 // The first release of Docker's command line whose push takes its login from its environment
 // alone, from `DOCKER_AUTH_CONFIG` ([`Pusher`]). An older one ignores the variable, and pushes with
 // whatever the operator's own configuration holds for the registry, such as another identity's,
@@ -335,6 +339,53 @@ impl Engine {
             )));
         }
         Ok(())
+    }
+
+    /// Saves `image`, an image the engine has, as a Docker archive in the engine's directory, and
+    /// returns the file, which holds its bytes until dropped. `docker save` writes every layer and
+    /// its configuration, so the file is as large as the image's layers are.
+    ///
+    /// Checks `interrupted` while taking a publish slot, and gives the save at most two hours.
+    pub fn save(
+        &self,
+        image: &Image,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<fs::File, WaitError> {
+        let _slot = self.publishing(interrupted)?;
+        let scratch = tempfile::Builder::new()
+            .prefix("pumpkin-image-")
+            .tempdir_in(&self.dir)
+            .map_err(|error| {
+                WaitError::Failed(format!(
+                    "a file for `{image}` can't be made in {}: {error}",
+                    self.dir.display()
+                ))
+            })?;
+        let path = scratch.path().join("image.tar");
+        let Some(path) = path.to_str() else {
+            return Err(WaitError::Failed(format!(
+                "the file for `{image}` isn't at a path of UTF-8: give the engine a directory \
+                 whose path is UTF-8"
+            )));
+        };
+        let saved = docker_to(
+            &self.report.context,
+            ["save", "--output", path, "--", image.as_str()],
+            Bound::Within(SAVE_TIMEOUT),
+        );
+        saved.map_err(|error| {
+            WaitError::Failed(format!(
+                "`docker save` of `{image}` failed: {}",
+                fix_reported(&error)
+            ))
+        })?;
+        // `docker save` replaces the file at its output path, so the handle is opened after it;
+        // removing the directory first leaves the handle holding the bytes until it is dropped.
+        let file = fs::File::open(path).map_err(|error| {
+            WaitError::Failed(format!("the saved image at {path} can't be read: {error}"))
+        })?;
+        drop(scratch);
+        Ok(file)
     }
 
     fn platform_of(&self, image: &Image) -> Result<Platform, String> {

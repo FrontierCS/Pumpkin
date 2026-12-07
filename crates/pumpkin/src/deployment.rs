@@ -137,7 +137,7 @@ fn controller_allows(config: Option<&Config>) -> Vec<&'static Allow> {
                 runs_modal = true;
                 uses_cache |= registry.cache.is_some();
             }
-            Kind::Modal { .. } | Kind::Docker(_) => {}
+            Kind::Modal { .. } | Kind::Docker(_) | Kind::Rayrun(_) => {}
         }
     }
     iam::controller(runs_modal, uses_cache)
@@ -168,7 +168,7 @@ fn providers(config: &Config, filling: &mut Filling, problems: &mut Vec<Problem>
                 }
                 Vec::new()
             }
-            Kind::Docker(_) => Vec::new(),
+            Kind::Docker(_) | Kind::Rayrun(_) => Vec::new(),
         };
         let named = found.into_iter();
         problems

@@ -60,9 +60,9 @@ A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sw
 
 No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `engine` builds every provider's images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
 
-### `providers/docker`, `providers/ec2`, `providers/modal`
+### `providers/docker`, `providers/ec2`, `providers/modal`, `providers/rayrun`
 
-Docker pins each container to whole cores reserved among Pumpkin runs on the engine. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down first. Modal creates sandboxes through `pumpkin-modal.py`.
+Docker pins each container to whole cores reserved among Pumpkin runs on the engine. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down first. Modal creates sandboxes through `pumpkin-modal.py`. Rayrun reaches its API, imports the engine's images as rayrun images, and carries each sandbox's session from rayrun's attach endpoint to the gateway.
 
 ### `crates/runtime`
 
@@ -88,7 +88,7 @@ Whatever a sandbox runs is untrusted. A sandbox reaches the host only through it
 
 `sandboxd` is not a boundary inside its container, because it runs as the role's user.
 
-A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said.
+A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, listens where its creation said, or has its session carried to the gateway by its provider through the platform's API.
 
 No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
@@ -96,7 +96,7 @@ Pumpkin puts no secret in a child's arguments, which other processes can read. T
 
 ### Deadlines and spending bounds
 
-`lasts` sets the hard end, when the core abandons an unfinished run. If the driver dies, Docker sandboxes end with their sessions, and EC2 and Modal end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
+`lasts` sets the hard end, when the core abandons an unfinished run. If the driver dies, Docker sandboxes end with their sessions, and EC2, Modal, and Rayrun end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
 
 ### The run record
 

@@ -91,4 +91,8 @@ impl Workspace {
     pub(crate) fn modal(&self) -> PathBuf {
         self.0.join("modal")
     }
+
+    pub(crate) fn rayrun_assets(&self) -> PathBuf {
+        self.0.join("rayrun/assets")
+    }
 }

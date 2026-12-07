@@ -9,9 +9,9 @@ use std::path::Path;
 use schema::ir::{AssetFiles, AssetPath, Image};
 use schema::sandbox::{Attestation, PrivateDial, SocketDial};
 pub use values::{
-    AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef, Listed,
-    ListenDials, Listened, Phase, PublishedAsset, Ready, Role, RunTag, SandboxId, SandboxdRef,
-    Undeleted, UnixTime,
+    AssetDigest, AssetRef, AttachDial, Attached, CompanionDial, Console, Create, Created,
+    HeldAsset, ImageRef, Listed, ListenDials, Listened, Phase, PublishedAsset, Ready, Role, RunTag,
+    SandboxId, SandboxdRef, Undeleted, UnixTime,
 };
 
 mod assets;
@@ -112,6 +112,10 @@ pub enum Meeting<'p> {
     /// Across the Internet, each container listening. The gateway dials `main` at an endpoint that
     /// its create gives, and each companion through the sandbox's relay.
     Listen(&'p dyn Listens),
+    /// Over a stream that the sandbox's create opens to it. The gateway carries the session on
+    /// that stream, and answers the sandbox's hello with the grant that its create started
+    /// `sandboxd` with.
+    Attach(&'p dyn Creator<AttachDial, Attached>),
 }
 
 /// A provider whose sandboxes listen ([`Meeting::Listen`]): their create, and what publishes the

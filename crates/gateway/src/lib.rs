@@ -51,7 +51,7 @@ use stdx::time::Clock;
 
 mod bound;
 mod ended;
-mod meeting;
+pub mod meeting;
 mod op;
 mod process;
 mod trees;

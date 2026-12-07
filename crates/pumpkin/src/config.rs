@@ -208,6 +208,7 @@ enum RawKind {
     Docker(Empty),
     Ec2(ec2::Settings),
     Modal(modal::Settings),
+    Rayrun(rayrun::Settings),
 }
 
 pub(crate) enum Kind {
@@ -220,6 +221,7 @@ pub(crate) enum Kind {
         settings: modal::Settings,
         registry: RegistryConfig,
     },
+    Rayrun(rayrun::Settings),
 }
 
 // Without `deny_unknown_fields`, as `Tables`.
@@ -287,6 +289,10 @@ impl Providers<Kind> {
                     let registry = resolve_registry(&name, registry_name, registries)?;
                     used_registries.insert(registry_name.clone());
                     Kind::Modal { settings, registry }
+                }
+                RawKind::Rayrun(settings) => {
+                    remote.push(format!("`{name}`"));
+                    Kind::Rayrun(settings)
                 }
             };
             providers.insert(name, resolved);
@@ -648,7 +654,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
         Tables {
             docker,
             registries,
-            providers,
+            mut providers,
             gateway,
             mut upstreams,
             controllers,
@@ -663,6 +669,13 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let dir = path.parent().unwrap_or(Path::new(""));
     for upstream in upstreams.0.values_mut() {
         upstream.key_file = dir.join(&upstream.key_file);
+    }
+    if let Some(providers) = &mut providers {
+        for kind in providers.values_mut() {
+            if let RawKind::Rayrun(settings) = kind {
+                settings.resolve(dir);
+            }
+        }
     }
     if let Some(controllers) = controllers {
         return controllers_target(
