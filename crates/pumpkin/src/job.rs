@@ -595,6 +595,7 @@ pub(crate) struct DockerHold {
     jobs: PathBuf,
     sent: PathBuf,
     building: PathBuf,
+    seen_tags: BTreeSet<String>,
 }
 
 impl DockerHold {
@@ -607,6 +608,7 @@ impl DockerHold {
             jobs,
             sent,
             building,
+            seen_tags: BTreeSet::new(),
         })
     }
 
@@ -644,6 +646,9 @@ impl DockerHold {
 
 impl engine::Hold for DockerHold {
     fn hold(&mut self, tag: &str) -> Result<(), String> {
+        if !self.seen_tags.insert(tag.to_owned()) {
+            return Ok(());
+        }
         self.held([tag].into_iter())
     }
 }

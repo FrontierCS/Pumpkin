@@ -265,3 +265,138 @@ fn signaled_on_docker() {
             socket directory left: false"#]],
     );
 }
+
+const BUILD_CANCEL_TASK: &str = r#"
+load("//build/lib.star", "finish")
+IMG = image("Dockerfile", context = "//build")
+workflow(
+    name = "build-cancel",
+    deadline_seconds = 60,
+    roles = [
+        {
+            "name": "agent",
+            "image": IMG,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {
+                "agent": {
+                    "command": {"argv": ["/bin/true"], "cwd": "/"},
+                    "stdin": "",
+                    "files": [],
+                    "finalize_grace_seconds": 10,
+                    "grants": [],
+                }
+            },
+        },
+        {
+            "name": "judge",
+            "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {"target": {"cwd": "/"}},
+        },
+    ],
+    final = {"target": "judge", "body": finish, "payload_max_bytes": 16384, "timeout_seconds": 30},
+)
+"#;
+
+fn setup_fake_docker_build(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    scratch.write("PUMPKIN.star", "");
+    scratch.write("build/Dockerfile", "FROM scratch\n");
+    scratch.write(
+        "build/lib.star",
+        "def finish(h, _submissions):\n    return {}\n",
+    );
+    scratch.write("build/task.star", BUILD_CANCEL_TASK);
+    scratch.write_sandboxd("sandboxd");
+    scratch.write("pumpkin.toml", &machine("fake"));
+    let child_pid = scratch.0.join("build-child.pid");
+    let grandchild_pid = scratch.0.join("build-grandchild.pid");
+    let fake_docker = format!(
+        r#"#!/bin/sh
+case "$1" in
+    context) printf 'unix:///fake.sock\n' ;;
+    info) printf '{{"DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]],"SecurityOptions":[],"KernelVersion":"6.0","OperatingSystem":"Linux","ServerVersion":"28.0.0","ClientInfo":{{"Version":"28.0.0"}},"MemoryLimit":true,"SwapLimit":true,"CpuCfsQuota":true,"CPUSet":true,"PidsLimit":true,"MemTotal":17179869184,"ID":"fake-engine"}}\n' ;;
+    version) printf 'linux/amd64\n' ;;
+    image) printf 'Error response from daemon: No such image\n' >&2; exit 1 ;;
+    build)
+        sleep 30 &
+        printf '%s\n' "$!" > "{grandchild}"
+        printf '%s\n' "$$" > "{child}"
+        wait
+        ;;
+    *) exit 1 ;;
+esac
+"#,
+        child = child_pid.display(),
+        grandchild = grandchild_pid.display(),
+    );
+    scratch.write_executable("bin/docker", fake_docker.as_bytes());
+    (child_pid, grandchild_pid)
+}
+
+#[test]
+fn signal_to_run_during_build_terminates_build_process_group() {
+    for (sig_name, expect_clean_exit) in [("INT", true), ("TERM", true), ("KILL", false)] {
+        let scratch = Scratch::new();
+        let (child_pid_file, grandchild_pid_file) = setup_fake_docker_build(&scratch);
+        let mut path = vec![scratch.0.join("bin")];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path.extend(std::env::split_paths(&existing));
+        }
+        let mut cmd = scratch.pumpkin(&[
+            "run",
+            "build/task.star",
+            "--sandboxd",
+            "sandboxd",
+            "--runs",
+            "runs",
+            "--config",
+            "pumpkin.toml",
+        ]);
+        cmd.env("PATH", std::env::join_paths(path).unwrap());
+        let child = stdx::process::spawn(
+            &mut cmd,
+            std::process::Stdio::null(),
+            std::process::Stdio::piped(),
+            std::process::Stdio::piped(),
+        )
+        .unwrap();
+        let run_pid = i64::from(child.id());
+
+        let read_pid = |p: &Path| {
+            fs::read_to_string(p)
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+        };
+        let build_pid = poll(|| read_pid(&child_pid_file));
+        let grandchild_pid = poll(|| read_pid(&grandchild_pid_file));
+
+        assert!(
+            signal(sig_name, run_pid),
+            "failed to signal run with {sig_name}"
+        );
+        let output = child.wait_with_output().unwrap();
+        if expect_clean_exit {
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "expected clean exit 1 on SIG{sig_name}, got {:?}; stderr: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("interrupted by SIG{sig_name}")),
+                "stderr missing interruption reason for SIG{sig_name}: {stderr}"
+            );
+        }
+
+        // Both the `spawn_group` `docker build` leader and its grandchild must be terminated.
+        poll(|| {
+            let alive = Path::new("/proc").join(build_pid.to_string()).exists()
+                || Path::new("/proc").join(grandchild_pid.to_string()).exists();
+            (!alive).then_some(())
+        });
+    }
+}

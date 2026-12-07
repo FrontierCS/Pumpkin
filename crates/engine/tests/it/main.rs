@@ -778,3 +778,85 @@ fn build_stages_in_separate_dir_and_advises_on_enospc() {
         "staging dir should be cleaned after failed build"
     );
 }
+
+fn write_fake_docker_for_tag(bin_dir: &Path, known_tag: &str, known_id: &str) {
+    let fake_docker = format!(
+        r#"#!/bin/sh
+case "$1" in
+    context) printf 'unix:///fake.sock\n' ;;
+    info) printf '{{"DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]],"SecurityOptions":[],"KernelVersion":"6.0","OperatingSystem":"Linux","ServerVersion":"28.0.0","ClientInfo":{{"Version":"28.0.0"}},"MemoryLimit":true,"SwapLimit":true,"CpuCfsQuota":true,"CPUSet":true,"PidsLimit":true,"MemTotal":17179869184,"ID":"fake"}}\n' ;;
+    version) printf 'linux/amd64\n' ;;
+    image)
+        if [ "$6" = "{known_tag}" ]; then
+            printf '{known_id}\n'
+        else
+            printf 'Error response from daemon: No such image\n' >&2
+            exit 1
+        fi
+        ;;
+    *) printf 'unexpected docker call: %s\n' "$*" >&2; exit 1 ;;
+esac
+"#
+    );
+    let docker_path = bin_dir.join("docker");
+    fs::write(&docker_path, fake_docker).unwrap();
+    fs::set_permissions(&docker_path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn docker_start_prepared_file_drift_holds_and_reprobes_staged_tag() {
+    struct RecordHold(Vec<String>);
+    impl engine::Hold for RecordHold {
+        fn hold(&mut self, tag: &str) -> Result<(), String> {
+            self.0.push(tag.to_owned());
+            Ok(())
+        }
+    }
+
+    let dir = TestDir::new();
+    let ctx_dir = dir.path().join("ctx");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&ctx_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+
+    let context = BuildContext {
+        dir: Some(ctx_dir.clone()),
+        mounts: BTreeMap::new(),
+    };
+    let recipe = Recipe::Text("FROM scratch\nCOPY data.txt /data.txt\n".to_owned());
+
+    fs::write(ctx_dir.join("data.txt"), "v1").unwrap();
+    let prep_v1 =
+        engine::PreparedBuild::prepare(&context, &recipe, &Given::default(), "pumpkin/drift", None)
+            .unwrap();
+    let tag_v1 = prep_v1.tag().to_owned();
+
+    fs::write(ctx_dir.join("data.txt"), "v2").unwrap();
+    let tag_v2 =
+        engine::PreparedBuild::prepare(&context, &recipe, &Given::default(), "pumpkin/drift", None)
+            .unwrap()
+            .tag()
+            .to_owned();
+    assert_ne!(tag_v1, tag_v2);
+
+    let v2_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    write_fake_docker_for_tag(&bin_dir, &tag_v2, v2_id);
+
+    let _env = registry::EnvGuard::prepend_path(&bin_dir);
+    let engine = Engine::connect(
+        ContextName::try_from("fake".to_owned()).unwrap(),
+        &dir.path().join("engine"),
+    )
+    .unwrap();
+
+    let mut hold = RecordHold(Vec::new());
+    let engine::Started::Found(built) = engine
+        .start_prepared(prep_v1, &BTreeMap::new(), &mut hold)
+        .unwrap()
+    else {
+        unreachable!("staged drifted tag already present in Docker must return Found");
+    };
+    assert_eq!(built.image().as_str(), v2_id);
+    assert_eq!(built.tag(), tag_v2);
+    assert_eq!(hold.0, vec![tag_v1, tag_v2]);
+}

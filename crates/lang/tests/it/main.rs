@@ -5062,3 +5062,259 @@ fn plan_image_uses_and_skips_unused() {
         "sha256:00000000000000000000000000000000000000000000000000000000000000ff"
     );
 }
+
+const THREE_NODE_DAG_WORKFLOW: &str = r#"
+load("//lib.star", "finish")
+
+A = image("a/Dockerfile", context = "//images")
+B = image("b/Dockerfile", context = "//images", contexts = {"a": A})
+C = image("c/Dockerfile", context = "//images", contexts = {"b": B})
+UNUSED = image("unused/Dockerfile", context = "//images")
+LITERAL_JUDGE = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+workflow(
+    name = "dag-cache",
+    deadline_seconds = 60,
+    roles = [
+        {
+            "name": "agent",
+            "image": C,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {
+                "agent": {
+                    "command": {"argv": ["/bin/true"], "cwd": "/"},
+                    "stdin": "",
+                    "files": [],
+                    "finalize_grace_seconds": 10,
+                    "grants": [],
+                }
+            },
+        },
+        {
+            "name": "judge",
+            "image": LITERAL_JUDGE,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {"target": {"cwd": "/"}},
+        },
+    ],
+    final = {"target": "judge", "body": finish, "payload_max_bytes": 16384, "timeout_seconds": 30},
+)
+"#;
+
+fn eval_three_node_dag() -> lang::Plan {
+    let entry = Label::parse("//task.star").unwrap();
+    let args = Args::parse(std::iter::empty()).unwrap();
+    lang::evaluate(
+        &entry,
+        &mut PlanTestFiles(THREE_NODE_DAG_WORKFLOW),
+        &args,
+        Bounds::WORKFLOW,
+    )
+    .unwrap()
+}
+
+fn test_digest(tag: usize) -> schema::ir::Image {
+    schema::ir::Image::try_from(format!("sha256:{tag:064x}")).unwrap()
+}
+
+struct DagProbeResolver {
+    cached: Vec<usize>,
+    fail_prepare: Option<usize>,
+    fail_probe: Option<usize>,
+    prepared: Vec<usize>,
+    probed: Vec<usize>,
+    built: Vec<usize>,
+    built_parents: BTreeMap<usize, BTreeMap<String, schema::ir::Image>>,
+}
+
+impl DagProbeResolver {
+    fn new(cached: impl IntoIterator<Item = usize>) -> Self {
+        Self {
+            cached: cached.into_iter().collect(),
+            fail_prepare: None,
+            fail_probe: None,
+            prepared: Vec::new(),
+            probed: Vec::new(),
+            built: Vec::new(),
+            built_parents: BTreeMap::new(),
+        }
+    }
+}
+
+impl lang::Resolver<()> for DagProbeResolver {
+    type Prepared = usize;
+    type Built = BuiltId;
+
+    fn prepare(&mut self, index: usize, _: Declared<'_, usize>, (): &()) -> Result<usize, String> {
+        self.prepared.push(index);
+        if self.fail_prepare == Some(index) {
+            return Err(format!("prepare boom at {index}"));
+        }
+        Ok(index)
+    }
+
+    fn probe(&mut self, index: usize, _: &usize, (): &()) -> Result<Option<BuiltId>, String> {
+        self.probed.push(index);
+        if self.fail_probe == Some(index) {
+            return Err(format!("probe boom at {index}"));
+        }
+        Ok(self
+            .cached
+            .contains(&index)
+            .then(|| BuiltId(test_digest(0xc000 + index))))
+    }
+
+    fn step(
+        &mut self,
+        ready: Vec<lang::ReadyBuild<'_, usize, BuiltId, ()>>,
+    ) -> Vec<(usize, Result<BuiltId, String>)> {
+        ready
+            .into_iter()
+            .map(
+                |lang::ReadyBuild {
+                     index,
+                     prepared,
+                     declared,
+                     target: (),
+                 }| {
+                    assert_eq!(index, prepared);
+                    self.built.push(index);
+                    let parents = declared
+                        .contexts
+                        .iter()
+                        .map(|(k, v)| ((*k).to_owned(), v.0.clone()))
+                        .collect();
+                    self.built_parents.insert(index, parents);
+                    (index, Ok(BuiltId(test_digest(0xb000 + index))))
+                },
+            )
+            .collect()
+    }
+}
+
+#[test]
+fn plan_resolve_top_down_skips_cached_ancestors() {
+    // Case 1: root C (index 2) hits cache -> A (0) and B (1) are neither probed nor built.
+    let mut hit_c = DagProbeResolver::new([2]);
+    let workflow = eval_three_node_dag().resolve(JOBS, &mut hit_c).unwrap();
+    assert_eq!(hit_c.prepared, vec![0, 1, 2]);
+    assert_eq!(hit_c.probed, vec![2]);
+    assert_eq!(hit_c.built, Vec::<usize>::new());
+    assert_eq!(workflow.ir().roles[0].image, test_digest(0xc002));
+
+    // Case 2: C (2) misses, B (1) hits -> A (0) is skipped, only C builds using cached B.
+    let mut hit_b = DagProbeResolver::new([1]);
+    let workflow = eval_three_node_dag().resolve(JOBS, &mut hit_b).unwrap();
+    assert_eq!(hit_b.prepared, vec![0, 1, 2]);
+    assert_eq!(hit_b.probed, vec![2, 1]);
+    assert_eq!(hit_b.built, vec![2]);
+    assert_eq!(hit_b.built_parents[&2].get("b"), Some(&test_digest(0xc001)));
+    assert_eq!(workflow.ir().roles[0].image, test_digest(0xb002));
+}
+
+const DIAMOND_AND_MULTI_ROOT_WORKFLOW: &str = r#"
+load("//lib.star", "finish")
+
+B_ONLY = image("b_only/Dockerfile", context = "//images")
+A = image("a/Dockerfile", context = "//images")
+B = image("b/Dockerfile", context = "//images", contexts = {"a": A, "b_only": B_ONLY})
+C = image("c/Dockerfile", context = "//images", contexts = {"a": A})
+D = image("d/Dockerfile", context = "//images", contexts = {"b": B, "c": C})
+R2_BASE = image("r2_base/Dockerfile", context = "//images")
+R2 = image("r2/Dockerfile", context = "//images", contexts = {"base": R2_BASE})
+
+workflow(
+    name = "diamond-multi-root",
+    deadline_seconds = 60,
+    roles = [
+        {
+            "name": "agent",
+            "image": D,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {
+                "agent": {
+                    "command": {"argv": ["/bin/true"], "cwd": "/"},
+                    "stdin": "",
+                    "files": [],
+                    "finalize_grace_seconds": 10,
+                    "grants": [],
+                }
+            },
+        },
+        {
+            "name": "judge",
+            "image": R2,
+            "user": {"uid": 1000, "gid": 1000},
+            "needs": {"cpu_millis": 1000, "memory_bytes": 1073741824},
+            "runtime": {"target": {"cwd": "/"}},
+        },
+    ],
+    final = {"target": "judge", "body": finish, "payload_max_bytes": 16384, "timeout_seconds": 30},
+)
+"#;
+
+#[test]
+fn plan_resolve_diamond_and_multiple_roots() {
+    let entry = Label::parse("//task.star").unwrap();
+    let args = Args::parse(std::iter::empty()).unwrap();
+    let plan = lang::evaluate(
+        &entry,
+        &mut PlanTestFiles(DIAMOND_AND_MULTI_ROOT_WORKFLOW),
+        &args,
+        Bounds::WORKFLOW,
+    )
+    .unwrap();
+
+    // Indices: 0=B_ONLY, 1=A, 2=B, 3=C, 4=D (root 1), 5=R2_BASE, 6=R2 (root 2).
+    // D (4) misses, B (2) hits (so B_ONLY (0) is skipped), C (3) misses (so A (1) is probed and
+    // built), R2 (6) hits (so R2_BASE (5) is skipped).
+    let mut resolver = DagProbeResolver::new([2, 6]);
+    let workflow = plan.resolve(JOBS, &mut resolver).unwrap();
+    assert_eq!(resolver.prepared, vec![0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(resolver.probed, vec![4, 6, 2, 3, 1]);
+    assert_eq!(resolver.built, vec![1, 3, 4]);
+    assert_eq!(
+        resolver.built_parents[&4].get("b"),
+        Some(&test_digest(0xc002))
+    );
+    assert_eq!(
+        resolver.built_parents[&4].get("c"),
+        Some(&test_digest(0xb003))
+    );
+    assert_eq!(workflow.ir().roles[0].image, test_digest(0xb004));
+    assert_eq!(workflow.ir().roles[1].image, test_digest(0xc006));
+}
+
+#[test]
+fn plan_resolve_reports_prepare_and_probe_errors() {
+    let mut bad_prepare = DagProbeResolver::new([]);
+    bad_prepare.fail_prepare = Some(1);
+    let err = eval_three_node_dag()
+        .resolve(JOBS, &mut bad_prepare)
+        .unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("prepare boom at 1"),
+        "unexpected error: {rendered}"
+    );
+    // Downstream C (index 2) is skipped during prepare once parent B (index 1) fails.
+    assert_eq!(bad_prepare.prepared, vec![0, 1]);
+    assert_eq!(bad_prepare.probed, Vec::<usize>::new());
+    assert_eq!(bad_prepare.built, Vec::<usize>::new());
+
+    let mut bad_probe = DagProbeResolver::new([]);
+    bad_probe.fail_probe = Some(1);
+    let err = eval_three_node_dag()
+        .resolve(JOBS, &mut bad_probe)
+        .unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("probe boom at 1"),
+        "unexpected error: {rendered}"
+    );
+    assert_eq!(bad_probe.probed, vec![2, 1]);
+    assert_eq!(bad_probe.built, Vec::<usize>::new());
+}

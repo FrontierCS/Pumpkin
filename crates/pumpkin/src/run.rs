@@ -150,6 +150,10 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let (runs, _) = runs_dir(run.runs.clone())?;
     let sandboxd = Sandboxd::find(run.sandboxd.as_deref().map(PathBuf::from))?;
     let config = config_path(run.config.clone())?;
+    // Before building or starting the record, so a signal cancels in-flight build process groups
+    // cleanly and stops a begun run without losing its record.
+    let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
+    caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
     // Connected providers borrow the Docker engine or BuildKit daemon for the rest of the run.
     let mut builder = None;
     let prepared = build_local(&id, &run, &config, &mut builder, reader);
@@ -166,10 +170,6 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         .as_ref()
         .map(|address| listen(address, &config))
         .transpose()?;
-    // Before the record is begun, so that a signal that comes once it is begun stops the run,
-    // which records it, rather than ending the driver and leaving the run lost.
-    let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
-    caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
     let pushed = placed_on.iter().filter(|(_, connected)| connected.pushes());
     let names: Vec<String> = pushed.map(|(name, _)| format!("`{name}`")).collect();
     let on = placed_on.as_ref().map(Connected::provider);

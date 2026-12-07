@@ -314,38 +314,44 @@ mod env_guard {
     use super::{Mutex, MutexGuard, OsStr, OsString, Path, PoisonError, env};
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     pub(crate) struct EnvGuard {
-        key: &'static str,
-        prev: Option<OsString>,
+        saved: Vec<(&'static str, Option<OsString>)>,
         _lock: MutexGuard<'static, ()>,
     }
     impl EnvGuard {
-        pub(crate) fn set(key: &'static str, val: impl AsRef<OsStr>) -> Self {
+        pub(crate) fn set_all(vars: Vec<(&'static str, OsString)>) -> Self {
             let lock = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-            let prev = env::var_os(key);
-            // SAFETY: serialized by ENV_LOCK before spawning background threads.
-            unsafe { env::set_var(key, val) };
-            Self {
-                key,
-                prev,
-                _lock: lock,
+            let mut saved = Vec::with_capacity(vars.len());
+            for (key, val) in vars {
+                saved.push((key, env::var_os(key)));
+                // SAFETY: serialized by ENV_LOCK before spawning background threads.
+                unsafe { env::set_var(key, val) };
             }
+            Self { saved, _lock: lock }
+        }
+        pub(crate) fn set(key: &'static str, val: impl AsRef<OsStr>) -> Self {
+            Self::set_all(vec![(key, val.as_ref().to_os_string())])
         }
         pub(crate) fn prepend_path(dir: &Path) -> Self {
+            Self::set("PATH", Self::prepended_path(dir))
+        }
+        pub(crate) fn prepended_path(dir: &Path) -> OsString {
             let mut ps = vec![dir.to_path_buf()];
             if let Some(p) = env::var_os("PATH") {
                 ps.extend(env::split_paths(&p));
             }
-            Self::set("PATH", env::join_paths(ps).unwrap())
+            env::join_paths(ps).unwrap()
         }
     }
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             // SAFETY: serialized by ENV_LOCK after joining background threads.
             unsafe {
-                if let Some(v) = &self.prev {
-                    env::set_var(self.key, v);
-                } else {
-                    env::remove_var(self.key);
+                for (key, prev) in self.saved.iter().rev() {
+                    if let Some(v) = prev {
+                        env::set_var(key, v);
+                    } else {
+                        env::remove_var(key);
+                    }
                 }
             }
         }

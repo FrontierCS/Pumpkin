@@ -819,3 +819,128 @@ fn relays_whole_characters() {
     expect![[r#""✔ \\u{1b}[31mred�\r\n\\u{1b}]0;title\\u{7}half\ncut�\n""#]]
         .assert_eq(&format!("{:?}", String::from_utf8(relayed).unwrap()));
 }
+
+#[test]
+fn terminate_group_kills_child_and_grandchild() {
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+    let dir = scratch();
+    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    command
+        .current_dir(dir.path())
+        .args(["-c", "sleep 30 & echo $! > grandchild.pid; wait"]);
+    let mut child =
+        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
+            .unwrap();
+    let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
+
+    let status = stdx::process::terminate_group(&mut child, Duration::from_secs(2)).unwrap();
+    assert!(!status.success());
+    assert_process_gone(grandchild);
+}
+
+#[test]
+fn terminate_group_sigkills_stubborn_group_after_grace() {
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+    let dir = scratch();
+    let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    command.current_dir(dir.path()).args([
+        "-c",
+        "trap '' TERM; sleep 30 & echo $! > grandchild.pid; wait",
+    ]);
+    let mut child =
+        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
+            .unwrap();
+    let grandchild = wait_for_pid(&dir.path().join("grandchild.pid"));
+
+    let status = stdx::process::terminate_group(&mut child, Duration::from_millis(50)).unwrap();
+    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    assert_process_gone(grandchild);
+}
+
+#[test]
+fn terminate_group_errors_without_killing_already_reaped_child() {
+    let mut command = stdx::process::command("true", Environment::Only(&["PATH"]));
+    let mut child =
+        stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
+            .unwrap();
+    assert!(child.wait().unwrap().success());
+    let error = stdx::process::terminate_group(&mut child, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+}
+
+#[test]
+fn terminate_groups_shares_grace_deadline_across_stubborn_groups() {
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid())).unwrap();
+    let dir = scratch();
+    let count = 4;
+    let mut children = Vec::with_capacity(count);
+    let mut grandchildren = Vec::with_capacity(count);
+    for i in 0..count {
+        let pid_file = dir.path().join(format!("grandchild-{i}.pid"));
+        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+        command.current_dir(dir.path()).args([
+            "-c",
+            &format!(
+                "trap '' TERM; sleep 30 & echo $! > {}; wait",
+                pid_file.display()
+            ),
+        ]);
+        let child =
+            stdx::process::spawn_group(&mut command, Stdio::null(), Stdio::null(), Stdio::null())
+                .unwrap();
+        grandchildren.push(wait_for_pid(&pid_file));
+        children.push(child);
+    }
+
+    let grace = Duration::from_millis(200);
+    let started = std::time::Instant::now();
+    let mut refs: Vec<&mut std::process::Child> = children.iter_mut().collect();
+    let statuses = stdx::process::terminate_groups(&mut refs, grace);
+    let elapsed = started.elapsed();
+
+    assert_eq!(statuses.len(), count);
+    for status in statuses {
+        assert_eq!(status.unwrap().signal(), Some(Signal::KILL.as_raw()));
+    }
+    for grandchild in grandchildren {
+        assert_process_gone(grandchild);
+    }
+    // Sequential cancellation would take >= 4 * 200ms = 800ms; shared grace finishes near 200ms.
+    assert!(
+        elapsed < grace * 3,
+        "expected shared grace deadline (~{grace:?}), took {elapsed:?}"
+    );
+}
+
+fn wait_for_pid(path: &Path) -> Pid {
+    let deadline = Deadline::after(Duration::from_secs(5));
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(raw) = text.trim().parse::<i32>()
+        {
+            return Pid::from_raw(raw).unwrap();
+        }
+        assert!(deadline.remaining().is_some(), "timed out waiting for pid");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn assert_process_gone(pid: Pid) {
+    let deadline = Deadline::after(Duration::from_secs(2));
+    loop {
+        let status = rustix::process::waitpid(Some(pid), WaitOptions::NOHANG);
+        if matches!(status, Ok(Some(_)) | Err(rustix::io::Errno::CHILD)) {
+            break;
+        }
+        assert!(status.is_ok(), "unexpected waitpid error: {status:?}");
+        assert!(
+            deadline.remaining().is_some(),
+            "grandchild {pid:?} survived terminate_group"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    );
+}
