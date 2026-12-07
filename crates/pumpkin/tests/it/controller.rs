@@ -74,12 +74,16 @@ fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect)
     let lines = text.lines().map(|line| match line.split_once("`: up ") {
         Some((before, after)) => {
             let rest = after.split_once(',').map_or("", |(_, rest)| rest);
-            let (rest, disk) = rest.split_once(", disk ").unwrap_or((rest, ""));
-            let disk = disk
-                .split_once("% used")
-                .map_or(disk.to_owned(), |(_, rest)| {
-                    format!(", disk <n>% used{rest}")
-                });
+            let (rest, disk) = match rest.split_once(", disk ") {
+                Some((rest, disk)) => {
+                    let disk = disk.split_once("% used").map_or_else(
+                        || format!(", disk {disk}"),
+                        |(_, rest)| format!(", disk <n>% used{rest}"),
+                    );
+                    (rest, disk)
+                }
+                None => (rest, String::new()),
+            };
             format!("{before}`: up <t>,{rest}{disk}")
         }
         None => match (line.strip_suffix(" KiB")).and_then(|rest| rest.rsplit_once(": sending ")) {
@@ -3682,5 +3686,60 @@ fn view_refuses_a_start_but_from_its_page() {
             POST /api/controller/start [("Origin", "<page>"), ("X-Pumpkin-Token", "")]
             HTTP/1.1 401 Unauthorized
             {"error":"the request carries no token in `X-Pumpkin-Token`: give the one in the address that `pumpkin view` printed as it started"}"#]],
+    );
+}
+
+#[test]
+fn ls_reports_separate_engine_volume() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let hex = served(&scratch);
+    let mut reply = Vec::new();
+    schema::frame::write(&mut reply, &serde_json::json!({"type": "serving"}), &[]).unwrap();
+    schema::frame::write(
+        &mut reply,
+        &serde_json::json!({
+            "type": "health",
+            "up_seconds": 120,
+            "disks": {
+                "type": "split",
+                "records": { "size_bytes": 1000, "free_bytes": 880 },
+                "engine": { "size_bytes": 1000, "free_bytes": 360 },
+            },
+            "boot": {"type": "done"},
+        }),
+        &[],
+    )
+    .unwrap();
+    let body = br#"{"listing":{"runs":{},"older":0},"unlisted":[]}"#;
+    schema::frame::write(
+        &mut reply,
+        &serde_json::json!({"type": "listed", "body_bytes": body.len()}),
+        &[],
+    )
+    .unwrap();
+    schema::frame::write(&mut reply, &serde_json::Value::Null, body).unwrap();
+    let reply_path = scratch.0.join("reply.bin");
+    fs::write(&reply_path, &reply).unwrap();
+    let serve_rel = format!("home/.pumpkin/{hex}/bin/pumpkin");
+    // Unlink first: `served` hard-links the real test binary.
+    fs::remove_file(scratch.0.join(&serve_rel)).unwrap();
+    scratch.write_executable(
+        &serve_rel,
+        format!(
+            "#!/bin/sh\ncat '{}'\ncat >/dev/null\n",
+            reply_path.display()
+        )
+        .as_bytes(),
+    );
+    let output = ls_ran(&scratch, &client, &[]);
+    check(
+        &scratch,
+        &output,
+        &[],
+        &expect![[r#"
+            $ pumpkin ls
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk 12% records, 64% engine"#]],
     );
 }

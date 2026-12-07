@@ -1,7 +1,5 @@
 //! The jobs of a controller: what `pumpkin controller job`, which the unit of each job runs, does
-//! on the controller, and the prune that keeps the controller's volume from filling. That volume
-//! is the filesystem of the user's home, which holds the engine's images and build cache too, as
-//! `deploy/aws` and `deploy/docker` lay them out.
+//! on the controller, and the prune that keeps the controller's engine volume from filling.
 //!
 //! They find the controller's settings through the host file (`crate::host::target`). Everything
 //! else they read and write lies below the controller user's home:
@@ -34,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, thread};
 
 use engine::Engine;
-use engine::prune::{Disk, HIGH_PERCENT, Held, REFUSED_PERCENT};
+use engine::prune::{HIGH_PERCENT, Held, REFUSED_PERCENT};
 use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
@@ -56,6 +54,7 @@ mod settings;
 mod source;
 mod start;
 mod store;
+mod volumes;
 
 pub(crate) use boot::{BOOT_LOG, BOOT_UNIT, boot, state as boot_state};
 pub(crate) use member::{member, run_member, write_member};
@@ -63,6 +62,7 @@ pub(crate) use records::mark_copied;
 pub(crate) use settings::{Deployment, Taken, deployment, tables as settings_tables, take};
 pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
+pub(crate) use volumes::{EngineMount, Volumes};
 
 pub(crate) const JOBS: &str = "jobs";
 
@@ -101,9 +101,6 @@ pub(crate) const BUILDING: &str = "building";
 // The file of a job's tmpfs directory that exists while the job waits for a build slot, so that
 // `ls` lists it as waiting.
 pub(crate) const WAITING: &str = "waiting";
-
-// The bound of `df`, which reads only the volume's counters.
-const DF_TIMEOUT: Duration = Duration::from_secs(10);
 
 // The instance metadata service, as its version 2, `IMDSv2`, serves it, which only the instance
 // itself reaches.
@@ -563,10 +560,12 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
         let dir = home.join(JOBS).join(&job.id);
         fs::remove_dir_all(&dir).context(dir.display())?;
     }
-    if !disk(home)?.full() {
+    let volumes = Volumes::discover(home)?;
+    volumes.sweep_scratch();
+    if !volumes.engine_disk()?.full() {
         return Ok(());
     }
-    collect(home, &engine(config)?, jobs)
+    collect(&volumes, &engine(config)?, jobs)
 }
 
 fn engine(config: &Path) -> Result<Engine, String> {
@@ -583,9 +582,9 @@ pub(crate) fn started(id: &str) -> Option<SystemTime> {
 /// jobs' directory is locked (`open_jobs`). Then it prunes the build cache down to the same mark.
 /// It holds `PRUNING` throughout, and prunes only if the volume is full once it holds both locks.
 /// So a prune that waited for another removes only what that one left.
-fn collect(home: &Path, engine: &Engine, jobs: &Path) -> Result<(), String> {
+fn collect(volumes: &Volumes, engine: &Engine, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
-    let last_used = last_used(home, &runs)?;
+    let last_used = last_used(volumes.home(), &runs)?;
     let path = jobs.join(PRUNING);
     let pruning = (OpenOptions::new().write(true).create(true).truncate(false))
         .mode(0o600)
@@ -597,7 +596,7 @@ fn collect(home: &Path, engine: &Engine, jobs: &Path) -> Result<(), String> {
     let images = engine.images()?;
     let locked = open_jobs(jobs)?;
     locked.lock().context(jobs_named(jobs))?;
-    let disk = disk(home)?;
+    let disk = volumes.engine_disk()?;
     if !disk.full() {
         return Ok(());
     }
@@ -635,7 +634,7 @@ fn build_first(
     let mut admission = Admission {
         id,
         controller,
-        home,
+        volumes: Volumes::discover(home)?,
         jobs,
         slots: Workspace::find()?.slots(),
         slot: None,
@@ -651,7 +650,7 @@ struct Admission<'j> {
     id: &'j RunTag,
     /// Use the client's name for the controller in commands the client can run.
     controller: &'j crate::controller::Name,
-    home: &'j Path,
+    volumes: Volumes,
     jobs: &'j Path,
     slots: PathBuf,
     slot: Option<Slot>,
@@ -662,12 +661,13 @@ impl Admission<'_> {
         self.jobs.join(self.id.as_str())
     }
 
-    /// Prunes the images and the build cache of `engine`, once the volume is full, saying why the
-    /// prune failed, if it did, as the build goes on.
+    /// Prunes the images and the build cache of `engine`, once the engine volume is full, saying
+    /// why the prune failed, if it did, as the build goes on.
     fn prune(&self, engine: &Engine) {
-        let pruned = disk(self.home).and_then(|disk| {
+        self.volumes.sweep_scratch();
+        let pruned = self.volumes.engine_disk().and_then(|disk| {
             if disk.full() {
-                collect(self.home, engine, self.jobs)
+                collect(&self.volumes, engine, self.jobs)
             } else {
                 Ok(())
             }
@@ -707,15 +707,18 @@ impl engine::Admit for Admission<'_> {
             self.slot = Some(take_slot(&self.slots, self.id, &self.sent())?);
         }
         self.prune(engine);
-        let disk = disk(self.home)?;
+        let disk = self.volumes.engine_disk()?;
         if disk.refused() {
-            let used_bytes = disk.size_bytes.saturating_sub(disk.free_bytes);
-            let used = (used_bytes.saturating_mul(100))
-                .checked_div(disk.size_bytes)
-                .unwrap_or(100);
-            let uncopied = records::uncopied(self.home, self.jobs, self.controller);
+            let used = disk.used_percent();
+            let (which, uncopied) = match &self.volumes {
+                Volumes::Split { .. } => ("engine volume", String::new()),
+                Volumes::Shared { home } => (
+                    "volume",
+                    records::uncopied(home, self.jobs, self.controller),
+                ),
+            };
             return Err(format!(
-                "the controller's volume is {used}% used, past the {REFUSED_PERCENT}% at which a \
+                "the controller's {which} is {used}% used, past the {REFUSED_PERCENT}% at which a \
                  build is refused, though the prune has removed what no job holds: free space \
                  there, or let the jobs that run end, then run the task again{uncopied}"
             ));
@@ -806,34 +809,6 @@ fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String
         }
     }
     Ok(last_used)
-}
-
-/// The disk that holds `path`, as `df` says, in bytes: its size, and what an ordinary user may
-/// still write there.
-pub(crate) fn disk(path: &Path) -> Result<Disk, String> {
-    // Only `PATH`, so that no locale changes what it prints.
-    let mut df = stdx::process::command("df", Environment::Only(&["PATH"]));
-    df.args(["--block-size=1", "--output=size,avail", "--"])
-        .arg(path);
-    let how = Run::new(Bound::Within(DF_TIMEOUT), Echo::Silent);
-    let printed = stdx::process::run(&mut df, how).map_err(|failure| failure.to_string())?;
-    let printed = String::from_utf8_lossy(&printed.stdout);
-    // A line of headings, then the sizes.
-    let sizes = printed.lines().nth(1).unwrap_or_default();
-    let sizes: Vec<Option<u64>> = (sizes.split_whitespace())
-        .map(|size| size.parse().ok())
-        .collect();
-    let [Some(size_bytes), Some(free_bytes)] = sizes[..] else {
-        return Err(format!(
-            "`df` printed `{}`: expected a line of headings, then the size and what is \
-             available, in bytes, as GNU `df` prints them",
-            printed.trim().escape_debug()
-        ));
-    };
-    Ok(Disk {
-        size_bytes,
-        free_bytes,
-    })
 }
 
 /// The images that the IR at `path` names. It names none if there is no IR there, as for a job

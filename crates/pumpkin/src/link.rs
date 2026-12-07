@@ -18,6 +18,7 @@
 //! ([`installing`]) and links again.
 
 pub(crate) mod copy;
+mod health;
 mod said;
 pub(crate) mod store;
 
@@ -33,6 +34,7 @@ use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::health::{Boot, Health, HealthDisks, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::progress::{Listing, Unlisted};
@@ -150,62 +152,6 @@ enum Head<H> {
     /// The answer's head, which carries its tag itself.
     #[serde(untagged)]
     Answered(H),
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct HealthRequest {}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum HealthHead {
-    Health(Health),
-}
-
-impl Request for HealthRequest {
-    type Answer = Health;
-    type Head = HealthHead;
-
-    fn ask(self) -> Ask {
-        Ask::Health(self)
-    }
-
-    fn sent(health: Health) -> io::Result<(HealthHead, Vec<u8>)> {
-        Ok((HealthHead::Health(health), Vec::new()))
-    }
-
-    fn received(head: HealthHead, _: &mut Link) -> Result<Health, Unanswered> {
-        let HealthHead::Health(health) = head;
-        Ok(health)
-    }
-}
-
-/// What the controller's machine reads of itself: how long it has been up, its disk and its boot.
-/// It judges nothing: it reads the same whether or not the controller can run a job.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Health {
-    pub(crate) up_seconds: u64,
-    /// The size of the disk that holds the runs, as `job::disk` gives it.
-    pub(crate) disk_size_bytes: u64,
-    /// What an ordinary user may still write of that disk, as `job::disk` gives it.
-    pub(crate) disk_free_bytes: u64,
-    pub(crate) boot: Boot,
-}
-
-/// The state of the controller's boot, the unit `pumpkin-boot.service`, as `systemctl` gives it.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Boot {
-    Done,
-    Running,
-    /// It failed: its main process exited with `status`, at `at`, as `systemctl` words the time,
-    /// if it gives one.
-    Failed {
-        status: i32,
-        at: Option<String>,
-        log: String,
-    },
-    /// `systemctl` gave no state.
-    Unknown,
 }
 
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with

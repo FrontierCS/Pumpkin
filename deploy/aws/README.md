@@ -83,7 +83,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 **Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
 
-If a former member may be hostile, replace the controller and its data volume, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller` and `-replace=module.pumpkin.aws_ebs_volume.controller`. This deletes the volume's run records and SSH host key. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
+If a former member may be hostile, replace the controller and its data volumes, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller`, `-replace=module.pumpkin.aws_ebs_volume.controller`, and `-replace=module.pumpkin.aws_ebs_volume.engine`. This deletes the run records, SSH host key, images, and build cache. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
 
 **Review logins.** On the controller, `sudo journalctl --unit=ssh --grep 'Accepted publickey for pumpkin'` shows each login's key fingerprint. `ssh-keygen -l -f /etc/ssh/pumpkin/members` lists each member's fingerprints. For each unlisted key, `sshd` logs `AuthorizedKeysCommand path is not absolute`. The message is harmless.
 
@@ -93,7 +93,7 @@ If a former member may be hostile, replace the controller and its data volume, b
 
 Use one release tag for the module's `ref` and `pumpkin_release`. Members' task repositories pin that release or a compatible later one.
 
-Changing `pumpkin_release` replaces the controller instance, so do it in a [cutover](#cutover). Its data volume keeps the build cache, run records, and host key. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan.
+Changing `pumpkin_release` replaces the controller instance, so do it in a [cutover](#cutover). Its records volume keeps run records and the host key, and its engine volume keeps images and build cache. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan.
 
 If the first boot fails, the controller powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
@@ -111,12 +111,12 @@ Drain before a release, a major envelope change, a host software change, or a co
 2. **Wait for active jobs.** Run `sudo ls "/run/user/$(id --user pumpkin)/pumpkin"` on the controller to list each job whose unit still runs. Proceed once the list is empty. A job whose run has started ends by the run's hard end. A job still waiting for a build slot or building goes on to its build and its run. To see a job's release, set `job` to a listed ID and run `sudo cat "/home/pumpkin/jobs/$job/release"`.
 3. **Copy records.** Before a root or data volume is lost, each member copies the records they keep. In a task repository, they set `run_id` to each run's ID and run `./pumpkin wait "$run_id"`. Check each copy in `.pumpkin/runs/<name>/<id>/`.
 4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, run `terraform init -upgrade`, then `terraform plan -out=pumpkin.tfplan`. Check the plan: changing `pumpkin_release` replaces the controller instance.
-5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new data volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `draining = false` and apply.
+5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `draining = false` and apply.
 6. **Update members.** For a release, members [update the launcher and pin](../../docs/running.md#installing) in each task repository.
 
 ## Teardown
 
-Teardown cannot be undone. `terraform destroy` deletes the controller and its data volume, with the SSH host key and every run record that no member copied. It deletes the team's ECR repositories with their images, so no record's images can be pulled again. Image Builder's AMIs and their snapshots survive and stay billable until the last step. The account keeps its state bucket and Modal OIDC provider.
+Teardown cannot be undone. `terraform destroy` deletes the controller and its data volumes, with the SSH host key and every run record that no member copied. It deletes the team's ECR repositories with their images, so no record's images can be pulled again. Image Builder's AMIs and their snapshots survive and stay billable until the last step. The account keeps its state bucket and Modal OIDC provider.
 
 1. Drain, wait for active jobs, and copy the records to keep, as in [cutover](#cutover) steps 1 to 3. Copy any images you still need.
 2. Set `region` to the provider region in the team's root. List the AMIs that the account owns there. Record the IDs of those built by the team's image recipe, `pumpkin-<team>`:
