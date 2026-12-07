@@ -69,19 +69,37 @@ variable "controller_instance_type" {
 }
 
 variable "controller_volume_gib" {
-  description = "The controller's data volume, in GiB, which outlives its instances: build cache, recent images, trees and records."
+  description = "The controller's records volume, in GiB: run records, trees, jobs, and the SSH host key."
   type        = number
   default     = 1000
 }
 
 variable "controller_volume_iops" {
-  description = "The controller's data volume's provisioned IOPS."
+  description = "The records volume's provisioned IOPS."
   type        = number
   default     = 6000
 }
 
 variable "controller_volume_throughput" {
-  description = "The controller's data volume's provisioned throughput, in MiB/s."
+  description = "The records volume's provisioned throughput, in MiB/s."
+  type        = number
+  default     = 500
+}
+
+variable "controller_engine_volume_gib" {
+  description = "The controller's engine volume, in GiB: images, build cache, and build staging."
+  type        = number
+  default     = 1000
+}
+
+variable "controller_engine_volume_iops" {
+  description = "The engine volume's provisioned IOPS."
+  type        = number
+  default     = 6000
+}
+
+variable "controller_engine_volume_throughput" {
+  description = "The engine volume's provisioned throughput, in MiB/s."
   type        = number
   default     = 500
 }

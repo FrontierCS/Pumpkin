@@ -300,6 +300,20 @@ fn user() -> Result<(), String> {
         chown(home, Some(uid), Some(gid)).context(home.display())?;
         say(format_args!("gave {} to {USER}", home.display()));
     }
+    if let Some(engine) = crate::job::EngineMount::detect()? {
+        let scratch = engine.scratch();
+        fs::create_dir_all(&scratch).context(scratch.display())?;
+        let meta = fs::metadata(&scratch).context(scratch.display())?;
+        if meta.uid() != uid || meta.gid() != gid {
+            chown(&scratch, Some(uid), Some(gid)).context(scratch.display())?;
+            say(format_args!("gave {} to {USER}", scratch.display()));
+        }
+        if meta.permissions().mode() & 0o7777 != 0o700 {
+            fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700))
+                .context(scratch.display())?;
+            say(format_args!("made {} 0700", scratch.display()));
+        }
+    }
     // `loginctl enable-linger` makes this file, whose presence is the user's lingering.
     let linger = Path::new("/var/lib/systemd/linger").join(USER);
     if !linger.try_exists().context(linger.display())? {

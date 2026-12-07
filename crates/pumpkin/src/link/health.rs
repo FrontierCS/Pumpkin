@@ -1,0 +1,68 @@
+//! Health check request and answer over the controller link.
+
+use std::io;
+
+use engine::prune::Disk;
+use serde::{Deserialize, Serialize};
+
+use super::{Ask, Link, Request, Unanswered};
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HealthRequest {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum HealthHead {
+    Health(Health),
+}
+
+impl Request for HealthRequest {
+    type Answer = Health;
+    type Head = HealthHead;
+
+    fn ask(self) -> Ask {
+        Ask::Health(self)
+    }
+
+    fn sent(health: Health) -> io::Result<(HealthHead, Vec<u8>)> {
+        Ok((HealthHead::Health(health), Vec::new()))
+    }
+
+    fn received(head: HealthHead, _: &mut Link) -> Result<Health, Unanswered> {
+        let HealthHead::Health(health) = head;
+        Ok(health)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum HealthDisks {
+    Shared(Disk),
+    Split { records: Disk, engine: Disk },
+}
+
+/// What the controller's machine reads of itself: how long it has been up, its disk and its boot.
+/// It judges nothing: it reads the same whether or not the controller can run a job.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Health {
+    pub(crate) up_seconds: u64,
+    pub(crate) disks: HealthDisks,
+    pub(crate) boot: Boot,
+}
+
+/// The state of the controller's boot, the unit `pumpkin-boot.service`, as `systemctl` gives it.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum Boot {
+    Done,
+    Running,
+    /// It failed: its main process exited with `status`, at `at`, as `systemctl` words the time,
+    /// if it gives one.
+    Failed {
+        status: i32,
+        at: Option<String>,
+        log: String,
+    },
+    /// `systemctl` gave no state.
+    Unknown,
+}

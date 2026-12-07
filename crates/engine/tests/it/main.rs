@@ -703,3 +703,76 @@ fn first_seen(list: &mut Vec<String>, item: &str) -> usize {
     list.push(item.to_owned());
     list.len() - 1
 }
+
+#[test]
+#[ignore = "needs Docker: run cargo xtask live docker"]
+fn build_stages_in_separate_dir_and_advises_on_enospc() {
+    struct Cleanup(Option<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(tag) = &self.0 {
+                let _ = docker().args(["image", "rm", tag]).output();
+            }
+        }
+    }
+
+    let dir = TestDir::new();
+    let meta_dir = dir.path().join("meta");
+    let stage_dir = dir.path().join("stage");
+    let context_dir = dir.path().join("ctx");
+    fs::create_dir_all(&context_dir).unwrap();
+    fs::write(context_dir.join("hello.txt"), "hi\n").unwrap();
+    let context = ContextName::try_from(test_support::docker_context()).unwrap();
+    let engine = Engine::connect(context, &meta_dir)
+        .unwrap()
+        .with_staging_dir(stage_dir.clone());
+    let repo = format!(
+        "pumpkin-test/{}-{}",
+        dir.path().file_name().unwrap().display(),
+        std::process::id()
+    );
+    let mut cleanup = Cleanup(None);
+    let recipe = Recipe::Text(format!("FROM {BUSYBOX}\nCOPY hello.txt /hello.txt\n"));
+    let built = engine
+        .build(
+            &BuildContext {
+                dir: Some(context_dir.clone()),
+                mounts: BTreeMap::new(),
+            },
+            &recipe,
+            &Given::default(),
+            &repo,
+        )
+        .unwrap();
+    cleanup.0 = Some(built.tag().to_owned());
+    assert!(stage_dir.is_dir(), "staging dir should be created");
+    assert_eq!(
+        fs::read_dir(&stage_dir).unwrap().count(),
+        0,
+        "staging dir should be cleaned after build"
+    );
+
+    let fail_recipe = Recipe::Text(format!(
+        "FROM {BUSYBOX}\nRUN echo 'write failed: no space left on device' >&2; exit 1\n"
+    ));
+    let err = engine
+        .build(
+            &BuildContext {
+                dir: Some(context_dir),
+                mounts: BTreeMap::new(),
+            },
+            &fail_recipe,
+            &Given::default(),
+            &repo,
+        )
+        .unwrap_err();
+    assert!(
+        err.contains("ran out of disk space") && err.contains("Pumpkin assets"),
+        "expected ENOSPC assets advice, got: {err}"
+    );
+    assert_eq!(
+        fs::read_dir(&stage_dir).unwrap().count(),
+        0,
+        "staging dir should be cleaned after failed build"
+    );
+}

@@ -253,8 +253,8 @@ impl Engine {
         if let Some(built) = self.tagged(&tag)? {
             return Ok(Started::Found(built));
         }
-        let scratch = make_scratch(&self.dir, "build")?;
-        match self.start_in(scratch.path(), inputs, recipe, given, repository) {
+        let scratch = Scratch::make(&self.dir, &self.staging)?;
+        match self.start_in(&scratch, inputs, recipe, given, repository) {
             Ok((child, recipe, tag)) => Ok(Started::Building(Building {
                 child,
                 scratch,
@@ -262,7 +262,7 @@ impl Engine {
                 tag,
                 context: self.report.context.clone(),
             })),
-            Err(error) => removed(scratch, "build", Err(error)),
+            Err(error) => scratch.remove(Err(error)),
         }
     }
 
@@ -283,13 +283,13 @@ impl Engine {
 
     fn start_in(
         &self,
-        scratch: &Path,
+        scratch: &Scratch,
         inputs: Inputs,
         recipe: &Recipe,
         given: &Given<&Built>,
         repository: &str,
     ) -> Result<(Child, String, String), String> {
-        let staging = scratch.join("context");
+        let staging = scratch.stage_dir().join("context");
         // The stage is this build's alone, so the bytes the check reads there are those the digest
         // covers and the build reads, which may differ from those `inputs` read.
         let staged = Inputs::checked(inputs.stage(&staging)?, Some(&staging), recipe, given)?;
@@ -300,7 +300,7 @@ impl Engine {
         // they were. Every staged file has the same time, so no two stages of other files may share
         // that name, as `reproducible`, a test of a file changed to another of the same size,
         // checks.
-        let stage = scratch.join(&digest);
+        let stage = scratch.stage_dir().join(&digest);
         fs::rename(&staging, &stage).context(format!(
             "{} to {}",
             staging.display(),
@@ -311,12 +311,12 @@ impl Engine {
         let (file, shown) = match recipe {
             Recipe::File(path) => (stage.join(path.as_str()), format!("`{path}`")),
             Recipe::Text(text) => {
-                let file = scratch.join("Dockerfile");
+                let file = scratch.build_dir().join("Dockerfile");
                 fs::write(&file, text).context(file.display())?;
                 (file, "its recipe's text".to_owned())
             }
         };
-        let child = start_untagged(self, &stage, &file, given, scratch)?;
+        let child = start_untagged(self, &stage, &file, given, scratch.build_dir())?;
         Ok((child, shown, format!("{repository}:{digest}")))
     }
 }
@@ -330,11 +330,52 @@ pub enum Started {
     Building(Building),
 }
 
+#[derive(Debug)]
+enum Scratch {
+    Shared(TempDir),
+    Split { build: TempDir, stage: TempDir },
+}
+
+impl Scratch {
+    fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
+        let build = make_scratch(build_dir, "build")?;
+        match staging {
+            crate::Staging::InEngineDir => Ok(Self::Shared(build)),
+            crate::Staging::Separate(stage_dir) => match make_scratch(stage_dir, "stage") {
+                Ok(stage) => Ok(Self::Split { build, stage }),
+                Err(error) => removed(build, "build", Err(error)),
+            },
+        }
+    }
+
+    fn build_dir(&self) -> &Path {
+        match self {
+            Self::Shared(build) | Self::Split { build, .. } => build.path(),
+        }
+    }
+
+    fn stage_dir(&self) -> &Path {
+        match self {
+            Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path(),
+        }
+    }
+
+    fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
+        match self {
+            Self::Shared(build) => removed(build, "build", done),
+            Self::Split { build, stage } => {
+                let done = removed(stage, "stage", done);
+                removed(build, "build", done)
+            }
+        }
+    }
+}
+
 /// A `docker build` that [`Engine::start`] has started, and [`finish`] waits for.
 #[derive(Debug)]
 pub struct Building {
     child: Child,
-    scratch: TempDir,
+    scratch: Scratch,
     recipe: String,
     tag: String,
     context: ContextName,
@@ -356,10 +397,16 @@ pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>
         // A build that succeeds says nothing that its image doesn't: only a failure's output tells
         // the operator something to act on.
         Ok(status) if status.success() => ended.built(),
-        Ok(status) => ended.shown().and_then(|()| {
+        Ok(status) => ended.shown().and_then(|output| {
+            let advice = match output {
+                FailureOutput::NoSpace => {
+                    "the build ran out of disk space: move large weights or datasets into Pumpkin \
+                     assets, or free space on the engine's disk"
+                }
+                FailureOutput::Other => "fix what Docker reports",
+            };
             Err(format!(
-                "`docker build` of {} failed with {status}: its output above says why: fix what \
-                 Docker reports",
+                "`docker build` of {} failed with {status}: its output above says why: {advice}",
                 ended.recipe
             ))
         }),
@@ -372,22 +419,34 @@ pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>
             ))
         }
     };
-    (key, removed(ended.scratch, "build", built))
+    (key, ended.scratch.remove(built))
 }
 
 impl Building {
-    fn shown(&self) -> Result<(), String> {
-        let path = self.scratch.path().join("output");
+    fn shown(&self) -> Result<FailureOutput, String> {
+        let path = self.scratch.build_dir().join("output");
         let mut output = File::open(&path).context(path.display())?;
         let mut relay = Relay::new(io::stderr().lock());
-        // Showing the output is best effort: the build's outcome stands either way.
-        let _ = io::copy(&mut output, &mut relay);
+        let mut scanner = EnospcScan::new();
+        let mut buf = [0_u8; 8192];
+        loop {
+            match io::Read::read(&mut output, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    scanner.push(&buf[..n]);
+                    // Showing the output is best effort: the build's outcome stands either way.
+                    let _ = relay.write_all(&buf[..n]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
         let _ = relay.end_line();
-        Ok(())
+        Ok(scanner.outcome())
     }
 
     fn built(&self) -> Result<Built, String> {
-        let id_file = self.scratch.path().join("id");
+        let id_file = self.scratch.build_dir().join("id");
         let id = fs::read_to_string(&id_file).map_err(|error| {
             format!(
                 "the ID of the image `docker build` built can't be read from {}: {error}: the \
@@ -427,10 +486,11 @@ pub(crate) fn in_scratch<T>(
 }
 
 // A process killed during its task leaves this directory, with what the task put there, such as a
-// build's stage, a copy of the whole context, behind, until another process makes one.
+// build's stage, a copy of the whole context, behind, until another process sweeps it.
 fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {
     fs::create_dir_all(dir).context(dir.display())?;
-    let scratch = tempfile::Builder::new()
+    sweep_dir(dir);
+    tempfile::Builder::new()
         .prefix(&format!("pumpkin-{task}-{}-", std::process::id()))
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(dir)
@@ -440,17 +500,15 @@ fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {
                  there",
                 dir.display()
             )
-        })?;
-    sweep(scratch.path());
-    Ok(scratch)
+        })
 }
 
-fn sweep(ours: &Path) {
-    let (Some(dir), Ok(made)) = (ours.parent(), fs::symlink_metadata(ours)) else {
+/// Removes scratch directories in `dir` left behind by ended processes of this user.
+pub fn sweep_dir(dir: &Path) {
+    let Ok(self_meta) = fs::metadata("/proc/self") else {
         return;
     };
-    // What can't be read or removed is left as it was before the sweep: it is no task's of this
-    // process, which has no use for it.
+    let uid = self_meta.uid();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -458,12 +516,10 @@ fn sweep(ours: &Path) {
         let Some(pid) = entry.file_name().to_str().and_then(scratch_pid) else {
             continue;
         };
-        // A process that has ended has no directory in `/proc`, of the PID namespace this process
-        // is in, which every `pumpkin` that shares this directory is in too.
         let ended = !Path::new("/proc").join(pid.to_string()).exists();
         let path = entry.path();
-        let theirs = fs::symlink_metadata(&path)
-            .is_ok_and(|found| found.is_dir() && found.uid() == made.uid());
+        let theirs =
+            fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir() && found.uid() == uid);
         if ended && theirs {
             let _ = fs::remove_dir_all(&path);
         }
@@ -802,4 +858,46 @@ impl io::Write for Hasher {
 
 fn hex(sha256: [u8; 32]) -> String {
     Sha256Digest::from(sha256).hex().to_owned()
+}
+
+const NO_SPACE: &[u8] = b"no space left on device";
+
+enum FailureOutput {
+    NoSpace,
+    Other,
+}
+
+enum EnospcScan {
+    Scanning(Vec<u8>),
+    Found,
+}
+
+impl EnospcScan {
+    fn new() -> Self {
+        Self::Scanning(Vec::new())
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let Self::Scanning(tail) = self else {
+            return;
+        };
+        let mut window = Vec::with_capacity(tail.len() + bytes.len());
+        window.extend_from_slice(tail);
+        window.extend(bytes.iter().map(u8::to_ascii_lowercase));
+        if window.windows(NO_SPACE.len()).any(|w| w == NO_SPACE) {
+            *self = Self::Found;
+            return;
+        }
+        let keep = NO_SPACE.len() - 1;
+        let start = window.len().saturating_sub(keep);
+        tail.clear();
+        tail.extend_from_slice(&window[start..]);
+    }
+
+    fn outcome(self) -> FailureOutput {
+        match self {
+            Self::Found => FailureOutput::NoSpace,
+            Self::Scanning(_) => FailureOutput::Other,
+        }
+    }
 }

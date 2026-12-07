@@ -612,7 +612,15 @@ fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
 }
 
 fn engine(context: ContextName, reader: Reader) -> Result<Engine, String> {
-    let engine = Engine::connect(context, &Workspace::find()?.docker())?;
+    let workspace = Workspace::find()?;
+    let mut engine = Engine::connect(context, &workspace.docker())?;
+    if reader == Reader::Follower
+        && let Some(scratch) = job::Volumes::discover(workspace.repository())?
+            .staging_dir()
+            .map(Path::to_owned)
+    {
+        engine = engine.with_staging_dir(scratch);
+    }
     let report = engine.report();
     // A rootful engine's `docker` group is root-equivalent; a follower can't change the engine.
     if reader == Reader::Operator && !report.security.rootless {

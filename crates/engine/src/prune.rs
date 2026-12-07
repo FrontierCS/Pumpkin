@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 use schema::ir::Image;
+use serde::{Deserialize, Serialize};
 
 /// The share of the disk used, in percent, past which a prune removes images.
 // Past it, a task's build may not fit what is left: its images take about 20 to 70 GiB, and a
@@ -30,7 +31,7 @@ const _: () = assert!(LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT < REFUSED_PERCE
 const _: () = assert!(REFUSED_PERCENT <= 100);
 
 /// The disk that an engine keeps its images and build cache on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Disk {
     pub size_bytes: u64,
     /// What an ordinary user may still write there, as `df` counts it.
@@ -51,6 +52,14 @@ impl Disk {
     /// What is free of the disk once `LOW_PERCENT` of it is used, in bytes.
     pub fn low_free_bytes(self) -> u64 {
         self.size_bytes - self.size_bytes / 100 * LOW_PERCENT
+    }
+
+    /// The share of the disk an ordinary user may not write, rounded up to a whole percent.
+    /// Counts blocks reserved for root as used, so this reads a few points above `df`.
+    pub fn used_percent(self) -> u64 {
+        let used = u128::from(self.used_bytes()) * 100;
+        let total = u128::from(self.size_bytes.max(1));
+        u64::try_from(used.div_ceil(total)).unwrap_or(100).min(100)
     }
 
     fn used_bytes(self) -> u64 {

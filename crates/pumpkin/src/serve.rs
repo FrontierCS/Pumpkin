@@ -20,7 +20,6 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use engine::prune::Disk;
 use members::Member;
 use provider::{RunTag, UnixTime};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
@@ -286,14 +285,10 @@ pub(crate) fn up_seconds() -> Result<u64, String> {
 
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
-    let Disk {
-        size_bytes,
-        free_bytes,
-    } = crate::job::disk(home)?;
+    let disks = crate::job::Volumes::discover(home)?.health_disks()?;
     Ok(Health {
         up_seconds,
-        disk_size_bytes: size_bytes,
-        disk_free_bytes: free_bytes,
+        disks,
         boot: crate::job::boot_state(home),
     })
 }

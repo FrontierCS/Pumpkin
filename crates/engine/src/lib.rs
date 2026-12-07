@@ -29,7 +29,9 @@ mod build;
 pub mod prune;
 mod sandboxd;
 
-pub use build::{Admit, BuildContext, Building, Built, Recipe, Started, finish, mounted};
+pub use build::{
+    Admit, BuildContext, Building, Built, Recipe, Started, finish, mounted, sweep_dir,
+};
 
 // How long a `docker` command that is neither a create's nor a removal may run before it is
 // killed: each such command makes one request of the engine, or a few, and none waits on a pull or
@@ -191,14 +193,19 @@ impl fmt::Debug for Login {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Staging {
+    InEngineDir,
+    Separate(PathBuf),
+}
+
 /// The Docker engine a context reaches, and its report.
 #[derive(Debug)]
 pub struct Engine {
     report: Report,
-    // Read at the connect, but refused only by a caller that needs it ([`Engine::host`]): a build
-    // or a push needs none of it.
     host: Result<Host, String>,
     dir: PathBuf,
+    staging: Staging,
     // Atomic, as the run's threads share the engine, through its providers.
     said_waiting: AtomicBool,
 }
@@ -313,8 +320,20 @@ impl Engine {
             report,
             host: read_info(&info),
             dir: dir.to_owned(),
+            staging: Staging::InEngineDir,
             said_waiting: AtomicBool::new(false),
         })
+    }
+
+    /// Stages build contexts in `dir`, keeping them off the engine's own directory.
+    #[must_use]
+    pub fn with_staging_dir(mut self, dir: PathBuf) -> Self {
+        self.staging = if dir == self.dir {
+            Staging::InEngineDir
+        } else {
+            Staging::Separate(dir)
+        };
+        self
     }
 
     /// Reaches the engine through `context`, as [`connect`](Self::connect) does, but checks nothing

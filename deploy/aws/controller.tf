@@ -99,6 +99,13 @@ resource "terraform_data" "pumpkin_release" {
   input = var.pumpkin_release
 }
 
+# Rationale for controller.yaml's bootcmd (kept here to stay under EC2's 16 KiB user-data limit):
+# - cloud-init bootcmd runs before sysinit.target (and sshd), so the host key is generated once on
+#   /srv/pumpkin before sshd starts.
+# - Terraform's AWS provider gives volume attachment 5 minutes, matching the udevadm timeout.
+# - `mkfs.ext4` only guards against existing filesystems on a terminal, so `blkid --probe` exit 2
+#   (no signature; since util-linux 2.39 also unreadable or ambiguous) decides alone.
+# - fstab omits `nofail` so a boot missing a volume stops before Docker or sshd start on root.
 locals {
   controller_user_data_values = {
     install_script  = base64gzip(file("${path.module}/../controller/install.sh"))
@@ -111,11 +118,13 @@ locals {
     settings_arn    = aws_ssm_parameter.settings.arn
   }
   controller_user_data = templatefile("${path.module}/controller.yaml", merge(
-    local.controller_user_data_values, { volume_id = aws_ebs_volume.controller.id }
+    local.controller_user_data_values,
+    { volume_id = aws_ebs_volume.controller.id, engine_volume_id = aws_ebs_volume.engine.id }
   ))
-  # With a placeholder volume ID of the real length, so a plan can measure it.
+  # Placeholder volume IDs of real length so a plan can measure it.
   controller_user_data_measured = templatefile("${path.module}/controller.yaml", merge(
-    local.controller_user_data_values, { volume_id = "vol-00000000000000000" }
+    local.controller_user_data_values,
+    { volume_id = "vol-00000000000000000", engine_volume_id = "vol-00000000000000000" }
   ))
 }
 
@@ -141,7 +150,7 @@ resource "aws_instance" "controller" {
     http_put_response_hop_limit = 1
   }
 
-  # The OS and packages only: state lives on the data volume.
+  # The OS and packages only: state lives on the data volumes.
   root_block_device {
     volume_size = 30
     volume_type = "gp3"
@@ -169,9 +178,8 @@ data "aws_subnet" "controller" {
   id = var.subnet_id
 }
 
-# Everything the controller keeps across instances: images, build cache, Pumpkin's home and the
-# host key. Its zone is fixed, so a subnet in another zone fails the attachment instead of
-# replacing the volume.
+# Pumpkin's home and SSH host key. Its zone is fixed, so a subnet in another zone fails the
+# attachment instead of replacing the volume.
 resource "aws_ebs_volume" "controller" {
   availability_zone = data.aws_subnet.controller.availability_zone
   type              = "gp3"
@@ -186,10 +194,32 @@ resource "aws_ebs_volume" "controller" {
   }
 }
 
-# Stopping first lets the shutdown unmount the volume.
+# Engine images, build cache, and build staging.
+resource "aws_ebs_volume" "engine" {
+  availability_zone = data.aws_subnet.controller.availability_zone
+  type              = "gp3"
+  size              = var.controller_engine_volume_gib
+  iops              = var.controller_engine_volume_iops
+  throughput        = var.controller_engine_volume_throughput
+  encrypted         = true
+  tags              = { Name = "${local.prefix}-controller-engine" }
+
+  lifecycle {
+    ignore_changes = [availability_zone]
+  }
+}
+
+# Stopping first lets shutdown unmount the volumes cleanly.
 resource "aws_volume_attachment" "controller" {
   device_name                    = "/dev/sdf"
   volume_id                      = aws_ebs_volume.controller.id
+  instance_id                    = aws_instance.controller.id
+  stop_instance_before_detaching = true
+}
+
+resource "aws_volume_attachment" "engine" {
+  device_name                    = "/dev/sdg"
+  volume_id                      = aws_ebs_volume.engine.id
   instance_id                    = aws_instance.controller.id
   stop_instance_before_detaching = true
 }

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::linking::Build;
 use super::{Name, Reached};
 use crate::cli::Exit;
-use crate::link::{Boot, Health, HealthRequest, ListRequest, Listed};
+use crate::link::{Boot, Health, HealthDisks, HealthRequest, ListRequest, Listed};
 use crate::progress::{Entry, Listing, Unlisted};
 use crate::workspace::Workspace;
 use crate::{config, next, say};
@@ -125,16 +125,19 @@ fn answers(
 fn said(name: &Name, health: &Health, jobs: usize) -> String {
     let Health {
         up_seconds,
-        disk_size_bytes,
-        disk_free_bytes,
+        disks,
         boot,
     } = health;
-    // The share of the disk that an ordinary user may not write, rounded up: it counts the blocks
-    // reserved for root as used, so it reads a few points above `df`'s.
-    let used = disk_size_bytes
-        .saturating_sub(*disk_free_bytes)
-        .saturating_mul(100);
-    let used_percent = used.div_ceil((*disk_size_bytes).max(1)).min(100);
+    let disk = match disks {
+        HealthDisks::Shared(disk) => format!("disk {}% used", disk.used_percent()),
+        HealthDisks::Split { records, engine } => {
+            format!(
+                "disk {}% records, {}% engine",
+                records.used_percent(),
+                engine.used_percent()
+            )
+        }
+    };
     let unit = crate::job::BOOT_UNIT;
     let boot = match boot {
         Boot::Failed { status, at, log } => {
@@ -154,7 +157,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         Boot::Done | Boot::Unknown => String::new(),
     };
     format!(
-        "controller `{name}`: up {}, {}, disk {used_percent}% used{boot}",
+        "controller `{name}`: up {}, {}, {disk}{boot}",
         crate::progress::span(Duration::from_secs(*up_seconds)),
         crate::counted(jobs, "job")
     )
