@@ -1,19 +1,24 @@
-//! Per-digest singleflight locking and non-blocking start for BuildKit registry builds.
+//! Per-digest singleflight locking and non-blocking start for BuildKit builds.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{env, thread};
 
 use recipe::Given;
+use schema::ir::Image;
 use stdx::{Context as _, WaitError};
 
-use super::{BuildKit, RegistryTargets, lookup_registry_targets};
+use super::{
+    BuildKit, RegistryTargets, collect_helpers, local_image_name, local_output_spec,
+    lookup_registry_targets, registry_output_spec,
+};
 use crate::Platform;
 use crate::build::{
-    BuildContext, BuildOutput, Building, Built, ChildGroup, PreparedBuild, Recipe, Scratch,
+    BuildContext, BuildOutput, Building, Built, ChildGroup, Hold, PreparedBuild, Recipe, Scratch,
     Started, given_tags, stage_inputs,
 };
 use crate::registry::Tag;
@@ -25,21 +30,27 @@ const LOCK_MAX_PAUSE: Duration = Duration::from_millis(10);
 /// preparation and staging.
 const MAX_DRIFT_RETRIES: usize = 3;
 
-/// A registry build waiting to acquire its per-digest singleflight lock.
+#[derive(Clone, Debug)]
+enum ExportTarget {
+    Containerd(Arc<containerd::Client>),
+    Registry(RegistryTargets),
+}
+
+/// A BuildKit build waiting to acquire its per-digest singleflight lock.
 #[derive(Debug)]
 pub struct PendingBuild {
     prepared: PreparedBuild,
     contexts: BTreeMap<String, Built>,
-    targets: RegistryTargets,
+    target: ExportTarget,
     platform: Platform,
     lock_path: PathBuf,
     lock_file: File,
 }
 
-/// Outcome of a non-blocking attempt to start a registry build under its per-digest lock.
+/// Outcome of a non-blocking attempt to start a BuildKit build under its per-digest lock.
 #[derive(Debug)]
 pub enum TryStarted {
-    /// Every target already held the tag (checked under the singleflight lock).
+    /// The target already held the tag (checked under the singleflight lock).
     Found(Built),
     /// `buildctl build` is running and holds the singleflight lock until finished or dropped.
     Building(Building),
@@ -48,6 +59,21 @@ pub enum TryStarted {
 }
 
 impl BuildKit {
+    /// Holds `prepared`'s local containerd image name and returns the image if already present.
+    pub fn probe_containerd(
+        &self,
+        prepared: &PreparedBuild,
+        containerd: &containerd::Client,
+        hold: &mut dyn Hold,
+    ) -> Result<Option<Built>, String> {
+        let platform = require_platform(prepared)?;
+        self.check_platform_supported(platform)?;
+        let name = local_image_name(&prepared.repository, prepared.digest());
+        // Hold before inspecting so a concurrent prune spares the image if found.
+        hold.hold(&name)?;
+        lookup_containerd(containerd, &name, prepared.tag())
+    }
+
     /// Checks whether every target in `targets` already holds `prepared`'s digest tag.
     pub fn probe_registry(
         &self,
@@ -64,6 +90,45 @@ impl BuildKit {
             prepared.tag().to_owned(),
             targets.primary(),
         )))
+    }
+
+    /// Starts building `recipe` with `context` and `given` for `platform`, exporting and unpacking
+    /// into local `containerd`. Waits on the per-digest singleflight lock when contended.
+    pub fn start_to_containerd(
+        &self,
+        context: &BuildContext,
+        recipe: &Recipe,
+        given: &Given<&Built>,
+        logical_repository: &str,
+        containerd: Arc<containerd::Client>,
+        platform: &Platform,
+    ) -> Result<Started, String> {
+        self.check_platform_supported(platform)?;
+        let prepared = PreparedBuild::prepare(
+            context,
+            recipe,
+            &given_tags(given),
+            logical_repository,
+            Some(platform),
+        )?;
+        if let Some(built) = self.probe_containerd(&prepared, &containerd, &mut ())? {
+            return Ok(Started::Found(built));
+        }
+        let owned_contexts: BTreeMap<String, Built> = given
+            .contexts
+            .iter()
+            .map(|(k, v)| (k.clone(), (*v).clone()))
+            .collect();
+        let attempt = self
+            .try_start_prepared_to_containerd(
+                prepared,
+                owned_contexts,
+                containerd,
+                &mut (),
+                &|| false,
+            )
+            .map_err(|error| error.to_string())?;
+        self.wait_for_start(attempt, &mut ())
     }
 
     /// Starts building `recipe` with `context` and `given` for `platform`, exporting to every
@@ -95,9 +160,17 @@ impl BuildKit {
             .iter()
             .map(|(k, v)| (k.clone(), (*v).clone()))
             .collect();
-        let mut attempt = self
+        let attempt = self
             .try_start_prepared_to_registry(prepared, owned_contexts, targets.clone(), &|| false)
             .map_err(|error| error.to_string())?;
+        self.wait_for_start(attempt, &mut ())
+    }
+
+    fn wait_for_start(
+        &self,
+        mut attempt: TryStarted,
+        hold: &mut dyn Hold,
+    ) -> Result<Started, String> {
         let mut pause = LOCK_FIRST_PAUSE;
         loop {
             match attempt {
@@ -107,20 +180,55 @@ impl BuildKit {
                     thread::sleep(pause);
                     pause = (pause * 2).min(LOCK_MAX_PAUSE);
                     attempt = self
-                        .try_start_pending(*pending, &|| false)
+                        .try_start_pending(*pending, hold, &|| false)
                         .map_err(|error| error.to_string())?;
                 }
             }
         }
     }
 
+    /// Non-blocking start of a prepared local containerd build under its per-digest lock.
+    pub fn try_start_prepared_to_containerd(
+        &self,
+        prepared: PreparedBuild,
+        contexts: BTreeMap<String, Built>,
+        containerd: Arc<containerd::Client>,
+        hold: &mut dyn Hold,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<TryStarted, WaitError> {
+        self.try_start_prepared(
+            prepared,
+            contexts,
+            ExportTarget::Containerd(containerd),
+            hold,
+            interrupted,
+        )
+    }
+
     /// Non-blocking start of a prepared registry build under its per-digest singleflight lock.
     /// Refreshes `prepared` if any parent in `contexts` drifted since [`PreparedBuild::prepare`].
     pub fn try_start_prepared_to_registry(
         &self,
-        mut prepared: PreparedBuild,
+        prepared: PreparedBuild,
         contexts: BTreeMap<String, Built>,
         targets: RegistryTargets,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<TryStarted, WaitError> {
+        self.try_start_prepared(
+            prepared,
+            contexts,
+            ExportTarget::Registry(targets),
+            &mut (),
+            interrupted,
+        )
+    }
+
+    fn try_start_prepared(
+        &self,
+        mut prepared: PreparedBuild,
+        contexts: BTreeMap<String, Built>,
+        target: ExportTarget,
+        hold: &mut dyn Hold,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<TryStarted, WaitError> {
         let platform = require_platform(&prepared)
@@ -140,50 +248,45 @@ impl BuildKit {
         let pending = PendingBuild {
             prepared,
             contexts,
-            targets,
+            target,
             platform,
             lock_path,
             lock_file,
         };
-        self.try_start_pending(pending, interrupted)
+        self.try_start_pending(pending, hold, interrupted)
     }
 
     /// Retries acquiring the singleflight lock for a contended [`PendingBuild`].
     pub fn try_start_pending(
         &self,
         mut pending: PendingBuild,
+        hold: &mut dyn Hold,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<TryStarted, WaitError> {
         for attempt in 0..=MAX_DRIFT_RETRIES {
             if !stdx::slots::try_lock(&pending.lock_file, &pending.lock_path, interrupted)? {
                 return Ok(TryStarted::Contended(Box::new(pending)));
             }
-            // Re-check targets under the lock so a build that waited on an identical in-flight
-            // build hits the cache with zero staging or BuildKit work.
-            if let Some(found) =
-                lookup_registry_targets(&pending.targets, pending.prepared.digest())
-                    .map_err(WaitError::Failed)?
-            {
-                return Ok(TryStarted::Found(Built::in_registry(
-                    found,
-                    pending.prepared.tag().to_owned(),
-                    pending.targets.primary(),
-                )));
+            if let Some(built) = probe_pending_target(&pending, hold).map_err(WaitError::Failed)? {
+                return Ok(TryStarted::Found(built));
             }
-            let given = pending.prepared.given_built(&pending.contexts);
             let scratch = Scratch::make(&self.dir, &self.staging).map_err(WaitError::Failed)?;
-            let staged = match stage_inputs(
-                &scratch,
-                pending.prepared.inputs,
-                &pending.prepared.recipe,
-                &given,
-                Some(&pending.platform),
-            ) {
-                Ok(staged) => staged,
-                Err(error) => return scratch.remove(Err(error)).map_err(WaitError::Failed),
+            let staged = {
+                let given = pending.prepared.given_built(&pending.contexts);
+                match stage_inputs(
+                    &scratch,
+                    pending.prepared.inputs,
+                    &pending.prepared.recipe,
+                    &given,
+                    Some(&pending.platform),
+                ) {
+                    Ok(staged) => staged,
+                    Err(error) => return scratch.remove(Err(error)).map_err(WaitError::Failed),
+                }
             };
+            pending.prepared.inputs = staged.staged;
             if staged.digest != pending.prepared.digest {
-                // Context files drifted on disk between preparation and staging: never push the
+                // Context files drifted on disk between preparation and staging: never export the
                 // new digest under the old digest's lock. Release the old lock and retry under the
                 // new digest's singleflight lock and cache lookup.
                 scratch.remove(Ok(())).map_err(WaitError::Failed)?;
@@ -192,7 +295,6 @@ impl BuildKit {
                         "build context files kept changing on disk while staging".to_owned(),
                     ));
                 }
-                pending.prepared.inputs = staged.staged;
                 pending.prepared.update_digest(staged.digest);
                 let (lock_path, lock_file) = self
                     .open_inflight_lock(pending.prepared.digest())
@@ -201,33 +303,75 @@ impl BuildKit {
                 pending.lock_file = lock_file;
                 continue;
             }
-            match self.launch_staged(
-                &scratch,
-                &staged,
-                &pending.prepared.recipe,
-                &given,
-                &pending.targets,
-                &pending.platform,
-            ) {
-                Ok(child) => {
-                    return Ok(TryStarted::Building(Building {
-                        child: ChildGroup::new(child),
-                        scratch,
-                        recipe: staged.shown,
-                        output: BuildOutput::Registry {
-                            targets: Box::new(pending.targets),
-                            tag: staged.digest,
-                            logical_tag: pending.prepared.logical_tag,
-                        },
-                        _inflight_lock: Some(pending.lock_file),
-                    }));
-                }
-                Err(error) => return scratch.remove(Err(error)).map_err(WaitError::Failed),
-            }
+            return self.launch_pending(
+                scratch,
+                &staged.stage,
+                staged.digest,
+                staged.shown,
+                pending,
+            );
         }
         Err(WaitError::Failed(
             "build context files kept changing on disk while staging".to_owned(),
         ))
+    }
+
+    fn launch_pending(
+        &self,
+        scratch: Scratch,
+        stage: &std::path::Path,
+        digest: crate::registry::Tag,
+        shown: String,
+        pending: PendingBuild,
+    ) -> Result<TryStarted, WaitError> {
+        let given = pending.prepared.given_built(&pending.contexts);
+        let (output_spec, helpers, prefer_local, output) = match pending.target {
+            ExportTarget::Containerd(_) => {
+                let name = local_image_name(&pending.prepared.repository, &digest);
+                let spec = local_output_spec(&name);
+                (
+                    spec,
+                    BTreeMap::new(),
+                    true,
+                    BuildOutput::Containerd {
+                        name,
+                        logical_tag: pending.prepared.logical_tag,
+                    },
+                )
+            }
+            ExportTarget::Registry(targets) => {
+                let spec = registry_output_spec(&targets, &digest);
+                let helpers = collect_helpers(&targets, &given);
+                (
+                    spec,
+                    helpers,
+                    false,
+                    BuildOutput::Registry {
+                        targets: Box::new(targets),
+                        tag: digest,
+                        logical_tag: pending.prepared.logical_tag,
+                    },
+                )
+            }
+        };
+        let launch = super::LaunchSpec {
+            recipe: &pending.prepared.recipe,
+            given: &given,
+            output_spec: &output_spec,
+            helpers: &helpers,
+            prefer_local,
+            platform: &pending.platform,
+        };
+        match self.launch_staged(&scratch, stage, &launch) {
+            Ok(child) => Ok(TryStarted::Building(Building {
+                child: ChildGroup::new(child),
+                scratch,
+                recipe: shown,
+                output,
+                _inflight_lock: Some(pending.lock_file),
+            })),
+            Err(error) => scratch.remove(Err(error)).map_err(WaitError::Failed),
+        }
     }
 
     fn inflight_dir(&self) -> PathBuf {
@@ -256,8 +400,50 @@ impl BuildKit {
     }
 }
 
+fn lookup_containerd(
+    containerd: &containerd::Client,
+    name: &str,
+    logical_tag: &str,
+) -> Result<Option<Built>, String> {
+    let Some(info) = containerd.get_image(name)? else {
+        return Ok(None);
+    };
+    let image = Image::try_from(info.digest)?;
+    Ok(Some(Built::local(
+        image,
+        logical_tag.to_owned(),
+        name.to_owned(),
+    )))
+}
+
+fn probe_pending_target(
+    pending: &PendingBuild,
+    hold: &mut dyn Hold,
+) -> Result<Option<Built>, String> {
+    // Re-check targets under the lock so a build that waited on an identical in-flight
+    // build hits the cache with zero staging or BuildKit work.
+    match &pending.target {
+        ExportTarget::Containerd(containerd) => {
+            let name = local_image_name(&pending.prepared.repository, pending.prepared.digest());
+            hold.hold(&name)?;
+            lookup_containerd(containerd, &name, pending.prepared.tag())
+        }
+        ExportTarget::Registry(targets) => {
+            let Some(found) = lookup_registry_targets(targets, pending.prepared.digest())? else {
+                return Ok(None);
+            };
+            Ok(Some(Built::in_registry(
+                found,
+                pending.prepared.tag().to_owned(),
+                targets.primary(),
+            )))
+        }
+    }
+}
+
 fn require_platform(prepared: &PreparedBuild) -> Result<&Platform, String> {
-    prepared.platform.as_ref().ok_or_else(|| {
-        "BuildKit registry builds require a target platform in `PreparedBuild`".to_owned()
-    })
+    prepared
+        .platform
+        .as_ref()
+        .ok_or_else(|| "BuildKit builds require a target platform in `PreparedBuild`".to_owned())
 }

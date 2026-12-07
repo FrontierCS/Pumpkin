@@ -2,7 +2,7 @@
 
 The runner holds an asset at `/opt/model`: two license files of ripgrep on GitHub, at a pinned
 revision. The final call checks it in two leases, each in a fresh sandbox. The task needs a
-provider whose classes hold assets, as Docker's and Modal's do.
+provider whose classes hold assets, as containerd's and Modal's do.
 """
 
 load("//assets/final.star", "final_call")

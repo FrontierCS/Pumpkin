@@ -63,12 +63,12 @@ pub fn assert_snapshot(guide: &str, name: &str, actual: &str) {
     compare(guide, name, actual, "");
 }
 
-/// Compares and updates as [`assert_snapshot`] does, for a test that needs a Docker engine. Only
-/// the command that a failure suggests differs: it adds `--docker`, which runs the ignored tests
-/// that need Docker.
+/// Compares and updates as [`assert_snapshot`] does, for a test that needs containerd and BuildKit.
+/// Only the command that a failure suggests differs: it adds `--containerd`, which runs the ignored
+/// live tests.
 #[track_caller]
-pub fn assert_docker_snapshot(guide: &str, name: &str, actual: &str) {
-    compare(guide, name, actual, " --docker");
+pub fn assert_containerd_snapshot(guide: &str, name: &str, actual: &str) {
+    compare(guide, name, actual, " --containerd");
 }
 
 #[track_caller]

@@ -48,7 +48,7 @@ An isolated set of processes in a [sandbox](#sandbox), started from an [image](#
 
 ### Controller
 
-A [team](#team)'s shared computer, an EC2 instance or a Docker container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
+A [team](#team)'s shared computer, an EC2 instance or a privileged container, that runs its members' [runs](#run) ([the controller](providers.md#the-controller)).
 
 ### Decision core
 
@@ -60,7 +60,7 @@ The process responsible for one [run](#run). It feeds events to the [decision co
 
 ### Engine
 
-The Docker daemon on the [driver](#driver)'s [machine](#machine), where Pumpkin builds [images](#image).
+The BuildKit daemon—and, for local runs, containerd—on the [driver](#driver)'s [machine](#machine).
 
 ### Entry file
 
@@ -100,11 +100,11 @@ The [agent](#agent) or [target](#target) call entitled to a [lease](#lease).
 
 ### Host
 
-The side of a [session](#session) outside the sandbox, where the [driver](#driver) runs. In the [Docker deployment](../deploy/docker/README.md), also the computer that runs the controller's container.
+The side of a [session](#session) outside the sandbox, where the [driver](#driver) runs. In the [containerd deployment](../deploy/containerd/README.md), also the computer that runs the controller's container.
 
 ### Image
 
-A packaged Docker filesystem built from a [recipe](#recipe) on the [engine](#engine).
+A packaged OCI container filesystem built from a [recipe](#recipe) by BuildKit.
 
 ### Instance
 
@@ -192,7 +192,7 @@ Choosing for each [role](#role) the [provider](#provider) and the smallest [clas
 
 ### Provider
 
-Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are Docker, EC2, and Modal ([providers](providers.md)).
+Pumpkin's interface to a platform that creates, lists, and deletes [sandboxes](#sandbox). The providers are containerd, EC2, and Modal ([providers](providers.md)).
 
 ### Prune
 
@@ -208,7 +208,7 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 ### Recipe
 
-A Dockerfile for an [image](#image). `pumpkin check` refuses one that makes Docker fetch anything not pinned by digest, checksum, or commit, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
+A Dockerfile for an [image](#image). `pumpkin check` refuses one that makes BuildKit fetch anything not pinned by digest, checksum, or commit, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
 
 ### Relay
 

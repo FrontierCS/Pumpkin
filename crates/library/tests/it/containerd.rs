@@ -1,8 +1,8 @@
-//! A harness's layer, built by a real Docker engine onto a pinned `busybox`, as the library's
-//! `image()` builds it, with the agent's image as the named context `base`: where the image holds
-//! the harness, the modes of its files, that the harness runs, and that the layer is the same on
-//! another base. The build fetches the pinned files and the base, and needs Docker, so the tests
-//! are ignored.
+//! A harness's layer, built by BuildKit onto a pinned `busybox`, as the library's `image()`
+//! builds it, with the agent's image as the named context `base`: where the image holds the
+//! harness, the modes of its files, that the harness runs, and that the layer is the same on
+//! another base. The build fetches the pinned files and the base, and needs containerd and
+//! BuildKit, so the tests are ignored.
 
 #![expect(
     clippy::print_stderr,
@@ -10,48 +10,44 @@
 )]
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use expect_test::{Expect, expect};
-use test_support::{BUSYBOX, docker};
+use test_support::{BUSYBOX, containerd_namespace, containerd_socket, ctr};
 
 use super::file;
 
-/// The label that marks the test's containers in the engine.
+/// The label that marks the test's containers in containerd.
 const LABEL: &str = "pumpkin.test=library";
 
-/// An image tag that is removed when it is dropped, and so the image, which no other tag names:
-/// the tag holds this process's ID, and the image's files the library's, so that no other
-/// process holds the same image under a tag of its own.
+static NEXT_CONTAINER: AtomicU64 = AtomicU64::new(0);
+
+/// An image name that is removed from containerd when it is dropped: the name holds this process's
+/// ID, and the image's files the library's, so that no other process holds the same image under
+/// that name.
 struct Tagged(String);
 
 impl Drop for Tagged {
     fn drop(&mut self) {
-        let removed = docker().args(["image", "rm", &self.0]).output();
+        let removed = ctr().args(["images", "rm", &self.0]).output();
         if !removed.is_ok_and(|removed| removed.status.success()) {
-            eprintln!("the test's image tag {} can't be removed", self.0);
+            eprintln!("the test's image {} can't be removed", self.0);
         }
     }
 }
 
-/// Builds `dockerfile` into an image tagged `tag`, in `context`, a directory, or in none, given
+/// Builds `dockerfile` into an image named `tag`, in `context`, a directory, or in none, given
 /// `contexts`, each a named context's name and an image reference.
 fn build(dockerfile: &str, context: Option<&Path>, contexts: &[(&str, &str)], tag: &str) -> Tagged {
     test_support::build(dockerfile, context, contexts, tag);
     Tagged(tag.to_owned())
 }
 
-/// The diff IDs of the layers of the image tagged `image`.
+/// The diff IDs of the layers of the image `image` in containerd.
 fn layers(image: &Tagged) -> Vec<String> {
-    let inspect = [
-        "image",
-        "inspect",
-        "--format",
-        "{{json .RootFS.Layers}}",
-        &image.0,
-    ];
-    let output = docker().args(inspect).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    serde_json::from_slice(&output.stdout).unwrap()
+    let client =
+        containerd::Client::connect(&containerd_socket(), &containerd_namespace()).unwrap();
+    client.get_image(&image.0).unwrap().unwrap().diff_ids
 }
 
 /// Builds the library's `recipe` onto `BUSYBOX`, given each of `named`, a named context's name
@@ -59,7 +55,12 @@ fn layers(image: &Tagged) -> Vec<String> {
 /// compares with `expect` what it prints, and whether the recipe adds the same layers onto
 /// another base.
 fn check(recipe: &str, named: &[(&str, &str)], script: &str, expect: &Expect) {
-    let tag = |name: &str| format!("pumpkin-tests/library-{}:{name}", std::process::id());
+    let tag = |name: &str| {
+        format!(
+            "pumpkin.invalid/pumpkin-tests/library-{}:{name}",
+            std::process::id()
+        )
+    };
     // Each recipe in its directory of the library, as `image()` builds it.
     let built = |recipe: &str, contexts: &[(&str, &str)], name: &str| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
@@ -69,18 +70,24 @@ fn check(recipe: &str, named: &[(&str, &str)], script: &str, expect: &Expect) {
     let named: Vec<(&str, Tagged)> = (named.iter())
         .map(|(name, recipe)| (*name, built(recipe, &[], name)))
         .collect();
-    // The build of `recipe` onto `base`, an image's tag, tagged `name`.
+    // The build of `recipe` onto `base`, an image's name, tagged `name`.
     let layered = |base: &str, name: &str| {
         let mut contexts = vec![("base", base)];
         contexts.extend(named.iter().map(|(name, image)| (*name, image.0.as_str())));
         built(recipe, &contexts, name)
     };
     let image = layered(BUSYBOX, "layer");
-    // With no network, which a harness's files need none of.
-    let run = ["run", "--rm", "--network=none", "--label", LABEL];
-    let mut docker = docker();
-    let output = docker.args(run).arg(&image.0).args(["sh", "-c", script]);
-    let output = output.output().unwrap();
+    let container_id = format!(
+        "pumpkin-library-{}-{}",
+        std::process::id(),
+        NEXT_CONTAINER.fetch_add(1, Ordering::Relaxed)
+    );
+    // With no host network, which a harness's files need none of.
+    let output = ctr()
+        .args(["run", "--rm", "--label", LABEL, &image.0, &container_id])
+        .args(["sh", "-c", script])
+        .output()
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
     let other = build(
         "FROM base\nRUN mkdir /other\n",
@@ -103,7 +110,7 @@ fn check(recipe: &str, named: &[(&str, &str)], script: &str, expect: &Expect) {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn agy_layer() {
     // agy writes its state below its home as it starts.
     let script = "cd /harness/agy-1.5.16 && find . | sort | xargs stat -c '%A %u:%g %n' \
@@ -129,7 +136,7 @@ fn agy_layer() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn codex_layer() {
     let script = "cd /harness/codex-0.172.0 && find . | sort | xargs stat -c '%A %u:%g %n' \
                   && ./bin/codex --version";
@@ -151,7 +158,7 @@ fn codex_layer() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn claude_code_layer() {
     // The libraries the loader finds for `claude`, without their tabs and their addresses, which
     // differ from run to run; `claude` run as the library's `argv` runs it; and `claude` run again
@@ -201,7 +208,7 @@ const NODE_RUNS: &str = "./node-24.14.0/lib/ld-linux-x86-64.so.2 --list ./node-2
                          .execFileSync(process.execPath, [\"-p\", \"`${process.execPath} ${process.version}`\"]))'";
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn zcode_layer() {
     // What `NODE_RUNS` prints, and ZCode run as the library's `argv` runs it.
     let script = format!(
@@ -247,7 +254,7 @@ fn zcode_layer() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn qwen_code_layer() {
     // The package's thousand files, by the count of those not root's or writable; `node` started
     // as itself, and starting itself again as a child, as a harness's worker starts; Qwen Code run
@@ -278,7 +285,7 @@ fn qwen_code_layer() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn pi_layer() {
     // Pi's directory and the packages', by the count of the files below that are not root's or
     // are writable, links aside; what `NODE_RUNS` prints; and Pi run as the library's `argv` runs
@@ -299,6 +306,13 @@ fn pi_layer() {
             dr-xr-xr-x 0:0 ./node-24.14.0
             -r--r--r-- 0:0 ./node-24.14.0/LICENSE
             dr-xr-xr-x 0:0 ./node-24.14.0/lib
+            -r-xr-xr-x 0:0 ./node-24.14.0/lib/ld-linux-x86-64.so.2
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libc.so.6
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libdl.so.2
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libgcc_s.so.1
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libm.so.6
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libpthread.so.0
+            -r--r--r-- 0:0 ./node-24.14.0/lib/libstdc++.so.6
             -r-xr-xr-x 0:0 ./node-24.14.0/node
             dr-xr-xr-x 0:0 ./pi-1.2.0
             dr-xr-xr-x 0:0 ./pi-1.2.0/node_modules

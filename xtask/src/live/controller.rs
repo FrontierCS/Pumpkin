@@ -63,16 +63,16 @@ pub(crate) fn controller(lost: bool) -> Result<()> {
             .map_err(|error| format!("removing {} failed: {error}", scratch.display()))?;
     }
     let deploy = scratch.join("deploy");
-    for dir in ["docker", "controller"] {
+    for dir in ["containerd", "controller"] {
         copy_tree(&root().join("deploy").join(dir), &deploy.join(dir))?;
     }
     let compose = Compose {
         project: project(),
-        dir: deploy.join("docker"),
+        dir: deploy.join("containerd"),
         port: free_port()?,
     };
     compose.down()?;
-    eprintln!("xtask: making a controller on Docker with Pumpkin at {commit}");
+    eprintln!("xtask: making a controller on containerd with Pumpkin at {commit}");
     let ran = made(&compose, &scratch).and_then(|()| {
         let client = Client::join(&compose, &repo, &scratch, FIRST, &[])?;
         if lost {
@@ -103,24 +103,27 @@ struct Compose {
 
 impl Compose {
     fn command(&self, args: &[&str]) -> Command {
-        let mut docker = process::command("docker", Environment::Inherited);
-        docker
+        let mut nerdctl = process::command("nerdctl", Environment::Inherited);
+        nerdctl
             .args(["compose", "--project-name", &self.project])
             .args(args)
             .current_dir(&self.dir)
             .env("PUMPKIN_PORT", format!("127.0.0.1:{}", self.port));
-        docker
+        nerdctl
     }
 
     fn run(&self, args: &[&str], bound: Duration) -> Result<String> {
         let how = Run::new(Bound::Within(bound), Echo::Line).stderr(Stream::Inherited);
-        let how = how.named("docker compose");
+        let how = how.named("nerdctl compose");
         let output = ran(&mut self.command(args), how)?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn exec(&self, args: &[&str]) -> Result<String> {
-        self.run(&[&["exec", "-T", SERVICE], args].concat(), STEP_TIMEOUT)
+        self.run(
+            &[&["exec", "--no-TTY", SERVICE], args].concat(),
+            STEP_TIMEOUT,
+        )
     }
 
     fn down(&self) -> Result<()> {
@@ -128,13 +131,13 @@ impl Compose {
         self.run(&args, STEP_TIMEOUT)?;
         // Remove the image separately because it was built outside Compose.
         let image = format!("{}-{SERVICE}", self.project);
-        let mut listed = process::command("docker", Environment::Inherited);
+        let mut listed = process::command("nerdctl", Environment::Inherited);
         listed.args(["image", "ls", "--quiet", &image]);
         let how = || Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent);
         if ran(&mut listed, how())?.stdout.is_empty() {
             return Ok(());
         }
-        let mut removed = process::command("docker", Environment::Inherited);
+        let mut removed = process::command("nerdctl", Environment::Inherited);
         removed.args(["image", "rm", &image]);
         ran(&mut removed, how()).map(drop)
     }
@@ -143,7 +146,7 @@ impl Compose {
         let by = Deadline::after(BOOT_TIMEOUT);
         let state = loop {
             let how = Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent);
-            let mut running = self.command(&["exec", "-T", SERVICE]);
+            let mut running = self.command(&["exec", "--no-TTY", SERVICE]);
             running.args(["systemctl", "is-system-running", "--wait"]);
             let state = process::run(&mut running, how);
             let shown = match &state {
@@ -194,16 +197,16 @@ fn made(compose: &Compose, scratch: &Path) -> Result<()> {
     let install = scratch.join("install");
     crate::build(Some(install.clone()), MUSL)?;
     let controller = compose.dir.with_file_name("controller");
-    let mut build = process::command("docker", Environment::Inherited);
+    let mut build = process::command("nerdctl", Environment::Inherited);
     build
-        .args(["buildx", "build", "--load", "--tag"])
+        .args(["build", "--tag"])
         .arg(format!("{}-{SERVICE}", compose.project))
         .arg("--build-context")
         .arg(format!("pumpkin={}", install.display()))
         .arg("--build-context")
         .arg(format!("controller={}", controller.display()))
         .arg(&compose.dir);
-    ran(&mut build, step(BUILD_TIMEOUT).named("docker buildx build"))?;
+    ran(&mut build, step(BUILD_TIMEOUT).named("nerdctl build"))?;
     compose.run(&["up", "--detach", "--no-build"], STEP_TIMEOUT)?;
     compose.booted()
 }
@@ -403,7 +406,7 @@ fn smoke(compose: &Compose, client: &Client) -> Result<()> {
     Err(failed.join("; ").into())
 }
 
-/// Allows time for source upload, job startup and Docker placement before expecting a refusal.
+/// Allows time for source upload, job startup and containerd placement before expecting a refusal.
 const REFUSED_BY: Duration = Duration::from_secs(30);
 
 fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
@@ -427,7 +430,7 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
         ),
         ("pair", needing(2, cpus / 2 + 1), "need more whole cores"),
     ];
-    let images = || compose.exec(&["docker", "image", "ls", "--all", "--quiet"]);
+    let images = || compose.exec(&["ctr", "--namespace", "pumpkin", "images", "ls", "--quiet"]);
     let before = images()?;
     let mut failed = Vec::new();
     for (name, task, refusal) in probes {
@@ -520,7 +523,15 @@ fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
 }
 
 fn left(compose: &Compose, id: &str) -> Result<Vec<String>> {
-    let filter = format!("label=pumpkin.run={id}");
-    let listed = compose.exec(&["docker", "ps", "--all", "--quiet", "--filter", &filter])?;
+    let filter = format!("labels.\"pumpkin.run\"=={id}");
+    let listed = compose.exec(&[
+        "ctr",
+        "--namespace",
+        "pumpkin",
+        "containers",
+        "ls",
+        "--quiet",
+        &filter,
+    ])?;
     Ok(listed.lines().map(str::to_owned).collect())
 }

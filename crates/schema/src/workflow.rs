@@ -377,6 +377,12 @@ impl MemoryBytes {
     }
 }
 
+impl From<MemoryBytes> for NonZeroU64 {
+    fn from(bytes: MemoryBytes) -> Self {
+        bytes.0
+    }
+}
+
 impl TryFrom<NonZeroU64> for MemoryBytes {
     type Error = String;
 

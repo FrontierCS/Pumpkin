@@ -30,9 +30,9 @@
 </tspan>
     <tspan x="10px" y="100px"><tspan>check which classes fit and whether a role placed on EC2 has a private gateway address. This needs</tspan>
 </tspan>
-    <tspan x="10px" y="118px"><tspan>neither Docker nor the network. `run` checks the Docker host's capacity and CPU flags. Success</tspan>
+    <tspan x="10px" y="118px"><tspan>neither containerd nor the network. `run` checks the containerd host's capacity and CPU flags.</tspan>
 </tspan>
-    <tspan x="10px" y="136px"><tspan>prints nothing.</tspan>
+    <tspan x="10px" y="136px"><tspan>Success prints nothing.</tspan>
 </tspan>
     <tspan x="10px" y="154px">
 </tspan>

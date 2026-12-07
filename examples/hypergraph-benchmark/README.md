@@ -12,7 +12,7 @@ You need:
 - providers with room for the sandboxes below;
 - `python3` and the `zstd` command, to run the checker, `verify.py`.
 
-During work, the five agents need 8 vCPUs and 32 GiB each at once. Each agent's training call adds a runner of 8 vCPUs and 4 GiB while it runs. A local Docker engine reserves whole cores for all of the run's sandboxes at the start and refuses the run on a machine with fewer cores than they need. So run it on providers whose classes fit an 8-vCPU, 32 GiB sandbox, such as EC2's.
+During work, the five agents need 8 vCPUs and 32 GiB each at once. Each agent's training call adds a runner of 8 vCPUs and 4 GiB while it runs. A local containerd provider reserves whole cores for all of the run's sandboxes at the start and refuses the run on a machine with fewer cores than they need. So run it on providers whose classes fit an 8-vCPU, 32 GiB sandbox, such as EC2's.
 
 | Workflow setting                                    | Value                                                      |
 | --------------------------------------------------- | ---------------------------------------------------------- |

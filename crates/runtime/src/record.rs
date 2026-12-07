@@ -142,7 +142,7 @@ fn write_build(
 /// Only the holder writes the record, and drops the lock after its last write, `outcome.json`: so a
 /// record with one has ended, one whose lock is held is live, and one whose lock is free without
 /// one is lost, which only [`Record::reap`] writes then. The lock goes with the process, however it
-/// ends, and `docker` children don't inherit it, as `File`s are close-on-exec.
+/// ends, and child processes don't inherit it, as `File`s are close-on-exec.
 #[derive(Debug)]
 pub(super) struct Lock {
     _file: File,

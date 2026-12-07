@@ -420,7 +420,7 @@ fn release_cached_commit() {
 }
 
 #[test]
-#[ignore = "runs the installed pumpkin in an empty image: run cargo xtask live docker"]
+#[ignore = "runs the installed pumpkin in an empty image: run cargo xtask live containerd"]
 fn build_root() {
     let held = TestDir::new();
     let root = held.path();
@@ -453,9 +453,20 @@ fn build_root() {
          COPY bin/pumpkin-admin /pumpkin-admin\nRUN [\"/pumpkin-admin\", \"--version\"]\n",
     )
     .unwrap();
-    let built = test_support::docker()
-        .args(["build", "--output=type=cacheonly"])
-        .arg(root)
+    let built = process::command("buildctl", Environment::Inherited)
+        .args([
+            "--addr",
+            &test_support::buildkit_host(),
+            "build",
+            "--frontend",
+            "dockerfile.v0",
+            "--local",
+            &format!("context={}", root.display()),
+            "--local",
+            &format!("dockerfile={}", root.display()),
+            "--output",
+            "type=cacheonly",
+        ])
         .output()
         .unwrap();
     assert!(

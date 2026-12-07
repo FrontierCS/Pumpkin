@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write as _};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -1269,7 +1270,7 @@ fn unclaimed() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn wait_at_a_full_control_socket() {
     let dir = TestDir::new();
     let socket = dir.path().join("socket");
@@ -1278,14 +1279,24 @@ fn wait_at_a_full_control_socket() {
     // Linux lets one connection through a backlog of zero. The next waits for an accept.
     let _queued = UnixStream::connect(&socket).unwrap();
     let binary = test_support::sandboxd();
-    // Quiet, so that `docker` writes nothing to stderr as it pulls an image the engine lacks.
-    let output = test_support::docker()
-        .args(["run", "--quiet", "--rm", "--network", "none", "--volume"])
-        .arg(format!("{}:/pumpkin/sandboxctl:ro", dir.path().display()))
-        .arg("--volume")
-        .arg(format!("{}:/sandboxctl:ro", binary.display()))
+    ensure_busybox();
+    let container = format!("sandboxd-{}-full-socket", std::process::id());
+    let output = test_support::ctr()
         .args([
-            test_support::BUSYBOX,
+            "run",
+            "--rm",
+            "--mount",
+            &format!(
+                "type=bind,src={},dst=/pumpkin/sandboxctl,options=rbind:ro",
+                dir.path().display()
+            ),
+            "--mount",
+            &format!(
+                "type=bind,src={},dst=/sandboxctl,options=rbind:ro",
+                binary.display()
+            ),
+            test_support::BUSYBOX_IMAGE,
+            &container,
             "timeout",
             "5",
             "/sandboxctl",
@@ -1600,8 +1611,9 @@ fn ended(mut sandboxd: Child) -> String {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn as_root_with_user() {
+    ensure_busybox();
     let scratch = TestDir::new();
     let root = scratch.path();
     let sockets = Sockets::create(root.join("sockets")).unwrap();
@@ -1619,10 +1631,7 @@ fn as_root_with_user() {
     let mut lines = as_user(&mut session, &arrivals, &root.join("collected"), script);
     lines.extend(left_behind(&mut session, &arrivals, &container));
     drop(session);
-    // Gone already, once the session ended, which is as good as removed.
-    let _ = (test_support::docker())
-        .args(["rm", "--force", &container])
-        .output();
+    remove_container(&container);
     expect![[r#"
         exited: Code(0)
         /pumpkin: 1234:1235 755
@@ -1637,38 +1646,65 @@ fn as_root_with_user() {
         nsenter: setuid: Operation not permitted
         root refused
         left behind: Code(3)
-        before freezing: /sbin/docker-init -- /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s, /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s, sleep 600, sleep 600
-        after freezing: /sbin/docker-init -- /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s, /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s"#]]
+        before freezing: /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s, sleep 600, sleep 600
+        after freezing: /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s"#]]
     .assert_eq(&lines.join("\n"));
     drop(sockets);
 }
 
+fn ensure_busybox() {
+    let pulled = test_support::ctr()
+        .args([
+            "images",
+            "pull",
+            "--platform",
+            "linux/amd64",
+            "--snapshotter",
+            containerd::SNAPSHOTTER,
+            test_support::BUSYBOX_IMAGE,
+        ])
+        .output()
+        .unwrap();
+    assert!(pulled.status.success(), "{pulled:?}");
+}
+
+fn remove_container(container: &str) {
+    let client = containerd::Client::connect(
+        &test_support::containerd_socket(),
+        &test_support::containerd_namespace(),
+    )
+    .unwrap();
+    let _ = client.kill_and_remove(container);
+}
+
 fn start_as_root(dir: &Path, container: &str, user: &str) {
-    let mount =
-        |host: &Path, at: &str| format!("--mount=type=bind,source={},target={at}", host.display());
+    let mount = |host: &Path, at: &str| {
+        format!(
+            "--mount=type=bind,src={},dst={at},options=rbind:ro",
+            host.display()
+        )
+    };
     let options = [
-        "--network=none".to_owned(),
-        "--user=0:0".to_owned(),
-        format!("--name={container}"),
+        "--null-io".to_owned(),
         mount(dir, "/.pumpkin/gateway"),
         mount(&test_support::sandboxd(), "/.pumpkin/sandboxd"),
     ];
     let socket = format!("/.pumpkin/gateway/{SOCKET_NAME}");
     let command = ["/.pumpkin/sandboxd", "--user", user, &socket];
-    start(&options.each_ref().map(String::as_str), &command);
+    start(container, &options.each_ref().map(String::as_str), &command);
 }
 
-/// Starts a container of `BUSYBOX` that runs `command`, with `options` of `docker run`'s.
-fn start(options: &[&str], command: &[&str]) {
-    let mut docker = test_support::docker();
-    docker.args(["run", "--detach", "--rm", "--init"]);
-    docker
-        .args(options)
-        .arg(test_support::BUSYBOX)
+/// Starts a detached container of `BUSYBOX_IMAGE` named `container` that runs `command`, with
+/// `options` of `ctr run`'s.
+fn start(container: &str, options: &[&str], command: &[&str]) {
+    let mut ctr = test_support::ctr();
+    ctr.args(["run", "--detach"]);
+    ctr.args(options)
+        .arg(test_support::BUSYBOX_IMAGE)
+        .arg(container)
         .args(command);
-    // Not the container's id, which `docker run --detach` prints.
-    let started = docker.stdout(Stdio::null()).status().unwrap().success();
-    assert!(started, "the container was to start");
+    let started = ctr.stdout(Stdio::null()).status().unwrap().success();
+    assert!(started, "the container {container} was to start");
 }
 
 /// Runs `script` over `session`, in a container whose `sandboxd` became a user, and returns its
@@ -1713,8 +1749,7 @@ fn left_behind(
     // The script exits without waiting for its sleeps, which may not run yet: until then, each
     // shows as the command that starts it.
     let sandboxd = format!("/.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/{SOCKET_NAME}");
-    let init = format!("/sbin/docker-init -- {sandboxd}");
-    let running = [init.as_str(), &sandboxd, "sleep 600", "sleep 600"].join(", ");
+    let running = [sandboxd.as_str(), "sleep 600", "sleep 600"].join(", ");
     let before = contained(container, |listed| listed == running);
     session.freeze(hung()).unwrap();
     // Freezing returns once the processes it kills are gone.
@@ -1748,15 +1783,28 @@ fn sh_as_user(session: &mut Session, arrivals: &Receiver<Arrival>, script: &str)
 
 fn contained(container: &str, done: impl Fn(&str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seq = 0u64;
     loop {
-        let top = test_support::docker()
-            .args(["top", container, "-o", "pid,args"])
+        seq += 1;
+        let exec_id = format!("ps-{seq}");
+        let top = test_support::ctr()
+            .args([
+                "tasks",
+                "exec",
+                "--exec-id",
+                &exec_id,
+                container,
+                "ps",
+                "-o",
+                "pid,args",
+            ])
             .output()
             .unwrap();
         let top = String::from_utf8(top.stdout).unwrap();
-        let commands = top.lines().skip(1).map(|line| {
-            let (_pid, command) = line.trim_start().split_once(' ').unwrap();
-            command.trim_start().to_owned()
+        let commands = top.lines().skip(1).filter_map(|line| {
+            let (_pid, command) = line.trim_start().split_once(' ')?;
+            let command = command.trim_start();
+            (command != "ps -o pid,args").then(|| command.to_owned())
         });
         let listed = commands.collect::<Vec<_>>().join(", ");
         if done(&listed) || Instant::now() >= deadline {
@@ -1766,33 +1814,42 @@ fn contained(container: &str, done: impl Fn(&str) -> bool) -> String {
     }
 }
 
-// Containers on a Docker network of their own, which resolves names as a sandbox's network does.
-// The gateway meets the companion through the relay in `main`.
+// Containers sharing loopback with a custom `/etc/hosts` that resolves each peer's name to a
+// distinct 127.0.0.x address. The gateway meets the companion through the relay in `main`.
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn relays_to_a_companion() {
+    ensure_busybox();
     let scratch = TestDir::new();
-    let net = Network::create();
+    let net = Network::create(scratch.path());
     let dialer = Dialer::new(test_support::edge::client());
     let (Listening { grant }, main) = dialer.issue().unwrap();
     let (relayed, behind) = dialer.relayed(&companion()).unwrap();
     let by = unix_seconds(3600);
     // A container that takes a connection, reads nothing of it and never ends it.
-    let deaf = ["nc", "-l", "-p", "7434", "-e", "sleep", "3600"];
-    net.start("deaf", &["--network-alias=deaf"], &deaf);
-    net.listening("deaf");
-    let relaying = ["--relay", "0.0.0.0:7435", "--relayed", COMPANION];
+    let deaf = [
+        "nc",
+        "-l",
+        "-s",
+        "127.0.0.4",
+        "-p",
+        "7434",
+        "-e",
+        "sleep",
+        "3600",
+    ];
+    net.start("deaf", &[], &[], &deaf);
+    Network::listening("127.0.0.4:7434");
+    let relaying = ["--relay", "127.0.0.2:7435", "--relayed", COMPANION];
     let unreached = ["--relayed", "ghost", "--relayed", "deaf"];
-    let publish = ["--publish=127.0.0.1::7434", "--publish=127.0.0.1::7435"];
     let main_given = [(SANDBOXD_GRANT, grant.digits())];
     let relaying: Vec<&str> = relaying.into_iter().chain(unreached).collect();
-    net.run("main", (&publish, &main_given), &by, &relaying);
-    let alias = [format!("--network-alias={COMPANION}")];
-    let alias = alias.each_ref().map(String::as_str);
-    net.run(COMPANION, (&alias, &given(&relayed)), &by, &["--tls"]);
+    net.run("main", "127.0.0.2", &main_given, &by, &relaying);
+    net.run(COMPANION, "127.0.0.3", &given(&relayed), &by, &["--tls"]);
     // So that the relay's first connection reaches the companion, and it tells of none refused.
-    net.listening(COMPANION);
-    let (listens, relay) = (net.published("main", 7434), net.published("main", 7435));
+    Network::listening("127.0.0.3:7434");
+    let listens: SocketAddr = "127.0.0.2:7434".parse().unwrap();
+    let relay: SocketAddr = "127.0.0.2:7435".parse().unwrap();
     let (mut within, exits) = met(behind, relay);
     let script = r#"echo "in $(hostname), with key ${SANDBOXD_TLS_KEY-unset}""#;
     let collected = scratch.path().join("companion");
@@ -1805,22 +1862,7 @@ fn relays_to_a_companion() {
         &collected,
         "echo in $(hostname)",
     ));
-    let again = routed(relay, format!("{COMPANION}\n").as_bytes(), &mut Vec::new());
-    lines.push(format!("a second connection to the companion: {again}"));
-    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
-    lines.push(format!("to a companion that nothing resolves: {ghost}"));
-    let deaf = routed(relay, b"deaf\n", &mut Vec::new());
-    lines.push(format!("ended, to one that never ends its own way: {deaf}"));
-    // The one wait on the real clock, for the 15 s that the relay gives a route.
-    let mut silent = TcpStream::connect(relay).unwrap();
-    silent.set_read_timeout(Some(HUNG)).unwrap();
-    let closed = silent.read(&mut [0]).map_err(|error| error.kind());
-    lines.push(format!("a connection that says no route: {closed:?}"));
-    // Its first connection's thread has long finished, so nothing of it is in flight.
-    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
-    lines.push(format!(
-        "to the companion that nothing resolves, again: {ghost}"
-    ));
+    lines.extend(probe_relay_refusals(relay));
     let still = sh_as_user(&mut within, &exits, "true");
     lines.push(format!("the companion's session, after them: {still:?}"));
     lines.extend(net.told("main"));
@@ -1846,6 +1888,28 @@ fn relays_to_a_companion() {
         the companion's container, once its session ended: gone"#]].assert_eq(&lines.join("\n"));
 }
 
+/// Exercises the relay's refusal paths while a session to `COMPANION` is open.
+fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
+    let mut lines = Vec::new();
+    let again = routed(relay, format!("{COMPANION}\n").as_bytes(), &mut Vec::new());
+    lines.push(format!("a second connection to the companion: {again}"));
+    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
+    lines.push(format!("to a companion that nothing resolves: {ghost}"));
+    let deaf = routed(relay, b"deaf\n", &mut Vec::new());
+    lines.push(format!("ended, to one that never ends its own way: {deaf}"));
+    // The one wait on the real clock, for the 15 s that the relay gives a route.
+    let mut silent = TcpStream::connect(relay).unwrap();
+    silent.set_read_timeout(Some(HUNG)).unwrap();
+    let closed = silent.read(&mut [0]).map_err(|error| error.kind());
+    lines.push(format!("a connection that says no route: {closed:?}"));
+    // Its first connection's thread has long finished, so nothing of it is in flight.
+    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
+    lines.push(format!(
+        "to the companion that nothing resolves, again: {ghost}"
+    ));
+    lines
+}
+
 /// Meets the `sandboxd` that `unreached` was issued for, behind the stand-in edge in front of
 /// `at`.
 fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
@@ -1857,109 +1921,161 @@ fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     (accepted.unwrap(), arrivals)
 }
 
-/// A Docker network of the test's own, and the containers that the test runs on it. Dropping it
-/// removes them all.
+/// Loopback containers for the relay test, with a shared `/etc/hosts` and per-container logs.
+/// Dropping removes every container.
 struct Network {
-    network: String,
+    client: containerd::Client,
+    image: containerd::ImageInfo,
+    prefix: String,
+    hosts: PathBuf,
+    resolv: PathBuf,
+    logs: PathBuf,
 }
 
 impl Network {
-    fn create() -> Self {
-        let network = format!("sandboxd-{}-relays", std::process::id());
-        let created = (test_support::docker())
-            .args(["network", "create", &network])
-            .stdout(Stdio::null())
-            .status();
-        assert!(created.unwrap().success(), "the network was to be made");
-        Self { network }
+    fn create(dir: &Path) -> Self {
+        let client = containerd::Client::connect(
+            &test_support::containerd_socket(),
+            &test_support::containerd_namespace(),
+        )
+        .unwrap();
+        let image = client
+            .get_image(test_support::BUSYBOX_IMAGE)
+            .unwrap()
+            .unwrap();
+        let root = fs::canonicalize(dir).unwrap();
+        let prefix = format!("sandboxd-{}-relays", std::process::id());
+        let hosts = root.join("hosts");
+        fs::write(
+            &hosts,
+            format!("127.0.0.1 localhost\n127.0.0.2 main\n127.0.0.3 {COMPANION}\n127.0.0.4 deaf\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&hosts, fs::Permissions::from_mode(0o644)).unwrap();
+        let resolv = root.join("resolv.conf");
+        fs::write(&resolv, "nameserver 127.0.0.1\n").unwrap();
+        fs::set_permissions(&resolv, fs::Permissions::from_mode(0o644)).unwrap();
+        let logs = root.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        Self {
+            client,
+            image,
+            prefix,
+            hosts,
+            resolv,
+            logs,
+        }
     }
 
     fn container(&self, host: &str) -> String {
-        format!("{}-{host}", self.network)
+        format!("{}-{host}", self.prefix)
     }
 
-    /// Starts a container named for `host`, its host name, whose `sandboxd` listens until `by`
-    /// as a user, with `flags` more. `options` are `docker run`'s, and `sandboxd`'s environment.
-    fn run(&self, host: &str, options: (&[&str], &[(&str, String)]), by: &str, flags: &[&str]) {
-        let (options, given) = options;
-        let given = given
-            .iter()
-            .map(|(name, value)| format!("--env={name}={value}"));
-        let sandboxd = test_support::sandboxd();
-        let mount = format!(
-            "--mount=type=bind,source={},target=/.pumpkin/sandboxd",
-            sandboxd.display()
-        );
-        let options: Vec<String> = (options.iter().map(|option| (*option).to_owned()))
-            .chain(given)
-            .chain(["--user=0:0".to_owned(), mount])
-            .collect();
-        let options: Vec<&str> = options.iter().map(String::as_str).collect();
-        let at = format!("0.0.0.0:{LISTEN_PORT}");
+    fn log_path(&self, host: &str) -> PathBuf {
+        self.logs.join(format!("{host}.log"))
+    }
+
+    /// Starts a container named for `host`, listening on `ip:LISTEN_PORT` until `by`.
+    fn run(&self, host: &str, ip: &str, given: &[(&str, String)], by: &str, flags: &[&str]) {
+        let mount = containerd::BindMount {
+            source: test_support::sandboxd(),
+            destination: "/.pumpkin/sandboxd".to_owned(),
+            read_only: true,
+        };
+        let at = format!("{ip}:{LISTEN_PORT}");
         let listening = ["/.pumpkin/sandboxd", &at, "--listen", "--by", by];
-        let command: Vec<&str> = (listening.into_iter())
-            .chain(["--user", "1234:1235"])
-            .chain(flags.iter().copied())
-            .collect();
-        self.start(host, &options, &command);
+        let command: Vec<&str> = listening.into_iter().chain(flags.iter().copied()).collect();
+        self.start(host, given, &[mount], &command);
     }
 
-    /// Starts a container named for `host`, its host name, that runs `command`, with `options`
-    /// of `docker run`'s.
-    fn start(&self, host: &str, options: &[&str], command: &[&str]) {
-        let named = [
-            format!("--network={}", self.network),
-            format!("--name={}", self.container(host)),
-            format!("--hostname={host}"),
-        ];
-        let named = named.iter().map(String::as_str);
-        start(
-            &named.chain(options.iter().copied()).collect::<Vec<_>>(),
-            command,
+    /// Starts a container named for `host` with its own UTS hostname and log file.
+    fn start(
+        &self,
+        host: &str,
+        extra_env: &[(&str, String)],
+        extra_mounts: &[containerd::BindMount],
+        command: &[&str],
+    ) {
+        let mut env = self.image.env.clone();
+        if !env.iter().any(|entry| entry.starts_with("PATH=")) {
+            env.push(
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_owned(),
+            );
+        }
+        env.extend(
+            extra_env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
         );
+
+        let mut mounts = vec![
+            containerd::BindMount {
+                source: self.hosts.clone(),
+                destination: "/etc/hosts".to_owned(),
+                read_only: true,
+            },
+            containerd::BindMount {
+                source: self.resolv.clone(),
+                destination: "/etc/resolv.conf".to_owned(),
+                read_only: true,
+            },
+        ];
+        mounts.extend(extra_mounts.iter().cloned());
+
+        let spec = containerd::ContainerSpec {
+            confinement: containerd::Confinement {
+                uid: NonZeroU32::new(1234).unwrap(),
+                gid: NonZeroU32::new(1235).unwrap(),
+                cpu_millis: NonZeroU64::new(1000).unwrap(),
+                cpuset: None,
+                memory_bytes: NonZeroU64::new(256 << 20).unwrap(),
+                pids_limit: containerd::DEFAULT_PIDS_LIMIT,
+                network: containerd::NetworkMode::Namespace(PathBuf::from("/proc/self/ns/net")),
+            },
+            args: command.iter().map(|&arg| arg.to_owned()).collect(),
+            cwd: "/".to_owned(),
+            env,
+            mounts,
+            cgroups_path: None,
+            hostname: Some(host.to_owned()),
+        };
+
+        let config = containerd::RunConfig {
+            id: self.container(host),
+            image: self.image.name.clone(),
+            parent_chain_id: self.image.chain_id.clone(),
+            labels: BTreeMap::new(),
+            spec,
+            log_path: self.log_path(host),
+            timeout: Some(HUNG),
+        };
+        self.client.create_and_start(&config).unwrap();
     }
 
-    /// Returns once a socket listens at `LISTEN_PORT` in the container named for `host`.
-    fn listening(&self, host: &str) {
+    /// Returns once a TCP listener accepts connections at `addr`.
+    fn listening(addr: &str) {
+        let addr: SocketAddr = addr.parse().unwrap();
         let by = Deadline::after(HUNG);
         loop {
-            let listed = (test_support::docker())
-                .args(["exec", &self.container(host), "netstat", "-l", "-t", "-n"])
-                .output()
-                .unwrap();
-            let listed = String::from_utf8(listed.stdout).unwrap();
-            if listed.contains(&format!(":{LISTEN_PORT} ")) {
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
                 return;
             }
             assert!(
                 by.remaining().is_some(),
-                "nothing listens in the container named for {host}: it was to listen"
+                "nothing listens at {addr}: it was to listen"
             );
             thread::sleep(Duration::from_millis(10));
         }
     }
 
-    /// Where the engine publishes `port` of the container named for `host`, on the loopback.
-    fn published(&self, host: &str, port: u16) -> SocketAddr {
-        let listed = (test_support::docker())
-            .args(["port", &self.container(host), &format!("{port}/tcp")])
-            .output()
-            .unwrap();
-        let listed = String::from_utf8(listed.stdout).unwrap();
-        listed.trim().parse().unwrap()
-    }
-
-    /// Returns once the engine lists no container named for `host`, as it removes one whose
-    /// `sandboxd` has exited.
+    /// Returns once the container's task has stopped, as `sandboxd` exits when its session ends.
     fn gone(&self, host: &str) {
-        let name = format!("name=^{}$", self.container(host));
+        let id = self.container(host);
         let by = Deadline::after(HUNG);
         loop {
-            let listed = (test_support::docker())
-                .args(["ps", "--all", "--quiet", "--filter", &name])
-                .output()
-                .unwrap();
-            if listed.stdout.is_empty() {
+            let status = self.client.task_status(&id).unwrap();
+            let stopped = status.is_none_or(|s| matches!(s.state, containerd::TaskState::Stopped));
+            if stopped {
                 return;
             }
             assert!(
@@ -1973,11 +2089,7 @@ impl Network {
     /// What the relay in the container named for `host` told of, each peer's address and each
     /// reason of the resolver's masked.
     fn told(&self, host: &str) -> Vec<String> {
-        let logs = (test_support::docker())
-            .args(["logs", &self.container(host)])
-            .output()
-            .unwrap();
-        let told = String::from_utf8(logs.stderr).unwrap();
+        let told = fs::read_to_string(self.log_path(host)).unwrap_or_default();
         let (from, resolved) = ("the connection from ", "didn't resolve: ");
         let masked = told.lines().map(|line| {
             let line = match line.split_once(from) {
@@ -1998,14 +2110,8 @@ impl Network {
 
 impl Drop for Network {
     fn drop(&mut self) {
-        // A container whose session has ended is gone already, which is as good as removed.
         for host in ["main", COMPANION, "deaf"] {
-            let _ = (test_support::docker())
-                .args(["rm", "--force", &self.container(host)])
-                .output();
+            let _ = self.client.kill_and_remove(&self.container(host));
         }
-        let _ = (test_support::docker())
-            .args(["network", "rm", &self.network])
-            .output();
     }
 }

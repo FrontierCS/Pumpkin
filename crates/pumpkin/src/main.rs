@@ -13,7 +13,7 @@ use std::{env, fmt, fs};
 
 use anstream::{AutoStream, ColorChoice};
 use clap::builder::StyledStr;
-use engine::{BuildKit, BuildKitConfig, ContextName, Engine};
+use engine::{BuildKit, BuildKitConfig};
 use provider::UnixTime;
 use runtime::{ReadError, Record};
 use rustix::fs::Mode;
@@ -573,8 +573,7 @@ fn default_config() -> Result<PathBuf, String> {
 /// The home directory, `HOME`; failing without one, the error says what the operator can do
 /// `instead`.
 fn home(instead: &str) -> Result<PathBuf, String> {
-    // From `HOME` alone, not `XDG_CONFIG_HOME`: a run already reads `HOME`, for `docker`, so
-    // where its configuration is takes no variable of its own.
+    // From `HOME` alone, not `XDG_CONFIG_HOME`, so configuration lookup takes no extra variable.
     let home = env::var_os("HOME").filter(|home| !home.is_empty());
     home.map(PathBuf::from)
         .ok_or_else(|| format!("HOME is unset or empty: set it, or {instead}"))
@@ -599,28 +598,6 @@ fn modal_helper() -> Result<PathBuf, String> {
 fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
     let problems = counted(count, "problem");
     format!("{has} {problems}")
-}
-
-pub(crate) fn docker_engine(context: ContextName, reader: Reader) -> Result<Engine, String> {
-    let workspace = Workspace::find()?;
-    let mut engine = Engine::connect(context, &workspace.docker())?;
-    if reader == Reader::Follower
-        && let Some(scratch) = job::Volumes::discover(workspace.repository())?
-            .staging_dir()
-            .map(Path::to_owned)
-    {
-        engine = engine.with_staging_dir(scratch);
-    }
-    let report = engine.report();
-    // A rootful engine's `docker` group is root-equivalent; a follower can't change the engine.
-    if reader == Reader::Operator && !report.security.rootless {
-        say(format_args!(
-            "the Docker engine that context `{}` reaches runs as root, so its `docker` group is \
-             root-equivalent: rootless Docker is recommended",
-            report.context.as_str()
-        ));
-    }
-    Ok(engine)
 }
 
 pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result<BuildKit, String> {

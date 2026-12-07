@@ -19,7 +19,7 @@ fn run_tags() {
             "pk-4242-cleanup-other",
             "selftest.v2_a",
             "",
-            // `docker` trims a filter's value, so this tag would find another run's sandboxes.
+            // Filter parsers may trim a value, so a trailing space could match another run.
             "pk-run ",
             "pk/run",
             "-pk",

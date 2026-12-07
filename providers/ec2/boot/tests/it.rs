@@ -1,7 +1,7 @@
 //! `ec2-boot`, which refuses user data it can't read before it runs a command. What it runs on
-//! an instance, `docker`, `nft`, `busctl` and the metadata's `curl`, runs only on a real instance,
-//! so this test leaves it out. The test runs `ec2-boot start` in a directory of its
-//! own, below which it keeps its files, as it keeps them below `/` on an instance.
+//! an instance, `containerd`, `ip`, `nft`, `busctl` and the metadata's `curl`, runs only on a real
+//! instance, so this test leaves it out. The test runs `ec2-boot start` in a directory of its own,
+//! below which it keeps its files, as it keeps them below `/` on an instance.
 
 #![expect(
     clippy::unwrap_used,
@@ -10,11 +10,14 @@
 #![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 use std::fs;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Stdio;
 
 use ec2_boot::{Start, USER_DATA_FILE, boot_lines, start_in, user_data};
 use expect_test::{Expect, expect};
+use schema::ir::User;
+use schema::workflow::{MemoryBytes, Resources};
 use stdx::process::Environment;
 use test_support::TestDir;
 
@@ -79,13 +82,12 @@ impl Instance {
 }
 
 /// Boots with `user_data`, and compares the console and the files left with `expect`.
-/// Whatever the user data holds, the boot makes the attestation's directory root's alone.
+/// Whatever the user data holds, the boot makes its runtime directory root's alone.
 fn check(user_data: &str, expect: &Expect) {
     let instance = Instance::new();
     let mut lines = instance.boot(user_data);
     let attestation_dir = fs::metadata(instance.root("/run/pumpkin")).unwrap();
     assert_eq!(attestation_dir.permissions().mode() & 0o777, 0o700);
-    lines.push(instance.file("root/run/pumpkin/attestation.env"));
     lines.push(instance.file("root/opt/pumpkin/sandboxd"));
     expect.assert_eq(&lines.join("\n"));
 }
@@ -102,7 +104,15 @@ fn start() -> Start {
             .to_owned(),
         sandboxd_image: "123456789012.dkr.ecr.us-west-1.amazonaws.com/pumpkin/sandboxd@sha256:bb"
             .to_owned(),
-        confinement: vec!["--user=4242:4243".to_owned(), "--cap-drop=ALL".to_owned()],
+        user: User {
+            uid: NonZeroU32::new(4242).unwrap(),
+            gid: NonZeroU32::new(4243).unwrap(),
+        },
+        resources: Resources {
+            cpu_millis: NonZeroU64::new(1000).unwrap(),
+            memory_bytes: MemoryBytes::try_from(NonZeroU64::new(256 << 20).unwrap()).unwrap(),
+        },
+        credential_helper: Some("ecr-login".to_owned()),
         gateway: "172.31.0.10:7433".parse().unwrap(),
         ops: true,
         model: true,
@@ -120,7 +130,6 @@ fn refuses_a_start_it_cant_read() {
         &expect![[r#"
             exit status: Some(1)
               pumpkin-ec2: the boot failed: the user data in var/lib/cloud/instance/user-data.txt can't be read: its start can't be read, at line 1 of the start, column 11: expected a start's JSON, as the provider writes it
-            root/run/pumpkin/attestation.env: missing
             root/opt/pumpkin/sandboxd: missing"#]],
     );
 }
@@ -132,7 +141,15 @@ fn ec2_boot_user_data() {
         pulls_by_unix_seconds: 1,
         role_image: "roles@sha256:aa".to_owned(),
         sandboxd_image: "sandboxd@sha256:bb".to_owned(),
-        confinement: vec![],
+        user: User {
+            uid: NonZeroU32::new(4242).unwrap(),
+            gid: NonZeroU32::new(4243).unwrap(),
+        },
+        resources: Resources {
+            cpu_millis: NonZeroU64::new(500).unwrap(),
+            memory_bytes: MemoryBytes::try_from(NonZeroU64::new(256 << 20).unwrap()).unwrap(),
+        },
+        credential_helper: None,
         gateway: "172.31.0.10:7433".parse().unwrap(),
         ops: false,
         model: false,
@@ -165,7 +182,7 @@ fn ec2_boot_user_data() {
         Content-Type: application/x-pumpkin-ec2-start
 
         pumpkin-ec2 start
-        {"hard_end_unix_seconds":2,"pulls_by_unix_seconds":1,"role_image":"roles@sha256:aa","sandboxd_image":"sandboxd@sha256:bb","confinement":[],"gateway":"172.31.0.10:7433","ops":false,"model":false}
+        {"hard_end_unix_seconds":2,"pulls_by_unix_seconds":1,"role_image":"roles@sha256:aa","sandboxd_image":"sandboxd@sha256:bb","user":{"uid":4242,"gid":4243},"resources":{"cpu_millis":500,"memory_bytes":268435456},"gateway":"172.31.0.10:7433","ops":false,"model":false}
         --pumpkin-ec2-part--
 
         the user data's cloud-config holds `--pumpkin-ec2-part`, the parts' boundary: expected none"#]]
@@ -175,7 +192,7 @@ fn ec2_boot_user_data() {
 #[test]
 fn ec2_boot_console() {
     let outcomes: Vec<String> = [
-        "pumpkin-ec2: docker 25.0.18\n[  OK  ] Started docker.service.\n",
+        "pumpkin-ec2: containerd v2.0.5\n[  OK  ] Started containerd.service.\n",
         "ip-172-31-0-9 login: pumpkin-ec2: the boot's unit ended: success exited 0",
     ]
     .into_iter()
@@ -185,7 +202,7 @@ fn ec2_boot_console() {
     })
     .collect();
     expect![[r#"
-        "pumpkin-ec2: docker 25.0.18\n[  OK  ] Started docker.service.\n": pumpkin-ec2: docker 25.0.18
+        "pumpkin-ec2: containerd v2.0.5\n[  OK  ] Started containerd.service.\n": pumpkin-ec2: containerd v2.0.5
         "ip-172-31-0-9 login: pumpkin-ec2: the boot's unit ended: success exited 0": pumpkin-ec2: the boot's unit ended: success exited 0"#]]
     .assert_eq(&outcomes.join("\n"));
 }

@@ -162,7 +162,7 @@ fn waits() {
 
 #[test]
 fn hello_verdict_matches_the_documented_summary() {
-    const UPDATE: &str = "run `cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace`";
+    const UPDATE: &str = "run `cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace`";
     let scratch = Scratch::new();
     let id = "20261107-120000-1b8a6389";
     let verdict = guide::read_snapshot("docs/record.md", "hello-outcome");

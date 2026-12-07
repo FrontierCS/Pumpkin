@@ -30,7 +30,7 @@ When a caller sets a deadline for an operation, pass it through every step. With
 
 For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../crates/pumpkin/src/link/store.rs)
 
-When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A `docker create` that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If the engine registers it after the run's last sweep, a later `pumpkin reap` finds it. [Docker create](../../providers/docker/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
+When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A container creation RPC that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If containerd registers it after the run's last sweep, a later `pumpkin reap` finds it. [Containerd create](../../providers/containerd/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
 
 ## Errors and assertions
 

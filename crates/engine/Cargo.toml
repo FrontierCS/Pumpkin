@@ -1,7 +1,7 @@
 [package]
 name = "engine"
 version.workspace = true
-description = "The operator's Docker engine, on which Pumpkin builds and from which it publishes the images that sandboxes run"
+description = "BuildKit image builder, OCI registry client, and containerd image pruner"
 edition.workspace = true
 publish.workspace = true
 
@@ -10,6 +10,7 @@ test = false
 doctest = false
 
 [dependencies]
+containerd = { path = "../containerd" }
 recipe = { path = "../recipe" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }

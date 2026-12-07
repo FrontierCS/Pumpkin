@@ -15,4 +15,4 @@ mod snapshot;
 
 pub use edit::edit;
 pub use include::refresh_includes;
-pub use snapshot::{assert_docker_snapshot, assert_snapshot, read_snapshot};
+pub use snapshot::{assert_containerd_snapshot, assert_snapshot, read_snapshot};

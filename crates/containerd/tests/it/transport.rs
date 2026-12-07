@@ -1,0 +1,1161 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test helper fails the test that calls it"
+)]
+
+use std::collections::BTreeMap;
+use std::io::{self, Read as _, Write as _};
+use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+use containerd::proto::{
+    AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Descriptor, Empty, GetImageResponse,
+    Image, ListImagesResponse, OciRegistry, ReadContentRequest, ReadContentResponse, StreamInit,
+    TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_STREAM_INIT, TransferRequest,
+    VersionResponse,
+};
+use containerd::{Client, MANIFEST_MEDIA_TYPES, Platform, PullAuth, format_grpc_timeout};
+use prost::Message as _;
+use stdx::process::{self, Bound, Echo, Environment, Run};
+use test_support::TestDir;
+
+const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+const FRAME_DATA: u8 = 0x0;
+const FRAME_HEADERS: u8 = 0x1;
+const FRAME_RST_STREAM: u8 = 0x3;
+const FRAME_SETTINGS: u8 = 0x4;
+const FRAME_PING: u8 = 0x6;
+const FRAME_GOAWAY: u8 = 0x7;
+const FRAME_WINDOW_UPDATE: u8 = 0x8;
+const FRAME_CONTINUATION: u8 = 0x9;
+
+const FLAG_END_STREAM: u8 = 0x01;
+const FLAG_ACK: u8 = 0x01;
+const FLAG_END_HEADERS: u8 = 0x04;
+const FLAG_PADDED: u8 = 0x08;
+const FLAG_PRIORITY: u8 = 0x20;
+
+struct RawFrame {
+    frame_type: u8,
+    flags: u8,
+    stream_id: u32,
+    payload: Vec<u8>,
+}
+
+fn read_frame(stream: &mut UnixStream) -> io::Result<RawFrame> {
+    let mut hdr = [0_u8; 9];
+    stream.read_exact(&mut hdr)?;
+    let len = (usize::from(hdr[0]) << 16) | (usize::from(hdr[1]) << 8) | usize::from(hdr[2]);
+    let mut payload = vec![0_u8; len];
+    stream.read_exact(&mut payload)?;
+    Ok(RawFrame {
+        frame_type: hdr[3],
+        flags: hdr[4],
+        stream_id: u32::from_be_bytes([hdr[5] & 0x7f, hdr[6], hdr[7], hdr[8]]),
+        payload,
+    })
+}
+
+fn append_frame(buf: &mut Vec<u8>, frame_type: u8, flags: u8, stream_id: u32, payload: &[u8]) {
+    let len_bytes = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    buf.extend_from_slice(&len_bytes[1..4]);
+    buf.push(frame_type);
+    buf.push(flags);
+    buf.extend_from_slice(&(stream_id & 0x7fff_ffff).to_be_bytes());
+    buf.extend_from_slice(payload);
+}
+
+fn write_frame(
+    stream: &mut UnixStream,
+    frame_type: u8,
+    flags: u8,
+    stream_id: u32,
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(9 + payload.len());
+    append_frame(&mut buf, frame_type, flags, stream_id, payload);
+    stream.write_all(&buf)
+}
+
+fn finish_conn(mut stream: UnixStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut buf = [0_u8; 256];
+    while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+}
+
+fn read_client_preface(stream: &mut UnixStream) -> io::Result<()> {
+    let mut preface = [0_u8; 24];
+    stream.read_exact(&mut preface)?;
+    assert_eq!(&preface, CLIENT_PREFACE);
+    let settings = read_frame(stream)?;
+    assert_eq!(settings.frame_type, FRAME_SETTINGS);
+    assert_eq!(settings.flags, 0);
+    write_frame(stream, FRAME_SETTINGS, FLAG_ACK, 0, &[])?;
+    write_frame(stream, FRAME_SETTINGS, 0, 0, &[])
+}
+
+fn accept_h2(listener: &UnixListener) -> UnixStream {
+    let (mut conn, _) = listener.accept().unwrap();
+    read_client_preface(&mut conn).unwrap();
+    conn
+}
+
+fn serve_version_conn(listener: &UnixListener, version: &str) {
+    let mut conn = accept_h2(listener);
+    let stream_id = read_unary_request(&mut conn).unwrap();
+    send_unary_ok(
+        &mut conn,
+        stream_id,
+        &VersionResponse {
+            version: version.to_owned(),
+            revision: "rev".to_owned(),
+        },
+    )
+    .unwrap();
+    finish_conn(conn);
+}
+
+fn encode_hpack_len(out: &mut Vec<u8>, huffman: bool, len: usize) {
+    let mask = if huffman { 0x80 } else { 0x00 };
+    if len < 127 {
+        out.push(mask | u8::try_from(len).unwrap());
+    } else {
+        out.push(mask | 127);
+        let mut rem = len - 127;
+        while rem >= 128 {
+            out.push(u8::try_from(rem & 0x7f).unwrap() | 0x80);
+            rem >>= 7;
+        }
+        out.push(u8::try_from(rem).unwrap());
+    }
+}
+
+fn encode_plain_hpack_field(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.push(0x00);
+    encode_hpack_len(out, false, name.len());
+    out.extend_from_slice(name.as_bytes());
+    encode_hpack_len(out, false, value.len());
+    out.extend_from_slice(value.as_bytes());
+}
+
+fn ok_response_headers() -> Vec<u8> {
+    let mut out = vec![0x88]; // :status: 200
+    encode_plain_hpack_field(&mut out, "content-type", "application/grpc");
+    out
+}
+
+fn grpc_trailers(code: u32, message: Option<&str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_plain_hpack_field(&mut out, "grpc-status", &code.to_string());
+    if let Some(msg) = message {
+        encode_plain_hpack_field(&mut out, "grpc-message", msg);
+    }
+    out
+}
+
+fn grpc_frame<M: prost::Message>(msg: &M) -> Vec<u8> {
+    let encoded = msg.encode_to_vec();
+    let mut out = Vec::with_capacity(5 + encoded.len());
+    out.push(0);
+    out.extend_from_slice(&u32::try_from(encoded.len()).unwrap().to_be_bytes());
+    out.extend_from_slice(&encoded);
+    out
+}
+
+fn decode_hpack_int(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> usize {
+    let max = (1_usize << prefix_bits) - 1;
+    let mut val = usize::from(buf[*pos]) & max;
+    *pos += 1;
+    if val < max {
+        return val;
+    }
+    let mut shift = 0_u32;
+    loop {
+        let b = buf[*pos];
+        *pos += 1;
+        val += usize::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return val;
+        }
+        shift += 7;
+    }
+}
+
+fn decode_plain_str(buf: &[u8], pos: &mut usize) -> String {
+    assert_eq!(buf[*pos] & 0x80, 0);
+    let len = decode_hpack_int(buf, pos, 7);
+    let text = String::from_utf8(buf[*pos..*pos + len].to_vec()).unwrap();
+    *pos += len;
+    text
+}
+
+fn decode_client_headers(block: &[u8]) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    let mut pos = 0;
+    while pos < block.len() {
+        let first = block[pos];
+        if first == 0x83 {
+            headers.push((":method".to_owned(), "POST".to_owned()));
+            pos += 1;
+        } else if first == 0x86 {
+            headers.push((":scheme".to_owned(), "http".to_owned()));
+            pos += 1;
+        } else {
+            let idx = decode_hpack_int(block, &mut pos, 4);
+            let name = match idx {
+                0 => decode_plain_str(block, &mut pos),
+                1 => ":authority".to_owned(),
+                4 => ":path".to_owned(),
+                31 => "content-type".to_owned(),
+                other => panic!("unexpected static name index {other}"),
+            };
+            let value = decode_plain_str(block, &mut pos);
+            headers.push((name, value));
+        }
+    }
+    headers
+}
+
+fn read_unary_request(stream: &mut UnixStream) -> io::Result<u32> {
+    let mut stream_id = 0;
+    let mut header_block = Vec::new();
+    loop {
+        let frame = read_frame(stream)?;
+        match frame.frame_type {
+            FRAME_SETTINGS | FRAME_WINDOW_UPDATE | FRAME_PING => {}
+            FRAME_HEADERS => {
+                stream_id = frame.stream_id;
+                header_block.extend_from_slice(&frame.payload);
+                if frame.flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+            FRAME_DATA => {
+                assert_eq!(frame.stream_id, stream_id);
+                if frame.flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+            other => panic!("unexpected client frame type {other}"),
+        }
+    }
+    let _ = decode_client_headers(&header_block);
+    Ok(stream_id)
+}
+
+fn send_unary_ok<M: prost::Message>(
+    stream: &mut UnixStream,
+    stream_id: u32,
+    msg: &M,
+) -> io::Result<()> {
+    write_frame(
+        stream,
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        stream_id,
+        &ok_response_headers(),
+    )?;
+    write_frame(stream, FRAME_DATA, 0, stream_id, &grpc_frame(msg))?;
+    write_frame(
+        stream,
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        stream_id,
+        &grpc_trailers(0, None),
+    )
+}
+
+fn send_trailers_only(conn: &mut UnixStream, stream_id: u32, block: &[u8]) {
+    write_frame(
+        conn,
+        FRAME_HEADERS,
+        FLAG_END_HEADERS | FLAG_END_STREAM,
+        stream_id,
+        block,
+    )
+    .unwrap();
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn build_hpack_status_block(msg_huffman_hex: &str) -> Vec<u8> {
+    let mut out = vec![0x88];
+    encode_plain_hpack_field(&mut out, "grpc-status", "2");
+    out.push(0x00);
+    encode_hpack_len(&mut out, false, "grpc-message".len());
+    out.extend_from_slice(b"grpc-message");
+    let raw = hex_bytes(msg_huffman_hex);
+    encode_hpack_len(&mut out, true, raw.len());
+    out.extend_from_slice(&raw);
+    out
+}
+
+#[test]
+fn grpc_timeout_formats_within_eight_digits_and_unit() {
+    assert_eq!(format_grpc_timeout(Duration::from_micros(500)), "500u");
+    assert_eq!(format_grpc_timeout(Duration::ZERO), "1u");
+    assert_eq!(format_grpc_timeout(Duration::from_millis(1_500)), "1500m");
+    assert_eq!(format_grpc_timeout(Duration::from_hours(48)), "172800S");
+    assert_eq!(format_grpc_timeout(Duration::MAX), "99999999H");
+}
+
+fn serve_hpack_cases(listener: &UnixListener) {
+    serve_version_conn(listener, "v2.0.0");
+
+    // Conn 2: RFC 7541 C.4.1 ("www.example.com").
+    let mut c = accept_h2(listener);
+    let sid = read_unary_request(&mut c).unwrap();
+    send_trailers_only(
+        &mut c,
+        sid,
+        &build_hpack_status_block("f1e3c2e5f23a6ba0ab90f4ff"),
+    );
+    finish_conn(c);
+
+    // Conn 3: Dynamic table insert across 3 sequential RPCs in one `get_image` session.
+    let (manifest_bytes, _) = sample_manifest_and_config(8);
+    let mut c = accept_h2(listener);
+    let sid1 = read_unary_request(&mut c).unwrap();
+    let mut hdrs = ok_response_headers();
+    hdrs.push(0x40);
+    let k = hex_bytes("25a849e95ba97d7f");
+    let v = hex_bytes("25a849e95bb8e8b4bf");
+    encode_hpack_len(&mut hdrs, true, k.len());
+    hdrs.extend_from_slice(&k);
+    encode_hpack_len(&mut hdrs, true, v.len());
+    hdrs.extend_from_slice(&v);
+    write_frame(&mut c, FRAME_HEADERS, FLAG_END_HEADERS, sid1, &hdrs).unwrap();
+    let img_resp = GetImageResponse {
+        image: Some(Image {
+            name: "dyn".to_owned(),
+            labels: BTreeMap::new(),
+            target: Some(Descriptor {
+                media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                digest: "sha256:man".to_owned(),
+                size: i64::try_from(manifest_bytes.len()).unwrap(),
+                annotations: BTreeMap::new(),
+            }),
+            created_at: None,
+            updated_at: None,
+        }),
+    };
+    write_frame(&mut c, FRAME_DATA, 0, sid1, &grpc_frame(&img_resp)).unwrap();
+    send_trailers_only(&mut c, sid1, &grpc_trailers(0, None));
+
+    // RPC 2 on same session references dynamic index 62 and streams manifest bytes.
+    let sid2 = read_unary_request(&mut c).unwrap();
+    let mut hdrs2 = vec![0x88, 0x80 | 0x3e];
+    encode_plain_hpack_field(&mut hdrs2, "content-type", "application/grpc");
+    write_frame(&mut c, FRAME_HEADERS, FLAG_END_HEADERS, sid2, &hdrs2).unwrap();
+    let chunk = ReadContentResponse {
+        offset: 0,
+        data: manifest_bytes,
+    };
+    write_frame(&mut c, FRAME_DATA, 0, sid2, &grpc_frame(&chunk)).unwrap();
+    send_trailers_only(&mut c, sid2, &grpc_trailers(0, None));
+
+    // RPC 3 evicts dynamic table to 0 (0x20) then references index 62 -> out of range.
+    let sid3 = read_unary_request(&mut c).unwrap();
+    send_trailers_only(&mut c, sid3, &[0x20, 0x88, 0x80 | 0x3e]);
+    finish_conn(c);
+
+    // Conns 4..=7: RFC 7541 C.4.2 ("no-cache") + 3 invalid Huffman padding cases.
+    for hex in ["a8eb10649cbf", "f1e3c2e5f23a6ba0ab90f4fe", "ff", "ffffffff"] {
+        let mut c = accept_h2(listener);
+        let sid = read_unary_request(&mut c).unwrap();
+        send_trailers_only(&mut c, sid, &build_hpack_status_block(hex));
+        finish_conn(c);
+    }
+}
+
+#[test]
+fn hpack_rfc7541_vectors_and_huffman_edge_cases() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("hpack.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || serve_hpack_cases(&listener));
+
+    let client = Client::connect(&socket, "ns-hpack").unwrap();
+    assert_eq!(client.version().version, "v2.0.0");
+
+    assert!(
+        client
+            .get_image("a")
+            .unwrap_err()
+            .contains("www.example.com")
+    );
+    assert!(
+        client
+            .get_image("dyn")
+            .unwrap_err()
+            .contains("out of range")
+    );
+    assert!(client.get_image("b").unwrap_err().contains("no-cache"));
+    assert!(client.get_image("d").unwrap_err().contains("EOS prefix"));
+    assert!(
+        client
+            .get_image("e")
+            .unwrap_err()
+            .contains("overlong padding")
+    );
+    assert!(client.get_image("f").unwrap_err().contains("EOS"));
+
+    server.join().unwrap();
+}
+
+fn serve_unary_ping_and_version(listener: &UnixListener) {
+    let mut c1 = accept_h2(listener);
+    let ping_data = *b"PUMPKIN!";
+    write_frame(&mut c1, FRAME_PING, 0, 0, &ping_data).unwrap();
+    let mut saw_settings_ack = false;
+    let mut saw_ping_ack = false;
+    let mut stream_id = 0;
+    let mut header_block = Vec::new();
+    loop {
+        let frame = read_frame(&mut c1).unwrap();
+        match frame.frame_type {
+            FRAME_SETTINGS if frame.flags & FLAG_ACK != 0 => saw_settings_ack = true,
+            FRAME_PING if frame.flags & FLAG_ACK != 0 => {
+                assert_eq!(frame.payload.as_slice(), ping_data.as_slice());
+                saw_ping_ack = true;
+            }
+            FRAME_HEADERS => {
+                stream_id = frame.stream_id;
+                header_block.extend_from_slice(&frame.payload);
+                if frame.flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+            FRAME_DATA if frame.flags & FLAG_END_STREAM != 0 => break,
+            FRAME_WINDOW_UPDATE | FRAME_SETTINGS | FRAME_PING | FRAME_DATA => {}
+            other => panic!("unexpected frame {other}"),
+        }
+    }
+    let headers = decode_client_headers(&header_block);
+    assert!(headers.iter().any(|(k, v)| k == ":method" && v == "POST"));
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "containerd-namespace" && v == "test-ns")
+    );
+    assert!(headers.iter().any(|(k, _)| k == "grpc-timeout"));
+    send_unary_ok(
+        &mut c1,
+        stream_id,
+        &VersionResponse {
+            version: "v2.1.0".to_owned(),
+            revision: "abc".to_owned(),
+        },
+    )
+    .unwrap();
+    while !(saw_settings_ack && saw_ping_ack) {
+        let frame = read_frame(&mut c1).unwrap();
+        if frame.frame_type == FRAME_SETTINGS && frame.flags & FLAG_ACK != 0 {
+            saw_settings_ack = true;
+        } else if frame.frame_type == FRAME_PING && frame.flags & FLAG_ACK != 0 {
+            assert_eq!(frame.payload.as_slice(), ping_data.as_slice());
+            saw_ping_ack = true;
+        }
+    }
+    finish_conn(c1);
+}
+
+fn serve_unary_protocol_features(listener: &UnixListener) {
+    serve_unary_ping_and_version(listener);
+
+    // Conn 2: HEADERS (PADDED + PRIORITY) + CONTINUATION + graceful GOAWAY(NO_ERROR).
+    let mut c2 = accept_h2(listener);
+    let sid2 = read_unary_request(&mut c2).unwrap();
+    let mut graceful = Vec::new();
+    graceful.extend_from_slice(&sid2.to_be_bytes());
+    graceful.extend_from_slice(&0_u32.to_be_bytes());
+    write_frame(&mut c2, FRAME_GOAWAY, 0, 0, &graceful).unwrap();
+    let h1 = vec![2_u8, 0, 0, 0, 0, 16, 0x88, 0xaa, 0xbb];
+    write_frame(
+        &mut c2,
+        FRAME_HEADERS,
+        FLAG_PADDED | FLAG_PRIORITY,
+        sid2,
+        &h1,
+    )
+    .unwrap();
+    let mut cont = Vec::new();
+    encode_plain_hpack_field(&mut cont, "content-type", "application/grpc");
+    write_frame(&mut c2, FRAME_CONTINUATION, FLAG_END_HEADERS, sid2, &cont).unwrap();
+    write_frame(
+        &mut c2,
+        FRAME_DATA,
+        0,
+        sid2,
+        &grpc_frame(&ListImagesResponse { images: Vec::new() }),
+    )
+    .unwrap();
+    send_trailers_only(&mut c2, sid2, &grpc_trailers(0, None));
+    finish_conn(c2);
+
+    // Conn 3: Trailers-Only error with percent-encoded UTF-8 grpc-message.
+    let mut c3 = accept_h2(listener);
+    let sid3 = read_unary_request(&mut c3).unwrap();
+    let mut trailers_only = vec![0x88];
+    encode_plain_hpack_field(&mut trailers_only, "grpc-status", "7");
+    encode_plain_hpack_field(
+        &mut trailers_only,
+        "grpc-message",
+        "access%20denied%3A%20100%25%20%E2%9C%93",
+    );
+    send_trailers_only(&mut c3, sid3, &trailers_only);
+    finish_conn(c3);
+
+    serve_unary_error_conns(listener);
+}
+
+fn serve_unary_error_conns(listener: &UnixListener) {
+    // Conn 4: HTTP 503 with plain-text DATA body and no grpc-status -> Unavailable.
+    let mut c4 = accept_h2(listener);
+    let sid4 = read_unary_request(&mut c4).unwrap();
+    let mut http503 = Vec::new();
+    encode_plain_hpack_field(&mut http503, ":status", "503");
+    encode_plain_hpack_field(&mut http503, "content-type", "text/plain");
+    write_frame(&mut c4, FRAME_HEADERS, FLAG_END_HEADERS, sid4, &http503).unwrap();
+    write_frame(
+        &mut c4,
+        FRAME_DATA,
+        FLAG_END_STREAM,
+        sid4,
+        b"Service Unavailable",
+    )
+    .unwrap();
+    finish_conn(c4);
+
+    // Conn 5: HTTP 404 Trailers-Only -> Unimplemented.
+    let mut c5 = accept_h2(listener);
+    let sid5 = read_unary_request(&mut c5).unwrap();
+    send_trailers_only(&mut c5, sid5, &[0x8d]); // static index 13 = :status: 404
+    finish_conn(c5);
+
+    // Conn 6: RST_STREAM(CANCEL = 8).
+    let mut c6 = accept_h2(listener);
+    let sid6 = read_unary_request(&mut c6).unwrap();
+    write_frame(&mut c6, FRAME_RST_STREAM, 0, sid6, &8_u32.to_be_bytes()).unwrap();
+    finish_conn(c6);
+
+    // Conn 7: GOAWAY(ENHANCE_YOUR_CALM = 0xb, "draining").
+    let mut c7 = accept_h2(listener);
+    let _sid7 = read_unary_request(&mut c7).unwrap();
+    let mut goaway = Vec::new();
+    goaway.extend_from_slice(&0_u32.to_be_bytes());
+    goaway.extend_from_slice(&0xb_u32.to_be_bytes());
+    goaway.extend_from_slice(b"draining");
+    write_frame(&mut c7, FRAME_GOAWAY, 0, 0, &goaway).unwrap();
+    finish_conn(c7);
+}
+
+#[test]
+fn unary_control_frames_continuation_errors_and_http_fallback() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("unary.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || serve_unary_protocol_features(&listener));
+
+    let client = Client::connect(&socket, "test-ns").unwrap();
+    assert_eq!(client.version().version, "v2.1.0");
+    assert_eq!(client.list_images().unwrap(), vec![]);
+
+    let denied = client.delete_image("protected").unwrap_err();
+    assert!(denied.contains("PermissionDenied"), "got: {denied}");
+    assert!(
+        denied.contains("access denied: 100% \u{2713}"),
+        "got: {denied}"
+    );
+
+    let http503 = client.list_images().unwrap_err();
+    assert!(http503.contains("Unavailable"), "got: {http503}");
+    assert!(http503.contains("503"), "got: {http503}");
+
+    let http404 = client.list_images().unwrap_err();
+    assert!(http404.contains("Unimplemented"), "got: {http404}");
+    assert!(http404.contains("404"), "got: {http404}");
+
+    let rst = client.task_status("box-1").unwrap_err();
+    assert!(rst.contains("CANCEL"), "got: {rst}");
+
+    let goaway = client.task_status("box-2").unwrap_err();
+    assert!(goaway.contains("GOAWAY"), "got: {goaway}");
+    assert!(goaway.contains("ENHANCE_YOUR_CALM"), "got: {goaway}");
+    assert!(goaway.contains("draining"), "got: {goaway}");
+
+    server.join().unwrap();
+}
+
+fn sample_manifest_and_config(padding_bytes: usize) -> (Vec<u8>, Vec<u8>) {
+    let manifest = serde_json::json!({
+        "config": { "digest": "sha256:cfg", "size": 128 },
+        "layers": [{ "digest": "sha256:layer1", "size": 1024 }]
+    });
+    let pad = "x".repeat(padding_bytes);
+    let config = serde_json::json!({
+        "os": "linux",
+        "architecture": "amd64",
+        "rootfs": { "diff_ids": ["sha256:diff1"] },
+        "config": {
+            "Env": ["A=1"],
+            "WorkingDir": "/work",
+            "Labels": { "pad": pad }
+        }
+    });
+    (
+        serde_json::to_vec(&manifest).unwrap(),
+        serde_json::to_vec(&config).unwrap(),
+    )
+}
+
+fn send_chunked_content(
+    conn: &mut UnixStream,
+    stream_id: u32,
+    blob: &[u8],
+    use_padding: bool,
+) -> usize {
+    write_frame(
+        conn,
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        stream_id,
+        &ok_response_headers(),
+    )
+    .unwrap();
+    let mut data_frames = 0;
+    for (idx, chunk) in blob.chunks(4096).enumerate() {
+        let msg = grpc_frame(&ReadContentResponse {
+            offset: 0,
+            data: chunk.to_vec(),
+        });
+        if use_padding && idx == 0 {
+            let pad_len = 5_usize;
+            let mut padded = Vec::with_capacity(1 + msg.len() + pad_len);
+            padded.push(u8::try_from(pad_len).unwrap());
+            padded.extend_from_slice(&msg);
+            padded.extend_from_slice(&[0_u8; 5]);
+            write_frame(conn, FRAME_DATA, FLAG_PADDED, stream_id, &padded).unwrap();
+        } else {
+            write_frame(conn, FRAME_DATA, 0, stream_id, &msg).unwrap();
+        }
+        data_frames += 1;
+    }
+    send_trailers_only(conn, stream_id, &grpc_trailers(0, None));
+    data_frames
+}
+
+fn serve_streaming_and_timeout(
+    listener: &UnixListener,
+    manifest_bytes: &[u8],
+    config_bytes: &[u8],
+) -> (u64, u64, usize, usize) {
+    serve_version_conn(listener, "v2.0.0");
+
+    // Conn 2: Images/Get + Content/Read(manifest) + Content/Read(config) on one session.
+    let mut c2 = accept_h2(listener);
+    let sid = read_unary_request(&mut c2).unwrap();
+    send_unary_ok(
+        &mut c2,
+        sid,
+        &GetImageResponse {
+            image: Some(Image {
+                name: "example.invalid/big:v1".to_owned(),
+                labels: BTreeMap::new(),
+                target: Some(Descriptor {
+                    media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                    digest: "sha256:man".to_owned(),
+                    size: i64::try_from(manifest_bytes.len()).unwrap(),
+                    annotations: BTreeMap::new(),
+                }),
+                created_at: None,
+                updated_at: None,
+            }),
+        },
+    )
+    .unwrap();
+
+    let sid_m = read_unary_request(&mut c2).unwrap();
+    let _ = send_chunked_content(&mut c2, sid_m, manifest_bytes, false);
+
+    let sid_c = read_unary_request(&mut c2).unwrap();
+    let data_frames = send_chunked_content(&mut c2, sid_c, config_bytes, true);
+
+    let mut conn_inc = 0_u64;
+    let mut stream_inc = 0_u64;
+    let mut wu_frames = 0_usize;
+    let _ = c2.set_read_timeout(Some(Duration::from_millis(500)));
+    while let Ok(frame) = read_frame(&mut c2) {
+        if frame.frame_type == FRAME_WINDOW_UPDATE && frame.payload.len() == 4 {
+            let inc = u64::from(u32::from_be_bytes([
+                frame.payload[0] & 0x7f,
+                frame.payload[1],
+                frame.payload[2],
+                frame.payload[3],
+            ]));
+            wu_frames += 1;
+            if frame.stream_id == 0 {
+                conn_inc += inc;
+            } else {
+                stream_inc += inc;
+            }
+        }
+    }
+
+    // Conn 3: wait_task_timeout stalls after HEADERS so client times out.
+    let mut c3 = accept_h2(listener);
+    let sid_w = read_unary_request(&mut c3).unwrap();
+    write_frame(
+        &mut c3,
+        FRAME_HEADERS,
+        FLAG_END_HEADERS,
+        sid_w,
+        &ok_response_headers(),
+    )
+    .unwrap();
+    let mut drain = [0_u8; 64];
+    while matches!(c3.read(&mut drain), Ok(n) if n > 0) {}
+
+    (conn_inc, stream_inc, wu_frames, data_frames)
+}
+
+#[test]
+fn server_streaming_multiframe_window_update_and_deadline_timeout() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("stream.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (manifest_bytes, config_bytes) = sample_manifest_and_config(72 * 1024);
+    let server = thread::spawn(move || {
+        serve_streaming_and_timeout(&listener, &manifest_bytes, &config_bytes)
+    });
+
+    let client = Client::connect(&socket, "ns-stream").unwrap();
+    let info = client.get_image("example.invalid/big:v1").unwrap().unwrap();
+    assert_eq!(info.working_dir, "/work");
+    assert_eq!(info.labels["pad"].len(), 72 * 1024);
+
+    let began = Instant::now();
+    let err = client
+        .wait_task_timeout("stalled", Duration::from_millis(120))
+        .unwrap_err();
+    assert!(err.contains("DeadlineExceeded"), "got: {err}");
+    assert!(began.elapsed() < Duration::from_secs(2));
+
+    let (conn_inc, stream_inc, wu_frames, data_frames) = server.join().unwrap();
+    assert!(
+        conn_inc >= 64 * 1024,
+        "conn WINDOW_UPDATE too small: {conn_inc}"
+    );
+    assert!(
+        stream_inc >= 64 * 1024,
+        "stream WINDOW_UPDATE too small: {stream_inc}"
+    );
+    assert!(
+        wu_frames < data_frames,
+        "expected batched WINDOW_UPDATE ({wu_frames} frames for {data_frames} DATA frames)"
+    );
+}
+
+fn write_executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+struct PullServerState {
+    auth_streams: Mutex<BTreeMap<String, UnixStream>>,
+    auth_opens: AtomicUsize,
+    transfer_calls: AtomicUsize,
+    manifest_bytes: Vec<u8>,
+    config_bytes: Vec<u8>,
+}
+
+fn handle_pull_connection(mut conn: UnixStream, state: &Arc<PullServerState>) {
+    if read_client_preface(&mut conn).is_err() {
+        return;
+    }
+    loop {
+        let Ok(frame) = read_frame(&mut conn) else {
+            return;
+        };
+        if matches!(
+            frame.frame_type,
+            FRAME_SETTINGS | FRAME_WINDOW_UPDATE | FRAME_PING
+        ) {
+            continue;
+        }
+        assert_eq!(frame.frame_type, FRAME_HEADERS);
+        let stream_id = frame.stream_id;
+        let headers = decode_client_headers(&frame.payload);
+        let path = headers
+            .iter()
+            .find(|(k, _)| k == ":path")
+            .map(|(_, v)| v.as_str())
+            .unwrap()
+            .to_owned();
+
+        if path == "/containerd.services.streaming.v1.Streaming/Stream" {
+            handle_streaming_auth(conn, stream_id, state);
+            return;
+        }
+        let body =
+            read_remaining_unary_body(&mut conn, stream_id, frame.flags & FLAG_END_STREAM != 0);
+        if dispatch_pull_unary(&mut conn, stream_id, &path, &body, state) {
+            finish_conn(conn);
+            return;
+        }
+    }
+}
+
+fn dispatch_pull_unary(
+    conn: &mut UnixStream,
+    stream_id: u32,
+    path: &str,
+    body: &[u8],
+    state: &Arc<PullServerState>,
+) -> bool {
+    match path {
+        "/containerd.services.version.v1.Version/Version" => {
+            send_unary_ok(
+                conn,
+                stream_id,
+                &VersionResponse {
+                    version: "v2.0.0".to_owned(),
+                    revision: "pull".to_owned(),
+                },
+            )
+            .unwrap();
+            true
+        }
+        "/containerd.services.transfer.v1.Transfer/Transfer" => {
+            handle_transfer_call(conn, stream_id, body, state);
+            true
+        }
+        "/containerd.services.images.v1.Images/Get" => {
+            send_unary_ok(
+                conn,
+                stream_id,
+                &GetImageResponse {
+                    image: Some(Image {
+                        name: "registry-1.docker.io/org/app:v1".to_owned(),
+                        labels: BTreeMap::new(),
+                        target: Some(Descriptor {
+                            media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                            digest: "sha256:man".to_owned(),
+                            size: i64::try_from(state.manifest_bytes.len()).unwrap(),
+                            annotations: BTreeMap::new(),
+                        }),
+                        created_at: None,
+                        updated_at: None,
+                    }),
+                },
+            )
+            .unwrap();
+            false
+        }
+        "/containerd.services.content.v1.Content/Read" => {
+            let req = ReadContentRequest::decode(body).unwrap();
+            let blob = if req.digest == "sha256:man" {
+                &state.manifest_bytes
+            } else {
+                &state.config_bytes
+            };
+            send_chunked_content(conn, stream_id, blob, false);
+            false
+        }
+        other => panic!("unexpected RPC path {other}"),
+    }
+}
+
+fn read_remaining_unary_body(conn: &mut UnixStream, stream_id: u32, ended: bool) -> Vec<u8> {
+    let mut body = Vec::new();
+    if !ended {
+        loop {
+            let f = read_frame(conn).unwrap();
+            if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
+                body.extend_from_slice(&f.payload);
+                if f.flags & FLAG_END_STREAM != 0 {
+                    break;
+                }
+            }
+        }
+    }
+    if body.len() >= 5 {
+        body[5..].to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+fn make_auth_challenge(host: &str) -> Vec<u8> {
+    grpc_frame(&Any::pack(
+        TYPE_URL_AUTH_REQUEST,
+        &AuthRequest {
+            host: host.to_owned(),
+            reference: "org/app:v1".to_owned(),
+            wwwauthenticate: Vec::new(),
+        },
+    ))
+}
+
+fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullServerState>) {
+    let open_idx = state.auth_opens.fetch_add(1, Ordering::SeqCst);
+    let init_frame = loop {
+        let f = read_frame(&mut conn).unwrap();
+        if f.frame_type == FRAME_DATA && f.stream_id == stream_id {
+            break f;
+        }
+    };
+    let any = Any::decode(&init_frame.payload[5..]).unwrap();
+    assert_eq!(any.type_url, TYPE_URL_STREAM_INIT);
+    let init = StreamInit::decode(any.value.as_slice()).unwrap();
+
+    // Auth open 1 coalesces HEADERS + StreamInit ack + two AuthRequests in one `write_all()`.
+    if open_idx == 1 {
+        let mut batch = Vec::new();
+        append_frame(
+            &mut batch,
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            stream_id,
+            &ok_response_headers(),
+        );
+        append_frame(
+            &mut batch,
+            FRAME_DATA,
+            0,
+            stream_id,
+            &grpc_frame(&Any::default()),
+        );
+        let mut two_challenges = make_auth_challenge("registry-1.docker.io");
+        two_challenges.extend_from_slice(&make_auth_challenge("ghcr.io"));
+        append_frame(&mut batch, FRAME_DATA, 0, stream_id, &two_challenges);
+        conn.write_all(&batch).unwrap();
+    } else {
+        write_frame(
+            &mut conn,
+            FRAME_HEADERS,
+            FLAG_END_HEADERS,
+            stream_id,
+            &ok_response_headers(),
+        )
+        .unwrap();
+        write_frame(
+            &mut conn,
+            FRAME_DATA,
+            0,
+            stream_id,
+            &grpc_frame(&Any::default()),
+        )
+        .unwrap();
+    }
+    state.auth_streams.lock().unwrap().insert(init.id, conn);
+}
+
+fn read_auth_reply(auth_conn: &mut UnixStream) -> Option<AuthResponse> {
+    let payload = loop {
+        match read_frame(auth_conn) {
+            Ok(f) if f.frame_type == FRAME_DATA && !f.payload.is_empty() => break f.payload,
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    };
+    let any = Any::decode(&payload[5..]).unwrap();
+    assert_eq!(any.type_url, TYPE_URL_AUTH_RESPONSE);
+    Some(AuthResponse::decode(any.value.as_slice()).unwrap())
+}
+
+fn handle_transfer_call(
+    conn: &mut UnixStream,
+    stream_id: u32,
+    body: &[u8],
+    state: &Arc<PullServerState>,
+) {
+    let call_idx = state.transfer_calls.fetch_add(1, Ordering::SeqCst);
+    let req = TransferRequest::decode(body).unwrap();
+    let oci = OciRegistry::decode(req.source.unwrap().value.as_slice()).unwrap();
+    let auth_id = oci.resolver.unwrap().auth_stream;
+
+    if call_idx == 1 {
+        let mut trailers_only = vec![0x88];
+        encode_plain_hpack_field(&mut trailers_only, "grpc-status", "12");
+        encode_plain_hpack_field(
+            &mut trailers_only,
+            "grpc-message",
+            "unknown service Transfer",
+        );
+        send_trailers_only(conn, stream_id, &trailers_only);
+        return;
+    }
+
+    let mut auth_conn = state.auth_streams.lock().unwrap().remove(&auth_id).unwrap();
+    // Call 2 uses auth_open 1 where two AuthRequests were already coalesced with StreamInit ack.
+    let expected_replies = if call_idx == 2 {
+        2
+    } else {
+        let challenge = make_auth_challenge("registry-1.docker.io");
+        write_frame(&mut auth_conn, FRAME_DATA, 0, 1, &challenge).unwrap();
+        1
+    };
+
+    let mut ok = true;
+    for _ in 0..expected_replies {
+        let Some(resp) = read_auth_reply(&mut auth_conn) else {
+            ok = false;
+            break;
+        };
+        assert_eq!(resp.auth_type, AUTH_TYPE_CREDENTIALS);
+        assert_eq!(resp.username, "robot");
+        assert_eq!(resp.secret, "s3cr3t");
+    }
+
+    if ok {
+        let _ = write_frame(
+            &mut auth_conn,
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &grpc_trailers(0, None),
+        );
+        send_unary_ok(conn, stream_id, &Empty {}).unwrap();
+    } else {
+        let mut trailers_only = vec![0x88];
+        encode_plain_hpack_field(&mut trailers_only, "grpc-status", "16");
+        encode_plain_hpack_field(&mut trailers_only, "grpc-message", "auth stream closed");
+        send_trailers_only(conn, stream_id, &trailers_only);
+    }
+}
+
+fn run_pull_test_in_dir(base_dir: &Path) {
+    let socket = base_dir.join("pull.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (manifest_bytes, config_bytes) = sample_manifest_and_config(64);
+    let state = Arc::new(PullServerState {
+        auth_streams: Mutex::new(BTreeMap::new()),
+        auth_opens: AtomicUsize::new(0),
+        transfer_calls: AtomicUsize::new(0),
+        manifest_bytes,
+        config_bytes,
+    });
+    let state_accept = Arc::clone(&state);
+    let _accept = thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let st = Arc::clone(&state_accept);
+            thread::spawn(move || handle_pull_connection(conn, &st));
+        }
+    });
+
+    let client = Client::connect(&socket, "ns-pull").unwrap();
+    let platform = Platform::linux_amd64();
+
+    // 1. Authenticated two-socket poll(2) pull succeeds and verifies docker hub host mapping.
+    let info = client
+        .pull_image(
+            "registry-1.docker.io/org/app:v1",
+            &platform,
+            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
+            false,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(info.name, "registry-1.docker.io/org/app:v1");
+    assert_eq!(info.diff_ids, vec!["sha256:diff1"]);
+    let captured_host = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
+    assert_eq!(captured_host.trim(), "https://index.docker.io/v1/");
+
+    // 2. Unimplemented Transfer service produces containerd >= 1.7 diagnostic.
+    let unimpl = client
+        .pull_image(
+            "registry-1.docker.io/org/app:v1",
+            &platform,
+            None,
+            true,
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+    assert!(unimpl.contains("1.7"), "got: {unimpl}");
+
+    // 3. Coalesced StreamInit ack + two AuthRequests in one write_all() completes immediately.
+    let coalesced = client
+        .pull_image(
+            "registry-1.docker.io/org/app:v1",
+            &platform,
+            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
+            false,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert_eq!(coalesced.name, "registry-1.docker.io/org/app:v1");
+    let captured_last = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
+    assert_eq!(captured_last.trim(), "ghcr.io");
+
+    // 4. Failing credential helper propagates helper error alongside Transfer failure.
+    let cred_err = client
+        .pull_image(
+            "registry-1.docker.io/org/app:v1",
+            &platform,
+            Some(&PullAuth::CredentialHelper("testfail".to_owned())),
+            false,
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+    assert!(cred_err.contains("credential error:"), "got: {cred_err}");
+    assert!(cred_err.contains("no credentials found"), "got: {cred_err}");
+}
+
+#[test]
+fn pull_image_two_socket_poll_with_auth_and_errors() {
+    if let Some(dir) = std::env::var_os("PUMPKIN_TEST_PULL_DIR") {
+        run_pull_test_in_dir(&PathBuf::from(dir));
+        return;
+    }
+
+    let dir = TestDir::new();
+    let captured = dir.path().join("captured-host.txt");
+    write_executable(
+        &dir.path().join("docker-credential-testfake"),
+        &format!(
+            "#!/bin/sh\ncat > '{}'\nprintf '{{\"Username\":\"robot\",\"Secret\":\"s3cr3t\"}}'\n",
+            captured.display()
+        ),
+    );
+    write_executable(
+        &dir.path().join("docker-credential-testfail"),
+        "#!/bin/sh\nprintf 'no credentials found\\n'\nexit 1\n",
+    );
+
+    let existing_path = std::env::var_os("PATH").unwrap_or_default();
+    let joined_path = std::env::join_paths(
+        std::iter::once(dir.path().to_path_buf()).chain(std::env::split_paths(&existing_path)),
+    )
+    .unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = process::command(&exe, Environment::Inherited);
+    cmd.args([
+        "--exact",
+        "transport::pull_image_two_socket_poll_with_auth_and_errors",
+        "--nocapture",
+    ])
+    .env("PATH", joined_path)
+    .env("PUMPKIN_TEST_PULL_DIR", dir.path());
+    let output = process::run(
+        &mut cmd,
+        Run::new(Bound::Within(Duration::from_secs(30)), Echo::Silent),
+    );
+    assert!(output.is_ok(), "subprocess failed: {output:?}");
+}

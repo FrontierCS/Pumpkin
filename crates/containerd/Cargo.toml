@@ -1,0 +1,27 @@
+[package]
+name = "containerd"
+version.workspace = true
+description = "Pure-Rust containerd gRPC client and OCI runtime spec builder for confined sandboxes"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+prost.workspace = true
+rustix = { workspace = true, features = ["event"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+stdx = { path = "../stdx" }
+test-support = { path = "../test-support" }
+prost.workspace = true
+
+[lints]
+workspace = true

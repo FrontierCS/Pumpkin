@@ -1,16 +1,17 @@
 use std::fs::{self, File, TryLockError};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use docker::Reached;
+use containerd_provider::Reached;
 use expect_test::expect;
 use provider::{RunTag, Sweep as _};
 use serde_json::Value;
-use test_support::{docker_context, sandboxd};
+use test_support::{containerd_namespace, containerd_socket, ctr, sandboxd};
 
 use super::{
-    Scratch, Step, check, containers, engine, files, invocation, machine, poll, ran, record,
-    report, sandboxes, signal, with_room, workflow,
+    BUILDKIT, Scratch, Step, check, containers, files, invocation, local_machine, poll, ran,
+    record, report, sandboxes, signal, with_room, workflow,
 };
 
 struct Cleanup<'a> {
@@ -18,7 +19,7 @@ struct Cleanup<'a> {
     runs: PathBuf,
 }
 
-// Kills the drivers and removes the containers that a failed test would leave on the engine.
+// Kills the drivers and removes the containers that a failed test would leave in containerd.
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let Ok(entries) = fs::read_dir(&self.runs) else {
@@ -76,19 +77,19 @@ fn known_by_its_command() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the run's steps and their snapshot"
 )]
-fn lost_on_docker() {
+fn lost_on_containerd() {
     let scratch = Scratch::new();
     let sandboxd = sandboxd().into_os_string().into_string().unwrap();
-    let context = docker_context();
-    let engine = engine(&scratch, &context);
-    let containers = containers(&context);
+    let socket = containerd_socket();
+    let namespace = containerd_namespace();
+    let containers = containers(&socket, &namespace);
     scratch.write_task("sleeps", &workflow("", &["sleep", "300"]));
-    scratch.write("pumpkin.toml", &machine(&context));
+    scratch.write("pumpkin.toml", &local_machine());
     let _cleanup = Cleanup {
         containers: &containers,
         runs: scratch.0.join("runs"),
@@ -112,8 +113,7 @@ fn lost_on_docker() {
     let driver = live_driver(&record).unwrap();
     assert!(signal("KILL", driver), "the driver is gone");
     unlocked(&record);
-    let rootful = !engine.report().security.rootless;
-    let mut killed = vec![report(invoked, &output, &scratch.0, rootful)];
+    let mut killed = vec![report(invoked, &output, &scratch.0, false)];
     killed.extend(sandboxes(&record));
     // Names only: the agent's socket goes once the agent connects, which the kill may precede.
     let sockets = fs::read_dir(scratch.0.join(dir).join("sockets")).unwrap();
@@ -127,18 +127,22 @@ fn lost_on_docker() {
     steps.push(pumpkin(&["cancel", id, "--runs", "runs"]));
     let ir = fs::read_to_string(record.join("ir.json")).unwrap();
     let ir: serde_json::Value = serde_json::from_str(&ir).unwrap();
-    let image = ir["roles"][0]["image"].as_str().unwrap();
-    let mut create = test_support::docker();
+    let digest = ir["roles"][0]["image"].as_str().unwrap();
+    let client = containerd::Client::connect(&socket, &namespace).unwrap();
+    let image = client.find_image_by_digest(digest).unwrap().unwrap();
+    let unstarted = format!("pumpkin-unstarted-{id}");
+    let mut create = ctr();
     create.args([
+        "containers",
         "create",
         "--label",
         &format!("pumpkin.run={id}"),
-        image,
+        &image.name,
+        &unstarted,
         "true",
     ]);
     let created = create.output().unwrap();
     assert!(created.status.success(), "{created:?}");
-    let unstarted = String::from_utf8(created.stdout).unwrap().trim().to_owned();
     steps.push(pumpkin(&["reap", "--runs", "runs"]));
     let left = containers.list(&tag).unwrap().len();
     steps.push(format!("containers left: {left}"));
@@ -194,17 +198,18 @@ fn lost_on_docker() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn signaled_on_docker() {
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
+fn signaled_on_containerd() {
     let scratch = Scratch::new();
     let sandboxd = sandboxd().to_str().unwrap().to_owned();
-    let context = docker_context();
-    let containers = containers(&context);
+    let socket = containerd_socket();
+    let namespace = containerd_namespace();
+    let containers = containers(&socket, &namespace);
     let ir = workflow("", &["sleep", "300"]);
     let deadline = ir["deadline_seconds"].as_u64();
     let deadline = Duration::from_secs(deadline.unwrap());
     scratch.write_task("sleeps", &ir);
-    scratch.write("pumpkin.toml", &machine(&context));
+    scratch.write("pumpkin.toml", &local_machine());
     let _cleanup = Cleanup {
         containers: &containers,
         runs: scratch.0.join("runs"),
@@ -300,7 +305,35 @@ workflow(
 )
 "#;
 
-fn setup_fake_docker_build(scratch: &Scratch) -> (PathBuf, PathBuf) {
+/// Starts a minimal local HTTPS OCI registry stub on `localhost:<port>` that accepts repo probes
+/// and reports cache misses.
+fn start_stub_registry() -> String {
+    let port = test_support::edge::front_of(|mut stream| {
+        let mut buf = [0u8; 4096];
+        let Ok(n) = stream.read(&mut buf) else {
+            return;
+        };
+        let req = String::from_utf8_lossy(&buf[..n]);
+        let first = req.lines().next().unwrap_or("");
+        let body = r#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#;
+        let response = if first.starts_with("HEAD ") {
+            "HTTP/1.1 404 Not Found\r\nDocker-Distribution-Api-Version: registry/2.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned()
+        } else {
+            format!(
+                "HTTP/1.1 404 Not Found\r\nDocker-Distribution-Api-Version: registry/2.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let _ = stream.write_all(response.as_bytes());
+    });
+    format!("{}:{port}", test_support::edge::NAME)
+}
+
+fn setup_fake_buildkit_build(
+    scratch: &Scratch,
+    registry_addr: &str,
+) -> (PathBuf, PathBuf, PathBuf) {
     scratch.write("PUMPKIN.star", "");
     scratch.write("build/Dockerfile", "FROM scratch\n");
     scratch.write(
@@ -309,16 +342,42 @@ fn setup_fake_docker_build(scratch: &Scratch) -> (PathBuf, PathBuf) {
     );
     scratch.write("build/task.star", BUILD_CANCEL_TASK);
     scratch.write_sandboxd("sandboxd");
-    scratch.write("pumpkin.toml", &machine("fake"));
+    scratch.write("ca.pem", test_support::edge::root_pem());
+    let ca_pem = scratch.0.join("ca.pem");
+    let config = format!(
+        r#"{BUILDKIT}
+[registries.local]
+address = "{registry_addr}"
+
+[providers.aws.ec2]
+region = "us-west-1"
+classes = {{ cpu = {{ template = "lt-0aaaaaaaaaaaaaaaa", version = 1, vcpus = 4, memory_mib = 8192 }} }}
+images = {{ registry = "local", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }}
+timer = {{ group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }}
+
+[gateway]
+private = "127.0.0.1:0"
+"#
+    );
+    scratch.write("pumpkin.toml", &config);
+    let fake_aws = r#"#!/bin/sh
+case "$1" in
+    --version) printf 'aws-cli/2.15.0 Python/3.11.0 Linux/6.0\n' ;;
+    *) printf '{"Account":"123456789012","Arn":"arn:aws:iam::123456789012:root"}\n' ;;
+esac
+"#;
+    scratch.write_executable("bin/aws", fake_aws.as_bytes());
     let child_pid = scratch.0.join("build-child.pid");
     let grandchild_pid = scratch.0.join("build-grandchild.pid");
-    let fake_docker = format!(
+    let fake_buildctl = format!(
         r#"#!/bin/sh
+if [ "$1" = --addr ]; then
+    shift 2
+fi
 case "$1" in
-    context) printf 'unix:///fake.sock\n' ;;
-    info) printf '{{"DriverStatus":[["driver-type","io.containerd.snapshotter.v1"]],"SecurityOptions":[],"KernelVersion":"6.0","OperatingSystem":"Linux","ServerVersion":"28.0.0","ClientInfo":{{"Version":"28.0.0"}},"MemoryLimit":true,"SwapLimit":true,"CpuCfsQuota":true,"CPUSet":true,"PidsLimit":true,"MemTotal":17179869184,"ID":"fake-engine"}}\n' ;;
-    version) printf 'linux/amd64\n' ;;
-    image) printf 'Error response from daemon: No such image\n' >&2; exit 1 ;;
+    debug)
+        printf '[{{"id":"stub","platforms":[{{"os":"linux","architecture":"amd64"}}]}}]\n'
+        ;;
     build)
         sleep 30 &
         printf '%s\n' "$!" > "{grandchild}"
@@ -331,15 +390,17 @@ esac
         child = child_pid.display(),
         grandchild = grandchild_pid.display(),
     );
-    scratch.write_executable("bin/docker", fake_docker.as_bytes());
-    (child_pid, grandchild_pid)
+    scratch.write_executable("bin/buildctl", fake_buildctl.as_bytes());
+    (child_pid, grandchild_pid, ca_pem)
 }
 
 #[test]
 fn signal_to_run_during_build_terminates_build_process_group() {
+    let registry_addr = start_stub_registry();
     for (sig_name, expect_clean_exit) in [("INT", true), ("TERM", true), ("KILL", false)] {
         let scratch = Scratch::new();
-        let (child_pid_file, grandchild_pid_file) = setup_fake_docker_build(&scratch);
+        let (child_pid_file, grandchild_pid_file, ca_pem) =
+            setup_fake_buildkit_build(&scratch, &registry_addr);
         let mut path = vec![scratch.0.join("bin")];
         if let Some(existing) = std::env::var_os("PATH") {
             path.extend(std::env::split_paths(&existing));
@@ -354,7 +415,8 @@ fn signal_to_run_during_build_terminates_build_process_group() {
             "--config",
             "pumpkin.toml",
         ]);
-        cmd.env("PATH", std::env::join_paths(path).unwrap());
+        cmd.env("PATH", std::env::join_paths(path).unwrap())
+            .env("SSL_CERT_FILE", &ca_pem);
         let child = stdx::process::spawn(
             &mut cmd,
             std::process::Stdio::null(),
@@ -392,7 +454,7 @@ fn signal_to_run_during_build_terminates_build_process_group() {
             );
         }
 
-        // Both the `spawn_group` `docker build` leader and its grandchild must be terminated.
+        // Both the `spawn_group` `buildctl build` leader and its grandchild must be terminated.
         poll(|| {
             let alive = Path::new("/proc").join(build_pid.to_string()).exists()
                 || Path::new("/proc").join(grandchild_pid.to_string()).exists();

@@ -36,9 +36,9 @@ impl TryFrom<String> for RunTag {
     type Error = String;
 
     fn try_from(tag: String) -> Result<Self, Self::Error> {
-        // A provider finds a run's sandboxes by the tag, through command lines that may trim or
-        // split what they are given, as `docker` trims a filter's value: these pass unchanged,
-        // and a tag that starts with a letter or digit can't be read as an option.
+        // A provider finds a run's sandboxes by the tag, through filter expressions and command
+        // lines that may trim or split what they are given: these pass unchanged, and a tag that
+        // starts with a letter or digit can't be read as an option.
         let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
         let expected = "use only ASCII letters, digits, `_`, `.` and `-`";
         let Some(first) = tag.chars().next() else {

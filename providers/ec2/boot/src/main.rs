@@ -1,155 +1,301 @@
-//! Boots a sandbox on its instance: reads the `Start` in the user data ([`USER_DATA_FILE`]),
-//! locks the instance's network down, fetches the instance's identity document, pulls the role's
-//! image and runs its container with `sandboxd` in it, which presents the document as its
-//! attestation, until the container exits, then exits itself, with a failure if the boot failed.
-//! Whatever happens, it reports on its standard output, which its unit connects to the serial
-//! console, each line behind [`CONSOLE_PREFIX`] and none holding the document. The `Start`'s
-//! deadlines say what bounds it. Its files are at their paths below the directory it runs in,
-//! which its unit makes `/`.
+//! Boots a sandbox on its EC2 instance: reads the `Start` in user data ([`USER_DATA_FILE`]),
+//! configures an isolated network namespace with `nftables` egress lockdown, fetches the `IMDSv2`
+//! identity document, pulls the role's image via containerd's gRPC API, and runs `sandboxd` as
+//! PID 1 until the container exits.
 
 #![expect(
     clippy::print_stderr,
     reason = "a command line it can't run is reported on its standard error"
 )]
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write as _};
-use std::net::{Ipv4Addr, SocketAddrV4};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::net::SocketAddrV4;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{self, Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 use std::{env, fmt};
 
+use containerd::{
+    BindMount, Client, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, DEFAULT_SOCKET, NetworkMode,
+    Platform, PullAuth, RunConfig, check_cgroup_v2, check_seccomp,
+};
 use ec2_boot::{
-    ATTESTATION_DIR, CONSOLE_PREFIX, Identity, SANDBOXD_IN_IMAGE, Start, USER_DATA_FILE, start_in,
+    ATTESTATION_DIR, CONSOLE_PREFIX, CONTAINERD_NAMESPACE, Identity, Start, USER_DATA_FILE,
+    start_in,
 };
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_ATTESTATION, SANDBOXD_PATH};
-use stdx::process::{self, Bound, Echo, Environment, Failure, Run, command, printed};
+use stdx::process::{self, Bound, Echo, Environment, Run, command, printed};
 use stdx::{Context as _, Deadline};
 
-const ATTESTATION_FILE: &str = "attestation.env";
-
-// The instance's metadata service, which the instance reaches, and its container doesn't
-// (`lock_down`):
+// The instance's metadata service, reachable by the instance host and dropped for the container.
 // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
 const METADATA: &str = "http://169.254.169.254/latest";
-
-// How long the metadata service's token lasts, in seconds: it is spent at once, on the two reads
-// that follow.
 const TOKEN_TTL_SECONDS: u32 = 60;
-
-// How long each request to the metadata service may take, in seconds, so that one that hangs fails
-// the boot at once rather than at the start's deadline: the service is on the instance's own
-// link, and botocore gives a request to it 1 s, which this leaves room past:
-// https://github.com/boto/botocore/blob/45d5dde95e31f22f0ffeea5a790ea2ea79d1035c/botocore/utils.py#L100
 const METADATA_TIMEOUT_SECONDS: u32 = 10;
 
-// Where the instance keeps `sandboxd`, copied out of its image, to be mounted read-only.
 const HOST_DIR: &str = "opt/pumpkin";
-
 const CONTAINER: &str = "pumpkin-sandbox";
+const NETNS_NAME: &str = "pumpkin-sandbox";
+const NETNS_PATH: &str = "/run/netns/pumpkin-sandbox";
+const VETH_HOST: &str = "veth-pk";
+const HOST_IP_CIDR: &str = "10.88.0.1/30";
+const HOST_IP: &str = "10.88.0.1";
+const SANDBOX_IP_CIDR: &str = "10.88.0.2/30";
+const SANDBOX_IP: &str = "10.88.0.2";
 
-// The container's DNS server is its own loopback, where nothing answers: on Docker's default
-// bridge, the address goes into the container's `/etc/resolv.conf` with no resolver of Docker's
-// between, so no lookup leaves the container, and one fails at once rather than waiting on an
-// address the rules drop:
-// https://docs.docker.com/engine/network/drivers/bridge/
-const DNS: Ipv4Addr = Ipv4Addr::LOCALHOST;
-
-// How many of the container's last lines the console gets.
-const LAST_LINES: &str = "20";
-
-// Each command of the end asks a local daemon one thing, in well under a second; the unit's
-// poweroff follows whatever this bound cuts short.
-const END_TIMEOUT: Duration = Duration::from_mins(1);
+const DEFAULT_PATH_ENV: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const SANDBOX_LOG: &str = "sandbox.log";
+const LAST_LINES: usize = 20;
+const LOG_READ_CAP: u64 = 64 << 10;
 
 fn main() -> ExitCode {
     // `stdx::process` reads each command's output on threads of its own.
     stdx::abort_on_panic();
     let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if args == ["stop"] {
+        return stop();
+    }
     if args != ["start"] {
         eprintln!(
-            "ec2-boot: the command line is {args:?}: expected `ec2-boot start`, with a start in \
-             {USER_DATA_FILE}"
+            "ec2-boot: the command line is {args:?}: expected `ec2-boot start` or `ec2-boot stop`, \
+             with a start in {USER_DATA_FILE}"
         );
         return ExitCode::from(2);
     }
-    // `start` sets it as soon as the container runs, so `end` shows its last lines even if
-    // `start` fails afterwards.
-    let mut container = None;
-    let started = start(&mut container);
-    end(container.as_deref(), &started)
+    let mut started_container = false;
+    let outcome = start(&mut started_container);
+    end(started_container, &outcome)
 }
 
-fn start(container: &mut Option<String>) -> Result<(), String> {
+fn stop() -> ExitCode {
+    if let Ok(client) = Client::connect(Path::new(DEFAULT_SOCKET), CONTAINERD_NAMESPACE) {
+        let _ = client.kill_and_remove(CONTAINER);
+    }
+    ExitCode::SUCCESS
+}
+
+fn start(started_container: &mut bool) -> Result<(), String> {
     let Start {
         hard_end_unix_seconds,
         pulls_by_unix_seconds,
         role_image,
-        sandboxd_image,
-        confinement,
+        sandboxd_image: _,
+        user,
+        resources,
+        credential_helper,
         gateway,
         ops,
         model,
     } = read_start()?;
     let hard_end = Deadline::at_unix(Duration::from_secs(hard_end_unix_seconds));
     let pulls_by = Deadline::at_unix(Duration::from_secs(pulls_by_unix_seconds));
+
+    setup_network(pulls_by)?;
     lock_down(gateway, pulls_by)?;
+    let (resolv_conf, hosts_file) = write_network_files()?;
     let identity = identity(pulls_by)?;
-    check_docker(pulls_by)?;
-    pull(&role_image, &sandboxd_image, pulls_by)?;
-    copy_sandboxd(&sandboxd_image, pulls_by)?;
-    let mut run = vec![
-        "run".to_owned(),
-        "--detach".to_owned(),
-        format!("--name={CONTAINER}"),
-    ];
-    run.extend(confinement);
-    run.extend(instance_options(ops)?);
-    run.extend(["--".to_owned(), role_image, gateway.to_string()]);
-    run.extend(ops.then(|| "--ops".to_owned()));
-    run.extend(model.then(|| "--model".to_owned()));
-    let container = container.insert(run_attested(&run, &identity, pulls_by)?);
-    say(format_args!("container {container} started"));
-    // The start's deadline, which the unit scheduled, would power the instance off under the
-    // running container: the hard end bounds it from here on.
+
+    check_cgroup_v2(false)?;
+    check_seccomp()?;
+    let client = Client::connect(Path::new(DEFAULT_SOCKET), CONTAINERD_NAMESPACE)?;
+    say(format_args!("containerd {}", client.version().version));
+    let info = pull_role_image(&client, &role_image, credential_helper, pulls_by)?;
+
+    let sandboxd = absolute(&host_sandboxd())?;
+    if !sandboxd.is_file() {
+        return Err(format!(
+            "{} is missing: expected `extract-boot.py` to extract `sandboxd`",
+            sandboxd.display()
+        ));
+    }
+
+    let timeout = pulls_by
+        .remaining()
+        .ok_or_else(|| "boot deadline passed before starting container".to_owned())?;
+    let config = build_run_config(ContainerLaunch {
+        info,
+        identity: &identity,
+        user: &user,
+        resources: &resources,
+        sandboxd: &sandboxd,
+        resolv_conf,
+        hosts_file,
+        gateway,
+        ops,
+        model,
+        timeout,
+    })?;
+    client.create_and_start(&config)?;
+    *started_container = true;
+    say(format_args!("container {CONTAINER} started"));
+
+    // Replace the boot unit's startup deadline with the run's hard end.
     power_off_at(hard_end_unix_seconds, pulls_by)?;
-    let mut wait = command("docker", Environment::Inherited);
-    let status = stdout(
-        wait.args(["wait", container]),
-        silently(hard_end).named("docker wait"),
-    )?;
+    let remaining = hard_end
+        .remaining()
+        .ok_or_else(|| "hard end passed before waiting on container".to_owned())?;
+    let status = client.wait_task_timeout(CONTAINER, remaining)?;
     say(format_args!(
-        "container {container} exited with status {status}"
+        "container {CONTAINER} exited with status {status}"
     ));
     Ok(())
 }
 
-fn end(container: Option<&str>, started: &Result<(), String>) -> ExitCode {
-    match started {
+fn pull_role_image(
+    client: &Client,
+    role_image: &str,
+    credential_helper: Option<String>,
+    pulls_by: Deadline,
+) -> Result<containerd::ImageInfo, String> {
+    let expected_platform = Platform::linux_amd64();
+    let auth = credential_helper.map(PullAuth::CredentialHelper);
+    let pull_timeout = pulls_by
+        .remaining()
+        .ok_or_else(|| "pull deadline passed before pulling role image".to_owned())?;
+    let info = client.pull_image(
+        role_image,
+        &expected_platform,
+        auth.as_ref(),
+        false,
+        pull_timeout,
+    )?;
+    if info.platform != expected_platform {
+        return Err(format!(
+            "{role_image} is an image for {}, expected {expected_platform}",
+            info.platform
+        ));
+    }
+    say(format_args!("pulled {role_image}: {}", info.digest));
+    Ok(info)
+}
+
+struct ContainerLaunch<'a> {
+    info: containerd::ImageInfo,
+    identity: &'a Identity,
+    user: &'a schema::ir::User,
+    resources: &'a schema::workflow::Resources,
+    sandboxd: &'a Path,
+    resolv_conf: PathBuf,
+    hosts_file: PathBuf,
+    gateway: SocketAddrV4,
+    ops: bool,
+    model: bool,
+    timeout: Duration,
+}
+
+fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
+    let ContainerLaunch {
+        info,
+        identity,
+        user,
+        resources,
+        sandboxd,
+        resolv_conf,
+        hosts_file,
+        gateway,
+        ops,
+        model,
+        timeout,
+    } = launch;
+    let attestation_json =
+        serde_json::to_string(identity).context("encoding instance identity as JSON failed")?;
+    let mut env = info.env;
+    if !env.iter().any(|entry| entry.starts_with("PATH=")) {
+        env.push(DEFAULT_PATH_ENV.to_owned());
+    }
+    env.push(format!("{SANDBOXD_ATTESTATION}={attestation_json}"));
+
+    let cwd = if info.working_dir.is_empty() {
+        "/".to_owned()
+    } else {
+        info.working_dir
+    };
+
+    let mounts = build_mounts(sandboxd, resolv_conf, hosts_file, ops);
+    let mut args = vec![SANDBOXD_PATH.to_owned(), gateway.to_string()];
+    if ops {
+        args.push("--ops".to_owned());
+    }
+    if model {
+        args.push("--model".to_owned());
+    }
+
+    let log_path = absolute(&sandbox_log())?;
+    let spec = ContainerSpec {
+        confinement: Confinement {
+            uid: user.uid,
+            gid: user.gid,
+            cpu_millis: resources.cpu_millis,
+            cpuset: None,
+            memory_bytes: resources.memory_bytes.into(),
+            pids_limit: DEFAULT_PIDS_LIMIT,
+            network: NetworkMode::Namespace(PathBuf::from(NETNS_PATH)),
+        },
+        args,
+        cwd,
+        env,
+        mounts,
+        cgroups_path: None,
+        hostname: Some(CONTAINER.to_owned()),
+    };
+    Ok(RunConfig {
+        id: CONTAINER.to_owned(),
+        image: info.name,
+        parent_chain_id: info.chain_id,
+        labels: BTreeMap::new(),
+        spec,
+        log_path,
+        timeout: Some(timeout),
+    })
+}
+
+fn build_mounts(
+    sandboxd: &Path,
+    resolv_conf: PathBuf,
+    hosts_file: PathBuf,
+    ops: bool,
+) -> Vec<BindMount> {
+    let mut mounts = vec![
+        BindMount {
+            source: sandboxd.to_path_buf(),
+            destination: SANDBOXD_PATH.to_owned(),
+            read_only: true,
+        },
+        BindMount {
+            source: resolv_conf,
+            destination: "/etc/resolv.conf".to_owned(),
+            read_only: true,
+        },
+        BindMount {
+            source: hosts_file,
+            destination: "/etc/hosts".to_owned(),
+            read_only: true,
+        },
+    ];
+    if ops {
+        mounts.push(BindMount {
+            source: sandboxd.to_path_buf(),
+            destination: SANDBOXCTL_PATH.to_owned(),
+            read_only: true,
+        });
+    }
+    mounts
+}
+
+fn end(started_container: bool, outcome: &Result<(), String>) -> ExitCode {
+    match outcome {
         Ok(()) => say("the boot ended"),
         Err(error) => say(format_args!("the boot failed: {error}")),
     }
-    // The container's last lines, which show why a boot failed.
-    if let Some(container) = container {
-        let mut logs = command("docker", Environment::Inherited);
-        logs.args(["logs", "--tail", LAST_LINES, container]);
-        // `docker logs` prints the container's lines even as it fails, so they are wanted then too.
-        match process::run(&mut logs, silently(Deadline::after(END_TIMEOUT))) {
-            Ok(output) | Err(Failure::Exited { output, .. }) => {
-                let (stdout, stderr) = (
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                );
-                // Every line `docker logs` prints, even as it fails, may be the container's own, so
-                // each carries the container's prefix, never the boot's alone.
-                for line in stdout.lines().chain(stderr.lines()) {
+    if started_container {
+        match tail_log(&sandbox_log(), LAST_LINES) {
+            Ok(text) => {
+                for line in text.lines() {
                     say(format_args!("sandboxd: {line}"));
-                }
-                if !output.status.success() {
-                    say(format_args!("`docker logs` failed with {}", output.status));
                 }
             }
             Err(error) => say(format_args!(
@@ -157,18 +303,21 @@ fn end(container: Option<&str>, started: &Result<(), String>) -> ExitCode {
             )),
         }
     }
-    match started {
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
 }
 
-// Makes the attestation's directory, root's alone, then reads the start out of cloud-init's copy of
-// the user data, which it leaves.
 fn read_start() -> Result<Start, String> {
-    let dir = Path::new(ATTESTATION_DIR.trim_start_matches('/'));
-    let made = DirBuilder::new().mode(0o700).create(dir);
-    made.context(format_args!("making {} failed", dir.display()))?;
+    let dir = run_dir();
+    if dir.exists() {
+        fs::set_permissions(&dir, Permissions::from_mode(0o700))
+            .context(format_args!("setting mode on {} failed", dir.display()))?;
+    } else {
+        let made = DirBuilder::new().mode(0o700).create(&dir);
+        made.context(format_args!("making {} failed", dir.display()))?;
+    }
     let file = Path::new(USER_DATA_FILE.trim_start_matches('/'));
     let text =
         fs::read_to_string(file).context(format_args!("reading {} failed", file.display()))?;
@@ -176,10 +325,54 @@ fn read_start() -> Result<Start, String> {
         .map_err(|why| format!("the user data in {} can't be read: {why}", file.display()))
 }
 
-// Schedules the instance's poweroff at `at_unix_seconds` with logind, in place of the one
-// scheduled before: the call that `shutdown` makes, at an exact time, which fires at once if the
-// time has passed:
-// https://github.com/systemd/systemd-stable/blob/0f3ad617e60c1d037025ff29a45a6422630ad9e8/man/org.freedesktop.login1.xml#L632-L636
+fn setup_network(by: Deadline) -> Result<(), String> {
+    let ip_cmds: &[&[&str]] = &[
+        &["netns", "add", NETNS_NAME],
+        &[
+            "link", "add", VETH_HOST, "type", "veth", "peer", "name", "eth0", "netns", NETNS_NAME,
+        ],
+        &["address", "add", HOST_IP_CIDR, "dev", VETH_HOST],
+        &["link", "set", "dev", VETH_HOST, "up"],
+        &[
+            "netns", "exec", NETNS_NAME, "ip", "link", "set", "dev", "lo", "up",
+        ],
+        &[
+            "netns",
+            "exec",
+            NETNS_NAME,
+            "ip",
+            "address",
+            "add",
+            SANDBOX_IP_CIDR,
+            "dev",
+            "eth0",
+        ],
+        &[
+            "netns", "exec", NETNS_NAME, "ip", "link", "set", "dev", "eth0", "up",
+        ],
+        &[
+            "netns", "exec", NETNS_NAME, "ip", "route", "add", "default", "via", HOST_IP,
+        ],
+    ];
+    for args in ip_cmds {
+        let mut cmd = command("ip", Environment::Inherited);
+        stdout(cmd.args(*args), silently(by).named("ip"))?;
+    }
+    let forward = Path::new("/proc/sys/net/ipv4/ip_forward");
+    fs::write(forward, b"1\n").context(format_args!("enabling {} failed", forward.display()))?;
+    Ok(())
+}
+
+fn write_network_files() -> Result<(PathBuf, PathBuf), String> {
+    let resolv = absolute(&run_dir().join("resolv.conf"))?;
+    let hosts = absolute(&run_dir().join("hosts"))?;
+    fs::write(&resolv, "nameserver 127.0.0.1\n").context(resolv.display())?;
+    fs::set_permissions(&resolv, Permissions::from_mode(0o644)).context(resolv.display())?;
+    fs::write(&hosts, "127.0.0.1 localhost\n").context(hosts.display())?;
+    fs::set_permissions(&hosts, Permissions::from_mode(0o644)).context(hosts.display())?;
+    Ok((resolv, hosts))
+}
+
 fn power_off_at(at_unix_seconds: u64, by: Deadline) -> Result<(), String> {
     let micros = Duration::from_secs(at_unix_seconds).as_micros().to_string();
     let call = [
@@ -198,20 +391,27 @@ fn power_off_at(at_unix_seconds: u64, by: Deadline) -> Result<(), String> {
 
 fn lock_down(gateway: SocketAddrV4, by: Deadline) -> Result<(), String> {
     let (ip, port) = (gateway.ip(), gateway.port());
-    // Containers reach the gateway and nothing else, neither the instance, its metadata included,
-    // nor any other address. A drop in any base chain is final, whatever Docker's own rules accept,
-    // and the `inet` family holds for IPv6 too:
-    // https://wiki.nftables.org/wiki-nftables/index.php/Configuring_chains
+    // Containers reach the gateway TCP endpoint alone; all other IPv4/IPv6 forward and host input
+    // traffic from `veth-pk`, as well as unsolicited inbound traffic toward `veth-pk`, is dropped.
+    // Outbound NAT masquerades `10.88.0.2` behind the instance's ENI address.
     let rules = format!(
         "table inet pumpkin {{
     chain forward {{
         type filter hook forward priority filter - 10; policy accept;
-        iifname \"docker0\" ip daddr {ip} tcp dport {port} accept
-        iifname \"docker0\" drop
+        iifname \"{VETH_HOST}\" ip daddr {ip} tcp dport {port} accept
+        iifname \"{VETH_HOST}\" drop
+        oifname \"{VETH_HOST}\" ct state established,related accept
+        oifname \"{VETH_HOST}\" drop
     }}
     chain input {{
         type filter hook input priority filter - 10; policy accept;
-        iifname \"docker0\" drop
+        iifname \"{VETH_HOST}\" drop
+    }}
+}}
+table ip pumpkin_nat {{
+    chain postrouting {{
+        type nat hook postrouting priority srcnat; policy accept;
+        ip saddr {SANDBOX_IP} oifname != \"{VETH_HOST}\" masquerade
     }}
 }}
 "
@@ -221,8 +421,6 @@ fn lock_down(gateway: SocketAddrV4, by: Deadline) -> Result<(), String> {
     stdout(nft.args(["--file", "-"]), loaded).map(drop)
 }
 
-// The instance's identity document and its signature, as its metadata serves them, by IMDSv2, the
-// only version that the envelope's templates serve.
 fn identity(by: Deadline) -> Result<Identity, String> {
     let max_time = METADATA_TIMEOUT_SECONDS.to_string();
     let curl = |args: &[&str]| {
@@ -235,7 +433,6 @@ fn identity(by: Deadline) -> Result<Identity, String> {
             &max_time,
         ];
         curl.args(options).args(args);
-        // As it was served, byte for byte, which the signature signs.
         let output = process::run(&mut curl, silently(by).named("curl"));
         let output = output.map_err(|failure| failure.to_string())?;
         String::from_utf8(output.stdout)
@@ -266,140 +463,47 @@ fn identity(by: Deadline) -> Result<Identity, String> {
     Ok(identity)
 }
 
-fn check_docker(by: Deadline) -> Result<(), String> {
-    // A limit that Docker can't enforce would leave the role unbounded.
-    let format = "{{.MemoryLimit}} {{.SwapLimit}} {{.CPUCfsQuota}} {{.PidsLimit}}";
-    let mut info = command("docker", Environment::Inherited);
-    let limits = stdout(info.args(["info", "--format", format]), silently(by))?;
-    if limits != "true true true true" {
-        return Err(format!(
-            "docker supports the memory, swap, CPU and process limits as `{limits}`: expected \
-             all four"
-        ));
-    }
-    let mut version = command("docker", Environment::Inherited);
-    let version = stdout(
-        version.args(["version", "--format", "{{.Server.Version}}"]),
-        silently(by),
-    )?;
-    say(format_args!("docker {version}"));
-    Ok(())
-}
-
-// By the instance's role, which ECR's credential helper gets a token with for each pull, as the
-// user data configures root's Docker.
-fn pull(role_image: &str, sandboxd_image: &str, by: Deadline) -> Result<(), String> {
-    let mut pull = command("docker", Environment::Inherited);
-    stdout(pull.args(["pull", "--quiet", role_image]), silently(by))?;
-    // Docker's own record of what it pulled goes to the console, for an audit.
-    for image in [role_image, sandboxd_image] {
-        let mut inspect = command("docker", Environment::Inherited);
-        inspect.args([
-            "image",
-            "inspect",
-            "--format",
-            "{{index .RepoDigests 0}}",
-            image,
-        ]);
-        let pulled = stdout(&mut inspect, silently(by))?;
-        say(format_args!("pulled {image}: {pulled}"));
-    }
-    Ok(())
-}
-
-// Puts `sandboxd` on the instance, to mount into the role's container, which holds none.
-fn copy_sandboxd(sandboxd_image: &str, by: Deadline) -> Result<(), String> {
-    let made = DirBuilder::new()
-        .recursive(true)
-        .mode(0o755)
-        .create(HOST_DIR);
-    made.context(format_args!("making {HOST_DIR} failed"))?;
-    let mut create = command("docker", Environment::Inherited);
-    create.args(["create", "--entrypoint=/", sandboxd_image]);
-    let copied = stdout(&mut create, silently(by))?;
-    let from = format!("{copied}:{SANDBOXD_IN_IMAGE}");
-    let mut copy = command("docker", Environment::Inherited);
-    copy.args(["cp", &from]).arg(host_sandboxd());
-    stdout(&mut copy, silently(by).named("docker cp"))?;
-    let mut remove = command("docker", Environment::Inherited);
-    stdout(
-        remove.args(["rm", &copied]),
-        silently(by).named("docker rm"),
-    )
-    .map(drop)
-}
-
-fn instance_options(ops: bool) -> Result<Vec<String>, String> {
-    let sandboxd = absolute(&host_sandboxd())?;
-    let mount = |target: &str| {
-        format!(
-            "--mount=type=bind,source={},target={target},readonly",
-            sandboxd.display()
-        )
-    };
-    let mut options = vec![
-        // Docker's default on cgroup v2, pinned against the daemon's setting: the role reads its
-        // own limits at its cgroup's root.
-        "--cgroupns=private".to_owned(),
-        // Docker's default bridge, pinned against the daemon's setting: the instance's rules
-        // confine it, by its interface's name (`lock_down`).
-        "--network=bridge".to_owned(),
-        format!("--dns={DNS}"),
-        // The instance's search domains would otherwise reach the container's resolver.
-        "--dns-search=.".to_owned(),
-        format!("--env-file={}", absolute(&attestation_file())?.display()),
-        mount(SANDBOXD_PATH),
-    ];
-    if ops {
-        options.push(mount(SANDBOXCTL_PATH));
-    }
-    options.push(format!("--entrypoint={SANDBOXD_PATH}"));
-    Ok(options)
-}
-
-fn run_attested(run: &[String], identity: &Identity, by: Deadline) -> Result<String, String> {
-    // The attestation reaches the container by a file, which lasts no longer than `docker run`,
-    // not by an argument that `ps` shows. Nothing else of it is mounted into the container. Its
-    // `sandboxd` is its first process, and this starts nothing else in it, so nothing runs there as
-    // the role's user before the hello that spends the attestation. Compact JSON holds no line
-    // break, which would end the variable's line.
-    let Ok(json) = serde_json::to_string(identity) else {
-        unreachable!("an identity can't be written as JSON, though it holds only strings")
-    };
-    let file = attestation_file();
-    let opened = (OpenOptions::new().write(true).create_new(true).mode(0o600)).open(&file);
-    let written = opened.and_then(|mut file| writeln!(file, "{SANDBOXD_ATTESTATION}={json}"));
-    let written = written.context(format_args!("writing {} failed", file.display()));
-    let started = written.and_then(|()| {
-        let mut docker = command("docker", Environment::Inherited);
-        stdout(docker.args(run), silently(by))
-    });
-    // Removed whether or not the container started.
-    let removed =
-        fs::remove_file(&file).context(format_args!("removing {} failed", file.display()));
-    let started = started?;
-    removed.map(|()| started)
+fn run_dir() -> PathBuf {
+    PathBuf::from(ATTESTATION_DIR.trim_start_matches('/'))
 }
 
 fn host_sandboxd() -> PathBuf {
     Path::new(HOST_DIR).join("sandboxd")
 }
 
-fn attestation_file() -> PathBuf {
-    Path::new(ATTESTATION_DIR.trim_start_matches('/')).join(ATTESTATION_FILE)
+fn sandbox_log() -> PathBuf {
+    run_dir().join(SANDBOX_LOG)
 }
 
-// Docker takes the source of a bind mount as an absolute path.
 fn absolute(path: &Path) -> Result<PathBuf, String> {
     path::absolute(path).context(format_args!("making {} absolute failed", path.display()))
 }
 
-// What `command` printed on its standard output, or its failure as a message.
+fn tail_log(path: &Path, max_lines: usize) -> Result<String, String> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    let len = file.metadata().context(path.display())?.len();
+    if len > LOG_READ_CAP {
+        file.seek(SeekFrom::End(-i64::try_from(LOG_READ_CAP).unwrap_or(0)))
+            .context(path.display())?;
+    }
+    let mut bytes = Vec::new();
+    file.take(LOG_READ_CAP)
+        .read_to_end(&mut bytes)
+        .context(path.display())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    Ok(lines[start..].join("\n"))
+}
+
 fn stdout(command: &mut Command, how: Run<'_>) -> Result<String, String> {
     printed(process::run(command, how).map_err(|failure| failure.to_string())?)
 }
 
-// A run that ends by `by`, with no echo of its command.
 fn silently(by: Deadline) -> Run<'static> {
     Run::new(Bound::By(by), Echo::Silent)
 }
@@ -407,8 +511,6 @@ fn silently(by: Deadline) -> Run<'static> {
 fn say(text: impl fmt::Display) {
     let mut console = io::stdout().lock();
     for line in text.to_string().lines() {
-        // A console that takes no more, as a hung-up terminal, ends no boot: its lines only
-        // report it.
         let _ = writeln!(console, "{CONSOLE_PREFIX} {line}");
     }
 }

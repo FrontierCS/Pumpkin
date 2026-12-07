@@ -9,8 +9,8 @@ use expect_test::expect;
 use serde_json::json;
 
 use super::{
-    BUILDKIT, EC2, LOCAL, Scratch, Step, check, docker_table, invocation, lock_driver, poll, ran,
-    report, returned, write_docker_record, write_record,
+    BUILDKIT, EC2, LOCAL, Scratch, Step, check, containerd_table, invocation, lock_driver, poll,
+    ran, report, returned, write_containerd_record, write_record,
 };
 
 /// A lost run, whose turn the test holds as the first reap begins.
@@ -34,7 +34,7 @@ const LIVE: &str = "20261108-120300-0a000004";
 /// A record that holds no `driver.pid`.
 const UNLOCKED: &str = "20261108-120400-0a000005";
 
-/// A failed run whose Docker provider cannot be reached.
+/// A failed run whose containerd provider cannot be reached.
 const UNREACHED: &str = "20261108-120500-0a000006";
 
 /// A lost record whose name is no run tag.
@@ -61,7 +61,13 @@ fn reaps() {
     let live = lock_driver(&scratch.0.join(format!("runs/{LIVE}")));
     write_record(&scratch, UNLOCKED, false, None);
     let failed = json!({ "state": "failed", "reason": "r" });
-    write_docker_record(&scratch, UNREACHED, "recorded", Some(failed));
+    write_containerd_record(
+        &scratch,
+        UNREACHED,
+        "/nonexistent/containerd.sock",
+        "pumpkin",
+        Some(failed),
+    );
     write_record(&scratch, BAD_NAME, true, None);
     scratch.write("runs/notes/todo", "");
     scratch.write(&format!("runs/{LOST}/sockets/agent-0/s"), "");
@@ -126,7 +132,7 @@ fn reaps() {
             pumpkin: run 20261108-120100-0a000002 was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run 20261108-120210-0a00000e can't be reaped: <scratch>/runs/20261108-120210-0a00000e/outcome.json: EOF while parsing an object at line 1 column 1
             pumpkin: <scratch>/runs/20261108-120400-0a000005/driver.pid isn't there: expected the record of a run to have it
-            pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: the Docker context `recorded` can't be read: `docker context inspect` didn't start: No such file or directory (os error 2): install `docker` on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
+            pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
             pumpkin: run 20261108-lost name can't be reaped: the record <scratch>/runs/20261108-lost name is named by no run tag (the run tag `20261108-lost name` holds ` `: use only ASCII letters, digits, `_`, `.` and `-`): expected a record that `pumpkin run` made
             pumpkin: 3 runs can't be reaped, as said above: fix what each says, and reap again
             pumpkin: to reap again: pumpkin reap --runs <scratch>/runs
@@ -147,7 +153,7 @@ fn reaps() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
             $ PATH= pumpkin reap --runs runs
             exit status: Some(3)
-            pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: the Docker context `recorded` can't be read: `docker context inspect` didn't start: No such file or directory (os error 2): install `docker` on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
+            pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
             pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: to reap again once it can be reached: pumpkin reap --runs <scratch>/runs
             $ PATH= pumpkin reap --runs runs
@@ -176,7 +182,10 @@ fn reaps_providers() {
     scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}"));
     scratch.write(
         "bare.toml",
-        &format!("{}\n{LOCAL}", docker_table("default")),
+        &format!(
+            "{BUILDKIT}\n{}\n{LOCAL}",
+            containerd_table(Path::new("/run/containerd/containerd.sock"), "pumpkin")
+        ),
     );
     // Each run's record, which names the configuration that ran it, and what its provider
     // reported.

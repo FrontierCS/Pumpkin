@@ -72,15 +72,15 @@ impl Workspace {
         self.0.join("controller")
     }
 
-    pub(crate) fn docker(&self) -> PathBuf {
-        self.0.join("docker")
-    }
-
     pub(crate) fn buildkit(&self) -> PathBuf {
         self.0.join("buildkit")
     }
 
-    pub(crate) fn docker_assets(&self) -> PathBuf {
+    pub(crate) fn containerd_logs(&self) -> PathBuf {
+        self.0.join("containerd").join("logs")
+    }
+
+    pub(crate) fn assets(&self) -> PathBuf {
         self.0.join("assets")
     }
 

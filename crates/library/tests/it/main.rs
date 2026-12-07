@@ -11,7 +11,7 @@
 mod agy;
 mod claude_code;
 mod codex;
-mod docker;
+mod containerd;
 mod pi;
 mod qwen_code;
 mod zcode;

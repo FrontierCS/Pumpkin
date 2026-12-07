@@ -1,24 +1,13 @@
-//! The EC2 provider: a sandbox for a role as a container on an EC2 instance of its own.
-//!
-//! [`Ec2::connect`] reaches the [envelope](#the-envelope) before anything starts.
-//! It keeps to a run's own instances by the tag that carries its run.
+//! EC2 sandbox provider: runs each role instance as a container on its own EC2 instance,
+//! isolated by run tag (`pumpkin:run`).
 //!
 //! # The envelope
 //!
-//! The operator makes the envelope on AWS, once, with an administrator's credentials: the
-//! sandboxes' security group and instance profile, an image repository for each kind of image a
-//! sandbox pulls, a launch template for each instance class, which fixes its AMI and instance
-//! type, and the sandboxes' timer, a schedule group and a role that terminates their instances
-//! (`Timer`). What it made is the provider's [`Settings`].
-//!
-//! The provider relies on the envelope, and checks none of this on AWS: each launch template, at
-//! the version the settings name, boots an AMI for `x86_64`, the only architecture `sandboxd` is
-//! built for, which runs cloud-init and systemd, as AL2023 does, and holds Docker, ECR's
-//! credential helper, nftables and curl, as the instance's boot installs none; has each network
-//! interface and EBS volume of its instances deleted when the instance is terminated, so that a
-//! sandbox is freed with its instance; and launches an instance type built on the Nitro System,
-//! the only kind whose latest serial console EC2 reads ([`Provider::console`]). A template's
-//! metadata options don't matter: each launch sets its own.
+//! The operator provisions the AWS envelope once (security group, instance profile, image
+//! repositories, launch templates, and `EventBridge` Scheduler termination group/role) and passes
+//! it via [`Settings`]. Launch templates must boot an `x86_64` Nitro AMI with cloud-init, systemd,
+//! containerd, iproute, ECR's credential helper, nftables, and curl, and delete ENIs/EBS volumes on
+//! termination. Each launch overrides instance metadata options itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -46,19 +35,14 @@ mod identity;
 mod launch;
 mod user_data;
 
-/// The most seconds a sandbox's start takes, as a class's [`Class::startup_seconds`] declares it
-/// unless its settings give another (`InstanceClass::startup_seconds`): the shares of the launch,
-/// the boot, and Docker's start and the images' pulls, then the container's create and start,
-/// and its `sandboxd`'s dial and set-up. The boot's steps are bounded by the create's deadline
-/// alone, so a start asked with less than this ahead is still tried.
+// Default startup budget: launch + boot + containerd/pulls + container start + sandboxd dial.
 const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
 
 const MILLIS_PER_CPU: NonZeroU64 = NonZeroU64::new(ir::MILLIS_PER_CPU).unwrap();
 
 const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 
-/// The envelope's settings, which only deserialization makes, from a table such as this, in TOML,
-/// which must name each key but those a class may leave out (`InstanceClass`):
+/// AWS envelope settings deserialized from `[providers.<name>.ec2]`:
 ///
 /// ```toml
 /// region = "us-west-1"
@@ -66,26 +50,21 @@ const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 /// timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
 /// classes.cpu = { template = "lt-0123456789abcdef0", version = 1, vcpus = 8, memory_mib = 8192 }
 /// ```
-// Without `deny_unknown_fields`, so that a reader of settings may ignore a key that a later
-// version adds. A reader that refuses such a key finds it through `serde_ignored`.
+// Omit `deny_unknown_fields` so controller jobs ignore newer keys; strict readers use
+// `serde_ignored`.
 #[derive(Debug, Deserialize)]
 pub struct Settings {
-    /// The region of the envelope, which every call to AWS names.
     region: Region,
     classes: BTreeMap<Name, InstanceClass>,
     images: Images,
     timer: Timer,
 }
 
-/// The registry and repositories holding role and `sandboxd` images.
-// Without `deny_unknown_fields`, as `Settings`.
+/// Registry name and repositories holding role and `sandboxd` images.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Images {
-    /// The name of the registry in `[registries.<name>]`.
     pub registry: Name,
-    /// The roles' images.
     pub roles: RepositoryName,
-    /// The images that each hold a static `sandboxd`.
     pub sandboxd: RepositoryName,
 }
 
@@ -102,8 +81,7 @@ impl Settings {
         &self.images
     }
 
-    /// The classes of sandbox that the envelope offers, by name, which [`Provider::ready`] gives
-    /// once [`Ec2::connect`] has reached it.
+    /// Classes offered by this envelope.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
         let classes = (self.classes.iter()).map(|(name, class)| {
             let (cpu_millis, memory_bytes) = class.role_limits();
@@ -127,18 +105,13 @@ impl Settings {
     }
 }
 
-/// The sandboxes' timer, which ends each instance soon after its hard end, outside its guest,
-/// so also one whose guest hangs: the schedule group, and the role that each schedule's target runs
-/// with, which `EventBridge` Scheduler assumes, and which may terminate run instances.
-// Without `deny_unknown_fields`, as `Settings`.
+// EventBridge Scheduler group and IAM role used to terminate instances past their hard end.
 #[derive(Clone, Debug, Deserialize)]
 struct Timer {
     group: GroupName,
     role_arn: RoleArn,
 }
 
-/// The name of an `EventBridge` Scheduler schedule group, such as `pumpkin`, in Scheduler's
-/// grammar of names.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "String")]
 struct GroupName(String);
@@ -147,8 +120,6 @@ impl TryFrom<String> for GroupName {
     type Error = String;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        // Scheduler's grammar: 1 to 64 of ASCII letters, digits, `-`, `_` and `.`:
-        // https://github.com/boto/botocore/blob/45d5dde95e31f22f0ffeea5a790ea2ea79d1035c/botocore/data/scheduler/2021-06-30/service-2.json#L1134-L1139
         let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
         if !(1..=64).contains(&name.len()) || !name.bytes().all(allowed) {
             return Err(format!(
@@ -161,13 +132,6 @@ impl TryFrom<String> for GroupName {
     }
 }
 
-/// An instance class, as the envelope made it: its launch template, at the version that each
-/// create launches; its instance type's CPUs and memory, in MiB; its CPU's flags and model, as
-/// `/proc/cpuinfo` names them; the price that the operator says an instance costs; and the most
-/// seconds an instance's start takes. Without `cpu_features`, it states no flag, without
-/// `cpu_model`, no model, without `usd_per_hour`, no price, and without `startup_seconds`,
-/// [`STARTUP_SECONDS`].
-// Without `deny_unknown_fields`, as `Settings`.
 #[derive(Clone, Debug, Deserialize)]
 struct InstanceClass {
     template: TemplateId,
@@ -179,16 +143,10 @@ struct InstanceClass {
     cpu_model: Option<CpuModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_hour: Option<UsdPerHour>,
-    // A class whose roles' images take longer to pull than the default allows, at the instance's
-    // disk's throughput, needs a longer start.
     startup_seconds: Option<NonZeroU64>,
 }
 
 impl InstanceClass {
-    /// The most a role may have of the class's instance type: thousandths of a CPU, all of its
-    /// CPUs, since Docker refuses a limit over the CPUs it sees, and none is kept for the
-    /// instance, as a CPU limit only throttles; and bytes of memory, all of its memory but what
-    /// the instance keeps for itself ([`reserved_mib`]).
     fn role_limits(&self) -> (NonZeroU64, NonZeroU64) {
         let memory_mib = self.memory_mib.0.get();
         let Some(left_mib) = NonZeroU64::new(memory_mib - reserved_mib(memory_mib)) else {
@@ -203,8 +161,7 @@ impl InstanceClass {
     }
 }
 
-/// An instance type's memory in MiB, few enough that its bytes fit in a `u64`, so that no
-/// arithmetic on it overflows.
+// Bounded so `mib * MIB` never overflows `u64`.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(try_from = "NonZeroU64")]
 struct MemoryMib(NonZeroU64);
@@ -223,11 +180,7 @@ impl TryFrom<NonZeroU64> for MemoryMib {
     }
 }
 
-/// The memory, in MiB, that an instance with `memory_mib` keeps for itself, out of a role's
-/// reach, for its kernel, its operating system and its Docker.
-// An instance type's nominal memory is more than its kernel reports, and the kernel, the
-// operating system and Docker keep some of what it reports, a share that shrinks as memory
-// grows: the tiers leave them that, with room to spare.
+// Reserves shrinking memory tiers for the kernel, OS, and containerd.
 fn reserved_mib(memory_mib: u64) -> u64 {
     let tiers = [
         (4096, 25),
@@ -246,8 +199,6 @@ fn reserved_mib(memory_mib: u64) -> u64 {
     reserved
 }
 
-/// The ID of an EC2 launch template, such as `lt-0123456789abcdef0`: `lt-` and 17 lowercase
-/// hexadecimal digits.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "String")]
 struct TemplateId(String);
@@ -256,9 +207,7 @@ impl TryFrom<String> for TemplateId {
     type Error = String;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        // The check keeps a `,` or `=` out of `--launch-template`'s shorthand. EC2 describes a
-        // launch template's ID in this form:
-        // https://github.com/aws/aws-cli/blob/1e29ade904104db39b204e32edb566b008140f23/awscli/examples/ec2/describe-launch-templates.rst#L21
+        // Rejects `,` and `=` so IDs cannot inject `--launch-template` shorthand fields.
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
         let digits = id.strip_prefix("lt-").filter(|digits| digits.len() == 17);
         if !digits.is_some_and(|digits| digits.bytes().all(hex)) {
@@ -272,15 +221,7 @@ impl TryFrom<String> for TemplateId {
     }
 }
 
-/// The EC2 envelope, reached, which every sandbox of the provider's runs in, and the BuildKit
-/// daemon that exports its `sandboxd` image to the envelope's registry.
-///
-/// Each command it runs is killed, and each wait gives up, so that [`connect`](Self::connect) and
-/// each [`Provider`] call return within a bound: a create's `aws` commands at its deadline
-/// ([`Create::by`]), which bounds too its wait for the run's list to find the instance, which gives
-/// up 200 s after the launch; a delete's wait for its instances to be terminated 10 min after the
-/// terminations; any other `aws` command as [`aws::Bound::Call`] bounds it; and registry or
-/// BuildKit calls as [`engine::Registry`] and [`engine::BuildKit`] bound them.
+/// Connected EC2 sandbox provider with bounded AWS, registry, and BuildKit calls.
 #[derive(Debug)]
 pub struct Ec2<'e> {
     reached: Reached,
@@ -288,17 +229,14 @@ pub struct Ec2<'e> {
     classes: BTreeMap<Name, InstanceClass>,
     registry: Registry,
     images: Images,
-    /// The timer's role, which each instance's schedule runs with.
     timer_role: RoleArn,
     ready: Ready,
-    /// The identity documents of the envelope's instances, which admit their sandboxes.
     documents: Documents,
     dir: PathBuf,
 }
 
 impl<'e> Ec2<'e> {
-    /// Reaches the envelope that `settings` name, with `registry` and `buildkit`, once AWS
-    /// answers to the command line's credentials and both repositories are reachable in `registry`.
+    /// Verifies AWS credentials and both image repositories and returns a ready provider.
     pub fn connect(
         settings: &Settings,
         registry: Registry,
@@ -313,7 +251,6 @@ impl<'e> Ec2<'e> {
         } = settings;
         let cli = Cli::connect(region.clone())?;
         let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Call)?;
-        // The instances are launched in the caller's account, which their documents name.
         let documents = Documents::of_region(region.as_str(), account.clone())?;
         registry.check_repository(&images.roles)?;
         registry.check_repository(&images.sandboxd)?;
@@ -345,9 +282,7 @@ impl<'e> Ec2<'e> {
 }
 
 impl Ec2<'_> {
-    /// Reaches the envelope that `settings` name for a sweep of a run's instances alone: nothing
-    /// of the envelope is checked, only that AWS answers to the command line's credentials, in
-    /// the settings' region, as [`connect`](Self::connect) has it answer.
+    /// Connects to AWS in `settings.region` solely for sweeping a run's instances.
     pub fn reach(settings: &Settings) -> Result<Reached, String> {
         let cli = Cli::connect(settings.region.clone())?;
         let Identity { .. } = cli.json(&CALLS.identity, &[], Bound::Call)?;
@@ -366,12 +301,10 @@ impl Sweep for Ec2<'_> {
     }
 }
 
-/// An envelope that its settings name, reached for a sweep of a run's instances alone
-/// ([`Ec2::reach`]): it lists and deletes them as [`Ec2`] does, and bounds its calls alike.
+/// EC2 handle reached solely to list and delete a run's instances ([`Ec2::reach`]).
 #[derive(Debug)]
 pub struct Reached {
     cli: Cli,
-    /// The timer's schedule group, whose schedule of an instance a delete deletes with it.
     group: GroupName,
 }
 
@@ -380,8 +313,6 @@ impl Provider for Ec2<'_> {
         &self.ready
     }
 
-    // Each sandbox is an instance of its own, which no other run shares, so a run holds nothing
-    // beforehand: a create that EC2 has no capacity for fails.
     fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
         Ok(Reservation::new(()))
     }
@@ -394,7 +325,6 @@ impl Provider for Ec2<'_> {
         if interrupted() {
             return Err(PublishError::Interrupted);
         }
-        // The instances', whose AMIs are all for `sandboxd`'s architecture, as the envelope has it.
         let runs = "the envelope's instances run";
         self.registry
             .check_manifest_platform(&self.images.roles, image, &Platform::sandboxd(), runs)
@@ -421,7 +351,6 @@ impl Provider for Ec2<'_> {
         Ok(SandboxdRef::from(reference))
     }
 
-    // An instance reaches the gateway's host only on the envelope's network.
     fn meeting(&self) -> Meeting<'_> {
         Meeting::Private(self)
     }
@@ -441,8 +370,6 @@ impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
     }
 }
 
-/// What `aws sts get-caller-identity` prints, which a call answers if the credentials work: the
-/// account that they are in, and whose they are, as an ARN.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Identity {

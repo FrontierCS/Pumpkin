@@ -55,8 +55,8 @@ enum Parsed {
     /// Evaluate each entry with the same `--arg`s, check its workflow and image recipes, and lint
     /// the files it loads. If configured, check model routes and the prices used by budgets.
     /// With `[providers]`, check which classes fit and whether a role placed on EC2 has a
-    /// private gateway address. This needs neither Docker nor the network. `run` checks the
-    /// Docker host's capacity and CPU flags. Success prints nothing.
+    /// private gateway address. This needs neither containerd nor the network. `run` checks the
+    /// containerd host's capacity and CPU flags. Success prints nothing.
     Check(Check),
     /// Format `.star` files.
     ///

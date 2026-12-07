@@ -1,5 +1,5 @@
-//! The `pumpkin` command, run as an operator runs it. The tests on Docker are ignored: `cargo xtask
-//! live docker` runs them.
+//! The `pumpkin` command, run as an operator runs it. The live containerd tests are ignored:
+//! `cargo xtask live containerd` runs them.
 
 #![expect(
     clippy::unwrap_used,
@@ -23,8 +23,7 @@ use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, iter, thread};
 
-use docker::{Docker, Reached};
-use engine::{ContextName, Engine};
+use containerd_provider::{Containerd, Reached};
 use expect_test::{Expect, expect_file};
 use serde_json::{Value, json};
 use stdx::process::Environment;
@@ -1273,9 +1272,21 @@ fn this_build() -> Value {
     json!({ "version": version, "commit": commit })
 }
 
-fn write_docker_record(scratch: &Scratch, id: &str, context: &str, outcome: Option<Value>) {
+fn write_containerd_record(
+    scratch: &Scratch,
+    id: &str,
+    socket: &str,
+    namespace: &str,
+    outcome: Option<Value>,
+) {
     write_record(scratch, id, true, outcome);
-    let ready = json!({ "report": { "context": context } });
+    let ready = json!({
+        "report": {
+            "runtime": "containerd",
+            "socket": socket,
+            "namespace": namespace,
+        }
+    });
     let provided = json!({ "providers": { "local": ready } });
     scratch.write(&format!("runs/{id}/provider.json"), &provided);
 }
@@ -1304,13 +1315,16 @@ fn signal(name: &str, target: i64) -> bool {
     kill.unwrap().success()
 }
 
-fn docker_table(context: &str) -> String {
-    format!("[docker]\ncontext = \"{context}\"\n")
+fn containerd_table(socket: &Path, namespace: &str) -> String {
+    format!(
+        "[containerd]\nsocket = \"{}\"\nnamespace = \"{namespace}\"\n",
+        socket.display()
+    )
 }
 
 const BUILDKIT: &str = "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n";
 
-const LOCAL: &str = "[providers.local.docker]\n";
+const LOCAL: &str = "[providers.local.containerd]\n";
 
 const EC2: &str = r#"[registries.aws]
 address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
@@ -1345,17 +1359,23 @@ fn buildifier() -> PathBuf {
     })
 }
 
-fn engine(scratch: &Scratch, context: &str) -> Engine {
-    let context = ContextName::try_from(context.to_owned()).unwrap();
-    Engine::connect(context, &scratch.0.join(".pumpkin/docker")).unwrap()
+fn containers(socket: &Path, namespace: &str) -> Reached {
+    Containerd::reach(socket, namespace).unwrap()
 }
 
-fn containers(context: &str) -> Reached {
-    Docker::reach(ContextName::try_from(context.to_owned()).unwrap()).unwrap()
+fn machine(buildkit_host: &str, socket: &Path, namespace: &str) -> String {
+    format!(
+        "[buildkit]\nhost = \"{buildkit_host}\"\n\n{}\n{LOCAL}",
+        containerd_table(socket, namespace)
+    )
 }
 
-fn machine(context: &str) -> String {
-    format!("{}\n{LOCAL}", docker_table(context))
+fn local_machine() -> String {
+    machine(
+        &test_support::buildkit_host(),
+        &test_support::containerd_socket(),
+        &test_support::containerd_namespace(),
+    )
 }
 
 /// `command` run by a shell after `setup`, in a process group of its own.

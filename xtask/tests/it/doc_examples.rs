@@ -237,9 +237,9 @@ fn provider_run_tags() {
     let mut table = String::from("| Provider | Resource | Run tag |\n| --- | --- | --- |\n");
     for (provider, resource, path, declaration) in [
         (
-            "Docker",
+            "Containerd",
             "Container label",
-            "providers/docker/src/lib.rs",
+            "providers/containerd/src/lib.rs",
             "const RUN_LABEL: &str",
         ),
         (

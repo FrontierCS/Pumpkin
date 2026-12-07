@@ -1,19 +1,9 @@
-//! The machine's CPUs, which the provider shares out between runs: each run holds whole cores of
-//! its own from its reservation until its end, and each instance of each of its roles a share of
-//! them, which the instance's container is confined to.
+//! Whole-core CPU reservation across concurrent Pumpkin runs on one host.
 //!
-//! What runs hold is kept in the engine's ledger, a directory that every run on the engine
-//! shares, whoever starts it, with an entry for each run that has reserved, locked by the process
-//! that holds the reservation. The kernel releases a run's CPUs once that process has ended,
-//! however it ends, and no process runs to keep the ledger. A reserve holds the ledger's own lock
-//! while it reads what the locked entries hold and writes its own, so two reserves never choose
-//! the same CPUs.
-//!
-//! Its limits: only runs that keep the ledger hold CPUs, so other containers run on any of them; a
-//! container that outlives its run's process, while the engine removes it, may run on CPUs that a
-//! later run holds; two engines on one machine, as a rootful and a rootless one, each share out
-//! all its CPUs; and any user of the machine may add to a ledger, or hold an entry of their own,
-//! so it keeps runs apart, not users.
+//! Each engine keeps a lock-coordinated ledger directory of `<run>.json` files. The reserving
+//! driver holds an exclusive `flock` on its entry until exit, so the kernel releases cores
+//! automatically on crash. The ledger coordinates Pumpkin runs on one daemon, not hostile users or
+//! unrelated containers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -29,28 +19,20 @@ use schema::workflow::Resources;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 
-// A directory for each engine, by its ID, holding an entry for each run on it.
-//
-// Not /dev/shm, where logind, with `RemoveIPC=yes`, its default, unlinks a user's files once their
-// last session ends, though a driver started outside a session, as from cron, still holds its
-// entry's lock. An entry that outlives its holder, as a reboot leaves it, is unlocked, so the next
-// reserve removes it:
-// https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html#RemoveIPC=
+// `/var/tmp` rather than `/dev/shm`, where systemd-logind (`RemoveIPC=yes`) unlinks files when a
+// user's last session ends. Stale entries after reboot are unlocked and swept by the next reserve.
 const LEDGERS: &str = "/var/tmp/pumpkin-cpus";
 
-// Every user may make an entry, and the sticky bit keeps one user from removing another's.
+// Sticky bit lets every user add entries without deleting another user's.
 const LEDGER_MODE: u32 = 0o1777;
 
-// Whatever the umask, every user's reserve can read and lock an entry, and only its owner writes
-// it.
 const ENTRY_MODE: u32 = 0o644;
 
 const ONLINE: &str = "/sys/devices/system/cpu/online";
 
 const CPUINFO: &str = "/proc/cpuinfo";
 
-/// A set of CPUs, written as Linux writes one: `0-3,8`. One read from a ledger's entry names at
-/// least one CPU.
+/// Linux CPU list syntax (e.g. `0-3,8`); non-empty when deserialized.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) struct CpuList(BTreeSet<u32>);
@@ -117,8 +99,6 @@ impl fmt::Display for CpuList {
 
 #[derive(Debug)]
 pub(crate) struct Cpus {
-    // The online CPUs that sandboxes may use, grouped by the core they are threads of, as a run is
-    // given whole cores.
     cores: Vec<Vec<u32>>,
     cpu_millis: NonZeroU64,
     ledger: PathBuf,
@@ -126,12 +106,10 @@ pub(crate) struct Cpus {
 
 impl Cpus {
     pub(crate) fn of_machine(engine: &str) -> Result<Self, String> {
-        // The ID is a directory's name in the ledgers.
         let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | ':' | '_');
         if engine.is_empty() || !engine.chars().all(named) {
             return Err(format!(
-                "the engine's ID, `{}`, isn't of the form expected: use an engine whose `docker \
-                 info` gives one of letters, digits, `-`, `:` and `_`",
+                "the ledger ID `{}` must hold only letters, digits, `-`, `:` and `_`",
                 engine.escape_debug()
             ));
         }
@@ -151,7 +129,7 @@ impl Cpus {
             let siblings =
                 format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
             let siblings = read(Path::new(&siblings))?;
-            // Threads of one core list the same siblings, so the lowest online one names the core.
+            // Group SMT siblings under their lowest online CPU ID.
             let first = (siblings.0.iter()).find(|sibling| online.0.contains(sibling));
             cores.entry(*first.unwrap_or(&cpu)).or_default().push(cpu);
         }
@@ -177,7 +155,7 @@ pub(crate) fn flags() -> Result<BTreeSet<CpuFlag>, String> {
             .split_whitespace()
             .map(|flag| CpuFlag::try_from(flag.to_owned()));
         let flags: BTreeSet<CpuFlag> = flags.collect::<Result<_, _>>().context(CPUINFO)?;
-        // A sandbox may run on any CPU, so only a flag that every CPU lists can be relied on.
+        // Intersect across all CPUs because a sandbox may land on any core.
         common = Some(match common {
             Some(common) => common.intersection(&flags).cloned().collect(),
             None => flags,
@@ -188,10 +166,8 @@ pub(crate) fn flags() -> Result<BTreeSet<CpuFlag>, String> {
     })
 }
 
-// Gives each instance of each role the cores it needs, taken in order from `cores`, and returns
-// those shares with the number of cores the most demanding phase takes. Roles of one phase get
-// cores of their own; a later phase starts again from the first, as phases don't overlap. Gives
-// `None` if `cores` run out.
+// Assigns disjoint whole cores within each phase (reusing across non-overlapping phases) and
+// returns the peak core count.
 fn lay_out(cores: &[&Vec<u32>], phases: &[Vec<Role>]) -> Option<(Vec<(String, CpuList)>, usize)> {
     let mut shares = Vec::new();
     let mut taken = 0;
@@ -226,15 +202,13 @@ fn of_role(resources: &Resources) -> u64 {
     resources.cpu_millis.get().div_ceil(MILLIS_PER_CPU)
 }
 
-// A run's entry, which each instance's share is in, by its key. Fields it doesn't name are
-// ignored, as processes of other versions of Pumpkin share the ledger.
+// Omit `deny_unknown_fields` because different Pumpkin versions share the ledger.
 #[derive(Serialize, Deserialize)]
 struct EntryJson {
     roles: BTreeMap<String, CpuList>,
 }
 
-/// The whole cores that `phases` take at once, laid out on every core, as no other run held any.
-/// Fails if they need more than there are: such a run never fits.
+/// Returns peak whole cores needed by `phases`, failing if they exceed host capacity.
 pub(crate) fn fits(cpus: &Cpus, phases: &[Vec<Role>]) -> Result<usize, String> {
     let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
     let Some((_, needed)) = lay_out(&all, phases) else {
@@ -255,8 +229,7 @@ pub(crate) fn reserve(
     run: &RunTag,
     phases: &[Vec<Role>],
 ) -> Result<Reservation, String> {
-    // The run is laid out on every core first, to tell a run that can never fit this machine from
-    // one that waits for another's cores.
+    // Check total machine capacity before contention so impossible runs report a clear error.
     let needed = fits(cpus, phases)?;
     let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
     let count = all.len();
@@ -291,7 +264,7 @@ pub(crate) fn reserve(
         assert!(twice.is_none(), "instance `{key}` is named twice");
     }
     let entry = write_entry(&ledger, run, &EntryJson { roles: shares })?;
-    // The entry's own lock holds the cores from here, so the ledger is free to the next run.
+    // Entry lock now holds the cores; release the directory lock.
     drop(ledger);
     Ok(Reservation::new(entry))
 }
@@ -338,8 +311,6 @@ pub(crate) fn share(
 
 struct Ledger<'p> {
     path: &'p Path,
-    // The directory, locked exclusively until this drops, so that one process at a time decides
-    // which cores are free.
     _locked: File,
 }
 
@@ -354,16 +325,14 @@ fn open_ledger(path: &Path) -> Result<Ledger<'_>, String> {
         };
         match fs::create_dir(dir) {
             Ok(()) => {
-                // Set apart from the creation, which the umask would narrow.
+                // Explicit chmod bypasses the process umask.
                 fs::set_permissions(dir, Permissions::from_mode(LEDGER_MODE)).map_err(unmade)?;
             }
-            // Another process may have made it first.
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(unmade(error)),
         }
     }
     let dir = File::open(path).context(path.display())?;
-    // This waits for the other holders, which is brief: each reads and writes a few small files.
     dir.lock().context(path.display())?;
     Ok(Ledger { path, _locked: dir })
 }
@@ -383,9 +352,7 @@ fn held(ledger: &Ledger<'_>) -> Result<BTreeMap<String, CpuList>, String> {
             ));
         };
         let file = File::open(&path).context(path.display())?;
-        // A run holds its entry locked exclusively for as long as it lives, so an entry that a
-        // shared lock can take is of a run that has ended. Another user's entry stays, as the
-        // ledger's sticky bit keeps it, and counts for nothing.
+        // Live runs hold an exclusive lock; unlocked entries are stale.
         match file.try_lock_shared() {
             Ok(()) => {
                 let _ = fs::remove_file(&path);
@@ -408,7 +375,6 @@ fn write_entry(ledger: &Ledger<'_>, run: &RunTag, json: &EntryJson) -> Result<Fi
         .mode(ENTRY_MODE)
         .open(&path)
         .context(path.display())?;
-    // Set apart from the creation, which the umask would narrow.
     file.set_permissions(Permissions::from_mode(ENTRY_MODE))
         .context(path.display())?;
     let locked = file.lock().map_err(|error| error.to_string());
@@ -421,7 +387,6 @@ fn write_entry(ledger: &Ledger<'_>, run: &RunTag, json: &EntryJson) -> Result<Fi
     Ok(file)
 }
 
-// A run tag holds no `/` and starts with no `.`, so the path is in the ledger.
 fn entry_path(ledger: &Path, run: &RunTag) -> PathBuf {
     ledger.join(format!("{}.json", run.as_str()))
 }

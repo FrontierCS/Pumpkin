@@ -1,23 +1,9 @@
-//! The jobs of a controller: what `pumpkin controller job`, which the unit of each job runs, does
-//! on the controller, and the prune that keeps the controller's engine volume from filling.
+//! Controller jobs (`pumpkin controller job`) and local volume pruning.
 //!
-//! They find the controller's settings through the host file (`crate::host::target`). Everything
-//! else they read and write lies below the controller user's home:
-//!
-//! - the store of the files that clients sent, each named by its SHA-256, as `crate::manifest`
-//!   lays it out;
-//! - each job's tree, `trees/<repo>/<id>/`, of links into the store;
-//! - each run's job in `jobs/<id>/`. It holds the job's configuration, `pumpkin.toml`, which holds
-//!   no secret, and its unit's standard error and output, `log` and `out`;
-//! - the one workspace, `.pumpkin/`, that every tree's `.pumpkin` links to. It keeps each build's
-//!   install, `<sha256>/bin/`. The install's `pumpkin` is the build's `serve`, and each of the
-//!   build's jobs runs it. The workspace also keeps the runs' records.
-//!
-//! What the client sent with a job (`SENT_CONFIG`, `SENT_MODAL` and the upstreams' key files) is
-//! in the job's directory below `$XDG_RUNTIME_DIR/pumpkin/`, a tmpfs that the job's unit removes
-//! as it ends, so a job that still runs is one whose directory is there, as is what images the
-//! job holds (`HELD`): what a job holds goes with it, however it ends. This module reads these for
-//! the prune, and `retention` decides which of them it removes.
+//! Settings come from the host file (`crate::host::target`); everything else lives under the
+//! controller user's home (`store/`, `trees/<repo>/<id>/`, `jobs/<id>/`, and shared `.pumpkin/`).
+//! Client-sent secrets (`SENT_CONFIG`, `SENT_MODAL`, upstream keys) and live image holds (`HELD`)
+//! live under `$XDG_RUNTIME_DIR/pumpkin/<id>/`, which systemd removes when the job unit ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -30,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
-use engine::Engine;
 use engine::prune::{HIGH_PERCENT, Held};
 use provider::RunTag;
 use runtime::Record;
@@ -67,33 +52,24 @@ pub(crate) const TREES: &str = "trees";
 
 pub(crate) const STORE: &str = "store";
 
-/// The runs directory of the controller's one workspace, relative to the user's home: that of
-/// every job's `pumpkin`, as each runs from that workspace.
 pub(crate) fn runs() -> String {
     format!("{}/{}", workspace::DIR, workspace::RUNS)
 }
 
-/// The start of the name of each job's unit, which its id ends.
 pub(crate) const UNIT_PREFIX: &str = "pumpkin-job-";
 
 pub(crate) fn unit_name(id: &RunTag) -> String {
     format!("{UNIT_PREFIX}{}", id.as_str())
 }
 
-// The link in a job's directory to the `pumpkin` that runs it.
 pub(crate) const OWN: &str = "pumpkin";
 
 pub(crate) const SENT_CONFIG: &str = "config.toml";
 
 pub(crate) const SENT_MODAL: &str = "modal.toml";
 
-// The file of a job's tmpfs directory that names the images and tags it holds, a line each, which
-// no prune removes while the job runs.
+// Image digests and tags pinned in a job's tmpfs dir while it runs.
 const HELD: &str = "held";
-
-// The file of a job's tmpfs directory that exists while a Docker controller job builds, so it may
-// build an image that no tag names yet, which no prune then removes.
-const BUILDING: &str = "building";
 
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
@@ -118,8 +94,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
             path.display()
         ));
     };
-    // The records go first, so that the prune then removes the directory of each run's job whose
-    // record went.
+    // Collect records first so `prune` removes job directories whose records were dropped.
     if let Err(error) = records::collect(&home, &jobs) {
         say(format_args!("the prune of the records failed: {error}"));
     }
@@ -134,7 +109,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     };
     // Only one who follows the run reads the job's log.
     let exit = crate::start(&id, run, crate::Reader::Follower)?;
-    // The run's end is the job's, so that the unit lasts as long as the run.
+    // Keep the systemd unit alive until the run finishes.
     if exit == Exit::Success {
         let runs = crate::default_runs()?;
         let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
@@ -143,17 +118,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     Ok(exit)
 }
 
-/// Makes the tree named `tree` in `dir`, job `id`'s tree below `home`, of links into the store
-/// there, as its manifest names each file: a file to
-/// its blob, one that its owner may execute to the blob's copy at 0555, made if need be, and a
-/// symbolic link to its blob's text.
-///
-/// # Errors
-///
-/// Fails before it writes anything if `dir` isn't `trees/<repo>/<id>` below `home`, as a job run
-/// by hand elsewhere would write the task's files there.
-// Links, not copies, so that a tree costs no bytes, and in Rust rather than a shell's `ln` for
-// each of a tree's thousands of files.
+// Hard-links store blobs into `dir` after verifying it is `trees/<repo>/<id>` under `home`.
 fn materialize(home: &Path, id: &RunTag, tree: &Sha256Digest, dir: &Path) -> Result<(), String> {
     let store = home.join(STORE);
     let path = store.join(MANIFESTS).join(tree.hex());
@@ -197,9 +162,7 @@ fn materialize(home: &Path, id: &RunTag, tree: &Sha256Digest, dir: &Path) -> Res
     Ok(())
 }
 
-/// The copy at 0555 of the blob `digest` in `store`, `<sha256>.x`, made aside and moved in if it
-/// isn't there, as another job may make it at once: a link shares its file's mode, so a file that
-/// the tree holds as executable needs a copy of its own.
+// Hard links share file mode, so executables link to an atomic 0555 `<sha256>.x` copy.
 fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
     let copy = store.join(format!("{}.x", digest.hex()));
     if copy.try_exists().context(copy.display())? {
@@ -218,16 +181,12 @@ fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
     Ok(copy)
 }
 
-/// The directory in tmpfs that holds each job's own directory of what the client sent with it,
-/// `$XDG_RUNTIME_DIR/pumpkin/`, each named by its job's id. Fails if `XDG_RUNTIME_DIR` is unset or
-/// empty, as outside a user's systemd unit.
+/// Per-job tmpfs root under `$XDG_RUNTIME_DIR/pumpkin/`.
 pub(crate) fn jobs() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join("pumpkin"))
 }
 
 pub(crate) fn runtime_dir() -> Result<PathBuf, String> {
-    // The same for every job: the user's systemd gives each job's unit the user's runtime
-    // directory, as `pam_systemd` gives the session that makes the job's directory there.
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
     let Some(runtime) = runtime else {
         return Err(
@@ -239,11 +198,7 @@ pub(crate) fn runtime_dir() -> Result<PathBuf, String> {
     Ok(runtime.into())
 }
 
-/// What the jobs that run hold, of the directories of every job in `jobs`, and their runs'
-/// records in `runs`: the images that the IR of each run that has started names, a run having
-/// started once its record has its log, which it begins only once it has published every image it
-/// runs; each image or tag in a job's `HELD`; and whether one is `BUILDING`. A job that runs is
-/// one whose directory is there, as a unit's end removes its directory.
+// Collects digests and tags pinned by live jobs (tmpfs dir exists) and their started IRs.
 fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     let mut held = Held::default();
     for id in ids(jobs)? {
@@ -262,8 +217,6 @@ fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{}: {error}", named.display())),
         }
-        let building = job.join(BUILDING);
-        held.building |= building.try_exists().context(building.display())?;
         let record = runs.join(&id);
         let log = record.join("log.jsonl");
         if log.try_exists().context(log.display())? {
@@ -273,34 +226,21 @@ fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     Ok(held)
 }
 
-/// The directory of every job's directory in tmpfs, `jobs`, opened to be locked: a prune locks it
-/// while it reads what the jobs hold and removes the images they don't (`collect`), and a job
-/// shares the lock while it adds to what it holds (`DockerHold`), so that no image a job has held
-/// before it looks it up is removed while the job runs.
+// Locked exclusively by prunes and shared by `LocalHold` so held images are never evicted.
 fn open_jobs(jobs: &Path) -> Result<File, String> {
     File::open(jobs).context(jobs.display())
 }
 
-// The file in `jobs` whose lock a prune of the images holds to its end (`collect`), so that prunes
-// run one at a time. It isn't the jobs' lock, which a cancel, a start and a build's hold wait for,
-// as the build cache's prune can take minutes.
+// Serializes image prunes separately from `open_jobs` so cancels and starts do not block.
 const PRUNING: &str = ".pruning";
 
-/// Points `link` at this `pumpkin`, replacing what it pointed at whole, by way of `staged`, a path
-/// beside it that no other job uses.
 fn point(link: &Path, staged: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().context("finding this `pumpkin`'s executable failed")?;
     symlink(&exe, staged).context(staged.display())?;
     fs::rename(staged, link).context(link.display())
 }
 
-/// A job's configuration, as TOML. It holds the controller's settings, read from `target`, as
-/// [`configuration`] makes them one, with the gateway at the controller's private IPv4 address if
-/// they name an EC2 provider. It holds each Modal provider as the client sent it, with
-/// `dials_from` at the controller's public IPv4 address, and `config`, the client's Modal file in
-/// `sent`, if any. It holds the client's `[upstreams]`, each `key_file` its file in `sent`.
-///
-/// Fails if the settings drain.
+// Combines controller settings with client-sent upstreams and Modal config; fails when draining.
 fn assemble(
     target: &crate::host::Target,
     sent: &Path,
@@ -316,8 +256,7 @@ fn assemble(
     if draining {
         return Err(settings::drained(&named));
     }
-    // Ask for an address only when the job needs one, so a Docker controller runs local jobs
-    // without IMDS.
+    // Only query IMDS when an EC2 provider is configured.
     let private = names_kind(&tables, "ec2")
         .then(|| target.local_ipv4())
         .transpose()?;
@@ -360,13 +299,7 @@ fn assemble(
     Ok((assembled, controller))
 }
 
-/// A job's configuration, as TOML. It holds `tables`, the controller's settings named as `named`,
-/// of envelope `envelope`, as [`settings::take`] takes them. `[gateway] private` is set to
-/// `private`, port 0, if given. Each Modal provider is set as `modal` says ([`take_modal`]).
-/// `upstreams` are the client's.
-///
-/// Fails if the settings set `gateway` or `upstreams`, which each job sets. Fails too if the result
-/// isn't a configuration.
+/// Renders a job's `pumpkin.toml` from controller settings, optional gateway/Modal, and upstreams.
 pub(crate) fn configuration(
     mut tables: toml::Table,
     named: &str,
@@ -397,16 +330,13 @@ fn written(error: &toml::ser::Error) -> String {
     format!("writing the job's configuration: {error}")
 }
 
-/// Makes each Modal provider of the controller's settings, `tables`, the one that the client sent,
-/// `sent`, with the settings' `images`, or removes it if the client sent none. Fails, naming the
-/// settings as `named`, if the client sent one, but they name none.
+// Replaces controller Modal settings with the client's (keeping `images`), or drops Modal and its
+// unused registries when the client sent none.
 fn take_modal(
     tables: &mut toml::Table,
     sent: Option<&toml::Table>,
     named: &str,
 ) -> Result<(), String> {
-    // What a Modal workspace offers is the client's to say, so that the person changes it with no
-    // apply; the controller's settings give the provider only what the module made.
     let providers = tables
         .get_mut("providers")
         .and_then(toml::Value::as_table_mut);
@@ -466,14 +396,12 @@ fn take_modal(
     Ok(())
 }
 
-/// Whether `tables`, a controller's settings, name a provider of kind `kind`.
 pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
     let providers = tables.get("providers").and_then(toml::Value::as_table);
     (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
 }
 
-/// The ids below `dir`, each a job's or a tree's, by name, which sort as their starts do: the names
-/// that begin with a digit, as an id does; none if `dir` isn't there.
+/// Sorted run IDs (digit-prefixed entries) under `dir`, or empty if absent.
 pub(crate) fn ids(dir: &Path) -> Result<Vec<String>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -495,7 +423,7 @@ pub(crate) fn ids(dir: &Path) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// Prunes the controller's volume. Images and build cache are pruned only under disk pressure.
+/// Prunes expired trees, installs, store blobs, jobs, and (under disk pressure) local images.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let now = SystemTime::now();
@@ -534,24 +462,20 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
         return Ok(());
     }
     let config::Config { execution, .. } = config::read(config)?;
-    let config::Execution::LocalDocker { docker, .. } = execution else {
+    let config::Execution::Local { containerd, .. } = execution else {
         return Ok(());
     };
-    let engine = crate::docker_engine(docker.context, crate::Reader::Follower)?;
-    collect(&volumes, &engine, jobs)
+    let client = containerd::Client::connect(&containerd.socket, &containerd.namespace)?;
+    collect(&volumes, &client, jobs)
 }
 
-/// When job `id` started, or `None` if its id says no time.
 pub(crate) fn started(id: &str) -> Option<SystemTime> {
     runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
 }
 
-/// Removes the images of `engine` that `engine::prune::evicted` picks, each last used by the newest
-/// job whose IR names it (`last_used`), sparing what the jobs that run hold (`held`), while the
-/// jobs' directory is locked (`open_jobs`). Then it prunes the build cache down to the same mark.
-/// It holds `PRUNING` throughout, and prunes only if the volume is full once it holds both locks.
-/// So a prune that waited for another removes only what that one left.
-fn collect(volumes: &Volumes, engine: &Engine, jobs: &Path) -> Result<(), String> {
+// Serializes prunes via `PRUNING`, locks `jobs`, re-checks disk pressure, and evicts unheld LRU
+// containerd images.
+fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let last_used = last_used(volumes.home(), &runs)?;
     let path = jobs.join(PRUNING);
@@ -560,54 +484,44 @@ fn collect(volumes: &Volumes, engine: &Engine, jobs: &Path) -> Result<(), String
         .open(&path)
         .context(path.display())?;
     pruning.lock().context(path.display())?;
-    // Before the jobs' lock, which the jobs' builds wait for: an image made since is in no list,
-    // and one held since is in what is read under it.
-    let images = engine.images()?;
     let locked = open_jobs(jobs)?;
     locked.lock().context(jobs_named(jobs))?;
     let disk = volumes.engine_disk()?;
     if !disk.full() {
         return Ok(());
     }
+    let images = engine::prune::containerd_images(client)?;
     let held = held(jobs, &runs)?;
     let last_used = |image: &Image| last_used.get(image).cloned();
-    let picked = engine::prune::evicted(disk, images, last_used, &held);
-    // Picked by tags listed before the lock: an image may have been tagged since, as a build that
-    // ended meanwhile tags what it built, so each is looked at again, now that nothing that a job
-    // holds can change, and the pick is made again of what they are now.
-    let evicted = engine::prune::evicted(disk, engine.inspected(&picked)?, last_used, &held);
-    engine.remove_images(&evicted)?;
+    let evicted = engine::prune::evicted(disk, images, last_used, &held);
+    engine::prune::remove_containerd_images(client, &evicted)?;
     drop(locked);
     say(format_args!(
         "the volume is more than {HIGH_PERCENT}% used: the prune removed {}, least recently used \
          first",
         crate::counted(evicted.len(), "image")
     ));
-    engine.prune_build_cache(disk.low_free_bytes())
+    Ok(())
 }
 
 fn jobs_named(jobs: &Path) -> String {
     format!("locking {} failed", jobs.display())
 }
 
-/// Holds a Docker controller job's tags and built image IDs so local image pruning spares them.
-pub(crate) struct DockerHold {
+/// Holds a local controller job's tags and built image digests so local image pruning spares them.
+pub(crate) struct LocalHold {
     jobs: PathBuf,
     sent: PathBuf,
-    building: PathBuf,
     seen_tags: BTreeSet<String>,
 }
 
-impl DockerHold {
+impl LocalHold {
     pub(crate) fn start(id: &RunTag) -> Result<Self, String> {
         let jobs = jobs()?;
         let sent = jobs.join(id.as_str());
-        let building = sent.join(BUILDING);
-        File::create(&building).context(building.display())?;
         Ok(Self {
             jobs,
             sent,
-            building,
             seen_tags: BTreeSet::new(),
         })
     }
@@ -619,8 +533,6 @@ impl DockerHold {
         self.held(images.map(Image::as_str))
     }
 
-    /// Holds each of `named`, an image's tag or ID, in the job's `HELD`, sharing the jobs'
-    /// directory's lock, so that no prune picks it as it holds the lock.
     fn held<'n>(&self, named: impl Iterator<Item = &'n str>) -> Result<(), String> {
         let mut lines = String::new();
         for named in named {
@@ -644,7 +556,7 @@ impl DockerHold {
     }
 }
 
-impl engine::Hold for DockerHold {
+impl engine::Hold for LocalHold {
     fn hold(&mut self, tag: &str) -> Result<(), String> {
         if !self.seen_tags.insert(tag.to_owned()) {
             return Ok(());
@@ -653,14 +565,7 @@ impl engine::Hold for DockerHold {
     }
 }
 
-impl Drop for DockerHold {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.building);
-    }
-}
-
-/// The id of the newest job whose IR names each image that an IR names. A job's IR is its run's
-/// record's `ir.json` in `runs`. Ids sort as the jobs' starts do.
+// Maps each image to the newest job ID whose `ir.json` references it.
 fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String> {
     let mut last_used = BTreeMap::new();
     for id in ids(&home.join(JOBS))? {
@@ -672,8 +577,6 @@ fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String
     Ok(last_used)
 }
 
-/// The images that the IR at `path` names. It names none if there is no IR there, as for a job
-/// that ended before its run started.
 fn images(path: &Path) -> Result<Vec<Image>, String> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,

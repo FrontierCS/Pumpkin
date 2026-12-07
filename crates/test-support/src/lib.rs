@@ -11,10 +11,9 @@
     reason = "nextest bounds each test that calls it"
 )]
 
-use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 use std::{fs, io};
 
@@ -96,68 +95,109 @@ pub const CTL: &str = r#"
 pub const BUSYBOX: &str =
     "busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e";
 
-/// The name of the Docker context the tests reach: `PUMPKIN_DOCKER_CONTEXT`, or `default` if it
-/// is unset.
-pub fn docker_context() -> String {
-    std::env::var("PUMPKIN_DOCKER_CONTEXT").unwrap_or_else(|_| "default".to_owned())
+/// The `linux/amd64` single-platform OCI manifest inside [`BUSYBOX`], fully qualified for `ctr`
+/// and `containerd::Client`.
+pub const BUSYBOX_IMAGE: &str = "docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4";
+
+/// Containerd Unix socket path used by live tests (`PUMPKIN_CONTAINERD_SOCKET` or default).
+pub fn containerd_socket() -> PathBuf {
+    std::env::var_os("PUMPKIN_CONTAINERD_SOCKET")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || PathBuf::from("/run/containerd/containerd.sock"),
+            PathBuf::from,
+        )
 }
 
-/// `docker`, given only the environment it needs, against [`docker_context`] alone.
-///
-/// Tests run `docker` directly only to observe containers and images, or to make and remove their
-/// own.
-pub fn docker() -> Command {
-    let kept = Environment::Only(&["HOME", "PATH", "DOCKER_CONFIG"]);
-    let mut docker = stdx::process::command("docker", kept);
-    docker.arg(format!("--context={}", docker_context()));
-    docker
+/// Containerd namespace used by live tests (`PUMPKIN_CONTAINERD_NAMESPACE` or `"pumpkin"`).
+pub fn containerd_namespace() -> String {
+    std::env::var("PUMPKIN_CONTAINERD_NAMESPACE")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "pumpkin".to_owned())
 }
 
-/// Builds `dockerfile` with [`docker`] into an image tagged `tag`, in `context`, a directory, or
-/// in none, given each of `contexts`, a name and an image reference, as a named context, and
-/// returns the image's ID.
+/// BuildKit daemon address used by live tests (`PUMPKIN_BUILDKIT_HOST` or default Unix socket).
+pub fn buildkit_host() -> String {
+    std::env::var("PUMPKIN_BUILDKIT_HOST")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "unix:///run/buildkit/buildkitd.sock".to_owned())
+}
+
+/// `ctr`, pinned to [`containerd_socket`] and [`containerd_namespace`].
+pub fn ctr() -> Command {
+    let mut cmd = stdx::process::command("ctr", Environment::Only(&["HOME", "PATH"]));
+    cmd.arg("--address")
+        .arg(containerd_socket())
+        .arg("--namespace")
+        .arg(containerd_namespace());
+    cmd
+}
+
+/// Builds `dockerfile` via `buildctl` into containerd under `name` (unpacked), returning its
+/// manifest digest.
 pub fn build(
     dockerfile: &str,
     context: Option<&Path>,
     contexts: &[(&str, &str)],
-    tag: &str,
+    name: &str,
 ) -> String {
-    let contexts = contexts
-        .iter()
-        .map(|(name, image)| format!("--build-context={name}=docker-image://{image}"));
-    // Without provenance: an attestation gives each build an ID of its own, and as a build moves
-    // its tag, the image store drops the image by the tag's old ID, which another test process
-    // may be running.
-    let mut build = docker();
-    build
-        .args(["build", "--quiet", "--provenance=false"])
-        .args(contexts)
-        .args(["--tag", tag]);
-    match context {
-        Some(context) => build.args(["--file", "-"]).arg(context),
-        None => build.arg("-"),
+    let scratch = TestDir::new();
+    let df_dir = scratch.path().join("df");
+    fs::create_dir_all(&df_dir).unwrap();
+    fs::write(df_dir.join("Dockerfile"), dockerfile).unwrap();
+    let ctx_dir = if let Some(dir) = context {
+        dir.to_path_buf()
+    } else {
+        let empty = scratch.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        empty
     };
-    let mut build = build
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Dropping its standard input once written ends the Dockerfile.
-    (build.stdin.take().unwrap())
-        .write_all(dockerfile.as_bytes())
-        .unwrap();
-    let build = build.wait_with_output().unwrap();
-    assert!(build.status.success(), "{build:?}");
-    String::from_utf8(build.stdout).unwrap().trim().to_owned()
+    let metadata = scratch.path().join("metadata.json");
+    let mut cmd = stdx::process::command("buildctl", Environment::Inherited);
+    cmd.args([
+        "--addr",
+        &buildkit_host(),
+        "build",
+        "--progress=plain",
+        "--frontend=dockerfile.v0",
+        "--opt",
+        "filename=Dockerfile",
+        "--opt",
+        "platform=linux/amd64",
+        "--opt",
+        "image-resolve-mode=local",
+        "--local",
+        &format!("context={}", ctx_dir.display()),
+        "--local",
+        &format!("dockerfile={}", df_dir.display()),
+        "--output",
+        &format!(
+            "type=image,name={name},unpack=true,compression=zstd,oci-mediatypes=true,\
+             force-compression=true"
+        ),
+        "--metadata-file",
+    ])
+    .arg(&metadata);
+    for (ctx_name, image) in contexts {
+        cmd.args([
+            "--opt",
+            &format!("context:{ctx_name}=docker-image://{image}"),
+        ]);
+    }
+    let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    json["containerimage.digest"].as_str().unwrap().to_owned()
 }
 
 /// The static `sandboxd` that `PUMPKIN_SANDBOXD` names, by its canonical path.
 pub fn sandboxd() -> PathBuf {
     let Some(sandboxd) = std::env::var_os("PUMPKIN_SANDBOXD") else {
         panic!(
-            "`PUMPKIN_SANDBOXD` is unset: run the ignored tests with `cargo xtask live docker`, \
-             which builds sandboxd and sets it"
+            "`PUMPKIN_SANDBOXD` is unset: run the ignored tests with `cargo xtask live \
+             containerd`, which builds sandboxd and sets it"
         );
     };
     PathBuf::from(sandboxd).canonicalize().unwrap()

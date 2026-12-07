@@ -42,19 +42,19 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 enum Parsed {
     /// Install the controller host's software, as root.
     ///
-    /// `install` makes the user `pumpkin`, lingering, in Docker's group. It installs this
+    /// `install` makes the user `pumpkin`, lingering. It installs this
     /// `pumpkin-admin`, the host file /etc/pumpkin/controller.toml, the units that run `boot-all`,
     /// `members` and, on `ec2`, `idle`, and sshd's settings, which admit only the members' keys.
     ///
-    /// It copies the members' keys first, and changes nothing else if the copy fails. It needs
-    /// Docker installed first, and AWS CLI v2 to read SSM. It writes a file only where it differs,
-    /// reloads only what changed, and says each change, so a second run says nothing.
+    /// It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it
+    /// needs AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what
+    /// changed, and says each change, so a second run says nothing.
     Install {
         /// What the controller runs on.
         #[arg(value_name = "target")]
         target: Kind,
         /// Where the controller's settings are: on `ec2`, the ARN of their SSM parameter; on
-        /// `docker`, the absolute path of their file. The host file names it.
+        /// `containerd`, the absolute path of their file. The host file names it.
         #[arg(long, value_name = "settings")]
         settings: String,
     },

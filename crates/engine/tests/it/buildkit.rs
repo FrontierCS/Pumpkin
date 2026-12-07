@@ -9,18 +9,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::{
-    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, ManifestRef, Platform, PreparedBuild,
-    Recipe, Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets,
-    RepositoryName, Started, finish, sandboxd_tag,
+    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform, PreparedBuild, Recipe,
+    Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
+    Started, Tag, finish, sandboxd_tag,
 };
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
-use schema::sandbox::RelativePath;
 use sha2::{Digest as _, Sha256};
-use stdx::Deadline;
-use test_support::{TestDir, docker};
+use test_support::TestDir;
 
-use crate::registry::{EnvGuard, LiveRegistry, docker_ok};
+use crate::registry::EnvGuard;
 
 #[test]
 fn buildkit_host_parsing() {
@@ -599,216 +597,40 @@ fn registry_cache_tag_varies_by_platform() {
     handle.join().unwrap();
 }
 
-struct LiveBuildKit {
-    cid: String,
-    host: BuildKitHost,
-}
-
-impl LiveBuildKit {
-    fn start(bin_dir: &Path) -> Self {
-        let port = {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
-        let addr = format!("tcp://127.0.0.1:{port}");
-        let cid = docker_ok(&[
-            "run",
-            "--detach",
-            "--privileged",
-            "--network=host",
-            "moby/buildkit:v0.35.1",
-            "--addr",
-            &addr,
-        ]);
-        let live = Self {
-            cid,
-            host: BuildKitHost::try_from(addr).unwrap(),
-        };
-        fs::create_dir_all(bin_dir).unwrap();
-        let buildctl = bin_dir.join("buildctl");
-        docker_ok(&[
-            "cp",
-            &format!("{}:/usr/bin/buildctl", live.cid),
-            buildctl.to_str().unwrap(),
-        ]);
-        fs::set_permissions(&buildctl, fs::Permissions::from_mode(0o755)).unwrap();
-        live
-    }
-
-    fn connect(&self, state_dir: &Path) -> BuildKit {
-        let by = Deadline::after(Duration::from_secs(20));
-        while by.remaining().is_some() {
-            if let Ok(bk) = BuildKit::connect(
-                BuildKitConfig {
-                    host: self.host.clone(),
-                },
-                state_dir,
-            ) {
-                return bk;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        BuildKit::connect(
-            BuildKitConfig {
-                host: self.host.clone(),
-            },
-            state_dir,
-        )
-        .unwrap()
-    }
-}
-
-impl Drop for LiveBuildKit {
-    fn drop(&mut self) {
-        let _ = docker()
-            .args(["rm", "--force", "--volumes", &self.cid])
-            .output();
-    }
-}
-
-fn build_to_registry(
-    bk: &BuildKit,
-    ctx: &BuildContext,
-    recipe: &Recipe,
-    given: &Given<&engine::Built>,
-    logical_repo: &str,
-    targets: &RegistryTargets,
-) -> engine::Built {
-    match bk
-        .start_to_registry(
-            ctx,
-            recipe,
-            given,
-            logical_repo,
-            targets,
-            &Platform::sandboxd(),
-        )
-        .unwrap()
-    {
-        Started::Found(built) => built,
-        Started::Building(building) => finish(&mut vec![((), building)]).1.unwrap(),
-    }
-}
-
-fn assert_pushed_role_image(bk: &BuildKit, reg: &Registry, dir: &Path, base_built: &engine::Built) {
-    let repo_b = RepositoryName::try_from("pumpkin/role-a".to_owned()).unwrap();
-    let repo_c = RepositoryName::try_from("pumpkin/role-b".to_owned()).unwrap();
-    let role_ctx_dir = dir.join("role-ctx");
-    fs::create_dir_all(role_ctx_dir.join("sub")).unwrap();
-    fs::write(
-        role_ctx_dir.join("sub/Dockerfile"),
-        "ARG WHO\nFROM base AS chosen\nCOPY extra.txt /extra.txt\nLABEL who=$WHO\nFROM scratch AS other\n",
-    )
-    .unwrap();
-    fs::write(role_ctx_dir.join("extra.txt"), "extra\n").unwrap();
-    let role_ctx = BuildContext {
-        dir: Some(role_ctx_dir),
-        mounts: BTreeMap::new(),
-    };
-    let role_recipe = Recipe::File(RelativePath::try_from("sub/Dockerfile".to_owned()).unwrap());
-    let given = Given {
-        target: Some(recipe::Stage::try_from("chosen".to_owned()).unwrap()),
-        args: BTreeMap::from([("WHO".to_owned(), "pumpkin".to_owned())]),
-        contexts: BTreeMap::from([("base".to_owned(), base_built)]),
-    };
-    let dual_targets = RegistryTargets::new(
-        RegistryTarget {
-            registry: reg.clone(),
-            repository: repo_b.clone(),
-        },
-        vec![RegistryTarget {
-            registry: reg.clone(),
-            repository: repo_c.clone(),
-        }],
-    )
-    .unwrap();
-    let role_built = build_to_registry(
-        bk,
-        &role_ctx,
-        &role_recipe,
-        &given,
-        "pumpkin/role",
-        &dual_targets,
-    );
-    for r in [&repo_b, &repo_c] {
-        reg.check_manifest_platform(r, role_built.image(), &Platform::sandboxd(), "runs")
-            .unwrap();
-        assert_eq!(
-            reg.manifest_digest(r, ManifestRef::Digest(role_built.image()))
-                .unwrap(),
-            Some(role_built.image().clone())
-        );
-    }
-}
-
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn live_buildkit_builds_and_exports_to_registry() {
+fn check_containerd_worker_verifies_executor_and_namespace() {
     let dir = TestDir::new();
-    let live_reg = LiveRegistry::start();
-    let bin_dir = dir.path().join("bin");
-    let live_bk = LiveBuildKit::start(&bin_dir);
-    let _path = EnvGuard::prepend_path(&bin_dir);
-    let bk = live_bk.connect(&dir.path().join("bk"));
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let buildctl = bin.join("buildctl");
+    fs::write(
+        &buildctl,
+        r#"#!/bin/sh
+cat <<'JSON'
+[{"id":"w1","platforms":[{"os":"linux","architecture":"amd64"}],"labels":{"org.mobyproject.buildkit.worker.executor":"containerd","org.mobyproject.buildkit.worker.containerd.namespace":"pumpkin"}}]
+JSON
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&buildctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let _path = EnvGuard::prepend_path(&bin);
+    let bk = BuildKit::connect(
+        BuildKitConfig {
+            host: BuildKitHost::try_from("unix:///run/buildkit/buildkitd.sock".to_owned()).unwrap(),
+        },
+        &dir.path().join("state"),
+    )
+    .unwrap();
+    bk.check_containerd_worker("pumpkin").unwrap();
+    let mismatch = bk.check_containerd_worker("other").unwrap_err();
+    assert!(mismatch.contains("pumpkin"), "{mismatch}");
+    assert!(mismatch.contains("other"), "{mismatch}");
 
-    let reg = live_reg.client();
-    let repo_a = RepositoryName::try_from("pumpkin/base".to_owned()).unwrap();
-    let repo_sd = RepositoryName::try_from("pumpkin/sandboxd".to_owned()).unwrap();
-    let target = |repository: &RepositoryName| RegistryTarget {
-        registry: reg.clone(),
-        repository: repository.clone(),
-    };
-
-    // 1. Single-target build from Recipe::Text -> OCI zstd manifest (no provenance index) + cache
-    // hit.
-    let base_ctx_dir = dir.path().join("base-ctx");
-    fs::create_dir_all(&base_ctx_dir).unwrap();
-    fs::write(base_ctx_dir.join("hello.txt"), "hello-buildctl\n").unwrap();
-    let base_ctx = BuildContext {
-        dir: Some(base_ctx_dir),
-        mounts: BTreeMap::new(),
-    };
-    let base_recipe = Recipe::Text("FROM scratch\nCOPY hello.txt /hello.txt\n".to_owned());
-    let base_targets = RegistryTargets::single(target(&repo_a));
-    let base_built = build_to_registry(
-        &bk,
-        &base_ctx,
-        &base_recipe,
-        &Given::default(),
-        "pumpkin/base",
-        &base_targets,
+    let digest = Tag::try_from("a".repeat(64)).unwrap();
+    assert_eq!(
+        engine::local_image_name("pumpkin/hello", &digest),
+        format!("pumpkin.invalid/pumpkin/hello:{digest}")
     );
-    reg.check_manifest_platform(&repo_a, base_built.image(), &Platform::sandboxd(), "runs")
-        .unwrap();
-    let cached = bk
-        .start_to_registry(
-            &base_ctx,
-            &base_recipe,
-            &Given::default(),
-            "pumpkin/base",
-            &base_targets,
-            &Platform::sandboxd(),
-        )
-        .unwrap();
-    assert!(matches!(cached, Started::Found(b) if b.image() == base_built.image()));
-
-    // 2. Two-target build with Recipe::File in subdir, target, build-arg, AND named context.
-    assert_pushed_role_image(&bk, &reg, dir.path(), &base_built);
-
-    // 3. publish_sandboxd builds FROM scratch, exports cleanly, and hits cache on retry.
-    let fake_sd = dir.path().join("fake-sandboxd");
-    fs::write(&fake_sd, b"sandboxd-bytes").unwrap();
-    let sd_target = target(&repo_sd);
-    let sd_ref = bk
-        .publish_sandboxd(&[("/sandboxd", &fake_sd)], &sd_target, &|| false)
-        .unwrap();
-    let sd_digest = Image::try_from(sd_ref.split_once('@').unwrap().1.to_owned()).unwrap();
-    reg.check_manifest_platform(&repo_sd, &sd_digest, &Platform::sandboxd(), "runs")
-        .unwrap();
-    let sd_ref_cached = bk
-        .publish_sandboxd(&[("/sandboxd", &fake_sd)], &sd_target, &|| false)
-        .unwrap();
-    assert_eq!(sd_ref, sd_ref_cached);
 }
 
 type DynamicRoutes = Arc<Mutex<BTreeMap<String, MockResponse>>>;

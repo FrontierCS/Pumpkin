@@ -1,4 +1,4 @@
-//! Live checks against Docker and a local controller on Docker.
+//! Live checks against local containerd/BuildKit and a local containerd controller.
 
 mod controller;
 
@@ -24,21 +24,21 @@ const PUMPKIN_TIMEOUT: Duration = Duration::from_hours(1);
 /// Keep in sync with the probes in `examples/smoke`.
 const CHECKS_PER_SANDBOX: usize = 6;
 
-pub(crate) fn docker() -> Result<()> {
-    let mut test = docker_tests()?;
+pub(crate) fn containerd() -> Result<()> {
+    let mut test = containerd_tests()?;
     test.env_remove("UPDATE_EXPECT");
     let how = step(BUILD_TIMEOUT).named("cargo nextest run");
     match process::run(&mut test, how) {
         Ok(_) => Ok(()),
         Err(failure @ Failure::Exited { .. }) => {
-            Err(format!("{failure}, and run `cargo xtask live docker` again").into())
+            Err(format!("{failure}, and run `cargo xtask live containerd` again").into())
         }
         Err(failure) => Err(failure.to_string().into()),
     }
 }
 
-/// Builds the command shared by Docker checks and snapshot updates.
-pub(crate) fn docker_tests() -> Result<Command> {
+/// Builds the command shared by live containerd checks and snapshot updates.
+pub(crate) fn containerd_tests() -> Result<Command> {
     star::link()?;
     let built = sandboxd()?;
     // Roles run under their own UIDs, so they need execute permission regardless of the umask.
@@ -63,12 +63,7 @@ pub(crate) fn docker_tests() -> Result<Command> {
         "only",
     ];
     let mut test = subcommand(tools::NEXTEST, &test)?;
-    test
-        // Invalid Docker settings make the tests fail if the provider inherits them.
-        .env("DOCKER_HOST", "unix:///nonexistent/pumpkin-poison.sock")
-        .env("DOCKER_CONTEXT", "pumpkin-poison-no-such-context")
-        .env("DOCKER_TLS_VERIFY", "1")
-        .env("PUMPKIN_SANDBOXD", sandboxd);
+    test.env("PUMPKIN_SANDBOXD", sandboxd);
     Ok(test)
 }
 

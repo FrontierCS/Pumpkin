@@ -12,22 +12,23 @@
 mod assets;
 
 use std::collections::BTreeSet;
-use std::fs::DirBuilder;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant, SystemTime};
-use std::{env, fs, thread};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 
-use docker::{AssetCache, Docker};
-use engine::{BuildContext, ContextName, Engine, Recipe, Security};
+use containerd::Client;
+use containerd_provider::{AssetCache, Containerd};
+use engine::{
+    BuildContext, BuildKit, BuildKitConfig, BuildKitHost, Platform as ImagePlatform, Recipe,
+    Started as BuildStarted, finish,
+};
 use expect_test::{Expect, expect};
 use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Registration, Session, Sockets};
-use provider::{
-    Create, Created, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep, UnixTime,
-};
+use provider::{Create, Created, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
 use recipe::Given;
 use schema::frame::MAX_MESSAGE_BYTES;
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
@@ -42,19 +43,14 @@ use schema::sandbox::{
     MAX_OP_PAYLOAD_BYTES, MODEL_PORT, OpPayloadLimit, RelativePath, SOCKET_NAME, SocketDial,
     dir_mode, file_mode,
 };
-use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 use test_support::suite::{Locals, Subject, asked, from_now, ids, reserve_with_room, suite_role};
-use test_support::{BUSYBOX, CTL, TestDir, docker, hung};
-
-// The directory, in this variable, in which this binary, run again by `hung_create`, makes a create
-// through the stand-in `docker` and writes what came of it, to `created`.
-const STAND_IN: &str = "PUMPKIN_TEST_STAND_IN";
+use test_support::{BUSYBOX, CTL, TestDir, ctr, hung};
 
 // The roles that a fixture reserves for, one to a phase, so that a test may start any of them.
-const ROLES: [&str; 9] = [
-    "confined", "first", "hung", "leaver", "model", "ops", "refused", "stand-in", "turns",
+const ROLES: [&str; 8] = [
+    "confined", "first", "leaver", "model", "ops", "refused", "stand-in", "turns",
 ];
 
 struct Fixture {
@@ -212,46 +208,72 @@ impl Drop for Fixture {
     }
 }
 
-fn reached() -> &'static Result<Engine, String> {
-    static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        let context = ContextName::try_from(test_support::docker_context())?;
-        Engine::connect(context, &engine_dir())
+fn reached() -> &'static Result<Arc<Client>, String> {
+    static CLIENT: OnceLock<Result<Arc<Client>, String>> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        let client = Client::connect(
+            &test_support::containerd_socket(),
+            &test_support::containerd_namespace(),
+        )?;
+        Ok(Arc::new(client))
+    })
+}
+
+fn buildkit() -> &'static BuildKit {
+    static BK: OnceLock<BuildKit> = OnceLock::new();
+    BK.get_or_init(|| {
+        let host = BuildKitHost::try_from(test_support::buildkit_host()).unwrap();
+        BuildKit::connect(BuildKitConfig { host }, &buildkit_dir()).unwrap()
     })
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn interrupted_image_publish() {
     let dir = TestDir::new();
-    let context = ContextName::try_from(test_support::docker_context()).unwrap();
-    let engine = Engine::connect(context, dir.path()).unwrap();
-    let provider = Docker::connect(&engine, AssetCache::new(&dir.path().join("assets"))).unwrap();
+    let client = Arc::new(
+        Client::connect(
+            &test_support::containerd_socket(),
+            &test_support::containerd_namespace(),
+        )
+        .unwrap(),
+    );
+    let provider = Containerd::connect(
+        client,
+        AssetCache::new(&dir.path().join("assets")),
+        dir.path().join("logs"),
+    )
+    .unwrap();
     let image = Image::try_from(format!("sha256:{}", "0".repeat(64))).unwrap();
     let result = provider.publish_image(&image, &|| true);
     assert!(matches!(result, Err(provider::PublishError::Interrupted)));
 }
 
-fn connected() -> &'static Result<Docker<'static>, String> {
-    static PROVIDER: OnceLock<Result<Docker<'static>, String>> = OnceLock::new();
-    PROVIDER.get_or_init(|| Docker::connect(reached().as_ref().map_err(String::clone)?, cache()))
+fn connected() -> &'static Result<Containerd, String> {
+    static PROVIDER: OnceLock<Result<Containerd, String>> = OnceLock::new();
+    PROVIDER.get_or_init(|| {
+        let client = reached().as_ref().map_err(String::clone)?.clone();
+        Containerd::connect(client, cache(), logs_dir())
+    })
 }
 
-// Shared by every run of the tests, as a machine's runs share their workspace's.
 fn cache() -> AssetCache {
     AssetCache::new(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("assets"))
 }
 
-// Shared by every run of the tests, as a machine's runs share their workspace's.
-fn engine_dir() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("docker")
+fn buildkit_dir() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("buildkit")
 }
 
-fn engine() -> &'static Engine {
+fn logs_dir() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd-logs")
+}
+
+fn client() -> &'static Arc<Client> {
     reached().as_ref().unwrap()
 }
 
-fn provider() -> &'static Docker<'static> {
+fn provider() -> &'static Containerd {
     connected().as_ref().unwrap()
 }
 
@@ -264,40 +286,21 @@ fn declared_startup() -> Duration {
     Duration::from_secs(class.startup_seconds.get())
 }
 
-fn containers(run: &RunTag, format: &str) -> Result<Vec<String>, String> {
-    let filter = format!("label=pumpkin.run={}", run.as_str());
-    let ps = [
-        "ps",
-        "--all",
-        "--no-trunc",
-        "--filter",
-        &filter,
-        "--format",
-        format,
-    ];
-    let output = docker()
-        .args(ps)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(format!("`docker ps` failed: {output:?}"));
-    }
-    let mut lines: Vec<String> = (String::from_utf8_lossy(&output.stdout).lines())
-        .map(str::to_owned)
+fn container_ids(run: &RunTag) -> Result<Vec<String>, String> {
+    let filter = format!("labels.\"pumpkin.run\"=={}", run.as_str());
+    let mut ids: Vec<String> = client()
+        .list_containers(&filter)?
+        .into_iter()
+        .map(|summary| summary.id)
         .collect();
-    lines.sort();
-    Ok(lines)
+    ids.sort();
+    Ok(ids)
 }
 
 fn show_logs(run: &RunTag) -> Result<(), String> {
-    for id in containers(run, "{{.ID}}")? {
-        let logs = docker().args(["logs", &id]).output();
-        let logs = logs.map_err(|error| error.to_string())?;
-        eprintln!(
-            "logs of {id}:\n{}{}",
-            String::from_utf8_lossy(&logs.stdout),
-            String::from_utf8_lossy(&logs.stderr)
-        );
+    for id in container_ids(run)? {
+        let console = provider().console(run, &SandboxId::from(id.clone()))?;
+        eprintln!("logs of {id}:\n{}", console.text);
     }
     Ok(())
 }
@@ -305,21 +308,24 @@ fn show_logs(run: &RunTag) -> Result<(), String> {
 fn image() -> Image {
     static ID: OnceLock<Image> = OnceLock::new();
     let id = ID.get_or_init(|| {
-        // `/workspace` is world-writable, as a role's user needs, since the writable layer is the
-        // workspace, and so is `/volume`, for which Docker makes each container an anonymous
-        // volume. The engine builds it as `pumpkin run` does. It finds a build of the same inputs
-        // by its tag, so test processes that run at once share the image.
-        let recipe =
-            format!("FROM {BUSYBOX}\nRUN mkdir --mode=1777 /workspace /volume\nVOLUME /volume\n");
+        let recipe = format!("FROM {BUSYBOX}\nRUN mkdir --mode=1777 /workspace\n");
         let context = BuildContext::default();
         let given = Given::default();
-        let built = engine().build(
-            &context,
-            &Recipe::Text(recipe),
-            &given,
-            "pumpkin-docker-tests",
-        );
-        built.unwrap().image().clone()
+        let started = buildkit()
+            .start_to_containerd(
+                &context,
+                &Recipe::Text(recipe),
+                &given,
+                "pumpkin-containerd-tests",
+                client().clone(),
+                &ImagePlatform::sandboxd(),
+            )
+            .unwrap();
+        let built = match started {
+            BuildStarted::Found(built) => built,
+            BuildStarted::Building(building) => finish(&mut vec![((), building)]).1.unwrap(),
+        };
+        built.image().clone()
     });
     id.clone()
 }
@@ -422,14 +428,18 @@ fn list(base: &Path, dir: &Path, lines: &mut Vec<String>) {
 fn processes(sandbox: &Started, done: impl Fn(&str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let top = docker()
-            .args(["top", sandbox.id(), "-o", "pid,args"])
-            .output()
-            .unwrap();
-        let top = String::from_utf8(top.stdout).unwrap();
-        let commands = top.lines().skip(1).map(|line| {
-            let (_pid, command) = line.trim_start().split_once(' ').unwrap();
-            command.trim_start().to_owned()
+        let ps = ctr().args(["tasks", "ps", sandbox.id()]).output().unwrap();
+        let ps = String::from_utf8(ps.stdout).unwrap();
+        let commands = ps.lines().skip(1).filter_map(|line| {
+            let pid = line.split_whitespace().next()?;
+            let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let cmd = bytes
+                .split(|&b| b == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!cmd.is_empty()).then_some(cmd)
         });
         let listed = commands.collect::<Vec<_>>().join(", ");
         if done(&listed) || Instant::now() >= deadline {
@@ -442,7 +452,7 @@ fn processes(sandbox: &Started, done: impl Fn(&str) -> bool) -> String {
 // A role's command exits leaving processes that freezing kills: one orphaned to `sandboxd`, and
 // one in a session of its own, outside its command's process group.
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn freezes_what_it_left() {
     check(
         "freezes",
@@ -489,7 +499,7 @@ fn freezes_what_it_left() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn confinement() {
     check(
         "confinement",
@@ -500,7 +510,7 @@ fn confinement() {
                 nc -w 2 1.1.1.1 80 </dev/null >/dev/null 2>&1
                 echo "outbound connect: exit $?"
                 echo "TCP listeners: $(awk '$4 == "0A"' /proc/net/tcp /proc/net/tcp6 | wc -l)"
-                grep -E '^(Cap|NoNewPrivs)' /proc/self/status
+                grep -E '^(Cap|NoNewPrivs|Seccomp:)' /proc/self/status
                 echo "uid=$(id -u) gid=$(id -g)"
                 echo "/.pumpkin holds:" $(ls /.pumpkin)
                 echo "/pumpkin holds:" $(ls -A /pumpkin)
@@ -514,57 +524,27 @@ fn confinement() {
                 printf '#!/bin/sh\necho ran\n' > /pumpkin/home/program && chmod +x /pumpkin/home/program
                 echo "a program in /pumpkin: $(/pumpkin/home/program 2>&1)"
                 for file in /tmp/x /.pumpkin/sandboxd /.pumpkin/gateway/x /etc/hosts /workspace/x \
-                    /volume/x /pumpkin/home/x /dev/shm/x /proc/1/fd/1; do
+                    /pumpkin/home/x /dev/shm/x /proc/1/fd/1; do
                     if echo > $file 2>/dev/null; then echo "$file: writable"; else echo "$file: refused"; fi
                 done
-                touch /dev/mqueue/x && echo "/dev/mqueue/x: made"
-                cat /proc/self/uid_map > /pumpkin/out/uid_map"#;
+                touch /dev/mqueue/x && echo "/dev/mqueue/x: made""#;
             let status = sh(&mut sandbox, 1, script);
             let mut lines = vec![format!("{status:?}")];
             lines.extend(collect(fixture, &mut sandbox, "log"));
-            collect(fixture, &mut sandbox, "out");
-            let uid_map = fs::read_to_string(fixture.dir.join("collected-out/uid_map")).unwrap();
-            // Rootless Docker and user namespaces each map the container's users to others on the
-            // host; a rootful engine without them maps every user to itself.
-            let identity = uid_map.split_whitespace().eq(["0", "0", "4294967295"]);
-            let Security {
-                rootless,
-                seccomp_profile: _,
-                apparmor: _,
-                userns,
-            } = engine().report().security;
-            lines.push(format!(
-                "rootless or userns, exactly when the uid map isn't the identity: {}",
-                (rootless || userns) != identity
-            ));
-            let from_host = |args: &[&str]| {
-                let output = docker().args(args).arg(sandbox.id()).output();
-                let output = output.unwrap();
-                let (stdout, stderr) = (output.stdout, output.stderr);
-                String::from_utf8([stdout, stderr].concat()).unwrap()
-            };
-            let pinned = "log config: {{json .HostConfig.LogConfig}}\n\
-                          init: {{json .HostConfig.Init}}\n\
-                          healthcheck: {{json .Config.Healthcheck}}";
-            let inspected = from_host(&["inspect", "--format", pinned]);
-            lines.extend(inspected.lines().map(str::to_owned));
-            lines.push(format!("log: {:?}", from_host(&["logs", "--tail", "20"])));
+            let console = provider().console(&fixture.run, &sandbox.id).unwrap();
+            lines.push(format!("log: {:?}", console.text));
             lines
         },
         &expect![[r#"
             Code(0)
             1.stderr: sh: can't create /tmp/x: Read-only file system; sh: can't create /.pumpkin/sandboxd: Read-only file system; sh: can't create /.pumpkin/gateway/x: Read-only file system; sh: can't create /etc/hosts: Permission denied; sh: can't create /proc/1/fd/1: Permission denied
-            1.stdout: interfaces: lo; outbound connect: exit 1; TCP listeners: 0; CapInh:	0000000000000000; CapPrm:	0000000000000000; CapEff:	0000000000000000; CapBnd:	0000000000000000; CapAmb:	0000000000000000; NoNewPrivs:	1; uid=4242 gid=4243; /.pumpkin holds: gateway sandboxd; /pumpkin holds: home in log out; sandboxctl ops: sandboxctl: sandboxd at /pumpkin/sandboxctl/socket can't be reached: No such file or directory (os error 2): run sandboxctl in a sandbox that serves ops; cpu.max: 50000 100000; memory.max: 268435456; memory.swap.max: 0; pids.max: 4096; core file size: 0; mqueue at /dev/mqueue; tmpfs at /dev/shm; tmpfs at /pumpkin; tmpfs at /tmp; /pumpkin: 4242:4243 755, 1048576 KiB; a program in /pumpkin: ran; /tmp/x: refused; /.pumpkin/sandboxd: refused; /.pumpkin/gateway/x: refused; /etc/hosts: refused; /workspace/x: writable; /volume/x: writable; /pumpkin/home/x: writable; /dev/shm/x: writable; /proc/1/fd/1: refused; /dev/mqueue/x: made
-            rootless or userns, exactly when the uid map isn't the identity: true
-            log config: {"Type":"json-file","Config":{"max-file":"1","max-size":"1048576"}}
-            init: false
-            healthcheck: {"Test":["NONE"]}
+            1.stdout: interfaces: lo; outbound connect: exit 1; TCP listeners: 0; CapInh:	0000000000000000; CapPrm:	0000000000000000; CapEff:	0000000000000000; CapBnd:	0000000000000000; CapAmb:	0000000000000000; NoNewPrivs:	1; Seccomp:	2; uid=4242 gid=4243; /.pumpkin holds: gateway sandboxd; /pumpkin holds: home in log out; sandboxctl ops: sandboxctl: sandboxd at /pumpkin/sandboxctl/socket can't be reached: No such file or directory (os error 2): run sandboxctl in a sandbox that serves ops; cpu.max: 50000 100000; memory.max: 268435456; memory.swap.max: 0; pids.max: 4096; core file size: 0; mqueue at /dev/mqueue; tmpfs at /dev/shm; tmpfs at /pumpkin; tmpfs at /tmp; /pumpkin: 4242:4243 755, 1048576 KiB; a program in /pumpkin: ran; /tmp/x: refused; /.pumpkin/sandboxd: refused; /.pumpkin/gateway/x: refused; /etc/hosts: refused; /workspace/x: writable; /pumpkin/home/x: writable; /dev/shm/x: writable; /proc/1/fd/1: refused; /dev/mqueue/x: made
             log: """#]],
     );
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is what each share shows, and the snapshot"
@@ -664,23 +644,19 @@ fn cpus() {
 }
 
 fn given_and_seen(fixture: &Fixture, sandbox: &mut Started) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let inspect = [
-        "inspect",
-        "--format",
-        "{{.HostConfig.CpusetCpus}}",
-        sandbox.id(),
-    ];
-    let given = docker().args(inspect).output().unwrap();
-    let given = cpu_list(&String::from_utf8(given.stdout).unwrap());
     sh(
         sandbox,
         1,
-        "grep Cpus_allowed_list /proc/self/status | cut -f 2",
+        "cat /sys/fs/cgroup/cpuset.cpus.effective; grep Cpus_allowed_list /proc/self/status | cut -f 2",
     );
     let seen = collect(fixture, sandbox, "log");
     fs::remove_dir_all(fixture.dir.join("collected-log")).unwrap();
-    let seen = seen.iter().find_map(|line| line.strip_prefix("1.stdout: "));
-    (given, cpu_list(seen.unwrap_or_default()))
+    let stdout = seen
+        .iter()
+        .find_map(|line| line.strip_prefix("1.stdout: "))
+        .unwrap_or_default();
+    let (given, allowed) = stdout.split_once("; ").unwrap();
+    (cpu_list(given), cpu_list(allowed))
 }
 
 fn siblings(cpu: u32) -> BTreeSet<u32> {
@@ -699,50 +675,20 @@ fn cpu_list(text: &str) -> BTreeSet<u32> {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn volumes() {
-    check(
-        "volumes",
-        |fixture| {
-            let _other =
-                reserve_with_room(provider(), &fixture.other_run, &[vec![suite_role("other")]]);
-            let started = [("first", &fixture.run), ("other", &fixture.other_run)];
-            let started = started.map(|(role, run)| (role, fixture.start(run, role)));
-            let volumes = started.each_ref().map(|(_, sandbox)| volume(sandbox));
-            let listed = ids(provider().list(&fixture.run).unwrap());
-            provider().delete(&fixture.run, &listed).unwrap();
-            let listed = docker().args(["volume", "ls", "--quiet"]).output().unwrap();
-            let listed = String::from_utf8(listed.stdout).unwrap();
-            let kept = (started.iter().zip(&volumes))
-                .filter(|&(_, volume)| listed.lines().any(|listed| listed == volume))
-                .map(|((role, _), _)| role);
-            vec![format!("volumes left: {:?}", kept.collect::<Vec<_>>())]
-        },
-        &expect![[r#"volumes left: ["other"]"#]],
-    );
-}
-
-fn volume(sandbox: &Started) -> String {
-    let format = r#"{{range .Mounts}}{{if eq .Destination "/volume"}}{{.Name}}{{end}}{{end}}"#;
-    let inspect = ["inspect", "--format", format, sandbox.id()];
-    let output = docker().args(inspect).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let name = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-    assert!(!name.is_empty(), "the sandbox has no volume at /volume");
-    name
-}
-
-#[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn suite() {
-    test_support::suite::check(&[("docker", &Platform)]);
+    test_support::suite::check(&[("containerd", &Platform)]);
 }
 
 struct Platform;
 
 impl Subject for Platform {
     fn connect(&self) -> Result<Box<dyn Provider + '_>, String> {
-        Ok(Box::new(Docker::connect(engine(), cache())?))
+        Ok(Box::new(Containerd::connect(
+            client().clone(),
+            cache(),
+            logs_dir(),
+        )?))
     }
 
     fn locals(&self, dir: &Path) -> Locals {
@@ -761,11 +707,15 @@ impl Subject for Platform {
 
     // Pausing freezes every process in the container, `sandboxd` among them, before it returns.
     fn stall(&self, id: &SandboxId) {
-        run(&["pause", id.as_str()]);
+        let output = ctr()
+            .args(["tasks", "pause", id.as_str()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 
     fn held(&self, run: &RunTag) -> Vec<SandboxId> {
-        let held = containers(run, "{{.ID}}").unwrap();
+        let held = container_ids(run).unwrap();
         held.into_iter().map(SandboxId::from).collect()
     }
 
@@ -775,73 +725,7 @@ impl Subject for Platform {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn hung_create() {
-    // The test runs twice: as the caller of a `create` that hangs, in a child whose `PATH` has a
-    // `docker` that runs the real `create`, and then sleeps, and as the test that reads what the
-    // child saw.
-    if let Some(dir) = env::var_os(STAND_IN) {
-        // Beside the caller's fixture, in its test's directory, and private to this user, as the
-        // parent of every socket directory must be.
-        let caller = Path::new(&dir).join("caller");
-        DirBuilder::new().mode(0o700).create(&caller).unwrap();
-        let fixture = Fixture::new("hung-create-caller", &caller);
-        let made = fixture.publish(
-            &fixture.run,
-            "hung",
-            &fixture.sandboxd,
-            &image(),
-            false,
-            false,
-        );
-        let (mut create, dial, _registration) = made.unwrap();
-        // Long after the stand-in has started Docker's create, and long before its sleep would end.
-        create.by = UnixTime::of(SystemTime::now() + Duration::from_secs(5)).unwrap();
-        let failed = provider().create(&create, dial).unwrap_err();
-        let listed = provider().list(&fixture.run).unwrap().len();
-        let created = format!("the create failed: {failed}\nthe run's list then finds: {listed}");
-        fs::write(Path::new(&dir).join("created"), created).unwrap();
-        return;
-    }
-    check(
-        "hung-create",
-        |fixture| {
-            let bin = fixture.dir.join("bin");
-            fs::create_dir(&bin).unwrap();
-            let script = "#!/bin/sh\nPATH=${PATH#*:}\n\
-                          [ \"$1\" = create ] && { setsid --wait docker \"$@\"; exec sleep 60; }\n\
-                          exec docker \"$@\"\n";
-            let docker = bin.join("docker");
-            fs::write(&docker, script).unwrap();
-            fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
-            let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap());
-            // Docker's `docker` is on `PATH` after `bin`. Docker's create runs in a session of its
-            // own, which the kill at the deadline doesn't reach, so it makes its container however
-            // slow the engine is, and the provider's create, which waits for the output it holds,
-            // returns once it has ended.
-            let kept = &[
-                "HOME",
-                "DOCKER_CONFIG",
-                "PUMPKIN_DOCKER_CONTEXT",
-                "PUMPKIN_SANDBOXD",
-            ];
-            let mut caller =
-                stdx::process::command(env::current_exe().unwrap(), Environment::Only(kept));
-            caller.args(["--exact", "hung_create", "--include-ignored"]);
-            let caller = caller.env("PATH", path).env(STAND_IN, &fixture.dir);
-            let output = caller.output().unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let created = fs::read_to_string(fixture.dir.join("created")).unwrap();
-            created.lines().map(str::to_owned).collect()
-        },
-        &expect![[r#"
-            the create failed: `docker create` hadn't ended by its deadline, so it was killed: check that the engine runs and isn't overloaded
-            the run's list then finds: 1"#]],
-    );
-}
-
-#[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn console() {
     check(
         "console",
@@ -851,20 +735,13 @@ fn console() {
                 fixture.publish(&fixture.run, "stand-in", &stand_in, &image(), false, false);
             let (create, dial, _) = published.unwrap();
             let Created { id, phases: _ } = provider().create(&create, dial).unwrap();
-            // Docker finishes writing a container's log before it marks the container stopped,
-            // which `docker wait` waits for, so the console then holds all the stand-in printed.
-            run(&["wait", id.as_str()]);
+            client().wait_task(id.as_str()).unwrap();
             let console = provider().console(&fixture.run, &id).unwrap();
             vec![format!("console: {}", console.text.trim())]
         },
         &expect![[r#"
             console: sandboxd: a stand-in, which exits without dialing"#]],
     );
-}
-
-fn run(args: &[&str]) {
-    let output = docker().args(args).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
 }
 
 fn mute_sandboxd(dir: &Path) -> PathBuf {
@@ -876,7 +753,7 @@ fn mute_sandboxd(dir: &Path) -> PathBuf {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn sandboxctl_on_path() {
     check(
         "ops-path",
@@ -929,7 +806,7 @@ fn sandboxctl_on_path() {
 // `sandboxd` closes the control socket's directory to all but the role's user, and `sandboxctl` is
 // read-only, so writing it fails the last command.
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the script and the snapshot"
@@ -1079,7 +956,7 @@ fn ops() {
 // A refused call fails its caller alone, so that the session serves the next; `/proc/1/mem` can't
 // be opened, as `sandboxd` is non-dumpable.
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the script and its snapshot"
@@ -1177,7 +1054,7 @@ fn refused_calls() {
 // A payload's file is read in its caller's turn, so one replaced by a symbolic link while its
 // caller waits is refused, as `sandboxd` opens no link.
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn turns() {
     check(
         "turns",
@@ -1254,7 +1131,7 @@ fn turns() {
 }
 
 #[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
+#[ignore = "needs containerd: run cargo xtask live containerd"]
 fn model_endpoint() {
     check(
         "model",
