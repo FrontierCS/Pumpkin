@@ -45,7 +45,7 @@ use alloc::vec::Vec;
 
 pub use eval::body::{Body, BodyKind, Host, Run, Target};
 pub use ir::SourceMap;
-pub use plan::{Declared, Plan, Recipe};
+pub use plan::{Declared, ImageUse, Plan, Recipe, TargetedPlan};
 pub use problem::{Finding, Problems};
 pub use schema::ir::{Label, Root};
 

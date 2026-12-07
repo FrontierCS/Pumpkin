@@ -75,7 +75,7 @@ pub(crate) fn publish_sandboxd(path: &Path) -> Result<SandboxdRef, String> {
     )))
 }
 
-impl Modal<'_> {
+impl Modal {
     /// Creates the sandbox that `create` describes, each of its containers listening as `dials`
     /// says, as `provider::Creator::create` asks. It gives up at the create's deadline, when the
     /// helper is killed.

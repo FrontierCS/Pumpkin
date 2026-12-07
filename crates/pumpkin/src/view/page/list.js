@@ -11,7 +11,7 @@ import { returnedView } from "./returned.js";
  * @property {string} id
  * @property {string | null} member the member whose job the run is, on a controller whose job names one
  * @property {string | null} task
- * @property {string} state "unread" for a run that another build made, whose page this build can't draw, and "waiting", "building" or "unstarted" for a job whose run has no record
+ * @property {string} state "unread" for a run that another build made, whose page this build can't draw, and "building" or "unstarted" for a job whose run has no record
  * @property {Step | null} phase what a live run, or a job yet to start one, is doing
  * @property {number | null} ran_seconds
  * @property {{ usd: number | null, partial: boolean } | null} spent
@@ -41,13 +41,13 @@ const COLUMNS = [
 
 // The states of a run whose page this build can't draw: another build's, and those of a job
 // whose run has no record.
-const UNOPENED = new Set(["unread", "waiting", "building", "unstarted"]);
+const UNOPENED = new Set(["unread", "building", "unstarted"]);
 
 // After the run's id, when some run names its member.
 const MEMBER = ["Member", ""];
 
 // The states of a run that is live, or of a job yet to start one.
-const LIVE = new Set(["waiting", "building", "running"]);
+const LIVE = new Set(["building", "running"]);
 
 // A span as `ls` shows it in its time column: `42s`, `3m07s` or `2h05m`; `-` for one the record
 // doesn't give.

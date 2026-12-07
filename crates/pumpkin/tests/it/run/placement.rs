@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use super::{A100, EC2, HELLO, Scratch, docker_table, machine, write_example, write_hello};
+use super::{A100, BUILDKIT, EC2, HELLO, Scratch, machine, write_example, write_hello};
 
 fn offline(scratch: &Scratch, action: &str, entry: &str, config: &str) -> Command {
     let mut command = scratch.pumpkin(&[action, entry, "--config", config]);
@@ -82,10 +82,9 @@ fn private_gateway() {
     let scratch = Scratch::new();
     write_hello(&scratch, "test=placement");
     scratch.write_sandboxd("sandboxd");
-    let engine = docker_table("missing");
-    scratch.write("ec2.toml", &format!("{engine}\n{EC2}"));
+    scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
     // Modal's smaller class takes every role. The unused EC2 provider needs no gateway.
-    scratch.write("both.toml", &format!("{engine}\n{EC2}\n{A100}\n{CPU}"));
+    scratch.write("both.toml", &format!("{BUILDKIT}\n{EC2}\n{A100}\n{CPU}"));
     let output = offline(&scratch, "check", HELLO, "both.toml")
         .output()
         .unwrap();
@@ -107,10 +106,9 @@ fn private_gateway() {
 #[test]
 fn companions_and_asset_paths() {
     let scratch = Scratch::new();
-    let engine = docker_table("missing");
     let cpu =
         "classes.cpu = { cpu_millis = 4000, memory_bytes = 4294967296, startup_seconds = 60 }";
-    scratch.write("modal.toml", &format!("{engine}\n{A100}\n{cpu}"));
+    scratch.write("modal.toml", &format!("{BUILDKIT}\n{A100}\n{cpu}"));
     let files = ["task.star", "final.star", "Dockerfile"];
     write_example(&scratch, "companions", &files, "test=placement");
     let companions = "examples/companions/task.star";

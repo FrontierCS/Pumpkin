@@ -9,8 +9,8 @@ use expect_test::expect;
 use serde_json::json;
 
 use super::{
-    EC2, LOCAL, Scratch, Step, check, docker_table, invocation, lock_driver, poll, ran, report,
-    returned, write_docker_record, write_record,
+    BUILDKIT, EC2, LOCAL, Scratch, Step, check, docker_table, invocation, lock_driver, poll, ran,
+    report, returned, write_docker_record, write_record,
 };
 
 /// A lost run, whose turn the test holds as the first reap begins.
@@ -173,10 +173,7 @@ fn reaps_providers() {
     // No `aws` is on the `PATH`, so the provider `aws` can't be reached.
     let path = scratch.0.join("nowhere");
     let config = scratch.0.join("pumpkin.toml");
-    scratch.write(
-        "pumpkin.toml",
-        &format!("{}\n{EC2}", docker_table("default")),
-    );
+    scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}"));
     scratch.write(
         "bare.toml",
         &format!("{}\n{LOCAL}", docker_table("default")),

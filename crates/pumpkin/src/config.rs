@@ -8,12 +8,13 @@
 //! ([config.md](https://github.com/rust-lang/cargo/blob/4bc8f24d3e899462e43621aab981f6383a370365/src/doc/src/reference/config.md#L870-L910)).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use engine::{ContextName, RegistryConfig};
+mod unknown;
+
+use engine::{BuildKitConfig, ContextName, RegistryConfig};
 use gateway::GatewayAddress;
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -21,10 +22,22 @@ use schema::ir::{Api, ApiRoute, ModelName, ModelRoute, Name};
 use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
+pub(crate) use unknown::remove_unknown;
+use unknown::{known, tables};
+
+pub(crate) enum Execution {
+    LocalDocker {
+        docker: Docker,
+        provider: Name,
+    },
+    Remote {
+        buildkit: BuildKitConfig,
+        providers: Providers<RemoteKind>,
+    },
+}
 
 pub(crate) struct Config {
-    pub(crate) docker: Docker,
-    pub(crate) providers: Providers<Kind>,
+    pub(crate) execution: Execution,
     pub(crate) gateway: Gateway,
     pub(crate) upstreams: Upstreams,
 }
@@ -55,6 +68,7 @@ struct Controllers {
 #[derive(Deserialize)]
 struct Tables {
     docker: Option<Docker>,
+    buildkit: Option<BuildKitConfig>,
     registries: Option<BTreeMap<Name, RegistryConfig>>,
     providers: Option<BTreeMap<Name, RawKind>>,
     gateway: Option<Gateway>,
@@ -210,8 +224,7 @@ enum RawKind {
     Modal(modal::Settings),
 }
 
-pub(crate) enum Kind {
-    Docker(Empty),
+pub(crate) enum RemoteKind {
     Ec2 {
         settings: ec2::Settings,
         registry: RegistryConfig,
@@ -260,78 +273,175 @@ struct Model {
     usd_per_mtok: Option<TokenPrices>,
 }
 
-impl Providers<Kind> {
-    fn new(
+impl Execution {
+    fn local_docker(
+        docker: Docker,
+        raw: BTreeMap<Name, RawKind>,
+        has_registries: bool,
+    ) -> Result<Self, String> {
+        let mut docker_names: Vec<Name> = Vec::new();
+        let mut remote_names: Vec<(Name, &'static str)> = Vec::new();
+        for (name, kind) in raw {
+            match kind {
+                RawKind::Docker(Empty {}) => docker_names.push(name),
+                RawKind::Ec2(_) => remote_names.push((name, "ec2")),
+                RawKind::Modal(_) => remote_names.push((name, "modal")),
+            }
+        }
+        check_local_docker_providers(&docker_names, &remote_names)?;
+        if has_registries {
+            return Err(
+                "`[registries]` can't be used with `[docker]`: remove `[registries]`, or use \
+                 `[buildkit]` with remote providers (`ec2` and `modal`)"
+                    .to_owned(),
+            );
+        }
+        let Some(provider) = docker_names.into_iter().next() else {
+            return Err(
+                "`[providers]` names no provider: name one in `[providers.<name>.docker]`"
+                    .to_owned(),
+            );
+        };
+        Ok(Self::LocalDocker { docker, provider })
+    }
+
+    fn remote(
+        buildkit: BuildKitConfig,
         raw: BTreeMap<Name, RawKind>,
         registries: &BTreeMap<Name, RegistryConfig>,
     ) -> Result<Self, String> {
-        let mut providers = BTreeMap::new();
-        let mut used_registries = BTreeSet::new();
-        let (mut docker, mut remote) = (Vec::new(), Vec::new());
+        enum RemoteRaw {
+            Ec2(ec2::Settings),
+            Modal(modal::Settings),
+        }
+        let mut docker_quoted = Vec::new();
+        let mut remote_raw = Vec::new();
         for (name, kind) in raw {
-            let resolved = match kind {
-                RawKind::Docker(empty) => {
-                    docker.push(format!("`{name}`"));
-                    Kind::Docker(empty)
-                }
-                RawKind::Ec2(settings) => {
-                    remote.push(format!("`{name}`"));
+            match kind {
+                RawKind::Docker(Empty {}) => docker_quoted.push(format!("`{name}`")),
+                RawKind::Ec2(settings) => remote_raw.push((name, RemoteRaw::Ec2(settings))),
+                RawKind::Modal(settings) => remote_raw.push((name, RemoteRaw::Modal(settings))),
+            }
+        }
+        match docker_quoted.as_slice() {
+            [] => {}
+            [local] => {
+                return Err(format!(
+                    "provider {local} is of kind `docker`, which needs `[docker]`, not \
+                     `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove {local}"
+                ));
+            }
+            [others @ .., last] => {
+                return Err(format!(
+                    "providers {} and {last} are of kind `docker`, which needs `[docker]`, not \
+                     `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove them",
+                    others.join(", ")
+                ));
+            }
+        }
+        if remote_raw.is_empty() {
+            return Err(
+                "`[providers]` names no provider: name one of kind `ec2` or `modal` in \
+                 `[providers.<name>.<kind>]`"
+                    .to_owned(),
+            );
+        }
+        let mut remote_providers = BTreeMap::new();
+        let mut used_registries = BTreeSet::new();
+        for (name, kind) in remote_raw {
+            match kind {
+                RemoteRaw::Ec2(settings) => {
                     let registry_name = &settings.images().registry;
                     let registry = resolve_registry(&name, registry_name, registries)?;
                     used_registries.insert(registry_name.clone());
-                    Kind::Ec2 { settings, registry }
+                    remote_providers.insert(name, RemoteKind::Ec2 { settings, registry });
                 }
-                RawKind::Modal(settings) => {
-                    remote.push(format!("`{name}`"));
+                RemoteRaw::Modal(settings) => {
                     let registry_name = &settings.images().registry;
                     let registry = resolve_registry(&name, registry_name, registries)?;
                     used_registries.insert(registry_name.clone());
-                    Kind::Modal { settings, registry }
+                    remote_providers.insert(name, RemoteKind::Modal { settings, registry });
                 }
-            };
-            providers.insert(name, resolved);
+            }
         }
-        // Each would be the machine's one engine, under another name, and would list the others'
-        // sandboxes of a run as its own.
-        if let Some((last, others)) = docker.split_last()
-            && !others.is_empty()
-        {
-            return Err(format!(
-                "providers {} and {last} are each of kind `docker`, so each would be the machine's \
-                 one Docker engine, `[docker]`'s: keep one of them",
-                others.join(", ")
-            ));
-        }
-        // A run places each role in the smallest class that fits it, of every provider's, so the
-        // engine's one class beside other providers' would take whichever roles this machine's
-        // memory happens to fit.
-        if let [local] = &docker[..]
-            && !remote.is_empty()
-        {
-            return Err(format!(
-                "provider {local} is of kind `docker`, beside {}: a machine runs its roles either \
-                 on its own engine or on other providers, so keep {local} alone, or remove it",
-                remote.join(" and ")
-            ));
-        }
-        let unused: Vec<String> = registries
-            .keys()
-            .filter(|name| !used_registries.contains(*name))
-            .map(|name| format!("`[registries.{name}]`"))
-            .collect();
-        if !unused.is_empty() {
-            let (is, it) = if unused.len() == 1 {
-                ("is", "it")
-            } else {
-                ("are", "them")
-            };
-            return Err(format!(
-                "{} {is} unused: reference {it} from a provider's `images.registry` or remove {it}",
-                unused.join(", ")
-            ));
-        }
-        Ok(Self(providers))
+        check_unused_registries(registries, &used_registries)?;
+        Ok(Self::Remote {
+            buildkit,
+            providers: Providers(remote_providers),
+        })
     }
+}
+
+fn check_local_docker_providers(
+    docker_names: &[Name],
+    remote_names: &[(Name, &'static str)],
+) -> Result<(), String> {
+    let docker_quoted: Vec<String> = docker_names.iter().map(|n| format!("`{n}`")).collect();
+    // Each would be the machine's one engine, under another name, and would list the others'
+    // sandboxes of a run as its own.
+    if let Some((last, others)) = docker_quoted.split_last()
+        && !others.is_empty()
+    {
+        return Err(format!(
+            "providers {} and {last} are each of kind `docker`, so each would be the machine's \
+             one Docker engine, `[docker]`'s: keep one of them",
+            others.join(", ")
+        ));
+    }
+    let remote_quoted: Vec<String> = remote_names
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    if let [local] = docker_quoted.as_slice()
+        && !remote_quoted.is_empty()
+    {
+        return Err(format!(
+            "provider {local} is of kind `docker`, beside {}: a machine runs its roles either on \
+             its own engine with `[docker]` or on remote providers (`ec2` and `modal`) with \
+             `[buildkit]`, so keep {local} alone, or remove it and use `[buildkit]`",
+            remote_quoted.join(" and ")
+        ));
+    }
+    match remote_names {
+        [] => Ok(()),
+        [(name, kind)] => Err(format!(
+            "provider `{name}` is of kind `{kind}`, which requires `[buildkit]`, not `[docker]`: \
+             replace `[docker]` with `[buildkit]` for remote providers (`ec2` and `modal`), or \
+             use a `docker` provider"
+        )),
+        _ => match remote_quoted.as_slice() {
+            [others @ .., last] => Err(format!(
+                "providers {} and {last} are remote providers (`ec2` and `modal`), which require \
+                 `[buildkit]`, not `[docker]`: replace `[docker]` with `[buildkit]`, or use a \
+                 `docker` provider",
+                others.join(", ")
+            )),
+            [] => Ok(()),
+        },
+    }
+}
+
+fn check_unused_registries(
+    registries: &BTreeMap<Name, RegistryConfig>,
+    used: &BTreeSet<Name>,
+) -> Result<(), String> {
+    let unused: Vec<String> = registries
+        .keys()
+        .filter(|name| !used.contains(*name))
+        .map(|name| format!("`[registries.{name}]`"))
+        .collect();
+    if unused.is_empty() {
+        return Ok(());
+    }
+    let (is, it) = if unused.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    Err(format!(
+        "{} {is} unused: reference {it} from a provider's `images.registry` or remove {it}",
+        unused.join(", ")
+    ))
 }
 
 impl<T> Providers<T> {
@@ -507,19 +617,18 @@ fn text(path: &Path) -> Result<String, String> {
 pub(crate) struct ForCheck {
     pub(crate) upstreams: Upstreams,
     /// Only a machine configuration has these settings. A controller assembles them for each job.
-    pub(crate) local: Option<(Providers<Kind>, Gateway)>,
+    pub(crate) local: Option<(Execution, Gateway)>,
 }
 
 pub(crate) fn for_check(path: &Path) -> Result<ForCheck, String> {
     Ok(match target(path, &text(path)?)? {
         Target::Machine(Config {
-            providers,
+            execution,
             gateway,
             upstreams,
-            ..
         }) => ForCheck {
             upstreams,
-            local: Some((providers, gateway)),
+            local: Some((execution, gateway)),
         },
         Target::Controllers(Controllers { upstreams, .. }) => ForCheck {
             upstreams,
@@ -533,8 +642,8 @@ pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, String> {
     match target(path, text)? {
         Target::Machine(config) => Ok(config),
         Target::Controllers(_) => Err(format!(
-            "{}: it names `[controllers]`, and so no Docker engine of this machine's: name a \
-             configuration with `[docker]` with `--config`",
+            "{}: it names `[controllers]`, and so no local providers of this machine's: name a \
+             configuration with `[docker]` or `[buildkit]` with `--config`",
             path.display()
         )),
     }
@@ -647,6 +756,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let (
         Tables {
             docker,
+            buildkit,
             registries,
             providers,
             gateway,
@@ -671,29 +781,56 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
             upstreams,
             &[
                 ("`[docker]`", docker.is_some()),
+                ("`[buildkit]`", buildkit.is_some()),
                 ("`[registries]`", registries.is_some()),
                 ("`[providers]`", providers.is_some()),
                 ("`[gateway]`", gateway.is_some()),
             ],
         );
     }
-    let missing = |table: &str| {
-        format!(
-            "{}: `[{table}]` is missing: name it, or `[controllers.<name>]`, as `pumpkin help \
-             config` says",
-            path.display()
-        )
-    };
-    let docker = docker.ok_or_else(|| missing("docker"))?;
-    let registries = registries.unwrap_or_default();
-    let providers = providers.ok_or_else(|| missing("providers.<name>.<kind>"))?;
-    let providers = Providers::new(providers, &registries).context(path.display())?;
+    let execution = execution_of(path, docker, buildkit, registries, providers)?;
     Ok(Target::Machine(Config {
-        docker,
-        providers,
+        execution,
         gateway: gateway.unwrap_or_default(),
         upstreams,
     }))
+}
+
+fn execution_of(
+    path: &Path,
+    docker: Option<Docker>,
+    buildkit: Option<BuildKitConfig>,
+    registries: Option<BTreeMap<Name, RegistryConfig>>,
+    providers: Option<BTreeMap<Name, RawKind>>,
+) -> Result<Execution, String> {
+    let missing_providers = || {
+        format!(
+            "{}: `[providers.<name>.<kind>]` is missing: name it, or `[controllers.<name>]`, as \
+             `pumpkin help config` says",
+            path.display()
+        )
+    };
+    match (docker, buildkit) {
+        (Some(docker), None) => {
+            let providers = providers.ok_or_else(missing_providers)?;
+            Execution::local_docker(docker, providers, registries.is_some()).context(path.display())
+        }
+        (None, Some(buildkit)) => {
+            let providers = providers.ok_or_else(missing_providers)?;
+            let registries = registries.unwrap_or_default();
+            Execution::remote(buildkit, providers, &registries).context(path.display())
+        }
+        (Some(_), Some(_)) => Err(format!(
+            "{}: it names both `[docker]` and `[buildkit]`: keep `[docker]` or `[buildkit]`, not \
+             both",
+            path.display()
+        )),
+        (None, None) => Err(format!(
+            "{}: neither `[docker]` nor `[buildkit]` is named: name `[docker]`, `[buildkit]`, or \
+             `[controllers.<name>]`, as `pumpkin help config` says",
+            path.display()
+        )),
+    }
 }
 
 fn controllers_target(
@@ -744,152 +881,6 @@ fn resolve_registry(
              declare: add `[registries.{registry}]`"
         )
     })
-}
-
-/// Fails if `unknown` names any key, naming `path` and each key. `unknown` holds the keys that no
-/// table of the configuration `text` takes.
-fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<(), String> {
-    if unknown.is_empty() {
-        return Ok(());
-    }
-    let document = toml::from_str(text).map_err(|error| error.to_string().trim_end().to_owned());
-    let mut document = document.context(path.display())?;
-    if let toml::Value::Table(tables) = &document
-        && let Some(single) = tables.get("controller")
-    {
-        return Err(format!("{}: {}", path.display(), single_controller(single)));
-    }
-    let names = removed(&mut document, unknown);
-    let them = if names.len() == 1 { "it" } else { "them" };
-    Err(format!(
-        "{}: no table of a configuration takes {}: remove {them}, as `pumpkin help config` says \
-         what each table takes",
-        path.display(),
-        names.join(", ")
-    ))
-}
-
-/// Removes from `tables` each key that no table of a configuration takes, and returns their names,
-/// as [`removed`] gives them. Fails if `tables` isn't a configuration once they are gone. The error
-/// says where as `toml` does: by the keys that lead there, without an enum's variant, such as a
-/// provider's kind.
-pub(crate) fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
-    // `toml` puts the keys on a line of their own, and ends with a newline.
-    let shown = |error: toml::de::Error| error.to_string().trim_end().replace('\n', " ");
-    let (_, unknown) = self::tables(tables.clone()).map_err(shown)?;
-    let mut document = toml::Value::Table(std::mem::take(tables));
-    let names = removed(&mut document, &unknown);
-    let toml::Value::Table(document) = document else {
-        unreachable!("`removed` keeps the top of the document a table")
-    };
-    *tables = document;
-    Ok(names)
-}
-
-/// The edit that a configuration with `[controller]`, the table `single`, needs.
-fn single_controller(single: &toml::Value) -> String {
-    let name = single.get("name").and_then(toml::Value::as_str);
-    let name = name.filter(|name| crate::controller::Name::try_from((*name).to_owned()).is_ok());
-    let name = name.unwrap_or("<name>");
-    format!(
-        "a configuration names each controller in `[controllers.<name>]`, not `[controller]`: \
-         rename `[controller]` to `[controllers.{name}]`, `[controller.modal]` to \
-         `[controllers.{name}.modal]` and so on, and remove `name`"
-    )
-}
-
-// A step from a value into one it holds. It goes by a table's key, by an array's index, or into the
-// value of an enum's variant. An enum's variant is its table's one key.
-enum Step {
-    Key(String),
-    Index(usize),
-    Variant,
-}
-
-/// The tables of the configuration that `deserializer` reads, and each key in it that no table
-/// takes, as the steps that lead to it from the top.
-fn tables<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(Tables, Vec<Vec<Step>>), D::Error> {
-    let mut unknown = Vec::new();
-    // Cargo reads a manifest this way, and warns of the keys it doesn't know rather than refusing
-    // them:
-    // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/src/workspace/parser/mod.rs#L192-L206
-    let tables = serde_ignored::deserialize(deserializer, |path| {
-        let mut steps = Vec::new();
-        let mut at = &path;
-        loop {
-            at = match at {
-                serde_ignored::Path::Root => break,
-                serde_ignored::Path::Map { parent, key } => {
-                    steps.push(Step::Key(key.clone()));
-                    parent
-                }
-                serde_ignored::Path::Seq { parent, index } => {
-                    steps.push(Step::Index(*index));
-                    parent
-                }
-                serde_ignored::Path::NewtypeVariant { parent } => {
-                    steps.push(Step::Variant);
-                    parent
-                }
-                serde_ignored::Path::Some { parent }
-                | serde_ignored::Path::NewtypeStruct { parent } => parent,
-            };
-        }
-        steps.reverse();
-        unknown.push(steps);
-    })?;
-    Ok((tables, unknown))
-}
-
-/// Removes from `document` each key that `unknown` leads to, as [`tables`] found them there.
-/// Returns their names, each set as code. A name joins the keys from the top by `.`, with an
-/// array's index in `[]`.
-fn removed(document: &mut toml::Value, unknown: &[Vec<Step>]) -> Vec<String> {
-    let mut names = Vec::new();
-    for steps in unknown {
-        let mut name = String::new();
-        let dotted = |name: &mut String, key: &str| {
-            if !name.is_empty() {
-                name.push('.');
-            }
-            name.push_str(key);
-        };
-        let Some((Step::Key(last), steps)) = steps.split_last() else {
-            unreachable!("serde_ignored names only a table's entry as ignored, by its key")
-        };
-        let mut value = &mut *document;
-        for step in steps {
-            let next = match (step, value) {
-                (Step::Key(key), toml::Value::Table(table)) => {
-                    dotted(&mut name, key);
-                    table.get_mut(key)
-                }
-                (Step::Variant, toml::Value::Table(table)) => {
-                    table.iter_mut().next().map(|(key, value)| {
-                        dotted(&mut name, key);
-                        value
-                    })
-                }
-                (Step::Index(index), toml::Value::Array(array)) => {
-                    let _ = write!(name, "[{index}]");
-                    array.get_mut(*index)
-                }
-                _ => None,
-            };
-            value = next.unwrap_or_else(|| {
-                unreachable!("each step that serde_ignored took is in the document it read")
-            });
-        }
-        let toml::Value::Table(table) = value else {
-            unreachable!("serde_ignored names only a table's entry as ignored")
-        };
-        table.remove(last);
-        dotted(&mut name, last);
-        names.push(format!("`{name}`"));
-    }
-    names
 }
 
 impl Client {

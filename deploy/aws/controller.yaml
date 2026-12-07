@@ -27,7 +27,7 @@ bootcmd:
         done
     }
     prepare ${replace(volume_id, "-", "")} /srv/pumpkin home:/home/pumpkin host-key:/etc/ssh/keys
-    prepare ${replace(engine_volume_id, "-", "")} /srv/engine docker:/var/lib/docker containerd:/var/lib/containerd
+    prepare ${replace(engine_volume_id, "-", "")} /srv/engine buildkit:/var/lib/buildkit
     mount --all
     key=/etc/ssh/keys/ssh_host_ed25519_key
     [ -e $key ] || ssh-keygen -q -t ed25519 -N "" -f $key
@@ -43,23 +43,33 @@ write_files:
       ACTION=="change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{RESIZE}=="1", \
         ENV{ID_SERIAL_SHORT}=="${replace(engine_volume_id, "-", "")}", \
         RUN+="/usr/bin/systemctl --no-block restart systemd-growfs@srv-engine.service"
+  - path: /etc/buildkit/buildkitd.toml
+    permissions: "0644"
+    content: |
+      [worker.oci]
+      enabled = true
+      networkMode = "cni"
+      cniConfigPath = "/etc/buildkit/cni.json"
+      cniBinaryPath = "/opt/cni/bin"
+%{ if build_parallelism != null ~}
+      max-parallelism = ${build_parallelism}
+%{ endif ~}
+      gc = true
+      reservedSpace = ${jsonencode(buildkit_reserved_space)}
+      maxUsedSpace = ${jsonencode(buildkit_max_used_space)}
+      minFreeSpace = ${jsonencode(buildkit_min_free_space)}
   - path: /usr/local/lib/pumpkin-controller/install.sh
     permissions: "0755"
     encoding: gz+b64
     content: ${install_script}
-  - path: /usr/local/lib/pumpkin-controller/docker.asc
-    permissions: "0644"
-    encoding: gz+b64
-    content: ${docker_key}
 
 runcmd:
   - |
     set -o errexit
     trap '[ $? -eq 0 ] || shutdown --poweroff +30 "the first boot of the controller failed"' EXIT
-    for dir in /srv/pumpkin /srv/engine /var/lib/docker /var/lib/containerd; do mountpoint --quiet "$dir"; done
+    for dir in /srv/pumpkin /srv/engine /var/lib/buildkit; do mountpoint --quiet "$dir"; done
     udevadm control --reload
-    /usr/local/lib/pumpkin-controller/install.sh sources
-    /usr/local/lib/pumpkin-controller/install.sh docker unzip amazon-ecr-credential-helper
+    /usr/local/lib/pumpkin-controller/install.sh buildkit unzip amazon-ecr-credential-helper
     cd "$(mktemp --directory)"
     curl --fail --silent --show-error --location --proto '=https' --output awscli.zip \
         https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${aws_cli_version}.zip
@@ -73,5 +83,6 @@ runcmd:
     echo '${uv_sha256}  uv.tar.gz' | sha256sum --check --strict
     tar --extract --gzip --file=uv.tar.gz
     install --mode=0755 uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
-  - systemctl restart docker.service
-  - systemctl start pumpkin-boot.service
+    systemctl enable --now buildkit.socket
+    systemctl start buildkit.service
+    systemctl start pumpkin-boot.service

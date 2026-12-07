@@ -4,7 +4,7 @@ This Terraform module deploys one team's Pumpkin [controller](../../docs/glossar
 
 ## Trust
 
-Admit only members who trust one another. Every member's jobs run as the controller's one Unix user, `pumpkin`, whose `docker` group gives root access. So any member can read or change other members' jobs and records, and the upstream keys of running jobs. The members list and `cancel`'s default prevent accidents, not a hostile member. A sandbox escape reaches the sandbox's own EC2 instance and that instance's role, which can pull every image in the team's repositories.
+Admit only members who trust one another. Every member's jobs run as the controller's one Unix user, `pumpkin`, which has access to the controller's root BuildKit daemon. So any member can read or change other members' jobs and records, and the upstream keys of running jobs. The members list and `cancel`'s default prevent accidents, not a hostile member. A sandbox escape reaches the sandbox's own EC2 instance and that instance's role, which can pull every image in the team's repositories.
 
 ## Cost
 
@@ -84,7 +84,7 @@ Review the plan, then run `terraform apply pumpkin.tfplan`. The first apply wait
 
 **Revoke a key.** The administrator removes its line and applies. Within a minute the controller refuses new logins with that key. Open connections stay open, but an idle `serve` connection closes after a minute.
 
-If a former member may be hostile, replace the controller and its data volumes, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller`, `-replace=module.pumpkin.aws_ebs_volume.controller`, and `-replace=module.pumpkin.aws_ebs_volume.engine`. This deletes the run records, SSH host key, images, and build cache. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
+If a former member may be hostile, replace the controller and its data volumes, because they had root access. Follow the [cutover](#cutover) with `-replace=module.pumpkin.aws_instance.controller`, `-replace=module.pumpkin.aws_ebs_volume.controller`, and `-replace=module.pumpkin.aws_ebs_volume.engine`. This deletes the run records, SSH host key, BuildKit's cache, and build staging. Also have members rotate the upstream keys and Modal tokens that their jobs sent while that member was admitted. A run sent before a member replaces an upstream key or a Modal token keeps using the old one until it ends.
 
 **Review logins.** On the controller, `sudo journalctl --unit=ssh --grep 'Accepted publickey for pumpkin'` shows each login's key fingerprint. `ssh-keygen -l -f /etc/ssh/pumpkin/members` lists each member's fingerprints. For each unlisted key, `sshd` logs `AuthorizedKeysCommand path is not absolute`. The message is harmless.
 
@@ -94,7 +94,7 @@ If a former member may be hostile, replace the controller and its data volumes, 
 
 Use one release tag for the module's `ref` and `pumpkin_release`. Members' task repositories pin that release or a compatible later one.
 
-Changing `pumpkin_release` replaces the controller instance, so do it in a [cutover](#cutover). Its records volume keeps run records and the host key, and its engine volume keeps images and build cache. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan.
+Changing `pumpkin_release` replaces the controller instance, so do it in a [cutover](#cutover). Its records volume keeps run records and the host key, and its engine volume keeps BuildKit's cache and build staging. To pick up a newer Ubuntu image at the same release, add `-replace=module.pumpkin.aws_instance.controller` to the cutover plan.
 
 If the first boot fails, the controller powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
@@ -109,7 +109,7 @@ Changing an EC2 class or its AMI creates a launch template version for later job
 Drain before a release, a major envelope change, a host software change, or a controller replacement, so that no active job meets the change. If CI applies the team's root, use a separate merged pull request for each apply, and run any `-replace` outside them. The administrator does each step unless it names the members.
 
 1. **Drain.** Set `draining = true` in the team's module call and apply. The controller refuses new jobs and lets active jobs finish.
-2. **Wait for active jobs.** Run `sudo ls "/run/user/$(id --user pumpkin)/pumpkin"` on the controller to list each job whose unit still runs. Proceed once the list is empty. A job whose run has started ends by the run's hard end. A job still waiting for a build slot or building goes on to its build and its run. To see a job's release, set `job` to a listed ID and run `sudo cat "/home/pumpkin/jobs/$job/release"`.
+2. **Wait for active jobs.** Run `sudo ls "/run/user/$(id --user pumpkin)/pumpkin"` on the controller to list each job whose unit still runs. Proceed once the list is empty. A job whose run has started ends by the run's hard end. A job still building goes on to its build and its run. To see a job's release, set `job` to a listed ID and run `sudo cat "/home/pumpkin/jobs/$job/release"`.
 3. **Copy records.** Before a root or data volume is lost, each member copies the records they keep. In a task repository, they set `run_id` to each run's ID and run `./pumpkin wait "$run_id"`. Check each copy in `.pumpkin/runs/<name>/<id>/`.
 4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, run `terraform init -upgrade`, then `terraform plan -out=pumpkin.tfplan`. Check the plan: changing `pumpkin_release` replaces the controller instance.
 5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `draining = false` and apply.

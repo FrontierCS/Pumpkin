@@ -1,7 +1,7 @@
 [Unit]
 Description=Remove what lost Pumpkin runs left
 Wants=network-online.target
-After=network-online.target docker.service
+After=network-online.target docker.service buildkit.socket
 
 [Service]
 Type=oneshot

@@ -87,7 +87,7 @@ variable "controller_volume_throughput" {
 }
 
 variable "controller_engine_volume_gib" {
-  description = "The controller's engine volume, in GiB: images, build cache, and build staging."
+  description = "The controller's engine volume, in GiB: BuildKit's cache and build staging."
   type        = number
   default     = 1000
 }
@@ -102,6 +102,51 @@ variable "controller_engine_volume_throughput" {
   description = "The engine volume's provisioned throughput, in MiB/s."
   type        = number
   default     = 500
+}
+
+variable "controller_build_parallelism" {
+  description = "Maximum parallel BuildKit build steps on the controller. Set to `null` to use BuildKit's default."
+  type        = number
+  default     = 8
+  nullable    = true
+
+  validation {
+    condition     = var.controller_build_parallelism == null || (var.controller_build_parallelism >= 1 && floor(var.controller_build_parallelism) == var.controller_build_parallelism)
+    error_message = "controller_build_parallelism must be null or a whole number >= 1."
+  }
+}
+
+variable "controller_buildkit_reserved_space" {
+  description = "BuildKit GC `reservedSpace` on the engine volume (bytes or percentage, such as `20%`)."
+  type        = string
+  default     = "20%"
+
+  validation {
+    condition     = can(regex("^((100|[1-9]?[0-9])%|[0-9]+([.][0-9]+)?([kKmMgGtTpP][iI]?[bB]?|[bB])?)$", var.controller_buildkit_reserved_space))
+    error_message = "controller_buildkit_reserved_space must be a percentage (0%-100%) or size such as `512MB`, `20GB`, or `1024000000`."
+  }
+}
+
+variable "controller_buildkit_max_used_space" {
+  description = "BuildKit GC `maxUsedSpace` on the engine volume (bytes or percentage, such as `80%`)."
+  type        = string
+  default     = "80%"
+
+  validation {
+    condition     = can(regex("^((100|[1-9]?[0-9])%|[0-9]+([.][0-9]+)?([kKmMgGtTpP][iI]?[bB]?|[bB])?)$", var.controller_buildkit_max_used_space))
+    error_message = "controller_buildkit_max_used_space must be a percentage (0%-100%) or size such as `512MB`, `20GB`, or `1024000000`."
+  }
+}
+
+variable "controller_buildkit_min_free_space" {
+  description = "BuildKit GC `minFreeSpace` on the engine volume (bytes or percentage, such as `15%`)."
+  type        = string
+  default     = "15%"
+
+  validation {
+    condition     = can(regex("^((100|[1-9]?[0-9])%|[0-9]+([.][0-9]+)?([kKmMgGtTpP][iI]?[bB]?|[bB])?)$", var.controller_buildkit_min_free_space))
+    error_message = "controller_buildkit_min_free_space must be a percentage (0%-100%) or size such as `512MB`, `20GB`, or `1024000000`."
+  }
 }
 
 variable "image_retention_days" {

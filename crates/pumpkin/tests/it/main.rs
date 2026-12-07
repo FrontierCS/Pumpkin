@@ -1308,6 +1308,8 @@ fn docker_table(context: &str) -> String {
     format!("[docker]\ncontext = \"{context}\"\n")
 }
 
+const BUILDKIT: &str = "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n";
+
 const LOCAL: &str = "[providers.local.docker]\n";
 
 const EC2: &str = r#"[registries.aws]

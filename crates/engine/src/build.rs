@@ -1,17 +1,15 @@
-//! Building an image from its context and recipe, tagged by the digest of the build's inputs, as
-//! [`Engine::build`] says.
+//! Building an image from its context and recipe, tagged by the digest of its inputs.
 //!
-//! A build that finds no image by its tag reads its context from a stage, a copy of it that is the
-//! build's alone, and tags its image by the stage's digest: the SHA-256 of a text of a line for the
-//! text's form, `FORM`, and `OPTIONS`; one for the recipe, `file` and its path or `text` and its
-//! SHA-256; one for each of what the build is [`Given`], a named context by its image's tag
-//! ([`Built::tag`]); and one for each directory and regular file of the context or its stage, the
-//! root first, as `./`, then the rest by their paths' bytes, a directory's without its `/`, so
-//! `bin/` comes before `bin-x`:
+//! A build that finds no image by its tag stages its own copy of the context and tags the image by
+//! the SHA-256 of: `FORM` and `OPTIONS`; the recipe (`file` and its path or `text` and its
+//! SHA-256); an optional `platform <os>/<architecture>`; each of what the build is [`Given`], a
+//! named context by [`Built::tag`]; and each directory and regular file, root first as `./`, then
+//! by path bytes (a directory without its `/`, so `bin/` precedes `bin-x`):
 //!
 //! ```text
 //! pumpkin-build/4 <option>...
 //! file <recipe>
+//! platform <os>/<architecture>
 //! target <stage>
 //! arg <name> <sha256>
 //! context <name> <tag>
@@ -20,8 +18,8 @@
 //! <path> <mode> <sha256>
 //! ```
 //!
-//! A mode is the bits the stage gives the entry ([`BuildContext`]), in four octal digits, and a
-//! SHA-256 is in lowercase hexadecimal. No name holds whitespace or a control character.
+//! A mode is the staged bits ([`BuildContext`]) in four octal digits, and a SHA-256 is lowercase
+//! hex. No name holds whitespace or a control character.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -41,7 +39,11 @@ use stdx::Context;
 use stdx::terminal::Relay;
 use tempfile::TempDir;
 
-use crate::{ContextName, Engine, docker, docker_command, fix_reported, image_id};
+use crate::buildkit::{
+    RegistryTarget, RegistryTargets, lookup_registry_targets, parse_metadata_digest,
+};
+use crate::registry::{CredentialHelper, RegistryAddress, Tag};
+use crate::{ContextName, Engine, Platform, docker, docker_command, fix_reported, image_id};
 
 // Git's two modes for a regular file, as a checkout under a 022 umask gives them, so that one
 // commit has one tag whatever the umask of its checkout. The build reads the staged bits that the
@@ -70,7 +72,7 @@ const OWNER_EXECUTE: u32 = 0o100;
 // `rewrite-timestamp`): that would change what a `RUN` installs, such as a Python module whose
 // compiled form records the module's time, so that it would be compiled again at each import. The
 // days from 1970 to 1980, two of whose years are leap years.
-const BUILD_TIME: Duration = Duration::from_hours(3_652 * 24);
+pub(crate) const BUILD_TIME: Duration = Duration::from_hours(3_652 * 24);
 
 // The name and number of the inputs' text's form, the first word of its first line. The number
 // changes with what the text holds, how it is written, or how a build reads what it names, such as
@@ -113,26 +115,60 @@ fn options() -> impl Iterator<Item = String> {
     (OPTIONS.into_iter().map(str::to_owned)).chain([time])
 }
 
-/// An image that [`Engine::build`] built or found, which only it makes, so that a build may be
-/// [`Given`] it as a named context.
+/// An image that [`Engine::build`] or [`crate::BuildKit::start_to_registry`] built or found, so
+/// that a build may be [`Given`] it as a named context.
 #[derive(Debug)]
 pub struct Built {
     image: Image,
     tag: String,
+    context_ref: String,
+    registry_auth: Option<(RegistryAddress, CredentialHelper)>,
 }
 
 impl Built {
+    pub(crate) fn local(image: Image, tag: String) -> Self {
+        let context_ref = format!("{tag}@{}", image.as_str());
+        Self {
+            image,
+            tag,
+            context_ref,
+            registry_auth: None,
+        }
+    }
+
+    pub(crate) fn in_registry(image: Image, tag: String, target: &RegistryTarget) -> Self {
+        let context_ref = target.registry.reference(&target.repository, &image);
+        let registry_auth = target
+            .registry
+            .credential_helper()
+            .cloned()
+            .map(|helper| (target.registry.address().clone(), helper));
+        Self {
+            image,
+            tag,
+            context_ref,
+            registry_auth,
+        }
+    }
+
     /// The image's ID, the digest of its manifest, by which a workflow names the image.
     pub fn image(&self) -> &Image {
         &self.image
     }
 
-    /// The tag `build` found the image by or gave it, `<repository>:<hex>`, by which, with its ID,
-    /// a build on it names it to the engine, until another build of the same inputs moves it to its
-    /// own image. Its digest names the build's inputs, not the image: a key that finds what they
-    /// built before, as two builds of the same inputs may make different images.
+    /// The tag `build` found the image by or gave it, `<repository>:<hex>`, by which a build on it
+    /// keys its inputs. Its digest names the build's inputs, not the image: a key that finds what
+    /// they built before, as two builds of the same inputs may make different images.
     pub fn tag(&self) -> &str {
         &self.tag
+    }
+
+    pub(crate) fn context_ref(&self) -> &str {
+        &self.context_ref
+    }
+
+    pub(crate) fn registry_auth(&self) -> Option<(&RegistryAddress, &CredentialHelper)> {
+        self.registry_auth.as_ref().map(|(a, h)| (a, h))
     }
 }
 
@@ -183,27 +219,16 @@ pub enum Recipe {
     Text(String),
 }
 
-/// What [`Engine::start`] asks of its caller, to hold each image and admit each build.
-///
-/// It holds each image by the tag of its build's inputs before it looks the image up, so that a
-/// prune that spares what the caller holds spares it once found or built; and admits each build
-/// that finds no image before it starts.
-pub trait Admit {
+/// What [`Engine::start`] asks of its caller to hold each image before looking it up, so that a
+/// prune spares it once found or built.
+pub trait Hold {
     /// Holds the image tagged `tag`, from now until the caller lets it go; an error fails the
     /// build.
     fn hold(&mut self, tag: &str) -> Result<(), String>;
-
-    /// Admits a build on `engine`, waiting, if need be, for its turn; an error refuses it, and
-    /// fails the build.
-    fn admit(&mut self, engine: &Engine) -> Result<(), String>;
 }
 
-impl Admit for () {
+impl Hold for () {
     fn hold(&mut self, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn admit(&mut self, _: &Engine) -> Result<(), String> {
         Ok(())
     }
 }
@@ -226,30 +251,25 @@ impl Engine {
 
     /// Starts the build of the image that `recipe`, once [`recipe::check`] passes it, builds with
     /// `context` and `given`, tagged `<repository>:<hex>`, the digest of the build's inputs: once
-    /// `admit` holds the tag, the engine's image under it, or, once `admit` admits the build, a
-    /// `docker build` of a stage of the context, to be tagged once it has ended ([`finish`]).
+    /// `hold` holds the tag, the engine's image under it, or a `docker build` of a stage of the
+    /// context, to be tagged once it has ended ([`finish`]).
     ///
     /// Refuses a recipe that [`recipe::check`] refuses, a `context` that isn't as [`BuildContext`]
-    /// says, and a [`Recipe::File`] that is no regular file of it; and fails if `admit` does.
+    /// says, and a [`Recipe::File`] that is no regular file of it; and fails if `hold` does.
     pub fn start(
         &self,
         context: &BuildContext,
         recipe: &Recipe,
         given: &Given<&Built>,
         repository: &str,
-        admit: &mut dyn Admit,
+        hold: &mut dyn Hold,
     ) -> Result<Started, String> {
         // An image found by the tag was built from a stage whose inputs are those the context's own
         // files give now, so only a build needs a stage.
-        let inputs = Inputs::checked(read_context(context)?, None, recipe, given)?;
-        let tag = format!("{repository}:{}", inputs.digest());
+        let inputs = Inputs::checked(read_context(context)?, None, recipe, given, None)?;
+        let tag = format!("{repository}:{}", inputs.tag());
         // Before the look, so that a prune that would remove what it finds spares it.
-        admit.hold(&tag)?;
-        if let Some(built) = self.tagged(&tag)? {
-            return Ok(Started::Found(built));
-        }
-        admit.admit(self)?;
-        // Another build of the same inputs may have ended while this one waited its turn.
+        hold.hold(&tag)?;
         if let Some(built) = self.tagged(&tag)? {
             return Ok(Started::Found(built));
         }
@@ -259,8 +279,10 @@ impl Engine {
                 child,
                 scratch,
                 recipe,
-                tag,
-                context: self.report.context.clone(),
+                output: BuildOutput::Local {
+                    tag,
+                    context: self.report.context.clone(),
+                },
             })),
             Err(error) => scratch.remove(Err(error)),
         }
@@ -275,10 +297,7 @@ impl Engine {
             return Ok(None);
         };
         let image = Image::try_from(id)?;
-        Ok(Some(Built {
-            image,
-            tag: tag.to_owned(),
-        }))
+        Ok(Some(Built::local(image, tag.to_owned())))
     }
 
     fn start_in(
@@ -289,55 +308,68 @@ impl Engine {
         given: &Given<&Built>,
         repository: &str,
     ) -> Result<(Child, String, String), String> {
-        let staging = scratch.stage_dir().join("context");
-        // The stage is this build's alone, so the bytes the check reads there are those the digest
-        // covers and the build reads, which may differ from those `inputs` read.
-        let staged = Inputs::checked(inputs.stage(&staging)?, Some(&staging), recipe, given)?;
-        let digest = staged.digest();
-        // Named by its digest: Buildx keys what it sends of a build's directories, its context's
-        // and its recipe's, by the name of the context's directory alone, and the machine, and
-        // BuildKit skips each file it sent under that key before whose size, mode and time are as
-        // they were. Every staged file has the same time, so no two stages of other files may share
-        // that name, as `reproducible`, a test of a file changed to another of the same size,
-        // checks.
-        let stage = scratch.stage_dir().join(&digest);
-        fs::rename(&staging, &stage).context(format!(
-            "{} to {}",
-            staging.display(),
-            stage.display()
-        ))?;
-        // Once renamed, which may change its time.
-        set_build_time(&stage)?;
-        let (file, shown) = match recipe {
-            Recipe::File(path) => (stage.join(path.as_str()), format!("`{path}`")),
-            Recipe::Text(text) => {
-                let file = scratch.build_dir().join("Dockerfile");
-                fs::write(&file, text).context(file.display())?;
-                (file, "its recipe's text".to_owned())
-            }
-        };
+        let (stage, file, shown, digest) = stage_inputs(scratch, inputs, recipe, given, None)?;
         let child = start_untagged(self, &stage, &file, given, scratch.build_dir())?;
         Ok((child, shown, format!("{repository}:{digest}")))
     }
 }
 
-/// What [`Engine::start`] gives: the image found by its tag, or its build, started.
+pub(crate) fn stage_inputs(
+    scratch: &Scratch,
+    inputs: Inputs,
+    recipe: &Recipe,
+    given: &Given<&Built>,
+    platform: Option<&Platform>,
+) -> Result<(PathBuf, PathBuf, String, Tag), String> {
+    let staging = scratch.stage_dir().join("context");
+    // The stage is this build's alone, so the bytes the check reads there are those the digest
+    // covers and the build reads, which may differ from those `inputs` read.
+    let entries = inputs.stage(&staging)?;
+    let staged = Inputs::checked(entries, Some(&staging), recipe, given, platform)?;
+    let tag = staged.tag();
+    // Named by its digest: Buildx keys what it sends of a build's directories, its context's
+    // and its recipe's, by the name of the context's directory alone, and the machine, and
+    // BuildKit skips each file it sent under that key before whose size, mode and time are as
+    // they were. Every staged file has the same time, so no two stages of other files may share
+    // that name, as `reproducible`, a test of a file changed to another of the same size,
+    // checks.
+    let stage = scratch.stage_dir().join(tag.as_str());
+    fs::rename(&staging, &stage).context(format!(
+        "{} to {}",
+        staging.display(),
+        stage.display()
+    ))?;
+    // Once renamed, which may change its time.
+    set_build_time(&stage)?;
+    let (file, shown) = match recipe {
+        Recipe::File(path) => (stage.join(path.as_str()), format!("`{path}`")),
+        Recipe::Text(text) => {
+            let file = scratch.build_dir().join("Dockerfile");
+            fs::write(&file, text).context(file.display())?;
+            (file, "its recipe's text".to_owned())
+        }
+    };
+    Ok((stage, file, shown, tag))
+}
+
+/// What [`Engine::start`] or [`crate::BuildKit::start_to_registry`] gives: a found image or a
+/// started build.
 #[derive(Debug)]
 pub enum Started {
-    /// The image the engine has under the tag of the build's inputs.
+    /// The image already present under the tag of the build's inputs.
     Found(Built),
-    /// Its `docker build`, running.
+    /// The started build (`docker build` or `buildctl build`), running.
     Building(Building),
 }
 
 #[derive(Debug)]
-enum Scratch {
+pub(crate) enum Scratch {
     Shared(TempDir),
     Split { build: TempDir, stage: TempDir },
 }
 
 impl Scratch {
-    fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
+    pub(crate) fn make(build_dir: &Path, staging: &crate::Staging) -> Result<Self, String> {
         let build = make_scratch(build_dir, "build")?;
         match staging {
             crate::Staging::InEngineDir => Ok(Self::Shared(build)),
@@ -348,19 +380,19 @@ impl Scratch {
         }
     }
 
-    fn build_dir(&self) -> &Path {
+    pub(crate) fn build_dir(&self) -> &Path {
         match self {
             Self::Shared(build) | Self::Split { build, .. } => build.path(),
         }
     }
 
-    fn stage_dir(&self) -> &Path {
+    pub(crate) fn stage_dir(&self) -> &Path {
         match self {
             Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path(),
         }
     }
 
-    fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
+    pub(crate) fn remove<T>(self, done: Result<T, String>) -> Result<T, String> {
         match self {
             Self::Shared(build) => removed(build, "build", done),
             Self::Split { build, stage } => {
@@ -371,20 +403,32 @@ impl Scratch {
     }
 }
 
-/// A `docker build` that [`Engine::start`] has started, and [`finish`] waits for.
+#[derive(Debug)]
+pub(crate) enum BuildOutput {
+    Local {
+        tag: String,
+        context: ContextName,
+    },
+    Registry {
+        targets: Box<RegistryTargets>,
+        tag: Tag,
+        logical_tag: String,
+    },
+}
+
+/// A build that [`Engine::start`] or [`crate::BuildKit::start_to_registry`] has started, and
+/// [`finish`] waits for.
 #[derive(Debug)]
 pub struct Building {
-    child: Child,
-    scratch: Scratch,
-    recipe: String,
-    tag: String,
-    context: ContextName,
+    pub(crate) child: Child,
+    pub(crate) scratch: Scratch,
+    pub(crate) recipe: String,
+    pub(crate) output: BuildOutput,
 }
 
 /// Waits until one of `building` has ended, takes it out, and gives its key with its image.
 ///
-/// The image is tagged as [`Engine::start`] says, once its directory is removed. A failed `docker
-/// build` has all it wrote put on standard error at once, as `make --output-sync` does.
+/// A failed build has all it wrote put on standard error at once, as `make --output-sync` does.
 ///
 /// # Panics
 ///
@@ -393,28 +437,36 @@ pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>
     let mut children: Vec<&mut Child> = (building.iter_mut()).map(|(_, b)| &mut b.child).collect();
     let (index, status) = stdx::process::wait_any(&mut children);
     let (key, mut ended) = building.remove(index);
+    let program = match ended.output {
+        BuildOutput::Local { .. } => "docker build",
+        BuildOutput::Registry { .. } => "buildctl build",
+    };
     let built = match status {
         // A build that succeeds says nothing that its image doesn't: only a failure's output tells
         // the operator something to act on.
         Ok(status) if status.success() => ended.built(),
-        Ok(status) => ended.shown().and_then(|output| {
-            let advice = match output {
-                FailureOutput::NoSpace => {
-                    "the build ran out of disk space: move large weights or datasets into Pumpkin \
-                     assets, or free space on the engine's disk"
-                }
-                FailureOutput::Other => "fix what Docker reports",
-            };
-            Err(format!(
-                "`docker build` of {} failed with {status}: its output above says why: {advice}",
-                ended.recipe
-            ))
-        }),
+        Ok(status) => match ended.recover_immutable() {
+            Some(built) => Ok(built),
+            None => ended.shown().and_then(|output| {
+                let advice = match output {
+                    FailureOutput::NoSpace => {
+                        "the build ran out of disk space: move large weights or datasets into \
+                         Pumpkin assets, or free space on the engine's disk"
+                            .to_owned()
+                    }
+                    FailureOutput::Other => format!("fix what {program} reports"),
+                };
+                Err(format!(
+                    "`{program}` of {} failed with {status}: its output above says why: {advice}",
+                    ended.recipe
+                ))
+            }),
+        },
         Err(error) => {
             // Killed, and reaped, so that it stops using its directory before it is removed.
             let _ = ended.child.kill().and_then(|()| ended.child.wait());
             Err(format!(
-                "`docker build` of {} can't be waited for, so it is killed: {error}",
+                "`{program}` of {} can't be waited for, so it is killed: {error}",
                 ended.recipe
             ))
         }
@@ -445,33 +497,71 @@ impl Building {
         Ok(scanner.outcome())
     }
 
+    fn recover_immutable(&self) -> Option<Built> {
+        let BuildOutput::Registry {
+            targets,
+            tag,
+            logical_tag,
+        } = &self.output
+        else {
+            return None;
+        };
+        let found = lookup_registry_targets(targets, tag).ok().flatten()?;
+        Some(Built::in_registry(
+            found,
+            logical_tag.clone(),
+            targets.primary(),
+        ))
+    }
+
     fn built(&self) -> Result<Built, String> {
-        let id_file = self.scratch.build_dir().join("id");
-        let id = fs::read_to_string(&id_file).map_err(|error| {
-            format!(
-                "the ID of the image `docker build` built can't be read from {}: {error}: the \
-                 build should have written it there",
-                id_file.display()
-            )
-        })?;
-        // In the containerd image store, which `Engine::connect` requires, the ID of an image built
-        // for the engine's platform alone, with no attestation (`OPTIONS`), is its manifest's
-        // digest.
-        let image = Image::try_from(id.trim().to_owned())?;
-        let tag = &self.tag;
-        // The tag moves only if an image of the same inputs has it: one that another build tagged
-        // since the lookup, or one of what the context's files changed to since they were read. And
-        // it is `docker tag`'s, not the build's: in the containerd image store, a tag that a build
-        // moves to its image drops the image the tag named, which a run may still be using, whereas
-        // one that `docker tag` moves leaves that image, untagged.
-        let tagged = docker(&self.context, ["tag", "--", image.as_str(), tag]);
-        tagged.map_err(|error| {
-            format!("{image} can't be tagged `{tag}`: {}", fix_reported(&error))
-        })?;
-        Ok(Built {
-            image,
-            tag: tag.clone(),
-        })
+        match &self.output {
+            BuildOutput::Local { tag, context } => {
+                let id_file = self.scratch.build_dir().join("id");
+                let id = fs::read_to_string(&id_file).map_err(|error| {
+                    format!(
+                        "the ID of the image `docker build` built can't be read from {}: {error}: \
+                         the build should have written it there",
+                        id_file.display()
+                    )
+                })?;
+                // In the containerd image store, which `Engine::connect` requires, the ID of an
+                // image built for the engine's platform alone, with no attestation (`OPTIONS`), is
+                // its manifest's digest.
+                let image = Image::try_from(id.trim().to_owned())?;
+                // The tag moves only if an image of the same inputs has it: one that another build
+                // tagged since the lookup, or one of what the context's files changed to since
+                // they were read. And it is `docker tag`'s, not the build's: in the containerd
+                // image store, a tag that a build moves to its image drops the image the tag
+                // named, which a run may still be using, whereas one that `docker tag` moves
+                // leaves that image, untagged.
+                let tagged = docker(context, ["tag", "--", image.as_str(), tag]);
+                tagged.map_err(|error| {
+                    format!("{image} can't be tagged `{tag}`: {}", fix_reported(&error))
+                })?;
+                Ok(Built::local(image, tag.clone()))
+            }
+            BuildOutput::Registry {
+                targets,
+                logical_tag,
+                ..
+            } => {
+                let metadata = self.scratch.build_dir().join("metadata.json");
+                let bytes = fs::read(&metadata).map_err(|error| {
+                    format!(
+                        "the metadata `buildctl build` wrote can't be read from {}: {error}: \
+                         the build should have written it there",
+                        metadata.display()
+                    )
+                })?;
+                let image = parse_metadata_digest(&bytes, &metadata)?;
+                Ok(Built::in_registry(
+                    image,
+                    logical_tag.clone(),
+                    targets.primary(),
+                ))
+            }
+        }
     }
 }
 
@@ -550,13 +640,7 @@ fn removed<T>(scratch: TempDir, task: &str, done: Result<T, String>) -> Result<T
     }
 }
 
-fn start_untagged(
-    engine: &Engine,
-    stage: &Path,
-    recipe: &Path,
-    given: &Given<&Built>,
-    scratch: &Path,
-) -> Result<Child, String> {
+fn flags_for_given(given: &Given<&Built>) -> Vec<String> {
     let Given {
         target,
         args,
@@ -569,17 +653,21 @@ fn start_untagged(
     for (name, value) in args {
         flags.extend(["--build-arg".to_owned(), format!("{name}={value}")]);
     }
-    // Each an image's named context, which BuildKit resolves on the engine as it does a `FROM`. By
-    // its digest as well as its tag, so that the engine finds that image even if the tag has
-    // moved, and anything else it fetches, as from Docker Hub, is the same image.
     for (name, built) in contexts {
-        let named = format!(
-            "{name}=docker-image://{}@{}",
-            built.tag(),
-            built.image().as_str()
-        );
+        let named = format!("{name}=docker-image://{}", built.context_ref());
         flags.extend(["--build-context".to_owned(), named]);
     }
+    flags
+}
+
+fn start_untagged(
+    engine: &Engine,
+    stage: &Path,
+    recipe: &Path,
+    given: &Given<&Built>,
+    scratch: &Path,
+) -> Result<Child, String> {
+    let flags = flags_for_given(given);
     // `docker build` has no `--pull=never`: it pulls a base the engine lacks, by the reference its
     // recipe names, which pins it by digest.
     let id_file = scratch.join("id");
@@ -609,13 +697,13 @@ fn start_untagged(
     stdx::process::spawn(&mut command, Stdio::null(), file.into(), errors.into())
 }
 
-struct Inputs {
+pub(crate) struct Inputs {
     recipe: String,
     given: Vec<String>,
     entries: BTreeMap<String, Entry>,
 }
 
-enum Entry {
+pub(crate) enum Entry {
     Dir,
     File {
         mode: u32,
@@ -657,11 +745,12 @@ impl Inputs {
         Ok(self.entries)
     }
 
-    fn checked(
+    pub(crate) fn checked(
         mut entries: BTreeMap<String, Entry>,
         stage: Option<&Path>,
         recipe: &Recipe,
         given: &Given<&Built>,
+        platform: Option<&Platform>,
     ) -> Result<Self, String> {
         let recipe = match recipe {
             Recipe::File(path) => {
@@ -693,12 +782,15 @@ impl Inputs {
         } = given;
         // No line holds a line feed: the check passes only a target that names a stage, and build
         // arguments and named contexts with names of the characters it says; and a tag holds none.
+        let platform = platform
+            .iter()
+            .map(|platform| format!("platform {platform}"));
         let target = target.iter().map(|target| format!("target {target}"));
         let args = (args.iter())
             .map(|(name, value)| format!("arg {name} {}", hex(Sha256::digest(value).into())));
         let contexts =
             (contexts.iter()).map(|(name, built)| format!("context {name} {}", built.tag()));
-        let lines = target.chain(args).chain(contexts).collect();
+        let lines = platform.chain(target).chain(args).chain(contexts).collect();
         Ok(Self {
             recipe,
             given: lines,
@@ -706,13 +798,14 @@ impl Inputs {
         })
     }
 
-    fn digest(&self) -> String {
+    pub(crate) fn tag(&self) -> Tag {
         // The Go authors write each formatted file fingerprint straight into the build hash.
         // https://github.com/golang/go/blob/46cb016190389b7e37b21f04e5343a628ca1f662/src/cmd/go/internal/work/exec.go#L288-L295
         let mut hasher = Hasher(Sha256::new());
         write!(hasher, "{self}")
             .unwrap_or_else(|error| unreachable!("a hash takes every byte: {error}"));
-        hex(hasher.0.finalize().into())
+        let digest = Sha256Digest::from(<[u8; 32]>::from(hasher.0.finalize()));
+        Tag::from(&digest)
     }
 }
 
@@ -738,7 +831,7 @@ impl fmt::Display for Inputs {
     }
 }
 
-fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, String> {
+pub(crate) fn read_context(context: &BuildContext) -> Result<BTreeMap<String, Entry>, String> {
     let mut entries = BTreeMap::new();
     if let Some(dir) = &context.dir {
         read_dir(dir, "", &mut entries)?;
@@ -780,7 +873,7 @@ fn make_dir(dir: &Path) -> Result<(), String> {
         .context(dir.display())
 }
 
-fn set_build_time(path: &Path) -> Result<(), String> {
+pub(crate) fn set_build_time(path: &Path) -> Result<(), String> {
     (File::open(path))
         .and_then(|file| file.set_modified(UNIX_EPOCH + BUILD_TIME))
         .context(path.display())
@@ -836,7 +929,7 @@ fn ambiguous(name: &str) -> bool {
     name.contains(|char: char| char.is_whitespace() || char.is_control())
 }
 
-fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
+pub(crate) fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
     let mut hasher = Hasher(Sha256::new());
     io::copy(&mut File::open(path)?, &mut hasher)?;
     let Hasher(sha256) = hasher;
@@ -856,7 +949,7 @@ impl io::Write for Hasher {
     }
 }
 
-fn hex(sha256: [u8; 32]) -> String {
+pub(crate) fn hex(sha256: [u8; 32]) -> String {
     Sha256Digest::from(sha256).hex().to_owned()
 }
 

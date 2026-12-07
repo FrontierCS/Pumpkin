@@ -134,7 +134,7 @@ pub(crate) fn json(listing: &Listing, unlisted: &[Unlisted], pretty: bool) -> St
 /// The style of a run that is in `state`, with a result if `result`.
 fn state_style(state: State, result: bool) -> Style {
     match state {
-        State::Waiting | State::Building | State::Running => LIVE,
+        State::Building | State::Running => LIVE,
         State::Finished if result => GOOD,
         State::Finished | State::Interrupted | State::Unstarted => WARN,
         State::Failed | State::Lost => BAD,

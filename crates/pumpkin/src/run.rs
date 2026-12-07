@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use docker::{AssetCache, Docker};
 use ec2::Ec2;
-use engine::{Engine, Registry, RegistryConfig};
+use engine::{BuildKit, Engine, Registry, RegistryTarget};
 use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
@@ -147,21 +147,12 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     // A controller's client says how to run it again from its own workspace: from its copy of
     // the record, or, of a job that made none, from the job's log.
     let again = (reader == Reader::Operator).then(|| next::run_again(&words));
-    let cli::Run {
-        entry,
-        args: cli::TaskArgs(args),
-        runs,
-        config,
-        controller: _,
-        sandboxd,
-        wait: _,
-    } = run;
-    let (runs, _) = runs_dir(runs)?;
-    let sandboxd = Sandboxd::find(sandboxd.map(PathBuf::from))?;
-    let config = config_path(config)?;
-    // Connected providers borrow the engine for the rest of the run.
-    let mut engine = None;
-    let prepared = build_local(&entry, &args, &config, &mut engine, reader);
+    let (runs, _) = runs_dir(run.runs.clone())?;
+    let sandboxd = Sandboxd::find(run.sandboxd.as_deref().map(PathBuf::from))?;
+    let config = config_path(run.config.clone())?;
+    // Connected providers borrow the Docker engine or BuildKit daemon for the rest of the run.
+    let mut builder = None;
+    let prepared = build_local(&id, &run, &config, &mut builder, reader);
     let Prepared {
         placed,
         placed_on,
@@ -193,16 +184,16 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         servings: &servings,
         budgets,
     };
-    let run = Run::prepare(&System, placed, on, Path::new(&runs), id, models, kept)?;
-    let (id, dir) = (run.id().to_owned(), run.dir().to_owned());
+    let prepared = Run::prepare(&System, placed, on, Path::new(&runs), id, models, kept)?;
+    let (id, dir) = (prepared.id().to_owned(), prepared.dir().to_owned());
     begun(&id, &dir, &names, reader);
     driver::locked(&id)?;
     // `execute` records why the run stopped in its `outcome.json`; these lines, the driver's last,
     // then close that ending, which a controller's client says from its copy instead.
     // Binds nothing, so every run has one, whether or not a role's sandboxes listen.
     let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
-    let bodies = Bodies::new(&sources, &args);
-    let executed = run.execute(
+    let bodies = Bodies::new(&sources, &run.args.0);
+    let executed = prepared.execute(
         sandboxd.path(),
         private.as_ref(),
         &dialer,
@@ -222,8 +213,9 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
 
 /// Says to `reader` that run `id` is begun: to the operator, where it is recorded, `dir`, before
 /// `run` hears of it, so that whatever ends both later, the record is named; and that its images
-/// are published on the providers `pushing` names, if any, as a push may take minutes, which the
-/// run's start waits for. A follower is sent the record as the run ends, which names it there.
+/// are published on the providers `pushing` names, if any, as verifying manifests or importing
+/// them from the registry may take minutes before the run starts. A follower is sent the record
+/// as the run ends, which names it there.
 fn begun(id: &str, dir: &Path, pushing: &[String], reader: Reader) {
     if reader == Reader::Operator {
         say(format_args!("run {id} records into {}", dir.display()));
@@ -272,6 +264,27 @@ fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), Str
     Ok((id, reader, run))
 }
 
+enum Builder {
+    Engine(Engine),
+    BuildKit(BuildKit),
+}
+
+impl Builder {
+    fn set_engine(slot: &mut Option<Self>, engine: Engine) -> &Engine {
+        match slot.insert(Self::Engine(engine)) {
+            Self::Engine(engine) => engine,
+            Self::BuildKit(_) => unreachable!("just inserted `Builder::Engine`"),
+        }
+    }
+
+    fn set_buildkit(slot: &mut Option<Self>, buildkit: BuildKit) -> &BuildKit {
+        match slot.insert(Self::BuildKit(buildkit)) {
+            Self::BuildKit(buildkit) => buildkit,
+            Self::Engine(_) => unreachable!("just inserted `Builder::BuildKit`"),
+        }
+    }
+}
+
 struct Prepared<'e> {
     placed: Placed,
     placed_on: ByProvider<Connected<'e>>,
@@ -283,34 +296,172 @@ struct Prepared<'e> {
 }
 
 fn build_local<'e>(
-    entry: &star::Entry,
-    args: &lang::Args,
+    id: &RunTag,
+    run: &cli::Run,
     config: &Path,
-    engine: &'e mut Option<Engine>,
+    builder: &'e mut Option<Builder>,
     reader: Reader,
 ) -> Result<Prepared<'e>, String> {
-    let offered = Offered::Here {
-        entry: Path::new(entry.path()),
-        config,
+    let offered = match (reader, run.controller.as_ref()) {
+        (Reader::Follower, Some(name)) => Offered::Controller { name },
+        _ => Offered::Here {
+            entry: Path::new(run.entry.path()),
+            config,
+        },
     };
-    star::checked(entry, args, |task| {
-        build(task, config, &offered, engine, reader, &mut ())
+    star::checked(&run.entry, &run.args.0, |task| {
+        build(id, task, config, &offered, builder, reader)
     })?
-    .map_err(|problems| task_problems(entry, &problems))
+    .map_err(|problems| task_problems(&run.entry, &problems))
 }
 
-/// Reject tasks that cannot fit before they take a build slot or build an image.
+fn connect_remote<'e>(
+    remote: &config::RemoteKind,
+    buildkit: &'e BuildKit,
+) -> Result<(Connected<'e>, RegistryTarget), String> {
+    match remote {
+        config::RemoteKind::Ec2 { settings, registry } => {
+            let workspace = Workspace::find()?;
+            let registry = Registry::new(registry.clone())?;
+            let target = RegistryTarget {
+                registry: registry.clone(),
+                repository: settings.images().roles.clone(),
+            };
+            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace.ec2())?;
+            Ok((Connected::Ec2(ec2), target))
+        }
+        config::RemoteKind::Modal { settings, registry } => {
+            let helper = modal_helper()?;
+            let registry = Registry::new(registry.clone())?;
+            let target = RegistryTarget {
+                registry: registry.clone(),
+                repository: settings.images().repository.clone(),
+            };
+            let modal = Modal::connect(settings, registry, &helper, &Workspace::find()?.modal())?;
+            Ok((Connected::Modal(modal), target))
+        }
+    }
+}
+
+fn build_docker_images(
+    id: &RunTag,
+    images: star::TaskImages<'_>,
+    placed: Placed,
+    engine: &Engine,
+    reader: Reader,
+) -> Result<Result<(Placed, Sources), lang::Problems>, String> {
+    match reader {
+        Reader::Follower => {
+            let mut hold = job::DockerHold::start(id)?;
+            match images.build(
+                placed,
+                star::BuildMode::Docker {
+                    engine,
+                    hold: &mut hold,
+                },
+            )? {
+                Ok((placed, sources, tags)) => {
+                    hold.hold_images(tags.keys())?;
+                    Ok(Ok((placed, sources)))
+                }
+                Err(problems) => Ok(Err(problems)),
+            }
+        }
+        Reader::Operator => {
+            let mut no_hold = ();
+            Ok(images
+                .build(
+                    placed,
+                    star::BuildMode::Docker {
+                        engine,
+                        hold: &mut no_hold,
+                    },
+                )?
+                .map(|(placed, sources, _)| (placed, sources)))
+        }
+    }
+}
+
+type BuiltExecution<'e> = (
+    ByProvider<Connected<'e>>,
+    Option<GatewayAddress>,
+    Result<(Placed, Sources), lang::Problems>,
+);
+
+fn prepare_local_docker<'e>(
+    id: &RunTag,
+    task: star::Task<'_>,
+    docker: config::Docker,
+    provider: Name,
+    offered: &Offered<'_>,
+    builder: &'e mut Option<Builder>,
+    reader: Reader,
+) -> Result<BuiltExecution<'e>, String> {
+    docker::HOST
+        .check(&task.workflow, &provider)
+        .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
+    let engine = Builder::set_engine(builder, crate::docker_engine(docker.context, reader)?);
+    let assets = Workspace::find().map(|workspace| AssetCache::new(&workspace.docker_assets()));
+    let docker = assets
+        .and_then(|assets| Docker::connect(engine, assets))
+        .context(format_args!("reaching provider `{provider}` failed"))?;
+    let (placed, placed_on) = placement::place(
+        task.workflow,
+        BTreeMap::from([(provider, Connected::Docker(docker))]),
+        |c| placement::Offer {
+            classes: &c.provider().ready().classes,
+            policy: docker::HOST.policy,
+        },
+    )
+    .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
+    check_fits(&placed, &placed_on, &task.source_map, offered)?;
+    let built = build_docker_images(id, task.images, placed, engine, reader)?;
+    Ok((placed_on, None, built))
+}
+
+fn prepare_remote<'e>(
+    task: star::Task<'_>,
+    bk_config: engine::BuildKitConfig,
+    providers: &config::Providers<config::RemoteKind>,
+    gateway: &config::Gateway,
+    offered: &Offered<'_>,
+    builder: &'e mut Option<Builder>,
+    reader: Reader,
+) -> Result<BuiltExecution<'e>, String> {
+    let (placed, selected, private) =
+        select_remote(task.workflow, &task.source_map, providers, gateway, offered)?;
+    let buildkit = Builder::set_buildkit(builder, crate::buildkit_builder(bk_config, reader)?);
+    let (placed_on, targets) = selected
+        .try_map(|name, remote| {
+            connect_remote(remote, buildkit)
+                .context(format_args!("reaching provider `{name}` failed"))
+        })?
+        .unzip();
+    check_fits(&placed, &placed_on, &task.source_map, offered)?;
+    let built = task
+        .images
+        .build(
+            placed,
+            star::BuildMode::BuildKit {
+                buildkit,
+                provider_targets: &targets,
+            },
+        )?
+        .map(|(placed, sources, _)| (placed, sources));
+    Ok((placed_on, private, built))
+}
+
+/// Reject tasks that cannot fit before connecting a builder or building images.
 fn build<'e>(
+    id: &RunTag,
     task: star::Task<'_>,
     config: &Path,
     offered: &Offered<'_>,
-    engine: &'e mut Option<Engine>,
+    builder: &'e mut Option<Builder>,
     reader: Reader,
-    admission: &mut (dyn star::Admission + Send),
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
     let config::Config {
-        docker: config::Docker { context },
-        providers,
+        execution,
         gateway,
         upstreams,
     } = config::read(config)?;
@@ -319,20 +470,18 @@ fn build<'e>(
         budgets,
         prices,
     } = upstreams.models(&task.workflow).context(config.display())?;
-    let selected = select(
-        task.workflow,
-        &task.source_map,
-        &providers,
-        &gateway,
-        offered,
-    )?;
-    let engine = &*engine.insert(crate::engine(context, reader)?);
-    let private = selected.private();
-    let (placed, placed_on) = selected.connect(engine, &task.source_map, offered)?;
-    let fits = runtime::fits(&placed, &placed_on.as_ref().map(Connected::provider));
-    fits.context(offered.source())?
-        .map_err(|errors| unfit(errors, &task.source_map, offered))?;
-    let (placed, sources) = match task.images.build(placed, engine, admission)? {
+    let (placed_on, private, built) = match execution {
+        config::Execution::LocalDocker { docker, provider } => {
+            prepare_local_docker(id, task, docker, provider, offered, builder, reader)?
+        }
+        config::Execution::Remote {
+            buildkit: bk_config,
+            providers,
+        } => prepare_remote(
+            task, bk_config, &providers, &gateway, offered, builder, reader,
+        )?,
+    };
+    let (placed, sources) = match built {
         Ok(built) => built,
         Err(problems) => return Ok(Err(problems)),
     };
@@ -347,60 +496,42 @@ fn build<'e>(
     }))
 }
 
-enum Selected<'a> {
-    /// Docker's class is known, but placement needs the host's capacity and CPU flags.
-    Host { name: &'a Name, workflow: Workflow },
-    Declared {
-        placed: Placed,
-        providers: ByProvider<Remote<'a>>,
-        private: Option<GatewayAddress>,
-    },
-}
-
-enum Remote<'a> {
-    Ec2 {
-        settings: &'a ec2::Settings,
-        registry: &'a RegistryConfig,
-    },
-    Modal {
-        settings: &'a modal::Settings,
-        registry: &'a RegistryConfig,
-    },
+fn check_fits(
+    placed: &Placed,
+    placed_on: &ByProvider<Connected<'_>>,
+    source_map: &SourceMap,
+    offered: &Offered<'_>,
+) -> Result<(), String> {
+    let fits = runtime::fits(placed, &placed_on.as_ref().map(Connected::provider));
+    fits.context(offered.source())?
+        .map_err(|errors| unfit(errors, source_map, offered))
 }
 
 struct Declaration<'a> {
-    remote: Remote<'a>,
+    remote: &'a config::RemoteKind,
     classes: BTreeMap<Name, Class>,
     policy: placement::Policy,
 }
 
-fn select<'a>(
+fn select_remote<'a>(
     workflow: Workflow,
     source_map: &SourceMap,
-    providers: &'a config::Providers<config::Kind>,
+    providers: &'a config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
     offered: &Offered<'_>,
-) -> Result<Selected<'a>, String> {
+) -> Result<
+    (
+        Placed,
+        ByProvider<&'a config::RemoteKind>,
+        Option<GatewayAddress>,
+    ),
+    String,
+> {
     let mut declarations = BTreeMap::new();
-    for (name, kind) in providers.by_name() {
-        let (remote, classes, policy) = match kind {
-            config::Kind::Docker(_) => {
-                // The configuration parser requires Docker to be the sole provider.
-                docker::HOST
-                    .check(&workflow, name)
-                    .map_err(|errors| misplaced(errors, source_map, offered))?;
-                return Ok(Selected::Host { name, workflow });
-            }
-            config::Kind::Ec2 { settings, registry } => (
-                Remote::Ec2 { settings, registry },
-                settings.classes(),
-                ec2::POLICY,
-            ),
-            config::Kind::Modal { settings, registry } => (
-                Remote::Modal { settings, registry },
-                settings.classes(),
-                modal::POLICY,
-            ),
+    for (name, remote) in providers.by_name() {
+        let (classes, policy) = match remote {
+            config::RemoteKind::Ec2 { settings, .. } => (settings.classes(), ec2::POLICY),
+            config::RemoteKind::Modal { settings, .. } => (settings.classes(), modal::POLICY),
         };
         declarations.insert(
             name.clone(),
@@ -420,8 +551,8 @@ fn select<'a>(
     let private: Vec<_> = selected
         .iter()
         .filter_map(|(name, remote)| match remote {
-            Remote::Ec2 { .. } => Some(format!("`{name}`")),
-            Remote::Modal { .. } => None,
+            config::RemoteKind::Ec2 { .. } => Some(format!("`{name}`")),
+            config::RemoteKind::Modal { .. } => None,
         })
         .collect();
     let address = if private.is_empty() {
@@ -434,93 +565,24 @@ fn select<'a>(
              machine's that they dial", offered.source(), private.join(", ")
         ))?)
     };
-    Ok(Selected::Declared {
-        placed,
-        providers: selected,
-        private: address,
-    })
+    Ok((placed, selected, address))
 }
 
 pub(crate) fn check_placement(
     workflow: Workflow,
     source_map: &SourceMap,
-    providers: &config::Providers<config::Kind>,
+    execution: &config::Execution,
     gateway: &config::Gateway,
     entry: &Path,
     config: &Path,
 ) -> Result<(), String> {
-    select(
-        workflow,
-        source_map,
-        providers,
-        gateway,
-        &Offered::Here { entry, config },
-    )
-    .map(drop)
-}
-
-impl Selected<'_> {
-    fn private(&self) -> Option<GatewayAddress> {
-        match self {
-            Self::Host { .. } => None,
-            Self::Declared { private, .. } => *private,
-        }
-    }
-
-    fn connect<'e>(
-        self,
-        engine: &'e Engine,
-        source_map: &SourceMap,
-        offered: &Offered<'_>,
-    ) -> Result<(Placed, ByProvider<Connected<'e>>), String> {
-        match self {
-            Self::Host { name, workflow } => {
-                let assets =
-                    Workspace::find().map(|workspace| AssetCache::new(&workspace.docker_assets()));
-                let docker = assets
-                    .and_then(|assets| Docker::connect(engine, assets))
-                    .context(format_args!("reaching provider `{name}` failed"))?;
-                placement::place(
-                    workflow,
-                    BTreeMap::from([(name.clone(), Connected::Docker(docker))]),
-                    |c| placement::Offer {
-                        classes: &c.provider().ready().classes,
-                        policy: docker::HOST.policy,
-                    },
-                )
-                .map_err(|errors| misplaced(errors, source_map, offered))
-            }
-            Self::Declared {
-                placed, providers, ..
-            } => {
-                let connected = providers.try_map(|name, remote| {
-                    let connected = match remote {
-                        Remote::Ec2 { settings, registry } => Workspace::find()
-                            .and_then(|workspace| {
-                                Ec2::connect(
-                                    settings,
-                                    Registry::new(registry.clone())?,
-                                    engine.pusher()?,
-                                    &workspace.ec2(),
-                                )
-                            })
-                            .map(Connected::Ec2),
-                        Remote::Modal { settings, registry } => modal_helper()
-                            .and_then(|helper| {
-                                Modal::connect(
-                                    settings,
-                                    Registry::new(registry.clone())?,
-                                    &helper,
-                                    &Workspace::find()?.modal(),
-                                    engine.pusher()?,
-                                )
-                            })
-                            .map(Connected::Modal),
-                    };
-                    connected.context(format_args!("reaching provider `{name}` failed"))
-                })?;
-                Ok((placed, connected))
-            }
+    let offered = Offered::Here { entry, config };
+    match execution {
+        config::Execution::LocalDocker { provider, .. } => docker::HOST
+            .check(&workflow, provider)
+            .map_err(|errors| misplaced(errors, source_map, &offered)),
+        config::Execution::Remote { providers, .. } => {
+            select_remote(workflow, source_map, providers, gateway, &offered).map(drop)
         }
     }
 }
@@ -528,7 +590,7 @@ impl Selected<'_> {
 enum Connected<'e> {
     Docker(Docker<'e>),
     Ec2(Ec2<'e>),
-    Modal(Modal<'e>),
+    Modal(Modal),
 }
 
 impl Connected<'_> {
@@ -540,8 +602,8 @@ impl Connected<'_> {
         }
     }
 
-    /// Whether publishing what its sandboxes run pushes it from the machine's engine, which may
-    /// take minutes: the engine's own sandboxes run what it has.
+    /// Whether publishing its sandboxes' images verifies exported manifests (EC2) or imports them
+    /// from the registry (Modal), rather than running local engine images directly.
     fn pushes(&self) -> bool {
         match self {
             Self::Docker(_) => false,
@@ -604,25 +666,6 @@ fn say_each(errors: ParseErrors, source_map: &SourceMap) {
     for error in errors.as_slice() {
         say_painted(&paint.error(error));
     }
-}
-
-pub(crate) fn build_for_controller(
-    task: star::Task<'_>,
-    config: &Path,
-    controller: &controller::Name,
-    admission: &mut (dyn star::Admission + Send),
-) -> Result<Result<(), lang::Problems>, String> {
-    let offered = Offered::Controller { name: controller };
-    let mut engine = None;
-    let built = build(
-        task,
-        config,
-        &offered,
-        &mut engine,
-        Reader::Follower,
-        admission,
-    )?;
-    Ok(built.map(drop))
 }
 
 /// What the driver fails with, refused `error` before the record is begun: once it has said

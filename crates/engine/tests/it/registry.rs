@@ -1,18 +1,17 @@
 //! OCI registry tests.
 
-use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, BufRead, BufReader, Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufReader, Write as _};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{env, fs, thread};
 
 use engine::{
-    ContextName, CredentialHelper, Engine, Login, ManifestRef, Registry, RegistryAddress,
-    RegistryConfig, RepositoryName, Tag, registry,
+    CredentialHelper, Login, ManifestRef, Registry, RegistryAddress, RegistryConfig,
+    RepositoryName, Tag,
 };
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use schema::ir::{Image, Sha256Digest};
@@ -314,13 +313,13 @@ fn check_repository_outcomes() {
 mod env_guard {
     use super::{Mutex, MutexGuard, OsStr, OsString, Path, PoisonError, env};
     static ENV_LOCK: Mutex<()> = Mutex::new(());
-    pub(super) struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         prev: Option<OsString>,
         _lock: MutexGuard<'static, ()>,
     }
     impl EnvGuard {
-        pub(super) fn set(key: &'static str, val: impl AsRef<OsStr>) -> Self {
+        pub(crate) fn set(key: &'static str, val: impl AsRef<OsStr>) -> Self {
             let lock = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
             let prev = env::var_os(key);
             // SAFETY: serialized by ENV_LOCK before spawning background threads.
@@ -331,7 +330,7 @@ mod env_guard {
                 _lock: lock,
             }
         }
-        pub(super) fn prepend_path(dir: &Path) -> Self {
+        pub(crate) fn prepend_path(dir: &Path) -> Self {
             let mut ps = vec![dir.to_path_buf()];
             if let Some(p) = env::var_os("PATH") {
                 ps.extend(env::split_paths(&p));
@@ -352,7 +351,7 @@ mod env_guard {
         }
     }
 }
-use env_guard::EnvGuard;
+pub(crate) use env_guard::EnvGuard;
 
 fn install_helper(dir: &Path, suffix: &str, body: &str) -> CredentialHelper {
     let p = dir.join(format!("docker-credential-{suffix}"));
@@ -456,20 +455,20 @@ fn basic_auth_and_credential_helper_errors() {
     assert_eq!(hdr(&seen[4], "authorization"), Some("Bearer tok"));
 }
 
-fn docker_ok(args: &[&str]) -> String {
+pub(super) fn docker_ok(args: &[&str]) -> String {
     let out = docker().args(args).output().unwrap();
     assert!(out.status.success(), "{args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-struct LiveRegistry {
+pub(super) struct LiveRegistry {
     cid: String,
-    address: RegistryAddress,
+    pub(super) address: RegistryAddress,
     tags: Vec<String>,
 }
 
 impl LiveRegistry {
-    fn start() -> Self {
+    pub(super) fn start() -> Self {
         let cid = docker_ok(&[
             "run",
             "--detach",
@@ -496,7 +495,7 @@ impl LiveRegistry {
         live
     }
 
-    fn client(&self) -> Registry {
+    pub(super) fn client(&self) -> Registry {
         Registry::loopback_http(cfg(self.address.clone(), None)).unwrap()
     }
 
@@ -549,245 +548,4 @@ fn live_registry_checks_repository_and_looks_up_pushed_manifest() {
         Some(img)
     );
     reg.check_repository(&r).unwrap();
-}
-
-type Rule = (&'static str, String, Reply);
-
-#[derive(Default)]
-struct ProxyState {
-    stop: bool,
-    seen: Vec<(String, String)>,
-    rules: VecDeque<Rule>,
-}
-
-struct RegistryProxy {
-    address: RegistryAddress,
-    state: Arc<Mutex<ProxyState>>,
-    handle: Option<thread::JoinHandle<()>>,
-}
-
-impl RegistryProxy {
-    fn start(upstream: &str) -> Self {
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = addr(&format!("127.0.0.1:{}", tcp.local_addr().unwrap().port()));
-        let state = Arc::new(Mutex::new(ProxyState::default()));
-        let (up, st) = (upstream.to_owned(), Arc::clone(&state));
-        let handle = thread::spawn(move || {
-            for conn in tcp.incoming().flatten() {
-                if st.lock().unwrap().stop {
-                    break;
-                }
-                proxy_one(conn, &up, &st);
-            }
-        });
-        Self {
-            address,
-            state,
-            handle: Some(handle),
-        }
-    }
-
-    fn client(&self) -> Registry {
-        Registry::loopback_http(cfg(self.address.clone(), None)).unwrap()
-    }
-    fn push_rules(&self, rs: impl IntoIterator<Item = Rule>) {
-        self.state.lock().unwrap().rules.extend(rs);
-    }
-    fn take_seen(&self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.state.lock().unwrap().seen)
-    }
-}
-
-impl Drop for RegistryProxy {
-    fn drop(&mut self) {
-        self.state.lock().unwrap().stop = true;
-        let _ = TcpStream::connect(self.address.as_str());
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-fn copy_body(r: &mut BufReader<TcpStream>, chunked: bool, len: u64, mut sink: impl io::Write) {
-    if chunked {
-        loop {
-            let mut sz = String::new();
-            if r.read_line(&mut sz).unwrap_or(0) == 0 || sink.write_all(sz.as_bytes()).is_err() {
-                return;
-            }
-            let n = u64::from_str_radix(sz.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
-            if n == 0 {
-                let mut tr = String::new();
-                while {
-                    tr.clear();
-                    r.read_line(&mut tr).unwrap_or(0) > 0
-                } {
-                    let _ = sink.write_all(tr.as_bytes());
-                    if tr.trim().is_empty() {
-                        break;
-                    }
-                }
-                return;
-            }
-            let _ = io::copy(&mut r.by_ref().take(n + 2), &mut sink);
-        }
-    } else if len > 0 {
-        let _ = io::copy(&mut r.by_ref().take(len), &mut sink);
-    }
-}
-
-fn read_head(r: &mut BufReader<TcpStream>) -> Option<(String, Vec<String>, u64, bool, bool)> {
-    let mut req_line = String::new();
-    if r.read_line(&mut req_line).unwrap_or(0) == 0 {
-        return None;
-    }
-    let (mut hdrs, mut len, mut chunked, mut expect) = (Vec::new(), 0u64, false, false);
-    loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("connection") {
-                continue;
-            }
-            if k.eq_ignore_ascii_case("expect") {
-                expect = v.trim().eq_ignore_ascii_case("100-continue");
-                continue;
-            }
-            if k.eq_ignore_ascii_case("content-length") {
-                len = v.trim().parse().unwrap_or(0);
-            }
-            if k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-            {
-                chunked = true;
-            }
-        }
-        hdrs.push(line);
-    }
-    Some((req_line, hdrs, len, chunked, expect))
-}
-
-fn proxy_one(mut client: TcpStream, upstream: &str, state: &Mutex<ProxyState>) {
-    let mut r = BufReader::new(client.try_clone().unwrap());
-    // Docker probes loopback registries with HTTPS first and falls back to HTTP on HTTP 400.
-    if r.fill_buf().ok().and_then(|b| b.first()) == Some(&0x16) {
-        let _ = client.write_all(b"HTTP/1.0 400 Bad Request\r\n\r\n");
-        return;
-    }
-    let Some((req_line, hdrs, len, chunked, expect)) = read_head(&mut r) else {
-        return;
-    };
-    let mut parts = req_line.split_whitespace();
-    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
-        return;
-    };
-    if expect {
-        let _ = client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
-    }
-    let matched = {
-        let mut st = state.lock().unwrap();
-        st.seen.push((method.to_owned(), path.to_owned()));
-        let hit = st
-            .rules
-            .front()
-            .is_some_and(|(m, p, _)| *m == method && path.contains(p.as_str()));
-        hit.then(|| st.rules.pop_front().unwrap().2)
-    };
-    if let Some((code, rh, body)) = matched {
-        copy_body(&mut r, chunked, len, io::sink());
-        let head = format!(
-            "HTTP/1.1 {code} Status\r\nContent-Length: {}\r\nConnection: close\r\n{rh}\r\n",
-            body.len()
-        );
-        let _ = client.write_all(head.as_bytes());
-        if method != "HEAD" {
-            let _ = client.write_all(body.as_bytes());
-        }
-    } else if let Ok(mut back) = TcpStream::connect(upstream) {
-        let _ = back.write_all(req_line.as_bytes());
-        for l in &hdrs {
-            let _ = back.write_all(l.as_bytes());
-        }
-        let _ = back.write_all(b"Connection: close\r\n\r\n");
-        copy_body(&mut r, chunked, len, &mut back);
-        let _ = io::copy(&mut back, &mut client);
-    }
-    let _ = client.flush();
-}
-
-#[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn live_publish_cold_warm_immutable_race_and_digest_mismatch() {
-    let (dir, mut live) = (TestDir::new(), LiveRegistry::start());
-    let proxy = RegistryProxy::start(live.address.as_str());
-    let (reg, r) = (proxy.client(), repo("pumpkin/publish-live"));
-
-    let local_tag = format!("pumpkin-publish-live:{}", std::process::id());
-    let img = live.build_image(dir.path(), &local_tag, "publish-live-test\n");
-    let tag = Tag::from(&img);
-    let want = format!("{}/{r}@{img}", proxy.address);
-    live.tags.push(format!("{}/{r}:{tag}", proxy.address));
-
-    // Poison DOCKER_CONFIG to prove anonymous publish ignores host credentials and credHelpers.
-    let poisoned = dir.path().join("poisoned-docker-config");
-    fs::create_dir_all(&poisoned).unwrap();
-    let bad_cfg = serde_json::json!({
-        "auths": { proxy.address.as_str(): { "auth": "YmFkOmNyZWRz" } },
-        "credHelpers": { proxy.address.as_str(): "pumpkin-nonexistent-helper" }
-    });
-    fs::write(poisoned.join("config.json"), bad_cfg.to_string()).unwrap();
-
-    let ctx = ContextName::try_from(test_support::docker_context()).unwrap();
-    let engine = Engine::connect(ctx, &dir.path().join("engine")).unwrap();
-    let pusher = engine.pusher().unwrap();
-    let _cfg = EnvGuard::set("DOCKER_CONFIG", &poisoned);
-    let publish = || registry::publish(&reg, &pusher, &r, &img, &|| false);
-
-    // Cold publish pushes manifest; warm publish skips push with HEAD only.
-    assert_eq!(publish().unwrap(), want);
-    let cold = proxy.take_seen();
-    assert!(
-        cold.iter()
-            .any(|(m, p)| m == "PUT" && p.contains("/manifests/"))
-    );
-    assert_eq!(
-        lookup(&reg, "pumpkin/publish-live", tag.as_str()).unwrap(),
-        Some(img.clone())
-    );
-    let _ = proxy.take_seen();
-    assert_eq!(publish().unwrap(), want);
-    assert!(proxy.take_seen().iter().all(|(m, _)| m == "HEAD"));
-
-    // Immutable tag race: pre-check and containerd HEAD miss, PUT gets 400, recovery succeeds.
-    let path = format!("/v2/{r}/manifests/{tag}");
-    let rule = |m, r| (m, path.clone(), r);
-    let imm = rep(400, JSON, r#"{"errors":[{"code":"TAG_IMMUTABLE"}]}"#);
-    let empty = || proxy.state.lock().unwrap().rules.is_empty();
-    proxy.push_rules([
-        rule("HEAD", rep(404, "", "")),
-        rule("HEAD", rep(404, "", "")),
-        rule("PUT", imm.clone()),
-    ]);
-    assert_eq!(publish().unwrap(), want);
-    assert!(empty(), "{:?}", proxy.take_seen());
-
-    // Digest mismatch rejected on both pre-check and post-conflict recovery.
-    let wrong = digest('9');
-    proxy.push_rules([rule("HEAD", dig(&wrong))]);
-    let err = publish().unwrap_err().to_string();
-    assert!(
-        err.contains(wrong.as_str()) && err.contains(img.as_str()),
-        "{err}"
-    );
-
-    proxy.push_rules([
-        rule("HEAD", rep(404, "", "")),
-        rule("HEAD", rep(404, "", "")),
-        rule("PUT", imm),
-        rule("HEAD", dig(&wrong)),
-    ]);
-    let err = publish().unwrap_err().to_string();
-    assert!(err.contains("pushing") && empty(), "{err}");
 }

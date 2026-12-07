@@ -110,6 +110,18 @@ impl<T> ByProvider<T> {
     }
 }
 
+impl<A, B> ByProvider<(A, B)> {
+    /// Splits a map of pairs into two maps with the same provider keys.
+    pub fn unzip(self) -> (ByProvider<A>, ByProvider<B>) {
+        let (mut left, mut right) = (BTreeMap::new(), BTreeMap::new());
+        for (name, (a, b)) in self.0 {
+            left.insert(name.clone(), a);
+            right.insert(name, b);
+        }
+        (ByProvider(left), ByProvider(right))
+    }
+}
+
 impl<T> IntoIterator for ByProvider<T> {
     type Item = (Name, T);
     type IntoIter = std::collections::btree_map::IntoIter<Name, T>;

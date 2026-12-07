@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use aws::{Bound, Cli, Region, RoleArn};
 use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
-use engine::{Platform, Pusher, Registry, RepositoryName};
+use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
 use identity::Documents;
 use provider::{
     Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
@@ -272,19 +272,19 @@ impl TryFrom<String> for TemplateId {
     }
 }
 
-/// The EC2 envelope, reached, which every sandbox of the provider's runs in, and the operator's
-/// Docker engine, which holds what they pull until it is pushed.
+/// The EC2 envelope, reached, which every sandbox of the provider's runs in, and the BuildKit
+/// daemon that exports its `sandboxd` image to the envelope's registry.
 ///
 /// Each command it runs is killed, and each wait gives up, so that [`connect`](Self::connect) and
 /// each [`Provider`] call return within a bound: a create's `aws` commands at its deadline
 /// ([`Create::by`]), which bounds too its wait for the run's list to find the instance, which gives
 /// up 200 s after the launch; a delete's wait for its instances to be terminated 10 min after the
-/// terminations; any other `aws` command as [`aws::Bound::Call`] bounds it; and a publish's
-/// `docker` commands as [`engine::Engine`] bounds them.
+/// terminations; any other `aws` command as [`aws::Bound::Call`] bounds it; and registry or
+/// BuildKit calls as [`engine::Registry`] and [`engine::BuildKit`] bound them.
 #[derive(Debug)]
 pub struct Ec2<'e> {
     reached: Reached,
-    pusher: Pusher<'e>,
+    buildkit: &'e BuildKit,
     classes: BTreeMap<Name, InstanceClass>,
     registry: Registry,
     images: Images,
@@ -297,12 +297,12 @@ pub struct Ec2<'e> {
 }
 
 impl<'e> Ec2<'e> {
-    /// Reaches the envelope that `settings` name, with `registry` and `pusher`, once AWS answers
-    /// to the command line's credentials and both repositories are reachable in `registry`.
+    /// Reaches the envelope that `settings` name, with `registry` and `buildkit`, once AWS
+    /// answers to the command line's credentials and both repositories are reachable in `registry`.
     pub fn connect(
         settings: &Settings,
         registry: Registry,
-        pusher: Pusher<'e>,
+        buildkit: &'e BuildKit,
         dir: &Path,
     ) -> Result<Self, String> {
         let Settings {
@@ -329,7 +329,7 @@ impl<'e> Ec2<'e> {
         });
         Ok(Self {
             reached: Reached { cli, group },
-            pusher,
+            buildkit,
             classes: classes.clone(),
             registry,
             images: images.clone(),
@@ -391,17 +391,17 @@ impl Provider for Ec2<'_> {
         image: &Image,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
+        if interrupted() {
+            return Err(PublishError::Interrupted);
+        }
         // The instances', whose AMIs are all for `sandboxd`'s architecture, as the envelope has it.
         let runs = "the envelope's instances run";
-        (self.pusher.engine()).check_platform(image, &Platform::sandboxd(), runs, interrupted)?;
-        let reference = engine::registry::publish(
-            &self.registry,
-            &self.pusher,
-            &self.images.roles,
-            image,
-            interrupted,
-        )?;
-        Ok(ImageRef::from(reference))
+        self.registry
+            .check_manifest_platform(&self.images.roles, image, &Platform::sandboxd(), runs)
+            .map_err(PublishError::Failed)?;
+        Ok(ImageRef::from(
+            self.registry.reference(&self.images.roles, image),
+        ))
     }
 
     fn publish_sandboxd(
@@ -411,14 +411,13 @@ impl Provider for Ec2<'_> {
     ) -> Result<SandboxdRef, PublishError> {
         let boot = path.with_file_name("ec2-boot");
         let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
-        let image = self.pusher.engine().load_sandboxd(&binaries, interrupted)?;
-        let reference = engine::registry::publish(
-            &self.registry,
-            &self.pusher,
-            &self.images.sandboxd,
-            &image,
-            interrupted,
-        )?;
+        let target = RegistryTarget {
+            registry: self.registry.clone(),
+            repository: self.images.sandboxd.clone(),
+        };
+        let reference = self
+            .buildkit
+            .publish_sandboxd(&binaries, &target, interrupted)?;
         Ok(SandboxdRef::from(reference))
     }
 

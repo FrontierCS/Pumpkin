@@ -15,8 +15,13 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, iter, thread};
 
-use engine::{BuildContext, Building, Built, Engine, Started};
-use lang::{Args, Declared, Label, Loader, Plan, Problems, Recipe, SourceMap};
+use engine::{
+    BuildContext, Building, Built, Engine, Platform, Registry, RegistryAddress, RegistryTarget,
+    RegistryTargets, Started,
+};
+use lang::{
+    Args, Declared, ImageUse, Label, Loader, Plan, Problems, Recipe, SourceMap, TargetedPlan,
+};
 use recipe::Given;
 use schema::ir::Image;
 use schema::workflow::Workflow;
@@ -245,7 +250,7 @@ impl Root {
         &self,
         engine: &Engine,
         declared: &Declared<'_, Built>,
-        admit: &mut dyn engine::Admit,
+        hold: &mut dyn engine::Hold,
     ) -> Result<Started, String> {
         let Declared {
             recipe,
@@ -254,7 +259,30 @@ impl Root {
         // Held while the engine reads the context, which it copies before it starts.
         let (context, given, _library) = self.inputs(recipe, contexts)?;
         let file = engine::Recipe::File(recipe.recipe.clone());
-        engine.start(&context, &file, &given, &recipe.repository, admit)
+        engine.start(&context, &file, &given, &recipe.repository, hold)
+    }
+
+    fn start_buildkit(
+        &self,
+        buildkit: &engine::BuildKit,
+        declared: &Declared<'_, Built>,
+        targets: &RegistryTargets,
+    ) -> Result<Started, String> {
+        let Declared {
+            recipe,
+            ref contexts,
+        } = *declared;
+        // Held while the builder reads the context, which it copies before it starts.
+        let (context, given, _library) = self.inputs(recipe, contexts)?;
+        let file = engine::Recipe::File(recipe.recipe.clone());
+        buildkit.start_to_registry(
+            &context,
+            &file,
+            &given,
+            &recipe.repository,
+            targets,
+            &Platform::sandboxd(),
+        )
     }
 
     /// The inputs of a build of `recipe`. The `Library` holds the standard library's files that
@@ -468,20 +496,6 @@ pub(crate) fn check(
     )
 }
 
-pub(crate) trait Admission: engine::Admit {
-    /// Called when one image build finishes while others are still running.
-    fn ended(&mut self, engine: &Engine);
-    /// Called once all images are ready, including those found in the cache.
-    fn built(&mut self, engine: &Engine, tags: &Tags) -> Result<(), String>;
-}
-
-impl Admission for () {
-    fn ended(&mut self, _: &Engine) {}
-    fn built(&mut self, _: &Engine, _: &Tags) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// An engine tag for each image the task built or found in the cache.
 pub(crate) type Tags = BTreeMap<Image, String>;
 
@@ -497,57 +511,91 @@ pub(crate) struct TaskImages<'r> {
     sources: Sources,
 }
 
+pub(crate) enum BuildMode<'a> {
+    Docker {
+        engine: &'a Engine,
+        hold: &'a mut dyn engine::Hold,
+    },
+    BuildKit {
+        buildkit: &'a engine::BuildKit,
+        provider_targets: &'a placement::ByProvider<RegistryTarget>,
+    },
+}
+
 impl TaskImages<'_> {
     /// Keeps the role assignments made before the build. Fails if the built workflow's
     /// placement requirements changed.
     pub(crate) fn build(
         self,
         placed: placement::Placed,
-        engine: &Engine,
-        admission: &mut (dyn Admission + Send),
-    ) -> Result<Result<(placement::Placed, Sources), Problems>, String> {
+        mode: BuildMode<'_>,
+    ) -> Result<Result<(placement::Placed, Sources, Tags), Problems>, String> {
         let Self {
             root,
             plan,
             sources,
         } = self;
-        let mut builds = Builds::new(admission);
-        let workflow = match plan.build(jobs(), |ready| builds.step(&*root, engine, ready)) {
-            Ok(built) => built,
-            Err(problems) => return Ok(Err(problems)),
+        let mut builds = Builds::new();
+        let workflow = match mode {
+            BuildMode::Docker { engine, hold } => {
+                match plan.build(jobs(), |ready| {
+                    builds.step(
+                        ready
+                            .into_iter()
+                            .map(|(index, declared)| (index, declared, ())),
+                        |declared, ()| root.start(engine, declared, hold),
+                    )
+                }) {
+                    Ok(built) => built,
+                    Err(problems) => return Ok(Err(problems)),
+                }
+            }
+            BuildMode::BuildKit {
+                buildkit,
+                provider_targets,
+            } => {
+                let targeted = match resolve_targets(&placed, plan, provider_targets)? {
+                    Ok(targeted) => targeted,
+                    Err(problems) => return Ok(Err(problems)),
+                };
+                match targeted.build(jobs(), |ready| {
+                    builds.step(ready, |declared, target| {
+                        root.start_buildkit(buildkit, declared, &target.targets)
+                    })
+                }) {
+                    Ok(built) => built,
+                    Err(problems) => return Ok(Err(problems)),
+                }
+            }
         };
         let placed = placed.with_built_workflow(workflow)?;
-        builds.admission.built(engine, &builds.tags)?;
-        Ok(Ok((placed, sources)))
+        Ok(Ok((placed, sources, builds.tags)))
     }
 }
 
-struct Builds<'a> {
+struct Builds {
     building: Vec<((usize, String), Building)>,
     said: BTreeSet<String>,
-    admission: &'a mut (dyn Admission + Send),
     tags: Tags,
 }
 
-impl<'a> Builds<'a> {
-    fn new(admission: &'a mut (dyn Admission + Send)) -> Self {
+impl Builds {
+    fn new() -> Self {
         Self {
             building: Vec::new(),
             said: BTreeSet::new(),
-            admission,
             tags: Tags::new(),
         }
     }
 
-    fn step(
+    fn step<'d, T>(
         &mut self,
-        root: &Root,
-        engine: &Engine,
-        ready: Vec<(usize, Declared<'_, Built>)>,
+        ready: impl IntoIterator<Item = (usize, Declared<'d, Built>, T)>,
+        mut start: impl FnMut(&Declared<'d, Built>, T) -> Result<Started, String>,
     ) -> Vec<(usize, Result<Built, String>)> {
         let mut ended = Vec::new();
-        for (index, declared) in ready {
-            match root.start(engine, &declared, &mut *self.admission) {
+        for (index, declared, target) in ready {
+            match start(&declared, target) {
                 Ok(Started::Found(built)) => ended.push((index, Ok(built))),
                 Ok(Started::Building(started)) => {
                     let (repository, stage) = image(&declared);
@@ -568,20 +616,122 @@ impl<'a> Builds<'a> {
                 Ok(_) => say(format_args!("built an image in {image}")),
                 Err(_) => say(format_args!("the build of an image in {image} failed")),
             }
-            if !self.building.is_empty() {
-                self.admission.ended(engine);
-            }
             ended.push((index, built));
         }
-        for built in ended.iter().filter_map(|(_, built)| built.as_ref().ok()) {
-            self.tags
-                .insert(built.image().clone(), built.tag().to_owned());
+        for (_, result) in &ended {
+            if let Ok(built) = result {
+                self.tags
+                    .insert(built.image().clone(), built.tag().to_owned());
+            }
         }
         ended
     }
 }
 
-fn image<'d>(declared: &Declared<'d, Built>) -> (&'d str, String) {
+struct ResolvedTarget {
+    targets: RegistryTargets,
+    registries: BTreeMap<RegistryAddress, Registry>,
+    cached: Option<RegistryTarget>,
+}
+
+fn resolve_targets(
+    placed: &placement::Placed,
+    plan: Plan,
+    provider_targets: &placement::ByProvider<RegistryTarget>,
+) -> Result<Result<TargetedPlan<ResolvedTarget>, Problems>, String> {
+    let all_registries: BTreeMap<RegistryAddress, Registry> = provider_targets
+        .iter()
+        .map(|(_, t)| (t.registry.address().clone(), t.registry.clone()))
+        .collect();
+    let targeted = match plan.with_targets(|uses, downstream: &[&ResolvedTarget]| {
+        assign_image_target(placed, provider_targets, &all_registries, uses, downstream)
+    }) {
+        Ok(Ok(targeted)) => targeted,
+        Ok(Err(error)) => return Err(error),
+        Err(problems) => return Ok(Err(problems)),
+    };
+    let mut checked = BTreeSet::new();
+    for resolved in targeted.targets() {
+        if let Some(target) = &resolved.cached
+            && checked.insert((target.registry.address().clone(), target.repository.clone()))
+        {
+            target.registry.check_repository(&target.repository)?;
+        }
+    }
+    Ok(Ok(targeted))
+}
+
+fn assign_image_target(
+    placed: &placement::Placed,
+    provider_targets: &placement::ByProvider<RegistryTarget>,
+    all_registries: &BTreeMap<RegistryAddress, Registry>,
+    uses: &[ImageUse],
+    downstream: &[&ResolvedTarget],
+) -> Result<ResolvedTarget, String> {
+    let mut direct = Vec::new();
+    let mut registries = BTreeMap::new();
+    for image_use in uses {
+        if let ImageUse::Role(role_id) = image_use {
+            let target = provider_targets.get(&placed.placement(*role_id).provider);
+            direct.push(target.clone());
+            registries
+                .entry(target.registry.address().clone())
+                .or_insert_with(|| target.registry.clone());
+        }
+    }
+    for parent in downstream {
+        for (address, registry) in &parent.registries {
+            registries
+                .entry(address.clone())
+                .or_insert_with(|| registry.clone());
+        }
+    }
+    let mut iter = direct.into_iter();
+    if let Some(primary) = iter.next() {
+        return Ok(ResolvedTarget {
+            targets: RegistryTargets::new(primary, iter.collect())?,
+            registries,
+            cached: None,
+        });
+    }
+    let target = if registries.is_empty() {
+        pick_cache_target(
+            all_registries,
+            "an image referenced outside a role or companion",
+        )?
+    } else {
+        pick_cache_target(&registries, "a shared context image")?
+    };
+    Ok(ResolvedTarget {
+        targets: RegistryTargets::single(target.clone()),
+        registries,
+        cached: Some(target),
+    })
+}
+
+fn pick_cache_target(
+    registries: &BTreeMap<RegistryAddress, Registry>,
+    what: &str,
+) -> Result<RegistryTarget, String> {
+    if let Some(target) = registries.values().find_map(|registry| {
+        registry.cache().map(|cache| RegistryTarget {
+            registry: registry.clone(),
+            repository: cache.clone(),
+        })
+    }) {
+        return Ok(target);
+    }
+    let named = registries
+        .keys()
+        .next()
+        .map_or_else(|| "a configured registry".to_owned(), |a| format!("`{a}`"));
+    Err(format!(
+        "building {what} with `[buildkit]` requires a `cache` repository on registry {named}: set \
+         `cache = \"...\"` in its `[registries.<name>]` table"
+    ))
+}
+
+fn image<'d, B>(declared: &Declared<'d, B>) -> (&'d str, String) {
     let recipe = declared.recipe;
     let stage = recipe.target.iter().map(|stage| format!(", stage {stage}"));
     (&recipe.repository, stage.collect())

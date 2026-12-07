@@ -8,7 +8,7 @@ Dedicate a machine or VM to the team and keep other workloads off it. Root insid
 
 ## Set up
 
-Install Docker Engine with the Compose and Buildx plugins on a host with cgroup v2. The controller gives one build slot for every two CPUs, and each run reserves whole cores for its sandboxes. A job refuses to build above 85% disk use. So size the host for the builds and runs you want at once.
+Install Docker Engine with the Compose and Buildx plugins on a host with cgroup v2. Each run reserves whole cores for its sandboxes, so size the host for the builds and runs you want at once.
 
 Clone Pumpkin at the tag of the release to deploy, for example with `git clone --branch <tag> https://github.com/FrontierCS/Pumpkin.git`. From the checkout root, run `cd deploy/docker`. Run all Compose commands on this host from that directory.
 

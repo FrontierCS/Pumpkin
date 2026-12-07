@@ -8,7 +8,7 @@
 //! and, on EC2, the units that stop the controller when idle. It writes `sshd`'s settings, which
 //! admit only those keys for the user.
 //!
-//! The host's provisioner installs the OS, Docker and the other packages that jobs run. The
+//! The host's provisioner installs the OS, container builder, and other packages that jobs run. The
 //! install fails where it finds one missing, and names it.
 //!
 //! The install converges. It writes each file whole, and only where it differs. It says each
@@ -135,7 +135,7 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
     }
     members::copy(&target.settings())?;
     file::write(target)?;
-    user()?;
+    user(target)?;
     let exe = crate::workspace::exe("expected the `pumpkin-admin` to install")?;
     let bytes = fs::read(&exe).context(exe.display())?;
     wrote(Path::new(ADMIN), &bytes, 0o755)?;
@@ -249,20 +249,28 @@ fn searchable(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds `USER` with its UID, shell and Docker's group, gives it its home, and makes it linger.
-/// Skips each step that the user already has.
-fn user() -> Result<(), String> {
-    let docker = getent("group", DOCKER_GROUP)?.ok_or_else(|| {
-        format!(
-            "the group `{DOCKER_GROUP}` is missing: install Docker first, whose package makes it"
-        )
-    })?;
+/// Adds `USER` with its UID, shell, and Docker's group when `target` uses Docker, gives it its
+/// home, and makes it linger. Skips each step that the user already has.
+fn user(target: &Target) -> Result<(), String> {
+    let docker = match target {
+        Target::Docker { .. } => Some(getent("group", DOCKER_GROUP)?.ok_or_else(|| {
+            format!(
+                "the group `{DOCKER_GROUP}` is missing: install Docker first, whose package makes \
+                 it"
+            )
+        })?),
+        Target::Ec2 { .. } => None,
+    };
     let added = getent("passwd", USER)?.is_none();
     if added {
         let uid = format!("--uid={UID}");
-        let groups = format!("--groups={DOCKER_GROUP}");
         let shell = format!("--shell={SHELL}");
-        let args = ["--create-home", "--user-group", &uid, &shell, &groups, USER];
+        let groups = format!("--groups={DOCKER_GROUP}");
+        let mut args = vec!["--create-home", "--user-group", &uid, &shell];
+        if docker.is_some() {
+            args.push(&groups);
+        }
+        args.push(USER);
         ran("useradd", &args)?;
         say(format_args!("added the user {USER}"));
     }
@@ -287,13 +295,15 @@ fn user() -> Result<(), String> {
         say(format_args!("made {SHELL} the shell of {USER}"));
     }
     // name:password:GID:members, the members split by commas, as group(5) says.
-    let members = docker.split(':').nth(3).unwrap_or_default();
-    if !added && !members.split(',').any(|member| member == USER) {
-        ran(
-            "usermod",
-            &["--append", &format!("--groups={DOCKER_GROUP}"), USER],
-        )?;
-        say(format_args!("added {USER} to the group {DOCKER_GROUP}"));
+    if let Some(docker) = &docker {
+        let members = docker.split(':').nth(3).unwrap_or_default();
+        if !added && !members.split(',').any(|member| member == USER) {
+            ran(
+                "usermod",
+                &["--append", &format!("--groups={DOCKER_GROUP}"), USER],
+            )?;
+            say(format_args!("added {USER} to the group {DOCKER_GROUP}"));
+        }
     }
     // `useradd` leaves a home that already exists as it was, such as a new volume's mount point,
     // which is root's.
@@ -302,25 +312,31 @@ fn user() -> Result<(), String> {
         chown(home, Some(uid), Some(gid)).context(home.display())?;
         say(format_args!("gave {} to {USER}", home.display()));
     }
-    if let Some(engine) = crate::job::EngineMount::detect()? {
-        let scratch = engine.scratch();
-        fs::create_dir_all(&scratch).context(scratch.display())?;
-        let meta = fs::metadata(&scratch).context(scratch.display())?;
-        if meta.uid() != uid || meta.gid() != gid {
-            chown(&scratch, Some(uid), Some(gid)).context(scratch.display())?;
-            say(format_args!("gave {} to {USER}", scratch.display()));
-        }
-        if meta.permissions().mode() & 0o7777 != 0o700 {
-            fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700))
-                .context(scratch.display())?;
-            say(format_args!("made {} 0700", scratch.display()));
-        }
-    }
+    ensure_engine_scratch(uid, gid)?;
     // `loginctl enable-linger` makes this file, whose presence is the user's lingering.
     let linger = Path::new("/var/lib/systemd/linger").join(USER);
     if !linger.try_exists().context(linger.display())? {
         ran("loginctl", &["enable-linger", USER])?;
         say(format_args!("made {USER} linger"));
+    }
+    Ok(())
+}
+
+fn ensure_engine_scratch(uid: u32, gid: u32) -> Result<(), String> {
+    let Some(engine) = crate::job::EngineMount::detect()? else {
+        return Ok(());
+    };
+    let scratch = engine.scratch();
+    fs::create_dir_all(&scratch).context(scratch.display())?;
+    let meta = fs::metadata(&scratch).context(scratch.display())?;
+    if meta.uid() != uid || meta.gid() != gid {
+        chown(&scratch, Some(uid), Some(gid)).context(scratch.display())?;
+        say(format_args!("gave {} to {USER}", scratch.display()));
+    }
+    if meta.permissions().mode() & 0o7777 != 0o700 {
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700))
+            .context(scratch.display())?;
+        say(format_args!("made {} 0700", scratch.display()));
     }
     Ok(())
 }

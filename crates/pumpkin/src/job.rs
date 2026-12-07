@@ -11,7 +11,7 @@
 //!   no secret, and its unit's standard error and output, `log` and `out`;
 //! - the one workspace, `.pumpkin/`, that every tree's `.pumpkin` links to. It keeps each build's
 //!   install, `<sha256>/bin/`. The install's `pumpkin` is the build's `serve`, and each of the
-//!   build's jobs runs it. The workspace also keeps the runs' records and the build slots.
+//!   build's jobs runs it. The workspace also keeps the runs' records.
 //!
 //! What the client sent with a job (`SENT_CONFIG`, `SENT_MODAL` and the upstreams' key files) is
 //! in the job's directory below `$XDG_RUNTIME_DIR/pumpkin/`, a tmpfs that the job's unit removes
@@ -24,15 +24,14 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::net::Ipv4Addr;
-use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
-use std::{fs, io, thread};
+use std::time::SystemTime;
+use std::{fs, io};
 
 use engine::Engine;
-use engine::prune::{HIGH_PERCENT, Held, REFUSED_PERCENT};
+use engine::prune::{HIGH_PERCENT, Held};
 use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
@@ -41,8 +40,7 @@ use stdx::Context as _;
 use crate::cli::Exit;
 use crate::iam::JOB;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::workspace::{self, Workspace};
-use crate::{cli, config, say, star};
+use crate::{cli, config, say, workspace};
 
 mod boot;
 mod installs;
@@ -93,13 +91,9 @@ pub(crate) const SENT_MODAL: &str = "modal.toml";
 // no prune removes while the job runs.
 const HELD: &str = "held";
 
-// The file of a job's tmpfs directory that exists while the job holds a build slot, so may build
-// an image that no tag names yet, which no prune then removes.
-pub(crate) const BUILDING: &str = "building";
-
-// The file of a job's tmpfs directory that exists while the job waits for a build slot, so that
-// `ls` lists it as waiting.
-pub(crate) const WAITING: &str = "waiting";
+// The file of a job's tmpfs directory that exists while a Docker controller job builds, so it may
+// build an image that no tag names yet, which no prune then removes.
+const BUILDING: &str = "building";
 
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
@@ -132,8 +126,6 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     if let Err(error) = prune(&home, &path, &jobs) {
         say(format_args!("the prune at the job's start failed: {error}"));
     }
-    let task = (&run.entry, &run.args.0);
-    build_first(&id, &home, &path, &jobs, task, &controller)?;
     let run = cli::Run {
         config: Some(config),
         controller: Some(controller),
@@ -283,7 +275,7 @@ fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
 
 /// The directory of every job's directory in tmpfs, `jobs`, opened to be locked: a prune locks it
 /// while it reads what the jobs hold and removes the images they don't (`collect`), and a job
-/// shares the lock while it adds to what it holds (`Admission`), so that no image a job has held
+/// shares the lock while it adds to what it holds (`DockerHold`), so that no image a job has held
 /// before it looks it up is removed while the job runs.
 fn open_jobs(jobs: &Path) -> Result<File, String> {
     File::open(jobs).context(jobs.display())
@@ -541,11 +533,12 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     if !volumes.engine_disk()?.full() {
         return Ok(());
     }
-    collect(&volumes, &engine(config)?, jobs)
-}
-
-fn engine(config: &Path) -> Result<Engine, String> {
-    crate::configured_engine(config, crate::Reader::Follower)
+    let config::Config { execution, .. } = config::read(config)?;
+    let config::Execution::LocalDocker { docker, .. } = execution else {
+        return Ok(());
+    };
+    let engine = crate::docker_engine(docker.context, crate::Reader::Follower)?;
+    collect(&volumes, &engine, jobs)
 }
 
 /// When job `id` started, or `None` if its id says no time.
@@ -597,181 +590,68 @@ fn jobs_named(jobs: &Path) -> String {
     format!("locking {} failed", jobs.display())
 }
 
-/// Builds under the controller's slot limit so the driver can reuse the images by tag.
-fn build_first(
-    id: &RunTag,
-    home: &Path,
-    config: &Path,
-    jobs: &Path,
-    task: (&star::Entry, &lang::Args),
-    controller: &crate::controller::Name,
-) -> Result<(), String> {
-    let (entry, args) = task;
-    let mut admission = Admission {
-        id,
-        controller,
-        volumes: Volumes::discover(home)?,
-        jobs,
-        slots: Workspace::find()?.slots(),
-        slot: None,
-    };
-    let built = star::checked(entry, args, |task| {
-        crate::run::build_for_controller(task, config, controller, &mut admission)
-    })?;
-    built.map_err(|problems| crate::task_problems(entry, &problems))
+/// Holds a Docker controller job's tags and built image IDs so local image pruning spares them.
+pub(crate) struct DockerHold {
+    jobs: PathBuf,
+    sent: PathBuf,
+    building: PathBuf,
 }
 
-/// A job shares one slot across all its builds. A job with only cache hits needs no slot.
-struct Admission<'j> {
-    id: &'j RunTag,
-    /// Use the client's name for the controller in commands the client can run.
-    controller: &'j crate::controller::Name,
-    volumes: Volumes,
-    jobs: &'j Path,
-    slots: PathBuf,
-    slot: Option<Slot>,
-}
-
-impl Admission<'_> {
-    fn sent(&self) -> PathBuf {
-        self.jobs.join(self.id.as_str())
+impl DockerHold {
+    pub(crate) fn start(id: &RunTag) -> Result<Self, String> {
+        let jobs = jobs()?;
+        let sent = jobs.join(id.as_str());
+        let building = sent.join(BUILDING);
+        File::create(&building).context(building.display())?;
+        Ok(Self {
+            jobs,
+            sent,
+            building,
+        })
     }
 
-    /// Prunes the images and the build cache of `engine`, once the engine volume is full, saying
-    /// why the prune failed, if it did, as the build goes on.
-    fn prune(&self, engine: &Engine) {
-        self.volumes.sweep_scratch();
-        let pruned = self.volumes.engine_disk().and_then(|disk| {
-            if disk.full() {
-                collect(&self.volumes, engine, self.jobs)
-            } else {
-                Ok(())
-            }
-        });
-        if let Err(error) = pruned {
-            say(format_args!("the prune failed: {error}"));
-        }
+    pub(crate) fn hold_images<'a>(
+        &self,
+        images: impl Iterator<Item = &'a Image>,
+    ) -> Result<(), String> {
+        self.held(images.map(Image::as_str))
     }
 
     /// Holds each of `named`, an image's tag or ID, in the job's `HELD`, sharing the jobs'
     /// directory's lock, so that no prune picks it as it holds the lock.
     fn held<'n>(&self, named: impl Iterator<Item = &'n str>) -> Result<(), String> {
-        let jobs = open_jobs(self.jobs)?;
-        jobs.lock_shared().context(jobs_named(self.jobs))?;
-        let path = self.sent().join(HELD);
-        // As private as what the client sent beside it.
-        let held = (OpenOptions::new().append(true).create(true))
-            .mode(0o600)
-            .open(&path);
         let mut lines = String::new();
         for named in named {
             lines.push_str(named);
             lines.push('\n');
         }
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let jobs = open_jobs(&self.jobs)?;
+        jobs.lock_shared().context(jobs_named(&self.jobs))?;
+        let path = self.sent.join(HELD);
+        // As private as what the client sent beside it.
+        let held = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&path);
         let written = held.and_then(|mut held| held.write_all(lines.as_bytes()));
         written.context(path.display())
     }
 }
 
-impl engine::Admit for Admission<'_> {
+impl engine::Hold for DockerHold {
     fn hold(&mut self, tag: &str) -> Result<(), String> {
         self.held([tag].into_iter())
     }
-
-    fn admit(&mut self, engine: &Engine) -> Result<(), String> {
-        if self.slot.is_none() {
-            self.slot = Some(take_slot(&self.slots, self.id, &self.sent())?);
-        }
-        self.prune(engine);
-        let disk = self.volumes.engine_disk()?;
-        if disk.refused() {
-            let used = disk.used_percent();
-            let (which, uncopied) = match &self.volumes {
-                Volumes::Split { .. } => ("engine volume", String::new()),
-                Volumes::Shared { home } => (
-                    "volume",
-                    records::uncopied(home, self.jobs, self.controller),
-                ),
-            };
-            return Err(format!(
-                "the controller's {which} is {used}% used, past the {REFUSED_PERCENT}% at which a \
-                 build is refused, though the prune has removed what no job holds: free space \
-                 there, or let the jobs that run end, then run the task again{uncopied}"
-            ));
-        }
-        Ok(())
-    }
 }
 
-impl star::Admission for Admission<'_> {
-    fn ended(&mut self, engine: &Engine) {
-        self.prune(engine);
-    }
-
-    fn built(&mut self, engine: &Engine, tags: &star::Tags) -> Result<(), String> {
-        // Hold images by ID until the job ends. Another build can move a tag before the run
-        // publishes the image.
-        self.held(tags.keys().map(Image::as_str))?;
-        // Release the slot first so the next job can build while this one prunes.
-        if self.slot.take().is_some() {
-            self.prune(engine);
-        }
-        Ok(())
-    }
-}
-
-/// A build slot that a job holds, until it is dropped, with the job's `BUILDING`, which goes with
-/// it.
-struct Slot {
-    _locked: File,
-    building: PathBuf,
-}
-
-impl Drop for Slot {
+impl Drop for DockerHold {
     fn drop(&mut self) {
-        // One left by a failure here goes with the job's directory as the job ends; until then, it
-        // only spares untagged images, which no job may need.
         let _ = fs::remove_file(&self.building);
     }
-}
-
-/// Takes one of the controller's build slots, files of `dir`, as many as `slots_count` gives, as
-/// `stdx::slots::take` says, named by job `id`: while each is held, it says which jobs hold them,
-/// with `WAITING` beside `sent`, then how long it waited; then it marks `BUILDING` beside `sent`.
-fn take_slot(dir: &Path, id: &RunTag, sent: &Path) -> Result<Slot, String> {
-    let count = slots_count();
-    let marked = sent.join(WAITING);
-    let mut waiting = None;
-    let slot = stdx::slots::take(dir, count, id.as_str(), &|| false, |holders| {
-        waiting = Some(Instant::now());
-        File::create(&marked).context(marked.display())?;
-        say(format_args!(
-            "waiting for a build slot: all {count} held, by jobs {}",
-            holders.join(", ")
-        ));
-        Ok(())
-    })
-    .map_err(|error| error.to_string())?;
-    if let Some(since) = waiting {
-        fs::remove_file(&marked).context(marked.display())?;
-        let waited = since.elapsed().as_secs();
-        say(format_args!("took a build slot after waiting {waited} s"));
-    }
-    let building = sent.join(BUILDING);
-    File::create(&building).context(building.display())?;
-    Ok(Slot {
-        _locked: slot,
-        building,
-    })
-}
-
-/// How many jobs build at once (`take_slot`): one for every two CPUs that this process may run on,
-/// and one at least.
-// Not one for each: a build runs its recipe's independent stages at once, and a step may itself
-// use every CPU; and every build's cache takes from the one volume.
-fn slots_count() -> NonZeroUsize {
-    let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    NonZeroUsize::new(cpus / 2).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// The id of the newest job whose IR names each image that an IR names. A job's IR is its run's

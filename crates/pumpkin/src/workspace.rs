@@ -68,16 +68,16 @@ impl Workspace {
         made.context(tmp.display())
     }
 
-    pub(crate) fn slots(&self) -> PathBuf {
-        self.0.join("slots")
-    }
-
     pub(crate) fn controller(&self) -> PathBuf {
         self.0.join("controller")
     }
 
     pub(crate) fn docker(&self) -> PathBuf {
         self.0.join("docker")
+    }
+
+    pub(crate) fn buildkit(&self) -> PathBuf {
+        self.0.join("buildkit")
     }
 
     pub(crate) fn docker_assets(&self) -> PathBuf {

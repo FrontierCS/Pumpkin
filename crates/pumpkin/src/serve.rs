@@ -28,7 +28,7 @@ use schema::frame;
 use stdx::Context as _;
 
 use crate::cli::Exit;
-use crate::job::{BUILDING, JOBS, WAITING};
+use crate::job::JOBS;
 use crate::link::copy::CopiedRequest;
 use crate::link::{
     self, Ask, Health, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest, Listed, Owner,
@@ -332,9 +332,8 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
 }
 
 /// Adds to `listing` each job in `home`'s `JOBS` whose id starts with one of `prefixes`, or each
-/// with none, that `listing` doesn't hold as a run or as older: `waiting` for a build slot,
-/// `building`, or `unstarted` once its unit has ended, but only named as older if its log is
-/// from before `since`.
+/// with none, that `listing` doesn't hold as a run or as older: `building`, or `unstarted` once
+/// its unit has ended, but only named as older if its log is from before `since`.
 fn unstarted(
     home: &Path,
     prefixes: &[String],
@@ -381,16 +380,12 @@ pub(crate) fn job_ids(jobs: &Path) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// Job `id`, whose run has no record, as `ls` lists it: `waiting` for a build slot, `building`,
-/// or `unstarted` once its unit has ended.
+/// Job `id`, whose run has no record, as `ls` lists it: `building`, or `unstarted` once its unit
+/// has ended.
 pub(crate) fn job_listed(id: &str) -> Result<progress::Listed, String> {
     let tmpfs = crate::job::jobs()?.join(id);
-    if let Some(waiting_since) = modified(&tmpfs.join(WAITING))? {
-        return Ok(progress::Listed::Waiting { waiting_since });
-    }
     if is_dir(&tmpfs)? {
-        let held_since = modified(&tmpfs.join(BUILDING))?;
-        return Ok(progress::Listed::Building { held_since });
+        return Ok(progress::Listed::Building);
     }
     Ok(progress::Listed::Unstarted)
 }

@@ -33,14 +33,3 @@ pub fn removed(records: &[Record], now: SystemTime) -> Vec<(&str, SystemTime)> {
         .filter(|&(_, copied)| crate::past(copied, KEPT, now))
         .collect()
 }
-
-/// The records in `records` that their members haven't copied, by their runs' ids.
-///
-/// Each is there, its job no longer runs, and its member hasn't copied it, so no prune removes it.
-/// They come in the order of `records`.
-pub fn uncopied(records: &[Record]) -> Vec<&str> {
-    (records.iter())
-        .filter(|record| record.recorded && !record.running && record.copied.is_none())
-        .map(|record| record.id.as_str())
-        .collect()
-}

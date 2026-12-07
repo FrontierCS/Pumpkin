@@ -20,11 +20,11 @@ use super::{
 use crate::MANIFEST_TYPES;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: usize = 4;
 const MAX_ERROR_BODY: u64 = 64 * 1024;
 // OCI Distribution Spec recommends registries support manifests up to at least 4 MiB.
-const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const PROBE_DIGEST: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -46,13 +46,13 @@ const SYSTEM_CA_BUNDLES: &[&str] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scheme {
+pub(super) enum Scheme {
     Https,
     Http,
 }
 
 impl Scheme {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Https => "https",
             Self::Http => "http",
@@ -119,6 +119,14 @@ impl Registry {
 
     pub fn cache(&self) -> Option<&RepositoryName> {
         self.config.cache.as_ref()
+    }
+
+    pub(crate) fn is_plain_http(&self) -> bool {
+        self.scheme == Scheme::Http
+    }
+
+    pub(super) fn scheme(&self) -> Scheme {
+        self.scheme
     }
 
     pub fn reference(&self, repository: &RepositoryName, image: &Image) -> String {
@@ -298,7 +306,11 @@ impl Registry {
         }
     }
 
-    fn parse_digest_header(&self, value: &HeaderValue, qualified: &str) -> Result<Image, String> {
+    pub(super) fn parse_digest_header(
+        &self,
+        value: &HeaderValue,
+        qualified: &str,
+    ) -> Result<Image, String> {
         let digest = value.to_str().map_err(|_| {
             format!(
                 "registry `{}` returned a non-UTF-8 `Docker-Content-Digest` header for \
@@ -322,8 +334,19 @@ impl Registry {
         by: Deadline,
     ) -> Result<(Response<ureq::Body>, Option<String>), String> {
         let accept = ACCEPT_MANIFESTS.join(", ");
+        self.oci_request(method, url, &accept, prefetched_login, by)
+    }
+
+    pub(super) fn oci_request(
+        &self,
+        method: Method<'_>,
+        url: &str,
+        accept: &str,
+        prefetched_login: Option<&Login>,
+        by: Deadline,
+    ) -> Result<(Response<ureq::Body>, Option<String>), String> {
         let target = format!("registry `{}`", self.config.address);
-        let response = self.send_with_retry(method, url, &accept, None, &target, by)?;
+        let response = self.send_with_retry(method, url, accept, None, &target, by)?;
         if response.status().as_u16() != 401 {
             return Ok((response, None));
         }
@@ -378,7 +401,7 @@ impl Registry {
             }
         };
         let response =
-            self.send_with_retry(method, url, &accept, Some(&auth_header), &target, by)?;
+            self.send_with_retry(method, url, accept, Some(&auth_header), &target, by)?;
         Ok((response, Some(auth_header)))
     }
 
@@ -444,7 +467,7 @@ impl Registry {
         }
     }
 
-    fn send_with_retry(
+    pub(super) fn send_with_retry(
         &self,
         method: Method<'_>,
         url: &str,
@@ -540,7 +563,7 @@ impl Registry {
 }
 
 #[derive(Clone, Copy)]
-enum Method<'a> {
+pub(super) enum Method<'a> {
     Head,
     Get,
     PostForm(&'a str),

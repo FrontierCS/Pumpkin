@@ -20,7 +20,7 @@ struct HelperOutput {
     secret: String,
 }
 
-/// Server URL key expected by Docker credential helpers and `DOCKER_AUTH_CONFIG`.
+/// Server URL key expected by Docker credential helpers and `config.json`.
 ///
 /// Matches `buildkit`'s `authprovider.go` and `docker-cli`'s `configfile/file.go`: Docker Hub's
 /// v2 host (`registry-1.docker.io`) maps to `https://index.docker.io/v1/`, and every other registry
