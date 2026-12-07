@@ -1,6 +1,6 @@
 //! AWS's command line, `aws`, as Pumpkin's providers run it ([`Cli`]), with ECR's repositories
-//! on it, the IAM roles that providers name in their settings ([`RoleArn`]), and SSM's parameters
-//! ([`ParameterArn`]).
+//! on it, the IAM roles that providers name in their settings ([`RoleArn`]), SSM's parameters
+//! ([`ParameterArn`]), and EC2's instance metadata ([`imds`]).
 //!
 //! `Cli` runs only a declared [`Call`], which states what IAM must allow of it. So a principal's
 //! policy is what its code's calls state ([`iam::policy`]).
@@ -25,6 +25,7 @@ use stdx::{Context as _, Deadline, WaitError};
 use crate::iam::{Call, Ecr};
 
 pub mod iam;
+pub mod imds;
 mod problem;
 
 // Every command a provider runs is one AWS answers at once, in one page. Throttled, `aws` tries

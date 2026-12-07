@@ -28,7 +28,7 @@ use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 use std::{fs, io, thread};
 
 use engine::Engine;
@@ -37,7 +37,6 @@ use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 use crate::cli::Exit;
 use crate::iam::JOB;
@@ -102,14 +101,6 @@ pub(crate) const BUILDING: &str = "building";
 // `ls` lists it as waiting.
 pub(crate) const WAITING: &str = "waiting";
 
-// The instance metadata service, as its version 2, `IMDSv2`, serves it, which only the instance
-// itself reaches.
-const IMDS: &str = "http://169.254.169.254/latest";
-
-// How long `curl` may take to answer from the instance metadata service, which is the instance's
-// own.
-const IMDS_SECONDS: u64 = 10;
-
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = job;
@@ -122,8 +113,8 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     fs::create_dir_all(&dir).context(dir.display())?;
     // Record that the unit ran even if its start receipt could not be written.
     point(&dir.join(OWN), &dir.join(format!(".{OWN}")))?;
-    let settings = crate::host::target()?.settings();
-    let (assembled, controller) = assemble(&settings, &sent)?;
+    let target = crate::host::target()?;
+    let (assembled, controller) = assemble(&target, &sent)?;
     let path = dir.join("pumpkin.toml");
     fs::write(&path, assembled).context(path.display())?;
     let Some(config) = path.to_str().map(str::to_owned) else {
@@ -311,14 +302,18 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
     fs::rename(staged, link).context(link.display())
 }
 
-/// A job's configuration, as TOML. It holds the controller's settings, read from `settings`, as
+/// A job's configuration, as TOML. It holds the controller's settings, read from `target`, as
 /// [`configuration`] makes them one, with the gateway at the controller's private IPv4 address if
 /// they name an EC2 provider. It holds each Modal provider as the client sent it, with
 /// `dials_from` at the controller's public IPv4 address, and `config`, the client's Modal file in
 /// `sent`, if any. It holds the client's `[upstreams]`, each `key_file` its file in `sent`.
 ///
 /// Fails if the settings drain.
-fn assemble(settings: &Source, sent: &Path) -> Result<(String, crate::controller::Name), String> {
+fn assemble(
+    target: &crate::host::Target,
+    sent: &Path,
+) -> Result<(String, crate::controller::Name), String> {
+    let settings = target.settings();
     let value = settings.read(&JOB.settings)?;
     let named = format!("the controller's settings, {settings},");
     let mut tables = settings::tables(&value, &named)?;
@@ -329,10 +324,10 @@ fn assemble(settings: &Source, sent: &Path) -> Result<(String, crate::controller
     if draining {
         return Err(settings::drained(&named));
     }
-    // Only an EC2 instance has its metadata service, so a controller elsewhere, whose settings
-    // name no EC2 provider, and whose client sends no Modal provider, asks for no address.
+    // Ask for an address only when the job needs one, so a Docker controller runs local jobs
+    // without IMDS.
     let private = names_kind(&tables, "ec2")
-        .then(|| address("local-ipv4"))
+        .then(|| target.local_ipv4())
         .transpose()?;
     let config = sent.join(SENT_CONFIG);
     let text = match fs::read_to_string(&config) {
@@ -361,7 +356,7 @@ fn assemble(settings: &Source, sent: &Path) -> Result<(String, crate::controller
         .context(modal_config.display())?
         .then(|| modal_config.to_string_lossy().into_owned());
     if let Some(modal) = &mut modal {
-        let public = address("public-ipv4")?;
+        let public = target.public_ipv4()?;
         modal.insert("dials_from".to_owned(), public.to_string().into());
         if let Some(config) = modal_config {
             modal.insert("config".to_owned(), config.into());
@@ -454,54 +449,6 @@ fn take_modal(
 pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
     let providers = tables.get("providers").and_then(toml::Value::as_table);
     (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
-}
-
-/// This instance's IPv4 address `item`, `local-ipv4` or `public-ipv4`, as its metadata service
-/// serves it under an `IMDSv2` token, through `curl`.
-fn address(item: &str) -> Result<Ipv4Addr, String> {
-    // Long enough for the read that follows.
-    let ttl = "X-aws-ec2-metadata-token-ttl-seconds: 60";
-    let token = curl(&[
-        "--request",
-        "PUT",
-        "--header",
-        ttl,
-        &format!("{IMDS}/api/token"),
-    ])?;
-    let token = format!("X-aws-ec2-metadata-token: {token}");
-    let address = curl(&["--header", &token, &format!("{IMDS}/meta-data/{item}")])?;
-    address.parse().map_err(|_| {
-        format!(
-            "the instance metadata's `{item}` is `{}`, which is no IPv4 address: expected the \
-             controller's, as its subnet gives it",
-            address.escape_debug()
-        )
-    })
-}
-
-fn curl(args: &[&str]) -> Result<String, String> {
-    // Only `PATH`, so that no proxy variable sends it elsewhere.
-    let mut curl = stdx::process::command("curl", Environment::Only(&["PATH"]));
-    curl.args([
-        "--disable",
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--max-time",
-        &IMDS_SECONDS.to_string(),
-    ]);
-    curl.args(args);
-    let shown = format!("curl {}", args.last().copied().unwrap_or_default());
-    let timeout = Duration::from_secs(2 * IMDS_SECONDS);
-    let how = Run::new(Bound::Within(timeout), Echo::Silent).named(&shown);
-    let printed = stdx::process::run(&mut curl, how).map_err(|failure| match failure {
-        Failure::Unstarted { .. } | Failure::Unwatched { .. } => failure.to_string(),
-        Failure::Unended { .. } | Failure::Exited { .. } => format!(
-            "{}: expected the instance metadata service to answer, as on an EC2 instance",
-            failure.unadvised()
-        ),
-    })?;
-    Ok(String::from_utf8_lossy(&printed.stdout).trim().to_owned())
 }
 
 /// The ids below `dir`, each a job's or a tree's, by name, which sort as their starts do: the names

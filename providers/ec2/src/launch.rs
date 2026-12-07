@@ -8,12 +8,12 @@ use std::time::Duration;
 use std::{fmt, process, thread};
 
 use aws::Bound;
+use ec2_boot::{Start, boot_lines};
 use engine::confinement;
 use jiff::Timestamp;
 use provider::{
     Admits, Console, Create, Created, Listed, Role, RunTag, SandboxId, Sweep, Undeleted, UnixTime,
 };
-use schema::ec2_boot::{Start, boot_lines};
 use schema::ir::Name;
 use serde::Deserialize;
 use serde_json::{Value, json};

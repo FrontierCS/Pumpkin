@@ -134,7 +134,8 @@ fn envelope(settings: &mut toml::Table, named: &str) -> Result<Version, String> 
     let Some(value) = settings.remove("envelope") else {
         return Err(format!(
             "{named} name no `envelope`, where this release takes {major}.x from {OLDEST}: the \
-             controller's admin applies this release's deploy/aws, which writes it"
+             controller's admin updates the controller's deployment to this release, which writes \
+             it"
         ));
     };
     let version = value.as_str().and_then(parse).ok_or_else(|| {
@@ -158,8 +159,8 @@ fn envelope(settings: &mut toml::Table, named: &str) -> Result<Version, String> 
     if OLDEST.later(version) {
         return Err(format!(
             "{named} are of envelope {version}, older than this release takes, {major}.x from \
-             {OLDEST}: the controller's admin applies this release's deploy/aws, which writes \
-             {NEWEST}"
+             {OLDEST}: the controller's admin updates the controller's deployment to this \
+             release, which writes {NEWEST}"
         ));
     }
     Ok(version)

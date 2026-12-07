@@ -134,6 +134,7 @@ dependencies = [
  "serde",
  "serde_json",
  "stdx",
+ "ureq",
 ]
 
 [[package]]
@@ -341,6 +342,7 @@ version = "0.0.0"
 dependencies = [
  "aws",
  "base64",
+ "ec2-boot",
  "engine",
  "expect-test",
  "jiff",
@@ -359,6 +361,7 @@ version = "0.0.0"
 dependencies = [
  "expect-test",
  "schema",
+ "serde",
  "serde_json",
  "stdx",
  "test-support",

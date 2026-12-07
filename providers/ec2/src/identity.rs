@@ -28,9 +28,9 @@ use std::net::IpAddr;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 pub(crate) use certificates::IDENTITY_CERTIFICATES;
+use ec2_boot::Identity;
 use provider::Admits;
 use ring::signature::{RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, UnparsedPublicKey};
-use schema::ec2_boot::Identity;
 use schema::sandbox::Attestation;
 use serde::Deserialize;
 
