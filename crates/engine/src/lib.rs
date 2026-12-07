@@ -27,10 +27,14 @@ use stdx::terminal::{self, Text};
 
 mod build;
 pub mod prune;
+pub mod registry;
 mod sandboxd;
 
 pub use build::{
     Admit, BuildContext, Building, Built, Recipe, Started, finish, mounted, sweep_dir,
+};
+pub use registry::{
+    CredentialHelper, ManifestRef, Registry, RegistryAddress, RegistryConfig, RepositoryName, Tag,
 };
 
 // How long a `docker` command that is neither a create's nor a removal may run before it is

@@ -27,6 +27,7 @@ use stdx::process::Environment;
 use test_support::{BUSYBOX, TestDir, docker};
 
 mod prune;
+mod registry;
 
 struct Fixture {
     dir: TestDir,
