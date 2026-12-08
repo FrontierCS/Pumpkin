@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use rustix::process::Signal;
 use schema::ir::AbsolutePath;
 use stdx::Deadline;
 
@@ -18,7 +19,6 @@ use crate::spec::{ContainerSpec, build_oci_spec_json};
 use crate::transport::{CALL_TIMEOUT, GrpcCode, Session, format_status};
 use crate::{Mount, RUNTIME, SNAPSHOTTER};
 
-const SIGKILL: u32 = 9;
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 // Writable overlayfs snapshot deletion can take minutes on large layers.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
@@ -408,7 +408,7 @@ fn kill_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<
         &KillRequest {
             container_id: id.to_owned(),
             exec_id: String::new(),
-            signal: SIGKILL,
+            signal: Signal::KILL.as_raw().cast_unsigned(),
             all: true,
         },
         deadline,

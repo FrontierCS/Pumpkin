@@ -124,8 +124,10 @@ impl GrpcError {
             Self::Transport(_) => None,
         }
     }
+}
 
-    fn from_h2(error: H2Error) -> Self {
+impl From<H2Error> for GrpcError {
+    fn from(error: H2Error) -> Self {
         match error {
             H2Error::TimedOut => Self::Status(GrpcStatus {
                 code: GrpcCode::DeadlineExceeded,
@@ -206,18 +208,17 @@ impl<'a> Session<'a> {
         let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
         let mut message: Option<Vec<u8>> = None;
         while !state.ended {
-            self.conn
-                .next_event_with(deadline, GrpcError::from_h2, |event| {
-                    state.feed_event_with(stream_id, event, |raw| {
-                        if message.is_some() {
-                            return Err(GrpcError::Transport(format!(
-                                "unary gRPC call `{path}` returned more than 1 message"
-                            )));
-                        }
-                        message = Some(raw.to_vec());
-                        Ok(())
-                    })
-                })?;
+            self.conn.next_event_with(deadline, |event| {
+                state.feed_event_with(stream_id, event, |raw| {
+                    if message.is_some() {
+                        return Err(GrpcError::Transport(format!(
+                            "unary gRPC call `{path}` returned more than 1 message"
+                        )));
+                    }
+                    message = Some(raw.to_vec());
+                    Ok(())
+                })
+            })?;
         }
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
@@ -252,26 +253,25 @@ impl<'a> Session<'a> {
         let mut responses = Vec::new();
         let mut total_bytes = 0_usize;
         while !state.ended {
-            self.conn
-                .next_event_with(deadline, GrpcError::from_h2, |event| {
-                    state.feed_event_with(stream_id, event, |raw| {
-                        // Count the 5-byte gRPC frame prefix so empty messages cannot grow
-                        // `responses` without bound.
-                        total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
-                        if total_bytes > limit {
-                            return Err(GrpcError::Transport(format!(
-                                "server-streaming response for `{path}` exceeded {limit}-byte cap"
-                            )));
-                        }
-                        let msg = Resp::decode(raw).map_err(|err| {
-                            GrpcError::Transport(format!(
-                                "decoding streamed response for `{path}` failed: {err}"
-                            ))
-                        })?;
-                        responses.push(msg);
-                        Ok(())
-                    })
-                })?;
+            self.conn.next_event_with(deadline, |event| {
+                state.feed_event_with(stream_id, event, |raw| {
+                    // Count the 5-byte gRPC frame prefix so empty messages cannot grow
+                    // `responses` without bound.
+                    total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
+                    if total_bytes > limit {
+                        return Err(GrpcError::Transport(format!(
+                            "server-streaming response for `{path}` exceeded {limit}-byte cap"
+                        )));
+                    }
+                    let msg = Resp::decode(raw).map_err(|err| {
+                        GrpcError::Transport(format!(
+                            "decoding streamed response for `{path}` failed: {err}"
+                        ))
+                    })?;
+                    responses.push(msg);
+                    Ok(())
+                })
+            })?;
         }
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
@@ -317,9 +317,7 @@ impl GrpcStream {
         let mut conn = connect_conn(socket, deadline)?;
         let remaining = remaining_timeout(deadline)?;
         let header_block = hpack::encode_request_headers(path, namespace, remaining);
-        let stream_id = conn
-            .open_stream(&header_block, deadline)
-            .map_err(GrpcError::from_h2)?;
+        let stream_id = conn.open_stream(&header_block, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
 
@@ -346,8 +344,8 @@ impl GrpcStream {
     ) -> Result<(), GrpcError> {
         let framed = encode_grpc_message(message)?;
         self.conn
-            .send_data(self.stream_id, &framed, false, deadline)
-            .map_err(GrpcError::from_h2)
+            .send_data(self.stream_id, &framed, false, deadline)?;
+        Ok(())
     }
 
     pub(crate) fn read_message<M: Message + Default>(
@@ -368,13 +366,12 @@ impl GrpcStream {
             let stream_id = self.stream_id;
             let state = &mut self.state;
             let queued = &mut self.queued_messages;
-            self.conn
-                .next_event_with(deadline, GrpcError::from_h2, |event| {
-                    state.feed_event_with(stream_id, event, |raw| {
-                        queued.push_back(raw.to_vec());
-                        Ok(())
-                    })
-                })?;
+            self.conn.next_event_with(deadline, |event| {
+                state.feed_event_with(stream_id, event, |raw| {
+                    queued.push_back(raw.to_vec());
+                    Ok(())
+                })
+            })?;
         }
     }
 
@@ -383,14 +380,12 @@ impl GrpcStream {
         let stream_id = self.stream_id;
         let state = &mut self.state;
         while !state.ended {
-            let got =
-                self.conn
-                    .poll_buffered_event_with(deadline, GrpcError::from_h2, |event| {
-                        state.feed_event_with(stream_id, event, |raw| {
-                            messages.push(raw.to_vec());
-                            Ok(())
-                        })
-                    })?;
+            let got = self.conn.poll_buffered_event_with(deadline, |event| {
+                state.feed_event_with(stream_id, event, |raw| {
+                    messages.push(raw.to_vec());
+                    Ok(())
+                })
+            })?;
             if !got {
                 break;
             }
@@ -401,7 +396,7 @@ impl GrpcStream {
 
     pub(crate) fn pump_readable(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
         let _ = remaining_timeout(deadline)?;
-        let progress = self.conn.try_fill_read_buf().map_err(GrpcError::from_h2)?;
+        let progress = self.conn.try_fill_read_buf()?;
         let pump = self.drain_buffered(deadline)?;
         if progress == ReadProgress::Eof && pump.ended.is_none() {
             return Err(GrpcError::Transport(
@@ -422,11 +417,8 @@ fn send_unary_request<Req: Message>(
     let remaining = remaining_timeout(deadline)?;
     let header_block = hpack::encode_request_headers(path, namespace, remaining);
     let framed = encode_grpc_message(payload)?;
-    let stream_id = conn
-        .open_stream(&header_block, deadline)
-        .map_err(GrpcError::from_h2)?;
-    conn.send_data(stream_id, &framed, true, deadline)
-        .map_err(GrpcError::from_h2)?;
+    let stream_id = conn.open_stream(&header_block, deadline)?;
+    conn.send_data(stream_id, &framed, true, deadline)?;
     Ok(stream_id)
 }
 

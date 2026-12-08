@@ -1159,3 +1159,76 @@ fn pull_image_two_socket_poll_with_auth_and_errors() {
     );
     assert!(output.is_ok(), "subprocess failed: {output:?}");
 }
+
+#[test]
+fn get_image_normalizes_and_validates_working_dir() {
+    let cases = [
+        ("", Some("/")),
+        ("///", Some("/")),
+        ("/app/", Some("/app")),
+        ("/app//sub/./work/", Some("/app/sub/work")),
+        ("relative/dir", None),
+        ("/app/../etc", None),
+    ];
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("workdir.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+
+    let server_cases: Vec<String> = cases.iter().map(|&(wd, _)| wd.to_owned()).collect();
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "config": { "digest": "sha256:cfg", "size": 64 },
+            "layers": [{ "digest": "sha256:layer1", "size": 1024 }]
+        }))
+        .unwrap();
+        for wd in server_cases {
+            let config = serde_json::to_vec(&serde_json::json!({
+                "os": "linux",
+                "architecture": "amd64",
+                "rootfs": { "diff_ids": ["sha256:diff1"] },
+                "config": { "WorkingDir": wd }
+            }))
+            .unwrap();
+            let mut conn = accept_h2(&listener);
+            let sid = read_unary_request(&mut conn).unwrap();
+            send_unary_ok(
+                &mut conn,
+                sid,
+                &GetImageResponse {
+                    image: Some(Image {
+                        name: "example.invalid/wd:v1".to_owned(),
+                        labels: BTreeMap::new(),
+                        target: Some(Descriptor {
+                            media_type: MANIFEST_MEDIA_TYPES[0].to_owned(),
+                            digest: "sha256:man".to_owned(),
+                            size: i64::try_from(manifest.len()).unwrap(),
+                            annotations: BTreeMap::new(),
+                        }),
+                        created_at: None,
+                        updated_at: None,
+                    }),
+                },
+            )
+            .unwrap();
+            let sid_m = read_unary_request(&mut conn).unwrap();
+            let _ = send_chunked_content(&mut conn, sid_m, &manifest, false);
+            let sid_c = read_unary_request(&mut conn).unwrap();
+            let _ = send_chunked_content(&mut conn, sid_c, &config, false);
+        }
+    });
+
+    let client = Client::connect(&socket, "ns-wd").unwrap();
+    for (raw, expected) in cases {
+        let got = client.get_image("example.invalid/wd:v1");
+        if let Some(norm) = expected {
+            let info = got.unwrap().unwrap();
+            assert_eq!(info.working_dir.as_str(), norm, "for raw `{raw}`");
+        } else {
+            let err = got.unwrap_err();
+            assert!(err.contains("WorkingDir"), "for raw `{raw}`, got: {err}");
+        }
+    }
+    server.join().unwrap();
+}

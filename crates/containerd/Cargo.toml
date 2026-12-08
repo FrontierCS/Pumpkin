@@ -13,7 +13,7 @@ doctest = false
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 prost.workspace = true
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

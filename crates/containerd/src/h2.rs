@@ -368,21 +368,19 @@ impl H2Conn {
         }
     }
 
-    pub(crate) fn next_event_with<E>(
+    pub(crate) fn next_event_with<E: From<H2Error>>(
         &mut self,
         deadline: Deadline,
-        map_h2: impl Fn(H2Error) -> E,
         mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
     ) -> Result<(), E> {
         loop {
-            if self.poll_buffered_event_with(deadline, &map_h2, &mut on_event)? {
+            if self.poll_buffered_event_with(deadline, &mut on_event)? {
                 return Ok(());
             }
             self.read_more(
                 deadline,
                 "peer closed HTTP/2 connection before stream ended",
-            )
-            .map_err(&map_h2)?;
+            )?;
         }
     }
 
@@ -390,10 +388,9 @@ impl H2Conn {
         self.read.fill(&mut self.stream)
     }
 
-    pub(crate) fn poll_buffered_event_with<E>(
+    pub(crate) fn poll_buffered_event_with<E: From<H2Error>>(
         &mut self,
         deadline: Deadline,
-        map_h2: impl Fn(H2Error) -> E,
         mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
     ) -> Result<bool, E> {
         if let Some(event) = self.pending_events.pop_front() {
@@ -419,11 +416,8 @@ impl H2Conn {
             }
             return Ok(true);
         }
-        while let Some((header, range)) = self.read.take_frame().map_err(&map_h2)? {
-            if let Some(event) = self
-                .dispatch_frame(header, range, deadline)
-                .map_err(&map_h2)?
-            {
+        while let Some((header, range)) = self.read.take_frame()? {
+            if let Some(event) = self.dispatch_frame(header, range, deadline)? {
                 on_event(event.map_payload(|range| self.read.slice(range)))?;
                 return Ok(true);
             }

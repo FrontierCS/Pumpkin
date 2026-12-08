@@ -10,7 +10,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LinuxSeccomp {
-    default_action: &'static str,
+    default_action: Action,
     architectures: &'static [&'static str],
     syscalls: Vec<LinuxSyscall>,
 }
@@ -19,7 +19,7 @@ pub(crate) struct LinuxSeccomp {
 #[serde(rename_all = "camelCase")]
 struct LinuxSyscall {
     names: &'static [&'static str],
-    action: &'static str,
+    action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
     errno_ret: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,14 +33,27 @@ struct LinuxSeccompArg {
     value: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     value_two: Option<u64>,
-    op: &'static str,
+    op: CompareOp,
 }
 
-const ACT_ALLOW: &str = "SCMP_ACT_ALLOW";
-const ACT_ERRNO: &str = "SCMP_ACT_ERRNO";
-const CMP_LT: &str = "SCMP_CMP_LT";
-const CMP_EQ: &str = "SCMP_CMP_EQ";
-const CMP_MASKED_EQ: &str = "SCMP_CMP_MASKED_EQ";
+#[derive(Clone, Copy, Serialize)]
+enum Action {
+    #[serde(rename = "SCMP_ACT_ALLOW")]
+    Allow,
+    #[serde(rename = "SCMP_ACT_ERRNO")]
+    Errno,
+}
+
+#[derive(Clone, Copy, Serialize)]
+enum CompareOp {
+    #[serde(rename = "SCMP_CMP_LT")]
+    LessThan,
+    #[serde(rename = "SCMP_CMP_EQ")]
+    Equal,
+    #[serde(rename = "SCMP_CMP_MASKED_EQ")]
+    MaskedEqual,
+}
+
 const ARCHS_X86_64: &[&str] = &["SCMP_ARCH_X86_64", "SCMP_ARCH_X86", "SCMP_ARCH_X32"];
 
 // Linux UAPI `ENOSYS`, returned for `clone3` so glibc falls back to `clone` without `EPERM`.
@@ -447,14 +460,14 @@ const BASE_ALLOWLIST: &[&str] = &[
 pub(crate) fn default_seccomp_x86_64() -> LinuxSeccomp {
     let mut syscalls = Vec::with_capacity(16);
     syscalls.push(allow_rule(BASE_ALLOWLIST, None));
-    syscalls.push(socket_rule(AF_ALG, CMP_LT));
+    syscalls.push(socket_rule(AF_ALG, CompareOp::LessThan));
     for domain in EXTRA_ALLOWED_SOCKET_DOMAINS {
-        syscalls.push(socket_rule(domain, CMP_EQ));
+        syscalls.push(socket_rule(domain, CompareOp::Equal));
     }
     for value in ALLOWED_PERSONALITIES {
         syscalls.push(allow_rule(
             &["personality"],
-            Some(vec![arg_rule(0, value, None, CMP_EQ)]),
+            Some(vec![arg_rule(0, value, None, CompareOp::Equal)]),
         ));
     }
     syscalls.push(allow_rule(
@@ -463,18 +476,18 @@ pub(crate) fn default_seccomp_x86_64() -> LinuxSeccomp {
             0,
             CLONE_NAMESPACE_FLAGS,
             Some(0),
-            CMP_MASKED_EQ,
+            CompareOp::MaskedEqual,
         )]),
     ));
     syscalls.push(LinuxSyscall {
         names: &["clone3"],
-        action: ACT_ERRNO,
+        action: Action::Errno,
         errno_ret: Some(ENOSYS),
         args: None,
     });
 
     LinuxSeccomp {
-        default_action: ACT_ERRNO,
+        default_action: Action::Errno,
         architectures: ARCHS_X86_64,
         syscalls,
     }
@@ -483,17 +496,17 @@ pub(crate) fn default_seccomp_x86_64() -> LinuxSeccomp {
 fn allow_rule(names: &'static [&'static str], args: Option<Vec<LinuxSeccompArg>>) -> LinuxSyscall {
     LinuxSyscall {
         names,
-        action: ACT_ALLOW,
+        action: Action::Allow,
         errno_ret: None,
         args,
     }
 }
 
-fn socket_rule(value: u64, op: &'static str) -> LinuxSyscall {
+fn socket_rule(value: u64, op: CompareOp) -> LinuxSyscall {
     allow_rule(&["socket"], Some(vec![arg_rule(0, value, None, op)]))
 }
 
-fn arg_rule(index: u32, value: u64, value_two: Option<u64>, op: &'static str) -> LinuxSeccompArg {
+fn arg_rule(index: u32, value: u64, value_two: Option<u64>, op: CompareOp) -> LinuxSeccompArg {
     LinuxSeccompArg {
         index,
         value,

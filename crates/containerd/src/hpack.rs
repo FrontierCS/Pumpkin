@@ -18,20 +18,20 @@ const ENTRY_OVERHEAD: usize = 32;
 const MAX_DECODED_HEADER_BYTES: usize = 64 * 1024;
 
 // Static table indices used by outgoing gRPC request headers (1-based per RFC 7541 Appendix A).
-const IDX_AUTHORITY: usize = 1;
-const IDX_METHOD_POST: u8 = 0x80 | 3;
-const IDX_PATH: usize = 4;
-const IDX_SCHEME_HTTP: u8 = 0x80 | 6;
-const IDX_CONTENT_TYPE: usize = 31;
+const STATIC_AUTHORITY: usize = 1;
+const STATIC_METHOD_POST: usize = 3;
+const STATIC_PATH: usize = 4;
+const STATIC_SCHEME_HTTP: usize = 6;
+const STATIC_CONTENT_TYPE: usize = 31;
 
 /// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, and `timeout`.
 pub(crate) fn encode_request_headers(path: &str, namespace: &str, timeout: Duration) -> Vec<u8> {
     let mut out = Vec::with_capacity(128 + path.len() + namespace.len());
-    out.push(IDX_METHOD_POST);
-    out.push(IDX_SCHEME_HTTP);
-    encode_literal_indexed_name(&mut out, IDX_PATH, path);
-    encode_literal_indexed_name(&mut out, IDX_AUTHORITY, "localhost");
-    encode_literal_indexed_name(&mut out, IDX_CONTENT_TYPE, "application/grpc");
+    encode_indexed(&mut out, STATIC_METHOD_POST);
+    encode_indexed(&mut out, STATIC_SCHEME_HTTP);
+    encode_literal_indexed_name(&mut out, STATIC_PATH, path);
+    encode_literal_indexed_name(&mut out, STATIC_AUTHORITY, "localhost");
+    encode_literal_indexed_name(&mut out, STATIC_CONTENT_TYPE, "application/grpc");
     encode_literal_new_name(&mut out, "te", "trailers");
     encode_literal_new_name(&mut out, "containerd-namespace", namespace);
     let formatted = format_grpc_timeout(timeout);
@@ -57,6 +57,10 @@ pub fn format_grpc_timeout(duration: Duration) -> String {
     }
     let hours = (secs / 3_600).min(MAX_VALUE);
     format!("{hours}H")
+}
+
+fn encode_indexed(out: &mut Vec<u8>, index: usize) {
+    encode_integer(out, 0x80, 7, index);
 }
 
 fn encode_literal_indexed_name(out: &mut Vec<u8>, name_index: usize, value: &str) {

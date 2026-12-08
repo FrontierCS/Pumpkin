@@ -758,30 +758,3 @@ fn invoke_credential_helper(
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use schema::ir::AbsolutePath;
-
-    use super::parse_working_dir;
-
-    #[test]
-    fn working_dir_normalization_and_validation() {
-        assert_eq!(parse_working_dir(None, "img"), Ok(AbsolutePath::root()));
-        assert_eq!(parse_working_dir(Some(""), "img"), Ok(AbsolutePath::root()));
-        assert_eq!(
-            parse_working_dir(Some("///"), "img"),
-            Ok(AbsolutePath::root())
-        );
-        assert_eq!(
-            parse_working_dir(Some("/app/"), "img"),
-            Ok(AbsolutePath::from_static("/app"))
-        );
-        assert_eq!(
-            parse_working_dir(Some("/app//sub/./work/"), "img"),
-            Ok(AbsolutePath::from_static("/app/sub/work"))
-        );
-        assert!(parse_working_dir(Some("relative/dir"), "img").is_err());
-        assert!(parse_working_dir(Some("/app/../etc"), "img").is_err());
-    }
-}
