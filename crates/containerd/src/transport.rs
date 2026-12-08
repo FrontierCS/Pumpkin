@@ -556,7 +556,7 @@ impl GrpcStreamState {
     fn feed_event_with(
         &mut self,
         expected_stream: u32,
-        event: StreamEvent<'_>,
+        event: StreamEvent<&[u8]>,
         on_message: impl FnMut(&[u8]) -> Result<(), GrpcError>,
     ) -> Result<(), GrpcError> {
         match event {
