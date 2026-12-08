@@ -32,6 +32,7 @@ pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
     Ok(namespace.to_owned())
 }
 
+// https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/statuscodes.md#L6-L24
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrpcCode {
     Ok,
@@ -423,6 +424,8 @@ fn remaining_opt(deadline: Option<Deadline>) -> Result<Option<Duration>, GrpcErr
     Ok(Some(left))
 }
 
+// Length-Prefixed-Message framing (1-byte compression flag + 4-byte big-endian length):
+// https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/PROTOCOL-HTTP2.md#L95-L98
 fn encode_grpc_message<M: Message>(msg: &M) -> Result<Vec<u8>, GrpcError> {
     let len = msg.encoded_len();
     let len_u32 = u32::try_from(len)

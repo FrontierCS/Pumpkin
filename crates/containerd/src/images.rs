@@ -82,6 +82,8 @@ pub enum PullAuth {
 ///
 /// Follows OCI image-spec: empty slice yields `""`, one layer yields that digest verbatim, and
 /// each subsequent layer hashes `sha256(parent + " " + diff_id)`.
+/// Computes the OCI layer `ChainID` from ordered `rootfs.diff_ids`:
+/// <https://github.com/opencontainers/image-spec/blob/4feed4a6674e59d301b9294f187ac46acb2de99f/config.md#L33-L47>.
 pub fn chain_id<S: AsRef<str>>(diff_ids: &[S]) -> String {
     let Some((first, rest)) = diff_ids.split_first() else {
         return String::new();

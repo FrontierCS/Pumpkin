@@ -45,7 +45,8 @@ pub(crate) fn encode_request_headers(
     out
 }
 
-/// Formats a duration into gRPC `grpc-timeout` wire syntax (at most 8 digits plus unit).
+/// Formats a duration into gRPC `grpc-timeout` wire syntax (at most 8 digits plus unit):
+/// <https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/PROTOCOL-HTTP2.md#L31-L39>.
 pub fn format_grpc_timeout(duration: Duration) -> String {
     const MAX_VALUE: u128 = 99_999_999;
     let micros = duration.as_micros();

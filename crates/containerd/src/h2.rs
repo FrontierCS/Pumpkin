@@ -14,6 +14,7 @@ use stdx::Deadline;
 
 use crate::hpack;
 
+// RFC 9113 §3.4, §4.1, §6: connection preface, frame types/flags, settings, and limits.
 const CLIENT_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const FRAME_HEADER_LEN: usize = 9;
 
