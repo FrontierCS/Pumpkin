@@ -3,10 +3,11 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{fmt, fs};
 
 use proto::{Empty, VersionResponse};
+use stdx::Deadline;
 use transport::{CALL_TIMEOUT, Session, format_status, parse_namespace};
 
 mod containers;
@@ -99,9 +100,10 @@ impl Client {
     /// Connects to containerd at `socket` in `namespace` and checks reachability via `Version`.
     pub fn connect(socket: &Path, namespace: &str) -> Result<Self, String> {
         let valid_namespace = parse_namespace(namespace)?;
-        let mut session = Session::connect_initial(socket, &valid_namespace)?;
+        let deadline = Deadline::after(CALL_TIMEOUT);
+        let mut session = Session::connect_initial(socket, &valid_namespace, deadline)?;
         let response: VersionResponse = session
-            .unary(PATH_VERSION, &Empty {}, Some(Instant::now() + CALL_TIMEOUT))
+            .unary(PATH_VERSION, &Empty {}, Some(deadline))
             .map_err(|status| format_status("querying containerd version", &status))?;
         let version = Version {
             version: response.version,

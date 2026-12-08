@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use prost::Message as _;
 use rustix::event::{self, PollFd, PollFlags};
@@ -11,6 +11,7 @@ use rustix::io::Errno;
 use schema::ir::AbsolutePath;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
+use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
 use crate::h2::deadline_timespec;
@@ -21,9 +22,7 @@ use crate::proto::{
     StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_IMAGE_STORE,
     TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, TransferRequest, UnpackConfiguration,
 };
-use crate::transport::{
-    CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, format_status, remaining,
-};
+use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, format_status};
 use crate::{Platform, SNAPSHOTTER};
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).
@@ -155,7 +154,7 @@ pub(crate) fn get_image(
     namespace: &str,
     name: &str,
 ) -> Result<Option<ImageInfo>, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("getting image `{name}`"), &status))?;
     get_image_on(&mut session, name, deadline)
@@ -164,16 +163,14 @@ pub(crate) fn get_image(
 fn get_image_on(
     session: &mut Session<'_>,
     name: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<Option<ImageInfo>, String> {
-    let step_deadline =
-        Instant::now() + remaining(deadline, &format!("getting image `{name}`"))?.min(CALL_TIMEOUT);
     let response: GetImageResponse = match session.unary(
         PATH_IMAGES_GET,
         &GetImageRequest {
             name: name.to_owned(),
         },
-        Some(step_deadline),
+        Some(deadline),
     ) {
         Ok(resp) => resp,
         Err(status) if status.code() == Some(GrpcCode::NotFound) => return Ok(None),
@@ -193,22 +190,14 @@ fn get_image_on(
         ));
     }
 
-    let manifest_deadline = Instant::now()
-        + remaining(deadline, &format!("reading manifest `{}`", target.digest))?.min(CALL_TIMEOUT);
-    let manifest_bytes = read_content_blob(session, &target.digest, manifest_deadline)?;
+    let manifest_bytes = read_content_blob(session, &target.digest, deadline)?;
     let manifest: ManifestJson = serde_json::from_slice(&manifest_bytes).map_err(|error| {
         format!(
             "parsing manifest `{}` of image `{name}` failed: {error}",
             target.digest
         )
     })?;
-    let config_deadline = Instant::now()
-        + remaining(
-            deadline,
-            &format!("reading config `{}`", manifest.config.digest),
-        )?
-        .min(CALL_TIMEOUT);
-    let config_bytes = read_content_blob(session, &manifest.config.digest, config_deadline)?;
+    let config_bytes = read_content_blob(session, &manifest.config.digest, deadline)?;
     let config: ImageConfigJson = serde_json::from_slice(&config_bytes).map_err(|error| {
         format!(
             "parsing config `{}` of image `{name}` failed: {error}",
@@ -282,7 +271,7 @@ pub(crate) fn find_image_by_digest(
     namespace: &str,
     digest: &str,
 ) -> Result<Option<ImageInfo>, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
     let response: ListImagesResponse = session
@@ -311,7 +300,7 @@ pub(crate) fn find_image_by_digest(
 }
 
 pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status("listing images", &status))?;
     let response: ListImagesResponse = session
@@ -350,7 +339,7 @@ pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedIm
 }
 
 pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result<(), String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("deleting image `{name}`"), &status))?;
     let result: Result<Empty, _> = session.unary(
@@ -372,7 +361,7 @@ pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result
 fn read_content_blob(
     session: &mut Session<'_>,
     digest: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<Vec<u8>, String> {
     let chunks: Vec<ReadContentResponse> = session
         .server_streaming(
@@ -408,7 +397,7 @@ pub(crate) fn pull_image(
     plain_http: bool,
     timeout: Duration,
 ) -> Result<ImageInfo, String> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     if let Some(auth) = auth {
         let (stream_id, auth_stream) = open_auth_stream(socket, namespace, deadline)?;
         let request = build_transfer_request(reference, platform, stream_id, plain_http);
@@ -418,7 +407,6 @@ pub(crate) fn pull_image(
         run_authenticated_transfer(transfer_stream, auth_stream, auth, reference, deadline)?;
     } else {
         let request = build_transfer_request(reference, platform, String::new(), plain_http);
-        let _ = remaining(deadline, &format!("pulling image `{reference}`"))?;
         let mut session = Session::connect(socket, namespace, Some(deadline))
             .map_err(|status| format_transfer_error(reference, &status, None))?;
         let result: Result<Empty, _> = session.unary(PATH_TRANSFER, &request, Some(deadline));
@@ -427,9 +415,10 @@ pub(crate) fn pull_image(
         }
     }
 
-    let mut inspect = Session::connect(socket, namespace, Some(deadline))
+    let inspect_deadline = deadline.earlier(Deadline::after(CALL_TIMEOUT));
+    let mut inspect = Session::connect(socket, namespace, Some(inspect_deadline))
         .map_err(|status| format_status(&format!("getting image `{reference}`"), &status))?;
-    get_image_on(&mut inspect, reference, deadline)?.ok_or_else(|| {
+    get_image_on(&mut inspect, reference, inspect_deadline)?.ok_or_else(|| {
         format!("pulling `{reference}` succeeded, but containerd does not list the image")
     })
 }
@@ -494,7 +483,7 @@ fn build_transfer_request(
 fn open_auth_stream(
     socket: &Path,
     namespace: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<(String, GrpcStream), String> {
     let seq = AUTH_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -531,7 +520,7 @@ fn run_authenticated_transfer(
     auth_stream: GrpcStream,
     auth: &PullAuth,
     reference: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<(), String> {
     let mut auth_stream = Some(auth_stream);
     let mut auth_error: Option<String> = None;
@@ -577,7 +566,7 @@ fn run_authenticated_transfer(
 fn poll_transfer_pair(
     transfer_stream: &GrpcStream,
     auth_stream: Option<&GrpcStream>,
-    deadline: Instant,
+    deadline: Deadline,
     reference: &str,
 ) -> Result<(bool, bool), String> {
     loop {
@@ -618,7 +607,7 @@ fn poll_transfer_pair(
 
 fn drain_transfer(
     transfer_stream: &mut GrpcStream,
-    deadline: Instant,
+    deadline: Deadline,
     read_socket: bool,
 ) -> Option<Result<(), GrpcError>> {
     let pump = if read_socket {
@@ -635,7 +624,7 @@ fn drain_transfer(
 fn pump_auth_stream(
     auth_slot: &mut Option<GrpcStream>,
     auth: &PullAuth,
-    deadline: Instant,
+    deadline: Deadline,
     auth_error: &mut Option<String>,
     read_socket: bool,
 ) {
@@ -683,7 +672,7 @@ fn handle_auth_message(
     stream: &mut GrpcStream,
     auth: &PullAuth,
     raw: &[u8],
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<(), String> {
     let message = Any::decode(raw)
         .map_err(|_| "containerd sent a malformed Any envelope on the auth stream".to_owned())?;
@@ -692,18 +681,17 @@ fn handle_auth_message(
     }
     let req = AuthRequest::decode(message.value.as_slice())
         .map_err(|_| "containerd sent a malformed AuthRequest message".to_owned())?;
-    let helper_timeout =
-        remaining(deadline, "resolving registry credentials")?.min(CREDENTIAL_HELPER_TIMEOUT);
-    let response = resolve_auth(auth, &req.host, helper_timeout)?;
+    let helper_deadline = deadline.earlier(Deadline::after(CREDENTIAL_HELPER_TIMEOUT));
+    let response = resolve_auth(auth, &req.host, helper_deadline)?;
     let packed = Any::pack(TYPE_URL_AUTH_RESPONSE, &response);
     stream
         .send_message(&packed, Some(deadline))
         .map_err(|status| format_status("sending containerd auth response", &status))
 }
 
-fn resolve_auth(auth: &PullAuth, host: &str, timeout: Duration) -> Result<AuthResponse, String> {
+fn resolve_auth(auth: &PullAuth, host: &str, deadline: Deadline) -> Result<AuthResponse, String> {
     match auth {
-        PullAuth::CredentialHelper(helper) => invoke_credential_helper(helper, host, timeout),
+        PullAuth::CredentialHelper(helper) => invoke_credential_helper(helper, host, deadline),
     }
 }
 
@@ -724,13 +712,13 @@ fn docker_credential_key(host: &str) -> &str {
 fn invoke_credential_helper(
     helper: &str,
     host: &str,
-    timeout: Duration,
+    deadline: Deadline,
 ) -> Result<AuthResponse, String> {
     let program = format!("docker-credential-{helper}");
     let mut command = process::command(&program, Environment::Inherited);
     command.arg("get");
-    let run = Run::new(Bound::Within(timeout), Echo::Silent)
-        .input(docker_credential_key(host).as_bytes());
+    let run =
+        Run::new(Bound::By(deadline), Echo::Silent).input(docker_credential_key(host).as_bytes());
     let output = process::run(&mut command, run).map_err(|failure| match failure {
         Failure::Exited { ref output, .. }
             if output.stderr.is_empty() && !output.stdout.is_empty() =>

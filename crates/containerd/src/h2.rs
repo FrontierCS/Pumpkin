@@ -6,10 +6,11 @@ use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
+use stdx::Deadline;
 
 use crate::hpack;
 
@@ -183,7 +184,7 @@ impl AsFd for H2Conn {
 }
 
 impl H2Conn {
-    pub(crate) fn connect(socket: &Path, deadline: Option<Instant>) -> Result<Self, H2Error> {
+    pub(crate) fn connect(socket: &Path, deadline: Option<Deadline>) -> Result<Self, H2Error> {
         let stream = UnixStream::connect(socket).map_err(H2Error::Io)?;
         stream.set_nonblocking(true).map_err(H2Error::Io)?;
 
@@ -246,7 +247,7 @@ impl H2Conn {
     pub(crate) fn open_stream(
         &mut self,
         header_block: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<u32, H2Error> {
         if self.active_stream_id.is_some() {
             return Err(H2Error::Protocol(
@@ -294,7 +295,7 @@ impl H2Conn {
         stream_id: u32,
         mut data: &[u8],
         end_stream: bool,
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<(), H2Error> {
         if data.is_empty() {
             if end_stream {
@@ -337,7 +338,10 @@ impl H2Conn {
         }
     }
 
-    pub(crate) fn next_event(&mut self, deadline: Option<Instant>) -> Result<StreamEvent, H2Error> {
+    pub(crate) fn next_event(
+        &mut self,
+        deadline: Option<Deadline>,
+    ) -> Result<StreamEvent, H2Error> {
         loop {
             if let Some(event) = self.poll_buffered_event(deadline)? {
                 return Ok(event);
@@ -387,7 +391,7 @@ impl H2Conn {
 
     pub(crate) fn poll_buffered_event(
         &mut self,
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<Option<StreamEvent>, H2Error> {
         if let Some(event) = self.pending_events.pop_front() {
             return Ok(Some(event));
@@ -400,7 +404,7 @@ impl H2Conn {
         Ok(None)
     }
 
-    fn read_more(&mut self, deadline: Option<Instant>, eof_message: &str) -> Result<(), H2Error> {
+    fn read_more(&mut self, deadline: Option<Deadline>, eof_message: &str) -> Result<(), H2Error> {
         match self.try_fill_read_buf()? {
             ReadProgress::Data => Ok(()),
             ReadProgress::Eof => Err(H2Error::Closed(eof_message.to_owned())),
@@ -411,7 +415,7 @@ impl H2Conn {
     fn wait_for_send_window(
         &mut self,
         stream_id: u32,
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<bool, H2Error> {
         loop {
             while let Some((header, payload)) = self.take_buffered_frame()? {
@@ -484,7 +488,7 @@ impl H2Conn {
         &mut self,
         header: &FrameHeader,
         payload: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<Option<StreamEvent>, H2Error> {
         if self.pending_headers.is_some() && header.frame_type != FRAME_CONTINUATION {
             return Err(H2Error::Protocol(format!(
@@ -512,7 +516,7 @@ impl H2Conn {
         &mut self,
         header: &FrameHeader,
         payload: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<Option<StreamEvent>, H2Error> {
         if header.stream_id == 0 {
             return Err(H2Error::Protocol(
@@ -649,7 +653,7 @@ impl H2Conn {
         &mut self,
         header: &FrameHeader,
         payload: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<(), H2Error> {
         if header.stream_id != 0 {
             return Err(H2Error::Protocol(
@@ -715,7 +719,7 @@ impl H2Conn {
         &mut self,
         header: &FrameHeader,
         payload: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<(), H2Error> {
         if header.stream_id != 0 || payload.len() != 8 {
             return Err(H2Error::Protocol(
@@ -819,7 +823,7 @@ impl H2Conn {
         flags: u8,
         stream_id: u32,
         payload: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> Result<(), H2Error> {
         let max_spec = usize::try_from(MAX_SPEC_FRAME_SIZE).unwrap_or(usize::MAX);
         if payload.len() > max_spec {
@@ -834,7 +838,7 @@ impl H2Conn {
         self.write_all(&buf, deadline)
     }
 
-    fn write_all(&mut self, mut buf: &[u8], deadline: Option<Instant>) -> Result<(), H2Error> {
+    fn write_all(&mut self, mut buf: &[u8], deadline: Option<Deadline>) -> Result<(), H2Error> {
         while !buf.is_empty() {
             match self.stream.write(buf) {
                 Ok(0) => {
@@ -902,7 +906,7 @@ fn append_window_update_frame(out: &mut Vec<u8>, stream_id: u32, increment: u32)
 fn poll_single(
     fd: &UnixStream,
     events: PollFlags,
-    deadline: Option<Instant>,
+    deadline: Option<Deadline>,
 ) -> Result<(), H2Error> {
     let mut polled = [PollFd::new(fd, events)];
     loop {
@@ -916,14 +920,11 @@ fn poll_single(
     }
 }
 
-pub(crate) fn deadline_timespec(deadline: Option<Instant>) -> Result<Option<Timespec>, H2Error> {
+pub(crate) fn deadline_timespec(deadline: Option<Deadline>) -> Result<Option<Timespec>, H2Error> {
     let Some(by) = deadline else {
         return Ok(None);
     };
-    let left = by
-        .checked_duration_since(Instant::now())
-        .filter(|duration| !duration.is_zero())
-        .ok_or(H2Error::TimedOut)?;
+    let left = by.remaining().ok_or(H2Error::TimedOut)?;
     Ok(Some(duration_to_timespec(left)))
 }
 

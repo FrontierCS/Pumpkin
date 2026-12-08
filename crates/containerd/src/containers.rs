@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use schema::ir::AbsolutePath;
+use stdx::Deadline;
 
 use crate::proto::{
     self, Any, Container, ContainerRuntime, CreateContainerRequest, CreateContainerResponse,
@@ -14,7 +15,7 @@ use crate::proto::{
     StartRequest, StartResponse, TYPE_URL_OCI_SPEC, WaitRequest, WaitResponse,
 };
 use crate::spec::{ContainerSpec, build_oci_spec_json};
-use crate::transport::{CALL_TIMEOUT, GrpcCode, Session, format_status, remaining};
+use crate::transport::{CALL_TIMEOUT, GrpcCode, Session, format_status};
 use crate::{Mount, RUNTIME, SNAPSHOTTER};
 
 const SIGKILL: u32 = 9;
@@ -91,9 +92,8 @@ fn prepare_snapshot(
     session: &mut Session<'_>,
     key: &str,
     parent_chain_id: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<Vec<Mount>, String> {
-    let _ = remaining(deadline, "preparing snapshot")?;
     let response: PrepareSnapshotResponse = session
         .unary(
             PATH_SNAPSHOTS_PREPARE,
@@ -119,14 +119,14 @@ fn prepare_snapshot(
         .collect())
 }
 
-fn remove_snapshot(session: &mut Session<'_>, key: &str) -> Result<(), String> {
+fn remove_snapshot(session: &mut Session<'_>, key: &str, deadline: Deadline) -> Result<(), String> {
     let result: Result<Empty, _> = session.unary(
         PATH_SNAPSHOTS_REMOVE,
         &RemoveSnapshotRequest {
             snapshotter: SNAPSHOTTER.to_owned(),
             key: key.to_owned(),
         },
-        Some(Instant::now() + REMOVE_TIMEOUT),
+        Some(deadline),
     );
     match result {
         Ok(_) => Ok(()),
@@ -153,7 +153,7 @@ pub(crate) fn create_and_start(
     }
     let spec_json = build_oci_spec_json(&spec_input)?;
 
-    let deadline = Instant::now() + config.timeout.unwrap_or(CALL_TIMEOUT);
+    let deadline = Deadline::after(config.timeout.unwrap_or(CALL_TIMEOUT));
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("preparing snapshot `{}`", config.id), &status))?;
     let mounts = prepare_snapshot(&mut session, &config.id, &config.parent_chain_id, deadline)?;
@@ -177,9 +177,8 @@ fn create_container(
     session: &mut Session<'_>,
     config: &RunConfig,
     spec_json: Vec<u8>,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<(), String> {
-    let _ = remaining(deadline, "creating container")?;
     let container = Container {
         id: config.id.clone(),
         labels: config.labels.clone(),
@@ -216,9 +215,8 @@ fn create_task(
     id: &str,
     mounts: Vec<Mount>,
     log_uri: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<(), String> {
-    let _ = remaining(deadline, "creating task")?;
     let rootfs = mounts
         .into_iter()
         .map(|mount| proto::Mount {
@@ -248,8 +246,7 @@ fn create_task(
     Ok(())
 }
 
-fn start_task(session: &mut Session<'_>, id: &str, deadline: Instant) -> Result<(), String> {
-    let _ = remaining(deadline, "starting task")?;
+fn start_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {
     let _: StartResponse = session
         .unary(
             PATH_TASKS_START,
@@ -297,7 +294,7 @@ pub(crate) fn list_containers(
     namespace: &str,
     filter: &str,
 ) -> Result<Vec<ContainerSummary>, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status("listing containers", &status))?;
     let filters = if filter.is_empty() {
@@ -330,7 +327,7 @@ pub(crate) fn task_status(
     namespace: &str,
     id: &str,
 ) -> Result<Option<TaskStatus>, String> {
-    let deadline = Instant::now() + CALL_TIMEOUT;
+    let deadline = Deadline::after(CALL_TIMEOUT);
     let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
     task_status_on(&mut session, id, deadline)
@@ -339,7 +336,7 @@ pub(crate) fn task_status(
 fn task_status_on(
     session: &mut Session<'_>,
     id: &str,
-    deadline: Instant,
+    deadline: Deadline,
 ) -> Result<Option<TaskStatus>, String> {
     let response: GetTaskResponse = match session.unary(
         PATH_TASKS_GET,
@@ -367,7 +364,7 @@ pub(crate) fn wait_task(
     id: &str,
     timeout: Option<Duration>,
 ) -> Result<u32, String> {
-    let deadline = timeout.map(|d| Instant::now() + d);
+    let deadline = timeout.map(Deadline::after);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("waiting on task `{id}`"), &status))?;
     let response: WaitResponse = session
@@ -384,23 +381,28 @@ pub(crate) fn wait_task(
 }
 
 pub(crate) fn kill_and_remove(socket: &Path, namespace: &str, id: &str) -> Result<(), String> {
-    let mut session = Session::connect(socket, namespace, Some(Instant::now() + CALL_TIMEOUT))
+    let deadline = Deadline::after(REMOVE_TIMEOUT);
+    let mut session = Session::connect(socket, namespace, Some(deadline))
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
-    if let Some(status) = task_status_on(&mut session, id, Instant::now() + CALL_TIMEOUT)? {
+    if let Some(status) = task_status_on(&mut session, id, deadline)? {
         if matches!(
             status.state,
             TaskState::Running | TaskState::Paused | TaskState::Pausing
         ) {
-            kill_task(&mut session, id)?;
-            wait_killed_task(&mut session, id)?;
+            kill_task(&mut session, id, deadline)?;
+            wait_killed_task(
+                &mut session,
+                id,
+                deadline.earlier(Deadline::after(KILL_WAIT_TIMEOUT)),
+            )?;
         }
-        delete_task(&mut session, id)?;
+        delete_task(&mut session, id, deadline)?;
     }
-    delete_container(&mut session, id)?;
-    remove_snapshot(&mut session, id)
+    delete_container(&mut session, id, deadline)?;
+    remove_snapshot(&mut session, id, deadline)
 }
 
-fn kill_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
+fn kill_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {
     let result: Result<Empty, _> = session.unary(
         PATH_TASKS_KILL,
         &KillRequest {
@@ -409,7 +411,7 @@ fn kill_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
             signal: SIGKILL,
             all: true,
         },
-        Some(Instant::now() + CALL_TIMEOUT),
+        Some(deadline),
     );
     match result {
         Ok(_) => Ok(()),
@@ -425,14 +427,14 @@ fn kill_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
     }
 }
 
-fn wait_killed_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
+fn wait_killed_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {
     let result: Result<WaitResponse, _> = session.unary(
         PATH_TASKS_WAIT,
         &WaitRequest {
             container_id: id.to_owned(),
             exec_id: String::new(),
         },
-        Some(Instant::now() + KILL_WAIT_TIMEOUT),
+        Some(deadline),
     );
     match result {
         Ok(_) => Ok(()),
@@ -444,13 +446,13 @@ fn wait_killed_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
     }
 }
 
-fn delete_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
+fn delete_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {
     let result: Result<DeleteTaskResponse, _> = session.unary(
         PATH_TASKS_DELETE,
         &DeleteTaskRequest {
             container_id: id.to_owned(),
         },
-        Some(Instant::now() + CALL_TIMEOUT),
+        Some(deadline),
     );
     match result {
         Ok(_) => Ok(()),
@@ -459,11 +461,11 @@ fn delete_task(session: &mut Session<'_>, id: &str) -> Result<(), String> {
     }
 }
 
-fn delete_container(session: &mut Session<'_>, id: &str) -> Result<(), String> {
+fn delete_container(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {
     let result: Result<Empty, _> = session.unary(
         PATH_CONTAINERS_DELETE,
         &DeleteContainerRequest { id: id.to_owned() },
-        Some(Instant::now() + REMOVE_TIMEOUT),
+        Some(deadline),
     );
     match result {
         Ok(_) => Ok(()),
