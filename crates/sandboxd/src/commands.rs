@@ -138,7 +138,7 @@ impl Commands {
         let mut state = self.shared.lock();
         state.frozen = true;
         kill_everything(&state).context(KILL_FAILED)?;
-        // Wake the reaper: orphans of processes sandboxd didn't start (a `docker exec`)
+        // Wake the reaper: orphans of processes sandboxd didn't start (such as `ctr tasks exec`)
         // become its children with no start to announce them.
         self.shared.changed.notify_all();
         // A running command is a child until the reaper reaps it, which it reports before

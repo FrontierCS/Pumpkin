@@ -81,7 +81,7 @@ pub(crate) fn deployment(
         let error = error.to_string();
         format!(
             "{named} hold a `[deployment]` that is refused: {}: write its `name` and `members` \
-             as deploy/aws or deploy/docker's README does",
+             as deploy/aws or deploy/containerd's README does",
             error.trim_end()
         )
     })?;
@@ -116,7 +116,7 @@ pub(crate) fn take(settings: &mut toml::Table, named: &str) -> Result<Taken, Str
 fn no_deployment(named: &str) -> String {
     format!(
         "{named} hold no `[deployment]`: the controller's admin applies this release's \
-         deploy/aws, which writes it, or writes it as deploy/docker's README says"
+         deploy/aws, which writes it, or writes it as deploy/containerd's README says"
     )
 }
 

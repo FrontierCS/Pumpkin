@@ -1,28 +1,24 @@
 #!/bin/sh
-# What every Pumpkin controller installs on Ubuntu 24.04, whichever its target: Docker's packages
-# or a standalone BuildKit daemon, at the versions pinned here; the rest from the snapshot of
-# Ubuntu's archive pinned here, and from its live security pocket; and a Pumpkin release, checked
-# by its SHA-256. deploy/aws's first boot and deploy/docker's image run it as root; `sources`
-# expects `docker.asc` beside it.
+# What every Pumpkin controller installs on Ubuntu 24.04, whichever its target: BuildKit (with an
+# OCI worker for AWS EC2 controllers, or a containerd worker + containerd/runc for local containerd
+# controllers) at the versions pinned here; the rest from the snapshot of Ubuntu's archive pinned
+# here, and from its live security pocket; and a Pumpkin release, checked by its SHA-256.
+# deploy/aws's first boot and deploy/containerd's image run it as root.
 #
-#   install.sh sources                    point apt at the snapshot, the security pocket and
-#                                         Docker's repository
-#   install.sh docker [<package>...]      install Docker's packages, and each <package>
-#   install.sh buildkit [<package>...]    install BuildKit, buildctl, and each <package>
+#   install.sh sources                    configure the pinned Ubuntu archive snapshot and security
+#                                         pocket
+#   install.sh buildkit [<package>...]    install BuildKit, buildctl, CNI, and each <package>
+#   install.sh containerd [<package>...]  install containerd, runc, BuildKit, buildctl, CNI, and
+#                                         each <package>
 #   install.sh release <line> <dir>       unpack into <dir> the release that <line>, a
 #                                         `.pumpkinversion` line, pins
 set -o errexit -o nounset
 
 SNAPSHOT=20261101T000000Z
-DOCKER=5:29.9.2-1~ubuntu.24.04~noble
-CONTAINERD=2.4.2-3~ubuntu.24.04~noble
-BUILDX=0.38.1-1~ubuntu.24.04~noble
 BUILDKIT=v0.35.1
 BUILDKIT_SHA256=b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408
 CNI_PLUGINS=v1.10.0
 CNI_PLUGINS_SHA256=ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853
-
-here=$(dirname "$0")
 
 # `apt-get` with the arguments given, tried again 5 s apart while it fails, 6 times in all: a first
 # boot's apt-daily may hold a lock of apt's, and apt waits for none but dpkg's frontend lock, as it
@@ -61,30 +57,7 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
 }
 
-case "${1-}" in
-sources)
-    install -D --mode=0644 "$here/docker.asc" /etc/apt/keyrings/docker.asc
-    ubuntu_sources
-    echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' \
-        > /etc/apt/sources.list.d/docker.list
-    ;;
-docker)
-    shift
-    # Before the engine's first start: builds find images by their manifests' digests, which only
-    # the containerd image store keeps.
-    mkdir --parents /etc/docker
-    cat > /etc/docker/daemon.json <<DAEMON
-{"features": {"containerd-snapshotter": true}}
-DAEMON
-    apt_get update
-    apt_get install --yes "docker-ce=$DOCKER" "docker-ce-cli=$DOCKER" \
-        "containerd.io=$CONTAINERD" "docker-buildx-plugin=$BUILDX" "$@"
-    ;;
-buildkit)
-    shift
-    ubuntu_sources
-    apt_get update
-    apt_get install --yes --no-install-recommends ca-certificates curl iptables "$@"
+install_buildkit() {
     tmp=$(mktemp --directory)
     trap 'rm --recursive --force "$tmp"' EXIT
     curl --fail --silent --show-error --location --proto '=https' \
@@ -125,7 +98,9 @@ CNI
     cat > /etc/sysctl.d/90-pumpkin-buildkit.conf <<'SYSCTL'
 net.ipv4.ip_forward = 1
 SYSCTL
-    sysctl --system
+    if [ -w /proc/sys/net/ipv4/ip_forward ]; then
+        sysctl --system
+    fi
     cat > /etc/systemd/system/buildkit.socket <<'SOCKET'
 [Unit]
 Description=BuildKit
@@ -155,7 +130,64 @@ LimitNOFILE=1048576
 [Install]
 WantedBy=multi-user.target
 SERVICE
-    systemctl daemon-reload
+}
+
+case "${1-}" in
+sources)
+    ubuntu_sources
+    ;;
+buildkit)
+    shift
+    ubuntu_sources
+    apt_get update
+    apt_get install --yes --no-install-recommends ca-certificates curl iptables "$@"
+    install_buildkit
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+    ;;
+containerd)
+    shift
+    ubuntu_sources
+    apt_get update
+    apt_get install --yes --no-install-recommends ca-certificates curl iptables containerd runc "$@"
+    install_buildkit
+    mkdir --parents /etc/containerd /etc/systemd/system/buildkit.service.d
+    if pumpkin_group=$(getent group pumpkin); then
+        pumpkin_gid=$(printf '%s\n' "$pumpkin_group" | cut --delimiter=: --fields=3)
+    elif existing_group=$(getent group 1001); then
+        echo "install.sh: GID 1001 is already used by group '${existing_group%%:*}': create the 'pumpkin' group first" >&2
+        exit 1
+    else
+        groupadd --gid 1001 pumpkin
+        pumpkin_gid=1001
+    fi
+    cat > /etc/containerd/config.toml <<CONTAINERD
+version = 2
+
+[grpc]
+gid = $pumpkin_gid
+CONTAINERD
+    cat > /etc/buildkit/buildkitd.toml <<'BUILDKITD'
+[worker.oci]
+enabled = false
+
+[worker.containerd]
+enabled = true
+namespace = "pumpkin"
+networkMode = "cni"
+cniConfigPath = "/etc/buildkit/cni.json"
+cniBinaryPath = "/opt/cni/bin"
+BUILDKITD
+    cat > /etc/systemd/system/buildkit.service.d/containerd.conf <<'DROPIN'
+[Unit]
+Requires=containerd.service
+After=containerd.service
+DROPIN
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+    systemctl enable containerd.service buildkit.socket
     ;;
 release)
     dir=$(realpath --canonicalize-missing "$3")
@@ -168,7 +200,7 @@ release)
     tar --extract --xz --file=pumpkin.tar.xz --directory="$dir"
     ;;
 *)
-    echo "usage: $0 sources | docker [<package>...] | buildkit [<package>...] | release <line> <dir>" >&2
+    echo "usage: $0 sources | buildkit [<package>...] | containerd [<package>...] | release <line> <dir>" >&2
     exit 2
     ;;
 esac

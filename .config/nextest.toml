@@ -19,8 +19,8 @@ filter = 'package(xtask) & test(=tidy_repository::repository_tidy)'
 priority = 1
 slow-timeout = { period = "15s", terminate-after = 1 }
 
-# The tests that need a Docker engine, which `cargo xtask live docker` runs: they build and run
-# images, and take a minute or more.
+# The tests that need containerd and BuildKit, which `cargo xtask live containerd` runs: they
+# build and run images, and take a minute or more.
 [profile.live]
 slow-timeout = { period = "60s", terminate-after = 5 }
 # A release candidate's check reports a test that fails once, so it gets no retries.
@@ -29,8 +29,8 @@ retries = 0
 # The tests that reserve whole cores in the machine-wide ledger run one at a time: a machine with
 # few cores would otherwise keep a test waiting for room past the profile's 300 s kill.
 [test-groups]
-docker-cores = { max-threads = 1 }
+containerd-cores = { max-threads = 1 }
 
 [[profile.live.overrides]]
-filter = 'package(docker) | (package(pumpkin) & test(/^(driver|run)::/))'
-test-group = 'docker-cores'
+filter = 'package(containerd-provider) | (package(pumpkin) & test(/^(driver|run)::/))'
+test-group = 'containerd-cores'

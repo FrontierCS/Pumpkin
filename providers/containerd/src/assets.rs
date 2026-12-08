@@ -5,36 +5,23 @@ use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use engine::READ_ONLY_TMP;
+use containerd::READ_ONLY_TMP;
 use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
 use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
-// Cargo gives a download's connect 30 s, which in libcurl covers name resolution too:
-// https://github.com/rust-lang/cargo/blob/ecb9851afd3095e988daaa35a48bc7f3cb748e04/src/cargo/util/network/http.rs#L202-L226
-// https://github.com/curl/curl/blob/b1ef0e1a01c0bb6ee5367bd9c186a603bde3615a/docs/libcurl/opts/CURLOPT_CONNECTTIMEOUT.md?plain=1#L30-L34
-// A redirect's connection gets fresh budgets:
-// https://github.com/algesten/ureq/blob/33ca9d35e97b6a10e767fb0fa3139f01d315e89c/src/lib.rs#L101-L104
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-// Cargo waits as long on a download below 10 bytes a second, at the lines above.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-// It is sized only to end the fetch of a server that trickles, as the engine's `PUSH_TIMEOUT` ends
-// a push that hangs. At 10 MiB a second, it admits 70 GiB.
+// Bounds a trickling server while admitting ~70 GiB at 10 MiB/s.
 const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
 
-// As many as Bazel's downloader follows:
-// https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/bazel/repository/downloader/HttpConnector.java#L56
 const MAX_REDIRECTS: u32 = 40;
 
-/// The cache, on the machine, of the files of the assets that the provider's sandboxes hold.
-///
-/// Processes may share the cache's directory. A digest's files are fetched once, however many
-/// publishes of it run, at once or later. A publish that succeeds returns a directory that holds
-/// each of the digest's files, read-only and as pinned.
+/// Content-addressed local cache of verified, read-only asset directories shared across processes.
 #[derive(Debug)]
 pub struct AssetCache {
     dir: PathBuf,
@@ -42,14 +29,12 @@ pub struct AssetCache {
 }
 
 impl AssetCache {
-    /// The cache in `dir`, made once a publish needs it. It fetches each file from a server that
-    /// Web PKI's roots vouch for, as a browser trusts one.
+    /// Creates a cache in `dir` trusting Web PKI roots.
     pub fn new(dir: &Path) -> Self {
         Self::of(dir, RootCerts::WebPki)
     }
 
-    /// The cache in `dir`, as [`new`](Self::new) makes it, but trusting only `root`, a
-    /// certificate in DER.
+    /// Creates a cache in `dir` trusting only the DER-encoded `root` certificate.
     pub fn trusting(dir: &Path, root: &[u8]) -> Self {
         let root = Certificate::from_der(root).to_owned();
         Self::of(dir, RootCerts::new_with_certs(&[root]))
@@ -58,12 +43,9 @@ impl AssetCache {
     fn of(dir: &Path, roots: RootCerts) -> Self {
         let agent = ureq::Agent::config_builder()
             .tls_config(TlsConfig::builder().root_certs(roots).build())
-            // A redirect may lead to another server, but never off `https`.
             .https_only(true)
             .max_redirects(MAX_REDIRECTS)
-            // The fetch ignores the proxy that ureq takes by default from `ALL_PROXY`,
-            // `HTTPS_PROXY` or `HTTP_PROXY`. So the driver's environment doesn't decide where a
-            // run's fetches go.
+            // Ignore env proxies so asset fetches do not depend on the driver's environment.
             .proxy(None)
             .timeout_resolve(Some(CONNECT_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
@@ -101,7 +83,7 @@ impl AssetCache {
             to: &mut written,
             sha256: Sha256::new(),
         };
-        // One byte past its size, to tell a file that is too long.
+        // Read one extra byte to detect oversized responses.
         let mut body = (response.into_body().into_reader()).take(size.saturating_add(1));
         let fetched = io::copy(&mut body, &mut hashed).map_err(|error| failed(&error))?;
         if fetched != *size {
@@ -121,10 +103,8 @@ impl AssetCache {
                  SHA-256 of the file that the URL serves"
             ));
         }
-        // So that a crash after the rename to the entry leaves no file short.
         written.sync_all().context(to.display())?;
-        // Read-only, as the mount is: a second guard, should the mount's flag ever fail, against a
-        // sandbox's user that isn't the file's owner.
+        // Defense-in-depth alongside the read-only bind mount.
         let read_only = fs::set_permissions(&to, Permissions::from_mode(0o444));
         read_only.context(to.display())
     }
@@ -146,7 +126,6 @@ impl Assets for AssetCache {
         })
     }
 
-    // It makes no sandbox, so it has nothing to tag with the run.
     fn publish_asset(
         &self,
         _run: &RunTag,
@@ -170,10 +149,7 @@ impl Assets for AssetCache {
         made.context(self.dir.display())?;
         let lock = self.dir.join(format!(".{}.lock", digest.hex()));
         let lock = provider::lock_asset(&lock, interrupted)?;
-        // A publish that held the lock first may have made the entry while this one waited. Only
-        // a fetch that checked each file renames its staging directory to the entry. Go checks
-        // again after its wait too:
-        // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/fetch.go#L192-L197
+        // Re-check under the lock in case a concurrent publish finished first.
         if fs::exists(&entry).context(entry.display())? {
             return Ok(PublishedAsset {
                 reference,
@@ -184,10 +160,7 @@ impl Assets for AssetCache {
             dir: self.dir.join(format!(".{}.part", digest.hex())),
             _lock: lock,
         };
-        // Only the lock's holder writes a staging directory. So one that the holder finds was left
-        // by a fetch that died, or whose removal of the directory failed. Go removes a dead
-        // writer's partial directories alike:
-        // https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/cmd/go/internal/modfetch/fetch.go#L218-L234
+        // Clean up any partial staging directory left by a crashed lock holder.
         match remove(&staging.dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             removed => removed.context(format_args!("removing {}", staging.dir.display()))?,
@@ -199,15 +172,11 @@ impl Assets for AssetCache {
             let below = Path::new(file.path.as_str()).ancestors().skip(1);
             dirs.extend(below.map(|dir| staging.dir.join(dir)));
         }
-        // Synced before the rename, so that a crash after it leaves no file out of the entry. The
-        // loop's order doesn't matter.
         for dir in &dirs {
             let read_only = fs::set_permissions(dir, Permissions::from_mode(0o555));
             read_only.context(dir.display())?;
             sync(dir)?;
         }
-        // Bazel's repository cache moves a download into place alike:
-        // https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/bazel/repository/cache/RepositoryCache.java#L231-L236
         let renamed = fs::rename(&staging.dir, &entry);
         renamed.context(format_args!(
             "renaming {} to {}",
@@ -222,8 +191,7 @@ impl Assets for AssetCache {
     }
 }
 
-/// A fetch's directory and the digest's lock. It removes the directory before it releases the
-/// lock, as only the lock's holder may write the directory.
+// Drop removes `dir` before releasing `_lock`.
 struct Staging {
     dir: PathBuf,
     _lock: File,
@@ -231,12 +199,11 @@ struct Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        // Gone once renamed. A directory left by a failed removal goes at the next fetch.
         let _ = remove(&self.dir);
     }
 }
 
-/// Removes the tree at `root`, though its directories may be read-only, as a fetch leaves them.
+// Restores write bits before removing a tree that `publish_asset` made 0555.
 fn remove(root: &Path) -> io::Result<()> {
     let mut dirs = Vec::from([root.to_owned()]);
     while let Some(dir) = dirs.pop() {

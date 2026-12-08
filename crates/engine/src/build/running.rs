@@ -9,7 +9,6 @@ use std::process::{Child, ExitStatus};
 use std::time::Duration;
 use std::{io, str};
 
-use schema::ir::Image;
 use stdx::Context as _;
 use stdx::terminal::Relay;
 use tempfile::TempDir;
@@ -17,9 +16,7 @@ use tempfile::TempDir;
 use super::Built;
 use crate::buildkit::{RegistryTargets, lookup_registry_targets, parse_metadata_digest};
 use crate::registry::Tag;
-use crate::{ContextName, docker, fix_reported};
 
-/// Grace period between SIGTERM and SIGKILL when cancelling an unfinished build process group.
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
@@ -65,9 +62,9 @@ impl Scratch {
 
 #[derive(Debug)]
 pub(crate) enum BuildOutput {
-    Local {
-        tag: String,
-        context: ContextName,
+    Containerd {
+        name: String,
+        logical_tag: String,
     },
     Registry {
         targets: Box<RegistryTargets>,
@@ -107,13 +104,11 @@ impl Drop for ChildGroup {
     }
 }
 
-/// A running image build waited on via [`finish`] or [`try_finish`].
-///
-/// Dropping an unfinished `Building` terminates and reaps its process group before removing
-/// scratch files and releasing any singleflight lock.
+/// Running image build; dropping it terminates its process group before removing scratch files and
+/// releasing its lock.
 #[derive(Debug)]
 pub struct Building {
-    // Drop order is relied on: child group -> scratch -> inflight lock.
+    // Drop order: child group -> scratch -> inflight lock.
     pub(crate) child: ChildGroup,
     pub(crate) scratch: Scratch,
     pub(crate) recipe: String,
@@ -121,8 +116,7 @@ pub struct Building {
     pub(crate) _inflight_lock: Option<File>,
 }
 
-/// Cancels every build in `building` in parallel under one shared grace period, cleans up their
-/// scratch directories and singleflight locks, and returns their keys in order.
+/// Cancels every build in `building` under one grace period and returns their keys in order.
 pub fn cancel_all<K>(building: &mut Vec<(K, Building)>) -> Vec<K> {
     let mut drained = std::mem::take(building);
     let mut children: Vec<&mut Child> = drained
@@ -137,13 +131,11 @@ pub fn cancel_all<K>(building: &mut Vec<(K, Building)>) -> Vec<K> {
     drained.into_iter().map(|(key, _)| key).collect()
 }
 
-/// Waits until one of `building` has ended, takes it out, and gives its key with its image.
-///
-/// A failed build has all it wrote put on standard error at once, as `make --output-sync` does.
+/// Waits until one build in `building` finishes, flushing failed output to stderr.
 ///
 /// # Panics
 ///
-/// If `building` is empty, as none of it would ever end.
+/// Panics if `building` is empty.
 pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>) {
     let mut children: Vec<&mut Child> = building
         .iter_mut()
@@ -154,7 +146,7 @@ pub fn finish<K>(building: &mut Vec<(K, Building)>) -> (K, Result<Built, String>
     (key, finish_ended(ended, status))
 }
 
-/// Checks `building` once without blocking, finishing and returning the first build that ended.
+/// Non-blocking [`finish`].
 pub fn try_finish<K>(building: &mut Vec<(K, Building)>) -> Option<(K, Result<Built, String>)> {
     let mut children: Vec<&mut Child> = building
         .iter_mut()
@@ -166,12 +158,8 @@ pub fn try_finish<K>(building: &mut Vec<(K, Building)>) -> Option<(K, Result<Bui
 }
 
 fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<Built, String> {
-    let program = match ended.output {
-        BuildOutput::Local { .. } => "docker build",
-        BuildOutput::Registry { .. } => "buildctl build",
-    };
+    const PROGRAM: &str = "buildctl build";
     let built = match status {
-        // Already reaped by `wait_any` / `try_wait_any`.
         Ok(status) => {
             ended.child.mark_reaped();
             if status.success() {
@@ -186,10 +174,10 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
                                  into Pumpkin assets, or free space on the engine's disk"
                                     .to_owned()
                             }
-                            FailureOutput::Other => format!("fix what {program} reports"),
+                            FailureOutput::Other => format!("fix what {PROGRAM} reports"),
                         };
                         Err(format!(
-                            "`{program}` of {} failed with {status}: its output above says why: \
+                            "`{PROGRAM}` of {} failed with {status}: its output above says why: \
                              {advice}",
                             ended.recipe
                         ))
@@ -201,7 +189,7 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
             let _ = stdx::process::terminate_group(ended.child.child_mut(), CANCEL_GRACE);
             ended.child.mark_reaped();
             Err(format!(
-                "`{program}` of {} can't be waited for, so it is killed: {error}",
+                "`{PROGRAM}` of {} can't be waited for, so it is killed: {error}",
                 ended.recipe
             ))
         }
@@ -259,52 +247,28 @@ impl Building {
     }
 
     fn built(&self) -> Result<Built, String> {
+        let metadata = self.scratch.build_dir().join("metadata.json");
+        let bytes = fs::read(&metadata).map_err(|error| {
+            format!(
+                "the metadata `buildctl build` wrote can't be read from {}: {error}: the build \
+                 should have written it there",
+                metadata.display()
+            )
+        })?;
+        let image = parse_metadata_digest(&bytes, &metadata)?;
         match &self.output {
-            BuildOutput::Local { tag, context } => {
-                let id_file = self.scratch.build_dir().join("id");
-                let id = fs::read_to_string(&id_file).map_err(|error| {
-                    format!(
-                        "the ID of the image `docker build` built can't be read from {}: {error}: \
-                         the build should have written it there",
-                        id_file.display()
-                    )
-                })?;
-                // In the containerd image store, which `Engine::connect` requires, the ID of an
-                // image built for the engine's platform alone, with no attestation (`OPTIONS`), is
-                // its manifest's digest.
-                let image = Image::try_from(id.trim().to_owned())?;
-                // The tag moves only if an image of the same inputs has it: one that another build
-                // tagged since the lookup, or one of what the context's files changed to since
-                // they were read. And it is `docker tag`'s, not the build's: in the containerd
-                // image store, a tag that a build moves to its image drops the image the tag
-                // named, which a run may still be using, whereas one that `docker tag` moves
-                // leaves that image, untagged.
-                let tagged = docker(context, ["tag", "--", image.as_str(), tag]);
-                tagged.map_err(|error| {
-                    format!("{image} can't be tagged `{tag}`: {}", fix_reported(&error))
-                })?;
-                Ok(Built::local(image, tag.clone()))
+            BuildOutput::Containerd { name, logical_tag } => {
+                Ok(Built::local(image, logical_tag.clone(), name.clone()))
             }
             BuildOutput::Registry {
                 targets,
                 tag: _,
                 logical_tag,
-            } => {
-                let metadata = self.scratch.build_dir().join("metadata.json");
-                let bytes = fs::read(&metadata).map_err(|error| {
-                    format!(
-                        "the metadata `buildctl build` wrote can't be read from {}: {error}: \
-                         the build should have written it there",
-                        metadata.display()
-                    )
-                })?;
-                let image = parse_metadata_digest(&bytes, &metadata)?;
-                Ok(Built::in_registry(
-                    image,
-                    logical_tag.clone(),
-                    targets.primary(),
-                ))
-            }
+            } => Ok(Built::in_registry(
+                image,
+                logical_tag.clone(),
+                targets.primary(),
+            )),
         }
     }
 }
@@ -319,8 +283,6 @@ pub(crate) fn in_scratch<T>(
     removed(scratch, task, done)
 }
 
-// A process killed during its task leaves this directory, with what the task put there, such as a
-// build's stage, a copy of the whole context, behind, until another process sweeps it.
 fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {
     fs::create_dir_all(dir).context(dir.display())?;
     sweep_dir(dir);

@@ -17,8 +17,8 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsage
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
+use test_support::TestDir;
 use test_support::http::read_request;
-use test_support::{TestDir, docker};
 
 const JSON: &str = "Content-Type: application/json\r\n";
 
@@ -459,99 +459,4 @@ fn basic_auth_and_credential_helper_errors() {
     assert_eq!(hdr(&seen[1], "authorization"), Some("Basic YWxpY2U6cHc="));
     assert_eq!(hdr(&seen[3], "authorization"), Some("Basic YWxpY2U6cHc="));
     assert_eq!(hdr(&seen[4], "authorization"), Some("Bearer tok"));
-}
-
-pub(super) fn docker_ok(args: &[&str]) -> String {
-    let out = docker().args(args).output().unwrap();
-    assert!(out.status.success(), "{args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-pub(super) struct LiveRegistry {
-    cid: String,
-    pub(super) address: RegistryAddress,
-    tags: Vec<String>,
-}
-
-impl LiveRegistry {
-    pub(super) fn start() -> Self {
-        let cid = docker_ok(&[
-            "run",
-            "--detach",
-            "--publish=127.0.0.1:0:5000",
-            "registry:2",
-        ]);
-        let mut live = Self {
-            cid,
-            address: addr("127.0.0.1:1"),
-            tags: vec![],
-        };
-        let mapped = docker_ok(&["port", &live.cid, "5000/tcp"]);
-        live.address = addr(mapped.lines().next().unwrap().trim());
-        let by = Deadline::after(Duration::from_secs(15));
-        let mut ready = false;
-        while by.remaining().is_some() {
-            if live.client().check_repository(&repo("probe")).is_ok() {
-                ready = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        assert!(ready, "registry:2 at {} did not become ready", live.address);
-        live
-    }
-
-    pub(super) fn client(&self) -> Registry {
-        Registry::loopback_http(cfg(self.address.clone(), None)).unwrap()
-    }
-
-    fn build_image(&mut self, dir: &Path, local_tag: &str, content: &str) -> Image {
-        self.tags.push(local_tag.to_owned());
-        let ctx = dir.join("scratch-ctx");
-        fs::create_dir_all(&ctx).unwrap();
-        fs::write(ctx.join("marker"), content).unwrap();
-        let df = "FROM scratch\nCOPY marker /marker\n";
-        Image::try_from(test_support::build(df, Some(&ctx), &[], local_tag)).unwrap()
-    }
-}
-
-impl Drop for LiveRegistry {
-    fn drop(&mut self) {
-        let _ = docker()
-            .args(["rm", "--force", "--volumes", &self.cid])
-            .output();
-        for t in &self.tags {
-            let _ = docker().args(["image", "rm", t]).output();
-        }
-    }
-}
-
-#[test]
-#[ignore = "needs Docker: run cargo xtask live docker"]
-fn live_registry_checks_repository_and_looks_up_pushed_manifest() {
-    let (dir, mut live) = (TestDir::new(), LiveRegistry::start());
-    let (reg, r) = (live.client(), repo("pumpkin/live-test"));
-    let get = |t| lookup(&reg, "pumpkin/live-test", t).unwrap();
-    reg.check_repository(&r).unwrap();
-    assert_eq!(get("missing"), None);
-
-    let local_tag = format!("pumpkin-oci-test:{}", std::process::id());
-    let img = live.build_image(dir.path(), &local_tag, "oci-registry-live-test\n");
-    let pushed_tag = Tag::from(&img);
-    let target = format!("{}/{r}:{pushed_tag}", live.address);
-    live.tags.push(target.clone());
-
-    docker_ok(&["tag", "--", img.as_str(), &target]);
-    let cfg_dir = dir.path().join("docker-cfg");
-    fs::create_dir_all(&cfg_dir).unwrap();
-    fs::write(cfg_dir.join("config.json"), "{}\n").unwrap();
-    let _cfg = EnvGuard::set("DOCKER_CONFIG", &cfg_dir);
-    docker_ok(&["push", "--quiet", "--", &target]);
-
-    assert_eq!(get(pushed_tag.as_str()), Some(img.clone()));
-    assert_eq!(
-        reg.manifest_digest(&r, ManifestRef::Digest(&img)).unwrap(),
-        Some(img)
-    );
-    reg.check_repository(&r).unwrap();
 }

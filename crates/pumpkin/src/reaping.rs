@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use docker::Docker;
+use containerd_provider::Containerd;
 use ec2::Ec2;
-use engine::ContextName;
 use modal::Modal;
 use provider::{SandboxId, Sweep};
 use runtime::{Reaped, Record, Writer};
@@ -23,12 +22,8 @@ use crate::{
     runs_dir, say,
 };
 
-/// What a cancel says of a run whose driver it signalled. A driver that SIGTERM stops deletes the
-/// run's sandboxes before it writes the outcome, which takes a while on a provider whose
-/// sandboxes are instances.
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 
-/// Stops the run, waits for it to end, and reaps it, as `pumpkin cancel` does.
 pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
     let cli::CancelRun {
         cancel: flags,
@@ -53,8 +48,7 @@ pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
         ));
     }
     let reached = ended(&record, modal_config)??.said(named, Reaper::Command)?;
-    // `cancel`'s exit says only that the run has ended, however that was, and whether what it
-    // left on its provider is gone.
+    // Exit status reflects whether the run ended and every provider was reached.
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named, record.args())?;
     if !reached {
@@ -67,14 +61,12 @@ pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Signals the driver of the run of `record`, if it has one: whether it had one.
 pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
     let id = record.id();
     let Some(pid) = record.driver()? else {
         return Ok(false);
     };
-    // `kill` reads 0 as this process's group, -1 as every process it may signal, and 1 is
-    // init: none is a driver's.
+    // Reject PIDs <= 1 so kill never targets a process group, all processes, or init.
     let driver = i32::try_from(pid).ok().filter(|pid| *pid > 1);
     let Some(driver) = driver.and_then(Pid::from_raw) else {
         return Err(format!(
@@ -89,41 +81,27 @@ pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Waits for the run of `record` to end, then reaps it, with `modal_config` as Modal's
-/// configuration for every provider of kind `modal`, if given. The inner error is that of a reap
-/// that failed before it reached a provider.
+/// Waits for `record` to end, then reaps it (provider reports are final only after exit).
 pub(crate) fn ended(
     record: &Record,
     modal_config: Option<PathBuf>,
 ) -> Result<Result<RunReaped, String>, String> {
-    // Its provider is known for certain only once it has ended: a driver yet to start the run
-    // has yet to say which it is.
     record.wait(|| {})?;
     Ok(reaped(record, &mut Reaching::new(modal_config)))
 }
 
-/// Who reaps, which decides the runs that a reap takes, and what it makes of a provider of
-/// theirs that it can't reach.
+/// Caller context controlling which runs are reaped and how unreachable providers are reported.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reaper {
-    /// `pumpkin reap` or `pumpkin cancel`: every run that has ended or is lost; a provider that
-    /// can't be reached makes the exit status [`Exit::Partial`], and the reap says how to reap
-    /// again once it can be.
+    /// `pumpkin reap`/`cancel`: all ended or lost runs; unreachable providers exit partial.
     Command,
-    /// A client's request: the ended or lost runs this build wrote, and those of other builds
-    /// named as theirs.
+    /// Client request on a controller: this build's runs plus notices for other builds' runs.
     Controller,
-    /// The controller's boot: runs this build wrote that may have left something, not one that
-    /// ended clean ([`Record::ended_clean`]); a provider that it can't reach, as Modal, whose
-    /// credentials reach the controller only with a job, it says leaves what the run left
-    /// there to end by the run's hard end, and goes on.
+    /// Controller boot: only runs that did not end cleanly; unreachable providers exit success.
     Boot,
 }
 
-/// Removes what each run in the runs directory that `flags` name left once it ended or was lost
-/// ([`Record::reap`]), of the runs that `reaper` takes, saying each as it is reaped and printing
-/// the id of each that had left something; leaves each live run to its driver. The exit status is
-/// `reap`'s, but 0 for [`Reaper::Boot`] though a provider can't be reached.
+/// Reaps ended or lost runs selected by `reaper`, leaving live runs to their drivers.
 pub(crate) fn reap(flags: cli::Reap, reaper: Reaper) -> Result<Exit, String> {
     let cli::Reap {
         runs,
@@ -145,9 +123,7 @@ pub(crate) fn reap(flags: cli::Reap, reaper: Reaper) -> Result<Exit, String> {
     Ok(swept.report(named, reaper))
 }
 
-/// Reaps each run in `runs` that `reaper` takes, ended or lost, and gives `reported` what came of
-/// each that had left something, or that a problem stays with, as it comes; leaves each live run to
-/// its driver. Fails, and stops, if `reported` fails.
+/// Reaps each eligible run in `runs`, reporting any with leftovers or errors to `reported`.
 pub(crate) fn sweep(
     runs: &Path,
     modal_config: Option<PathBuf>,
@@ -201,55 +177,36 @@ pub(crate) fn sweep(
     Ok(())
 }
 
-/// What came of one run of a reap.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Reaping {
-    /// A run reaped, in whole or in part.
     Reaped(RunReaped),
-    /// A run that can't be reaped, for the reason that `message` gives.
     Unreaped { id: String, message: String },
-    /// A run that another build made, which only that build reaps: `build` as a
-    /// [`runtime::Build`] is shown, or none for one from before records named theirs.
     Other { id: String, build: Option<String> },
 }
 
-/// What the reap of a run removed, and what it couldn't.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct RunReaped {
     id: String,
-    /// The run's record directory, as the reap's words name it.
     record: String,
-    /// Each provider of the run's that can't be reached, by its name, with why: what the run left
-    /// there may remain.
     unreached: Vec<(Name, String)>,
-    /// The sandboxes that each provider reached still listed, by the provider's name, now deleted.
     sandboxes: Vec<(Name, Vec<String>)>,
-    /// The sandboxes that the record held undeleted, which their provider no longer listed, by
-    /// its name, now deleted with what each left there.
     ended: Vec<(Name, String)>,
-    /// The run's directory of sockets, now removed.
     sockets: Option<String>,
-    /// Whether the run had no outcome, and is now recorded as failed.
     lost: bool,
-    /// Why the reap failed, having done what the fields above say.
     failed: Option<String>,
 }
 
 impl RunReaped {
-    /// Whether the run had left anything, now removed.
     fn left(&self) -> bool {
         let sandboxes = self.sandboxes.iter().any(|(_, ids)| !ids.is_empty());
         sandboxes || !self.ended.is_empty() || self.sockets.is_some() || self.lost
     }
 
-    /// Whether each provider of the run's was reached.
     fn reached(&self) -> bool {
         self.unreached.is_empty()
     }
 
-    /// Says what the reap of a cancelled run did, as [`Self::say`] does: whether each of its
-    /// providers was reached, or why the reap failed.
     pub(crate) fn said(self, at: &next::At, reaper: Reaper) -> Result<bool, String> {
         self.say(at, reaper);
         match self.failed {
@@ -258,9 +215,6 @@ impl RunReaped {
         }
     }
 
-    /// Says what the reap removed, and of each provider that it couldn't reach, what may remain
-    /// and what to do, as `reaper` has it, naming the runs where `at` says. Says nothing of
-    /// [`Self::failed`].
     fn say(&self, at: &next::At, reaper: Reaper) {
         let Self {
             id,
@@ -317,9 +271,6 @@ impl RunReaped {
     }
 }
 
-/// What the runs of a reap came to, as [`ReapedRuns::said`] counts them: those that can't be
-/// reaped, those with a provider that can't be reached, and other builds' runs by the build that
-/// made them.
 #[derive(Default)]
 pub(crate) struct ReapedRuns {
     unreaped: Vec<String>,
@@ -328,8 +279,6 @@ pub(crate) struct ReapedRuns {
 }
 
 impl ReapedRuns {
-    /// Says what came of a run, `reaping`, as `reaper` has it, naming the runs where `at` says;
-    /// prints the id of a run that had left something, now removed; and counts it.
     pub(crate) fn said(
         &mut self,
         reaping: Reaping,
@@ -366,7 +315,6 @@ impl ReapedRuns {
         Ok(())
     }
 
-    /// Says what the runs came to, and returns the exit status that it makes.
     pub(crate) fn report(self, at: &next::At, reaper: Reaper) -> Exit {
         let Self {
             unreaped,
@@ -384,11 +332,7 @@ impl ReapedRuns {
             say(format_args!(
                 "{runs} can't be reaped, as said above: fix what each says, and reap again"
             ));
-            // A boot's log is read on a client too, as `ls` relays its end when the boot fails.
-            // A client has no runs directory of the controller's, and the boot can't know the
-            // name that a client gives the controller, but a bare reap on a client reaches the
-            // controller that its configuration names; on the controller, it reaps the runs that
-            // the boot reaps.
+            // Clients also read boot logs; bare `pumpkin reap` targets the controller there.
             let again = match reaper {
                 Reaper::Boot => "pumpkin reap".to_owned(),
                 Reaper::Command | Reaper::Controller => next::reap(at),
@@ -413,23 +357,16 @@ fn printed_id(id: &str) -> Result<(), String> {
     print(format!("{id}\n").as_bytes()).context("printing a reaped run's id failed")
 }
 
-/// The providers that a reap has reached, or failed to reach, so that each is reached once,
-/// however many of its runs it reaps: a Docker engine by the context that a run's report of it
-/// names, and any other provider by the configuration that names it, by its path, and its name
-/// there, each configuration read once.
+// Caches provider connections and parsed configs across runs during a sweep.
 struct Reaching {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, String>>,
     configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
-    /// Modal's configuration file for every provider of kind `modal`, in place of the one that
-    /// a run's configuration names, as a client sends it with a cancel or a reap.
     modal_config: Option<PathBuf>,
 }
 
-/// How a reap reaches a provider of a run's: by a Docker context's name, or by the path of the
-/// configuration that ran the run, and the provider's name there.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Reachable {
-    Engine(String),
+    Containerd(PathBuf, String),
     Configured(PathBuf, Name),
 }
 
@@ -442,26 +379,30 @@ impl Reaching {
         }
     }
 
-    /// How provider `name` of the run of `record`, which reported `report` of itself, is reached,
-    /// once it has been tried: a provider whose report names a Docker context by the engine of
-    /// that context; any other by its table in the configuration that ran the run
-    /// ([`run_config`]). Fails, saying why, if it can't be named so, as when that configuration
-    /// can't be read or names no such provider; or, in the outer error, if the record is wrong,
-    /// as when its report names no context but the configuration names a provider of kind
-    /// `docker`.
+    fn reach_containerd(&mut self, report: &serde_json::Value) -> Option<Reachable> {
+        if report["runtime"].as_str() != Some("containerd") {
+            return None;
+        }
+        let socket = PathBuf::from(report["socket"].as_str()?);
+        let namespace = report["namespace"].as_str()?;
+        let reachable = Reachable::Containerd(socket.clone(), namespace.to_owned());
+        if !self.reached.contains_key(&reachable) {
+            let reached =
+                Containerd::reach(&socket, namespace).map(|reached| Box::new(reached) as _);
+            self.reached.insert(reachable.clone(), reached);
+        }
+        Some(reachable)
+    }
+
+    // Connects via containerd report when present, else via the run's `--config`; outer Err
+    // indicates a corrupt record.
     fn reach(
         &mut self,
         record: &Record,
         name: &Name,
         report: &serde_json::Value,
     ) -> Result<Result<Reachable, String>, String> {
-        if let Some(context) = report["context"].as_str() {
-            let reachable = Reachable::Engine(context.to_owned());
-            if !self.reached.contains_key(&reachable) {
-                let context = ContextName::try_from(context.to_owned())?;
-                let reached = Docker::reach(context).map(|reached| Box::new(reached) as _);
-                self.reached.insert(reachable.clone(), reached);
-            }
+        if let Some(reachable) = self.reach_containerd(report) {
             return Ok(Ok(reachable));
         }
         let path = match run_config(record) {
@@ -497,16 +438,16 @@ impl Reaching {
             )
         };
         let reached: Result<Box<dyn Sweep>, String> = match execution {
-            config::Execution::LocalDocker { provider, .. } if provider == name => {
+            config::Execution::Local { provider, .. } if provider == name => {
                 return Err(format!(
-                    "{}/provider.json names no Docker context of provider `{name}`, which the \
-                     configuration that ran it, {}, names of kind `docker`: expected the report \
-                     of a provider of kind `docker`",
+                    "{}/provider.json names no containerd endpoint of provider `{name}`, which \
+                     the configuration that ran it, {}, names of kind `containerd`: expected the \
+                     report of a provider of kind `containerd`",
                     record.dir().display(),
                     path.display()
                 ));
             }
-            config::Execution::LocalDocker { .. } => return Ok(Err(missing())),
+            config::Execution::Local { .. } => return Ok(Err(missing())),
             config::Execution::Remote { providers, .. } => match providers.get(name) {
                 None => return Ok(Err(missing())),
                 Some(config::RemoteKind::Ec2 { settings, .. }) => {
@@ -525,14 +466,12 @@ impl Reaching {
     }
 }
 
-/// The configuration that the run ran with: the file that its record's `--config` names, or the
-/// default one.
 fn run_config(record: &Record) -> Result<PathBuf, String> {
     let flags = record.args();
     let at = flags.iter().position(|flag| flag == "--config");
     match at.and_then(|at| flags.get(at + 1)) {
         Some(config) => Ok(PathBuf::from(config)),
-        // `default_config` fails only for want of `HOME`, and its fix, `--config`, is `run`'s.
+        // `default_config` only fails when `HOME` is unset or empty.
         None => default_config().map_err(|_| {
             "its record names no `--config`, so it ran on the default configuration, which HOME \
              places, but HOME is unset or empty: set it as it was when the run ran"
@@ -541,9 +480,6 @@ fn run_config(record: &Record) -> Result<PathBuf, String> {
     }
 }
 
-/// Reaps the run of `record`, which has ended or is lost, on each provider that its
-/// `provider.json` names, as `reaching` reaches it ([`Record::reap`]), but those that can't be
-/// reached, which it names. Fails before it reaches any provider if the record names one wrong.
 fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String> {
     let id = record.id();
     let failed = |error| format!("run {id} can't be reaped: {error}");
@@ -561,8 +497,7 @@ fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String>
         });
         match reached {
             Ok(sweep) => providers.push((name, sweep)),
-            // Not the reap's to fail: a record's provider may be gone for good, as on a machine
-            // set up again since, and a failure would fail every reap after it.
+            // Record unreachable providers without aborting the sweep of other runs.
             Err(error) => unreached.push((name.clone(), error)),
         }
     }

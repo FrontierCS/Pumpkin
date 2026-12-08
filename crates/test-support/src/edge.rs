@@ -107,6 +107,11 @@ fn shows(certificate: &str, key: &str) -> tls::Server {
     tls::Server::new(&[&certificate], key.secret_pkcs8_der()).unwrap()
 }
 
+/// The root that the stand-in's certificates are issued from, in PEM.
+pub fn root_pem() -> &'static str {
+    ROOT
+}
+
 /// The root that the stand-in's certificates are issued from, in DER.
 ///
 /// # Panics

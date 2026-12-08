@@ -90,9 +90,9 @@
 </tspan>
     <tspan x="10px" y="640px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">3</tspan><tspan>  `reap` can't reach a provider of a run, which it names, and nothing else</tspan>
 </tspan>
-    <tspan x="10px" y="658px"><tspan>     failed. What the run left there may remain. The provider's Docker context</tspan>
+    <tspan x="10px" y="658px"><tspan>     failed. What the run left there may remain. The containerd daemon may be</tspan>
 </tspan>
-    <tspan x="10px" y="676px"><tspan>     may be gone, or the configuration may no longer name the provider.</tspan>
+    <tspan x="10px" y="676px"><tspan>     unreachable, or the configuration may no longer name the provider.</tspan>
 </tspan>
     <tspan x="10px" y="694px">
 </tspan>

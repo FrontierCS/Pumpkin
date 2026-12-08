@@ -60,16 +60,16 @@ fn try_main() -> Result<()> {
         XtaskCmd::Test(args) => test(args.package.as_deref(), args.filter.as_deref()),
         XtaskCmd::Update(args) => match args.subcommand {
             UpdateCmd::Snapshots(args) => {
-                snapshots(&args.package, args.filter.as_deref(), args.docker)
+                snapshots(&args.package, args.filter.as_deref(), args.containerd)
             }
             UpdateCmd::Excerpts(_) => doc_examples::write_excerpts(&repo),
         },
         XtaskCmd::AwsCertificates(_) => aws_certificates::write(),
         XtaskCmd::Live(args) => match args.subcommand {
-            LiveCmd::Docker(_) if args.lost => {
+            LiveCmd::Containerd(_) if args.lost => {
                 Err("`--lost` is for `controller`: leave it out".into())
             }
-            LiveCmd::Docker(_) => live::docker(),
+            LiveCmd::Containerd(_) => live::containerd(),
             LiveCmd::Controller(_) => live::controller(args.lost),
         },
         XtaskCmd::Sandboxd(_) => {
@@ -153,9 +153,9 @@ fn test(package: Option<&str>, filter: Option<&str>) -> Result<()> {
     ran(&mut test, step(BUILD_TIMEOUT).named("cargo nextest run")).map(drop)
 }
 
-fn snapshots(package: &str, filter: Option<&str>, docker: bool) -> Result<()> {
-    let mut test = if docker {
-        live::docker_tests()?
+fn snapshots(package: &str, filter: Option<&str>, containerd: bool) -> Result<()> {
+    let mut test = if containerd {
+        live::containerd_tests()?
     } else {
         star::link()?;
         subcommand(

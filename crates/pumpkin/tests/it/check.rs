@@ -272,14 +272,14 @@ fn tasks() {
     let unpinned = "FROM busybox:1.37\nCOPY judge/run /opt/judge/\n";
     scratch.write("tasks/broken/judge/Dockerfile", unpinned);
     scratch.write("tasks/other/task.star", &task(8000));
-    // A `docker` that says whether it ran, which a check never does.
+    // A `buildctl` that says whether it ran, which a check never does.
     fs::create_dir(scratch.0.join("bin")).unwrap();
-    scratch.write_executable("bin/docker", b"#!/bin/sh\ntouch \"$0.ran\"\nexit 1\n");
+    scratch.write_executable("bin/buildctl", b"#!/bin/sh\ntouch \"$0.ran\"\nexit 1\n");
     let mut alone = scratch.pumpkin(&["check", "tasks/bench/task.star", "--arg", "model=model-a"]);
     alone.env("PATH", scratch.0.join("bin")).env_remove("HOME");
     let alone = ran(alone, &scratch.0, false);
-    let docker = scratch.0.join("bin/docker.ran").exists();
-    let alone = Step::Ran(format!("{alone}\ndocker was run: {docker}"));
+    let buildctl = scratch.0.join("bin/buildctl.ran").exists();
+    let alone = Step::Ran(format!("{alone}\nbuildctl was run: {buildctl}"));
     let pumpkin = |args: &[&str]| Step::from(scratch.pumpkin(args));
     let bench = |args: &[&str]| {
         let mut command = scratch.pumpkin(&["check", "tasks/bench/task.star"]);
@@ -350,7 +350,7 @@ fn tasks() {
         &expect![[r#"
             $ env --unset=HOME PATH=<scratch>/bin pumpkin check tasks/bench/task.star --arg model=model-a
             exit status: Some(0)
-            docker was run: false
+            buildctl was run: false
             $ pumpkin check tasks/bench/task.star --arg=model=model-a --arg effort=low --arg deadline=3600
             exit status: Some(0)
             $ pumpkin check tasks/broken/task.star --arg model=model-a
@@ -966,7 +966,7 @@ fn readme_start() {
         "check",
         "examples/hello/task.star",
         "--config",
-        "examples/docker.toml",
+        "examples/containerd.toml",
     ]);
     command.current_dir(root);
     check(
@@ -975,7 +975,7 @@ fn readme_start() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin check examples/hello/task.star --config examples/docker.toml
+            $ pumpkin check examples/hello/task.star --config examples/containerd.toml
             exit status: Some(0)"#]],
     );
 }

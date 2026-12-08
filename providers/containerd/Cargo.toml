@@ -1,7 +1,7 @@
 [package]
-name = "docker"
+name = "containerd-provider"
 version.workspace = true
-description = "Pumpkin's Docker provider: a sandbox for a role as a container that needs no root to start"
+description = "Pumpkin's containerd provider: local sandboxes as OCI containers over containerd gRPC"
 edition.workspace = true
 publish.workspace = true
 
@@ -10,7 +10,7 @@ test = false
 doctest = false
 
 [dependencies]
-engine = { path = "../../crates/engine" }
+containerd = { path = "../../crates/containerd" }
 placement = { path = "../../crates/placement" }
 provider = { path = "../../crates/provider" }
 schema = { path = "../../crates/schema" }
@@ -21,6 +21,7 @@ sha2.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+engine = { path = "../../crates/engine" }
 gateway = { path = "../../crates/gateway" }
 recipe = { path = "../../crates/recipe" }
 test-support = { path = "../../crates/test-support" }

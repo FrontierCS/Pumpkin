@@ -27,21 +27,21 @@ pub(crate) enum Target {
     /// An EC2 instance that `deploy/aws` made, whose settings are an SSM parameter. It stops once
     /// idle.
     Ec2 { settings: ParameterArn },
-    /// A container that `deploy/docker` made, whose settings are a file of its own. It never
+    /// A container that `deploy/containerd` made, whose settings are a file of its own. It never
     /// stops, as nothing would start it again.
-    Docker { settings: PathBuf },
+    Containerd { settings: PathBuf },
 }
 
 impl Target {
     /// The target on `kind`, with its settings at `settings`: an SSM parameter's ARN on EC2, an
-    /// absolute path on Docker. Fails if `settings` is not one.
+    /// absolute path on containerd. Fails if `settings` is not one.
     pub(crate) fn new(kind: Kind, settings: String) -> Result<Self, String> {
         match kind {
             Kind::Ec2 => ParameterArn::try_from(settings).map(|settings| Self::Ec2 { settings }),
-            Kind::Docker if settings.starts_with('/') => Ok(Self::Docker {
+            Kind::Containerd if settings.starts_with('/') => Ok(Self::Containerd {
                 settings: settings.into(),
             }),
-            Kind::Docker => Err(format!(
+            Kind::Containerd => Err(format!(
                 "`{}` is no absolute path: name the file of the controller's settings by one",
                 settings.escape_debug()
             )),
@@ -52,7 +52,7 @@ impl Target {
     pub(crate) fn settings(&self) -> Source {
         match self {
             Self::Ec2 { settings } => Source::Parameter(settings.clone()),
-            Self::Docker { settings } => Source::File(settings.clone()),
+            Self::Containerd { settings } => Source::File(settings.clone()),
         }
     }
 
@@ -60,7 +60,7 @@ impl Target {
     pub(super) const fn idles(&self) -> bool {
         match self {
             Self::Ec2 { .. } => true,
-            Self::Docker { .. } => false,
+            Self::Containerd { .. } => false,
         }
     }
 
@@ -69,7 +69,7 @@ impl Target {
     pub(super) const fn checks_gateway_ports(&self) -> bool {
         match self {
             Self::Ec2 { .. } => true,
-            Self::Docker { .. } => false,
+            Self::Containerd { .. } => false,
         }
     }
 
@@ -77,7 +77,7 @@ impl Target {
     pub(crate) fn local_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
             Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4(),
-            Self::Docker { .. } => Err(no_imds("private IPv4 address")),
+            Self::Containerd { .. } => Err(no_imds("private IPv4 address")),
         }
     }
 
@@ -85,15 +85,15 @@ impl Target {
     pub(crate) fn public_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
             Self::Ec2 { .. } => aws::imds::Imds::ec2().public_ipv4(),
-            Self::Docker { .. } => Err(no_imds("public IPv4 address")),
+            Self::Containerd { .. } => Err(no_imds("public IPv4 address")),
         }
     }
 }
 
 fn no_imds(what: &str) -> String {
     format!(
-        "a Docker controller has no EC2 instance metadata service for its {what}: run jobs that \
-         need one on an EC2 controller"
+        "a containerd controller has no EC2 instance metadata service for its {what}: run jobs \
+         that need one on an EC2 controller"
     )
 }
 
@@ -103,8 +103,8 @@ fn no_imds(what: &str) -> String {
 pub(crate) enum Kind {
     /// An EC2 instance that deploy/aws made. It stops once idle, and a client starts it again.
     Ec2,
-    /// The container that deploy/docker makes. It never stops by itself.
-    Docker,
+    /// The container that deploy/containerd makes. It never stops by itself.
+    Containerd,
 }
 
 // Without `deny_unknown_fields`, so that a later release may add a key that this one ignores.
@@ -112,7 +112,7 @@ pub(crate) enum Kind {
 struct HostFile {
     /// A file that names no target is EC2's.
     target: Option<Kind>,
-    /// An SSM parameter's ARN on EC2, a path on Docker.
+    /// An SSM parameter's ARN on EC2, a path on containerd.
     settings: String,
 }
 
@@ -147,8 +147,8 @@ pub(super) fn write(target: &Target) -> Result<bool, String> {
             target: Some(Kind::Ec2),
             settings: settings.to_string(),
         },
-        Target::Docker { settings } => HostFile {
-            target: Some(Kind::Docker),
+        Target::Containerd { settings } => HostFile {
+            target: Some(Kind::Containerd),
             settings: settings.to_string_lossy().into_owned(),
         },
     };

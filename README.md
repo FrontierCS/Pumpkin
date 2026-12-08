@@ -3,24 +3,24 @@
 Pumpkin provides abstraction and orchestration for workflows of agents: one or more commands, such as AI coding agents, each in its own sandbox.
 
 - **Abstraction.** You declare a workflow in [Starlark](docs/language.md): its agents, the functions you grant each, the models each may use, and a final call that returns the run's result.
-- **Orchestration.** Pumpkin runs each sandbox through a [provider](docs/providers.md): Docker, EC2, or [Modal](https://modal.com). It checks each call against its grant, refuses model requests outside a route or once their budget is spent, and ends the agents' work at the workflow's deadline.
+- **Orchestration.** Pumpkin runs each sandbox through a [provider](docs/providers.md): containerd, EC2, or [Modal](https://modal.com). It checks each call against its grant, refuses model requests outside a route or once their budget is spent, and ends the agents' work at the workflow's deadline.
 - **Isolation.** Pumpkin gives no sandbox a model provider key or a way to alter the run's record: its model requests go through Pumpkin. Each provider confines its sandboxes' network, and its section of the providers guide says what they can still reach.
 
 ![pumpkin evaluates a task's sources to the workflow IR and builds its images. The driver, one process for each run, has a provider create a sandbox for each instance of a role. It writes the record, which no sandbox can alter and which pumpkin wait, ls, and view read.](docs/figures/overview.svg)
 
 ## Start
 
-Run the [Hello workflow](examples/hello/task.star) on Linux x86-64 with a Docker engine:
+Run the [Hello workflow](examples/hello/task.star) on Linux x86-64 with local containerd and BuildKit:
 
 ```console
 $ git clone https://github.com/FrontierCS/Pumpkin && cd Pumpkin
 $ curl --fail --location --remote-name https://github.com/FrontierCS/Pumpkin/releases/latest/download/pumpkin
 $ curl --fail --location --output .pumpkinversion https://github.com/FrontierCS/Pumpkin/releases/latest/download/pumpkinversion
 $ chmod +x pumpkin
-$ ./pumpkin run examples/hello/task.star --config examples/docker.toml --wait
+$ ./pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
 ```
 
-It needs two free cores. For an engine other than Docker's `default` context, such as rootless Docker, set `context` in `examples/docker.toml` to the name that `docker context show` prints.
+It needs two free cores, a containerd daemon, and a BuildKit daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `examples/containerd.toml` if your daemons listen elsewhere.
 
 An agent submits a greeting, and the final call returns its byte and line counts. The run's summary includes this line, where the ID and record path vary:
 

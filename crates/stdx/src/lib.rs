@@ -140,6 +140,17 @@ impl Deadline {
         Self::after(remaining.unwrap_or(Duration::ZERO))
     }
 
+    /// The earlier of `self` and `other` (where a never-reached deadline is later than any finite
+    /// one).
+    #[must_use]
+    pub fn earlier(self, other: Self) -> Self {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => Self(Some(a.min(b))),
+            (Some(a), None) | (None, Some(a)) => Self(Some(a)),
+            (None, None) => Self(None),
+        }
+    }
+
     /// The time left, which is never zero: `None` once the deadline has passed, and
     /// [`Duration::MAX`] if it is never reached.
     pub fn remaining(self) -> Option<Duration> {

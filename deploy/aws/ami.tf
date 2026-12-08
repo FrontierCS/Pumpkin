@@ -3,8 +3,8 @@
 locals {
   ami_build = {
     release  = "2023.12.20261102.0"
-    packages = ["amazon-ecr-credential-helper", "docker", "nftables"]
-    version  = "1.1.0"
+    packages = ["amazon-ecr-credential-helper", "containerd", "iproute", "nftables"]
+    version  = "1.2.0"
   }
 }
 

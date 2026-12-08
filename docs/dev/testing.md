@@ -12,10 +12,10 @@ Make a snapshot show the behavior the test pins, so a diff shows the change it c
 - CLI help snapshots are SVG files in `crates/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. When one differs, the test fails with that file and the command that updates it.
 - A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep -n '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
 
-The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs Docker. CI uses no Docker, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local Docker engine:
+The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:
 
 ```sh
-cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace
+cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace
 ```
 
 [expect-test's inline expectations](https://github.com/rust-analyzer/expect-test/blob/9e616f9e8e94cd80b0f09155b7d9b4c57e133dbc/src/lib.rs#L21-L37) · [xflags' marked regions](https://github.com/matklad/xflags/blob/bc37dc0b02dd3853aff7cafff1c4f0dd4293af45/crates/xflags-macros/src/update.rs#L3-L66)
@@ -46,6 +46,6 @@ CI is `cargo xtask ci`, which the author runs on the finished change. GitHub run
 
 CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
 
-Keep tests in `cargo xtask ci` independent of Docker and external services. Loopback connections and temporary files are fine.
+Keep tests in `cargo xtask ci` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine.
 
 The [maintainer](../glossary.md#maintainer) who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

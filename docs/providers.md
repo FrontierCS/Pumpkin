@@ -1,14 +1,14 @@
 # Providers and the controller
 
-A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are Docker, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
+A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are containerd, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-The driver runs on the operator's machine or a controller. Local Docker runs use a Docker engine (`[docker]`) with a single `docker` provider; remote providers (`ec2`, `modal`) require a standalone BuildKit daemon (`[buildkit]`), which exports images directly to the configured OCI registry for EC2 instances to pull and Modal to import. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
-| Provider | A sandbox is                       | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
-| -------- | ---------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
-| Docker   | a container on the driver's engine | loopback only              | no   | yes    | no         | when the driver exits       |
-| EC2      | a container on its own instance    | the gateway only           | no   | no     | no         | by the hard end             |
-| Modal    | a Modal sandbox                    | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
+| Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
+| ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
+| Containerd | a local containerd container    | loopback only              | no   | yes    | no         | when the driver exits       |
+| EC2        | a container on its own instance | the gateway only           | no   | no     | no         | by the hard end             |
+| Modal      | a Modal sandbox                 | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
 
 ## Placing a run
 
@@ -20,19 +20,19 @@ Pumpkin chooses the smallest fitting class for each role. It compares offered me
 
 If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting it fails the run even if a larger Modal class also fits.
 
-`pumpkin check` uses the providers in the machine's configuration without contacting them. For example, it can reject a Docker runner with companions. Before building, `run` checks Docker's actual capacity and CPU flags and whether roles that run together fit on the host's cores. Controller jobs check placement before building.
+`pumpkin check` uses the providers in the machine's configuration without contacting them. For example, it can reject a containerd runner with companions. Before building, `run` checks host capacity, CPU flags, and whether roles that run together fit on the host's cores. Controller jobs check placement before building.
 
-## The Docker provider
+## The containerd provider
 
-The Docker provider runs confined containers on the driver's engine, with only loopback networking. The containers share the machine's kernel, so code that escapes one reaches the machine and its keys. Its one class, `container`, offers the machine's CPUs and memory, and no GPU. It mounts assets read-only from `.pumpkin/assets/` on the driver's machine.
+The containerd provider runs confined containers on local `containerd` (`[containerd]`) with loopback-only networking. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/assets/`.
 
-It must be the configuration's only provider, paired with `[docker]` (and no `[registries]`), so that where a role is placed never depends on the machine's memory. A Docker provider beside an EC2 or Modal one is refused, and remote providers require `[buildkit]`. To use both, keep a configuration file for each and choose one with `--config`.
+It must be the only provider in the configuration, paired with `[buildkit]` and `[containerd]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
 
-Each run reserves whole cores, which other Pumpkin runs on the engine cannot use until it ends. If too few cores remain, retry when another run finishes. Use rootless Docker: `pumpkin run` warns about a root engine, because its `docker` group is root-equivalent.
+Each run reserves whole cores until it ends; if too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
 
 ## The EC2 provider
 
-Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls with that registry's Docker credential helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
+Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
 
 The instance firewall lets the container reach only the gateway, not the instance or its metadata. The gateway admits each sandbox once, by its instance's AWS-signed identity, so user data holds no secret. Pumpkin carries AWS's signing certificate for each region it supports. It refuses any other and says how a Pumpkin developer adds one.
 
@@ -57,7 +57,7 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
-EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The Docker provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
+EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The containerd provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
 
 ## The controller
 
@@ -66,7 +66,7 @@ A controller runs `pumpkin controller` and admits only the SSH keys on its membe
 The two kinds of controller differ in settings and reach:
 
 - An [EC2 controller](../deploy/aws/README.md) reads its jobs' settings from an SSM parameter. Clients find and start it through EC2, and reach it from its VPC or from address blocks the deployment admits. It stops itself after about 30 minutes with no jobs or SSH sessions.
-- A [Docker controller](../deploy/docker/README.md) reads the administrator's settings file and runs jobs only on its container's own Docker engine. Clients reach it at its configured address, and it stays up when idle.
+- A [containerd controller](../deploy/containerd/README.md) reads the administrator's settings file and runs jobs on its own containerd and BuildKit daemons. Clients reach it at its configured address, and it stays up when idle.
 
 Members are not isolated from one another. Every member's job runs as the controller's one Unix user, `pumpkin`, whose container engine access is root-equivalent. The members list and `cancel`'s default prevent accidents, not a hostile member.
 
@@ -83,13 +83,13 @@ With each job, the client sends these credentials and settings, and nothing else
 
 The controller writes them to the job's directory under `/run/user/<uid>/pumpkin/`, which is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same Modal file, which the controller keeps in memory for that request only.
 
-An AWS controller relies on BuildKit's garbage collection to manage its build cache; a Docker controller prunes unused local images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy.
+An AWS controller relies on BuildKit's garbage collection to manage its build cache; a containerd controller prunes unused local containerd images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy.
 
 ### Following controller runs
 
 Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, which would keep them on this machine's records. `wait` copies a completed run's record to `.pumpkin/runs/<name>/`, where it can be read offline. `view --runs .pumpkin/runs/<name>` serves the copies in a browser.
 
-`ls` reports controller uptime (host uptime on Docker), jobs, disk usage, and boot failures, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
+`ls` reports controller uptime (host uptime in a containerd controller), jobs, disk usage, and boot failures, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
 
 `view` starts a stopped EC2 controller. While the controller is unreachable, the page says so, keeps retrying, and offers a "Start it" button for a stopped EC2 controller.
 

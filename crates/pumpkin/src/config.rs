@@ -1,11 +1,6 @@
-//! The machine's configuration, `pumpkin.toml`: [`Config`] for a machine whose runs go to its
-//! own providers, or [`Client`] for one whose runs go to a controller.
-//!
-//! `pumpkin help config` is the home of what each key means and which are optional; this module
-//! refuses any other key, and a file that mixes the two forms. A client's configuration names each
-//! of its controllers in a table of its own, `[controllers.<name>]`, as cargo names each registry
-//! in `[registries.<name>]` and takes one by `--registry`
-//! ([config.md](https://github.com/rust-lang/cargo/blob/4bc8f24d3e899462e43621aab981f6383a370365/src/doc/src/reference/config.md#L870-L910)).
+//! Machine configuration (`pumpkin.toml`): [`Config`] for direct runs or [`Client`] for a
+//! controller (`[controllers.<name>]`). Refuses unknown keys and files mixing both forms; see
+//! `pumpkin help config` for the schema.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 mod unknown;
 
-use engine::{BuildKitConfig, ContextName, RegistryConfig};
+use engine::{BuildKitConfig, RegistryConfig};
 use gateway::GatewayAddress;
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -26,8 +21,9 @@ pub(crate) use unknown::remove_unknown;
 use unknown::{known, tables};
 
 pub(crate) enum Execution {
-    LocalDocker {
-        docker: Docker,
+    Local {
+        buildkit: BuildKitConfig,
+        containerd: ContainerdConfig,
         provider: Name,
     },
     Remote {
@@ -42,12 +38,10 @@ pub(crate) struct Config {
     pub(crate) upstreams: Upstreams,
 }
 
-/// A machine whose runs go to a controller: the one of its `[controllers.<name>]` that a command
-/// goes to, and the `[upstreams]` and that controller's `modal` that each job is sent.
+/// Selected controller configuration and upstreams sent with each job.
 pub(crate) struct Client {
     pub(crate) controller: Controller,
     pub(crate) upstreams: Upstreams,
-    /// The file that it was read from.
     pub(crate) path: PathBuf,
 }
 
@@ -56,18 +50,17 @@ enum Target {
     Controllers(Controllers),
 }
 
-/// A client's configuration: each controller that it names, at least one, by its name.
 struct Controllers {
     by_name: BTreeMap<crate::controller::Name, Controller>,
     upstreams: Upstreams,
     path: PathBuf,
 }
 
-// No table that a controller's settings hold has `deny_unknown_fields`. So a job can ignore a key
-// of a newer envelope's (`remove_unknown`). A machine still refuses it (`target`).
+// Omit `deny_unknown_fields` on controller-setting tables so jobs can ignore newer envelope keys
+// via `remove_unknown`; machine configs still reject unknown keys in `target`.
 #[derive(Deserialize)]
 struct Tables {
-    docker: Option<Docker>,
+    containerd: Option<ContainerdConfig>,
     buildkit: Option<BuildKitConfig>,
     registries: Option<BTreeMap<Name, RegistryConfig>>,
     providers: Option<BTreeMap<Name, RawKind>>,
@@ -77,53 +70,31 @@ struct Tables {
     controllers: Option<BTreeMap<crate::controller::Name, ControllerTable>>,
 }
 
-/// A controller that a client names, `[controllers.<name>]`.
 pub(crate) struct Controller {
     pub(crate) name: crate::controller::Name,
     pub(crate) find: Find,
     pub(crate) modal: Option<ClientModal>,
 }
 
-/// How a client finds its controller.
-// The client names the server, as Coder's, Teleport's and GitLab's do:
-// https://github.com/coder/coder/blob/3d58e6912a48f923e29a0739fbce5f8791ce0e53/cli/root.go#L62
-// https://github.com/gravitational/teleport/blob/0c2973dbae77a1a19ebb8bb1d7f059659a674038/tool/tsh/tsh.go#L520
-// https://gitlab.com/gitlab-org/omnibus-gitlab/-/blob/9b9a2e883910b2f996fd23f4845435e0cdc71550/doc/docker/README.md#L164-L186
 #[derive(Clone)]
 pub(crate) enum Find {
-    /// By the tag of its EC2 instance in `region`, which a command starts if it is stopped, at
-    /// the instance's address that `interface` names.
     Ec2 {
         region: aws::Region,
         interface: Interface,
     },
-    /// At a fixed address, which no command starts.
     Address(crate::controller::Address),
 }
 
-/// Which of an EC2 controller's addresses a client reaches its `sshd` at, as `ssh_interface`
-/// names it.
-// Packer's Amazon plugin names the address it reaches an instance's `sshd` at by `ssh_interface`,
-// with these among its values:
-// https://github.com/hashicorp/packer-plugin-amazon/blob/de72fcb21cab5bb56f7e974da3342ae3a586d9c5/builder/common/run_config.go#L663-L687
-// https://github.com/hashicorp/packer-plugin-amazon/blob/de72fcb21cab5bb56f7e974da3342ae3a586d9c5/builder/common/ssh.go#L42-L51
-// Not Ray's or SkyPilot's `use_internal_ips`, a flag whose default is the public address, and
-// which also picks the subnets that they launch in:
-// https://github.com/ray-project/ray/blob/a83e55e30263dec80b7d803a8c503aad995f4130/python/ray/autoscaler/_private/aws/config.py#L473-L487
-// https://github.com/skypilot-org/skypilot/blob/052914aaccb29a9a2364dd73654f2e61f0af42a0/sky/provision/aws/instance.py#L690-L691
+/// Which address of an EC2 controller (`ssh_interface`) the client dials.
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Interface {
-    /// Its address in its subnet, which a machine in its VPC reaches.
     #[default]
     PrivateIp,
-    /// The public IPv4 address that EC2 gives it at each start, which a machine elsewhere reaches
-    /// from an address that `deploy/aws`'s `ssh_from` lists.
     PublicIp,
 }
 
 impl Interface {
-    /// The address, as a message names it, such as `private address`.
     pub(crate) fn address(self) -> &'static str {
         match self {
             Self::PrivateIp => "private address",
@@ -170,8 +141,7 @@ impl Controller {
                 ));
             }
         };
-        // A job gives Modal's sandboxes the address they dial from the instance's metadata, which
-        // only an EC2 controller has.
+        // Modal sandboxes need the EC2 instance's public IP from IMDS.
         if let (Find::Address(_), Some(_)) = (&find, &modal) {
             return Err(format!(
                 "`[controllers.{name}]` names `modal` beside `address`, but a Modal provider needs \
@@ -182,8 +152,7 @@ impl Controller {
     }
 }
 
-/// The Modal provider of a client's jobs. A job completes it with `images`, which the
-/// controller's settings give, and `dials_from` ([`crate::job`]).
+/// Client-side Modal config completed on the controller with `images` and `dials_from`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientModal {
@@ -191,9 +160,7 @@ pub(crate) struct ClientModal {
     classes: BTreeMap<Name, modal::SandboxClass>,
 }
 
-/// What a client sends of its configuration with each job, which the job reads: its name for the
-/// controller, which the job's refusals name, its upstreams, each with its key in a file of its own
-/// beside this, named by [`key_file`], and its Modal provider's `profile` and `classes`.
+/// Client configuration subset sent with each controller job.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sent {
@@ -212,14 +179,39 @@ pub(crate) struct SentModal {
 
 // Without `deny_unknown_fields`, as `Tables`.
 #[derive(Deserialize)]
-pub(crate) struct Docker {
-    pub(crate) context: ContextName,
+pub(crate) struct ContainerdConfig {
+    #[serde(default = "default_containerd_socket")]
+    pub(crate) socket: PathBuf,
+    #[serde(default = "default_containerd_namespace")]
+    pub(crate) namespace: String,
+}
+
+fn default_containerd_socket() -> PathBuf {
+    PathBuf::from(containerd::DEFAULT_SOCKET)
+}
+
+fn default_containerd_namespace() -> String {
+    containerd::DEFAULT_NAMESPACE.to_owned()
+}
+
+impl ContainerdConfig {
+    fn validate(&self) -> Result<(), String> {
+        if !self.socket.is_absolute() {
+            return Err(format!(
+                "`[containerd] socket` is `{}`: give an absolute path, such as `{}`",
+                self.socket.display(),
+                containerd::DEFAULT_SOCKET
+            ));
+        }
+        containerd::validate_namespace(&self.namespace)
+            .map_err(|error| format!("`[containerd] namespace`: {error}"))
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum RawKind {
-    Docker(Empty),
+    Containerd(Empty),
     Ec2(ec2::Settings),
     Modal(modal::Settings),
 }
@@ -258,8 +250,7 @@ pub(crate) struct Upstreams(BTreeMap<Name, Upstream>);
 struct Upstream {
     #[serde(deserialize_with = "base")]
     url: String,
-    // The configuration names a key by its file, and holds none, so that it can be shown and kept
-    // whole.
+    // Key stays in a separate file so configs contain no secrets.
     key_file: PathBuf,
     models: Vec<Model>,
 }
@@ -274,35 +265,41 @@ struct Model {
 }
 
 impl Execution {
-    fn local_docker(
-        docker: Docker,
+    fn local(
+        buildkit: BuildKitConfig,
+        containerd: ContainerdConfig,
         raw: BTreeMap<Name, RawKind>,
         has_registries: bool,
     ) -> Result<Self, String> {
-        let mut docker_names: Vec<Name> = Vec::new();
+        containerd.validate()?;
+        let mut local_names: Vec<Name> = Vec::new();
         let mut remote_names: Vec<(Name, &'static str)> = Vec::new();
         for (name, kind) in raw {
             match kind {
-                RawKind::Docker(Empty {}) => docker_names.push(name),
+                RawKind::Containerd(Empty {}) => local_names.push(name),
                 RawKind::Ec2(_) => remote_names.push((name, "ec2")),
                 RawKind::Modal(_) => remote_names.push((name, "modal")),
             }
         }
-        check_local_docker_providers(&docker_names, &remote_names)?;
+        check_local_providers(&local_names, &remote_names)?;
         if has_registries {
             return Err(
-                "`[registries]` can't be used with `[docker]`: remove `[registries]`, or use \
-                 `[buildkit]` with remote providers (`ec2` and `modal`)"
+                "`[registries]` can't be used with `[containerd]`: remove `[registries]`, or \
+                 remove `[containerd]` for remote providers (`ec2` and `modal`)"
                     .to_owned(),
             );
         }
-        let Some(provider) = docker_names.into_iter().next() else {
+        let Some(provider) = local_names.into_iter().next() else {
             return Err(
-                "`[providers]` names no provider: name one in `[providers.<name>.docker]`"
+                "`[providers]` names no provider: name one in `[providers.<name>.containerd]`"
                     .to_owned(),
             );
         };
-        Ok(Self::LocalDocker { docker, provider })
+        Ok(Self::Local {
+            buildkit,
+            containerd,
+            provider,
+        })
     }
 
     fn remote(
@@ -314,27 +311,28 @@ impl Execution {
             Ec2(ec2::Settings),
             Modal(modal::Settings),
         }
-        let mut docker_quoted = Vec::new();
+        let mut local_quoted = Vec::new();
         let mut remote_raw = Vec::new();
         for (name, kind) in raw {
             match kind {
-                RawKind::Docker(Empty {}) => docker_quoted.push(format!("`{name}`")),
+                RawKind::Containerd(Empty {}) => local_quoted.push(format!("`{name}`")),
                 RawKind::Ec2(settings) => remote_raw.push((name, RemoteRaw::Ec2(settings))),
                 RawKind::Modal(settings) => remote_raw.push((name, RemoteRaw::Modal(settings))),
             }
         }
-        match docker_quoted.as_slice() {
+        match local_quoted.as_slice() {
             [] => {}
             [local] => {
                 return Err(format!(
-                    "provider {local} is of kind `docker`, which needs `[docker]`, not \
-                     `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove {local}"
+                    "provider {local} is of kind `containerd`, which needs `[containerd]`: add \
+                     `[containerd]` for local containerd sandboxes, or remove {local}"
                 ));
             }
             [others @ .., last] => {
                 return Err(format!(
-                    "providers {} and {last} are of kind `docker`, which needs `[docker]`, not \
-                     `[buildkit]`: use `[docker]` for local Docker sandboxes, or remove them",
+                    "providers {} and {last} are of kind `containerd`, which needs \
+                     `[containerd]`: add `[containerd]` for local containerd sandboxes, or remove \
+                     them",
                     others.join(", ")
                 ));
             }
@@ -372,19 +370,18 @@ impl Execution {
     }
 }
 
-fn check_local_docker_providers(
-    docker_names: &[Name],
+fn check_local_providers(
+    local_names: &[Name],
     remote_names: &[(Name, &'static str)],
 ) -> Result<(), String> {
-    let docker_quoted: Vec<String> = docker_names.iter().map(|n| format!("`{n}`")).collect();
-    // Each would be the machine's one engine, under another name, and would list the others'
-    // sandboxes of a run as its own.
-    if let Some((last, others)) = docker_quoted.split_last()
+    let local_quoted: Vec<String> = local_names.iter().map(|n| format!("`{n}`")).collect();
+    // Multiple local providers would share one daemon and collide during sweeps.
+    if let Some((last, others)) = local_quoted.split_last()
         && !others.is_empty()
     {
         return Err(format!(
-            "providers {} and {last} are each of kind `docker`, so each would be the machine's \
-             one Docker engine, `[docker]`'s: keep one of them",
+            "providers {} and {last} are each of kind `containerd`, so each would be the \
+             machine's one containerd daemon, `[containerd]`'s: keep one of them",
             others.join(", ")
         ));
     }
@@ -392,28 +389,28 @@ fn check_local_docker_providers(
         .iter()
         .map(|(name, _)| format!("`{name}`"))
         .collect();
-    if let [local] = docker_quoted.as_slice()
+    if let [local] = local_quoted.as_slice()
         && !remote_quoted.is_empty()
     {
         return Err(format!(
-            "provider {local} is of kind `docker`, beside {}: a machine runs its roles either on \
-             its own engine with `[docker]` or on remote providers (`ec2` and `modal`) with \
-             `[buildkit]`, so keep {local} alone, or remove it and use `[buildkit]`",
+            "provider {local} is of kind `containerd`, beside {}: a machine runs its roles either \
+             locally with `[containerd]` or on remote providers (`ec2` and `modal`) without it, \
+             so keep {local} alone, or remove it and `[containerd]`",
             remote_quoted.join(" and ")
         ));
     }
     match remote_names {
         [] => Ok(()),
         [(name, kind)] => Err(format!(
-            "provider `{name}` is of kind `{kind}`, which requires `[buildkit]`, not `[docker]`: \
-             replace `[docker]` with `[buildkit]` for remote providers (`ec2` and `modal`), or \
-             use a `docker` provider"
+            "provider `{name}` is of kind `{kind}`, which can't be used with `[containerd]`: \
+             remove `[containerd]` for remote providers (`ec2` and `modal`), or use a \
+             `containerd` provider"
         )),
         _ => match remote_quoted.as_slice() {
             [others @ .., last] => Err(format!(
-                "providers {} and {last} are remote providers (`ec2` and `modal`), which require \
-                 `[buildkit]`, not `[docker]`: replace `[docker]` with `[buildkit]`, or use a \
-                 `docker` provider",
+                "providers {} and {last} are remote providers (`ec2` and `modal`), which can't \
+                 be used with `[containerd]`: remove `[containerd]` for remote providers, or use \
+                 a `containerd` provider",
                 others.join(", ")
             )),
             [] => Ok(()),
@@ -454,18 +451,14 @@ impl<T> Providers<T> {
     }
 }
 
-/// What the model routes of a workflow get of a configuration's upstreams.
 pub(crate) struct Models {
-    /// The upstream for each entry of each role's route, in the route's order.
     pub(crate) servings: ByRole<Vec<Serving>>,
     pub(crate) budgets: Budgets,
     pub(crate) prices: BTreeMap<ModelName, TokenPrices>,
 }
 
 impl Upstreams {
-    /// What the model routes of `workflow` get of these upstreams. Fails unless an upstream
-    /// serves every model of each entry of each role's route, and prices every kind of token of
-    /// each model that a budget counts.
+    /// Resolves every model route and budget in `workflow` against these upstreams.
     pub(crate) fn models(&self, workflow: &Workflow) -> Result<Models, String> {
         let servings = workflow.by_role(|(role, _)| match workflow.model(role) {
             Some(route) => self.serving(route),
@@ -480,8 +473,6 @@ impl Upstreams {
         })
     }
 
-    /// The upstream for each entry of `route`, in its order: the one that serves every model the
-    /// entry allows. Fails if there is none.
     fn serving(&self, route: &ModelRoute) -> Result<Vec<Serving>, String> {
         route
             .as_slice()
@@ -496,12 +487,11 @@ impl Upstreams {
         priced.collect()
     }
 
-    /// The key files that arrive with a job, in upstream order.
     pub(crate) fn key_files(&self) -> impl ExactSizeIterator<Item = String> {
         self.0.keys().map(key_file)
     }
 
-    /// Points each upstream's `key_file` at its key in `dir`, where a client sends it with a job.
+    /// Rewrites each upstream's `key_file` to point inside `dir`.
     pub(crate) fn keys_in(&mut self, dir: &Path) {
         for (name, upstream) in &mut self.0 {
             upstream.key_file = dir.join(key_file(name));
@@ -562,8 +552,7 @@ impl Upstreams {
 
 fn base<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let url = String::deserialize(deserializer)?;
-    // The path added would end up within a query or a fragment. The URL itself isn't repeated, as
-    // `UpstreamUrl` doesn't repeat it, since it may name a user's credential.
+    // Do not echo the URL since it may contain credentials.
     if url.contains(['?', '#']) {
         return Err(de::Error::custom(
             "the upstream's URL has a query or a fragment: name the API's base URL alone, below \
@@ -598,8 +587,6 @@ fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GatewayA
         .map_err(de::Error::custom)
 }
 
-/// The machine's configuration in the file at `path`. Fails, naming the file, if it isn't one, as
-/// when it names `[controllers]`.
 pub(crate) fn read(path: &Path) -> Result<Config, String> {
     parse(path, &text(path)?)
 }
@@ -637,24 +624,19 @@ pub(crate) fn for_check(path: &Path) -> Result<ForCheck, String> {
     })
 }
 
-/// The machine's configuration that `text`, the file at `path`, holds, failing as [`read`] does.
 pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, String> {
     match target(path, text)? {
         Target::Machine(config) => Ok(config),
         Target::Controllers(_) => Err(format!(
             "{}: it names `[controllers]`, and so no local providers of this machine's: name a \
-             configuration with `[docker]` or `[buildkit]` with `--config`",
+             configuration with `[buildkit]` with `--config`",
             path.display()
         )),
     }
 }
 
-/// The client's configuration at `config`, or at the default path, with the controller that
-/// `controller` names, or the one it names if it names one alone. `None` for a machine whose runs
-/// don't go to a controller: the file can't be read, or names no `[controllers]`, and `controller`
-/// is `None`. Fails, naming the file, if it names `[controllers]` but isn't a client's
-/// configuration, if it names several and `controller` is `None`, or if it names none that
-/// `controller` names.
+/// Loads the selected controller from `config` (or the default path), returning `None` for a
+/// machine config when `controller` is omitted.
 pub(crate) fn client(
     config: Option<&str>,
     controller: Option<&crate::controller::Name>,
@@ -662,7 +644,6 @@ pub(crate) fn client(
     let path = match (config, controller) {
         (Some(config), _) => PathBuf::from(config),
         (None, Some(_)) => crate::default_config()?,
-        // Without `HOME` there is no default one to send runs anywhere.
         (None, None) => match crate::default_config() {
             Ok(path) => path,
             Err(_) => return Ok(None),
@@ -677,7 +658,7 @@ pub(crate) fn client(
                 path.display()
             ));
         }
-        // What can't be read is left to the command that reads it, which says why.
+        // Leave missing-file reporting to the caller that reads the machine config.
         (Err(_), None) => return Ok(None),
     };
     let target = match target(&path, &text) {
@@ -706,13 +687,6 @@ pub(crate) fn client(
     }
 }
 
-/// The client of the controller of `controllers` that `name` names, or of its one controller
-/// without a name. Fails, listing the names, if it names several and `name` is `None`, or none
-/// that `name` names.
-// As kubectl and docker take a context by `--context`. With several and no flag, no default is
-// guessed, and no variable of the environment names one.
-// https://github.com/kubernetes/cli-runtime/blob/e328bc3797cf67493003ce68c56c98d405cc63e4/pkg/genericclioptions/config_flags.go#L418
-// https://github.com/docker/cli/blob/7287ab389066e1e8eefa94e240d013fd93d37ea0/cli/flags/common.go#L74-L75
 fn chosen(
     controllers: Controllers,
     name: Option<&crate::controller::Name>,
@@ -755,7 +729,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     let parsed = toml::Deserializer::parse(text).and_then(tables);
     let (
         Tables {
-            docker,
+            containerd,
             buildkit,
             registries,
             providers,
@@ -767,9 +741,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
     ) = parsed.map_err(shown).context(path.display())?;
     known(path, text, &unknown)?;
     unique(&upstreams).context(path.display())?;
-    // Below the file's directory, rather than the working directory or `HOME`, so that a
-    // configuration and its keys move together, and no variable of the environment changes which
-    // file a key is in. A file that was read has a parent: `""` for a bare file name.
+    // Resolve relative `key_file` paths against the config file's directory.
     let dir = path.parent().unwrap_or(Path::new(""));
     for upstream in upstreams.0.values_mut() {
         upstream.key_file = dir.join(&upstream.key_file);
@@ -780,7 +752,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
             controllers,
             upstreams,
             &[
-                ("`[docker]`", docker.is_some()),
+                ("`[containerd]`", containerd.is_some()),
                 ("`[buildkit]`", buildkit.is_some()),
                 ("`[registries]`", registries.is_some()),
                 ("`[providers]`", providers.is_some()),
@@ -788,7 +760,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
             ],
         );
     }
-    let execution = execution_of(path, docker, buildkit, registries, providers)?;
+    let execution = execution_of(path, containerd, buildkit, registries, providers)?;
     Ok(Target::Machine(Config {
         execution,
         gateway: gateway.unwrap_or_default(),
@@ -798,7 +770,7 @@ fn target(path: &Path, text: &str) -> Result<Target, String> {
 
 fn execution_of(
     path: &Path,
-    docker: Option<Docker>,
+    containerd: Option<ContainerdConfig>,
     buildkit: Option<BuildKitConfig>,
     registries: Option<BTreeMap<Name, RegistryConfig>>,
     providers: Option<BTreeMap<Name, RawKind>>,
@@ -810,26 +782,27 @@ fn execution_of(
             path.display()
         )
     };
-    match (docker, buildkit) {
-        (Some(docker), None) => {
-            let providers = providers.ok_or_else(missing_providers)?;
-            Execution::local_docker(docker, providers, registries.is_some()).context(path.display())
+    let Some(buildkit) = buildkit else {
+        if containerd.is_some() {
+            return Err(format!(
+                "{}: `[containerd]` requires `[buildkit]`: add `[buildkit]` with `host = \
+                 \"unix:///run/buildkit/buildkitd.sock\"`, as `pumpkin help config` says",
+                path.display()
+            ));
         }
-        (None, Some(buildkit)) => {
-            let providers = providers.ok_or_else(missing_providers)?;
-            let registries = registries.unwrap_or_default();
-            Execution::remote(buildkit, providers, &registries).context(path.display())
-        }
-        (Some(_), Some(_)) => Err(format!(
-            "{}: it names both `[docker]` and `[buildkit]`: keep `[docker]` or `[buildkit]`, not \
-             both",
+        return Err(format!(
+            "{}: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as \
+             `pumpkin help config` says",
             path.display()
-        )),
-        (None, None) => Err(format!(
-            "{}: neither `[docker]` nor `[buildkit]` is named: name `[docker]`, `[buildkit]`, or \
-             `[controllers.<name>]`, as `pumpkin help config` says",
-            path.display()
-        )),
+        ));
+    };
+    let providers = providers.ok_or_else(missing_providers)?;
+    if let Some(containerd) = containerd {
+        Execution::local(buildkit, containerd, providers, registries.is_some())
+            .context(path.display())
+    } else {
+        let registries = registries.unwrap_or_default();
+        Execution::remote(buildkit, providers, &registries).context(path.display())
     }
 }
 
@@ -884,7 +857,7 @@ fn resolve_registry(
 }
 
 impl Client {
-    /// What a job is sent of this configuration and the source of each key in upstream order.
+    /// Returns the job payload and source key paths in upstream order.
     pub(crate) fn sent(&self) -> (Sent, Vec<PathBuf>) {
         let mut upstreams = self.upstreams.clone();
         let mut keys = Vec::new();
@@ -910,8 +883,7 @@ impl Client {
         (sent, keys)
     }
 
-    /// The contents of Modal's configuration file, `~/.modal.toml`. `None` if the controller has
-    /// no `modal` or the file doesn't exist.
+    /// Reads `~/.modal.toml` if Modal is configured and the file exists.
     pub(crate) fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
         if self.controller.modal.is_none() {
             return Ok(None);
@@ -932,7 +904,6 @@ impl Client {
     }
 }
 
-/// The name of the file that a job is sent the key of upstream `name` in.
 fn key_file(name: &Name) -> String {
     format!("{name}.key")
 }

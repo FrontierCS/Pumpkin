@@ -5,11 +5,11 @@ pub(in crate::cli) const CONFIG: &[Part] = &[
         text: "\
 The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Use
 --config to select another file for `pumpkin check` or `pumpkin run`.
-The tables below list the accepted keys. For local Docker runs, use [docker]
-with one docker provider. For remote providers (ec2, modal), use [buildkit]
-with [registries.<name>], [providers.<name>.<kind>], and [gateway] when
-needed. For controller runs, use [controllers.<name>]. All forms accept
-[upstreams.<name>].
+The tables below list the accepted keys. For local containerd runs, use
+[buildkit] and [containerd] with one containerd provider. For remote providers
+(ec2, modal), use [buildkit] with [registries.<name>],
+[providers.<name>.<kind>], and [gateway] when needed. For controller runs, use
+[controllers.<name>]. All forms accept [upstreams.<name>].
 
 Example, of a machine whose runs go to EC2 and Modal:
 
@@ -85,22 +85,32 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
     [controllers.lab]
     address = \"lab.example.org:2222\"
 
-[docker] is the machine's Docker engine, used for local `docker` sandboxes alone:",
-        rows: &[Row {
-            literal: "context",
-            about: "The context that reaches it, as `docker context ls` lists it.",
-            keys: &[],
-        }],
-    },
-    Part {
-        text: "[buildkit] is a standalone BuildKit daemon reached through `buildctl`, \
-               required for remote providers (`ec2`, `modal`):",
+[buildkit] is a standalone BuildKit daemon reached through `buildctl`,
+required for both local containerd and remote (`ec2`, `modal`) providers:",
         rows: &[Row {
             literal: "host",
             about: "Daemon address: `unix://<absolute-path>` such as \
                     `unix:///run/buildkit/buildkitd.sock`, or `tcp://<host>:<port>`.",
             keys: &[],
         }],
+    },
+    Part {
+        text: "[containerd] is the machine's containerd daemon, used for local `containerd` \
+               sandboxes alone:",
+        rows: &[
+            Row {
+                literal: "socket",
+                about: "Optional absolute path to the containerd Unix socket. Defaults to \
+                        `/run/containerd/containerd.sock`.",
+                keys: &[],
+            },
+            Row {
+                literal: "namespace",
+                about: "Optional containerd namespace shared with BuildKit's containerd worker. \
+                        Defaults to `pumpkin`.",
+                keys: &[],
+            },
+        ],
     },
     Part {
         text: "[registries.<name>] is an OCI registry used with [buildkit] for remote providers:",
@@ -130,12 +140,12 @@ Example, of a machine whose runs go to the person's controllers, one with Modal:
                kind's settings:",
         rows: &[
             Row {
-                literal: "docker",
-                about: "Sandboxes on the engine of [docker]. This kind takes no settings, requires \
-                        [docker] (refuses [buildkit] and [registries]), and must be the only \
-                        provider. Its one class, `container`, offers the machine's online CPUs and \
-                        its memory, the CPU flags that /proc/cpuinfo lists for every CPU, no CPU \
-                        model, and no GPU.",
+                literal: "containerd",
+                about: "Sandboxes on the daemon of [containerd]. This kind takes no settings, \
+                        requires [buildkit] and [containerd] (refuses [registries]), and must be \
+                        the only provider. Its one class, `container`, offers the machine's \
+                        online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for \
+                        every CPU, no CPU model, and no GPU.",
                 keys: &[],
             },
             Row {
@@ -268,7 +278,7 @@ Each entry of a workflow's model route reaches the one upstream that serves
 every model it allows.
 
 On a controller, each job reads its configuration from the controller's
-settings, which deploy/aws writes, or the admin of a controller on Docker. The
+settings, which deploy/aws writes, or the admin of a containerd controller. The
 job sets [gateway] itself. The client sends [upstreams] and the controller's
 modal.
 The settings name `envelope`, the version of the envelope that wrote them.
@@ -277,7 +287,8 @@ deploy/aws's README says which versions a job takes. The admin sets
 jobs that run go on to their ends.
 
 [controllers.<name>] is a controller of the person's, which deploy/aws or
-deploy/docker makes. <name> is its name, as its settings' [deployment] name it.
+deploy/containerd makes. <name> is its name, as its settings' [deployment] name
+it.
 `run`, `wait`, `ls`, `cancel`, `view` and `reap` go to the one that
 --controller names, as each one's help says. Without --controller, they go to
 the configuration's one controller, and refuse if it names several. Copies of
@@ -316,7 +327,7 @@ $HOME/.config/pumpkin/ssh/.",
             Row {
                 literal: "address",
                 about: "The host and port, host:port, of a controller's sshd at a fixed \
-                        address, such as the port that deploy/docker publishes. The client \
+                        address, such as the port that deploy/containerd publishes. The client \
                         never starts it. A configuration names `region` or `address`, not both.",
                 keys: &[],
             },

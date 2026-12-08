@@ -31,20 +31,20 @@ xflags::xflags! {
                 required -p, --package package: String
                 /// Run the tests whose names contain this.
                 optional filter: String
-                /// Run ignored tests with the live Docker setup.
-                optional --docker
+                /// Run ignored tests with the live containerd and BuildKit setup.
+                optional --containerd
             }
             /// Copy source excerpts into the guides.
             cmd excerpts {}
         }
         /// Rewrite the EC2 provider's certificate table from AWS.
         cmd aws-certificates {}
-        /// Run checks that need Docker.
+        /// Run checks that need containerd and BuildKit.
         cmd live {
             /// For `controller`, kill the smoke job and check that the controller reaps it.
             optional --lost
-            /// Run the ignored tests on PUMPKIN_DOCKER_CONTEXT or the default context.
-            cmd docker {}
+            /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
+            cmd containerd {}
             /// Start a local controller, run examples/smoke and check its members.
             cmd controller {}
         }
@@ -60,8 +60,8 @@ xflags::xflags! {
         /// Build the archive, launcher and pin from HEAD in target/release-assets/<tag>/.
         ///
         /// Check a release candidate from a clean checkout of its commit, before teams upgrade.
-        /// Run `live docker`, `live controller` and `live controller --lost`, which need only
-        /// Docker, and record the commit, the run IDs and the results.
+        /// Run `live containerd`, `live controller` and `live controller --lost`, which need only
+        /// local containerd and BuildKit, and record the commit, the run IDs and the results.
         cmd release {
             /// Use any tag for a local build. Pushing a tag runs the release workflow.
             required tag: String

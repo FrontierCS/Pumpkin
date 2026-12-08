@@ -1,6 +1,6 @@
 //! The check that a test asserts each snapshot block of the repository's Markdown documents.
 //!
-//! `guide::assert_snapshot` and `guide::assert_docker_snapshot` take a block's name as a string
+//! `guide::assert_snapshot` and `guide::assert_containerd_snapshot` take a block's name as a string
 //! literal, so a block whose name no Rust file spells as one has no test to keep it current.
 
 use std::collections::BTreeSet;

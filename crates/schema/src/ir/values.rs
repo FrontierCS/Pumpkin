@@ -368,6 +368,12 @@ impl AssetPath {
     }
 }
 
+impl From<&AssetPath> for AbsolutePath {
+    fn from(path: &AssetPath) -> Self {
+        Self(path.0.clone())
+    }
+}
+
 /// Whether `path` is `dir`, a normalized absolute path, or below it.
 fn holds(dir: &str, path: &str) -> bool {
     let below = path.strip_prefix(dir.trim_end_matches('/'));

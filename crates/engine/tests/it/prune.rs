@@ -1,7 +1,6 @@
-//! Which of an engine's images a prune removes, without Docker: none until the disk is full;
-//! then, of those that live runs and builds don't hold, by their IDs or tags, nor, while a build
-//! is under way, untagged, the least recently used, until their sizes bring the disk's use down
-//! to the low mark.
+//! Which local containerd images a prune removes: none until the disk is full; then, of those
+//! that live runs and builds don't hold, by their IDs or tags, the least recently used, until
+//! their sizes bring the disk's use down to the low mark.
 
 use std::collections::BTreeSet;
 
@@ -19,20 +18,19 @@ fn tag(digit: char) -> String {
 
 /// A case: its name; the disk's size and free bytes; each image, by the digit of its ID, with
 /// its size and its last use, or none, tagged as [`tag`] says unless untagged; the digits of
-/// the images held by their IDs, as live runs name them; those of the images whose tags live
-/// builds hold; and whether a build is under way.
+/// the images held by their IDs, as live runs name them; and those of the images whose tags live
+/// builds hold.
 type Case<'a> = (
     &'a str,
     (u64, u64),
     &'a [(char, u64, Option<u32>)],
     &'a str,
     &'a str,
-    bool,
 );
 
 fn check(cases: &[Case<'_>], untagged: char, expect: &Expect) {
     let mut lines = Vec::new();
-    for &(name, (size_bytes, free_bytes), images, by_id, by_tag, building) in cases {
+    for &(name, (size_bytes, free_bytes), images, by_id, by_tag) in cases {
         let disk = Disk {
             size_bytes,
             free_bytes,
@@ -54,11 +52,10 @@ fn check(cases: &[Case<'_>], untagged: char, expect: &Expect) {
         let held = Held {
             images: by_id.chars().map(image).collect::<BTreeSet<Image>>(),
             tags: by_tag.chars().map(tag).collect(),
-            building,
         };
         let evicted = prune::evicted(disk, cached, last_used, &held);
         let digits: Vec<String> = (evicted.iter())
-            .map(|image| image.as_str()["sha256:".len()..][..1].to_owned())
+            .map(|entry| entry.image.as_str()["sha256:".len()..][..1].to_owned())
             .collect();
         let removed = if digits.is_empty() {
             "nothing".to_owned()
@@ -77,10 +74,6 @@ fn check(cases: &[Case<'_>], untagged: char, expect: &Expect) {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "most of it is the cases and their snapshot"
-)]
 fn evicted() {
     let untagged: &[(char, u64, Option<u32>)] = &[('e', 30_000, None)];
     let four: &[(char, u64, Option<u32>)] = &[
@@ -91,67 +84,22 @@ fn evicted() {
     ];
     check(
         &[
-            ("at the high mark", (100_000, 20_000), four, "", "", false),
-            ("past it", (100_000, 19_000), four, "", "", false),
-            ("past it, b live", (100_000, 19_000), four, "b", "", false),
-            (
-                "past it, a and c held",
-                (100_000, 19_000),
-                four,
-                "",
-                "ac",
-                false,
-            ),
-            (
-                "past it, a live, b held",
-                (100_000, 19_000),
-                four,
-                "a",
-                "b",
-                false,
-            ),
-            (
-                "at the refusal mark",
-                (100_000, 15_000),
-                four,
-                "",
-                "",
-                false,
-            ),
-            ("past it", (100_000, 14_000), four, "", "", false),
-            ("all used, but a live", (100_000, 0), four, "bcd", "", false),
-            ("all used, all held", (100_000, 0), four, "", "abcd", false),
-            (
-                "held, but untagged",
-                (100_000, 19_000),
-                untagged,
-                "",
-                "e",
-                false,
-            ),
+            ("at the high mark", (100_000, 20_000), four, "", ""),
+            ("past it", (100_000, 19_000), four, "", ""),
+            ("past it, b live", (100_000, 19_000), four, "b", ""),
+            ("past it, a and c held", (100_000, 19_000), four, "", "ac"),
+            ("past it, a live, b held", (100_000, 19_000), four, "a", "b"),
+            ("at the refusal mark", (100_000, 15_000), four, "", ""),
+            ("past it", (100_000, 14_000), four, "", ""),
+            ("all used, but a live", (100_000, 0), four, "bcd", ""),
+            ("all used, all held", (100_000, 0), four, "", "abcd"),
+            ("held, but untagged", (100_000, 19_000), untagged, "", "e"),
             (
                 "untagged, held by its ID",
                 (100_000, 19_000),
                 untagged,
                 "e",
                 "",
-                false,
-            ),
-            (
-                "untagged, while a build is under way",
-                (100_000, 19_000),
-                untagged,
-                "",
-                "",
-                true,
-            ),
-            (
-                "tagged, while a build is under way",
-                (100_000, 19_000),
-                four,
-                "",
-                "",
-                true,
             ),
             (
                 "ties",
@@ -164,7 +112,6 @@ fn evicted() {
                 ],
                 "",
                 "",
-                false,
             ),
             (
                 "one large",
@@ -172,9 +119,8 @@ fn evicted() {
                 &[('b', 1_000, None), ('a', 50_000, None)],
                 "",
                 "",
-                false,
             ),
-            ("no images", (100_000, 0), &[], "", "", false),
+            ("no images", (100_000, 0), &[], "", ""),
         ],
         'e',
         &expect![[r#"
@@ -189,10 +135,47 @@ fn evicted() {
             all used, all held: removes nothing; the build cache down to 40000 bytes free
             held, but untagged: removes e; the build cache down to 40000 bytes free
             untagged, held by its ID: removes nothing; the build cache down to 40000 bytes free
-            untagged, while a build is under way: removes nothing; the build cache down to 40000 bytes free
-            tagged, while a build is under way: removes a b c; the build cache down to 40000 bytes free
             ties: removes a c e f; the build cache down to 40000 bytes free
             one large: removes a; the build cache down to 40000 bytes free
             no images: removes nothing; the build cache down to 40000 bytes free"#]],
     );
+}
+
+#[test]
+fn evicted_targets_only_unheld_tag_names_for_shared_digest() {
+    let disk = Disk {
+        size_bytes: 100_000,
+        free_bytes: 10_000,
+    };
+    let digest = image('a');
+    let old_tag = tag('a');
+    let held_tag = tag('b');
+    let held = Held {
+        images: BTreeSet::new(),
+        tags: BTreeSet::from([held_tag.clone()]),
+    };
+
+    // When the held tag already points to the shared digest, the whole entry is spared.
+    let already_shared = vec![Cached {
+        image: digest.clone(),
+        tags: vec![old_tag.clone(), held_tag.clone()],
+        size_bytes: 30_000,
+    }];
+    assert_eq!(
+        prune::evicted(disk, already_shared, |_| None::<u32>, &held),
+        Vec::new()
+    );
+
+    // When a concurrent build exports `held_tag` for the same digest after listing, the eviction
+    // carries only `old_tag`, so tag-targeted deletion spares `held_tag` and keeps its blobs alive.
+    let listed_before_export = vec![Cached {
+        image: digest.clone(),
+        tags: vec![old_tag.clone()],
+        size_bytes: 30_000,
+    }];
+    let evicted = prune::evicted(disk, listed_before_export, |_| None::<u32>, &held);
+    assert_eq!(evicted.len(), 1);
+    assert_eq!(evicted[0].image, digest);
+    assert_eq!(evicted[0].tags, vec![old_tag]);
+    assert!(!evicted[0].tags.contains(&held_tag));
 }

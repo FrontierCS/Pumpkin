@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{fs, thread};
 
-use docker::AssetCache;
+use containerd_provider::AssetCache;
 use expect_test::{Expect, expect};
 use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFiles, AssetPath, Sha256Digest};

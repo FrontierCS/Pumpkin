@@ -273,7 +273,7 @@ struct ImageConfig {
 fn not_single_manifest(image: &Image, media_type: &str) -> String {
     format!(
         "{image} names an `{media_type}`, not an image's manifest: name an image built for one \
-         platform with no attestation, as by `docker build --provenance=false`, whose ID is its \
+         platform with no attestation, as by `buildctl build --opt attest:provenance=false`, whose ID is its \
          manifest's digest"
     )
 }

@@ -1,6 +1,7 @@
 //! Placement with no engine or provider executable on PATH.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use super::{A100, BUILDKIT, EC2, HELLO, Scratch, machine, write_example, write_hello};
@@ -23,10 +24,15 @@ fn refused(mut command: Command) -> String {
 }
 
 #[test]
-fn docker_host() {
+fn containerd_host() {
     let scratch = Scratch::new();
     write_hello(&scratch, "test=placement");
-    scratch.write("docker.toml", &machine("missing"));
+    let local_cfg = machine(
+        "unix:///run/buildkit/buildkitd.sock",
+        Path::new("/run/containerd/containerd.sock"),
+        "pumpkin",
+    );
+    scratch.write("containerd.toml", &local_cfg);
     let task = fs::read_to_string(scratch.0.join(HELLO)).unwrap();
     let needs = r#"{"cpu_millis": 500, "memory_bytes": 256 * MiB}"#;
     let task = task.replace(
@@ -44,7 +50,7 @@ fn docker_host() {
     write_needs(
         r#"{"cpu_millis": 128000, "memory_bytes": 256 * GiB, "cpu_features": ["avx512f"]}"#,
     );
-    let check = || offline(&scratch, "check", HELLO, "docker.toml");
+    let check = || offline(&scratch, "check", HELLO, "containerd.toml");
     let output = check().output().unwrap();
     assert!(
         output.status.success(),
@@ -112,8 +118,13 @@ fn companions_and_asset_paths() {
     let files = ["task.star", "final.star", "Dockerfile"];
     write_example(&scratch, "companions", &files, "test=placement");
     let companions = "examples/companions/task.star";
-    scratch.write("docker.toml", &machine("missing"));
-    let stderr = refused(offline(&scratch, "check", companions, "docker.toml"));
+    let local_cfg = machine(
+        "unix:///run/buildkit/buildkitd.sock",
+        Path::new("/run/containerd/containerd.sock"),
+        "pumpkin",
+    );
+    scratch.write("containerd.toml", &local_cfg);
+    let stderr = refused(offline(&scratch, "check", companions, "containerd.toml"));
     assert!(stderr.contains("holds no companions"), "{stderr}");
 
     let mut command = offline(&scratch, "check", companions, "modal.toml");

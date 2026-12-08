@@ -12,7 +12,8 @@ test = false
 
 [dependencies]
 aws = { path = "../aws" }
-docker = { path = "../../providers/docker" }
+containerd = { path = "../containerd" }
+containerd-provider = { path = "../../providers/containerd" }
 ec2 = { path = "../../providers/ec2" }
 engine = { path = "../engine" }
 gateway = { path = "../gateway" }

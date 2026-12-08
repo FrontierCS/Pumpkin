@@ -299,8 +299,8 @@ pub(super) const NOTES: &[Notes] = &[
             Status {
                 exit: Exit::Partial,
                 about: "`reap` can't reach a provider of a run, which it names, and nothing else \
-                        failed. What the run left there may remain. The provider's Docker context \
-                        may be gone, or the configuration may no longer name the provider.",
+                        failed. What the run left there may remain. The containerd daemon may be \
+                        unreachable, or the configuration may no longer name the provider.",
             },
         ],
         more: "",
@@ -334,8 +334,9 @@ const INSTALL: Example = Example {
     after: "",
     about: "Install this release on the controller's EC2 instance, as root",
 };
-const INSTALL_DOCKER: Example = Example {
-    line: "pumpkin-admin install docker --settings /etc/pumpkin/conf/settings.toml",
+const INSTALL_CONTAINERD: Example = Example {
+    line: "pumpkin-admin install containerd --settings\n\
+           /etc/pumpkin/conf/settings.toml",
     about: "Install it in the controller's container, as its image does at every start",
     ..ALONE
 };
@@ -363,7 +364,7 @@ pub(super) const ADMIN: &[Notes] = &[
     },
     Notes {
         command: &["install"],
-        examples: &[INSTALL, INSTALL_DOCKER],
+        examples: &[INSTALL, INSTALL_CONTAINERD],
         statuses: &[],
         more: "The settings name the members' list in their `[deployment] members`: an SSM \
                parameter's ARN, or a file's absolute path. The list holds a line \

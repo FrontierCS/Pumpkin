@@ -1,4 +1,4 @@
-<svg width="860px" height="830px" xmlns="http://www.w3.org/2000/svg">
+<svg width="852px" height="848px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -24,19 +24,19 @@
 </tspan>
     <tspan x="10px" y="46px">
 </tspan>
-    <tspan x="10px" y="64px"><tspan>`install` makes the user `pumpkin`, lingering, in Docker's group. It installs this `pumpkin-admin`,</tspan>
+    <tspan x="10px" y="64px"><tspan>`install` makes the user `pumpkin`, lingering. It installs this `pumpkin-admin`, the host file</tspan>
 </tspan>
-    <tspan x="10px" y="82px"><tspan>the host file /etc/pumpkin/controller.toml, the units that run `boot-all`, `members` and, on `ec2`,</tspan>
+    <tspan x="10px" y="82px"><tspan>/etc/pumpkin/controller.toml, the units that run `boot-all`, `members` and, on `ec2`, `idle`, and</tspan>
 </tspan>
-    <tspan x="10px" y="100px"><tspan>`idle`, and sshd's settings, which admit only the members' keys.</tspan>
+    <tspan x="10px" y="100px"><tspan>sshd's settings, which admit only the members' keys.</tspan>
 </tspan>
     <tspan x="10px" y="118px">
 </tspan>
-    <tspan x="10px" y="136px"><tspan>It copies the members' keys first, and changes nothing else if the copy fails. It needs Docker</tspan>
+    <tspan x="10px" y="136px"><tspan>It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it needs</tspan>
 </tspan>
-    <tspan x="10px" y="154px"><tspan>installed first, and AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only</tspan>
+    <tspan x="10px" y="154px"><tspan>AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what changed, and says</tspan>
 </tspan>
-    <tspan x="10px" y="172px"><tspan>what changed, and says each change, so a second run says nothing.</tspan>
+    <tspan x="10px" y="172px"><tspan>each change, so a second run says nothing.</tspan>
 </tspan>
     <tspan x="10px" y="190px">
 </tspan>
@@ -54,11 +54,11 @@
 </tspan>
     <tspan x="10px" y="316px"><tspan>          Possible values:</tspan>
 </tspan>
-    <tspan x="10px" y="334px"><tspan>          - </tspan><tspan class="fg-bright-cyan bold">ec2</tspan><tspan>:    An EC2 instance that deploy/aws made. It stops once idle, and a client starts it</tspan>
+    <tspan x="10px" y="334px"><tspan>          - </tspan><tspan class="fg-bright-cyan bold">ec2</tspan><tspan>:        An EC2 instance that deploy/aws made. It stops once idle, and a client</tspan>
 </tspan>
-    <tspan x="10px" y="352px"><tspan>            again</tspan>
+    <tspan x="10px" y="352px"><tspan>            starts it again</tspan>
 </tspan>
-    <tspan x="10px" y="370px"><tspan>          - </tspan><tspan class="fg-bright-cyan bold">docker</tspan><tspan>: The container that deploy/docker makes. It never stops by itself</tspan>
+    <tspan x="10px" y="370px"><tspan>          - </tspan><tspan class="fg-bright-cyan bold">containerd</tspan><tspan>: The container that deploy/containerd makes. It never stops by itself</tspan>
 </tspan>
     <tspan x="10px" y="388px">
 </tspan>
@@ -68,7 +68,7 @@
 </tspan>
     <tspan x="10px" y="442px"><tspan>          Where the controller's settings are: on `ec2`, the ARN of their SSM parameter; on</tspan>
 </tspan>
-    <tspan x="10px" y="460px"><tspan>          `docker`, the absolute path of their file. The host file names it</tspan>
+    <tspan x="10px" y="460px"><tspan>          `containerd`, the absolute path of their file. The host file names it</tspan>
 </tspan>
     <tspan x="10px" y="478px">
 </tspan>
@@ -88,27 +88,29 @@
 </tspan>
     <tspan x="10px" y="622px">
 </tspan>
-    <tspan x="10px" y="640px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin-admin install docker --settings /etc/pumpkin/conf/settings.toml</tspan>
+    <tspan x="10px" y="640px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">pumpkin-admin install containerd --settings</tspan><tspan> \</tspan>
 </tspan>
-    <tspan x="10px" y="658px"><tspan>          Install it in the controller's container, as its image does at every</tspan>
+    <tspan x="10px" y="658px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">/etc/pumpkin/conf/settings.toml</tspan>
 </tspan>
-    <tspan x="10px" y="676px"><tspan>          start</tspan>
+    <tspan x="10px" y="676px"><tspan>          Install it in the controller's container, as its image does at every</tspan>
 </tspan>
-    <tspan x="10px" y="694px">
+    <tspan x="10px" y="694px"><tspan>          start</tspan>
 </tspan>
-    <tspan x="10px" y="712px"><tspan>The settings name the members' list in their `[deployment] members`: an SSM</tspan>
+    <tspan x="10px" y="712px">
 </tspan>
-    <tspan x="10px" y="730px"><tspan>parameter's ARN, or a file's absolute path. The list holds a line `&lt;member&gt;</tspan>
+    <tspan x="10px" y="730px"><tspan>The settings name the members' list in their `[deployment] members`: an SSM</tspan>
 </tspan>
-    <tspan x="10px" y="748px"><tspan>&lt;key&gt;` for each key. A member's name is 1 to 32 of a-z, 0-9 and `-`, and starts</tspan>
+    <tspan x="10px" y="748px"><tspan>parameter's ARN, or a file's absolute path. The list holds a line `&lt;member&gt;</tspan>
 </tspan>
-    <tspan x="10px" y="766px"><tspan>with a letter. The key is the line of the member's</tspan>
+    <tspan x="10px" y="766px"><tspan>&lt;key&gt;` for each key. A member's name is 1 to 32 of a-z, 0-9 and `-`, and starts</tspan>
 </tspan>
-    <tspan x="10px" y="784px"><tspan>~/.config/pumpkin/ssh/key.pub. A list with any other line, or a key twice, is</tspan>
+    <tspan x="10px" y="784px"><tspan>with a letter. The key is the line of the member's</tspan>
 </tspan>
-    <tspan x="10px" y="802px"><tspan>refused whole.</tspan>
+    <tspan x="10px" y="802px"><tspan>~/.config/pumpkin/ssh/key.pub. A list with any other line, or a key twice, is</tspan>
 </tspan>
-    <tspan x="10px" y="820px">
+    <tspan x="10px" y="820px"><tspan>refused whole.</tspan>
+</tspan>
+    <tspan x="10px" y="838px">
 </tspan>
   </text>
 

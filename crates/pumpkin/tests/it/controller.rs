@@ -811,7 +811,7 @@ fn target_refusals() {
     let mut lines = Vec::new();
     let config = scratch.0.join("client/.config/pumpkin/pumpkin.toml");
     let both = format!(
-        "{}\n[providers.local.docker]\n",
+        "{}\n[providers.local.containerd]\n",
         fs::read_to_string(&config).unwrap()
     );
     scratch.write("both.toml", &both);

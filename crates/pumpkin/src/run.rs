@@ -7,11 +7,12 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use docker::{AssetCache, Docker};
+use containerd_provider::{AssetCache, Containerd};
 use ec2::Ec2;
-use engine::{BuildKit, Engine, Registry, RegistryTarget};
+use engine::{BuildKit, Registry, RegistryTarget};
 use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
@@ -154,9 +155,9 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     // cleanly and stops a begun run without losing its record.
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
     caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
-    // Connected providers borrow the Docker engine or BuildKit daemon for the rest of the run.
-    let mut builder = None;
-    let prepared = build_local(&id, &run, &config, &mut builder, reader);
+    // Connected providers borrow the BuildKit daemon for the rest of the run.
+    let mut buildkit = None;
+    let prepared = build_local(&id, &run, &config, &mut buildkit, reader);
     let Prepared {
         placed,
         placed_on,
@@ -264,27 +265,6 @@ fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), Str
     Ok((id, reader, run))
 }
 
-enum Builder {
-    Engine(Engine),
-    BuildKit(BuildKit),
-}
-
-impl Builder {
-    fn set_engine(slot: &mut Option<Self>, engine: Engine) -> &Engine {
-        match slot.insert(Self::Engine(engine)) {
-            Self::Engine(engine) => engine,
-            Self::BuildKit(_) => unreachable!("just inserted `Builder::Engine`"),
-        }
-    }
-
-    fn set_buildkit(slot: &mut Option<Self>, buildkit: BuildKit) -> &BuildKit {
-        match slot.insert(Self::BuildKit(buildkit)) {
-            Self::BuildKit(buildkit) => buildkit,
-            Self::Engine(_) => unreachable!("just inserted `Builder::BuildKit`"),
-        }
-    }
-}
-
 struct Prepared<'e> {
     placed: Placed,
     placed_on: ByProvider<Connected<'e>>,
@@ -299,7 +279,7 @@ fn build_local<'e>(
     id: &RunTag,
     run: &cli::Run,
     config: &Path,
-    builder: &'e mut Option<Builder>,
+    buildkit: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<Prepared<'e>, String> {
     let offered = match (reader, run.controller.as_ref()) {
@@ -310,7 +290,7 @@ fn build_local<'e>(
         },
     };
     star::checked(&run.entry, &run.args.0, |task| {
-        build(id, task, config, &offered, builder, reader)
+        build(id, task, config, &offered, buildkit, reader)
     })?
     .map_err(|problems| task_problems(&run.entry, &problems))
 }
@@ -343,20 +323,22 @@ fn connect_remote<'e>(
     }
 }
 
-fn build_docker_images(
+fn build_containerd_images(
     id: &RunTag,
     images: star::TaskImages<'_>,
     placed: Placed,
-    engine: &Engine,
+    buildkit: &BuildKit,
+    containerd: Arc<containerd::Client>,
     reader: Reader,
 ) -> Result<Result<(Placed, Sources), lang::Problems>, String> {
     match reader {
         Reader::Follower => {
-            let mut hold = job::DockerHold::start(id)?;
+            let mut hold = job::LocalHold::start(id)?;
             match images.build(
                 placed,
-                star::BuildMode::Docker {
-                    engine,
+                star::BuildMode::Local {
+                    buildkit,
+                    containerd,
                     hold: &mut hold,
                 },
             )? {
@@ -372,8 +354,9 @@ fn build_docker_images(
             Ok(images
                 .build(
                     placed,
-                    star::BuildMode::Docker {
-                        engine,
+                    star::BuildMode::Local {
+                        buildkit,
+                        containerd,
                         hold: &mut no_hold,
                     },
                 )?
@@ -388,34 +371,49 @@ type BuiltExecution<'e> = (
     Result<(Placed, Sources), lang::Problems>,
 );
 
-fn prepare_local_docker<'e>(
+struct LocalExecution {
+    buildkit: engine::BuildKitConfig,
+    containerd: config::ContainerdConfig,
+    provider: Name,
+}
+
+fn prepare_local<'e>(
     id: &RunTag,
     task: star::Task<'_>,
-    docker: config::Docker,
-    provider: Name,
+    local: LocalExecution,
     offered: &Offered<'_>,
-    builder: &'e mut Option<Builder>,
+    buildkit_slot: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<BuiltExecution<'e>, String> {
-    docker::HOST
+    let LocalExecution {
+        buildkit: bk_config,
+        containerd: cd_config,
+        provider,
+    } = local;
+    containerd_provider::HOST
         .check(&task.workflow, &provider)
         .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
-    let engine = Builder::set_engine(builder, crate::docker_engine(docker.context, reader)?);
-    let assets = Workspace::find().map(|workspace| AssetCache::new(&workspace.docker_assets()));
-    let docker = assets
-        .and_then(|assets| Docker::connect(engine, assets))
+    let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
+    buildkit.check_containerd_worker(&cd_config.namespace)?;
+    let client = Arc::new(
+        containerd::Client::connect(&cd_config.socket, &cd_config.namespace)
+            .context(format_args!("reaching provider `{provider}` failed"))?,
+    );
+    let workspace = Workspace::find()?;
+    let assets = AssetCache::new(&workspace.assets());
+    let local = Containerd::connect(Arc::clone(&client), assets, workspace.containerd_logs())
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let (placed, placed_on) = placement::place(
         task.workflow,
-        BTreeMap::from([(provider, Connected::Docker(docker))]),
+        BTreeMap::from([(provider, Connected::Containerd(local))]),
         |c| placement::Offer {
             classes: &c.provider().ready().classes,
-            policy: docker::HOST.policy,
+            policy: containerd_provider::HOST.policy,
         },
     )
     .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     check_fits(&placed, &placed_on, &task.source_map, offered)?;
-    let built = build_docker_images(id, task.images, placed, engine, reader)?;
+    let built = build_containerd_images(id, task.images, placed, buildkit, client, reader)?;
     Ok((placed_on, None, built))
 }
 
@@ -425,12 +423,12 @@ fn prepare_remote<'e>(
     providers: &config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
     offered: &Offered<'_>,
-    builder: &'e mut Option<Builder>,
+    buildkit_slot: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<BuiltExecution<'e>, String> {
     let (placed, selected, private) =
         select_remote(task.workflow, &task.source_map, providers, gateway, offered)?;
-    let buildkit = Builder::set_buildkit(builder, crate::buildkit_builder(bk_config, reader)?);
+    let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
     let (placed_on, targets) = selected
         .try_map(|name, remote| {
             connect_remote(remote, buildkit)
@@ -442,7 +440,7 @@ fn prepare_remote<'e>(
         .images
         .build(
             placed,
-            star::BuildMode::BuildKit {
+            star::BuildMode::Remote {
                 buildkit,
                 provider_targets: &targets,
             },
@@ -457,7 +455,7 @@ fn build<'e>(
     task: star::Task<'_>,
     config: &Path,
     offered: &Offered<'_>,
-    builder: &'e mut Option<Builder>,
+    buildkit: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<Result<Prepared<'e>, lang::Problems>, String> {
     let config::Config {
@@ -471,14 +469,27 @@ fn build<'e>(
         prices,
     } = upstreams.models(&task.workflow).context(config.display())?;
     let (placed_on, private, built) = match execution {
-        config::Execution::LocalDocker { docker, provider } => {
-            prepare_local_docker(id, task, docker, provider, offered, builder, reader)?
-        }
+        config::Execution::Local {
+            buildkit: bk_config,
+            containerd,
+            provider,
+        } => prepare_local(
+            id,
+            task,
+            LocalExecution {
+                buildkit: bk_config,
+                containerd,
+                provider,
+            },
+            offered,
+            buildkit,
+            reader,
+        )?,
         config::Execution::Remote {
             buildkit: bk_config,
             providers,
         } => prepare_remote(
-            task, bk_config, &providers, &gateway, offered, builder, reader,
+            task, bk_config, &providers, &gateway, offered, buildkit, reader,
         )?,
     };
     let (placed, sources) = match built {
@@ -578,7 +589,7 @@ pub(crate) fn check_placement(
 ) -> Result<(), String> {
     let offered = Offered::Here { entry, config };
     match execution {
-        config::Execution::LocalDocker { provider, .. } => docker::HOST
+        config::Execution::Local { provider, .. } => containerd_provider::HOST
             .check(&workflow, provider)
             .map_err(|errors| misplaced(errors, source_map, &offered)),
         config::Execution::Remote { providers, .. } => {
@@ -588,7 +599,7 @@ pub(crate) fn check_placement(
 }
 
 enum Connected<'e> {
-    Docker(Docker<'e>),
+    Containerd(Containerd),
     Ec2(Ec2<'e>),
     Modal(Modal),
 }
@@ -596,17 +607,17 @@ enum Connected<'e> {
 impl Connected<'_> {
     fn provider(&self) -> &dyn Provider {
         match self {
-            Self::Docker(docker) => docker,
+            Self::Containerd(containerd) => containerd,
             Self::Ec2(ec2) => ec2,
             Self::Modal(modal) => modal,
         }
     }
 
     /// Whether publishing its sandboxes' images verifies exported manifests (EC2) or imports them
-    /// from the registry (Modal), rather than running local engine images directly.
+    /// from the registry (Modal), rather than running local containerd images directly.
     fn pushes(&self) -> bool {
         match self {
-            Self::Docker(_) => false,
+            Self::Containerd(_) => false,
             Self::Ec2(_) | Self::Modal(_) => true,
         }
     }

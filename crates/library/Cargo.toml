@@ -10,6 +10,7 @@ test = false
 doctest = false
 
 [dev-dependencies]
+containerd = { path = "../containerd" }
 expect-test.workspace = true
 lang = { path = "../lang" }
 recipe = { path = "../recipe" }

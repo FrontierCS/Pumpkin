@@ -20,6 +20,7 @@ serde_json.workspace = true
 xflags.workspace = true
 
 [dev-dependencies]
+containerd = { path = "../containerd" }
 gateway = { path = "../gateway" }
 test-support = { path = "../test-support" }
 expect-test.workspace = true

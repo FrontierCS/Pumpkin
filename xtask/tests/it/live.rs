@@ -7,8 +7,11 @@ use stdx::process::{self, Environment};
 use super::wait;
 
 #[test]
-fn rejects_lost_for_docker() {
-    for args in [["live", "docker", "--lost"], ["live", "--lost", "docker"]] {
+fn rejects_lost_for_containerd() {
+    for args in [
+        ["live", "containerd", "--lost"],
+        ["live", "--lost", "containerd"],
+    ] {
         let output = process::command(env!("CARGO_BIN_EXE_xtask"), Environment::Only(&[]))
             .args(args)
             .output()

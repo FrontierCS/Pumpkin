@@ -1,7 +1,7 @@
 # README.md and docs/record.md show what a run of this task prints, and an expectation in
-# crates/pumpkin/tests/it/run.rs pins it. CI uses no Docker, so it can't tell when they go stale.
-# After a change here, refresh them on a local Docker engine with:
-# cargo xtask update snapshots --docker --package pumpkin run::writes_only_in_its_workspace
+# crates/pumpkin/tests/it/run.rs pins it. CI uses no containerd or BuildKit, so it can't tell when
+# they go stale. After a change here, refresh them on a local containerd and BuildKit setup with:
+# cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace
 """A shell agent calls the `count` job and submits a greeting. The final call counts its bytes
 and lines."""
 

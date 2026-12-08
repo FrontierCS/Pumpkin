@@ -1,4 +1,4 @@
-//! Standalone BuildKit daemon backend for building and exporting images to OCI registries.
+//! Standalone BuildKit daemon backend for exporting images to local containerd or OCI registries.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -17,7 +17,7 @@ use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
 use crate::build::{
-    BUILD_TIME, Built, Recipe, Scratch, StagedInputs, file_sha256, hex, in_scratch, set_build_time,
+    BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, in_scratch, set_build_time,
 };
 use crate::registry::{
     CredentialHelper, ManifestRef, Registry, RegistryAddress, RepositoryName, Tag,
@@ -29,6 +29,22 @@ mod inflight;
 pub use inflight::{PendingBuild, TryStarted};
 
 const SANDBOXD_FORM: &str = "pumpkin-sandboxd/1";
+
+/// RFC 2606 non-routable domain prefix for images exported into local containerd.
+///
+/// BuildKit's containerimage exporter writes `name=` verbatim into containerd while its
+/// `docker-image://` resolver normalizes names with `ParseNormalizedNamed`, so an explicit
+/// dotted domain guarantees exact lookup parity and never hits mDNS or Docker Hub.
+const LOCAL_REGISTRY: &str = "pumpkin.invalid";
+
+const WORKER_EXECUTOR_LABEL: &str = "org.mobyproject.buildkit.worker.executor";
+const WORKER_CONTAINERD_NAMESPACE_LABEL: &str =
+    "org.mobyproject.buildkit.worker.containerd.namespace";
+
+/// Canonical containerd image name for a local build of `repository` and input `digest`.
+pub fn local_image_name(repository: &str, digest: &Tag) -> String {
+    format!("{LOCAL_REGISTRY}/{repository}:{digest}")
+}
 
 /// A validated BuildKit daemon address: `unix://<absolute-path>` or `tcp://<host>:<port>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -173,8 +189,18 @@ impl RegistryTargets {
 pub struct BuildKit {
     host: BuildKitHost,
     platforms: Vec<Platform>,
+    containerd_namespaces: Vec<String>,
     dir: PathBuf,
     staging: Staging,
+}
+
+pub(crate) struct LaunchSpec<'a> {
+    pub(crate) recipe: &'a Recipe,
+    pub(crate) given: &'a Given<&'a Built>,
+    pub(crate) output_spec: &'a str,
+    pub(crate) helpers: &'a BTreeMap<RegistryAddress, CredentialHelper>,
+    pub(crate) prefer_local: bool,
+    pub(crate) platform: &'a Platform,
 }
 
 impl BuildKit {
@@ -202,13 +228,38 @@ impl BuildKit {
             )
         })?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let platforms = parse_workers(&stdout, &host)?;
+        let ParsedWorkers {
+            platforms,
+            containerd_namespaces,
+        } = parse_workers(&stdout, &host)?;
         Ok(Self {
             host,
             platforms,
+            containerd_namespaces,
             dir: dir.to_owned(),
             staging: Staging::InEngineDir,
         })
+    }
+
+    /// Verifies that the daemon has a `[worker.containerd]` worker writing into `namespace`.
+    pub fn check_containerd_worker(&self, namespace: &str) -> Result<(), String> {
+        if self.containerd_namespaces.iter().any(|ns| ns == namespace) {
+            return Ok(());
+        }
+        if self.containerd_namespaces.is_empty() {
+            return Err(format!(
+                "the BuildKit daemon at `{}` has no containerd worker: enable \
+                 `[worker.containerd]` with `namespace = \"{namespace}\"` in `buildkitd.toml`",
+                self.host
+            ));
+        }
+        Err(format!(
+            "the BuildKit daemon at `{}` uses containerd namespace(s) {} instead of \
+             `{namespace}`: set `[worker.containerd] namespace = \"{namespace}\"` in \
+             `buildkitd.toml` or match `[containerd] namespace`",
+            self.host,
+            self.containerd_namespaces.join(", ")
+        ))
     }
 
     /// Stages build contexts in `dir`, keeping them off the builder's own directory.
@@ -242,35 +293,33 @@ impl BuildKit {
         ))
     }
 
-    fn launch_staged(
+    pub(crate) fn launch_staged(
         &self,
         scratch: &Scratch,
-        staged: &StagedInputs,
-        recipe: &Recipe,
-        given: &Given<&Built>,
-        targets: &RegistryTargets,
-        platform: &Platform,
+        stage: &Path,
+        launch: &LaunchSpec<'_>,
     ) -> Result<std::process::Child, String> {
-        let (dockerfile_dir, filename) = match recipe {
-            Recipe::File(path) => (staged.stage.as_path(), path.as_str()),
+        let (dockerfile_dir, filename) = match launch.recipe {
+            Recipe::File(path) => (stage, path.as_str()),
             Recipe::Text(_) => (scratch.build_dir(), "Dockerfile"),
         };
         let docker_cfg = scratch.build_dir().join("docker");
-        let helpers = collect_helpers(targets, given);
-        write_docker_config(&docker_cfg, &helpers)?;
+        write_docker_config(&docker_cfg, launch.helpers)?;
 
-        let mut opts = buildctl_opts_for_given(given);
+        let mut opts = buildctl_opts_for_given(launch.given);
+        if launch.prefer_local {
+            opts.extend(["--opt".to_owned(), "image-resolve-mode=local".to_owned()]);
+        }
         opts.extend([
             "--opt".to_owned(),
             format!("filename={filename}"),
             "--opt".to_owned(),
-            format!("platform={platform}"),
+            format!("platform={}", launch.platform),
             "--opt".to_owned(),
             format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs()),
         ]);
-        let output_spec = registry_output_spec(targets, &staged.digest);
         let metadata = scratch.build_dir().join("metadata.json");
-        let context_mount = local_mount("context", &staged.stage);
+        let context_mount = local_mount("context", stage);
         let dockerfile_mount = local_mount("dockerfile", dockerfile_dir);
         let args = [
             OsStr::new("build"),
@@ -281,7 +330,7 @@ impl BuildKit {
             OsStr::new("--local"),
             dockerfile_mount.as_os_str(),
             OsStr::new("--output"),
-            OsStr::new(&output_spec),
+            OsStr::new(launch.output_spec),
             OsStr::new("--metadata-file"),
             metadata.as_os_str(),
         ]
@@ -400,6 +449,8 @@ impl BuildKit {
 struct WorkerInfo {
     #[serde(default)]
     platforms: Option<Vec<WorkerPlatform>>,
+    #[serde(default)]
+    labels: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -410,7 +461,12 @@ struct WorkerPlatform {
     architecture: String,
 }
 
-fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<Vec<Platform>, String> {
+struct ParsedWorkers {
+    platforms: Vec<Platform>,
+    containerd_namespaces: Vec<String>,
+}
+
+fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, String> {
     let workers: Option<Vec<WorkerInfo>> = serde_json::from_str(stdout).map_err(|error| {
         format!(
             "`buildctl debug workers --format '{{{{json .}}}}'` for `{host}` printed invalid \
@@ -424,7 +480,16 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<Vec<Platform>, Str
         ));
     }
     let mut platforms = Vec::new();
+    let mut containerd_namespaces = Vec::new();
     for worker in workers {
+        if let Some(labels) = &worker.labels
+            && labels.get(WORKER_EXECUTOR_LABEL).map(String::as_str) == Some("containerd")
+            && let Some(ns) = labels.get(WORKER_CONTAINERD_NAMESPACE_LABEL)
+            && !ns.is_empty()
+            && !containerd_namespaces.contains(ns)
+        {
+            containerd_namespaces.push(ns.clone());
+        }
         for platform in worker.platforms.unwrap_or_default() {
             if platform.os.is_empty() || platform.architecture.is_empty() {
                 continue;
@@ -435,7 +500,10 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<Vec<Platform>, Str
             }
         }
     }
-    Ok(platforms)
+    Ok(ParsedWorkers {
+        platforms,
+        containerd_namespaces,
+    })
 }
 
 pub(crate) fn lookup_registry_targets(
@@ -552,7 +620,14 @@ fn buildctl_opts_for_given(given: &Given<&Built>) -> Vec<String> {
     opts
 }
 
-fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
+pub(crate) fn local_output_spec(name: &str) -> String {
+    format!(
+        "type=image,name={name},unpack=true,compression=zstd,oci-mediatypes=true,\
+         force-compression=true"
+    )
+}
+
+pub(crate) fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
     let names = targets
         .iter()
         .map(|target| format!("{}/{}:{tag}", target.registry.address(), target.repository))
@@ -586,7 +661,7 @@ fn collect_target_helpers(
     helpers
 }
 
-fn collect_helpers(
+pub(crate) fn collect_helpers(
     targets: &RegistryTargets,
     given: &Given<&Built>,
 ) -> BTreeMap<RegistryAddress, CredentialHelper> {

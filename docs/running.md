@@ -26,17 +26,17 @@ To install or upgrade Pumpkin in a task repository, choose a tag from the [publi
 
 Commit `pumpkin` and `.pumpkinversion` together, along with any task changes the release requires. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`.
 
-Each repository has a `.pumpkin/` directory, which Git ignores. It holds build and provider state, local run records in `.pumpkin/runs/`, and copies of a controller's records in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name. The release cache, Docker images, and any `--runs` directory live elsewhere. The SSH client keys for controllers live in `~/.config/pumpkin/ssh/`.
+Each repository has a `.pumpkin/` directory, which Git ignores. It holds build and provider state, local run records in `.pumpkin/runs/`, and copies of a controller's records in `.pumpkin/runs/<name>/`, where `<name>` is the controller's name. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers live in `~/.config/pumpkin/ssh/`.
 
 ## The machine's configuration
 
-Pumpkin reads `~/.config/pumpkin/pumpkin.toml`, or the file that `--config` names. On a machine that runs workflows itself, it configures the Docker engine and the sandbox providers. On a machine that sends runs to a controller, `[controllers.<name>]` takes their place. For tasks with model access, it also configures the upstreams for their routes, the model prices, and the paths to the upstream keys.
+Pumpkin reads `~/.config/pumpkin/pumpkin.toml`, or the file that `--config` names. On a machine that runs workflows itself, it configures BuildKit and its sandbox providers. On a machine that sends runs to a controller, `[controllers.<name>]` takes their place. For tasks with model access, it also configures the upstreams for their routes, the model prices, and the paths to the upstream keys.
 
-Run `pumpkin help config` for the configuration reference and examples. The [example Docker configuration](../examples/docker.toml) runs workflows on the local Docker engine.
+Run `pumpkin help config` for the configuration reference and examples. The [example containerd configuration](../examples/containerd.toml) runs workflows on local containerd and BuildKit.
 
 ## Checking a task
 
-A task's root is the nearest directory at or above its entry file that contains `PUMPKIN.star`. Run `pumpkin check` before `run`: it needs neither Docker nor the network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
+A task's root is the nearest directory at or above its entry file that contains `PUMPKIN.star`. Run `pumpkin check` before `run`: it needs no daemon or network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
 
 ## Running
 
@@ -44,7 +44,7 @@ For a local run, `pumpkin run` starts a [driver](glossary.md#driver). The driver
 
 A run ID combines the UTC time of the request with eight random hexadecimal digits, as in `20261116-124728-51da8048`. Commands also accept a unique prefix of the full ID or of its eight-digit suffix.
 
-For a local run to survive logout, the Docker engine and the driver must keep running. If logout stops rootless Docker, enable lingering with `loginctl enable-linger`. If logind kills session processes (`KillUserProcesses`), also start `run` under `systemd-run --user --scope` with lingering enabled.
+For a local run to survive logout, `containerd` and the driver must keep running. If logind kills session processes (`KillUserProcesses`), start `run` under `systemd-run --user --scope` with lingering enabled (`loginctl enable-linger`).
 
 ## Following and listing runs
 
@@ -71,7 +71,7 @@ A reap reads the providers from the `--config` path in `record.json`, or from th
 <!-- prettier-ignore -->
 | Provider | Resource | Run tag |
 | --- | --- | --- |
-| Docker | Container label | `pumpkin.run=<id>` |
+| Containerd | Container label | `pumpkin.run=<id>` |
 | EC2 | Instance tag | `pumpkin:run=<id>` |
 | Modal | Sandbox tag | `pumpkin-run=<id>` |
 
