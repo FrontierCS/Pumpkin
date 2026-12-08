@@ -1,8 +1,10 @@
 //! Snapshots, container lifecycle, and task supervision over containerd's gRPC API.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+use schema::ir::AbsolutePath;
 
 use crate::proto::{
     self, Any, Container, ContainerRuntime, CreateContainerRequest, CreateContainerResponse,
@@ -41,7 +43,7 @@ pub struct RunConfig {
     pub labels: BTreeMap<String, String>,
     pub spec: ContainerSpec,
     /// Absolute host path where the shim appends stdout and stderr (`file://`).
-    pub log_path: PathBuf,
+    pub log_path: AbsolutePath,
     pub timeout: Option<Duration>,
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn create_and_start(
     if config.id.is_empty() {
         return Err("the container ID is empty: name a unique container ID".to_owned());
     }
-    let log_uri = file_stdio_uri(&config.log_path)?;
+    let log_uri = file_stdio_uri(&config.log_path);
     let mut spec_input = config.spec.clone();
     if spec_input.cgroups_path.is_none() {
         spec_input.cgroups_path = Some(format!("/{namespace}/{}", config.id));
@@ -273,17 +275,9 @@ fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String
 /// Percent-encodes every byte outside `/` and RFC 3986 unreserved characters so `url.Parse` in
 /// `containerd-shim-runc-v2` recovers the exact filesystem path:
 /// <https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/cmd/containerd-shim-runc-v2/process/io.go#L110-L122>.
-pub fn file_stdio_uri(path: &std::path::Path) -> Result<String, String> {
+pub fn file_stdio_uri(path: &AbsolutePath) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    if !path.is_absolute() {
-        return Err(format!(
-            "container log path `{}` is not absolute: pass an absolute path",
-            path.display()
-        ));
-    }
-    let utf8 = path
-        .to_str()
-        .ok_or_else(|| format!("container log path `{}` is not valid UTF-8", path.display()))?;
+    let utf8 = path.as_str();
     let mut uri = String::with_capacity("file://".len() + utf8.len());
     uri.push_str("file://");
     for &byte in utf8.as_bytes() {
@@ -295,7 +289,7 @@ pub fn file_stdio_uri(path: &std::path::Path) -> Result<String, String> {
             uri.push(char::from(HEX[usize::from(byte & 0x0f)]));
         }
     }
-    Ok(uri)
+    uri
 }
 
 pub(crate) fn list_containers(

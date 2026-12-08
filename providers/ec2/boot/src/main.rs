@@ -27,6 +27,7 @@ use ec2_boot::{
     ATTESTATION_DIR, CONSOLE_PREFIX, CONTAINERD_NAMESPACE, Identity, Start, USER_DATA_FILE,
     start_in,
 };
+use schema::ir::{AbsolutePath, Argv};
 use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_ATTESTATION, SANDBOXD_PATH};
 use stdx::process::{self, Bound, Echo, Environment, Run, command, printed};
 use stdx::{Context as _, Deadline};
@@ -106,10 +107,9 @@ fn start(started_container: &mut bool) -> Result<(), String> {
     let info = pull_role_image(&client, &role_image, credential_helper, pulls_by)?;
 
     let sandboxd = absolute(&host_sandboxd())?;
-    if !sandboxd.is_file() {
+    if !Path::new(sandboxd.as_str()).is_file() {
         return Err(format!(
-            "{} is missing: expected `extract-boot.py` to extract `sandboxd`",
-            sandboxd.display()
+            "{sandboxd} is missing: expected `extract-boot.py` to extract `sandboxd`"
         ));
     }
 
@@ -178,9 +178,9 @@ struct ContainerLaunch<'a> {
     identity: &'a Identity,
     user: &'a schema::ir::User,
     resources: &'a schema::workflow::Resources,
-    sandboxd: &'a Path,
-    resolv_conf: PathBuf,
-    hosts_file: PathBuf,
+    sandboxd: &'a AbsolutePath,
+    resolv_conf: AbsolutePath,
+    hosts_file: AbsolutePath,
     gateway: SocketAddrV4,
     ops: bool,
     model: bool,
@@ -209,20 +209,15 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
     }
     env.push(format!("{SANDBOXD_ATTESTATION}={attestation_json}"));
 
-    let cwd = if info.working_dir.is_empty() {
-        "/".to_owned()
-    } else {
-        info.working_dir
-    };
-
     let mounts = build_mounts(sandboxd, resolv_conf, hosts_file, ops);
-    let mut args = vec![SANDBOXD_PATH.to_owned(), gateway.to_string()];
+    let mut command = vec![SANDBOXD_PATH.to_owned(), gateway.to_string()];
     if ops {
-        args.push("--ops".to_owned());
+        command.push("--ops".to_owned());
     }
     if model {
-        args.push("--model".to_owned());
+        command.push("--model".to_owned());
     }
+    let argv = Argv::try_from(command)?;
 
     let log_path = absolute(&sandbox_log())?;
     let spec = ContainerSpec {
@@ -233,10 +228,10 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
             cpuset: None,
             memory_bytes: resources.memory_bytes.into(),
             pids_limit: DEFAULT_PIDS_LIMIT,
-            network: NetworkMode::Namespace(PathBuf::from(NETNS_PATH)),
+            network: NetworkMode::Namespace(AbsolutePath::from_static(NETNS_PATH)),
         },
-        args,
-        cwd,
+        argv,
+        cwd: info.working_dir,
         env,
         mounts,
         cgroups_path: None,
@@ -254,32 +249,32 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
 }
 
 fn build_mounts(
-    sandboxd: &Path,
-    resolv_conf: PathBuf,
-    hosts_file: PathBuf,
+    sandboxd: &AbsolutePath,
+    resolv_conf: AbsolutePath,
+    hosts_file: AbsolutePath,
     ops: bool,
 ) -> Vec<BindMount> {
     let mut mounts = vec![
         BindMount {
-            source: sandboxd.to_path_buf(),
-            destination: SANDBOXD_PATH.to_owned(),
+            source: sandboxd.clone(),
+            destination: AbsolutePath::from_static(SANDBOXD_PATH),
             read_only: true,
         },
         BindMount {
             source: resolv_conf,
-            destination: "/etc/resolv.conf".to_owned(),
+            destination: AbsolutePath::from_static("/etc/resolv.conf"),
             read_only: true,
         },
         BindMount {
             source: hosts_file,
-            destination: "/etc/hosts".to_owned(),
+            destination: AbsolutePath::from_static("/etc/hosts"),
             read_only: true,
         },
     ];
     if ops {
         mounts.push(BindMount {
-            source: sandboxd.to_path_buf(),
-            destination: SANDBOXCTL_PATH.to_owned(),
+            source: sandboxd.clone(),
+            destination: AbsolutePath::from_static(SANDBOXCTL_PATH),
             read_only: true,
         });
     }
@@ -363,13 +358,13 @@ fn setup_network(by: Deadline) -> Result<(), String> {
     Ok(())
 }
 
-fn write_network_files() -> Result<(PathBuf, PathBuf), String> {
+fn write_network_files() -> Result<(AbsolutePath, AbsolutePath), String> {
     let resolv = absolute(&run_dir().join("resolv.conf"))?;
     let hosts = absolute(&run_dir().join("hosts"))?;
-    fs::write(&resolv, "nameserver 127.0.0.1\n").context(resolv.display())?;
-    fs::set_permissions(&resolv, Permissions::from_mode(0o644)).context(resolv.display())?;
-    fs::write(&hosts, "127.0.0.1 localhost\n").context(hosts.display())?;
-    fs::set_permissions(&hosts, Permissions::from_mode(0o644)).context(hosts.display())?;
+    fs::write(resolv.as_str(), "nameserver 127.0.0.1\n").context(&resolv)?;
+    fs::set_permissions(resolv.as_str(), Permissions::from_mode(0o644)).context(&resolv)?;
+    fs::write(hosts.as_str(), "127.0.0.1 localhost\n").context(&hosts)?;
+    fs::set_permissions(hosts.as_str(), Permissions::from_mode(0o644)).context(&hosts)?;
     Ok((resolv, hosts))
 }
 
@@ -475,8 +470,13 @@ fn sandbox_log() -> PathBuf {
     run_dir().join(SANDBOX_LOG)
 }
 
-fn absolute(path: &Path) -> Result<PathBuf, String> {
-    path::absolute(path).context(format_args!("making {} absolute failed", path.display()))
+fn absolute(path: &Path) -> Result<AbsolutePath, String> {
+    let abs =
+        path::absolute(path).context(format_args!("making {} absolute failed", path.display()))?;
+    let utf8 = abs
+        .to_str()
+        .ok_or_else(|| format!("path {} is not valid UTF-8", abs.display()))?;
+    AbsolutePath::try_from(utf8.to_owned()).context(abs.display())
 }
 
 fn tail_log(path: &Path, max_lines: usize) -> Result<String, String> {

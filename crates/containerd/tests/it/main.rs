@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use containerd::proto::{
     AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Container, ContainerRuntime,
@@ -16,6 +16,7 @@ use containerd::{
     chain_id, check_cgroup_v2_in, check_seccomp_in, file_stdio_uri,
 };
 use prost::Message as _;
+use schema::ir::{AbsolutePath, Argv};
 use serde_json::Value;
 use test_support::TestDir;
 
@@ -34,23 +35,26 @@ fn sample_confinement(network: NetworkMode) -> Confinement {
 }
 
 fn sample_spec(network: NetworkMode) -> ContainerSpec {
+    let Ok(argv) = Argv::try_from(vec![
+        "/.pumpkin/sandboxd".to_owned(),
+        "/.pumpkin/gateway/s".to_owned(),
+    ]) else {
+        unreachable!("literal test argv is valid");
+    };
     ContainerSpec {
         confinement: sample_confinement(network),
-        args: vec![
-            "/.pumpkin/sandboxd".to_owned(),
-            "/.pumpkin/gateway/s".to_owned(),
-        ],
-        cwd: "/".to_owned(),
+        argv,
+        cwd: AbsolutePath::root(),
         env: vec!["PATH=/usr/local/bin:/usr/bin:/bin".to_owned()],
         mounts: vec![
             BindMount {
-                source: PathBuf::from("/opt/pumpkin/sandboxd"),
-                destination: "/.pumpkin/sandboxd".to_owned(),
+                source: AbsolutePath::from_static("/opt/pumpkin/sandboxd"),
+                destination: AbsolutePath::from_static("/.pumpkin/sandboxd"),
                 read_only: true,
             },
             BindMount {
-                source: PathBuf::from("/run/pumpkin/gw"),
-                destination: "/.pumpkin/gateway".to_owned(),
+                source: AbsolutePath::from_static("/run/pumpkin/gw"),
+                destination: AbsolutePath::from_static("/.pumpkin/gateway"),
                 read_only: false,
             },
         ],
@@ -233,7 +237,7 @@ fn oci_spec_network_namespace_modes() {
         .unwrap();
     assert!(private_net.get("path").is_none());
 
-    let joined_path = PathBuf::from("/var/run/netns/pumpkin-ec2");
+    let joined_path = AbsolutePath::from_static("/var/run/netns/pumpkin-ec2");
     let joined_bytes =
         build_oci_spec_json(&sample_spec(NetworkMode::Namespace(joined_path))).unwrap();
     let joined_json: Value = serde_json::from_slice(&joined_bytes).unwrap();
@@ -313,33 +317,21 @@ fn seccomp_profile_matches_containerd_defaults() {
 }
 
 #[test]
-fn oci_spec_rejects_invalid_inputs() {
-    let mut empty_args = sample_spec(NetworkMode::None);
-    empty_args.args.clear();
+fn oci_spec_rejects_overflowing_resource_limits() {
+    let mut huge_cpu = sample_spec(NetworkMode::None);
+    huge_cpu.confinement.cpu_millis = NonZeroU64::MAX;
     assert!(
-        build_oci_spec_json(&empty_args)
+        build_oci_spec_json(&huge_cpu)
             .unwrap_err()
-            .contains("args")
+            .contains("quota")
     );
 
-    let mut rel_cwd = sample_spec(NetworkMode::None);
-    rel_cwd.cwd = "relative/dir".to_owned();
+    let mut huge_mem = sample_spec(NetworkMode::None);
+    huge_mem.confinement.memory_bytes = NonZeroU64::MAX;
     assert!(
-        build_oci_spec_json(&rel_cwd)
+        build_oci_spec_json(&huge_mem)
             .unwrap_err()
-            .contains("absolute")
-    );
-
-    let mut rel_mount = sample_spec(NetworkMode::None);
-    rel_mount.mounts.push(BindMount {
-        source: PathBuf::from("relative/host"),
-        destination: "/mnt/data".to_owned(),
-        read_only: true,
-    });
-    assert!(
-        build_oci_spec_json(&rel_mount)
-            .unwrap_err()
-            .contains("source")
+            .contains("memory")
     );
 }
 
@@ -594,16 +586,11 @@ fn percent_decode(input: &str) -> Result<String, String> {
 
 #[test]
 fn file_stdio_uri_encodes_uri_unsafe_path_bytes() {
-    assert!(file_stdio_uri(Path::new("relative/box.log")).is_err());
-
-    let plain = "/run/pumpkin/logs/run-1.box_0~a.log";
-    assert_eq!(
-        file_stdio_uri(Path::new(plain)).unwrap(),
-        format!("file://{plain}")
-    );
+    let plain = AbsolutePath::from_static("/run/pumpkin/logs/run-1.box_0~a.log");
+    assert_eq!(file_stdio_uri(&plain), format!("file://{plain}"));
 
     let tricky = "/tmp/dir #1/query?a=1&b=2/100% done/caf\u{00e9}\tline.log";
-    let uri = file_stdio_uri(Path::new(tricky)).unwrap();
+    let uri = file_stdio_uri(&AbsolutePath::try_from(tricky.to_owned()).unwrap());
     let encoded_path = uri.strip_prefix("file://").unwrap();
     assert!(!encoded_path.contains('#'), "unescaped `#` in {uri}");
     assert!(!encoded_path.contains('?'), "unescaped `?` in {uri}");

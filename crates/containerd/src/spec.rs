@@ -1,15 +1,15 @@
 //! OCI runtime specification builder enforcing Pumpkin's sandbox confinement invariants.
 
+use std::iter;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::PathBuf;
 
-use schema::ir::MILLIS_PER_CPU;
+use schema::ir::{AbsolutePath, Argv, MILLIS_PER_CPU};
 use schema::sandbox::{PUMPKIN_BYTES, pumpkin_dir};
 use serde::Serialize;
 
 use crate::seccomp::{LinuxSeccomp, default_seccomp_x86_64};
 
-pub const DEFAULT_PIDS_LIMIT: NonZeroU64 = NonZeroU64::MIN.saturating_add(4095);
+pub const DEFAULT_PIDS_LIMIT: NonZeroU32 = NonZeroU32::MIN.saturating_add(4095);
 
 pub const CPU_PERIOD_MICROS: u64 = 100_000;
 
@@ -54,13 +54,13 @@ pub enum NetworkMode {
     /// Fresh private network namespace with loopback only.
     None,
     /// Existing persisted network namespace at this host path (e.g. EC2).
-    Namespace(PathBuf),
+    Namespace(AbsolutePath),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BindMount {
-    pub source: PathBuf,
-    pub destination: String,
+    pub source: AbsolutePath,
+    pub destination: AbsolutePath,
     pub read_only: bool,
 }
 
@@ -71,15 +71,15 @@ pub struct Confinement {
     pub cpu_millis: NonZeroU64,
     pub cpuset: Option<String>,
     pub memory_bytes: NonZeroU64,
-    pub pids_limit: NonZeroU64,
+    pub pids_limit: NonZeroU32,
     pub network: NetworkMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainerSpec {
     pub confinement: Confinement,
-    pub args: Vec<String>,
-    pub cwd: String,
+    pub argv: Argv,
+    pub cwd: AbsolutePath,
     pub env: Vec<String>,
     pub mounts: Vec<BindMount>,
     pub cgroups_path: Option<String>,
@@ -111,7 +111,7 @@ struct OciRoot {
 struct OciProcess<'a> {
     terminal: bool,
     user: OciUser,
-    args: &'a [String],
+    args: Vec<&'a str>,
     env: &'a [String],
     cwd: &'a str,
     capabilities: OciCapabilities,
@@ -208,16 +208,6 @@ struct OciPids {
 
 /// Builds a confined OCI runtime specification and serializes it as compact JSON for containerd.
 pub fn build_oci_spec_json(input: &ContainerSpec) -> Result<Vec<u8>, String> {
-    if input.args.is_empty() {
-        return Err("the container command `args` is empty: give an executable to run".to_owned());
-    }
-    if !input.cwd.starts_with('/') {
-        return Err(format!(
-            "container working directory `{}` is not absolute: start it with `/`",
-            input.cwd.escape_debug()
-        ));
-    }
-
     let spec = OciSpec {
         oci_version: OCI_VERSION,
         process: build_process(input),
@@ -226,7 +216,7 @@ pub fn build_oci_spec_json(input: &ContainerSpec) -> Result<Vec<u8>, String> {
             readonly: false,
         },
         hostname: input.hostname.as_deref(),
-        mounts: build_mounts(&input.confinement, &input.mounts)?,
+        mounts: build_mounts(&input.confinement, &input.mounts),
         linux: build_linux(&input.confinement, input.cgroups_path.as_deref())?,
     };
     serde_json::to_vec(&spec)
@@ -234,6 +224,9 @@ pub fn build_oci_spec_json(input: &ContainerSpec) -> Result<Vec<u8>, String> {
 }
 
 fn build_process(input: &ContainerSpec) -> OciProcess<'_> {
+    let args = iter::once(input.argv.program())
+        .chain(input.argv.args().iter().map(String::as_str))
+        .collect();
     OciProcess {
         terminal: false,
         user: OciUser {
@@ -241,9 +234,9 @@ fn build_process(input: &ContainerSpec) -> OciProcess<'_> {
             gid: input.confinement.gid.get(),
             additional_gids: &[],
         },
-        args: &input.args,
+        args,
         env: &input.env,
-        cwd: &input.cwd,
+        cwd: input.cwd.as_str(),
         capabilities: OciCapabilities {
             bounding: &[],
             effective: &[],
@@ -260,12 +253,10 @@ fn build_process(input: &ContainerSpec) -> OciProcess<'_> {
     }
 }
 
-fn build_mounts(confinement: &Confinement, extra: &[BindMount]) -> Result<Vec<OciMount>, String> {
+fn build_mounts(confinement: &Confinement, extra: &[BindMount]) -> Vec<OciMount> {
     let mut mounts = standard_mounts(confinement);
-    for bind in extra {
-        mounts.push(build_bind_mount(bind)?);
-    }
-    Ok(mounts)
+    mounts.extend(extra.iter().map(build_bind_mount));
+    mounts
 }
 
 const STANDARD_MOUNTS: &[(&str, &str, &str, &[&str])] = &[
@@ -351,76 +342,48 @@ fn standard_mounts(confinement: &Confinement) -> Vec<OciMount> {
     mounts
 }
 
-fn build_bind_mount(bind: &BindMount) -> Result<OciMount, String> {
-    if !bind.source.is_absolute() {
-        return Err(format!(
-            "bind mount source `{}` is not absolute: pass a canonical host path",
-            bind.source.display()
-        ));
-    }
-    let source = bind.source.to_str().ok_or_else(|| {
-        format!(
-            "bind mount source `{}` is not valid UTF-8",
-            bind.source.display()
-        )
-    })?;
-    if !bind.destination.starts_with('/') {
-        return Err(format!(
-            "bind mount destination `{}` is not absolute: start it with `/`",
-            bind.destination.escape_debug()
-        ));
-    }
+fn build_bind_mount(bind: &BindMount) -> OciMount {
     let access = if bind.read_only { "ro" } else { "rw" };
-    Ok(OciMount {
-        destination: bind.destination.clone(),
+    OciMount {
+        destination: bind.destination.as_str().to_owned(),
         kind: "bind",
-        source: source.to_owned(),
+        source: bind.source.as_str().to_owned(),
         options: vec!["rbind".to_owned(), access.to_owned()],
-    })
+    }
 }
 
 fn build_linux<'a>(
     confinement: &'a Confinement,
     cgroups_path: Option<&'a str>,
 ) -> Result<OciLinux<'a>, String> {
-    let quota_u64 = confinement
+    let quota = confinement
         .cpu_millis
         .get()
         .checked_mul(MICROS_PER_CPU_MILLI)
+        .and_then(|micros| i64::try_from(micros).ok())
         .ok_or_else(|| {
             format!(
-                "CPU limit {} cpu_millis overflows CFS quota microseconds",
+                "CPU limit {} cpu_millis exceeds OCI signed 64-bit quota range",
                 confinement.cpu_millis
             )
         })?;
-    let quota = i64::try_from(quota_u64).map_err(|_| {
-        format!(
-            "CPU limit {} cpu_millis exceeds OCI signed 64-bit quota range",
-            confinement.cpu_millis
-        )
-    })?;
     let memory_limit = i64::try_from(confinement.memory_bytes.get()).map_err(|_| {
         format!(
             "memory limit {} bytes exceeds OCI signed 64-bit limit range",
             confinement.memory_bytes
         )
     })?;
-    let pids_limit = i64::try_from(confinement.pids_limit.get()).map_err(|_| {
-        format!(
-            "PID limit {} exceeds OCI signed 64-bit limit range",
-            confinement.pids_limit
-        )
-    })?;
 
     Ok(OciLinux {
         cgroups_path,
-        namespaces: build_namespaces(&confinement.network)?,
+        namespaces: build_namespaces(&confinement.network),
         resources: OciResources {
             devices: [OciDeviceCgroup {
                 allow: false,
                 access: "rwm",
             }],
-            // OCI `swap` is memory + swap combined, so `swap == limit` sets `memory.swap.max = 0`.
+            // OCI `swap` is memory + swap combined, so `swap == limit` sets `memory.swap.max = 0`:
+            // https://github.com/opencontainers/runtime-spec/blob/92249139eea7161e13745abd4cb6d0ea02a3227a/config-linux.md#memory
             memory: OciMemory {
                 limit: memory_limit,
                 swap: memory_limit,
@@ -430,7 +393,9 @@ fn build_linux<'a>(
                 period: CPU_PERIOD_MICROS,
                 cpus: confinement.cpuset.as_deref(),
             },
-            pids: OciPids { limit: pids_limit },
+            pids: OciPids {
+                limit: i64::from(confinement.pids_limit.get()),
+            },
         },
         masked_paths: MASKED_PATHS,
         readonly_paths: READONLY_PATHS,
@@ -438,23 +403,18 @@ fn build_linux<'a>(
     })
 }
 
-fn build_namespaces(network: &NetworkMode) -> Result<Vec<OciNamespace<'_>>, String> {
+fn build_namespaces(network: &NetworkMode) -> Vec<OciNamespace<'_>> {
     let mut namespaces: Vec<OciNamespace<'_>> = ["pid", "ipc", "uts", "mount", "cgroup"]
         .into_iter()
         .map(|kind| OciNamespace { kind, path: None })
         .collect();
     let net_path = match network {
         NetworkMode::None => None,
-        NetworkMode::Namespace(path) => Some(path.to_str().ok_or_else(|| {
-            format!(
-                "network namespace path `{}` is not valid UTF-8",
-                path.display()
-            )
-        })?),
+        NetworkMode::Namespace(path) => Some(path.as_str()),
     };
     namespaces.push(OciNamespace {
         kind: "network",
         path: net_path,
     });
-    Ok(namespaces)
+    namespaces
 }

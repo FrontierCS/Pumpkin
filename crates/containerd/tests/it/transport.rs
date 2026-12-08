@@ -747,7 +747,7 @@ fn server_streaming_multiframe_window_update_and_deadline_timeout() {
 
     let client = Client::connect(&socket, "ns-stream").unwrap();
     let info = client.get_image("example.invalid/big:v1").unwrap().unwrap();
-    assert_eq!(info.working_dir, "/work");
+    assert_eq!(info.working_dir.as_str(), "/work");
     assert_eq!(info.labels["pad"].len(), 72 * 1024);
 
     let began = Instant::now();

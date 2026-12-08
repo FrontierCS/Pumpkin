@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use prost::Message as _;
 use rustix::event::{self, PollFd, PollFlags};
 use rustix::io::Errno;
+use schema::ir::AbsolutePath;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
@@ -57,7 +58,7 @@ pub struct ImageInfo {
     /// OCI `ChainID` derived from `diff_ids`, used as the `overlayfs` parent snapshot key.
     pub chain_id: String,
     pub env: Vec<String>,
-    pub working_dir: String,
+    pub working_dir: AbsolutePath,
     pub labels: BTreeMap<String, String>,
     /// Combined byte size of manifest, config, and layer blobs.
     pub size_bytes: u64,
@@ -217,6 +218,7 @@ fn get_image_on(
 
     let size_bytes = total_image_size(target.size, &manifest, manifest_bytes.len());
     let chain = chain_id(&config.rootfs.diff_ids);
+    let working_dir = parse_working_dir(config.config.working_dir.as_deref(), name)?;
     Ok(Some(ImageInfo {
         name: image.name,
         digest: target.digest,
@@ -229,10 +231,37 @@ fn get_image_on(
         diff_ids: config.rootfs.diff_ids,
         chain_id: chain,
         env: config.config.env.unwrap_or_default(),
-        working_dir: config.config.working_dir.unwrap_or_default(),
+        working_dir,
         labels: config.config.labels.unwrap_or_default(),
         size_bytes,
     }))
+}
+
+fn parse_working_dir(raw: Option<&str>, image: &str) -> Result<AbsolutePath, String> {
+    let Some(raw) = raw.filter(|dir| !dir.is_empty()) else {
+        return Ok(AbsolutePath::root());
+    };
+    if !raw.starts_with('/') {
+        return Err(format!(
+            "image `{image}` has non-absolute WorkingDir `{}`",
+            raw.escape_debug()
+        ));
+    }
+    // Collapse redundant `/` and `.` segments (e.g. `WORKDIR /app/`) before checking
+    // `AbsolutePath`.
+    let mut normalized = String::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        normalized.push('/');
+        normalized.push_str(segment);
+    }
+    if normalized.is_empty() {
+        return Ok(AbsolutePath::root());
+    }
+    AbsolutePath::try_from(normalized)
+        .map_err(|why| format!("image `{image}` has invalid WorkingDir `{raw}`: {why}"))
 }
 
 fn total_image_size(target_size: i64, manifest: &ManifestJson, manifest_len: usize) -> u64 {
@@ -733,5 +762,32 @@ fn invoke_credential_helper(
             username: parsed.username,
             expire_at: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use schema::ir::AbsolutePath;
+
+    use super::parse_working_dir;
+
+    #[test]
+    fn working_dir_normalization_and_validation() {
+        assert_eq!(parse_working_dir(None, "img"), Ok(AbsolutePath::root()));
+        assert_eq!(parse_working_dir(Some(""), "img"), Ok(AbsolutePath::root()));
+        assert_eq!(
+            parse_working_dir(Some("///"), "img"),
+            Ok(AbsolutePath::root())
+        );
+        assert_eq!(
+            parse_working_dir(Some("/app/"), "img"),
+            Ok(AbsolutePath::from_static("/app"))
+        );
+        assert_eq!(
+            parse_working_dir(Some("/app//sub/./work/"), "img"),
+            Ok(AbsolutePath::from_static("/app/sub/work"))
+        );
+        assert!(parse_working_dir(Some("relative/dir"), "img").is_err());
+        assert!(parse_working_dir(Some("/app/../etc"), "img").is_err());
     }
 }

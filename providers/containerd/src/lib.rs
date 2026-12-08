@@ -22,8 +22,8 @@ use provider::{
     Assets, Console, Create, Created, Creator, HeldAsset, ImageRef, Listed, Meeting, Provider,
     PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
 };
-use schema::ir::{Image, Name};
-use schema::sandbox::{SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
+use schema::ir::{AbsolutePath, Argv, Image, Name};
+use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -231,17 +231,18 @@ impl Creator<SocketDial> for Containerd {
         let info = resolve_image(&self.client, image.as_str())?;
         let share = cpus::share(&self.cpus, run, role_name, *instance)?;
 
-        ensure_logs_dir(&self.logs_dir)?;
+        let logs_dir = ensure_logs_dir(&self.logs_dir)?;
         let id = format!("{}.{sandbox_name}", run.as_str());
-        let log_path = self.logs_dir.join(format!("{id}.log"));
-        let _ = fs::remove_file(&log_path);
+        let log_file = RelativePath::try_from(format!("{id}.log"))?;
+        let log_path = logs_dir.join(&log_file);
+        let _ = fs::remove_file(log_path.as_str());
 
         let mounts = build_mounts(sandboxd.as_str(), &dial.dir, *ops, assets)?;
-        let spec = build_spec(&id, role, share.to_string(), &info, mounts, *ops, *model);
+        let spec = build_spec(&id, role, share.to_string(), &info, mounts, *ops, *model)?;
         let labels = BTreeMap::from([
             (RUN_LABEL.to_owned(), run.as_str().to_owned()),
             (ROLE_LABEL.to_owned(), role_name.to_string()),
-            (LOG_LABEL.to_owned(), log_path.display().to_string()),
+            (LOG_LABEL.to_owned(), log_path.as_str().to_owned()),
         ]);
 
         let config = RunConfig {
@@ -254,7 +255,7 @@ impl Creator<SocketDial> for Containerd {
             timeout: Some(timeout),
         };
         if let Err(error) = self.client.create_and_start(&config) {
-            let _ = fs::remove_file(&log_path);
+            let _ = fs::remove_file(log_path.as_str());
             return Err(error);
         }
         Ok(Created {
@@ -275,19 +276,19 @@ fn build_mounts(
     let mut mounts = vec![
         BindMount {
             source: sandboxd_path.clone(),
-            destination: SANDBOXD_PATH.to_owned(),
+            destination: AbsolutePath::from_static(SANDBOXD_PATH),
             read_only: true,
         },
         BindMount {
             source: gateway_path,
-            destination: GATEWAY_DIR.to_owned(),
+            destination: AbsolutePath::from_static(GATEWAY_DIR),
             read_only: true,
         },
     ];
     if ops {
         mounts.push(BindMount {
             source: sandboxd_path,
-            destination: SANDBOXCTL_PATH.to_owned(),
+            destination: AbsolutePath::from_static(SANDBOXCTL_PATH),
             read_only: true,
         });
     }
@@ -295,7 +296,7 @@ fn build_mounts(
         let source = mountable_path(Path::new(reference.as_str()), path.as_str())?;
         mounts.push(BindMount {
             source,
-            destination: path.as_str().to_owned(),
+            destination: AbsolutePath::from(path),
             read_only: true,
         });
     }
@@ -310,29 +311,25 @@ fn build_spec(
     mounts: Vec<BindMount>,
     ops: bool,
     model: bool,
-) -> ContainerSpec {
+) -> Result<ContainerSpec, String> {
     let mut env = info.env.clone();
     if !env.iter().any(|entry| entry.starts_with("PATH=")) {
         env.push(DEFAULT_PATH_ENV.to_owned());
     }
-    let cwd = if info.working_dir.is_empty() {
-        "/".to_owned()
-    } else {
-        info.working_dir.clone()
-    };
 
-    let mut args = vec![
+    let mut command = vec![
         SANDBOXD_PATH.to_owned(),
         format!("{GATEWAY_DIR}/{SOCKET_NAME}"),
     ];
     if ops {
-        args.push("--ops".to_owned());
+        command.push("--ops".to_owned());
     }
     if model {
-        args.push("--model".to_owned());
+        command.push("--model".to_owned());
     }
+    let argv = Argv::try_from(command)?;
 
-    ContainerSpec {
+    Ok(ContainerSpec {
         confinement: Confinement {
             uid: role.user.uid,
             gid: role.user.gid,
@@ -342,13 +339,13 @@ fn build_spec(
             pids_limit: DEFAULT_PIDS_LIMIT,
             network: NetworkMode::None,
         },
-        args,
-        cwd,
+        argv,
+        cwd: info.working_dir.clone(),
         env,
         mounts,
         cgroups_path: None,
         hostname: Some(id.to_owned()),
-    }
+    })
 }
 
 fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> {
@@ -385,25 +382,25 @@ fn ready(socket: &Path, namespace: &str, version: &Version, offers: Offers) -> R
     }
 }
 
-fn mountable_path(host: &Path, container: &str) -> Result<PathBuf, String> {
+fn mountable_path(host: &Path, container: &str) -> Result<AbsolutePath, String> {
     let resolved = host.canonicalize().map_err(|error| {
         format!(
             "{} can't be mounted at {container}: {error}: name a path that exists",
             host.display()
         )
     })?;
-    if resolved.to_str().is_none() {
+    let Some(utf8) = resolved.to_str() else {
         return Err(format!(
             "{} can't be mounted at {container}: name a path of UTF-8",
             host.display()
         ));
-    }
-    Ok(resolved)
+    };
+    AbsolutePath::try_from(utf8.to_owned())
+        .map_err(|why| format!("{} can't be mounted at {container}: {why}", host.display()))
 }
 
 fn mountable(host: &Path, container: &str) -> Result<String, String> {
-    let resolved = mountable_path(host, container)?;
-    Ok(resolved.to_string_lossy().into_owned())
+    mountable_path(host, container).map(String::from)
 }
 
 fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
@@ -499,13 +496,18 @@ fn ledger_id(socket: &Path, namespace: &str) -> String {
     format!("containerd-{hex}")
 }
 
-fn ensure_logs_dir(dir: &Path) -> Result<(), String> {
+fn ensure_logs_dir(dir: &Path) -> Result<AbsolutePath, String> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .context(dir.display())?;
-    fs::set_permissions(dir, Permissions::from_mode(0o700)).context(dir.display())
+    fs::set_permissions(dir, Permissions::from_mode(0o700)).context(dir.display())?;
+    let canonical = dir.canonicalize().context(dir.display())?;
+    let utf8 = canonical
+        .to_str()
+        .ok_or_else(|| format!("logs directory {} is not valid UTF-8", canonical.display()))?;
+    AbsolutePath::try_from(utf8.to_owned()).context(canonical.display())
 }
 
 fn tail_log(path: &Path, max_lines: usize) -> Result<String, String> {

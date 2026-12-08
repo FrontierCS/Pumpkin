@@ -1978,8 +1978,9 @@ impl Network {
     /// Starts a container named for `host`, listening on `ip:LISTEN_PORT` until `by`.
     fn run(&self, host: &str, ip: &str, given: &[(&str, String)], by: &str, flags: &[&str]) {
         let mount = containerd::BindMount {
-            source: test_support::sandboxd(),
-            destination: "/.pumpkin/sandboxd".to_owned(),
+            source: AbsolutePath::try_from(test_support::sandboxd().to_str().unwrap().to_owned())
+                .unwrap(),
+            destination: AbsolutePath::from_static("/.pumpkin/sandboxd"),
             read_only: true,
         };
         let at = format!("{ip}:{LISTEN_PORT}");
@@ -2010,13 +2011,13 @@ impl Network {
 
         let mut mounts = vec![
             containerd::BindMount {
-                source: self.hosts.clone(),
-                destination: "/etc/hosts".to_owned(),
+                source: AbsolutePath::try_from(self.hosts.to_str().unwrap().to_owned()).unwrap(),
+                destination: AbsolutePath::from_static("/etc/hosts"),
                 read_only: true,
             },
             containerd::BindMount {
-                source: self.resolv.clone(),
-                destination: "/etc/resolv.conf".to_owned(),
+                source: AbsolutePath::try_from(self.resolv.to_str().unwrap().to_owned()).unwrap(),
+                destination: AbsolutePath::from_static("/etc/resolv.conf"),
                 read_only: true,
             },
         ];
@@ -2030,10 +2031,18 @@ impl Network {
                 cpuset: None,
                 memory_bytes: NonZeroU64::new(256 << 20).unwrap(),
                 pids_limit: containerd::DEFAULT_PIDS_LIMIT,
-                network: containerd::NetworkMode::Namespace(PathBuf::from("/proc/self/ns/net")),
+                network: containerd::NetworkMode::Namespace(AbsolutePath::from_static(
+                    "/proc/self/ns/net",
+                )),
             },
-            args: command.iter().map(|&arg| arg.to_owned()).collect(),
-            cwd: "/".to_owned(),
+            argv: Argv::try_from(
+                command
+                    .iter()
+                    .map(|&arg| arg.to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+            cwd: AbsolutePath::root(),
             env,
             mounts,
             cgroups_path: None,
@@ -2046,7 +2055,8 @@ impl Network {
             parent_chain_id: self.image.chain_id.clone(),
             labels: BTreeMap::new(),
             spec,
-            log_path: self.log_path(host),
+            log_path: AbsolutePath::try_from(self.log_path(host).to_str().unwrap().to_owned())
+                .unwrap(),
             timeout: Some(HUNG),
         };
         self.client.create_and_start(&config).unwrap();
