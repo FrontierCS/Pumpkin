@@ -135,7 +135,7 @@ impl Ec2<'_> {
             &uri,
         ];
         let launched = write_private(&self.dir, &file, user_data).and_then(|()| {
-            (self.reached.cli).json::<Launched>(&CALLS.launch, &args, Bound::Create(by))
+            (self.reached.cli).json::<Launched>(&CALLS.launch, &args, Bound::By(by))
         });
         let _ = fs::remove_file(&file);
         let Launched {
@@ -182,7 +182,7 @@ impl Ec2<'_> {
             &target,
         ];
         let made = (self.reached.cli)
-            .run(&CALLS.set_timer, &args, Bound::Create(by))
+            .run(&CALLS.set_timer, &args, Bound::By(by))
             .map(drop);
         made.context(format_args!(
             "making instance `{id}`'s timer, schedule `{}/{name}`, failed",
@@ -195,7 +195,7 @@ impl Ec2<'_> {
         let listing = Deadline::after(LISTED_TIMEOUT);
         let filters = [run_filter(run), ids_filter([id])];
         loop {
-            if !(self.reached.described(&filters, Bound::Create(by))?).is_empty() {
+            if !(self.reached.described(&filters, Bound::By(by))?).is_empty() {
                 return Ok(());
             }
             let Some(left) = listing.remaining() else {

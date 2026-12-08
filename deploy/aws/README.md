@@ -100,7 +100,7 @@ Use a [cutover](#cutover) for a major envelope change, a host software change, a
 
 If the first boot fails, the controller powers off 30 minutes later. Read `/var/log/cloud-init-output.log` on the controller, fix the cause, then replace the instance as above.
 
-The settings carry an `envelope` version, `M.m`. This module writes `2.1`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^2.0` for 2.0 or any later 2.x.
+The settings carry an `envelope` version, `M.m`. This module writes `2.0`. A job accepts settings of its own major version. Otherwise it explains how to proceed. A job's `~pumpkin/jobs/<id>/release` names its build, and its `envelope` file names the versions it accepts, such as `^2.0` for 2.0 or any later 2.x.
 
 ### Changes
 
@@ -110,11 +110,11 @@ Changing an EC2 class or its AMI creates a launch template version for later job
 
 Drain before a major envelope change, a host software change, an instance-type change, or a controller replacement, so that no active job meets the change. Routine release updates within the same envelope major version sync in place without draining (see [Versions](#versions)). If CI applies the team's root, use a separate merged pull request for each apply, and run any `-replace` outside them. The administrator does each step unless it names the members.
 
-1. **Drain.** Set `draining = true` (and optionally `drain_reason = "upgrading host"`) in the team's module call and apply. The controller refuses new jobs and lets active jobs finish, showing the drain status and reason in `pumpkin ls` and job refusals.
+1. **Drain.** Set `drain = {}` (or `drain = { reason = "upgrading host" }`) in the team's module call and apply. The controller refuses new jobs and lets active jobs finish, showing the drain status and reason in `pumpkin ls` and job refusals.
 2. **Wait for active jobs.** Run `sudo pumpkin-admin active --wait` on the controller to list active jobs (their ID, member, state, release, and envelope) and wait until none remain. Ctrl-C detaches without stopping running jobs. A job whose run has started ends by the run's hard end. A job still building goes on to its build and its run.
 3. **Copy records.** Before a root or data volume is lost, each member copies the records they keep. In a task repository, they set `run_id` to each run's ID and run `./pumpkin wait "$run_id"`. Check each copy in `.pumpkin/runs/<name>/<id>/`.
 4. **Plan the change.** For a release, update the module's `ref` and `pumpkin_release` together, run `terraform init -upgrade`, then `terraform plan -out=pumpkin.tfplan`. Add `-replace=module.pumpkin.aws_instance.controller` when replacing the instance. Check the plan.
-5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `draining = false` (and remove `drain_reason`) and apply.
+5. **Apply and verify.** While drained, run `terraform apply pumpkin.tfplan`. A new records volume brings a new SSH host key. Members confirm it with the administrator before running the `ssh-keygen -R` command in the client's refusal. Once a member's `./pumpkin ls` reaches the controller, set `drain = null` (or remove `drain`) and apply.
 6. **Update members.** For a release, members [update the launcher and pin](../../docs/running.md#installing) in each task repository.
 
 ## Teardown

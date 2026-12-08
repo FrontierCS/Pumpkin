@@ -75,3 +75,9 @@ files! {
 
 // A link to `pumpkin` can be made only once `pumpkin` is there, so it comes first.
 const _: () = assert!(matches!(File::ALL[0], File::Pumpkin));
+
+/// Base URL for published Pumpkin release archives.
+pub const RELEASES_BASE_URL: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";
+
+/// Target triple of published static Pumpkin releases.
+pub const TARGET_TRIPLE: &str = "x86_64-unknown-linux-musl";

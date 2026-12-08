@@ -27,9 +27,7 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 
 /// Administer a Pumpkin controller.
 ///
-/// The controller's admin runs `install` and `active` as root on the controller. The admin runs
-/// `check`, `check-members` and `policy` anywhere. The units that `install` writes run
-/// `boot-all`, `idle`, `members` and `release`.
+/// Host commands run as root on the controller; deployment checks and policy output run anywhere.
 #[derive(Parser)]
 #[command(
     name = NAME,
@@ -42,9 +40,8 @@ pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 enum Parsed {
     /// Install the controller host's software, as root.
     ///
-    /// `install` makes the user `pumpkin`, lingering, and installs this `pumpkin-admin`, the host
-    /// file /etc/pumpkin/controller.toml, the units for `boot-all`, `members` and, on `ec2`,
-    /// `idle` and `release`, and sshd's settings, which admit only the members' keys.
+    /// `install` converges the `pumpkin` user, this `pumpkin-admin`, /etc/pumpkin/controller.toml,
+    /// the controller's systemd units, and sshd's member-only configuration.
     ///
     /// It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it
     /// needs AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what

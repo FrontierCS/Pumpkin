@@ -1,9 +1,7 @@
 //! Controller host installation (`pumpkin-admin install`).
 //!
-//! Converges as root: creates the lingering controller user, installs [`ADMIN`] (linking
-//! `/opt/pumpkin/current` when run from `/opt/pumpkin/releases/<tag>/bin/`), writes the host file
-//! ([`mod@file`]), systemd units (boot reap, member key sync, and on EC2 release sync and idle
-//! stop), and `sshd` drop-ins. Writes files only when changed and reloads only affected units.
+//! Converges the controller user, host binaries, host file ([`mod@file`]), systemd units, and
+//! `sshd` drop-ins as root, writing files only when changed and reloading only affected units.
 
 mod active;
 mod boot;
@@ -25,7 +23,7 @@ pub(crate) use file::{Kind, Target, target, target_if_present};
 use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
 pub(crate) use members::members;
-pub(crate) use release::release;
+pub(crate) use release::{ReleasePin, release};
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
@@ -110,7 +108,10 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
     file::write(target)?;
     user()?;
     let exe = crate::workspace::exe("expected the `pumpkin-admin` to install")?;
-    release::install_binaries(&exe)?;
+    if !release::try_install_links(&exe)? {
+        let bytes = fs::read(&exe).context(exe.display())?;
+        wrote(Path::new(ADMIN), &bytes, 0o755)?;
+    }
     install_units(target)?;
     install_sshd()?;
     release::mark_converged(&exe)?;

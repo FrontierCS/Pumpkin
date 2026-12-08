@@ -34,7 +34,7 @@ use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::health::{Boot, Health, HealthDisks, HealthRequest};
+pub(crate) use self::health::{Boot, Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::progress::{Listing, Unlisted};

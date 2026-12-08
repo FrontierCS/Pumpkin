@@ -3771,7 +3771,7 @@ fn ls_reports_draining_with_and_without_reason() {
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
         "boot": {"type": "done"},
-        "draining": true,
+        "drain": {},
     }));
     check(
         &scratch,
@@ -3788,8 +3788,7 @@ fn ls_reports_draining_with_and_without_reason() {
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
         "boot": {"type": "done"},
-        "draining": true,
-        "drain_reason": "upgrading host",
+        "drain": { "reason": "upgrading host" },
     }));
     check(
         &scratch,
@@ -3806,8 +3805,7 @@ fn ls_reports_draining_with_and_without_reason() {
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
         "boot": {"type": "done"},
-        "draining": true,
-        "drain_reason": "upgrading\nhost\tnow\r",
+        "drain": { "reason": "upgrading\nhost\tnow\r", "unknown_future_field": true },
     }));
     check(
         &scratch,
@@ -3817,5 +3815,22 @@ fn ls_reports_draining_with_and_without_reason() {
             $ pumpkin ls
             exit status: Some(0)
             pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining: upgrading host now"#]],
+    );
+
+    let (scratch, output) = ls_with_health(&serde_json::json!({
+        "type": "health",
+        "up_seconds": 120,
+        "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
+        "boot": {"type": "done"},
+        "drain": { "reason": " \t\n\r " },
+    }));
+    check(
+        &scratch,
+        &output,
+        &[],
+        &expect![[r#"
+            $ pumpkin ls
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used; draining"#]],
     );
 }

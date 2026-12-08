@@ -67,11 +67,10 @@ resource "aws_ssm_parameter" "settings" {
   type = "String"
   tier = "Advanced"
   value = join("\n", concat(
-    ["envelope = \"2.1\""],
-    var.draining ? concat(
-      ["draining = true"],
-      var.drain_reason != null ? ["drain_reason = ${jsonencode(var.drain_reason)}"] : [],
-    ) : [],
+    ["envelope = \"2.0\""],
+    var.drain != null ? [
+      var.drain.reason != null ? "drain = { reason = ${jsonencode(var.drain.reason)} }" : "drain = {}"
+    ] : [],
     [
       "",
       "[deployment]",

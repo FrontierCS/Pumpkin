@@ -126,8 +126,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         up_seconds,
         disks,
         boot,
-        draining,
-        drain_reason,
+        drain,
     } = health;
     let disk = match disks {
         HealthDisks::Shared(disk) => format!("disk {}% used", disk.used_percent()),
@@ -139,17 +138,12 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
             )
         }
     };
-    let drain = if *draining {
-        match drain_reason
-            .as_deref()
-            .map(crate::job::sanitize_single_line)
-            .filter(|reason| !reason.is_empty())
-        {
+    let drain = match drain {
+        Some(drain) => match drain.single_line_reason() {
             Some(reason) => format!("; draining: {reason}"),
             None => "; draining".to_owned(),
-        }
-    } else {
-        String::new()
+        },
+        None => String::new(),
     };
     let unit = crate::job::BOOT_UNIT;
     let boot = match boot {

@@ -48,10 +48,37 @@ pub(crate) struct Health {
     pub(crate) up_seconds: u64,
     pub(crate) disks: HealthDisks,
     pub(crate) boot: Boot,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) draining: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) drain_reason: Option<String>,
+    pub(crate) drain: Option<HealthDrain>,
+}
+
+/// Wire drain state in [`Health`]; omits `deny_unknown_fields` for forward compatibility.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HealthDrain {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+impl HealthDrain {
+    /// Sanitizes an untrusted wire reason into a single non-empty line for terminal output.
+    pub(crate) fn single_line_reason(&self) -> Option<String> {
+        let cleaned: String = self
+            .reason
+            .as_deref()?
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+}
+
+impl From<crate::job::Drain> for HealthDrain {
+    fn from(drain: crate::job::Drain) -> Self {
+        Self {
+            reason: drain.reason.map(|reason| reason.as_str().to_owned()),
+        }
+    }
 }
 
 /// The state of the controller's boot, the unit `pumpkin-boot.service`, as `systemctl` gives it.

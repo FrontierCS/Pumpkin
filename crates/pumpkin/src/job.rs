@@ -42,8 +42,7 @@ pub(crate) use boot::{BOOT_LOG, BOOT_UNIT, boot, state as boot_state};
 pub(crate) use member::{member, run_member, write_member};
 pub(crate) use records::mark_copied;
 pub(crate) use settings::{
-    Deployment, ReleasePin, Taken, deployment, drained, sanitize_single_line,
-    tables as settings_tables, take,
+    Deployment, Drain, Taken, deployment, drained, tables as settings_tables, take,
 };
 pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
@@ -67,6 +66,8 @@ pub(crate) fn unit_name(id: &RunTag) -> String {
 
 pub(crate) const OWN: &str = "pumpkin";
 
+const RUNTIME_SUBDIR: &str = "pumpkin";
+
 pub(crate) const SENT_CONFIG: &str = "config.toml";
 
 pub(crate) const SENT_MODAL: &str = "modal.toml";
@@ -74,13 +75,9 @@ pub(crate) const SENT_MODAL: &str = "modal.toml";
 // Image digests and tags pinned in a job's tmpfs dir while it runs.
 const HELD: &str = "held";
 
-/// Observed drain state of the controller from its settings.
-pub(crate) enum DrainCheck {
-    Active,
-    Draining {
-        named: String,
-        reason: Option<String>,
-    },
+pub(crate) struct DrainStatus {
+    pub(crate) named: String,
+    pub(crate) drain: Option<Drain>,
 }
 
 // Bound best-effort drain checks so an unreachable SSM endpoint cannot stall `pumpkin ls`,
@@ -89,22 +86,17 @@ const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Best-effort read of the controller's drain state, bounded by [`DRAIN_CHECK_TIMEOUT`]. Returns
 /// `None` when the host file is absent or the settings cannot be read within the bound.
-pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainCheck> {
+pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus> {
     let target = crate::host::target_if_present().ok()??;
     let source = target.settings();
-    let bound = aws::Bound::By(stdx::Deadline::after(DRAIN_CHECK_TIMEOUT));
-    let value = source.read_bounded(call, bound).ok()?;
+    let value = source.read_within(call, DRAIN_CHECK_TIMEOUT).ok()?;
     let named = format!("the controller's settings, {source},");
     let mut tables = settings::tables(&value, &named).ok()?;
     let taken = settings::take(&mut tables, &named).ok()?;
-    if taken.draining {
-        Some(DrainCheck::Draining {
-            named,
-            reason: taken.drain_reason,
-        })
-    } else {
-        Some(DrainCheck::Active)
-    }
+    Some(DrainStatus {
+        named,
+        drain: taken.drain,
+    })
 }
 
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
@@ -219,7 +211,15 @@ fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
 
 /// Per-job tmpfs root under `$XDG_RUNTIME_DIR/pumpkin/`.
 pub(crate) fn jobs() -> Result<PathBuf, String> {
-    Ok(runtime_dir()?.join("pumpkin"))
+    Ok(runtime_dir()?.join(RUNTIME_SUBDIR))
+}
+
+pub(crate) fn runtime_dir_for(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/run/user/{uid}"))
+}
+
+pub(crate) fn runtime_jobs_for(uid: u32) -> PathBuf {
+    runtime_dir_for(uid).join(RUNTIME_SUBDIR)
 }
 
 pub(crate) fn runtime_dir() -> Result<PathBuf, String> {
@@ -287,11 +287,10 @@ fn assemble(
     let mut tables = settings::tables(&value, &named)?;
     let Taken {
         version: envelope,
-        draining,
-        drain_reason,
+        drain,
     } = settings::take(&mut tables, &named)?;
-    if draining {
-        return Err(settings::drained(&named, drain_reason.as_deref()));
+    if let Some(drain) = drain {
+        return Err(settings::drained(&named, &drain));
     }
     // Only query IMDS when an EC2 provider is configured.
     let private = names_kind(&tables, "ec2")

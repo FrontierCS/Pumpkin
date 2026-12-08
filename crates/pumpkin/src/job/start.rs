@@ -35,23 +35,14 @@ pub(crate) fn start(
     let name = super::unit_name(&id);
     let id = id.as_str();
     let dir = home.join(JOBS).join(id);
-    let decision = preflight::check(
-        &dir,
-        OWN,
-        &start.repo,
-        start.key_bytes.len(),
-        start.sent.upstreams.key_files().len(),
-        || {
-            let Some(super::DrainCheck::Draining { named, reason }) =
-                super::drain_status(&crate::iam::JOB.settings)
-            else {
-                return None;
-            };
-            Some(super::drained(&named, reason.as_deref()))
-        },
-    )?;
-    if decision == preflight::Decision::AlreadyStarted {
+    let keys_match = start.key_bytes.len() == start.sent.upstreams.key_files().len();
+    if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
+    }
+    if let Some(status) = super::drain_status(&crate::iam::JOB.settings)
+        && let Some(drain) = status.drain
+    {
+        return Err(super::drained(&status.named, &drain));
     }
     let jobs = super::jobs()?;
     DirBuilder::new()
@@ -63,7 +54,7 @@ pub(crate) fn start(
     lock.lock().context(jobs.display())?;
     if dir.try_exists().context(dir.display())? {
         // The job itself makes OWN, including one whose start wasn't recorded.
-        if preflight::already_started(&dir, OWN) {
+        if preflight::already_started(&dir) {
             return Ok(StartAnswer::AlreadyStarted);
         }
         return Ok(unconfirmed(

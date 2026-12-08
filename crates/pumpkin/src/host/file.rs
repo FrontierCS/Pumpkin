@@ -7,6 +7,7 @@
 // https://github.com/k3s-io/k3s/blob/647ad6706757349803c34d1e33bc3e7384c68544/install.sh#L1027-L1033
 // https://github.com/kubernetes/kubernetes/blob/8db047b9682a763d9110f321919afdd6e522fe72/cmd/kubeadm/app/constants/constants.go#L303-L308
 
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -62,6 +63,20 @@ impl Target {
             Self::Ec2 { .. } => true,
             Self::Containerd { .. } => false,
         }
+    }
+
+    /// CLI arguments that re-invoke `pumpkin-admin` to converge this target.
+    pub(super) fn install_args(&self) -> [OsString; 4] {
+        let (kind, settings) = match self {
+            Self::Ec2 { settings } => ("ec2", OsString::from(settings.as_str())),
+            Self::Containerd { settings } => ("containerd", settings.as_os_str().to_owned()),
+        };
+        [
+            OsString::from("install"),
+            OsString::from(kind),
+            OsString::from("--settings"),
+            settings,
+        ]
     }
 
     /// Whether the controller stops once idle.

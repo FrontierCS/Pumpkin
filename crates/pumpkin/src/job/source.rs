@@ -5,10 +5,12 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use aws::iam::Call;
 use aws::{Bound, Cli, ParameterArn};
 use serde::Deserialize;
+use stdx::Deadline;
 
 /// The most bytes of a file that the controller reads: SSM's bound of an advanced parameter's
 /// value, which holds the same document on EC2.
@@ -57,8 +59,16 @@ impl Source {
         self.read_bounded(call, Bound::Call)
     }
 
-    /// The document's text, bounding any SSM calls by `bound`.
-    pub(crate) fn read_bounded(&self, call: &'static Call, bound: Bound) -> Result<String, String> {
+    /// The document's text, bounding any SSM calls to `timeout`.
+    pub(crate) fn read_within(
+        &self,
+        call: &'static Call,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        self.read_bounded(call, Bound::By(Deadline::after(timeout)))
+    }
+
+    fn read_bounded(&self, call: &'static Call, bound: Bound) -> Result<String, String> {
         match self {
             Self::Parameter(arn) => {
                 let cli = Cli::connect_bounded(arn.region().clone(), bound)?;

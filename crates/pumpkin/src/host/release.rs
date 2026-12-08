@@ -1,11 +1,11 @@
 //! In-place release synchronization for EC2 controllers (`pumpkin-admin release`).
 //!
-//! Releases live under `/opt/pumpkin/releases/<tag>/`, with `/opt/pumpkin/current` pointing
-//! atomically to `releases/<tag>`. On a pin change, `release` downloads, verifies, and stages the
-//! target release, then hands off to the new binary's `pumpkin-admin install ec2` so the new
-//! release validates the settings envelope before flipping `/opt/pumpkin/current`.
+//! On a pin change, `release` stages the target under `/opt/pumpkin/releases/<tag>/`, then hands
+//! off to the new binary's `pumpkin-admin install` so it validates settings before flipping
+//! `/opt/pumpkin/current`.
 
 mod layout;
+mod pin;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -14,13 +14,13 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+pub(crate) use pin::ReleasePin;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
 
 use super::Target;
 use crate::cli::Exit;
 use crate::iam::HOST;
-use crate::job::ReleasePin;
 use crate::{say, whole};
 
 const OPT_DIR: &str = "/opt/pumpkin";
@@ -33,23 +33,17 @@ const CONVERGED_PIN_FILE: &str = "/var/lib/pumpkin/release.pin";
 const PIN_FILE: &str = ".pin";
 const COMMIT_FILE: &str = "commit";
 
-const RELEASES_BASE_URL: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";
-const TARGET_TRIPLE: &str = "x86_64-unknown-linux-musl";
-
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(6);
 const EXTRACT_TIMEOUT: Duration = Duration::from_mins(2);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// Installs `exe` into the host paths. When `exe` lives under `/opt/pumpkin/releases/<tag>/bin/`,
-/// atomically converges `/opt/pumpkin/current` and the `/usr/local/{bin,sbin}` symlinks; otherwise
-/// copies `exe` whole to `ADMIN` as before.
-pub(super) fn install_binaries(exe: &Path) -> Result<(), String> {
+/// Returns `true` when `exe` lives under `/opt/pumpkin/releases/<tag>/bin/` and the release
+/// symlinks were converged; returns `false` for a standalone binary.
+pub(super) fn try_install_links(exe: &Path) -> Result<bool, String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
-        let bytes = fs::read(exe).context(exe.display())?;
-        super::wrote(Path::new(super::ADMIN), &bytes, 0o755)?;
-        return Ok(());
+        return Ok(false);
     };
     super::searchable(Path::new(OPT_DIR))?;
     super::searchable(root)?;
@@ -67,7 +61,7 @@ pub(super) fn install_binaries(exe: &Path) -> Result<(), String> {
         Path::new(PUMPKIN_BIN),
         &current.join("bin").join(install::File::Pumpkin.name()),
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
@@ -104,7 +98,6 @@ pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Syncs the controller's release to the pin in `[deployment].release`, if set.
 pub(crate) fn release() -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
@@ -114,12 +107,12 @@ pub(crate) fn release() -> Result<Exit, String> {
     }
     let _lock = acquire_lock()?;
     let target = super::target()?;
-    let Target::Ec2 { ref settings } = target else {
+    if !target.syncs_release() {
         return Err(
             "`pumpkin-admin release` syncs releases only on an EC2 controller, not containerd"
                 .to_owned(),
         );
-    };
+    }
     let source = target.settings();
     let value = source.read(&HOST.settings)?;
     let named = format!("the controller's settings, {source},");
@@ -134,9 +127,9 @@ pub(crate) fn release() -> Result<Exit, String> {
     }
     super::searchable(Path::new(OPT_DIR))?;
     super::searchable(Path::new(RELEASES_DIR))?;
-    let release_dir = Path::new(RELEASES_DIR).join(&pin.tag);
+    let release_dir = Path::new(RELEASES_DIR).join(pin.tag());
     ensure_release(&release_dir, &pin)?;
-    handoff_install(&release_dir, settings.as_str())?;
+    handoff_install(&release_dir, &target)?;
     prune_releases();
     Ok(Exit::Success)
 }
@@ -160,7 +153,7 @@ fn is_converged(pin: &ReleasePin) -> bool {
     let admin_target = current.join("bin").join(install::File::PumpkinAdmin.name());
     let pumpkin_target = current.join("bin").join(install::File::Pumpkin.name());
     matches_pin(current, pin)
-        && layout::current_release_tag(current).as_deref() == Some(pin.tag.as_str())
+        && layout::current_release_tag(current).as_deref() == Some(pin.tag())
         && matches_pin_file(Path::new(CONVERGED_PIN_FILE), pin)
         && layout::is_executable_file(&admin_target)
         && layout::is_executable_file(&pumpkin_target)
@@ -190,7 +183,7 @@ fn verified_release(dir: &Path, pin: &ReleasePin) -> bool {
     let Ok(commit) = fs::read_to_string(dir.join(COMMIT_FILE)) else {
         return false;
     };
-    if commit.trim() != pin.commit {
+    if commit.trim() != pin.commit() {
         return false;
     }
     let bin = dir.join("bin");
@@ -206,7 +199,7 @@ fn ensure_release(target_dir: &Path, pin: &ReleasePin) -> Result<(), String> {
                 return Ok(());
             }
             let in_use = active_protected();
-            if in_use.contains(&pin.tag) {
+            if in_use.contains(pin.tag()) {
                 return Err(format!(
                     "{} exists with a different pin and is currently in use: refusing to overwrite",
                     target_dir.display()
@@ -231,12 +224,15 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         .context(root.display())?;
     let tarball = stage.path().join("pumpkin.tar.xz");
     let url = format!(
-        "{RELEASES_BASE_URL}/{tag}/pumpkin-{tag}-{TARGET_TRIPLE}.tar.xz",
-        tag = pin.tag
+        "{}/{tag}/pumpkin-{tag}-{}.tar.xz",
+        install::RELEASES_BASE_URL,
+        install::TARGET_TRIPLE,
+        tag = pin.tag()
     );
     say(format_args!(
         "downloading Pumpkin {} ({})",
-        pin.tag, pin.commit
+        pin.tag(),
+        pin.commit()
     ));
     let mut curl = stdx::process::command("curl", Environment::Only(&["PATH"]));
     curl.args([
@@ -261,11 +257,11 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
     )
     .map_err(|failure| failure.to_string())?;
     let (actual, _) = crate::manifest::file_sha256(&tarball)?;
-    if actual != pin.sha256 {
+    if actual != *pin.sha256() {
         return Err(format!(
             "{url} has SHA-256 {}, not {} pinned by settings",
             actual.hex(),
-            pin.sha256.hex()
+            pin.sha256().hex()
         ));
     }
     let unpacked = stage.path().join("release");
@@ -297,12 +293,12 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
 fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
     let commit_path = unpacked.join(COMMIT_FILE);
     let commit = fs::read_to_string(&commit_path).context(commit_path.display())?;
-    if commit.trim() != pin.commit {
+    if commit.trim() != pin.commit() {
         return Err(format!(
             "release {} names commit `{}`, not `{}`",
-            pin.tag,
+            pin.tag(),
             commit.trim().escape_debug(),
-            pin.commit
+            pin.commit()
         ));
     }
     let bin = unpacked.join("bin");
@@ -312,7 +308,7 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
         if !layout::is_executable_file(file) {
             return Err(format!(
                 "release {} lacks an executable {}",
-                pin.tag,
+                pin.tag(),
                 file.display()
             ));
         }
@@ -323,16 +319,16 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
         &mut check,
         Run::new(Bound::Within(VERSION_TIMEOUT), Echo::Silent),
     )
-    .map_err(|failure| format!("release {} failed `--version`: {failure}", pin.tag))?;
+    .map_err(|failure| format!("release {} failed `--version`: {failure}", pin.tag()))?;
     Ok(())
 }
 
-fn handoff_install(release_dir: &Path, settings_arn: &str) -> Result<(), String> {
+fn handoff_install(release_dir: &Path, target: &Target) -> Result<(), String> {
     let admin = release_dir
         .join("bin")
         .join(install::File::PumpkinAdmin.name());
     let mut install = stdx::process::command(&admin, Environment::Only(&["PATH"]));
-    install.args(["install", "ec2", "--settings", settings_arn]);
+    install.args(target.install_args());
     let output = stdx::process::run(
         &mut install,
         Run::new(Bound::Within(INSTALL_TIMEOUT), Echo::Silent),
@@ -359,12 +355,12 @@ fn active_protected() -> BTreeSet<String> {
         protected.insert(tag);
     }
     if let Ok(Some(passwd)) = super::user_passwd() {
-        let runtime_jobs = Path::new("/run/user")
-            .join(passwd.uid.to_string())
-            .join("pumpkin");
+        let jobs_dir = passwd.home.join(crate::job::JOBS);
+        let runtime_jobs = crate::job::runtime_jobs_for(passwd.uid);
         protected.extend(layout::active_job_releases(
-            &passwd.home,
+            &jobs_dir,
             &runtime_jobs,
+            crate::job::OWN,
             releases_dir,
         ));
     }

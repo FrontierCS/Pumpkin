@@ -1,5 +1,5 @@
-//! Tests for envelope 2.1 settings, `drain_reason`, `ReleasePin` parsing, atomic symlink swap,
-//! and safe keep-3 release pruning.
+//! Tests for envelope 2.0 settings, `drain`, `ReleasePin` parsing, atomic symlink swap, and
+//! keep-3 release pruning.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -9,8 +9,13 @@ use std::time::{Duration, SystemTime};
 
 use test_support::TestDir;
 
+const OWN: &str = "pumpkin";
+
 #[path = "../../src/job/settings/envelope.rs"]
 mod envelope;
+
+#[path = "../../src/host/release/pin.rs"]
+mod pin;
 
 #[path = "../../src/host/release/layout.rs"]
 mod layout;
@@ -22,78 +27,93 @@ const VALID_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[test]
-fn settings_envelope_and_drain_reason() {
+fn settings_envelope_and_drain() {
+    assert_eq!(envelope::OLDEST.to_string(), "2.0");
+    assert_eq!(envelope::NEWEST.to_string(), "2.0");
+
     let parse = |text: &str| {
         let mut table: toml::Table = toml::from_str(text).unwrap();
         envelope::take(&mut table, "settings")
     };
 
-    let v20 = parse("envelope = \"2.0\"\n[deployment]\nname = \"a\"\n").unwrap();
-    assert_eq!(v20.version.to_string(), "2.0");
-    assert!(!v20.draining);
-    assert_eq!(v20.drain_reason, None);
+    let active = parse("envelope = \"2.0\"\n[deployment]\nname = \"a\"\n").unwrap();
+    assert_eq!(active.version.to_string(), "2.0");
+    assert_eq!(active.drain, None);
 
-    let v21 = parse(
-        "envelope = \"2.1\"\ndraining = true\ndrain_reason = \"  host upgrade  \"\n\
+    let bare_drain = parse("envelope = \"2.0\"\ndrain = {}\n[deployment]\nname = \"a\"\n").unwrap();
+    assert_eq!(bare_drain.drain, Some(envelope::Drain { reason: None }));
+
+    let with_reason = parse(
+        "envelope = \"2.0\"\ndrain = { reason = \"  host upgrade  \" }\n\
          [deployment]\nname = \"a\"\n",
     )
     .unwrap();
-    assert_eq!(v21.version.to_string(), "2.1");
-    assert!(v21.draining);
-    assert_eq!(v21.drain_reason.as_deref(), Some("host upgrade"));
-
-    let not_draining_with_reason = parse(
-        "envelope = \"2.1\"\ndraining = false\ndrain_reason = \"planned maintenance\"\n\
-         [deployment]\nname = \"a\"\n",
-    )
-    .unwrap();
-    assert!(!not_draining_with_reason.draining);
     assert_eq!(
-        not_draining_with_reason.drain_reason.as_deref(),
+        with_reason
+            .drain
+            .as_ref()
+            .and_then(|d| d.reason.as_ref())
+            .map(envelope::DrainReason::as_str),
+        Some("host upgrade")
+    );
+
+    let future_minor = parse(
+        "envelope = \"2.1\"\n[drain]\nreason = \"planned maintenance\"\n\
+         [deployment]\nname = \"a\"\n",
+    )
+    .unwrap();
+    assert_eq!(future_minor.version.to_string(), "2.1");
+    assert_eq!(
+        future_minor
+            .drain
+            .as_ref()
+            .and_then(|d| d.reason.as_ref())
+            .map(envelope::DrainReason::as_str),
         Some("planned maintenance")
     );
 
-    // Reject invalid envelopes and drain reasons (including tabs and other control characters).
-    assert!(parse("envelope = \"1.0\"\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"3.0\"\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"2.1\"\ndrain_reason = 42\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"2.1\"\ndrain_reason = \"   \"\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"2.1\"\ndrain_reason = \"a\\nb\"\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"2.1\"\ndrain_reason = \"a\\tb\"\n[deployment]\n").is_err());
-    assert!(parse("envelope = \"2.1\"\ndrain_reason = \"a\\u0007b\"\n[deployment]\n").is_err());
+    // Reject invalid envelopes, non-table `drain`, unknown keys inside `drain`, and bad reasons.
     let too_long = "x".repeat(257);
-    assert!(
-        parse(&format!(
-            "envelope = \"2.1\"\ndrain_reason = \"{too_long}\"\n[deployment]\n"
-        ))
-        .is_err()
-    );
+    for bad in [
+        "envelope = \"1.0\"\n[deployment]\n",
+        "envelope = \"3.0\"\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = true\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = \"host upgrade\"\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reasno = \"typo\" }\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reason = 42 }\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reason = \"   \" }\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reason = \"a\\nb\" }\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reason = \"a\\tb\" }\n[deployment]\n",
+        "envelope = \"2.0\"\ndrain = { reason = \"a\\u0007b\" }\n[deployment]\n",
+        &format!("envelope = \"2.0\"\ndrain = {{ reason = \"{too_long}\" }}\n[deployment]\n"),
+    ] {
+        assert!(parse(bad).is_err(), "expected `{bad}` to be rejected");
+    }
 
-    let without_reason = envelope::drained("settings", None);
-    assert!(without_reason.contains("settings hold `draining = true`:"));
-    let with_reason = envelope::drained("settings", Some("upgrading host"));
-    assert!(with_reason.contains("settings hold `draining = true` (upgrading host):"));
-    let sanitized = envelope::drained("settings", Some("line1\nline2\tline3"));
-    assert!(sanitized.contains("(line1 line2 line3)"));
-    assert_eq!(envelope::sanitize_single_line(" \t\n\r "), "");
+    let without_reason = envelope::drained("settings", &envelope::Drain::default());
+    assert!(without_reason.contains("settings hold `drain`:"));
+    assert!(without_reason.contains("removed `drain`"));
+    let reason_drain = with_reason.drain.unwrap();
+    let with_reason_msg = envelope::drained("settings", &reason_drain);
+    assert!(with_reason_msg.contains("settings hold `drain` (host upgrade):"));
 }
 
 #[test]
 fn release_pin_parsing() {
     let line = format!("v0.5.0-rc.1 {VALID_COMMIT} {VALID_SHA}");
-    let pin = envelope::ReleasePin::parse(&line).unwrap();
-    assert_eq!(pin.tag, "v0.5.0-rc.1");
-    assert_eq!(pin.commit, VALID_COMMIT);
-    assert_eq!(pin.sha256.hex(), VALID_SHA);
+    let pin = pin::ReleasePin::parse(&line).unwrap();
+    assert_eq!(pin.tag(), "v0.5.0-rc.1");
+    assert_eq!(pin.commit(), VALID_COMMIT);
+    assert_eq!(pin.sha256().hex(), VALID_SHA);
     assert_eq!(pin.to_string(), line);
     assert_eq!(
-        envelope::ReleasePin::parse_file(&format!("{line}\n")).unwrap(),
+        pin::ReleasePin::parse_file(&format!("{line}\n")).unwrap(),
         pin
     );
 
     // Serde deserialization (as used in `[deployment].release`).
     let table: toml::Table = toml::from_str(&format!("release = \"{line}\"\n")).unwrap();
-    let deserialized: envelope::ReleasePin = table["release"].clone().try_into().unwrap();
+    let deserialized: pin::ReleasePin = table["release"].clone().try_into().unwrap();
     assert_eq!(deserialized, pin);
 
     for bad in [
@@ -108,7 +128,7 @@ fn release_pin_parsing() {
         &format!("v0.5.0 {VALID_COMMIT} short"),
     ] {
         assert!(
-            envelope::ReleasePin::parse(bad).is_err(),
+            pin::ReleasePin::parse(bad).is_err(),
             "expected `{bad}` to be rejected"
         );
     }
@@ -203,48 +223,37 @@ fn release_tag_of_and_is_executable_file() {
 }
 
 #[test]
-fn start_preflight_draining_fails_fast_without_orphan_dirs() {
+fn start_preflight_checks_retries_and_shape() {
     let dir = TestDir::new();
     let jobs_root = dir.path().join("home/jobs");
     let job_dir = jobs_root.join("20261207-000001-abcd1234");
-    let runtime_root = dir.path().join("run/pumpkin");
 
-    // Draining fails fast before creating any job or runtime directories.
-    let err = preflight::check(&job_dir, "pumpkin", "repo", 1, 1, || {
-        Some(envelope::drained("settings", Some("host upgrade")))
-    })
-    .unwrap_err();
-    assert!(err.contains("host upgrade"));
+    // Fresh job with valid shape proceeds without creating directories.
+    assert_eq!(
+        preflight::check(&job_dir, "repo", true).unwrap(),
+        preflight::Decision::Proceed
+    );
     assert!(!jobs_root.exists());
-    assert!(!runtime_root.exists());
 
-    // Retrying an already-started job (via `started` receipt or `pumpkin` symlink) succeeds
-    // without even consulting the drain check.
+    // Invalid request shape is refused without creating directories.
+    assert!(preflight::check(&job_dir, "a/b", true).is_err());
+    assert!(preflight::check(&job_dir, "repo", false).is_err());
+    assert!(!jobs_root.exists());
+
+    // Retrying an already-started job (via `started` receipt or `pumpkin` symlink) short-circuits.
     fs::create_dir_all(&job_dir).unwrap();
     File::create(job_dir.join(preflight::STARTED)).unwrap();
-    let decision = preflight::check(&job_dir, "pumpkin", "repo", 1, 1, || {
-        panic!("drain check must not run for an already-started job");
-    })
-    .unwrap();
-    assert_eq!(decision, preflight::Decision::AlreadyStarted);
+    assert_eq!(
+        preflight::check(&job_dir, "repo", true).unwrap(),
+        preflight::Decision::AlreadyStarted
+    );
 
     fs::remove_file(job_dir.join(preflight::STARTED)).unwrap();
-    symlink("/opt/pumpkin/current/bin/pumpkin", job_dir.join("pumpkin")).unwrap();
-    let decision = preflight::check(&job_dir, "pumpkin", "repo", 1, 1, || {
-        panic!("drain check must not run when OWN symlink exists");
-    })
-    .unwrap();
-    assert_eq!(decision, preflight::Decision::AlreadyStarted);
-
-    let fresh_dir = jobs_root.join("20261207-000002-abcd1234");
-    // Invalid request shape fails before calling drain.
-    assert!(preflight::check(&fresh_dir, "pumpkin", "a/b", 1, 1, || panic!("drain")).is_err());
-    assert!(preflight::check(&fresh_dir, "pumpkin", "repo", 2, 1, || panic!("drain")).is_err());
-
-    // Active controller proceeds for a fresh job id.
-    let decision = preflight::check(&fresh_dir, "pumpkin", "repo", 1, 1, || None).unwrap();
-    assert_eq!(decision, preflight::Decision::Proceed);
-    assert!(!fresh_dir.exists());
+    symlink("/opt/pumpkin/current/bin/pumpkin", job_dir.join(OWN)).unwrap();
+    assert_eq!(
+        preflight::check(&job_dir, "repo", true).unwrap(),
+        preflight::Decision::AlreadyStarted
+    );
 }
 
 #[test]
@@ -299,20 +308,25 @@ fn keep_three_pruning_protects_active_and_current_releases() {
         proc_dir.join("1234/exe"),
     )
     .unwrap();
-    let home = dir.path().join("home");
+    let jobs_dir = dir.path().join("home/jobs");
     let runtime_jobs = dir.path().join("run/pumpkin");
     fs::create_dir_all(runtime_jobs.join("20261207-000001-abcd1234")).unwrap();
-    fs::create_dir_all(home.join("jobs/20261207-000001-abcd1234")).unwrap();
+    fs::create_dir_all(jobs_dir.join("20261207-000001-abcd1234")).unwrap();
     symlink(
         releases.join("v0.3.0/bin/pumpkin"),
-        home.join("jobs/20261207-000001-abcd1234/pumpkin"),
+        jobs_dir.join("20261207-000001-abcd1234").join(OWN),
     )
     .unwrap();
 
     let mut protected = BTreeSet::new();
     protected.extend(layout::current_release_tag(&current));
     protected.extend(layout::proc_exe_releases(&proc_dir, &releases));
-    protected.extend(layout::active_job_releases(&home, &runtime_jobs, &releases));
+    protected.extend(layout::active_job_releases(
+        &jobs_dir,
+        &runtime_jobs,
+        OWN,
+        &releases,
+    ));
     assert_eq!(
         protected,
         BTreeSet::from([

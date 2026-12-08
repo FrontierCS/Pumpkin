@@ -1,7 +1,8 @@
 //! What a job takes of a controller's settings across the envelopes that make them. The settings
 //! name the version of the envelope that made them, as `envelope = "M.m"`. Their `[deployment]` is
 //! the host's ([`deployment`]), and a job leaves it out unread. They may hold keys that this build
-//! doesn't know. They may say `draining = true`, which refuses each job that starts while they do.
+//! doesn't know. They may hold `drain = {}` (or `drain = { reason = "..." }`), which refuses each
+//! job that starts while it is set.
 //!
 //! A minor adds only keys that a release of an older minor may safely ignore. A key that every
 //! release must honour needs a major. So does any removal or change of what a release relies on. A
@@ -11,13 +12,12 @@
 
 mod envelope;
 
-pub(crate) use envelope::{
-    NEWEST, OLDEST, ReleasePin, Taken, Version, drained, sanitize_single_line, take,
-};
+pub(crate) use envelope::{Drain, NEWEST, OLDEST, Taken, Version, drained, take};
 use serde::Deserialize;
 
 use super::Source;
 use crate::controller::Name;
+use crate::host::ReleasePin;
 use crate::{config, say};
 
 /// The `[deployment]` of a controller's settings, which the deployment wrote.

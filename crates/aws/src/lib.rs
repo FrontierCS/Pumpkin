@@ -289,9 +289,7 @@ pub struct ProfileRole {
 pub enum Bound {
     /// 10 min after it starts (`CALL_TIMEOUT`).
     Call,
-    /// At a create's deadline, `provider::Create::by`, as this deadline.
-    Create(Deadline),
-    /// At an explicit caller-provided deadline.
+    /// At a caller-provided deadline.
     By(Deadline),
 }
 
@@ -418,7 +416,7 @@ fn aws() -> Command {
 fn bounded(bound: Bound) -> Run<'static> {
     let bound = match bound {
         Bound::Call => process::Bound::Within(CALL_TIMEOUT),
-        Bound::Create(by) | Bound::By(by) => process::Bound::By(by),
+        Bound::By(by) => process::Bound::By(by),
     };
     Run::new(bound, Echo::Silent)
 }

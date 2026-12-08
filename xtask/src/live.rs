@@ -191,7 +191,7 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
     }
     copy_tree(&root().join("examples"), &repo)?;
     let workspace = repo.join(".pumpkin");
-    crate::build(Some(workspace.clone()), crate::MUSL)?;
+    crate::build(Some(workspace.clone()), install::TARGET_TRIPLE)?;
     let ignore = workspace.join(".gitignore");
     fs::write(&ignore, "*\n").map_err(|error| made(&ignore, error))?;
     let entry = repo.join("pumpkin");

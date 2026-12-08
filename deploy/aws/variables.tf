@@ -192,20 +192,16 @@ variable "ssh_from" {
   }
 }
 
-variable "draining" {
-  description = "Refuse new jobs and let running ones finish, for a cutover."
-  type        = bool
-  default     = false
-}
-
-variable "drain_reason" {
-  description = "Optional single-line note shown to users when `draining = true` (at most 256 characters)."
-  type        = string
-  default     = null
-  nullable    = true
+variable "drain" {
+  description = "Drain the controller for a cutover: `{}` or `{ reason = \"...\" }` refuses new jobs while active ones finish; `null` accepts jobs."
+  type = object({
+    reason = optional(string)
+  })
+  default  = null
+  nullable = true
 
   validation {
-    condition     = var.drain_reason == null || (length(var.drain_reason) <= 256 && !can(regex("[[:cntrl:]]", var.drain_reason)) && trimspace(var.drain_reason) != "")
-    error_message = "drain_reason must be null or a non-empty single-line string of at most 256 characters with no control characters."
+    condition     = var.drain == null || var.drain.reason == null || (length(var.drain.reason) <= 256 && !can(regex("[[:cntrl:]]", var.drain.reason)) && trimspace(var.drain.reason) != "")
+    error_message = "drain.reason must be null or a non-empty single-line string of at most 256 characters with no control characters."
   }
 }
