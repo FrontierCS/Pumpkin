@@ -385,7 +385,11 @@ fn read_content_blob(
                 "content blob `{digest}` exceeds the {MAX_JSON_BLOB_BYTES}-byte metadata cap"
             ));
         }
-        data.extend_from_slice(&chunk.data);
+        if data.is_empty() {
+            data = chunk.data;
+        } else {
+            data.extend_from_slice(&chunk.data);
+        }
     }
     Ok(data)
 }

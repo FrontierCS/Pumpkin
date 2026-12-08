@@ -206,16 +206,18 @@ impl<'a> Session<'a> {
         let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
         let mut message: Option<Vec<u8>> = None;
         while !state.ended {
-            let event = self.conn.next_event(deadline).map_err(GrpcError::from_h2)?;
-            for raw in state.feed_event(stream_id, event)? {
-                if message.is_some() {
-                    self.conn.finish_stream(stream_id);
-                    return Err(GrpcError::Transport(format!(
-                        "unary gRPC call `{path}` returned more than 1 message"
-                    )));
-                }
-                message = Some(raw);
-            }
+            self.conn
+                .next_event_with(deadline, GrpcError::from_h2, |event| {
+                    state.feed_event_with(stream_id, event, |raw| {
+                        if message.is_some() {
+                            return Err(GrpcError::Transport(format!(
+                                "unary gRPC call `{path}` returned more than 1 message"
+                            )));
+                        }
+                        message = Some(raw.to_vec());
+                        Ok(())
+                    })
+                })?;
         }
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
@@ -250,24 +252,26 @@ impl<'a> Session<'a> {
         let mut responses = Vec::new();
         let mut total_bytes = 0_usize;
         while !state.ended {
-            let event = self.conn.next_event(deadline).map_err(GrpcError::from_h2)?;
-            for raw in state.feed_event(stream_id, event)? {
-                // Count the 5-byte gRPC frame prefix so empty messages cannot grow `responses`
-                // without bound.
-                total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
-                if total_bytes > limit {
-                    self.conn.finish_stream(stream_id);
-                    return Err(GrpcError::Transport(format!(
-                        "server-streaming response for `{path}` exceeded {limit}-byte cap"
-                    )));
-                }
-                let msg = Resp::decode(raw.as_slice()).map_err(|err| {
-                    GrpcError::Transport(format!(
-                        "decoding streamed response for `{path}` failed: {err}"
-                    ))
+            self.conn
+                .next_event_with(deadline, GrpcError::from_h2, |event| {
+                    state.feed_event_with(stream_id, event, |raw| {
+                        // Count the 5-byte gRPC frame prefix so empty messages cannot grow
+                        // `responses` without bound.
+                        total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
+                        if total_bytes > limit {
+                            return Err(GrpcError::Transport(format!(
+                                "server-streaming response for `{path}` exceeded {limit}-byte cap"
+                            )));
+                        }
+                        let msg = Resp::decode(raw).map_err(|err| {
+                            GrpcError::Transport(format!(
+                                "decoding streamed response for `{path}` failed: {err}"
+                            ))
+                        })?;
+                        responses.push(msg);
+                        Ok(())
+                    })
                 })?;
-                responses.push(msg);
-            }
         }
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
@@ -361,24 +365,35 @@ impl GrpcStream {
                 self.state.finish_status()?;
                 return Ok(None);
             }
-            let event = self.conn.next_event(deadline).map_err(GrpcError::from_h2)?;
-            for raw in self.state.feed_event(self.stream_id, event)? {
-                self.queued_messages.push_back(raw);
-            }
+            let stream_id = self.stream_id;
+            let state = &mut self.state;
+            let queued = &mut self.queued_messages;
+            self.conn
+                .next_event_with(deadline, GrpcError::from_h2, |event| {
+                    state.feed_event_with(stream_id, event, |raw| {
+                        queued.push_back(raw.to_vec());
+                        Ok(())
+                    })
+                })?;
         }
     }
 
     pub(crate) fn drain_buffered(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
         let mut messages: Vec<Vec<u8>> = self.queued_messages.drain(..).collect();
-        while !self.state.ended {
-            let Some(event) = self
-                .conn
-                .poll_buffered_event(deadline)
-                .map_err(GrpcError::from_h2)?
-            else {
+        let stream_id = self.stream_id;
+        let state = &mut self.state;
+        while !state.ended {
+            let got =
+                self.conn
+                    .poll_buffered_event_with(deadline, GrpcError::from_h2, |event| {
+                        state.feed_event_with(stream_id, event, |raw| {
+                            messages.push(raw.to_vec());
+                            Ok(())
+                        })
+                    })?;
+            if !got {
                 break;
-            };
-            messages.extend(self.state.feed_event(self.stream_id, event)?);
+            }
         }
         let ended = self.state.ended.then(|| self.state.finish_status());
         Ok(StreamPump { messages, ended })
@@ -453,36 +468,22 @@ impl GrpcFrameDecoder {
         }
     }
 
-    fn push(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, GrpcError> {
-        self.buf.extend_from_slice(data);
-        let mut messages = Vec::new();
-        while self.buf.len().saturating_sub(self.offset) >= 5 {
-            let compressed = self.buf[self.offset];
-            if compressed != 0 {
-                return Err(GrpcError::Transport(format!(
-                    "unsupported gRPC message compression flag {compressed}"
-                )));
+    fn push_with(
+        &mut self,
+        data: &[u8],
+        mut on_message: impl FnMut(&[u8]) -> Result<(), GrpcError>,
+    ) -> Result<(), GrpcError> {
+        if self.buf.is_empty() {
+            let consumed = decode_grpc_frames(data, self.max_bytes, &mut on_message)?;
+            if consumed < data.len() {
+                self.buf.extend_from_slice(&data[consumed..]);
             }
-            let len = usize::try_from(u32::from_be_bytes([
-                self.buf[self.offset + 1],
-                self.buf[self.offset + 2],
-                self.buf[self.offset + 3],
-                self.buf[self.offset + 4],
-            ]))
-            .unwrap_or(usize::MAX);
-            if len > self.max_bytes {
-                return Err(GrpcError::Transport(format!(
-                    "gRPC message length {len} exceeds {}-byte limit",
-                    self.max_bytes
-                )));
-            }
-            if self.buf.len().saturating_sub(self.offset + 5) < len {
-                break;
-            }
-            let start = self.offset + 5;
-            messages.push(self.buf[start..start + len].to_vec());
-            self.offset = start + len;
+            return Ok(());
         }
+        self.buf.extend_from_slice(data);
+        let consumed =
+            decode_grpc_frames(&self.buf[self.offset..], self.max_bytes, &mut on_message)?;
+        self.offset += consumed;
         if self.offset == self.buf.len() {
             self.buf.clear();
             self.offset = 0;
@@ -490,12 +491,47 @@ impl GrpcFrameDecoder {
             self.buf.drain(..self.offset);
             self.offset = 0;
         }
-        Ok(messages)
+        Ok(())
     }
 
     fn has_trailing_bytes(&self) -> bool {
         self.offset < self.buf.len()
     }
+}
+
+fn decode_grpc_frames(
+    bytes: &[u8],
+    max_bytes: usize,
+    on_message: &mut impl FnMut(&[u8]) -> Result<(), GrpcError>,
+) -> Result<usize, GrpcError> {
+    let mut offset = 0;
+    while bytes.len().saturating_sub(offset) >= 5 {
+        let compressed = bytes[offset];
+        if compressed != 0 {
+            return Err(GrpcError::Transport(format!(
+                "unsupported gRPC message compression flag {compressed}"
+            )));
+        }
+        let len = usize::try_from(u32::from_be_bytes([
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+            bytes[offset + 4],
+        ]))
+        .unwrap_or(usize::MAX);
+        if len > max_bytes {
+            return Err(GrpcError::Transport(format!(
+                "gRPC message length {len} exceeds {max_bytes}-byte limit"
+            )));
+        }
+        if bytes.len().saturating_sub(offset + 5) < len {
+            break;
+        }
+        let start = offset + 5;
+        on_message(&bytes[start..start + len])?;
+        offset = start + len;
+    }
+    Ok(offset)
 }
 
 struct GrpcStreamState {
@@ -517,11 +553,12 @@ impl GrpcStreamState {
         }
     }
 
-    fn feed_event(
+    fn feed_event_with(
         &mut self,
         expected_stream: u32,
-        event: StreamEvent,
-    ) -> Result<Vec<Vec<u8>>, GrpcError> {
+        event: StreamEvent<'_>,
+        on_message: impl FnMut(&[u8]) -> Result<(), GrpcError>,
+    ) -> Result<(), GrpcError> {
         match event {
             StreamEvent::Headers {
                 stream_id,
@@ -529,10 +566,9 @@ impl GrpcStreamState {
                 end_stream,
             } => {
                 if stream_id != expected_stream {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
-                self.apply_headers(&headers, end_stream)?;
-                Ok(Vec::new())
+                self.apply_headers(&headers, end_stream)
             }
             StreamEvent::Data {
                 stream_id,
@@ -540,19 +576,17 @@ impl GrpcStreamState {
                 end_stream,
             } => {
                 if stream_id != expected_stream {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 // Non-200 HTTP responses may carry plain text or HTML bodies; skip gRPC framing so
                 // `finish_status` maps `:status` per the gRPC over HTTP/2 specification.
-                let messages = if self.http_status.is_some_and(|code| code != 200) {
-                    Vec::new()
-                } else {
-                    self.decoder.push(&payload)?
-                };
+                if self.http_status.is_none_or(|code| code == 200) {
+                    self.decoder.push_with(payload, on_message)?;
+                }
                 if end_stream {
                     self.ended = true;
                 }
-                Ok(messages)
+                Ok(())
             }
         }
     }
