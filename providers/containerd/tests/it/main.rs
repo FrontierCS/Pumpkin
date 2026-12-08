@@ -735,7 +735,9 @@ fn console() {
                 fixture.publish(&fixture.run, "stand-in", &stand_in, &image(), false, false);
             let (create, dial, _) = published.unwrap();
             let Created { id, phases: _ } = provider().create(&create, dial).unwrap();
-            client().wait_task(id.as_str()).unwrap();
+            client()
+                .wait_task(id.as_str(), Duration::from_secs(30))
+                .unwrap();
             let console = provider().console(&fixture.run, &id).unwrap();
             vec![format!("console: {}", console.text.trim())]
         },

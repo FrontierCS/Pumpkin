@@ -24,12 +24,8 @@ const IDX_PATH: usize = 4;
 const IDX_SCHEME_HTTP: u8 = 0x80 | 6;
 const IDX_CONTENT_TYPE: usize = 31;
 
-/// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, and optional `timeout`.
-pub(crate) fn encode_request_headers(
-    path: &str,
-    namespace: &str,
-    timeout: Option<Duration>,
-) -> Vec<u8> {
+/// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, and `timeout`.
+pub(crate) fn encode_request_headers(path: &str, namespace: &str, timeout: Duration) -> Vec<u8> {
     let mut out = Vec::with_capacity(128 + path.len() + namespace.len());
     out.push(IDX_METHOD_POST);
     out.push(IDX_SCHEME_HTTP);
@@ -38,10 +34,8 @@ pub(crate) fn encode_request_headers(
     encode_literal_indexed_name(&mut out, IDX_CONTENT_TYPE, "application/grpc");
     encode_literal_new_name(&mut out, "te", "trailers");
     encode_literal_new_name(&mut out, "containerd-namespace", namespace);
-    if let Some(duration) = timeout {
-        let formatted = format_grpc_timeout(duration);
-        encode_literal_new_name(&mut out, "grpc-timeout", &formatted);
-    }
+    let formatted = format_grpc_timeout(timeout);
+    encode_literal_new_name(&mut out, "grpc-timeout", &formatted);
     out
 }
 

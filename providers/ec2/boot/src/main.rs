@@ -138,7 +138,7 @@ fn start(started_container: &mut bool) -> Result<(), String> {
     let remaining = hard_end
         .remaining()
         .ok_or_else(|| "hard end passed before waiting on container".to_owned())?;
-    let status = client.wait_task_timeout(CONTAINER, remaining)?;
+    let status = client.wait_task(CONTAINER, remaining)?;
     say(format_args!(
         "container {CONTAINER} exited with status {status}"
     ));
@@ -244,7 +244,7 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
         labels: BTreeMap::new(),
         spec,
         log_path,
-        timeout: Some(timeout),
+        timeout,
     })
 }
 

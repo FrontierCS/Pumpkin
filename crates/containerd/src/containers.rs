@@ -45,7 +45,7 @@ pub struct RunConfig {
     pub spec: ContainerSpec,
     /// Absolute host path where the shim appends stdout and stderr (`file://`).
     pub log_path: AbsolutePath,
-    pub timeout: Option<Duration>,
+    pub timeout: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ fn prepare_snapshot(
                 parent: parent_chain_id.to_owned(),
                 labels: BTreeMap::new(),
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status(&format!("preparing snapshot `{key}`"), &status))?;
 
@@ -126,7 +126,7 @@ fn remove_snapshot(session: &mut Session<'_>, key: &str, deadline: Deadline) -> 
             snapshotter: SNAPSHOTTER.to_owned(),
             key: key.to_owned(),
         },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),
@@ -153,8 +153,8 @@ pub(crate) fn create_and_start(
     }
     let spec_json = build_oci_spec_json(&spec_input)?;
 
-    let deadline = Deadline::after(config.timeout.unwrap_or(CALL_TIMEOUT));
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let deadline = Deadline::after(config.timeout);
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("preparing snapshot `{}`", config.id), &status))?;
     let mounts = prepare_snapshot(&mut session, &config.id, &config.parent_chain_id, deadline)?;
 
@@ -204,7 +204,7 @@ fn create_container(
             &CreateContainerRequest {
                 container: Some(container),
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status(&format!("creating container `{}`", config.id), &status))?;
     Ok(())
@@ -240,7 +240,7 @@ fn create_task(
                 options: None,
                 runtime_path: String::new(),
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status(&format!("creating task `{id}`"), &status))?;
     Ok(())
@@ -254,7 +254,7 @@ fn start_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result
                 container_id: id.to_owned(),
                 exec_id: String::new(),
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status(&format!("starting task `{id}`"), &status))?;
     Ok(())
@@ -295,7 +295,7 @@ pub(crate) fn list_containers(
     filter: &str,
 ) -> Result<Vec<ContainerSummary>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status("listing containers", &status))?;
     let filters = if filter.is_empty() {
         Vec::new()
@@ -306,7 +306,7 @@ pub(crate) fn list_containers(
         .unary(
             PATH_CONTAINERS_LIST,
             &ListContainersRequest { filters },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status("listing containers", &status))?;
 
@@ -328,7 +328,7 @@ pub(crate) fn task_status(
     id: &str,
 ) -> Result<Option<TaskStatus>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
     task_status_on(&mut session, id, deadline)
 }
@@ -344,7 +344,7 @@ fn task_status_on(
             container_id: id.to_owned(),
             exec_id: String::new(),
         },
-        Some(deadline),
+        deadline,
     ) {
         Ok(resp) => resp,
         Err(status) if status.code() == Some(GrpcCode::NotFound) => return Ok(None),
@@ -362,9 +362,9 @@ pub(crate) fn wait_task(
     socket: &Path,
     namespace: &str,
     id: &str,
-    timeout: Option<Duration>,
+    timeout: Duration,
 ) -> Result<u32, String> {
-    let deadline = timeout.map(Deadline::after);
+    let deadline = Deadline::after(timeout);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("waiting on task `{id}`"), &status))?;
     let response: WaitResponse = session
@@ -382,7 +382,7 @@ pub(crate) fn wait_task(
 
 pub(crate) fn kill_and_remove(socket: &Path, namespace: &str, id: &str) -> Result<(), String> {
     let deadline = Deadline::after(REMOVE_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
     if let Some(status) = task_status_on(&mut session, id, deadline)? {
         if matches!(
@@ -411,7 +411,7 @@ fn kill_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<
             signal: SIGKILL,
             all: true,
         },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),
@@ -434,7 +434,7 @@ fn wait_killed_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> 
             container_id: id.to_owned(),
             exec_id: String::new(),
         },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),
@@ -452,7 +452,7 @@ fn delete_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Resul
         &DeleteTaskRequest {
             container_id: id.to_owned(),
         },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),
@@ -465,7 +465,7 @@ fn delete_container(session: &mut Session<'_>, id: &str, deadline: Deadline) -> 
     let result: Result<Empty, _> = session.unary(
         PATH_CONTAINERS_DELETE,
         &DeleteContainerRequest { id: id.to_owned() },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),

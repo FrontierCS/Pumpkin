@@ -718,7 +718,7 @@ fn serve_streaming_and_timeout(
         }
     }
 
-    // Conn 3: wait_task_timeout stalls after HEADERS so client times out.
+    // Conn 3: wait_task stalls after HEADERS so client times out.
     let mut c3 = accept_h2(listener);
     let sid_w = read_unary_request(&mut c3).unwrap();
     write_frame(
@@ -752,7 +752,7 @@ fn server_streaming_multiframe_window_update_and_deadline_timeout() {
 
     let began = Instant::now();
     let err = client
-        .wait_task_timeout("stalled", Duration::from_millis(120))
+        .wait_task("stalled", Duration::from_millis(120))
         .unwrap_err();
     assert!(err.contains("DeadlineExceeded"), "got: {err}");
     assert!(began.elapsed() < Duration::from_secs(2));

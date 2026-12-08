@@ -103,7 +103,7 @@ impl Client {
         let deadline = Deadline::after(CALL_TIMEOUT);
         let mut session = Session::connect_initial(socket, &valid_namespace, deadline)?;
         let response: VersionResponse = session
-            .unary(PATH_VERSION, &Empty {}, Some(deadline))
+            .unary(PATH_VERSION, &Empty {}, deadline)
             .map_err(|status| format_status("querying containerd version", &status))?;
         let version = Version {
             version: response.version,
@@ -183,12 +183,8 @@ impl Client {
         containers::task_status(&self.socket, &self.namespace, id)
     }
 
-    pub fn wait_task(&self, id: &str) -> Result<u32, String> {
-        containers::wait_task(&self.socket, &self.namespace, id, None)
-    }
-
-    pub fn wait_task_timeout(&self, id: &str, timeout: Duration) -> Result<u32, String> {
-        containers::wait_task(&self.socket, &self.namespace, id, Some(timeout))
+    pub fn wait_task(&self, id: &str, timeout: Duration) -> Result<u32, String> {
+        containers::wait_task(&self.socket, &self.namespace, id, timeout)
     }
 
     /// Idempotently kills and removes container `id`, its task, and its snapshot.

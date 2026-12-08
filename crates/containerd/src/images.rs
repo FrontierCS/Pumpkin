@@ -157,7 +157,7 @@ pub(crate) fn get_image(
     name: &str,
 ) -> Result<Option<ImageInfo>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("getting image `{name}`"), &status))?;
     get_image_on(&mut session, name, deadline)
 }
@@ -172,7 +172,7 @@ fn get_image_on(
         &GetImageRequest {
             name: name.to_owned(),
         },
-        Some(deadline),
+        deadline,
     ) {
         Ok(resp) => resp,
         Err(status) if status.code() == Some(GrpcCode::NotFound) => return Ok(None),
@@ -274,7 +274,7 @@ pub(crate) fn find_image_by_digest(
     digest: &str,
 ) -> Result<Option<ImageInfo>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
     let response: ListImagesResponse = session
         .unary(
@@ -282,7 +282,7 @@ pub(crate) fn find_image_by_digest(
             &ListImagesRequest {
                 filters: vec![format!("target.digest=={digest}")],
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
     let chosen = response
@@ -303,7 +303,7 @@ pub(crate) fn find_image_by_digest(
 
 pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status("listing images", &status))?;
     let response: ListImagesResponse = session
         .unary(
@@ -311,7 +311,7 @@ pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedIm
             &ListImagesRequest {
                 filters: Vec::new(),
             },
-            Some(deadline),
+            deadline,
         )
         .map_err(|status| format_status("listing images", &status))?;
 
@@ -342,7 +342,7 @@ pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedIm
 
 pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result<(), String> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, Some(deadline))
+    let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("deleting image `{name}`"), &status))?;
     let result: Result<Empty, _> = session.unary(
         PATH_IMAGES_DELETE,
@@ -351,7 +351,7 @@ pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result
             sync: true,
             target: None,
         },
-        Some(deadline),
+        deadline,
     );
     match result {
         Ok(_) => Ok(()),
@@ -373,7 +373,7 @@ fn read_content_blob(
                 offset: 0,
                 size: 0,
             },
-            Some(deadline),
+            deadline,
             MAX_JSON_BLOB_BYTES,
         )
         .map_err(|status| format_status(&format!("reading content `{digest}`"), &status))?;
@@ -409,16 +409,16 @@ pub(crate) fn pull_image(
         run_authenticated_transfer(transfer_stream, auth_stream, auth, reference, deadline)?;
     } else {
         let request = build_transfer_request(reference, platform, String::new(), plain_http);
-        let mut session = Session::connect(socket, namespace, Some(deadline))
+        let mut session = Session::connect(socket, namespace, deadline)
             .map_err(|status| format_transfer_error(reference, &status, None))?;
-        let result: Result<Empty, _> = session.unary(PATH_TRANSFER, &request, Some(deadline));
+        let result: Result<Empty, _> = session.unary(PATH_TRANSFER, &request, deadline);
         if let Err(status) = result {
             return Err(format_transfer_error(reference, &status, None));
         }
     }
 
     let inspect_deadline = deadline.earlier(Deadline::after(CALL_TIMEOUT));
-    let mut inspect = Session::connect(socket, namespace, Some(inspect_deadline))
+    let mut inspect = Session::connect(socket, namespace, inspect_deadline)
         .map_err(|status| format_status(&format!("getting image `{reference}`"), &status))?;
     get_image_on(&mut inspect, reference, inspect_deadline)?.ok_or_else(|| {
         format!("pulling `{reference}` succeeded, but containerd does not list the image")
@@ -504,12 +504,12 @@ fn open_auth_stream(
         },
     );
     stream
-        .send_message(&init, Some(deadline))
+        .send_message(&init, deadline)
         .map_err(|status| format_status("sending containerd auth stream init", &status))?;
 
     // Containerd sends an empty Any ack once the stream ID is registered in its StreamManager.
     let ack: Option<Any> = stream
-        .read_message(Some(deadline))
+        .read_message(deadline)
         .map_err(|status| format_status("acknowledging containerd auth stream", &status))?;
     if ack.is_none() {
         return Err("containerd closed the auth stream before acknowledging init".to_owned());
@@ -572,14 +572,14 @@ fn poll_transfer_pair(
     reference: &str,
 ) -> Result<(bool, bool), String> {
     loop {
-        let timeout = deadline_timespec(Some(deadline))
+        let timeout = deadline_timespec(deadline)
             .map_err(|_| format!("timed out before pulling image `{reference}`"))?;
         let result = if let Some(auth) = auth_stream {
             let mut polled = [
                 PollFd::new(transfer_stream, PollFlags::IN),
                 PollFd::new(auth, PollFlags::IN),
             ];
-            match event::poll(&mut polled, timeout.as_ref()) {
+            match event::poll(&mut polled, Some(&timeout)) {
                 Ok(0) => return Err(format!("timed out before pulling image `{reference}`")),
                 Ok(_) => Ok((
                     !polled[0].revents().is_empty(),
@@ -589,7 +589,7 @@ fn poll_transfer_pair(
             }
         } else {
             let mut polled = [PollFd::new(transfer_stream, PollFlags::IN)];
-            match event::poll(&mut polled, timeout.as_ref()) {
+            match event::poll(&mut polled, Some(&timeout)) {
                 Ok(0) => return Err(format!("timed out before pulling image `{reference}`")),
                 Ok(_) => Ok((!polled[0].revents().is_empty(), false)),
                 Err(err) => Err(err),
@@ -613,9 +613,9 @@ fn drain_transfer(
     read_socket: bool,
 ) -> Option<Result<(), GrpcError>> {
     let pump = if read_socket {
-        transfer_stream.pump_readable(Some(deadline))
+        transfer_stream.pump_readable(deadline)
     } else {
-        transfer_stream.drain_buffered(Some(deadline))
+        transfer_stream.drain_buffered(deadline)
     };
     match pump {
         Ok(outcome) => outcome.ended,
@@ -634,9 +634,9 @@ fn pump_auth_stream(
         return;
     };
     let pump = if read_socket {
-        stream.pump_readable(Some(deadline))
+        stream.pump_readable(deadline)
     } else {
-        stream.drain_buffered(Some(deadline))
+        stream.drain_buffered(deadline)
     };
     let outcome = match pump {
         Ok(outcome) => outcome,
@@ -687,7 +687,7 @@ fn handle_auth_message(
     let response = resolve_auth(auth, &req.host, helper_deadline)?;
     let packed = Any::pack(TYPE_URL_AUTH_RESPONSE, &response);
     stream
-        .send_message(&packed, Some(deadline))
+        .send_message(&packed, deadline)
         .map_err(|status| format_status("sending containerd auth response", &status))
 }
 

@@ -252,7 +252,7 @@ impl Creator<SocketDial> for Containerd {
             labels,
             spec,
             log_path: log_path.clone(),
-            timeout: Some(timeout),
+            timeout,
         };
         if let Err(error) = self.client.create_and_start(&config) {
             let _ = fs::remove_file(log_path.as_str());

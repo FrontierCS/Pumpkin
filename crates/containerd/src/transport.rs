@@ -148,10 +148,9 @@ pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
     }
 }
 
-fn connect_conn(socket: &Path, deadline: Option<Deadline>) -> Result<H2Conn, GrpcError> {
-    let connect_cap = Deadline::after(CONNECT_TIMEOUT);
-    let connect_deadline = deadline.map_or(connect_cap, |by| by.earlier(connect_cap));
-    H2Conn::connect(socket, Some(connect_deadline)).map_err(|error| {
+fn connect_conn(socket: &Path, deadline: Deadline) -> Result<H2Conn, GrpcError> {
+    let connect_deadline = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
+    H2Conn::connect(socket, connect_deadline).map_err(|error| {
         GrpcError::Transport(format!(
             "connecting to containerd at {} failed: {error}",
             socket.display()
@@ -170,7 +169,7 @@ impl<'a> Session<'a> {
     pub(crate) fn connect(
         socket: &Path,
         namespace: &'a str,
-        deadline: Option<Deadline>,
+        deadline: Deadline,
     ) -> Result<Self, GrpcError> {
         let conn = connect_conn(socket, deadline)?;
         Ok(Self { conn, namespace })
@@ -182,7 +181,7 @@ impl<'a> Session<'a> {
         deadline: Deadline,
     ) -> Result<Self, String> {
         let connect_deadline = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let conn = H2Conn::connect(socket, Some(connect_deadline)).map_err(|error| {
+        let conn = H2Conn::connect(socket, connect_deadline).map_err(|error| {
             format!(
                 "connecting to containerd at {} failed: {error}: check that containerd is running \
                  and that this user can access its socket",
@@ -196,7 +195,7 @@ impl<'a> Session<'a> {
         &mut self,
         path: &str,
         payload: &Req,
-        deadline: Option<Deadline>,
+        deadline: Deadline,
     ) -> Result<Resp, GrpcError>
     where
         Req: Message,
@@ -205,21 +204,28 @@ impl<'a> Session<'a> {
         let stream_id =
             send_unary_request(&mut self.conn, path, self.namespace, payload, deadline)?;
         let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
-        let mut messages = Vec::new();
+        let mut message: Option<Vec<u8>> = None;
         while !state.ended {
             let event = self.conn.next_event(deadline).map_err(GrpcError::from_h2)?;
-            messages.extend(state.feed_event(stream_id, event)?);
+            for raw in state.feed_event(stream_id, event)? {
+                if message.is_some() {
+                    self.conn.finish_stream(stream_id);
+                    return Err(GrpcError::Transport(format!(
+                        "unary gRPC call `{path}` returned more than 1 message"
+                    )));
+                }
+                message = Some(raw);
+            }
         }
         self.conn.finish_stream(stream_id);
         state.finish_status()?;
 
-        if messages.len() != 1 {
+        let Some(raw) = message else {
             return Err(GrpcError::Transport(format!(
-                "unary gRPC call `{path}` returned {} messages (expected 1)",
-                messages.len()
+                "unary gRPC call `{path}` returned 0 messages (expected 1)"
             )));
-        }
-        Resp::decode(messages[0].as_slice()).map_err(|err| {
+        };
+        Resp::decode(raw.as_slice()).map_err(|err| {
             GrpcError::Transport(format!(
                 "decoding unary response for `{path}` failed: {err}"
             ))
@@ -230,7 +236,7 @@ impl<'a> Session<'a> {
         &mut self,
         path: &str,
         payload: &Req,
-        deadline: Option<Deadline>,
+        deadline: Deadline,
         max_bytes: usize,
     ) -> Result<Vec<Resp>, GrpcError>
     where
@@ -246,8 +252,11 @@ impl<'a> Session<'a> {
         while !state.ended {
             let event = self.conn.next_event(deadline).map_err(GrpcError::from_h2)?;
             for raw in state.feed_event(stream_id, event)? {
-                total_bytes = total_bytes.saturating_add(raw.len());
+                // Count the 5-byte gRPC frame prefix so empty messages cannot grow `responses`
+                // without bound.
+                total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
                 if total_bytes > limit {
+                    self.conn.finish_stream(stream_id);
                     return Err(GrpcError::Transport(format!(
                         "server-streaming response for `{path}` exceeded {limit}-byte cap"
                     )));
@@ -301,11 +310,11 @@ impl GrpcStream {
         path: &str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = connect_conn(socket, Some(deadline))?;
-        let remaining_timeout = remaining_opt(Some(deadline))?;
-        let header_block = hpack::encode_request_headers(path, namespace, remaining_timeout);
+        let mut conn = connect_conn(socket, deadline)?;
+        let remaining = remaining_timeout(deadline)?;
+        let header_block = hpack::encode_request_headers(path, namespace, remaining);
         let stream_id = conn
-            .open_stream(&header_block, Some(deadline))
+            .open_stream(&header_block, deadline)
             .map_err(GrpcError::from_h2)?;
         Ok(Self::new(conn, stream_id))
     }
@@ -317,8 +326,8 @@ impl GrpcStream {
         payload: &Req,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = connect_conn(socket, Some(deadline))?;
-        let stream_id = send_unary_request(&mut conn, path, namespace, payload, Some(deadline))?;
+        let mut conn = connect_conn(socket, deadline)?;
+        let stream_id = send_unary_request(&mut conn, path, namespace, payload, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
 
@@ -329,7 +338,7 @@ impl GrpcStream {
     pub(crate) fn send_message<M: Message>(
         &mut self,
         message: &M,
-        deadline: Option<Deadline>,
+        deadline: Deadline,
     ) -> Result<(), GrpcError> {
         let framed = encode_grpc_message(message)?;
         self.conn
@@ -339,7 +348,7 @@ impl GrpcStream {
 
     pub(crate) fn read_message<M: Message + Default>(
         &mut self,
-        deadline: Option<Deadline>,
+        deadline: Deadline,
     ) -> Result<Option<M>, GrpcError> {
         loop {
             if let Some(raw) = self.queued_messages.pop_front() {
@@ -359,10 +368,7 @@ impl GrpcStream {
         }
     }
 
-    pub(crate) fn drain_buffered(
-        &mut self,
-        deadline: Option<Deadline>,
-    ) -> Result<StreamPump, GrpcError> {
+    pub(crate) fn drain_buffered(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
         let mut messages: Vec<Vec<u8>> = self.queued_messages.drain(..).collect();
         while !self.state.ended {
             let Some(event) = self
@@ -378,10 +384,8 @@ impl GrpcStream {
         Ok(StreamPump { messages, ended })
     }
 
-    pub(crate) fn pump_readable(
-        &mut self,
-        deadline: Option<Deadline>,
-    ) -> Result<StreamPump, GrpcError> {
+    pub(crate) fn pump_readable(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
+        let _ = remaining_timeout(deadline)?;
         let progress = self.conn.try_fill_read_buf().map_err(GrpcError::from_h2)?;
         let pump = self.drain_buffered(deadline)?;
         if progress == ReadProgress::Eof && pump.ended.is_none() {
@@ -398,10 +402,10 @@ fn send_unary_request<Req: Message>(
     path: &str,
     namespace: &str,
     payload: &Req,
-    deadline: Option<Deadline>,
+    deadline: Deadline,
 ) -> Result<u32, GrpcError> {
-    let remaining_timeout = remaining_opt(deadline)?;
-    let header_block = hpack::encode_request_headers(path, namespace, remaining_timeout);
+    let remaining = remaining_timeout(deadline)?;
+    let header_block = hpack::encode_request_headers(path, namespace, remaining);
     let framed = encode_grpc_message(payload)?;
     let stream_id = conn
         .open_stream(&header_block, deadline)
@@ -411,17 +415,13 @@ fn send_unary_request<Req: Message>(
     Ok(stream_id)
 }
 
-fn remaining_opt(deadline: Option<Deadline>) -> Result<Option<Duration>, GrpcError> {
-    let Some(by) = deadline else {
-        return Ok(None);
-    };
-    let left = by.remaining().ok_or_else(|| {
+fn remaining_timeout(deadline: Deadline) -> Result<Duration, GrpcError> {
+    deadline.remaining().ok_or_else(|| {
         GrpcError::Status(GrpcStatus {
             code: GrpcCode::DeadlineExceeded,
             message: "request timed out".to_owned(),
         })
-    })?;
-    Ok(Some(left))
+    })
 }
 
 // Length-Prefixed-Message framing (1-byte compression flag + 4-byte big-endian length):
