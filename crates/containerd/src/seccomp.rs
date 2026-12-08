@@ -1,5 +1,8 @@
-//! Embedded containerd default Linux x86-64 seccomp profile (`contrib/seccomp/seccomp_default.go`)
-//! for unprivileged containers with all Linux capabilities dropped.
+//! Embedded containerd default Linux x86-64 seccomp profile for unprivileged containers with all
+//! Linux capabilities dropped.
+//!
+//! Ported from
+//! <https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/contrib/seccomp/seccomp_default.go>.
 
 use serde::Serialize;
 

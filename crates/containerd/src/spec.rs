@@ -22,7 +22,8 @@ pub const PUMPKIN_TMPFS_BYTES: u64 = PUMPKIN_BYTES;
 
 const OCI_VERSION: &str = "1.0.2";
 
-// Default masked paths from containerd `pkg/oci/spec.go` (`cachedDefaultLinuxMaskedPaths`).
+// Default masked paths from containerd (`cachedDefaultLinuxMaskedPaths`):
+// https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/pkg/oci/spec.go#L262-L279
 const MASKED_PATHS: &[&str] = &[
     "/proc/acpi",
     "/proc/asound",
@@ -38,7 +39,8 @@ const MASKED_PATHS: &[&str] = &[
     "/proc/scsi",
 ];
 
-// Default read-only paths from containerd `pkg/oci/spec.go` (`populateDefaultUnixSpec`).
+// Default read-only paths from containerd (`populateDefaultUnixSpec`):
+// https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/pkg/oci/spec.go#L196-L202
 const READONLY_PATHS: &[&str] = &[
     "/proc/bus",
     "/proc/fs",
@@ -84,7 +86,8 @@ pub struct ContainerSpec {
     pub hostname: Option<String>,
 }
 
-// JSON structs match `opencontainers/runtime-spec/specs-go/config.go` field names verbatim.
+// JSON structs match OCI runtime-spec field names verbatim:
+// https://github.com/opencontainers/runtime-spec/blob/92249139eea7161e13745abd4cb6d0ea02a3227a/specs-go/config.go
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OciSpec<'a> {

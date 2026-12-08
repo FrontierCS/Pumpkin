@@ -11,7 +11,8 @@ use prost::Message;
 use crate::h2::{H2Conn, H2Error, ReadProgress, StreamEvent};
 use crate::hpack;
 
-// Matches containerd's default 16 MiB gRPC message size limit.
+// Matches containerd's default 16 MiB gRPC message size limit:
+// https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/defaults/defaults.go#L20-L25
 const MAX_DECODING_BYTES: usize = 16 << 20;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -631,6 +632,7 @@ fn extract_grpc_status(headers: &[(String, String)]) -> Result<Option<GrpcStatus
     }))
 }
 
+// https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/http-grpc-status-mapping.md#L14-L24
 fn http_status_to_grpc(status: u16) -> GrpcCode {
     match status {
         400 => GrpcCode::Internal,
@@ -643,7 +645,8 @@ fn http_status_to_grpc(status: u16) -> GrpcCode {
 }
 
 /// Percent-decodes `grpc-message` per the gRPC over HTTP/2 specification, leaving malformed
-/// `%` sequences literal just as `grpc-go` does.
+/// `%` sequences literal just as `grpc-go` does:
+/// <https://github.com/grpc/grpc-go/blob/cbf30c41309983ce66c6a81abe569a75fd2b9dcd/internal/transport/http_util.go#L267-L298>.
 fn percent_decode_grpc_message(input: &str) -> String {
     let bytes = input.as_bytes();
     if !bytes.contains(&b'%') {

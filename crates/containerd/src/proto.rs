@@ -1,5 +1,7 @@
-//! Minimal containerd protobuf wire definitions matching containerd's `.proto` schemas without
-//! `protoc` or build scripts.
+//! Minimal containerd protobuf wire definitions without `protoc` or build scripts.
+//!
+//! Field tags and types match containerd's `.proto` schemas at
+//! <https://github.com/containerd/containerd/tree/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/api>.
 
 use std::collections::BTreeMap;
 

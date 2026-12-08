@@ -271,7 +271,8 @@ fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String
 /// Encodes an absolute host log file path as a `file://` URI for containerd's shim stdio.
 ///
 /// Percent-encodes every byte outside `/` and RFC 3986 unreserved characters so `url.Parse` in
-/// `containerd-shim-runc-v2` recovers the exact filesystem path.
+/// `containerd-shim-runc-v2` recovers the exact filesystem path:
+/// <https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/cmd/containerd-shim-runc-v2/process/io.go#L110-L122>.
 pub fn file_stdio_uri(path: &std::path::Path) -> Result<String, String> {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     if !path.is_absolute() {
