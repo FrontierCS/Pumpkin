@@ -283,8 +283,8 @@ job sets [gateway] itself. The client sends [upstreams] and the controller's
 modal.
 The settings name `envelope`, the version of the envelope that wrote them.
 deploy/aws's README says which versions a job takes. The admin sets
-`draining = true` for a cutover. Each job is then refused as it starts, and the
-jobs that run go on to their ends.
+`drain = {}` (or `drain = { reason = \"...\" }`) for a cutover. Each job is then
+refused as it starts, and the jobs that run go on to their ends.
 
 [controllers.<name>] is a controller of the person's, which deploy/aws or
 deploy/containerd makes. <name> is its name, as its settings' [deployment] name

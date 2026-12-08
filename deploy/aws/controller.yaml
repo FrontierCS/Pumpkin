@@ -76,8 +76,10 @@ runcmd:
     echo '${aws_cli_sha256}  awscli.zip' | sha256sum --check --strict
     unzip -q awscli.zip
     ./aws/install
-    /usr/local/lib/pumpkin-controller/install.sh release '${pumpkin_release}' pumpkin
-    pumpkin/bin/pumpkin-admin install ec2 --settings ${settings_arn}
+    release_pin='${pumpkin_release}'
+    release_dir="/opt/pumpkin/releases/$${release_pin%% *}"
+    /usr/local/lib/pumpkin-controller/install.sh release "$release_pin" "$release_dir"
+    "$release_dir/bin/pumpkin-admin" install ec2 --settings ${settings_arn}
     curl --fail --silent --show-error --location --proto '=https' --output uv.tar.gz \
         https://github.com/astral-sh/uv/releases/download/${uv_version}/uv-x86_64-unknown-linux-gnu.tar.gz
     echo '${uv_sha256}  uv.tar.gz' | sha256sum --check --strict

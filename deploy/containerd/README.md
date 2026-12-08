@@ -62,9 +62,9 @@ Removing a line from `conf/members` revokes new connections within a minute. If 
 
 ## Upgrade
 
-1. Set `draining = true` at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
+1. Set `drain = {}` (or `drain = { reason = "upgrading host" }`) at the top level of `conf/settings.toml` (immediately after `envelope`). New jobs are refused while active ones finish; check progress with `./pumpkin ls --controller lab`.
 2. Once idle, check out the new tag, update `PUMPKIN_RELEASE` in `.env`, and rebuild without cache so Ubuntu security updates are pulled in: `nerdctl compose build --no-cache && nerdctl compose up --detach`. (Replacing the container loses any active job; boot reaps its sandboxes.)
-3. After `./pumpkin ls --controller lab` reaches the new controller, set `draining = false`.
+3. After `./pumpkin ls --controller lab` reaches the new controller, remove `drain`.
 
 To pick up Ubuntu security updates between releases, repeat these steps on the current tag.
 

@@ -68,12 +68,15 @@ resource "aws_ssm_parameter" "settings" {
   tier = "Advanced"
   value = join("\n", concat(
     ["envelope = \"2.0\""],
-    var.draining ? ["draining = true"] : [],
+    var.drain != null ? [
+      var.drain.reason != null ? "drain = { reason = ${jsonencode(var.drain.reason)} }" : "drain = {}"
+    ] : [],
     [
       "",
       "[deployment]",
       "name = ${jsonencode(var.name)}",
       "members = ${jsonencode(aws_ssm_parameter.members.arn)}",
+      "release = ${jsonencode(var.pumpkin_release)}",
     ],
     [for role in aws_iam_role.modal_pull : "modal_pull_role = ${jsonencode(role.arn)}"],
     [
@@ -106,11 +109,6 @@ resource "aws_ssm_parameter" "members" {
 # Ubuntu 24.04, as current when the controller is made. install.sh adds BuildKit and the packages that jobs run.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
-}
-
-# `replace_triggered_by` takes only resources, so this carries the release.
-resource "terraform_data" "pumpkin_release" {
-  input = var.pumpkin_release
 }
 
 # Rationale for controller.yaml's bootcmd (kept here to stay under EC2's 16 KiB user-data limit):
@@ -177,11 +175,10 @@ resource "aws_instance" "controller" {
   # `pumpkin` finds the controller by this tag.
   tags = { Name = "${local.prefix}-controller", "pumpkin:controller" = var.name }
 
-  # User data runs only at first boot, so a new release replaces the controller.
+  # User data runs only at first boot; routine release updates sync in place from settings.
   lifecycle {
     # A stopped instance reads as having no public address, which would otherwise replace it.
-    ignore_changes       = [ami, user_data, associate_public_ip_address]
-    replace_triggered_by = [terraform_data.pumpkin_release]
+    ignore_changes = [ami, user_data, associate_public_ip_address]
     # EC2 takes 16 KiB of user data before base64 (at most 21,844 base64 characters), and refuses
     # the launch only after the old instance is gone.
     precondition {

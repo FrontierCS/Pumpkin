@@ -7,6 +7,7 @@
 // https://github.com/k3s-io/k3s/blob/647ad6706757349803c34d1e33bc3e7384c68544/install.sh#L1027-L1033
 // https://github.com/kubernetes/kubernetes/blob/8db047b9682a763d9110f321919afdd6e522fe72/cmd/kubeadm/app/constants/constants.go#L303-L308
 
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -54,6 +55,28 @@ impl Target {
             Self::Ec2 { settings } => Source::Parameter(settings.clone()),
             Self::Containerd { settings } => Source::File(settings.clone()),
         }
+    }
+
+    /// Whether the controller syncs its release in place from its settings.
+    pub(super) const fn syncs_release(&self) -> bool {
+        match self {
+            Self::Ec2 { .. } => true,
+            Self::Containerd { .. } => false,
+        }
+    }
+
+    /// CLI arguments that re-invoke `pumpkin-admin` to converge this target.
+    pub(super) fn install_args(&self) -> [OsString; 4] {
+        let (kind, settings) = match self {
+            Self::Ec2 { settings } => ("ec2", OsString::from(settings.as_str())),
+            Self::Containerd { settings } => ("containerd", settings.as_os_str().to_owned()),
+        };
+        [
+            OsString::from("install"),
+            OsString::from(kind),
+            OsString::from("--settings"),
+            settings,
+        ]
     }
 
     /// Whether the controller stops once idle.
@@ -118,23 +141,29 @@ struct HostFile {
 
 /// The controller's target, as the host file names it.
 pub(crate) fn target() -> Result<Target, String> {
+    target_if_present()?.ok_or_else(|| {
+        format!(
+            "{FILE} is missing, and it names the controller's settings: the controller's admin \
+             writes it with `sudo pumpkin-admin install`"
+        )
+    })
+}
+
+/// Reads the controller's target if the host file exists, returning `None` when it is absent.
+pub(crate) fn target_if_present() -> Result<Option<Target>, String> {
     let path = Path::new(FILE);
     let again = "the controller's admin writes it again with `sudo pumpkin-admin install`";
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{} is missing, and it names the controller's settings: the controller's admin \
-                 writes it with `sudo pumpkin-admin install`",
-                path.display()
-            ));
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context(path.display()),
     };
     let refused = |error: String| format!("{} is refused: {error}: {again}", path.display());
     let HostFile { target, settings } = toml::from_str(&text)
         .map_err(|error: toml::de::Error| refused(error.to_string().trim_end().to_owned()))?;
-    Target::new(target.unwrap_or(Kind::Ec2), settings).map_err(refused)
+    Target::new(target.unwrap_or(Kind::Ec2), settings)
+        .map(Some)
+        .map_err(refused)
 }
 
 /// Writes the host file to name `target`, as [`super::wrote`] does. Returns true if it wrote.

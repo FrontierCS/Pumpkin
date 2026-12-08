@@ -289,8 +289,8 @@ pub struct ProfileRole {
 pub enum Bound {
     /// 10 min after it starts (`CALL_TIMEOUT`).
     Call,
-    /// At a create's deadline, `provider::Create::by`, as this deadline.
-    Create(Deadline),
+    /// At a caller-provided deadline.
+    By(Deadline),
 }
 
 /// The `aws` command line, AWS CLI v2, found on `PATH`, run in one region, given only the
@@ -304,7 +304,12 @@ pub struct Cli {
 impl Cli {
     /// The command line, run in `region`, with the version `aws --version` printed.
     pub fn connect(region: Region) -> Result<Self, String> {
-        let how = bounded(Bound::Call).named("aws --version");
+        Self::connect_bounded(region, Bound::Call)
+    }
+
+    /// As [`connect`](Self::connect), killing `aws --version` at `bound`.
+    pub fn connect_bounded(region: Region, bound: Bound) -> Result<Self, String> {
+        let how = bounded(bound).named("aws --version");
         let output = process::run(aws().arg("--version"), how).map_err(|failure| {
             match failure {
                 // Version 1, which some package managers install, takes none of the options that
@@ -411,7 +416,7 @@ fn aws() -> Command {
 fn bounded(bound: Bound) -> Run<'static> {
     let bound = match bound {
         Bound::Call => process::Bound::Within(CALL_TIMEOUT),
-        Bound::Create(by) => process::Bound::By(by),
+        Bound::By(by) => process::Bound::By(by),
     };
     Run::new(bound, Echo::Silent)
 }

@@ -17,7 +17,7 @@ use super::{
     probed, task_repository,
 };
 use crate::repo::STEP_TIMEOUT;
-use crate::{BUILD_TIMEOUT, MUSL, Result, ran, root, step, target_dir};
+use crate::{BUILD_TIMEOUT, Result, ran, root, step, target_dir};
 
 /// Names the project after the checkout directory so cleanup can target that checkout's resources.
 // As Compose names a project after its directory, kept to the characters a project's name takes:
@@ -195,7 +195,7 @@ fn made(compose: &Compose, scratch: &Path) -> Result<()> {
         fs::set_permissions(conf.join(file), Permissions::from_mode(0o644))?;
     }
     let install = scratch.join("install");
-    crate::build(Some(install.clone()), MUSL)?;
+    crate::build(Some(install.clone()), install::TARGET_TRIPLE)?;
     let controller = compose.dir.with_file_name("controller");
     let mut build = process::command("nerdctl", Environment::Inherited);
     build

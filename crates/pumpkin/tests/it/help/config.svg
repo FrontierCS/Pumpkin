@@ -420,11 +420,11 @@
 </tspan>
     <tspan x="10px" y="3628px"><tspan>modal. The settings name `envelope`, the version of the envelope that wrote</tspan>
 </tspan>
-    <tspan x="10px" y="3646px"><tspan>them. deploy/aws's README says which versions a job takes. The admin sets</tspan>
+    <tspan x="10px" y="3646px"><tspan>them. deploy/aws's README says which versions a job takes. The admin sets `drain</tspan>
 </tspan>
-    <tspan x="10px" y="3664px"><tspan>`draining = true` for a cutover. Each job is then refused as it starts, and the</tspan>
+    <tspan x="10px" y="3664px"><tspan>= {}` (or `drain = { reason = "..." }`) for a cutover. Each job is then refused</tspan>
 </tspan>
-    <tspan x="10px" y="3682px"><tspan>jobs that run go on to their ends.</tspan>
+    <tspan x="10px" y="3682px"><tspan>as it starts, and the jobs that run go on to their ends.</tspan>
 </tspan>
     <tspan x="10px" y="3700px">
 </tspan>

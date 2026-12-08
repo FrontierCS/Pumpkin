@@ -35,8 +35,6 @@ mod wait;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-const MUSL: &str = "x86_64-unknown-linux-musl";
-
 fn main() -> ExitCode {
     match try_main() {
         Ok(()) => ExitCode::SUCCESS,
@@ -76,7 +74,10 @@ fn try_main() -> Result<()> {
             println!("{}", sandboxd()?.display());
             Ok(())
         }
-        XtaskCmd::Build(args) => build(args.root, args.target.as_deref().unwrap_or(MUSL)),
+        XtaskCmd::Build(args) => build(
+            args.root,
+            args.target.as_deref().unwrap_or(install::TARGET_TRIPLE),
+        ),
         XtaskCmd::Release(args) => release::run(&args.tag, args.publish, args.reproduce),
         XtaskCmd::InstallTools(_) => {
             tools::install()?;
@@ -189,14 +190,14 @@ fn tests_pumpkin(output: Output) -> Result<PathBuf> {
 }
 
 fn sandboxd() -> Result<PathBuf> {
-    release_binary("ec2-boot", MUSL)?;
-    release_binary("sandboxd", MUSL)
+    release_binary("ec2-boot", install::TARGET_TRIPLE)?;
+    release_binary("sandboxd", install::TARGET_TRIPLE)
 }
 
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
     let mut build = cargo(&["build", "--release", "--locked", "--package", package]);
     build.args(["--target", target]);
-    if target == MUSL {
+    if target == install::TARGET_TRIPLE {
         tools::musl_build(&mut build)?;
     }
     let artifacts = executables(build)?;

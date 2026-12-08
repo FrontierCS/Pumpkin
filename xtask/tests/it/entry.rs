@@ -14,7 +14,6 @@ use stdx::process::{self, Environment};
 use test_support::TestDir;
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../dist/pumpkin");
-const RELEASES: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";
 const COMMIT: &str = "1234567890123456789012345678901234567890";
 const WRONG_COMMIT: &str = "1234567890123456789012345678901234567891";
 const WRONG_SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -92,7 +91,7 @@ impl<'a> Fixture<'a> {
         } else {
             launcher
                 .replace(
-                    RELEASES,
+                    install::RELEASES_BASE_URL,
                     &format!("file://{}/releases/download", scratch.display()),
                 )
                 .replace("'=https'", "'=file'")

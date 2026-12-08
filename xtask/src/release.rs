@@ -11,7 +11,7 @@ use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{MUSL, Result, build, ran, read, root, step, tools};
+use crate::{Result, build, ran, read, root, step, tools};
 
 struct Release<'a> {
     tag: &'a str,
@@ -55,7 +55,7 @@ pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
     let release = Release {
         tag,
         commit,
-        archive: format!("pumpkin-{tag}-{MUSL}.tar.xz"),
+        archive: format!("pumpkin-{tag}-{}.tar.xz", install::TARGET_TRIPLE),
         launcher,
     };
 
@@ -117,7 +117,7 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let archive = &release.archive;
     let commit = &release.commit;
     let dist = dir.join("dist");
-    build(Some(dist.clone()), MUSL)?;
+    build(Some(dist.clone()), install::TARGET_TRIPLE)?;
     write(&dist.join("commit"), format!("{commit}\n"))?;
     let license = root().join("dist/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))

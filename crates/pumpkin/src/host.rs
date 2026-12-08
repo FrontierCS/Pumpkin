@@ -1,26 +1,29 @@
 //! Controller host installation (`pumpkin-admin install`).
 //!
-//! Converges as root: creates the lingering controller user, installs [`ADMIN`], writes the host
-//! file ([`mod@file`]), systemd units (boot reap, member key sync, and EC2 idle stop), and `sshd`
-//! drop-ins. Writes files only when changed and reloads only affected units.
+//! Converges the controller user, host binaries, host file ([`mod@file`]), systemd units, and
+//! `sshd` drop-ins as root, writing files only when changed and reloading only affected units.
 
+mod active;
 mod boot;
 mod file;
 mod gateway_ports;
 mod idle;
 mod members;
+mod release;
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use std::{fs, io};
 
+pub(crate) use active::active;
 pub(crate) use boot::boot_all;
-pub(crate) use file::{Kind, Target, target};
+pub(crate) use file::{Kind, Target, target, target_if_present};
 use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
 pub(crate) use members::members;
+pub(crate) use release::{ReleasePin, release};
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
@@ -44,6 +47,7 @@ const IDLE_TIMER: &str = "pumpkin-idle.timer";
 
 const MEMBERS_TIMER: &str = "pumpkin-members.timer";
 
+const RELEASE_TIMER: &str = "pumpkin-release.timer";
 const UNITS: [(&str, &str); 3] = [
     (BOOT_UNIT, include_str!("host/pumpkin-boot.service")),
     (
@@ -61,6 +65,13 @@ const IDLE_UNITS: [(&str, &str); 2] = [
     (IDLE_TIMER, include_str!("host/pumpkin-idle.timer")),
 ];
 
+const RELEASE_UNITS: [(&str, &str); 2] = [
+    (
+        "pumpkin-release.service",
+        include_str!("host/pumpkin-release.service"),
+    ),
+    (RELEASE_TIMER, include_str!("host/pumpkin-release.timer")),
+];
 const ENABLED: [&str; 2] = [BOOT_UNIT, MEMBERS_TIMER];
 
 const STARTED: [&str; 1] = [MEMBERS_TIMER];
@@ -97,13 +108,24 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
     file::write(target)?;
     user()?;
     let exe = crate::workspace::exe("expected the `pumpkin-admin` to install")?;
-    let bytes = fs::read(&exe).context(exe.display())?;
-    wrote(Path::new(ADMIN), &bytes, 0o755)?;
-    let units: Vec<(&str, &str)> = if target.idles() {
-        [&UNITS[..], &IDLE_UNITS[..]].concat()
-    } else {
-        UNITS.to_vec()
-    };
+    if !release::try_install_links(&exe)? {
+        let bytes = fs::read(&exe).context(exe.display())?;
+        wrote(Path::new(ADMIN), &bytes, 0o755)?;
+    }
+    install_units(target)?;
+    install_sshd()?;
+    release::mark_converged(&exe)?;
+    Ok(Exit::Success)
+}
+
+fn install_units(target: &Target) -> Result<(), String> {
+    let mut units = UNITS.to_vec();
+    if target.idles() {
+        units.extend_from_slice(&IDLE_UNITS);
+    }
+    if target.syncs_release() {
+        units.extend_from_slice(&RELEASE_UNITS);
+    }
     let mut changed = false;
     for &(file, text) in &units {
         changed |= wrote(
@@ -113,10 +135,22 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
         )?;
     }
     let names: Vec<&str> = units.iter().map(|&(unit, _)| unit).collect();
-    let idle = target.idles().then_some(IDLE_TIMER);
-    let enabled: Vec<&str> = ENABLED.into_iter().chain(idle).collect();
-    let started: Vec<&str> = STARTED.into_iter().chain(idle).collect();
-    self::units(&names, changed, &enabled, &started)?;
+    let extra = [
+        target.idles().then_some(IDLE_TIMER),
+        target.syncs_release().then_some(RELEASE_TIMER),
+    ];
+    let enabled: Vec<&str> = ENABLED
+        .into_iter()
+        .chain(extra.into_iter().flatten())
+        .collect();
+    let started: Vec<&str> = STARTED
+        .into_iter()
+        .chain(extra.into_iter().flatten())
+        .collect();
+    self::units(&names, changed, &enabled, &started)
+}
+
+fn install_sshd() -> Result<(), String> {
     let mut written = Vec::new();
     for (file, text) in SSHD {
         let path = Path::new(SSHD_DIR).join(file);
@@ -130,7 +164,7 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
         }
     }
     if written.is_empty() {
-        return Ok(Exit::Success);
+        return Ok(());
     }
     // `ssh.service` validates config before reload; restore previous drop-ins if reload fails.
     if let Err(error) = systemctl(&["try-reload-or-restart", "ssh.service"]) {
@@ -145,7 +179,7 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
              put back the ones it replaced"
         ));
     }
-    Ok(Exit::Success)
+    Ok(())
 }
 
 const PORT_RANGE: &str = "/proc/sys/net/ipv4/ip_local_port_range";
@@ -198,8 +232,43 @@ fn searchable(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Parsed `passwd(5)` entry for the controller's `USER`.
+pub(super) struct UserPasswd {
+    pub(super) uid: u32,
+    pub(super) gid: u32,
+    pub(super) home: PathBuf,
+    pub(super) shell: String,
+}
+
+/// Looks up `USER` in `passwd`, returning `None` if the user does not exist yet.
+pub(super) fn user_passwd() -> Result<Option<UserPasswd>, String> {
+    let Some(entry) = getent("passwd", USER)? else {
+        return Ok(None);
+    };
+    // name:password:UID:GID:GECOS:home:shell, as passwd(5) says.
+    let fields: Vec<&str> = entry.trim_end().split(':').collect();
+    let parsed = match fields[..] {
+        [_, _, uid, gid, _, home, shell] => (uid.parse::<u32>().ok())
+            .zip(gid.parse::<u32>().ok())
+            .map(|(uid, gid)| UserPasswd {
+                uid,
+                gid,
+                home: PathBuf::from(home),
+                shell: shell.to_owned(),
+            }),
+        _ => None,
+    };
+    let Some(passwd) = parsed else {
+        return Err(format!(
+            "`getent passwd {USER}` gives `{}`: expected an entry of passwd(5), 7 fields with a \
+             numeric UID and GID",
+            entry.trim_end().escape_debug()
+        ));
+    };
+    Ok(Some(passwd))
+}
 fn user() -> Result<(), String> {
-    let added = getent("passwd", USER)?.is_none();
+    let added = user_passwd()?.is_none();
     if added {
         let uid = format!("--uid={UID}");
         let shell = format!("--shell={SHELL}");
@@ -212,20 +281,15 @@ fn user() -> Result<(), String> {
         ran("useradd", &args)?;
         say(format_args!("added the user {USER}"));
     }
-    let entry = getent("passwd", USER)?.unwrap_or_default();
-    // name:password:UID:GID:GECOS:home:shell, as passwd(5) says.
-    let fields: Vec<&str> = entry.trim_end().split(':').collect();
-    let parsed = match fields[..] {
-        [_, _, uid, gid, _, home, shell] => (uid.parse::<u32>().ok())
-            .zip(gid.parse::<u32>().ok())
-            .map(|(uid, gid)| (uid, gid, home, shell)),
-        _ => None,
-    };
-    let Some((uid, gid, home, shell)) = parsed else {
+    let Some(UserPasswd {
+        uid,
+        gid,
+        home,
+        shell,
+    }) = user_passwd()?
+    else {
         return Err(format!(
-            "`getent passwd {USER}` gives `{}`: expected an entry of passwd(5), 7 fields with a \
-             numeric UID and GID",
-            entry.trim_end().escape_debug()
+            "`getent passwd {USER}` found no entry after useradd"
         ));
     };
     if !added && shell != SHELL {
@@ -233,9 +297,8 @@ fn user() -> Result<(), String> {
         say(format_args!("made {SHELL} the shell of {USER}"));
     }
     // `useradd` leaves an existing home mount point owned by root.
-    let home = Path::new(home);
-    if fs::metadata(home).context(home.display())?.uid() != uid {
-        chown(home, Some(uid), Some(gid)).context(home.display())?;
+    if fs::metadata(&home).context(home.display())?.uid() != uid {
+        chown(&home, Some(uid), Some(gid)).context(home.display())?;
         say(format_args!("gave {} to {USER}", home.display()));
     }
     ensure_engine_scratch(uid, gid)?;

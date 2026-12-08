@@ -65,6 +65,7 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
         name,
         members,
         modal_pull_role,
+        release: _,
     }) = deployment
     {
         if let Some(role) = modal_pull_role {
@@ -220,13 +221,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
     let deployment = job::deployment(&mut tables.clone(), NAMED).map(|(_, deployment)| deployment);
     // A drain is the admin's own, and each job that it refuses says so.
     let taken = deployment.and_then(|deployment| Ok((deployment, job::take(&mut tables, NAMED)?)));
-    let (
-        deployment,
-        Taken {
-            version,
-            draining: _,
-        },
-    ) = match taken {
+    let (deployment, Taken { version, drain: _ }) = match taken {
         Ok(taken) => taken,
         Err(error) => {
             problem(error);

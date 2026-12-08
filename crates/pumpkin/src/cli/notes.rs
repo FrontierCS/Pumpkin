@@ -389,6 +389,25 @@ pub(super) const ADMIN: &[Notes] = &[
         more: "",
     },
     Notes {
+        command: &["active"],
+        examples: &[
+            Example {
+                before: "sudo ",
+                line: "pumpkin-admin active",
+                after: "",
+                about: "List active jobs on the controller",
+            },
+            Example {
+                before: "sudo ",
+                line: "pumpkin-admin active --wait",
+                after: "",
+                about: "Wait until no active jobs remain",
+            },
+        ],
+        statuses: &[],
+        more: "",
+    },
+    Notes {
         command: &["check-members"],
         examples: &[Example {
             line: "pumpkin-admin check-members members",

@@ -30,6 +30,7 @@ pub(super) fn copy(settings: &Source) -> Result<(), String> {
         name,
         members,
         modal_pull_role: _,
+        release: _,
     } = deployment(settings)?;
     let list = members.read(&HOST.members)?;
     let keys = Members::parse(&list).map_err(|why| {

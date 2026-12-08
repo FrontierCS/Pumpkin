@@ -1,0 +1,8 @@
+[Unit]
+Description=Sync the Pumpkin controller's release from the pin that its settings name
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@ADMIN@ release

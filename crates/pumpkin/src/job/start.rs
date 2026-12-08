@@ -17,11 +17,12 @@ use super::{JOBS, OWN, SENT_CONFIG, SENT_MODAL, TREES};
 use crate::link::{self, JobStart, StartAnswer};
 use crate::{manifest, workspace};
 
+mod preflight;
+
+use preflight::STARTED;
+
 // The bound on asking systemd to start a job.
 const START_TIMEOUT: Duration = Duration::from_mins(10);
-
-// In the job's persistent directory once systemd has confirmed the start.
-const STARTED: &str = "started";
 
 /// Starts the job of `start`, with the credentials in `body`, as `member`'s.
 pub(crate) fn start(
@@ -33,6 +34,16 @@ pub(crate) fn start(
     let id = RunTag::try_from(start.id.clone())?;
     let name = super::unit_name(&id);
     let id = id.as_str();
+    let dir = home.join(JOBS).join(id);
+    let keys_match = start.key_bytes.len() == start.sent.upstreams.key_files().len();
+    if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
+        return Ok(StartAnswer::AlreadyStarted);
+    }
+    if let Some(status) = super::drain_status(&crate::iam::JOB.settings)
+        && let Some(drain) = status.drain
+    {
+        return Err(super::drained(&status.named, &drain));
+    }
     let jobs = super::jobs()?;
     DirBuilder::new()
         .recursive(true)
@@ -41,10 +52,9 @@ pub(crate) fn start(
         .context(jobs.display())?;
     let lock = File::open(&jobs).context(jobs.display())?;
     lock.lock().context(jobs.display())?;
-    let dir = home.join(JOBS).join(id);
     if dir.try_exists().context(dir.display())? {
         // The job itself makes OWN, including one whose start wasn't recorded.
-        if dir.join(STARTED).is_file() || dir.join(OWN).is_symlink() {
+        if preflight::already_started(&dir) {
             return Ok(StartAnswer::AlreadyStarted);
         }
         return Ok(unconfirmed(
@@ -52,12 +62,6 @@ pub(crate) fn start(
             &jobs.join(id),
             "a previous start reserved this job id",
         ));
-    }
-    if Path::new(&start.repo).file_name() != Some(start.repo.as_ref()) {
-        return Err("a job's repository name must be a single directory name".to_owned());
-    }
-    if start.key_bytes.len() != start.sent.upstreams.key_files().len() {
-        return Err("the job must send one key for each upstream in its configuration".to_owned());
     }
     manifest::store::required(&home.join(super::STORE), &start.tree)?;
     let pumpkin = installed(home, &start.install)?;

@@ -124,6 +124,11 @@ fn admin_check_members_help() {
 }
 
 #[test]
+fn admin_active_help() {
+    admin(&["active", "--help"], "help/admin_active.svg");
+}
+
+#[test]
 fn config_topic() {
     check(&["help", "config"], "help/config.svg");
 }

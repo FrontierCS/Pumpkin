@@ -5,10 +5,12 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use aws::iam::Call;
 use aws::{Bound, Cli, ParameterArn};
 use serde::Deserialize;
+use stdx::Deadline;
 
 /// The most bytes of a file that the controller reads: SSM's bound of an advanced parameter's
 /// value, which holds the same document on EC2.
@@ -54,10 +56,23 @@ impl fmt::Display for Source {
 impl Source {
     /// The document's text. A parameter is read as `call` declares.
     pub(crate) fn read(&self, call: &'static Call) -> Result<String, String> {
+        self.read_bounded(call, Bound::Call)
+    }
+
+    /// The document's text, bounding any SSM calls to `timeout`.
+    pub(crate) fn read_within(
+        &self,
+        call: &'static Call,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        self.read_bounded(call, Bound::By(Deadline::after(timeout)))
+    }
+
+    fn read_bounded(&self, call: &'static Call, bound: Bound) -> Result<String, String> {
         match self {
             Self::Parameter(arn) => {
-                let cli = Cli::connect(arn.region().clone())?;
-                parameter_value(&cli, call, arn.as_str())
+                let cli = Cli::connect_bounded(arn.region().clone(), bound)?;
+                parameter_value_bounded(&cli, call, arn.as_str(), bound)
             }
             Self::File(path) => {
                 let read = |error| format!("{}: {error}", path.display());
@@ -97,6 +112,15 @@ pub(crate) fn parameter_value(
     call: &'static Call,
     name: &str,
 ) -> Result<String, String> {
-    let got: GotParameter = cli.json(call, &["--name", name], Bound::Call)?;
+    parameter_value_bounded(cli, call, name, Bound::Call)
+}
+
+fn parameter_value_bounded(
+    cli: &Cli,
+    call: &'static Call,
+    name: &str,
+    bound: Bound,
+) -> Result<String, String> {
+    let got: GotParameter = cli.json(call, &["--name", name], bound)?;
     Ok(got.parameter.value)
 }

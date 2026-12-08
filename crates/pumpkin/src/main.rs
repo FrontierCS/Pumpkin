@@ -100,6 +100,8 @@ fn main() -> Exit {
         Ok(cli::Command::Install(target)) => host::install(&target),
         Ok(cli::Command::CheckDeployment(settings)) => deployment::check(&settings),
         Ok(cli::Command::Members) => host::members(),
+        Ok(cli::Command::Release) => host::release(),
+        Ok(cli::Command::Active { wait }) => host::active(wait),
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
         Ok(cli::Command::BootAll) => host::boot_all(),
         Ok(cli::Command::Idle) => host::idle(),

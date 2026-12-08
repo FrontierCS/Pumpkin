@@ -31,7 +31,8 @@ use crate::cli::Exit;
 use crate::job::JOBS;
 use crate::link::copy::CopiedRequest;
 use crate::link::{
-    self, Ask, Health, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest, Listed, Owner,
+    self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
+    Listed, Owner,
 };
 use crate::manifest::store::{Missing, PutAnswer};
 use crate::progress::{self, Entry, Listing, Row, Unlisted};
@@ -286,10 +287,14 @@ pub(crate) fn up_seconds() -> Result<u64, String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
+    let drain = crate::job::drain_status(&crate::iam::JOB.settings)
+        .and_then(|status| status.drain)
+        .map(HealthDrain::from);
     Ok(Health {
         up_seconds,
         disks,
         boot: crate::job::boot_state(home),
+        drain,
     })
 }
 
