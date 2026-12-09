@@ -360,13 +360,6 @@ private = "127.0.0.1:0"
 "#
     );
     scratch.write("pumpkin.toml", &config);
-    let fake_aws = r#"#!/bin/sh
-case "$1" in
-    --version) printf 'aws-cli/2.15.0 Python/3.11.0 Linux/6.0\n' ;;
-    *) printf '{"Account":"123456789012","Arn":"arn:aws:iam::123456789012:root"}\n' ;;
-esac
-"#;
-    scratch.write_executable("bin/aws", fake_aws.as_bytes());
     let child_pid = scratch.0.join("build-child.pid");
     let grandchild_pid = scratch.0.join("build-grandchild.pid");
     let fake_buildctl = format!(
@@ -397,6 +390,10 @@ esac
 #[test]
 fn signal_to_run_during_build_terminates_build_process_group() {
     let registry_addr = start_stub_registry();
+    let sts_stub = super::StubAws::start(
+        "200 OK",
+        r#"<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Account>123456789012</Account><Arn>arn:aws:iam::123456789012:root</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>"#,
+    );
     for (sig_name, expect_clean_exit) in [("INT", true), ("TERM", true), ("KILL", false)] {
         let scratch = Scratch::new();
         let (child_pid_file, grandchild_pid_file, ca_pem) =
@@ -416,7 +413,10 @@ fn signal_to_run_during_build_terminates_build_process_group() {
             "pumpkin.toml",
         ]);
         cmd.env("PATH", std::env::join_paths(path).unwrap())
-            .env("SSL_CERT_FILE", &ca_pem);
+            .env("SSL_CERT_FILE", &ca_pem)
+            .env("AWS_ENDPOINT_URL", sts_stub.endpoint())
+            .env("AWS_ACCESS_KEY_ID", super::STUB_AWS_KEY_ID)
+            .env("AWS_SECRET_ACCESS_KEY", super::STUB_AWS_SECRET);
         let child = stdx::process::spawn(
             &mut cmd,
             std::process::Stdio::null(),

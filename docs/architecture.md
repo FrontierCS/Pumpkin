@@ -58,7 +58,7 @@ A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `
 
 A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sweep` touches only sandboxes with the given `RunTag`, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record.
 
-No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
+No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Client` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
 
 ### `providers/containerd`, `providers/ec2`, `providers/modal`
 
@@ -92,7 +92,7 @@ A sandbox is known by how it meets the gateway. It dials a private socket, prese
 
 No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
 
-Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and `aws` and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
+Pumpkin puts no secret in a child's arguments, which other processes can read. The driver reads model provider keys from files, and the AWS credential fallback and the Modal helper get only paths to their configuration. The client sends a controller job's keys and Modal configuration over SSH standard input. Pumpkin puts only one kind of secret in a child's environment: the session secrets `sandboxd` takes before any command.
 
 ### Deadlines and spending bounds
 

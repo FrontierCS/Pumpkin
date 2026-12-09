@@ -1,21 +1,20 @@
 use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
 use std::time::Duration;
-use std::{fmt, process, thread};
+use std::{fmt, thread};
 
 use aws::Bound;
+use aws::ec2::{Filter, Instance, InstanceState, RunInstances, Tag, TagSpecification};
+use aws::scheduler::{CreateSchedule, DeleteOutcome};
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
 use provider::{
     Admits, Console, Create, Created, Listed, Role, RunTag, SandboxId, Sweep, Undeleted, UnixTime,
 };
+use ring::rand::{SecureRandom as _, SystemRandom};
 use schema::ir::Name;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use stdx::{Context as _, Deadline};
 
 use crate::iam::CALLS;
@@ -26,13 +25,20 @@ pub(crate) const RUN_TAG: &str = "pumpkin:run";
 
 const ROLE_TAG: &str = "pumpkin:role";
 
-// EC2 describe is eventually consistent after `run-instances`.
-const LISTED_TIMEOUT: Duration = Duration::from_secs(200);
+// EC2 limits `Filter` value lists to 200 entries; chunk both describe and terminate at 200.
+const EC2_BATCH_LIMIT: usize = 200;
+
+// EC2 describe is eventually consistent after `RunInstances`.
+pub(crate) const LISTED_TIMEOUT: Duration = Duration::from_secs(200);
 
 // Upper bound for guest shutdown plus ENI/EBS teardown.
-const TERMINATED_TIMEOUT: Duration = Duration::from_mins(10);
+pub(crate) const TERMINATED_TIMEOUT: Duration = Duration::from_mins(10);
 
-const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
+pub(crate) const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
+
+const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(30);
+
+const TERMINATE_FALLBACK_TIMEOUT: Duration = Duration::from_mins(10);
 
 impl Ec2<'_> {
     /// Launches an instance, sets its hard-end timer, and waits until EC2 lists it.
@@ -88,10 +94,15 @@ impl Ec2<'_> {
         };
         let by = Deadline::at_unix(by.since_epoch());
         let user_data = user_data(&start)?;
-        let tags = tag_specifications(run, name, role_name);
-        let id = self.launch(class, run, name, &tags, &user_data, by)?;
-        self.set_timer(run, &id, hard_end, by)?;
-        self.listed(run, &id, by)?;
+        let id = self.launch(class, run, name, role_name, &user_data, by)?;
+        if let Err(why) = self.set_timer(run, &id, hard_end, by) {
+            return Err(self.rollback_instance(&id, why));
+        }
+        if let Err(why) = self.listed(run, &id, by) {
+            // Never disarm an already-created hard-end timer during rollback;
+            // `ActionAfterCompletion` and `Sweep::delete` clean it up once terminated.
+            return Err(self.rollback_instance(&id, why));
+        }
         let admits = self.documents.clone().admits(id.0.clone());
         let created = Created {
             id: SandboxId::from(id.0),
@@ -100,48 +111,57 @@ impl Ec2<'_> {
         Ok((created, admits))
     }
 
+    fn rollback_instance(&self, id: &InstanceId, mut why: String) -> String {
+        // Never treat `InvalidInstanceID.NotFound` as success right after `RunInstances`, because
+        // EC2 is eventually consistent and the newly launched instance may still be booting.
+        if let Err(rb_err) = self
+            .reached
+            .terminate_one(id, Bound::By(Deadline::after(ROLLBACK_TIMEOUT)))
+        {
+            let _ = write!(why, "; rolling back instance {id} also failed: {rb_err}");
+        }
+        why
+    }
+
     fn launch(
         &self,
         class: &InstanceClass,
         run: &RunTag,
         name: &Name,
-        tags: &str,
+        role: &Name,
         user_data: &str,
         by: Deadline,
     ) -> Result<InstanceId, String> {
-        // Pass user data via file to stay under OS argv limits; `+` never appears in run or name.
-        let file = self.dir.join(format!(
-            "pumpkin-user-data-{}-{}+{name}",
-            process::id(),
-            run.as_str()
-        ));
-        let uri = format!("file://{}", file.display());
-        let launch_template = format!(
-            "LaunchTemplateId={},Version={}",
-            class.template.0, class.version
-        );
-        let args = [
-            "--launch-template",
-            &launch_template,
-            // Poweroff from `ec2-boot` must terminate (not stop) the instance.
-            "--instance-initiated-shutdown-behavior",
-            "terminate",
-            // IMDSv2 with hop limit 1 blocks containers behind the veth/bridge from IMDS.
-            "--metadata-options",
-            "HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1",
-            "--tag-specifications",
-            tags,
-            "--user-data",
-            &uri,
+        let client_token = random_client_token()?;
+        let named = format!("{}.{name}", run.as_str());
+        let tags = [
+            (RUN_TAG, run.as_str()),
+            (ROLE_TAG, role.as_str()),
+            ("Name", named.as_str()),
         ];
-        let launched = write_private(&self.dir, &file, user_data).and_then(|()| {
-            (self.reached.cli).json::<Launched>(&CALLS.launch, &args, Bound::By(by))
-        });
-        let _ = fs::remove_file(&file);
-        let Launched {
-            instances: [LaunchedInstance { instance_id }],
-        } = launched?;
-        Ok(instance_id)
+        let tag_specifications = [
+            TagSpecification {
+                resource_type: "instance",
+                tags: &tags,
+            },
+            TagSpecification {
+                resource_type: "volume",
+                tags: &tags,
+            },
+        ];
+        let req = RunInstances {
+            launch_template_id: &class.template.0,
+            launch_template_version: class.version.get(),
+            user_data,
+            client_token: &client_token,
+            tag_specifications: &tag_specifications,
+        };
+        let id = self
+            .reached
+            .client
+            .ec2_run_instances(&CALLS.launch, &req, Bound::By(by))
+            .map_err(|error| error.to_string())?;
+        InstanceId::try_from(id)
     }
 
     fn set_timer(
@@ -151,6 +171,7 @@ impl Ec2<'_> {
         hard_end: HardEnd,
         by: Deadline,
     ) -> Result<(), String> {
+        let client_token = random_client_token()?;
         let (group, role_arn) = (&self.reached.group, &self.timer_role);
         let name = timer_name(run, id);
         let timer = Timestamp::UNIX_EPOCH.saturating_add(Duration::from_secs(hard_end.timer()));
@@ -158,42 +179,45 @@ impl Ec2<'_> {
             .unwrap_or(Timestamp::MAX)
             .strftime("at(%Y-%m-%dT%H:%M:%S)")
             .to_string();
-        let target = json!({
-            "Arn": format!("arn:{}:scheduler:::aws-sdk:ec2:terminateInstances", role_arn.partition()),
-            "RoleArn": role_arn.as_str(),
-            "Input": json!({ "InstanceIds": [id.0] }).to_string(),
-        });
-        let target = target.to_string();
-        let args = [
-            "--group-name",
-            &group.0,
-            "--name",
-            &name,
-            "--schedule-expression",
-            &at,
-            "--schedule-expression-timezone",
-            "UTC",
-            "--flexible-time-window",
-            "Mode=OFF",
-            // Self-delete after firing so orphaned schedules from lost runs clean themselves up.
-            "--action-after-completion",
-            "DELETE",
-            "--target",
-            &target,
-        ];
-        let made = (self.reached.cli)
-            .run(&CALLS.set_timer, &args, Bound::By(by))
-            .map(drop);
-        made.context(format_args!(
-            "making instance `{id}`'s timer, schedule `{}/{name}`, failed",
-            group.0
-        ))
+        let target_arn = format!(
+            "arn:{}:scheduler:::aws-sdk:ec2:terminateInstances",
+            role_arn.partition()
+        );
+        let target_input = json!({ "InstanceIds": [id.0] }).to_string();
+        let req = CreateSchedule {
+            group: &group.0,
+            name: &name,
+            schedule_expression: &at,
+            timezone: "UTC",
+            target_arn: &target_arn,
+            target_role_arn: role_arn.as_str(),
+            target_input: &target_input,
+            client_token: &client_token,
+        };
+        self.reached
+            .client
+            .scheduler_create_schedule(&CALLS.set_timer, &req, Bound::By(by))
+            .context(format_args!(
+                "making instance `{id}`'s timer, schedule `{}/{name}`, failed",
+                group.0
+            ))
     }
 
     // Wait until describe sees the instance so `Sweep::list` never mistakes a new launch for ended.
     fn listed(&self, run: &RunTag, id: &InstanceId, by: Deadline) -> Result<(), String> {
-        let listing = Deadline::after(LISTED_TIMEOUT);
-        let filters = [run_filter(run), ids_filter([id])];
+        let listing = Deadline::after(self.listed_timeout);
+        let run_values = [run.as_str()];
+        let id_values = [id.0.as_str()];
+        let filters = [
+            Filter {
+                name: "tag:pumpkin:run",
+                values: &run_values,
+            },
+            Filter {
+                name: "instance-id",
+                values: &id_values,
+            },
+        ];
         loop {
             if !(self.reached.described(&filters, Bound::By(by))?).is_empty() {
                 return Ok(());
@@ -203,11 +227,13 @@ impl Ec2<'_> {
                     "run `{}`'s list didn't find instance `{id}` within {} s of its launch: \
                      expected EC2 to list it by then",
                     run.as_str(),
-                    LISTED_TIMEOUT.as_secs()
+                    self.listed_timeout.as_secs()
                 ));
             };
             let before_by = by.remaining().unwrap_or(Duration::ZERO);
-            thread::sleep(left.min(before_by).min(DESCRIBE_EVERY));
+            if !self.reached.describe_every.is_zero() {
+                thread::sleep(left.min(before_by).min(self.reached.describe_every));
+            }
         }
     }
 
@@ -223,14 +249,20 @@ impl Ec2<'_> {
             return Err(not_ours());
         };
         // Describe by ID so recently terminated instances are still readable, then verify run tag.
-        let found = (self.reached).described(&[ids_filter([&id])], Bound::Call)?;
-        if !(found.iter()).any(|found| found.instance_id == id && found.is_of(run)) {
+        let id_values = [id.0.as_str()];
+        let filters = [Filter {
+            name: "instance-id",
+            values: &id_values,
+        }];
+        let found = self.reached.described(&filters, Bound::Call)?;
+        if !(found.iter()).any(|found| found.instance_id == id.0 && is_of(found, run)) {
             return Err(not_ours());
         }
-        let read = ["--instance-id", &id.0, "--latest"];
-        let ConsoleOutput { output } =
-            (self.reached.cli).json(&CALLS.console, &read, Bound::Call)?;
-        let output = output.unwrap_or_default();
+        let output = self
+            .reached
+            .client
+            .ec2_get_console_output(&CALLS.console, &id.0, Bound::Call)
+            .map_err(|error| error.to_string())?;
         let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
         Ok(Console { text })
     }
@@ -238,128 +270,232 @@ impl Ec2<'_> {
 
 impl Sweep for Reached {
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
-        let found = self.described(&[run_filter(run)], Bound::Call)?;
-        let listed = found.into_iter().filter_map(|found| {
-            let ListedInstance {
-                instance_id,
-                state: InstanceState { name },
-                tags: _,
-            } = found;
+        let run_values = [run.as_str()];
+        let filters = [Filter {
+            name: "tag:pumpkin:run",
+            values: &run_values,
+        }];
+        let found = self.described(&filters, Bound::Call)?;
+        let mut listed = Vec::with_capacity(found.len());
+        for instance in found {
+            let id = InstanceId::try_from(instance.instance_id)?;
             // `ec2-boot` runs once, so stopping or stopped instances never serve again.
-            let ended = match name {
-                State::Pending | State::Running => false,
-                State::ShuttingDown | State::Stopping | State::Stopped => true,
-                State::Terminated => return None,
+            let ended = match instance.state {
+                InstanceState::Pending | InstanceState::Running => false,
+                InstanceState::ShuttingDown | InstanceState::Stopping | InstanceState::Stopped => {
+                    true
+                }
+                InstanceState::Terminated => continue,
             };
-            let id = SandboxId::from(instance_id.0);
-            Some(Listed { id, ended })
-        });
-        Ok(listed.collect())
+            listed.push(Listed {
+                id: SandboxId::from(id.0),
+                ended,
+            });
+        }
+        Ok(listed)
     }
 
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        let asked = ids
+        let asked: Vec<InstanceId> = ids
             .iter()
-            .map(|id| InstanceId::try_from(id.as_str().to_owned()));
-        let asked: BTreeSet<InstanceId> = asked.filter_map(Result::ok).collect();
+            .filter_map(|id| InstanceId::try_from(id.as_str().to_owned()).ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         if asked.is_empty() {
             return Ok(());
         }
-        let unfound = format_args!(
-            "looking up {} failed, so no instance was terminated",
-            shown(&asked)
-        );
-        // Describe by ID alone so another run's instance is detected and rejected by tag check.
-        let found = (self.described(&[ids_filter(&asked)], Bound::Call)).context(unfound);
-        let found = match found {
-            Ok(found) => found,
-            Err(why) => {
-                let failed = asked.iter().map(|id| (id.sandbox(), why.clone()));
-                return Undeleted::of(failed.collect());
+        let mut state = DeleteState::default();
+        self.describe_for_delete(run, &asked, &mut state);
+        self.terminate_batches(&mut state);
+        match self.terminated(state.ending.clone()) {
+            Ok(()) => state.ended.extend(state.ending),
+            Err((left, why)) => {
+                state
+                    .failures
+                    .extend(left.iter().map(|id| (id.sandbox(), why.clone())));
+                state.ended.extend(state.ending.difference(&left).copied());
             }
-        };
-        let (mut ending, mut failures) = (BTreeSet::new(), Vec::new());
-        // Only delete timers for instances confirmed terminated or expired from EC2 describe.
-        let mut ended: BTreeSet<&InstanceId> = (asked.iter())
-            .filter(|id| !found.iter().any(|found| found.instance_id == **id))
-            .collect();
-        for found in &found {
-            let id = &found.instance_id;
-            match found.state.name {
-                // Check before tags because EC2 drops tags from terminated instances after a delay.
-                State::Terminated => {
-                    ended.insert(id);
+        }
+        for id in state.ended {
+            if let Err(why) = self.unset_timer(run, id) {
+                state.failures.push((id.sandbox(), why));
+            }
+        }
+        Undeleted::of(state.failures)
+    }
+}
+
+#[derive(Default)]
+struct DeleteState<'a> {
+    ended: BTreeSet<&'a InstanceId>,
+    ending: BTreeSet<&'a InstanceId>,
+    to_terminate: Vec<&'a InstanceId>,
+    failures: Vec<(SandboxId, String)>,
+}
+
+impl Reached {
+    fn describe_for_delete<'a>(
+        &self,
+        run: &RunTag,
+        asked: &'a [InstanceId],
+        state: &mut DeleteState<'a>,
+    ) {
+        for chunk in asked.chunks(EC2_BATCH_LIMIT) {
+            let id_strs: Vec<&str> = chunk.iter().map(|id| id.0.as_str()).collect();
+            let filters = [Filter {
+                name: "instance-id",
+                values: &id_strs,
+            }];
+            let unfound = format_args!(
+                "looking up {} failed, so no instance was terminated",
+                shown_slice(chunk)
+            );
+            // Describe by ID alone so another run's instance is detected and rejected by tag check.
+            let found = match self.described(&filters, Bound::Call).context(unfound) {
+                Ok(found) => found,
+                Err(why) => {
+                    for id in chunk {
+                        state.failures.push((id.sandbox(), why.clone()));
+                    }
+                    continue;
                 }
-                _ if !found.is_of(run) => failures.push((
-                    id.sandbox(),
-                    format!(
-                        "instance `{id}` is no sandbox of run `{}`, so it was left: name only the \
-                         run's own, which its list finds",
-                        run.as_str()
-                    ),
-                )),
-                State::ShuttingDown => {
-                    ending.insert(id);
+            };
+            // Classify absent IDs as ended ONLY within this succeeded chunk.
+            for id in chunk {
+                if !found.iter().any(|inst| inst.instance_id == id.0) {
+                    state.ended.insert(id);
                 }
-                State::Pending | State::Running | State::Stopping | State::Stopped => {
-                    // Terminate individually because batch `terminate-instances` is all-or-nothing.
-                    match self.terminate(id, Bound::Call) {
-                        Ok(()) => {
-                            ending.insert(id);
-                        }
-                        Err(left) => failures.push((id.sandbox(), left)),
+            }
+            for inst in &found {
+                let Some(id) = chunk.iter().find(|id| id.0 == inst.instance_id) else {
+                    continue;
+                };
+                match inst.state {
+                    // Check before tags because EC2 drops tags from terminated instances later.
+                    InstanceState::Terminated => {
+                        state.ended.insert(id);
+                    }
+                    _ if !is_of(inst, run) => state.failures.push((
+                        id.sandbox(),
+                        format!(
+                            "instance `{id}` is no sandbox of run `{}`, so it was left: name only \
+                             the run's own, which its list finds",
+                            run.as_str()
+                        ),
+                    )),
+                    InstanceState::ShuttingDown => {
+                        state.ending.insert(id);
+                    }
+                    InstanceState::Pending
+                    | InstanceState::Running
+                    | InstanceState::Stopping
+                    | InstanceState::Stopped => state.to_terminate.push(id),
+                }
+            }
+        }
+    }
+
+    fn terminate_batches(&self, state: &mut DeleteState<'_>) {
+        let to_terminate = std::mem::take(&mut state.to_terminate);
+        for chunk in to_terminate.chunks(EC2_BATCH_LIMIT) {
+            let batch_ids: Vec<&str> = chunk.iter().map(|id| id.0.as_str()).collect();
+            match self
+                .client
+                .ec2_terminate_instances(&CALLS.terminate, &batch_ids, Bound::Call)
+            {
+                Ok(()) => state.ending.extend(chunk.iter().copied()),
+                Err(err) if chunk.len() == 1 => {
+                    let id = chunk[0];
+                    if err.is_code("InvalidInstanceID.NotFound") {
+                        state.ended.insert(id);
+                    } else {
+                        state.failures.push((
+                            id.sandbox(),
+                            format!("instance `{id}` is left, as terminating it failed: {err}"),
+                        ));
+                    }
+                }
+                Err(err) if err.is_isolatable_client_error() => {
+                    self.terminate_chunk_fallback(chunk, state);
+                }
+                Err(err) => {
+                    for &id in chunk {
+                        state.failures.push((
+                            id.sandbox(),
+                            format!("instance `{id}` is left, as terminating it failed: {err}"),
+                        ));
                     }
                 }
             }
         }
-        match self.terminated(ending.clone()) {
-            Ok(()) => ended.extend(ending),
-            Err((left, why)) => {
-                failures.extend(left.iter().map(|id| (id.sandbox(), why.clone())));
-                ended.extend(ending.difference(&left));
+    }
+
+    fn terminate_chunk_fallback<'a>(&self, chunk: &[&'a InstanceId], state: &mut DeleteState<'a>) {
+        let by = Deadline::after(TERMINATE_FALLBACK_TIMEOUT);
+        for &id in chunk {
+            match self.client.ec2_terminate_instances(
+                &CALLS.terminate,
+                &[id.0.as_str()],
+                Bound::By(by),
+            ) {
+                Ok(()) => {
+                    state.ending.insert(id);
+                }
+                Err(err) if err.is_code("InvalidInstanceID.NotFound") => {
+                    state.ended.insert(id);
+                }
+                Err(err) => state.failures.push((
+                    id.sandbox(),
+                    format!("instance `{id}` is left, as terminating it failed: {err}"),
+                )),
             }
         }
-        let untimed = ended.into_iter().map(|id| {
-            let unset = self.unset_timer(run, id);
-            unset.map_err(|why| (id.sandbox(), why))
-        });
-        failures.extend(untimed.filter_map(Result::err));
-        Undeleted::of(failures)
     }
-}
 
-impl Reached {
     fn unset_timer(&self, run: &RunTag, id: &InstanceId) -> Result<(), String> {
         let group = &self.group.0;
         let name = timer_name(run, id);
-        let args = ["--group-name", group, "--name", &name];
-        (self
-            .cli
-            .run_found(&CALLS.unset_timer, &args, Bound::Call)
-            .map(drop))
-        .context(format_args!(
-            "deleting terminated instance `{id}`'s timer, schedule `{group}/{name}`, failed"
-        ))
+        self.client
+            .scheduler_delete_schedule(&CALLS.unset_timer, group, &name, Bound::Call)
+            .map(|outcome| match outcome {
+                DeleteOutcome::Deleted | DeleteOutcome::NotFound => (),
+            })
+            .context(format_args!(
+                "deleting terminated instance `{id}`'s timer, schedule `{group}/{name}`, failed"
+            ))
     }
 
     fn terminated<'i>(
         &self,
         mut ids: BTreeSet<&'i InstanceId>,
     ) -> Result<(), (BTreeSet<&'i InstanceId>, String)> {
-        let by = Deadline::after(TERMINATED_TIMEOUT);
+        let by = Deadline::after(self.terminated_timeout);
         while !ids.is_empty() {
-            let waiting = format_args!("waiting for {} to be terminated failed", shown(&ids));
-            let found =
-                (self.described(&[ids_filter(ids.iter().copied())], Bound::Call)).context(waiting);
-            let found = match found {
-                Ok(found) => found,
-                Err(why) => return Err((ids, why)),
-            };
-            let unterminated: BTreeSet<&InstanceId> = (found.iter())
-                .filter(|found| !matches!(found.state.name, State::Terminated))
-                .map(|found| &found.instance_id)
-                .collect();
-            ids.retain(|id| unterminated.contains(id));
+            let snapshot: Vec<&'i InstanceId> = ids.iter().copied().collect();
+            for chunk in snapshot.chunks(EC2_BATCH_LIMIT) {
+                let id_strs: Vec<&str> = chunk.iter().map(|id| id.0.as_str()).collect();
+                let filters = [Filter {
+                    name: "instance-id",
+                    values: &id_strs,
+                }];
+                let waiting = format_args!("waiting for {} to be terminated failed", shown(&ids));
+                let found = match self.described(&filters, Bound::By(by)).context(waiting) {
+                    Ok(found) => found,
+                    Err(why) => return Err((ids, why)),
+                };
+                let unterminated: BTreeSet<&str> = found
+                    .iter()
+                    .filter(|inst| !matches!(inst.state, InstanceState::Terminated))
+                    .map(|inst| inst.instance_id.as_str())
+                    .collect();
+                // Remove terminated or expired IDs ONLY within this succeeded chunk.
+                for id in chunk {
+                    if !unterminated.contains(id.0.as_str()) {
+                        ids.remove(id);
+                    }
+                }
+            }
             if ids.is_empty() {
                 break;
             }
@@ -368,29 +504,49 @@ impl Reached {
                     "EC2 didn't describe {} as terminated within {} s of the delete's \
                      terminations: expected it to end each by then, and each may still run",
                     shown(&ids),
-                    TERMINATED_TIMEOUT.as_secs()
+                    self.terminated_timeout.as_secs()
                 );
                 return Err((ids, why));
             };
-            thread::sleep(left.min(DESCRIBE_EVERY));
+            if !self.describe_every.is_zero() {
+                thread::sleep(left.min(self.describe_every));
+            }
         }
         Ok(())
     }
 
-    fn described(&self, filters: &[String], bound: Bound) -> Result<Vec<ListedInstance>, String> {
-        let mut args = vec!["--filters"];
-        args.extend(filters.iter().map(String::as_str));
-        let Reservations { reservations } = self.cli.json(&CALLS.describe, &args, bound)?;
-        let instances = reservations.into_iter().flat_map(|found| found.instances);
-        Ok(instances.collect())
+    fn described(&self, filters: &[Filter<'_>], bound: Bound) -> Result<Vec<Instance>, String> {
+        self.client
+            .ec2_describe_instances(&CALLS.describe, filters, bound)
+            .map_err(|error| error.to_string())
     }
 
-    fn terminate(&self, id: &InstanceId, bound: Bound) -> Result<(), String> {
-        let terminate = ["--instance-ids", &id.0];
-        (self.cli.run(&CALLS.terminate, &terminate, bound).map(drop)).context(format_args!(
-            "instance `{id}` is left, as terminating it failed"
-        ))
+    fn terminate_one(&self, id: &InstanceId, bound: Bound) -> Result<(), String> {
+        self.client
+            .ec2_terminate_instances(&CALLS.terminate, &[id.0.as_str()], bound)
+            .context(format_args!(
+                "instance `{id}` is left, as terminating it failed"
+            ))
     }
+}
+
+fn is_of(instance: &Instance, run: &RunTag) -> bool {
+    instance
+        .tags
+        .iter()
+        .any(|Tag { key, value }| key == RUN_TAG && value == run.as_str())
+}
+
+fn random_client_token() -> Result<String, String> {
+    let mut bytes = [0_u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "system randomness unavailable for AWS ClientToken".to_owned())?;
+    let mut token = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(token, "{byte:02x}");
+    }
+    Ok(token)
 }
 
 fn timer_name(run: &RunTag, id: &InstanceId) -> String {
@@ -412,23 +568,17 @@ impl HardEnd {
     }
 }
 
-fn run_filter(run: &RunTag) -> String {
-    format!("Name=tag:{RUN_TAG},Values={}", run.as_str())
-}
-
-// Unlike `--instance-ids`, a filter ignores unknown IDs instead of failing.
-fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a InstanceId>) -> String {
-    let ids: Vec<&str> = ids.into_iter().map(|id| id.0.as_str()).collect();
-    format!("Name=instance-id,Values={}", ids.join(","))
-}
-
 fn shown(ids: &BTreeSet<impl fmt::Display>) -> String {
     let shown: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
     shown.join(", ")
 }
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(try_from = "String")]
+fn shown_slice(ids: &[InstanceId]) -> String {
+    let shown: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+    shown.join(", ")
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct InstanceId(String);
 
 impl TryFrom<String> for InstanceId {
@@ -459,103 +609,4 @@ impl fmt::Display for InstanceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Launched {
-    instances: [LaunchedInstance; 1],
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct LaunchedInstance {
-    instance_id: InstanceId,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservations {
-    reservations: Vec<Reservation>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservation {
-    instances: Vec<ListedInstance>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct ListedInstance {
-    instance_id: InstanceId,
-    state: InstanceState,
-    #[serde(default)]
-    tags: Vec<Tag>,
-}
-
-impl ListedInstance {
-    fn is_of(&self, run: &RunTag) -> bool {
-        (self.tags.iter()).any(|Tag { key, value }| key == RUN_TAG && value == run.as_str())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Tag {
-    key: String,
-    value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct InstanceState {
-    name: State,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum State {
-    Pending,
-    Running,
-    ShuttingDown,
-    Terminated,
-    Stopping,
-    Stopped,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct ConsoleOutput {
-    output: Option<String>,
-}
-
-fn tag_specifications(run: &RunTag, name: &Name, role: &Name) -> String {
-    let named = format!("{}.{name}", run.as_str());
-    let tags = [
-        (RUN_TAG, run.as_str()),
-        (ROLE_TAG, role.as_str()),
-        ("Name", &named),
-    ];
-    let tags: Vec<Value> = (tags.iter())
-        .map(|(key, value)| json!({ "Key": key, "Value": value }))
-        .collect();
-    let specifications = json!([
-        { "ResourceType": "instance", "Tags": tags },
-        { "ResourceType": "volume", "Tags": tags },
-    ]);
-    specifications.to_string()
-}
-
-fn write_private(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
-    let opened = fs::create_dir_all(dir)
-        .and_then(|()| (OpenOptions::new().write(true).create_new(true).mode(0o600)).open(path));
-    let written = opened.and_then(|mut file| file.write_all(text.as_bytes()));
-    written.map_err(|error| {
-        format!(
-            "the user data's file {} can't be written: {error}: expected its directory to take a \
-             new file of this user's",
-            path.display()
-        )
-    })
 }

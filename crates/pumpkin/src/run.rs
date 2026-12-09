@@ -301,13 +301,12 @@ fn connect_remote<'e>(
 ) -> Result<(Connected<'e>, RegistryTarget), String> {
     match remote {
         config::RemoteKind::Ec2 { settings, registry } => {
-            let workspace = Workspace::find()?;
             let registry = Registry::new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
                 repository: settings.images().roles.clone(),
             };
-            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace.ec2())?;
+            let ec2 = Ec2::connect(settings, registry, buildkit)?;
             Ok((Connected::Ec2(ec2), target))
         }
         config::RemoteKind::Modal { settings, registry } => {

@@ -15,11 +15,14 @@
 use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
 use std::fs::Permissions;
-use std::io::Read;
+use std::io::{Read, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, iter, thread};
 
@@ -50,10 +53,138 @@ const PUMPKIN: &str = env!("CARGO_BIN_EXE_pumpkin");
 
 const AWS_GUARD: &str = "no-aws";
 
-// What the machine's environment would change in what `pumpkin` prints or where it writes:
-// clap wraps help at `COLUMNS` when no terminal is attached, the colour follows `CLICOLOR_FORCE`
-// and `NO_COLOR`, and `PUMPKIN_WORKSPACE` names the workspace in place of the executable's.
-const UNSET: [&str; 4] = ["CLICOLOR_FORCE", "COLUMNS", "NO_COLOR", "PUMPKIN_WORKSPACE"];
+const STUB_AWS_KEY_ID: &str = "AKIASTUB000000000001";
+const STUB_AWS_SECRET: &str = "stub-aws-secret-key-for-tests-only";
+
+// What the machine's environment would change in what `pumpkin` prints, where it writes, or
+// whether it reaches real AWS credentials or endpoints.
+const UNSET: [&str; 31] = [
+    "ALL_PROXY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_CA_BUNDLE",
+    "AWS_CONFIG_FILE",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_DEFAULT_REGION",
+    "AWS_ENDPOINT_URL",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_ROLE_ARN",
+    "AWS_ROLE_SESSION_NAME",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "CLICOLOR_FORCE",
+    "COLUMNS",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_COLOR",
+    "NO_PROXY",
+    "PUMPKIN_WORKSPACE",
+    "SSL_CERT_FILE",
+    "all_proxy",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+];
+
+/// Loopback HTTP server answering AWS requests with a fixed status and XML body, counting calls.
+struct StubAws {
+    endpoint: String,
+    calls: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    addr: SocketAddr,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl StubAws {
+    fn start(status: &'static str, body: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (calls_t, stop_t) = (Arc::clone(&calls), Arc::clone(&stop));
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_t.load(Ordering::Acquire) {
+                    break;
+                }
+                serve_stub_aws(stream, status, body, &calls_t);
+            }
+        });
+        Self {
+            endpoint: format!("http://127.0.0.1:{}", addr.port()),
+            calls,
+            stop,
+            addr,
+            handle: Some(handle),
+        }
+    }
+
+    fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    fn take_calls(&self) -> usize {
+        self.calls.swap(0, Ordering::AcqRel)
+    }
+}
+
+impl Drop for StubAws {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve_stub_aws(
+    mut stream: TcpStream,
+    status: &'static str,
+    body: &'static str,
+    calls: &AtomicUsize,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let header_end = loop {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let content_len = String::from_utf8_lossy(&buf[..header_end])
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    calls.fetch_add(1, Ordering::AcqRel);
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
 
 // The command of the final call of each task that a test writes: it scores the payload by its
 // size.
@@ -246,6 +377,7 @@ impl Scratch {
         for name in UNSET {
             command.env_remove(name);
         }
+        command.env("AWS_EC2_METADATA_DISABLED", "true");
         // So that no test reaches AWS with the machine's credentials: one that runs `aws` puts its
         // own first on the `PATH` it gives.
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -434,6 +566,17 @@ fn invocation(command: &Command) -> String {
     let set = command.get_envs().filter_map(|(name, value)| match value {
         None if UNSET.iter().any(|unset| name == *unset) => None,
         Some(value) if name == "HOME" && Path::new(value).ends_with("home") => None,
+        Some(value) if name == "AWS_EC2_METADATA_DISABLED" && value == "true" => None,
+        Some(value) if name == "AWS_ACCESS_KEY_ID" && value == STUB_AWS_KEY_ID => None,
+        Some(value) if name == "AWS_SECRET_ACCESS_KEY" && value == STUB_AWS_SECRET => None,
+        Some(value)
+            if name == "AWS_ENDPOINT_URL"
+                && value
+                    .to_str()
+                    .is_some_and(|url| url.starts_with("http://127.0.0.1:")) =>
+        {
+            None
+        }
         Some(value)
             if name == "PATH"
                 && std::env::split_paths(value)

@@ -15,7 +15,8 @@
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
-use ::aws::Cli;
+use ::aws::Client;
+use ::aws::ec2::InstanceState;
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
@@ -54,7 +55,7 @@ pub(crate) struct Viewing {
     /// its `sshd` first rather than wait out a connection to an instance that doesn't run.
     down: bool,
     /// Connected at the first call to EC2.
-    cli: Option<Cli>,
+    client: Option<Client>,
 }
 
 impl Viewing {
@@ -71,7 +72,7 @@ impl Viewing {
             located: found.at,
             linked: Some(linked),
             down: false,
-            cli: None,
+            client: None,
         })
     }
 
@@ -128,7 +129,9 @@ impl Viewing {
     /// Fails if EC2 refuses, as when the instance is stopping, or the controller is at the
     /// address that the configuration names, which has no instance to start.
     pub(crate) fn start(&mut self) -> Result<(), String> {
-        let Self { reached, cli, .. } = self;
+        let Self {
+            reached, client, ..
+        } = self;
         let Located::Ec2 { instance: id, .. } = &self.located else {
             return Err(format!(
                 "controller `{}` is at the address that the configuration names, which no client \
@@ -140,8 +143,8 @@ impl Viewing {
             "starting controller `{}`, {id}, as the page asked",
             reached.name
         ));
-        let (cli, _) = connected(cli, reached)?;
-        aws::start(cli, id)
+        let (client, _) = connected(client, reached)?;
+        aws::start(client, id)
     }
 
     /// Whether the controller runs, as EC2 says, and its `sshd` answers at its address that
@@ -149,7 +152,7 @@ impl Viewing {
     fn answerable(&mut self) -> Result<(), Unviewed> {
         let Self {
             reached,
-            cli,
+            client,
             located,
             linked,
             ..
@@ -166,12 +169,12 @@ impl Viewing {
                 });
             }
         };
-        let (cli, interface) = connected(cli, reached).map_err(Unviewed::Failed)?;
+        let (client, interface) = connected(client, reached).map_err(Unviewed::Failed)?;
         let (state, address) =
-            aws::state(cli, name, instance, interface).map_err(Unviewed::Failed)?;
-        let down = match (state.as_str(), address) {
-            ("running", None) => aws::unaddressed(name, instance, interface),
-            ("running", Some(address)) => {
+            aws::state(client, name, instance, interface).map_err(Unviewed::Failed)?;
+        let down = match (state, address) {
+            (InstanceState::Running, None) => aws::unaddressed(name, instance, interface),
+            (InstanceState::Running, Some(address)) => {
                 // A public address changes at each start, so one started since is elsewhere.
                 if address != *found {
                     *found = address;
@@ -186,13 +189,13 @@ impl Viewing {
                     ),
                 }
             }
-            ("stopped", _) => return Err(Unviewed::Stopped),
-            ("pending", _) => format!("controller `{name}` is starting"),
-            ("stopping", _) => {
+            (InstanceState::Stopped, _) => return Err(Unviewed::Stopped),
+            (InstanceState::Pending, _) => format!("controller `{name}` is starting"),
+            (InstanceState::Stopping, _) => {
                 format!("controller `{name}` is stopping: start it once it has stopped")
             }
             // As when it was terminated, and another made in its place, which `reach` finds.
-            (state, _) => {
+            (state @ (InstanceState::ShuttingDown | InstanceState::Terminated), _) => {
                 return Err(Unviewed::Failed(format!(
                     "controller `{name}`, {instance}, is {state}: stop this view and start it \
                      again, which finds the controller anew"
@@ -242,9 +245,9 @@ impl Viewing {
 /// The connection to EC2 in the controller's region, made at its first use, and the controller's
 /// address that the configuration names.
 fn connected<'a>(
-    cli: &'a mut Option<Cli>,
+    client: &'a mut Option<Client>,
     reached: &Reached,
-) -> Result<(&'a Cli, Interface), String> {
+) -> Result<(&'a Client, Interface), String> {
     let Find::Ec2 { region, interface } = &reached.find else {
         return Err(format!(
             "controller `{}` is at the address that the configuration names, which EC2 knows \
@@ -253,9 +256,9 @@ fn connected<'a>(
             reached.name
         ));
     };
-    let made = match cli {
+    let made = match client {
         Some(made) => made,
-        None => cli.insert(Cli::connect(region.clone())?),
+        None => client.insert(Client::connect(region.clone())?),
     };
     Ok((made, *interface))
 }

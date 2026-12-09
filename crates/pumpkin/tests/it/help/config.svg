@@ -1,4 +1,4 @@
-<svg width="740px" height="4502px" xmlns="http://www.w3.org/2000/svg">
+<svg width="740px" height="4520px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -252,11 +252,11 @@
 </tspan>
     <tspan x="10px" y="2116px"><tspan>                     Instances dial the private address of [gateway]. The</tspan>
 </tspan>
-    <tspan x="10px" y="2134px"><tspan>                     provider runs AWS CLI v2 as `aws` from PATH with the</tspan>
+    <tspan x="10px" y="2134px"><tspan>                     provider calls AWS over HTTPS directly, using environment</tspan>
 </tspan>
-    <tspan x="10px" y="2152px"><tspan>                     credentials `aws` finds, such as the instance's role. Its</tspan>
+    <tspan x="10px" y="2152px"><tspan>                     credentials, an `aws` CLI v2 profile fallback, or the</tspan>
 </tspan>
-    <tspan x="10px" y="2170px"><tspan>                     settings:</tspan>
+    <tspan x="10px" y="2170px"><tspan>                     instance's IAM role via IMDSv2. Its settings:</tspan>
 </tspan>
     <tspan x="10px" y="2188px"><tspan>    </tspan><tspan class="fg-bright-cyan bold">region</tspan><tspan>             The envelope's AWS region, which every call names.</tspan>
 </tspan>
@@ -448,73 +448,75 @@
 </tspan>
     <tspan x="10px" y="3880px"><tspan>install with the controller's settings and modal. The client uses ssh,</tspan>
 </tspan>
-    <tspan x="10px" y="3898px"><tspan>ssh-keygen and git from PATH, and AWS CLI v2 for `region`. It sends the task's</tspan>
+    <tspan x="10px" y="3898px"><tspan>ssh-keygen and git from PATH, and calls AWS directly for `region` (using</tspan>
 </tspan>
-    <tspan x="10px" y="3916px"><tspan>files and starts its job over SSH. It uses up to four connections for large task</tspan>
+    <tspan x="10px" y="3916px"><tspan>environment credentials, an `aws` CLI v2 profile fallback, or IMDSv2). It sends</tspan>
 </tspan>
-    <tspan x="10px" y="3934px"><tspan>uploads. The first command creates a key. The controller admits the key once its</tspan>
+    <tspan x="10px" y="3934px"><tspan>the task's files and starts its job over SSH. It uses up to four connections for</tspan>
 </tspan>
-    <tspan x="10px" y="3952px"><tspan>admin lists it under the person's name in the controller's members' list. Until</tspan>
+    <tspan x="10px" y="3952px"><tspan>large task uploads. The first command creates a key. The controller admits the</tspan>
 </tspan>
-    <tspan x="10px" y="3970px"><tspan>then, each command is refused with the line to send the admin. The client keeps</tspan>
+    <tspan x="10px" y="3970px"><tspan>key once its admin lists it under the person's name in the controller's members'</tspan>
 </tspan>
-    <tspan x="10px" y="3988px"><tspan>that key and the pinned host key in $HOME/.config/pumpkin/ssh/.</tspan>
+    <tspan x="10px" y="3988px"><tspan>list. Until then, each command is refused with the line to send the admin. The</tspan>
 </tspan>
-    <tspan x="10px" y="4006px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">region</tspan><tspan>             The region that deploy/aws was applied in, for a controller</tspan>
+    <tspan x="10px" y="4006px"><tspan>client keeps that key and the pinned host key in $HOME/.config/pumpkin/ssh/.</tspan>
 </tspan>
-    <tspan x="10px" y="4024px"><tspan>                     that deploy/aws made. The client finds it there by its tag,</tspan>
+    <tspan x="10px" y="4024px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">region</tspan><tspan>             The region that deploy/aws was applied in, for a controller</tspan>
 </tspan>
-    <tspan x="10px" y="4042px"><tspan>                     starts it if it is stopped, and reaches it at the address</tspan>
+    <tspan x="10px" y="4042px"><tspan>                     that deploy/aws made. The client finds it there by its tag,</tspan>
 </tspan>
-    <tspan x="10px" y="4060px"><tspan>                     that `ssh_interface` names.</tspan>
+    <tspan x="10px" y="4060px"><tspan>                     starts it if it is stopped, and reaches it at the address</tspan>
 </tspan>
-    <tspan x="10px" y="4078px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">ssh_interface</tspan><tspan>      Which address of a controller that deploy/aws made the</tspan>
+    <tspan x="10px" y="4078px"><tspan>                     that `ssh_interface` names.</tspan>
 </tspan>
-    <tspan x="10px" y="4096px"><tspan>                     client reaches its sshd at, as each command reads it from</tspan>
+    <tspan x="10px" y="4096px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">ssh_interface</tspan><tspan>      Which address of a controller that deploy/aws made the</tspan>
 </tspan>
-    <tspan x="10px" y="4114px"><tspan>                     EC2. `private_ip`, the default, is its private address,</tspan>
+    <tspan x="10px" y="4114px"><tspan>                     client reaches its sshd at, as each command reads it from</tspan>
 </tspan>
-    <tspan x="10px" y="4132px"><tspan>                     which a machine in the controller's VPC reaches, or one</tspan>
+    <tspan x="10px" y="4132px"><tspan>                     EC2. `private_ip`, the default, is its private address,</tspan>
 </tspan>
-    <tspan x="10px" y="4150px"><tspan>                     behind a VPN that translates its addresses into the VPC's.</tspan>
+    <tspan x="10px" y="4150px"><tspan>                     which a machine in the controller's VPC reaches, or one</tspan>
 </tspan>
-    <tspan x="10px" y="4168px"><tspan>                     `public_ip` is the public IPv4 address that EC2 gives it at</tspan>
+    <tspan x="10px" y="4168px"><tspan>                     behind a VPN that translates its addresses into the VPC's.</tspan>
 </tspan>
-    <tspan x="10px" y="4186px"><tspan>                     each start, which a machine reaches from an address that</tspan>
+    <tspan x="10px" y="4186px"><tspan>                     `public_ip` is the public IPv4 address that EC2 gives it at</tspan>
 </tspan>
-    <tspan x="10px" y="4204px"><tspan>                     deploy/aws's `ssh_from` lists. A configuration that names</tspan>
+    <tspan x="10px" y="4204px"><tspan>                     each start, which a machine reaches from an address that</tspan>
 </tspan>
-    <tspan x="10px" y="4222px"><tspan>                     `address` names no `ssh_interface`.</tspan>
+    <tspan x="10px" y="4222px"><tspan>                     deploy/aws's `ssh_from` lists. A configuration that names</tspan>
 </tspan>
-    <tspan x="10px" y="4240px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">address</tspan><tspan>            The host and port, host:port, of a controller's sshd at a</tspan>
+    <tspan x="10px" y="4240px"><tspan>                     `address` names no `ssh_interface`.</tspan>
 </tspan>
-    <tspan x="10px" y="4258px"><tspan>                     fixed address, such as the port that deploy/containerd</tspan>
+    <tspan x="10px" y="4258px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">address</tspan><tspan>            The host and port, host:port, of a controller's sshd at a</tspan>
 </tspan>
-    <tspan x="10px" y="4276px"><tspan>                     publishes. The client never starts it. A configuration</tspan>
+    <tspan x="10px" y="4276px"><tspan>                     fixed address, such as the port that deploy/containerd</tspan>
 </tspan>
-    <tspan x="10px" y="4294px"><tspan>                     names `region` or `address`, not both.</tspan>
+    <tspan x="10px" y="4294px"><tspan>                     publishes. The client never starts it. A configuration</tspan>
 </tspan>
-    <tspan x="10px" y="4312px">
+    <tspan x="10px" y="4312px"><tspan>                     names `region` or `address`, not both.</tspan>
 </tspan>
-    <tspan x="10px" y="4330px"><tspan>[controllers.&lt;name&gt;.modal] is the Modal provider that the controller's runs may</tspan>
+    <tspan x="10px" y="4330px">
 </tspan>
-    <tspan x="10px" y="4348px"><tspan>place roles on, if any, on a controller that deploy/aws made. It takes the</tspan>
+    <tspan x="10px" y="4348px"><tspan>[controllers.&lt;name&gt;.modal] is the Modal provider that the controller's runs may</tspan>
 </tspan>
-    <tspan x="10px" y="4366px"><tspan>settings of a provider of kind modal, but `images`, which the module's settings</tspan>
+    <tspan x="10px" y="4366px"><tspan>place roles on, if any, on a controller that deploy/aws made. It takes the</tspan>
 </tspan>
-    <tspan x="10px" y="4384px"><tspan>give, and `dials_from`, which each run sets:</tspan>
+    <tspan x="10px" y="4384px"><tspan>settings of a provider of kind modal, but `images`, which the module's settings</tspan>
 </tspan>
-    <tspan x="10px" y="4402px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">profile</tspan><tspan>            As modal's. The profile is in Modal's configuration file,</tspan>
+    <tspan x="10px" y="4402px"><tspan>give, and `dials_from`, which each run sets:</tspan>
 </tspan>
-    <tspan x="10px" y="4420px"><tspan>                     ~/.modal.toml. Each run is sent that file if it is there.</tspan>
+    <tspan x="10px" y="4420px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">profile</tspan><tspan>            As modal's. The profile is in Modal's configuration file,</tspan>
 </tspan>
-    <tspan x="10px" y="4438px"><tspan>                     Its workspace is one that deploy/aws's `modal_workspaces`</tspan>
+    <tspan x="10px" y="4438px"><tspan>                     ~/.modal.toml. Each run is sent that file if it is there.</tspan>
 </tspan>
-    <tspan x="10px" y="4456px"><tspan>                     lists.</tspan>
+    <tspan x="10px" y="4456px"><tspan>                     Its workspace is one that deploy/aws's `modal_workspaces`</tspan>
 </tspan>
-    <tspan x="10px" y="4474px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">classes</tspan><tspan>            As modal's.</tspan>
+    <tspan x="10px" y="4474px"><tspan>                     lists.</tspan>
 </tspan>
-    <tspan x="10px" y="4492px">
+    <tspan x="10px" y="4492px"><tspan>  </tspan><tspan class="fg-bright-cyan bold">classes</tspan><tspan>            As modal's.</tspan>
+</tspan>
+    <tspan x="10px" y="4510px">
 </tspan>
   </text>
 

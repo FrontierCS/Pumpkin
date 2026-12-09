@@ -4,6 +4,7 @@
 //! makes its jobs' calls: they run the providers and read their settings. The providers'
 //! other principals make their own calls. A client's calls reach its controller.
 
+use aws::Operation;
 use aws::iam::{self, Allow, Call, Ecr, Fill, Placeholder, Resource};
 use clap::ValueEnum;
 
@@ -79,7 +80,7 @@ pub(crate) struct Job {
 const READ_SETTINGS: Allow = Allow::new(&["ssm:GetParameter"], &[Resource::Arn(&SETTINGS)]);
 
 pub(crate) const JOB: Job = Job {
-    settings: Call::new(["ssm", "get-parameter"], READ_SETTINGS),
+    settings: Call::new(Operation::SsmGetParameter, READ_SETTINGS),
 };
 
 /// The calls of the controller's host.
@@ -91,8 +92,8 @@ pub(crate) struct Host {
 }
 
 pub(crate) const HOST: Host = Host {
-    settings: Call::new(["ssm", "get-parameter"], READ_SETTINGS),
-    members: Call::new(["ssm", "get-parameter"], READ_MEMBERS),
+    settings: Call::new(Operation::SsmGetParameter, READ_SETTINGS),
+    members: Call::new(Operation::SsmGetParameter, READ_MEMBERS),
 };
 
 const READ_MEMBERS: Allow = Allow::new(&["ssm:GetParameter"], &[Resource::Arn(&MEMBERS)]);
@@ -105,11 +106,11 @@ pub(crate) struct Client {
 
 pub(crate) const CLIENT: Client = Client {
     describe: Call::new(
-        ["ec2", "describe-instances"],
+        Operation::Ec2DescribeInstances,
         Allow::new(&["ec2:DescribeInstances"], &[Resource::Any]),
     ),
     start: Call::new(
-        ["ec2", "start-instances"],
+        Operation::Ec2StartInstances,
         Allow::new(&["ec2:StartInstances"], &[Resource::Arn(&CONTROLLER)]),
     ),
 };
@@ -127,21 +128,21 @@ pub(crate) struct Check {
 }
 
 pub(crate) const CHECK: Check = Check {
-    settings: Call::new(["ssm", "get-parameter"], READ_SETTINGS),
-    members: Call::new(["ssm", "get-parameter"], READ_MEMBERS),
+    settings: Call::new(Operation::SsmGetParameter, READ_SETTINGS),
+    members: Call::new(Operation::SsmGetParameter, READ_MEMBERS),
     instances: Call::new(
-        ["ec2", "describe-instances"],
+        Operation::Ec2DescribeInstances,
         Allow::new(&["ec2:DescribeInstances"], &[Resource::Any]),
     ),
     profile: Call::new(
-        ["iam", "get-instance-profile"],
+        Operation::IamGetInstanceProfile,
         Allow::new(
             &["iam:GetInstanceProfile"],
             &[Resource::Arn(&CONTROLLER_PROFILE)],
         ),
     ),
     simulate: Call::new(
-        ["iam", "simulate-principal-policy"],
+        Operation::IamSimulatePrincipalPolicy,
         Allow::new(
             &["iam:SimulatePrincipalPolicy"],
             &[

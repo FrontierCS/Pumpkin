@@ -28,9 +28,10 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 
+use aws::ec2::Instance;
 use aws::iam::{Allow, Filling};
-use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
-use instance::{Described, Instance, ProfileNamed};
+use aws::{Bound, Client, EcrHost, ParameterArn, Problem, Region};
+use instance::Described;
 use members::Members;
 
 use crate::cli::Exit;
@@ -54,12 +55,12 @@ mod simulation;
 /// Checks the deployment whose settings are SSM parameter `settings`, says each problem, and
 /// returns [`Exit::Failure`] if there is any, [`Exit::Success`] otherwise.
 pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
-    let cli = Cli::connect(settings.region().clone())?;
+    let client = Client::connect(settings.region().clone())?;
     let mut found = Found::default();
     let partition = settings.partition();
     let mut filling = Filling::new(partition, settings.region().as_str(), settings.account());
     filling.set(&iam::SETTINGS, settings.as_str().to_owned());
-    let Read { config, deployment } = read(&cli, settings, &mut found.problems);
+    let Read { config, deployment } = read(&client, settings, &mut found.problems);
     let mut controller = None;
     if let Some(Deployment {
         name,
@@ -85,7 +86,7 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
                 ),
             )),
         }
-        controller = self::controller(&cli, settings.region(), &name, &mut found);
+        controller = self::controller(&client, settings.region(), &name, &mut found);
     }
     let mut principals = Vec::new();
     if let Some(Controller { id, role }) = controller {
@@ -107,7 +108,7 @@ pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
         let arn = filling.get(role).map(str::to_owned);
         principals.extend(arn.map(|arn| (principal, arn, iam::allows(principal))));
     }
-    simulation::allowed(&cli, &filling, &principals, &mut found);
+    simulation::allowed(&client, &filling, &principals, &mut found);
     let Found {
         problems,
         unchecked,
@@ -203,10 +204,10 @@ struct Read {
 
 /// The settings that are SSM parameter `settings`, as [`Read`] holds them, with each problem in
 /// `problems`.
-fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read {
+fn read(client: &Client, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read {
     let resource = format!("settings {settings}");
     let mut problem = |wrong: String| problems.push(Problem::new(&resource, wrong));
-    let value = job::parameter_value(cli, &CHECK.settings, settings.as_str()).map_err(|error| {
+    let value = job::parameter_value(client, &CHECK.settings, settings.as_str()).map_err(|error| {
         problem(format!(
             "reading them failed: {error}: name the parameter that deploy/aws outputs as \
              `settings_parameter_arn`, and check with credentials that `pumpkin-admin policy \
@@ -264,8 +265,8 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
 /// Checks that the members' list of controller `name`, SSM parameter `members`, parses.
 fn members(members: &ParameterArn, name: &Name, problems: &mut Vec<Problem>) {
     let resource = format!("members {members}");
-    let list = Cli::connect(members.region().clone())
-        .and_then(|cli| job::parameter_value(&cli, &CHECK.members, members.as_str()));
+    let list = Client::connect(members.region().clone())
+        .and_then(|client| job::parameter_value(&client, &CHECK.members, members.as_str()));
     let list = match list {
         Ok(list) => list,
         Err(error) => {
@@ -298,41 +299,50 @@ struct Controller {
 
 /// Checks controller `name`'s instance in `region`, as its tag finds it, as
 /// [`Described::problems`] decides. Returns what the other checks read of it, if there is one.
-fn controller(cli: &Cli, region: &Region, name: &Name, found: &mut Found) -> Option<Controller> {
-    let instance = match tagged(cli, region, name) {
+fn controller(
+    client: &Client,
+    region: &Region,
+    name: &Name,
+    found: &mut Found,
+) -> Option<Controller> {
+    let instance = match tagged(client, region, name) {
         Ok(instance) => instance,
         Err(problem) => {
             found.problems.push(problem);
             return None;
         }
     };
-    let profile = (instance.iam_instance_profile.as_ref()).map(|ProfileNamed { arn }| {
+    let profile = instance.iam_instance_profile_arn.as_deref().map(|arn| {
         // Of an ARN, the name follows the path.
-        let name = arn.rsplit_once('/').map_or(arn.as_str(), |(_, name)| name);
-        cli.instance_profile(&CHECK.profile, name)
+        let name = arn.rsplit_once('/').map_or(arn, |(_, name)| name);
+        client
+            .iam_get_instance_profile(&CHECK.profile, name, Bound::Call)
+            .map_err(|error| error.to_string())
     });
     let described = Described { instance, profile };
-    let resource = format!("controller `{name}`, {}", described.instance.id);
+    let resource = format!("controller `{name}`, {}", described.instance.instance_id);
     (found.problems).extend(described.problems(&resource));
     (found.unchecked).extend(described.unchecked(&resource, &name.to_string()));
     let role = described.role().map(str::to_owned);
-    let id = described.instance.id;
+    let id = described.instance.instance_id;
     Some(Controller { id, role })
 }
 
 /// The one live instance in `region` that carries controller `name`'s tag.
-fn tagged(cli: &Cli, region: &Region, name: &Name) -> Result<Instance, Problem> {
+fn tagged(client: &Client, region: &Region, name: &Name) -> Result<Instance, Problem> {
     let resource = format!("controller `{name}`");
-    let filter = controller::tagged(name);
-    let instances: Vec<Instance> = controller::instances(cli, &CHECK.instances, &filter)
+    let instances = controller::tagged_instances(client, &CHECK.instances, name)
         .map_err(|error| Problem::unread(&resource, "looking for its instance", error))?;
     let mut live: Vec<Instance> = (instances.into_iter())
-        .filter(|instance| controller::live(&instance.state.name))
+        .filter(|instance| instance.state.is_live())
         .collect();
     let tag = controller::tag(name);
     let region = region.as_str();
     if live.len() > 1 {
-        let ids: Vec<&str> = live.iter().map(|instance| instance.id.as_str()).collect();
+        let ids: Vec<&str> = live
+            .iter()
+            .map(|instance| instance.instance_id.as_str())
+            .collect();
         return Err(Problem::new(
             resource,
             format!(

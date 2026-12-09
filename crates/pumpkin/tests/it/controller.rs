@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use expect_test::{Expect, expect};
@@ -17,8 +17,9 @@ use stdx::process::Environment;
 
 use super::view::Served;
 use super::{
-    PUMPKIN, Prices, Scratch, asked, cut, days_ago, ended, install, invocation, lease_places,
-    lock_driver, masked, poll, report, returned, whole_log, workflow, write_record, write_run,
+    PUMPKIN, Prices, STUB_AWS_KEY_ID, STUB_AWS_SECRET, Scratch, StubAws, asked, cut, days_ago,
+    ended, install, invocation, lease_places, lock_driver, masked, poll, report, returned,
+    whole_log, workflow, write_record, write_run,
 };
 
 const SENT_MODAL: &str = r#"[modal]
@@ -53,13 +54,27 @@ key_file = "gateway.key"
 models = [{ name = "model-a", upstream_name = "provider/model-a" }]
 "#;
 
-fn noted(scratch: &Scratch) -> Vec<String> {
-    let path = scratch.0.join("bin/calls");
-    let calls = fs::read_to_string(&path).unwrap_or_default();
-    let _ = fs::remove_file(path);
-    let calls =
-        (calls.split_terminator("\n\n")).map(|call| call.lines().collect::<Vec<_>>().join(" "));
-    calls.collect()
+const STUB_EC2_DENIED: &str = r#"<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>stubbed</Message></Error></Errors><RequestID>stub</RequestID></Response>"#;
+
+struct ClientEnv {
+    home: String,
+    path: String,
+    stub: Arc<StubAws>,
+}
+
+impl ClientEnv {
+    fn take_aws_calls(&self) -> usize {
+        self.stub.take_calls()
+    }
+
+    fn apply(&self, command: &mut Command) {
+        command
+            .env("HOME", &self.home)
+            .env("PATH", &self.path)
+            .env("AWS_ENDPOINT_URL", self.stub.endpoint())
+            .env("AWS_ACCESS_KEY_ID", STUB_AWS_KEY_ID)
+            .env("AWS_SECRET_ACCESS_KEY", STUB_AWS_SECRET);
+    }
 }
 
 fn check(scratch: &Scratch, text: &str, shown: &[(&str, &str)], expect: &Expect) {
@@ -312,13 +327,7 @@ const SYSTEMCTL: &str = "#!/bin/sh\n";
 
 const SYSTEMD_RUN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${0%/*}/argv\"\n";
 
-fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
-    if !scratch.0.join("bin/aws").exists() {
-        scratch.write_executable(
-            "bin/aws",
-            b"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${0%/*}/calls\"\nexit 1\n",
-        );
-    }
+fn set_up_client(scratch: &Scratch) -> ClientEnv {
     for (name, script) in [
         ("ssh", SSH),
         ("systemctl", SYSTEMCTL),
@@ -347,49 +356,40 @@ fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     scratch.write_task_in("repo", "stand-in", &workflow(&image('0'), &["true"]));
     scratch.write("repo/.pumpkin/.gitignore", "*\n");
     scratch.write("repo/other/data", "another task's\n");
-    let path = format!("{}:/usr/bin:/bin", scratch.0.join("bin").display());
-    [
-        (
-            "HOME".to_owned(),
-            scratch.0.join("client").display().to_string(),
-        ),
-        ("PATH".to_owned(), path),
-    ]
+    ClientEnv {
+        home: scratch.0.join("client").display().to_string(),
+        path: format!("{}:/usr/bin:/bin", scratch.0.join("bin").display()),
+        stub: Arc::new(StubAws::start("403 Forbidden", STUB_EC2_DENIED)),
+    }
 }
 
 /// A client of [`set_up_client`] whose workspace has found the controller and holds its install.
-fn connected_client(scratch: &Scratch) -> [(String, String); 2] {
+fn connected_client(scratch: &Scratch) -> ClientEnv {
     let client = set_up_client(scratch);
     connect(scratch, &client);
     served(scratch);
     client
 }
 
-fn on_client(scratch: &Scratch, environment: &[(String, String); 2], args: &[&str]) -> Command {
+fn on_client(scratch: &Scratch, environment: &ClientEnv, args: &[&str]) -> Command {
     on_repo(scratch, "repo", environment, args)
 }
 
 // The client's command in its repository `repo`, below the scratch directory.
-fn on_repo(
-    scratch: &Scratch,
-    repo: &str,
-    environment: &[(String, String); 2],
-    args: &[&str],
-) -> Command {
+fn on_repo(scratch: &Scratch, repo: &str, environment: &ClientEnv, args: &[&str]) -> Command {
     let pumpkin = scratch
         .0
         .join(format!("{repo}/.pumpkin/{PINNED}/bin/pumpkin"));
     let mut command = scratch.program(pumpkin, args);
-    command
-        .current_dir(scratch.0.join(repo))
-        .envs(environment.iter().map(|(name, value)| (name, value)));
+    command.current_dir(scratch.0.join(repo));
+    environment.apply(&mut command);
     command
 }
 
 // A teammate of the client's, `name`, whose key the admin lists under that name: a home of
 // their own, `client-<name>`, with the client's configuration, and a copy of the client's
 // repository, `repo-<name>`, that has found the same controller.
-fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
+fn set_up_member(scratch: &Scratch, client: &ClientEnv, name: &str) -> ClientEnv {
     let home = format!("client-{name}");
     let config = fs::read_to_string(scratch.0.join("client/.config/pumpkin/pumpkin.toml"));
     scratch.write(
@@ -419,16 +419,11 @@ fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
             .0
             .join(format!("{repo}/.pumpkin/controller/alice.us-west-1")),
     );
-    [
-        (
-            "HOME".to_owned(),
-            scratch.0.join(home).display().to_string(),
-        ),
-        (
-            "PATH".to_owned(),
-            format!("{}:/usr/bin:/bin", scratch.0.join("bin").display()),
-        ),
-    ]
+    ClientEnv {
+        home: scratch.0.join(home).display().to_string(),
+        path: format!("{}:/usr/bin:/bin", scratch.0.join("bin").display()),
+        stub: Arc::clone(&client.stub),
+    }
 }
 
 fn modes(dir: &Path) -> String {
@@ -451,7 +446,7 @@ fn mode_and_modes(dir: &Path) -> String {
     format!("{mode:o}: {}", modes(dir))
 }
 
-fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
+fn started_job(scratch: &Scratch) -> (ClientEnv, String, String) {
     let client = set_up_client(scratch);
     let (id, ran) = start(scratch, &client);
     (client, id, ran)
@@ -459,7 +454,7 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
 
 // As a previous command that found the controller left the address, with no AWS call on the
 // next warm connection.
-fn connect(scratch: &Scratch, client: &[(String, String); 2]) {
+fn connect(scratch: &Scratch, client: &ClientEnv) {
     let dir = scratch.0.join(SHARED);
     if dir.join("found").exists() {
         return;
@@ -479,13 +474,13 @@ fn found_at(dir: &Path) {
     fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
 }
 
-fn start(scratch: &Scratch, client: &[(String, String); 2]) -> (String, String) {
+fn start(scratch: &Scratch, client: &ClientEnv) -> (String, String) {
     connect(scratch, client);
     start_in(scratch, "repo", client)
 }
 
 // As `start`, from the repository `repo`, whose workspace has found the controller.
-fn start_in(scratch: &Scratch, repo: &str, client: &[(String, String); 2]) -> (String, String) {
+fn start_in(scratch: &Scratch, repo: &str, client: &ClientEnv) -> (String, String) {
     served(scratch);
     let mut run = on_repo(scratch, repo, client, &["run", "stand-in/task.star"]);
     let invoked = invocation(&run);
@@ -688,7 +683,7 @@ fn retry_start() {
     let key = served(&scratch);
     let home = scratch.0.join("home");
     let id = id_ago(0, "0123abcd");
-    let ask = |body: &[u8]| ask_start(&scratch, &key, &client[1].1, &id, body);
+    let ask = |body: &[u8]| ask_start(&scratch, &key, &client.path, &id, body);
     // The store exists, as another tree's upload makes it.
     fs::create_dir_all(home.join("store")).unwrap();
     let absent = ask(b"no tree yet");
@@ -934,11 +929,10 @@ fn target_refusals() {
         false,
     ));
     fs::rename(&above, &marker).unwrap();
-    let calls = fs::read_to_string(scratch.0.join("bin/calls")).unwrap_or_default();
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap_or_default();
     lines.push(format!(
         "calls of aws and ssh: {}",
-        calls.lines().count() + argv.lines().count()
+        client.take_aws_calls() + argv.lines().count()
     ));
     check(
         &scratch,
@@ -2106,7 +2100,7 @@ fn move_runs(scratch: &Scratch, to: &str) {
     }
 }
 
-fn ls_ran(scratch: &Scratch, client: &[(String, String); 2], args: &[&str]) -> String {
+fn ls_ran(scratch: &Scratch, client: &ClientEnv, args: &[&str]) -> String {
     let mut ls = on_client(scratch, client, &["ls"]);
     ls.args(args);
     let output = ls.output().unwrap();
@@ -2355,7 +2349,7 @@ fn repair_while_waiting(failure: Option<&str>, expected: &Expect) {
     let dir = scratch.0.join(SHARED);
     let lock = File::open(dir.join("lock")).unwrap();
     lock.lock().unwrap();
-    let _ = noted(&scratch);
+    let _ = client.take_aws_calls();
     let _ = calls(&scratch);
     for call in 1..=2 {
         scratch.write(
@@ -2398,7 +2392,7 @@ fn repair_while_waiting(failure: Option<&str>, expected: &Expect) {
         &scratch,
         &format!(
             "SSH attempts: {attempts}\nAWS calls: {}",
-            noted(&scratch).len()
+            client.take_aws_calls()
         ),
         &[],
         expected,
@@ -2423,14 +2417,14 @@ fn commands_share_a_recent_failed_repair() {
         .lines()
         .count();
     let _ = calls(&scratch);
-    let _ = noted(&scratch);
+    let _ = client.take_aws_calls();
     let second = ls_ran(&scratch, &client, &[]);
     let recent = fs::read_to_string(scratch.0.join(SHARED).join("failed")).unwrap();
     assert!(first.contains(&recent) && second.contains(&recent));
     let lines = format!(
         "first command: {attempts} SSH attempts\nsecond command: {}\nAWS calls after the failure: {}",
         calls(&scratch),
-        noted(&scratch).len()
+        client.take_aws_calls()
     );
     check(
         &scratch,
@@ -2501,8 +2495,8 @@ fn ran_by(scratch: &Scratch, mut cmd: Command, args: &[&str]) -> String {
 #[test]
 fn members_attributed() {
     let scratch = Scratch::new();
-    let (_, id, _) = started_job(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let (client, id, _) = started_job(&scratch);
+    let bob = set_up_member(&scratch, &client, "bob");
     let member = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/member"))).unwrap();
     let release = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/release"))).unwrap();
     let envelope = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/envelope"))).unwrap();
@@ -2555,9 +2549,9 @@ fn members_attributed() {
 #[test]
 fn members_share_uploads() {
     let scratch = Scratch::new();
-    let (_, _, ran) = started_job(&scratch);
+    let (client, _, ran) = started_job(&scratch);
     let _ = calls(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let bob = set_up_member(&scratch, &client, "bob");
     let (id, by_bob) = start_in(&scratch, "repo-bob", &bob);
     let member = fs::read_to_string(scratch.0.join(format!("home/jobs/{id}/member"))).unwrap();
     let lines = [
@@ -2588,8 +2582,8 @@ const SYSTEMCTL_NOTED: &str = "#!/bin/sh\necho \"$*\" >> \"${0%/*}/units\"\n";
 #[test]
 fn cancel_scoped() {
     let scratch = Scratch::new();
-    let (_, id, _) = started_job(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let (client, id, _) = started_job(&scratch);
+    let bob = set_up_member(&scratch, &client, "bob");
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let (_, random) = id.rsplit_once('-').unwrap();
     let prefix = &random[..4];
@@ -2617,8 +2611,8 @@ fn cancel_scoped() {
 #[test]
 fn cancel_full_id_refused() {
     let scratch = Scratch::new();
-    let (_, id, _) = started_job(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let (client, id, _) = started_job(&scratch);
+    let bob = set_up_member(&scratch, &client, "bob");
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let args = ["cancel", &id];
     let by_bob = ran_by(&scratch, on_repo(&scratch, "repo-bob", &bob, &args), &args);
@@ -2657,8 +2651,8 @@ fn waiting_jobs(scratch: &Scratch, jobs: &[(&str, &str)]) {
 #[test]
 fn cancel_prefers_own_run() {
     let scratch = Scratch::new();
-    connected_client(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let client = connected_client(&scratch);
+    let bob = set_up_member(&scratch, &client, "bob");
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let (alices, bobs) = (id_ago(0, "0b000001"), id_ago(0, "0b000002"));
     waiting_jobs(&scratch, &[(&alices, "alice\n"), (&bobs, "bob\n")]);
@@ -2719,8 +2713,8 @@ fn ls_says_unread_lines_of_a_run_unlisted() {
 #[test]
 fn member_unread() {
     let scratch = Scratch::new();
-    connected_client(&scratch);
-    let bob = set_up_member(&scratch, "bob");
+    let client = connected_client(&scratch);
+    let bob = set_up_member(&scratch, &client, "bob");
     scratch.write_executable("bin/systemctl", SYSTEMCTL_NOTED.as_bytes());
     let (unread, other) = (id_ago(0, "0c000001"), id_ago(0, "0c000002"));
     waiting_jobs(&scratch, &[(&unread, "Bad!\n"), (&other, "bob\n")]);
@@ -2781,15 +2775,15 @@ fn member_unread() {
 #[test]
 fn serve_refuses_member() {
     let scratch = Scratch::new();
-    connected_client(&scratch);
-    let bad = set_up_member(&scratch, "bob");
+    let client = connected_client(&scratch);
+    let bad = set_up_member(&scratch, &client, "bob");
     scratch.write("client-bob/.member", "Bad!\n");
     let ls = ran_by(
         &scratch,
         on_repo(&scratch, "repo-bob", &bad, &["ls"]),
         &["ls"],
     );
-    // What follows is the repair's, which finds no controller, as no `aws` answers.
+    // What follows is the repair's, which finds no controller, as the stub AWS denies it.
     let (ls, _) = ls.split_once("; SSH at its last private address").unwrap();
     // Each line that `serve` wrote is quoted whole.
     let there = said_there(&scratch);
@@ -2821,11 +2815,11 @@ fn enrolment_refused() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
     connect(&scratch, &client);
-    let _ = fs::remove_file(scratch.0.join("bin/calls"));
+    let _ = client.take_aws_calls();
     scratch.write("bin/refused", "");
     let ls = ran_by(&scratch, on_client(&scratch, &client, &["ls"]), &["ls"]);
     let key = fs::read_to_string(scratch.0.join("client/.config/pumpkin/ssh/key.pub")).unwrap();
-    let aws = scratch.0.join("bin/calls").exists();
+    let aws = client.take_aws_calls() > 0;
     let lines = [ls, format!("aws ran: {aws}")];
     check(
         &scratch,
@@ -3027,12 +3021,7 @@ fn inodes(dir: &Path) -> Vec<(PathBuf, u64)> {
     inodes.collect()
 }
 
-fn copied_record(
-    scratch: &Scratch,
-    client: &[(String, String); 2],
-    args: &[&str],
-    copy: &Path,
-) -> Vec<String> {
+fn copied_record(scratch: &Scratch, client: &ClientEnv, args: &[&str], copy: &Path) -> Vec<String> {
     let before = if copy.exists() {
         inodes(copy)
     } else {
@@ -3346,7 +3335,7 @@ fn copy_refuses_a_live_run_or_linked_directory() {
     );
 }
 
-fn viewed(scratch: &Scratch) -> ([(String, String); 2], File, [&'static str; 2]) {
+fn viewed(scratch: &Scratch) -> (ClientEnv, File, [&'static str; 2]) {
     let client = set_up_client(scratch);
     connect(scratch, &client);
     let (ended, live) = ("20261110-090000-0000000a", "20261110-110000-0000000c");
@@ -3579,7 +3568,7 @@ fn view_asks_ec2_once_no_link_opens() {
     scratch.write("bin/cut-out", "1000");
     let served = Served::of(on_client(&scratch, &client, &["view"]));
     // A `serve` that ends before its hello, so that no link opens; then EC2 is asked, which the
-    // stand-in `aws` refuses.
+    // stub AWS refuses.
     let exe = scratch.0.join(format!("home/.pumpkin/{hex}/bin/pumpkin"));
     let aside = scratch.0.join("aside");
     fs::rename(&exe, &aside).unwrap();
@@ -3599,7 +3588,7 @@ fn view_asks_ec2_once_no_link_opens() {
         &expect![[r#"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 502 Bad Gateway
-            "controller `alice` didn't answer: ended before its hello; asking EC2 whether it runs failed too: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0"
+            "controller `alice` didn't answer: ended before its hello; asking EC2 whether it runs failed too: ec2:DescribeInstances failed (HTTP 403 UnauthorizedOperation): stubbed [request id: stub]"
             GET /api/runs/<ended>/log?at=0
             HTTP/1.1 200 OK
             end: <log bytes>"#]],
@@ -3643,7 +3632,7 @@ fn view_reopens_between_requests() {
     );
 }
 
-// Each is refused before EC2 is asked, which the stand-in `aws` doesn't answer.
+// Each is refused before EC2 is asked, which the stub AWS endpoint doesn't answer.
 #[test]
 fn view_refuses_a_start_but_from_its_page() {
     let scratch = Scratch::new();

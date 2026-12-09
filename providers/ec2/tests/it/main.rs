@@ -24,6 +24,7 @@ use schema::sandbox::Attestation;
 mod envelope;
 #[path = "../../src/identity.rs"]
 mod identity;
+mod launch;
 
 // A key pair made for these tests alone, by `openssl req -x509 -newkey rsa:2048`: its private key,
 // in PKCS #8, and its certificate. It is of 2048 bits, the fewest that `ring` signs with, where
@@ -111,6 +112,27 @@ fn memory_mib_bound() {
         17592186044415 MiB: Ok(18077809184977453056)
         17592186044416 MiB: Err(Error("`memory_mib` is 17592186044416: give at most 17592186044415, the most MiB whose bytes fit in 64 bits", line: 0, column: 0))"#]],
     );
+}
+
+#[test]
+fn group_name_rejects_dot_segments() {
+    for bad in [".", ".."] {
+        let raw = serde_json::json!({
+            "region": REGION,
+            "images": { "registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
+            "timer": {
+                "group": bad,
+                "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",
+            },
+            "classes": { "cpu": {
+                "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": 8192,
+            } },
+        });
+        assert!(
+            serde_json::from_value::<ec2::Settings>(raw).is_err(),
+            "expected `{bad}` to be rejected"
+        );
+    }
 }
 
 fn check(lines: impl IntoIterator<Item = String>, expect: &Expect) {

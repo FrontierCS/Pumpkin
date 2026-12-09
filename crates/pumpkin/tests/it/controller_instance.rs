@@ -3,9 +3,11 @@
 //! case breaks one part of the description of the instance as deploy/aws makes it, and the
 //! snapshot shows each problem, and what goes unchecked.
 
+use std::net::Ipv4Addr;
+
+use aws::ec2::{Instance, InstanceState};
+use aws::{InstanceProfile, ProfileRole};
 use expect_test::{Expect, expect};
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
 
 #[path = "../../src/deployment/instance.rs"]
 #[expect(dead_code, reason = "these tests leave out what the other checks read")]
@@ -13,44 +15,37 @@ mod instance;
 
 use instance::Described;
 
-/// What EC2 and IAM describe of the controller's instance as deploy/aws makes it, running: the
-/// instance, and its instance profile, read as a `Result` in serde's form, or `null` for none
-/// read.
-fn healthy() -> Value {
+/// What EC2 and IAM describe of the controller's instance as deploy/aws makes it, running.
+fn healthy() -> Described {
     let profile = "arn:aws:iam::123456789012:instance-profile/pumpkin-controller";
-    json!({
-        "instance": {
-            "InstanceId": "i-0123456789abcdef0",
-            "State": { "Code": 16, "Name": "running" },
-            "PublicIpAddress": "203.0.113.7",
-            "IamInstanceProfile": { "Arn": profile },
+    Described {
+        instance: Instance {
+            instance_id: "i-0123456789abcdef0".to_owned(),
+            state: InstanceState::Running,
+            launch_time: None,
+            private_ip_address: None,
+            public_ip_address: Some(Ipv4Addr::new(203, 0, 113, 7)),
+            iam_instance_profile_arn: Some(profile.to_owned()),
+            tags: Vec::new(),
         },
-        "profile": { "Ok": {
-            "Arn": profile,
-            "Roles": [{
-                "Arn": "arn:aws:iam::123456789012:role/pumpkin-controller",
+        profile: Some(Ok(InstanceProfile {
+            arn: profile.to_owned(),
+            roles: vec![ProfileRole {
+                arn: "arn:aws:iam::123456789012:role/pumpkin-controller".to_owned(),
             }],
-        } },
-    })
-}
-
-fn part<T: DeserializeOwned>(value: &Value) -> T {
-    serde_json::from_value(value.clone()).unwrap()
+        })),
+    }
 }
 
 /// A case: what it stands for, and its edit of the healthy description.
-type Case = (&'static str, fn(&mut Value));
+type Case = (&'static str, fn(&mut Described));
 
 /// Checks each case, the healthy description with an edit, against `expect`: the problems that
 /// the check reports of the instance, then what it leaves unchecked.
 fn check(cases: &[Case], expect: &Expect) {
     let lines = cases.iter().map(|(case, edit)| {
-        let mut description = healthy();
-        edit(&mut description);
-        let described = Described {
-            instance: part(&description["instance"]),
-            profile: part(&description["profile"]),
-        };
+        let mut described = healthy();
+        edit(&mut described);
         let problems = described.problems("controller").into_iter();
         let unchecked = described.unchecked("controller", "alice").into_iter();
         let found = (problems.map(|wrong| format!("\n  {wrong}")))
@@ -66,24 +61,26 @@ fn controller_instance() {
         &[
             ("as deploy/aws makes it", |_| {}),
             ("no instance profile", |it| {
-                it["instance"]["IamInstanceProfile"] = Value::Null;
-                it["profile"] = Value::Null;
+                it.instance.iam_instance_profile_arn = None;
+                it.profile = None;
             }),
             ("its profile's read failing", |it| {
-                it["profile"] = json!({ "Err": "denied" });
+                it.profile = Some(Err("denied".to_owned()));
             }),
             ("a profile without a role", |it| {
-                it["profile"]["Ok"]["Roles"] = json!([]);
+                if let Some(Ok(profile)) = &mut it.profile {
+                    profile.roles.clear();
+                }
             }),
             ("running without a public address", |it| {
-                it["instance"]["PublicIpAddress"] = Value::Null;
+                it.instance.public_ip_address = None;
             }),
             ("stopped, without a public address", |it| {
-                it["instance"]["State"] = json!({ "Code": 80, "Name": "stopped" });
-                it["instance"]["PublicIpAddress"] = Value::Null;
+                it.instance.state = InstanceState::Stopped;
+                it.instance.public_ip_address = None;
             }),
             ("pending", |it| {
-                it["instance"]["State"] = json!({ "Code": 0, "Name": "pending" });
+                it.instance.state = InstanceState::Pending;
             }),
         ],
         &expect![[r#"

@@ -2,37 +2,44 @@
 //! instance types and the instance profiles that the policies' placeholders are filled from
 //! (`templates`, which this binary compiles itself, as the crate keeps it private).
 
+use aws::ec2::LaunchTemplateData;
 use expect_test::expect;
-use serde_json::{Value, json};
 
 #[path = "../../src/envelope/templates.rs"]
 mod templates;
 
-use templates::{Data, named};
+use templates::named;
 
 use super::check;
 
 /// A template, as deploy/aws makes one, of `instance_type`.
-fn template(instance_type: &str) -> Value {
-    json!({
-        "ImageId": "ami-0123",
-        "InstanceType": instance_type,
-        "IamInstanceProfile": {
-            "Arn": "arn:aws:iam::123456789012:instance-profile/pumpkin-sandbox",
-        },
-        "NetworkInterfaces": [{ "DeviceIndex": 0, "SubnetId": "subnet-a" }],
-    })
+fn template(instance_type: &str) -> LaunchTemplateData {
+    LaunchTemplateData {
+        instance_type: Some(instance_type.to_owned()),
+        iam_instance_profile_arn: Some(
+            "arn:aws:iam::123456789012:instance-profile/pumpkin-sandbox".to_owned(),
+        ),
+        iam_instance_profile_name: None,
+    }
 }
 
 #[test]
 fn templates() {
-    let mut by_name = template("c6a.4xlarge");
-    by_name["IamInstanceProfile"] = json!({ "Name": "pumpkin-sandbox" });
-    let mut other = template("c6a.4xlarge");
-    other["IamInstanceProfile"] = json!({ "Name": "pumpkin-other" });
-    let mut bare = template("c6a.4xlarge");
-    bare.as_object_mut().unwrap().remove("InstanceType");
-    bare.as_object_mut().unwrap().remove("IamInstanceProfile");
+    let by_name = LaunchTemplateData {
+        instance_type: Some("c6a.4xlarge".to_owned()),
+        iam_instance_profile_arn: None,
+        iam_instance_profile_name: Some("pumpkin-sandbox".to_owned()),
+    };
+    let other = LaunchTemplateData {
+        instance_type: Some("c6a.4xlarge".to_owned()),
+        iam_instance_profile_arn: None,
+        iam_instance_profile_name: Some("pumpkin-other".to_owned()),
+    };
+    let bare = LaunchTemplateData {
+        instance_type: None,
+        iam_instance_profile_arn: None,
+        iam_instance_profile_name: None,
+    };
     let cases = [
         ("as deploy/aws makes them", template("c6a.4xlarge")),
         ("a profile by its name", by_name),
@@ -40,10 +47,7 @@ fn templates() {
         ("no instance type or profile", bare),
     ];
     let lines = cases.map(|(case, large)| {
-        let data: Vec<Data> = [template("c6a.2xlarge"), large]
-            .into_iter()
-            .map(|template| serde_json::from_value(template).unwrap())
-            .collect();
+        let data = [template("c6a.2xlarge"), large];
         format!("{case}: {:?}", named(&data))
     });
     check(

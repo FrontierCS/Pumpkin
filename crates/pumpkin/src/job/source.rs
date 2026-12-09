@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aws::iam::Call;
-use aws::{Bound, Cli, ParameterArn};
+use aws::{Bound, Client, ParameterArn};
 use serde::Deserialize;
 use stdx::Deadline;
 
@@ -71,8 +71,8 @@ impl Source {
     fn read_bounded(&self, call: &'static Call, bound: Bound) -> Result<String, String> {
         match self {
             Self::Parameter(arn) => {
-                let cli = Cli::connect_bounded(arn.region().clone(), bound)?;
-                parameter_value_bounded(&cli, call, arn.as_str(), bound)
+                let client = Client::connect_bounded(arn.region().clone(), bound)?;
+                parameter_value_bounded(&client, call, arn.as_str(), bound)
             }
             Self::File(path) => {
                 let read = |error| format!("{}: {error}", path.display());
@@ -94,33 +94,22 @@ impl Source {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct GotParameter {
-    parameter: Parameter,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Parameter {
-    value: String,
-}
-
-/// The value of SSM parameter `name`. `cli` reads it as `call` declares.
+/// The value of SSM parameter `name`. `client` reads it as `call` declares.
 pub(crate) fn parameter_value(
-    cli: &Cli,
+    client: &Client,
     call: &'static Call,
     name: &str,
 ) -> Result<String, String> {
-    parameter_value_bounded(cli, call, name, Bound::Call)
+    parameter_value_bounded(client, call, name, Bound::Call)
 }
 
 fn parameter_value_bounded(
-    cli: &Cli,
+    client: &Client,
     call: &'static Call,
     name: &str,
     bound: Bound,
 ) -> Result<String, String> {
-    let got: GotParameter = cli.json(call, &["--name", name], bound)?;
-    Ok(got.parameter.value)
+    client
+        .ssm_get_parameter(call, name, bound)
+        .map_err(|error| error.to_string())
 }

@@ -44,8 +44,8 @@ enum Parsed {
     /// the controller's systemd units, and sshd's member-only configuration.
     ///
     /// It copies the members' keys first, and changes nothing else if the copy fails. On `ec2`, it
-    /// needs AWS CLI v2 to read SSM. It writes a file only where it differs, reloads only what
-    /// changed, and says each change, so a second run says nothing.
+    /// reads SSM over AWS's HTTPS API using the instance's IAM role. It writes a file only where
+    /// it differs, reloads only what changed, and says each change, so a second run says nothing.
     Install {
         /// What the controller runs on.
         #[arg(value_name = "target")]

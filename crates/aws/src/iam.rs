@@ -1,6 +1,6 @@
-//! What IAM must allow of each command that [`Cli`](crate::Cli) runs ([`Call`]), ECR's among them
-//! ([`Ecr`]). A principal's policy follows from what IAM must allow of each call that it makes
-//! ([`policy`]).
+//! What IAM must allow of each AWS operation that [`Client`](crate::Client) invokes ([`Call`]),
+//! ECR's among them ([`Ecr`]). A principal's policy follows from what IAM must allow of each call
+//! that it makes ([`policy`]).
 //!
 //! A statement ([`Allow`]) names actions, the resources they act on and the conditions that the
 //! policy keys on. It names them as AWS's Service Authorization Reference gives them for the
@@ -12,6 +12,7 @@
 
 pub use self::policy::{Fill, placeholders, policy};
 pub use self::simulate::{Filling, Simulation, Unallowed, simulate};
+use crate::Operation;
 
 mod policy;
 mod simulate;
@@ -173,30 +174,30 @@ impl Allow {
     }
 }
 
-/// A command that `aws` runs, such as `ec2 run-instances`, and what IAM must allow of it.
+/// An AWS operation that [`Client`](crate::Client) invokes, and what IAM must allow of it.
 #[derive(Debug)]
 pub struct Call {
-    command: [&'static str; 2],
+    operation: Operation,
     allow: Option<Allow>,
     also: &'static [Allow],
 }
 
 impl Call {
-    /// `command`, its service and operation as `aws` names them. `allow` allows it.
-    pub const fn new(command: [&'static str; 2], allow: Allow) -> Self {
+    /// Declares an AWS `operation` together with the primary IAM statement `allow` it requires.
+    pub const fn new(operation: Operation, allow: Allow) -> Self {
         Self {
-            command,
+            operation,
             allow: Some(allow),
             also: &[],
         }
     }
 
-    /// `command`, which IAM allows every caller, as it does `sts get-caller-identity`.
+    /// Declares an `operation` that IAM allows every caller, such as `sts:GetCallerIdentity`.
     // As iamlive's mapping lists such calls apart:
     // https://github.com/iann0036/iamlive/blob/d8e67a2d9a422a00c9246531b3a5f3892c465585/iamlivecore/map.json#L3-L5
-    pub const fn open(command: [&'static str; 2]) -> Self {
+    pub const fn open(operation: Operation) -> Self {
         Self {
-            command,
+            operation,
             allow: None,
             also: &[],
         }
@@ -209,8 +210,8 @@ impl Call {
         Self { also, ..self }
     }
 
-    pub(crate) fn command(&self) -> [&'static str; 2] {
-        self.command
+    pub const fn operation(&self) -> Operation {
+        self.operation
     }
 
     /// What IAM must allow of this call.

@@ -893,7 +893,7 @@ fn configurations() {
                  |
               16 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
                  |                   ^^^^^^^^^^^^^^^
-              `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
+              `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`, and not `.` or `..`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/group-slashed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config repository-cased.toml
             exit status: Some(1)
@@ -1580,7 +1580,7 @@ exit 1
         &expect![[r#"
             $ pumpkin run unbuilt/task.star --sandboxd sandboxd --runs runs --config pumpkin.toml
             exit status: Some(1)
-            pumpkin: reaching provider `aws` failed: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0
+            pumpkin: reaching provider `aws` failed: no AWS credentials found (checked environment variables and AWS config; EC2 instance metadata skipped because AWS_EC2_METADATA_DISABLED=true): attach an EC2 instance profile, set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or configure a profile with AWS CLI v2
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <scratch>/sandboxd <scratch>/unbuilt/task.star
             a record was made: false"#]],
     );

@@ -5,7 +5,7 @@
 // https://github.com/salesforce/policy_sentry/blob/2575f2b873e1c1f0fb604a448dee392f39ad74ad/policy_sentry/shared/data/iam-definition.json#L406017
 
 use aws::iam::{Allow, Filling, Simulation, Unallowed, simulate};
-use aws::{Cli, Problem};
+use aws::{Client, Problem};
 
 use super::Found;
 use crate::iam::{CHECK, Principal};
@@ -13,7 +13,7 @@ use crate::iam::{CHECK, Principal};
 /// Checks that IAM allows each of `principals`, each with its ARN, each of its statements, filled
 /// by `filling`. A statement whose placeholder has no value goes unchecked.
 pub(super) fn allowed(
-    cli: &Cli,
+    client: &Client,
     filling: &Filling,
     principals: &[(Principal, String, Vec<&'static Allow>)],
     found: &mut Found,
@@ -32,7 +32,7 @@ pub(super) fn allowed(
             ));
         }
         for simulation in &simulations {
-            let unallowed = match simulate(cli, &CHECK.simulate, arn, simulation) {
+            let unallowed = match simulate(client, &CHECK.simulate, arn, simulation) {
                 Ok(unallowed) => unallowed,
                 Err(error) => {
                     let problem = Problem::unread(&resource, "simulating its policy", error);

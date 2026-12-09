@@ -153,8 +153,9 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
                 about: "Sandboxes on EC2 instances of their own, in the envelope that its \
                         settings name. Requires [buildkit], which exports images to the configured \
                         registry for instances to pull. Instances dial the private address of \
-                        [gateway]. The provider runs AWS CLI v2 as `aws` from PATH with the \
-                        credentials `aws` finds, such as the instance's role. Its settings:",
+                        [gateway]. The provider calls AWS over HTTPS directly, using environment \
+                        credentials, an `aws` CLI v2 profile fallback, or the instance's IAM role \
+                        via IMDSv2. Its settings:",
                 keys: &[
                     (
                         "region",
@@ -297,7 +298,9 @@ Each run is sent the [upstreams.<name>] tables, their keys, the controller's
 modal and Modal's configuration file. They go into a directory of the run's own
 in the controller's tmpfs, which the run's end removes. The job runs the
 client's install with the controller's settings and modal.
-The client uses ssh, ssh-keygen and git from PATH, and AWS CLI v2 for `region`.
+The client uses ssh, ssh-keygen and git from PATH, and calls AWS directly for
+`region` (using environment credentials, an `aws` CLI v2 profile fallback, or
+IMDSv2).
 It sends the task's files and starts its job over SSH. It uses up to four
 connections for large task uploads. The first command creates a key. The
 controller admits the key once its admin lists it under the person's name in

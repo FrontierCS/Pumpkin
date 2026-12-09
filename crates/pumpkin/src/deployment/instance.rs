@@ -1,40 +1,15 @@
 //! What the check of the controller read of its instance ([`Described`]), and what is wrong with
 //! that, decided of those values alone.
 
-use std::net::Ipv4Addr;
-
+use aws::ec2::{Instance, InstanceState};
 use aws::{InstanceProfile, Problem};
-use serde::Deserialize;
 
-/// What the check of the controller read of its instance, each part as AWS describes it, or why
-/// reading it failed.
+/// What the check of the controller read of its instance, each part as `ec2:DescribeInstances`
+/// and `iam:GetInstanceProfile` return it, or why reading the profile failed.
 pub(crate) struct Described {
     pub(crate) instance: Instance,
     /// The instance profile that it names, if it names one.
     pub(crate) profile: Option<Result<InstanceProfile, String>>,
-}
-
-/// What `aws ec2 describe-instances` prints of an instance, as the check reads it.
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub(crate) struct Instance {
-    #[serde(rename = "InstanceId")]
-    pub(crate) id: String,
-    pub(crate) state: State,
-    public_ip_address: Option<Ipv4Addr>,
-    pub(crate) iam_instance_profile: Option<ProfileNamed>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub(crate) struct State {
-    pub(crate) name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub(crate) struct ProfileNamed {
-    pub(crate) arn: String,
 }
 
 impl Described {
@@ -67,7 +42,9 @@ impl Described {
         }
         // An apply leaves the instance's public address as it is, so a hand edit holds until the
         // instance is replaced.
-        if self.instance.state.name == "running" && self.instance.public_ip_address.is_none() {
+        if self.instance.state == InstanceState::Running
+            && self.instance.public_ip_address.is_none()
+        {
             problems.push(Problem::new(
                 resource,
                 "it runs with no public IPv4 address, which its jobs reach AWS and Modal \
@@ -82,9 +59,9 @@ impl Described {
     /// which names it, that fails nothing. It says to start it by `pumpkin ls` of controller
     /// `name`.
     pub(crate) fn unchecked(&self, resource: &str, name: &str) -> Option<Problem> {
-        let wrong = match self.instance.state.name.as_str() {
-            "running" => return None,
-            "pending" => {
+        let wrong = match self.instance.state {
+            InstanceState::Running => return None,
+            InstanceState::Pending => {
                 "it is starting, so its public IPv4 address is unchecked: check again once it runs"
                     .to_owned()
             }

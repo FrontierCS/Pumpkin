@@ -7,12 +7,12 @@
 //! holds, an apply of deploy/aws makes as the provider relies on, and the provider's own calls
 //! fail on what a hand edit breaks.
 
+use aws::ec2::LaunchTemplateData;
 use aws::iam::Filling;
-use aws::{Bound, Cli, EcrHost, InstanceProfile, Problem};
+use aws::{Bound, Client, EcrHost, InstanceProfile, Problem, Region};
 use engine::RegistryConfig;
 use schema::ir::Name;
-use serde::Deserialize;
-use templates::{Data, Named};
+use templates::Named;
 
 use crate::iam::{
     CHECKS, INSTANCE_TYPES, LAUNCH_TEMPLATES, ROLES_REPOSITORY, SANDBOX_PROFILE, SANDBOX_ROLE,
@@ -22,24 +22,31 @@ use crate::{Images, InstanceClass, Settings, Timer};
 
 mod templates;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Versions {
-    // The one that the call names: of a version that a template lacks, EC2 fails with
-    // `InvalidLaunchTemplateId.VersionNotFound`.
-    launch_template_versions: [Version; 1],
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Version {
-    launch_template_data: Data,
-}
-
 /// Fills in `filling` the placeholders of the provider's policies with what they stand for in the
 /// envelope that `settings` name, with read-only calls on AWS. Returns a problem for each read
 /// that fails.
 pub fn fill(settings: &Settings, registry: &RegistryConfig, filling: &mut Filling) -> Vec<Problem> {
+    fill_with(settings, registry, filling, |region| {
+        Client::connect(region.clone())
+    })
+}
+
+#[doc(hidden)]
+pub fn fill_with_client(
+    client: Client,
+    settings: &Settings,
+    registry: &RegistryConfig,
+    filling: &mut Filling,
+) -> Vec<Problem> {
+    fill_with(settings, registry, filling, |_| Ok(client))
+}
+
+fn fill_with(
+    settings: &Settings,
+    registry: &RegistryConfig,
+    filling: &mut Filling,
+    connect: impl FnOnce(&Region) -> Result<Client, String>,
+) -> Vec<Problem> {
     let Settings {
         region,
         classes,
@@ -57,14 +64,14 @@ pub fn fill(settings: &Settings, registry: &RegistryConfig, filling: &mut Fillin
         filling.set(&ROLES_REPOSITORY, ecr.repository_arn(roles.as_str()));
         filling.set(&SANDBOXD_REPOSITORY, ecr.repository_arn(sandboxd.as_str()));
     }
-    let cli = match Cli::connect(region.clone()) {
-        Ok(cli) => cli,
+    let client = match connect(region) {
+        Ok(client) => client,
         Err(error) => return vec![Problem::new("the EC2 provider's envelope", error)],
     };
     let mut problems = Vec::new();
     let mut templates = Vec::new();
     for (name, class) in classes {
-        match template(&cli, class) {
+        match template(&client, class) {
             Ok(data) => templates.push(data),
             Err(error) => {
                 problems.push(Problem::unread(named(name, class), "describing it", error));
@@ -82,7 +89,7 @@ pub fn fill(settings: &Settings, registry: &RegistryConfig, filling: &mut Fillin
     // Templates that name no profile, or several, leave the profile's statements unsimulated.
     let profiles: Vec<String> = profiles.into_iter().collect();
     if let [profile] = &profiles[..] {
-        match cli.instance_profile(&CHECKS.profile, profile) {
+        match client.iam_get_instance_profile(&CHECKS.profile, profile, Bound::Call) {
             // IAM holds an instance profile to one role at most.
             Ok(InstanceProfile { arn, roles }) => {
                 if let [role] = &roles[..] {
@@ -100,18 +107,24 @@ pub fn fill(settings: &Settings, registry: &RegistryConfig, filling: &mut Fillin
     problems
 }
 
-fn template(cli: &Cli, class: &InstanceClass) -> Result<Data, String> {
-    let version = class.version.to_string();
-    let args = [
-        "--launch-template-id",
-        &class.template.0,
-        "--versions",
-        &version,
-    ];
-    let Versions {
-        launch_template_versions: [version],
-    } = cli.json(&CHECKS.templates, &args, Bound::Call)?;
-    Ok(version.launch_template_data)
+fn template(client: &Client, class: &InstanceClass) -> Result<LaunchTemplateData, String> {
+    let mut versions = client
+        .ec2_describe_launch_template_versions(
+            &CHECKS.templates,
+            &class.template.0,
+            class.version.get(),
+            Bound::Call,
+        )
+        .map_err(|error| error.to_string())?;
+    if versions.len() != 1 {
+        return Err(format!(
+            "expected exactly 1 launch template version for `{}` version {}, got {}",
+            class.template.0,
+            class.version,
+            versions.len()
+        ));
+    }
+    Ok(versions.remove(0))
 }
 
 /// How a problem names the template of class `class`, whose settings are `settings`.

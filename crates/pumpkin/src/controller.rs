@@ -29,7 +29,7 @@ use stdx::process::Environment;
 pub(crate) use viewing::{Unviewed, Viewing};
 
 use self::aws::{find, kept};
-pub(crate) use self::aws::{instances, live, tag, tagged};
+pub(crate) use self::aws::{tag, tagged_instances};
 use crate::config::{self, Find, Interface};
 use crate::workspace::Workspace;
 use crate::{next, say};

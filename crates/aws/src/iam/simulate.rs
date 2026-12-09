@@ -14,14 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::Deserialize;
-use serde_json::json;
-
 use super::{
     ACCOUNT, Allow, Call, Condition, Key, List, PARTITION, Part, Placeholder, REGION, Resource,
     Test, Values,
 };
-use crate::{Bound, Cli};
+use crate::services::iam::{
+    ContextEntry, ContextKeyType, EvaluationResult, ResourceSpecificResult,
+};
+use crate::{Bound, Client};
 
 /// The value that replaces a `*` in a resource's ARN. The simulator takes it as any other value
 /// of that part, such as an instance's ID.
@@ -117,11 +117,11 @@ pub struct Simulation {
 
 type Context = BTreeMap<String, Entry>;
 
-/// A context entry: its values and their type, as the simulator names the type.
+/// A context entry: its values and their typed simulator kind.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Entry {
     values: Vec<String>,
-    kind: &'static str,
+    kind: ContextKeyType,
 }
 
 impl Simulation {
@@ -189,39 +189,10 @@ pub struct Unallowed {
     pub missing: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Simulated {
-    evaluation_results: Vec<Evaluated>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Evaluated {
-    eval_action_name: String,
-    eval_resource_name: String,
-    eval_decision: String,
-    #[serde(default)]
-    missing_context_values: Vec<String>,
-    /// The decision on each resource of a simulation that names several. The fields above sum
-    /// them up, with a pattern in place of a resource's name.
-    #[serde(default)]
-    resource_specific_results: Vec<OnResource>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct OnResource {
-    eval_resource_name: String,
-    eval_resource_decision: String,
-    #[serde(default)]
-    missing_context_values: Vec<String>,
-}
-
 /// Returns each action of `simulation` on a resource that IAM doesn't allow `principal`, the ARN
-/// of a role or a user. Asks the simulator with `call`, an `iam simulate-principal-policy`.
+/// of a role or a user. Asks the simulator with `call`, an `iam:SimulatePrincipalPolicy`.
 pub fn simulate(
-    cli: &Cli,
+    client: &Client,
     call: &'static Call,
     principal: &str,
     simulation: &Simulation,
@@ -231,51 +202,69 @@ pub fn simulate(
         resources,
         context,
     } = simulation;
-    let entries = context.iter().map(|(key, Entry { values, kind })| {
-        json!({ "ContextKeyName": key, "ContextKeyValues": values, "ContextKeyType": kind })
-    });
-    let entries = serde_json::Value::from(entries.collect::<Vec<_>>()).to_string();
-    let mut args = vec!["--policy-source-arn", principal, "--action-names"];
-    args.extend(actions.iter().map(String::as_str));
-    args.push("--resource-arns");
-    args.extend(resources.iter().map(String::as_str));
-    if !context.is_empty() {
-        args.extend(["--context-entries", &entries]);
-    }
-    let Simulated { evaluation_results } = cli.json(call, &args, Bound::Call)?;
+    let action_names: Vec<&str> = actions.iter().map(String::as_str).collect();
+    let resource_arns: Vec<&str> = resources.iter().map(String::as_str).collect();
+    let entries: Vec<ContextEntry<'_>> = context
+        .iter()
+        .map(|(key, Entry { values, kind })| ContextEntry {
+            key: key.as_str(),
+            kind: *kind,
+            values: values.as_slice(),
+        })
+        .collect();
+    let evaluation_results = client
+        .iam_simulate_principal_policy(
+            call,
+            principal,
+            &action_names,
+            &resource_arns,
+            &entries,
+            Bound::Call,
+        )
+        .map_err(|error| error.to_string())?;
     let mut unallowed = Vec::new();
     for evaluated in evaluation_results {
-        let Evaluated {
-            eval_action_name: action,
-            eval_resource_name,
-            eval_decision,
-            missing_context_values,
-            resource_specific_results,
-        } = evaluated;
-        if eval_decision == "allowed" {
-            continue;
-        }
-        let on: Vec<Unallowed> = (resource_specific_results.into_iter())
-            .filter(|on| on.eval_resource_decision != "allowed")
-            .map(|on| Unallowed {
-                action: action.clone(),
-                resource: on.eval_resource_name,
-                decision: on.eval_resource_decision,
-                missing: on.missing_context_values,
-            })
-            .collect();
-        // Without a decision on each resource, `eval_decision` is the decision on the resource.
-        if on.is_empty() {
-            unallowed.push(Unallowed {
-                action,
-                resource: eval_resource_name,
-                decision: eval_decision,
-                missing: missing_context_values,
-            });
-        }
-        unallowed.extend(on);
+        collect_unallowed(evaluated, &mut unallowed);
     }
     Ok(unallowed)
+}
+
+fn collect_unallowed(evaluated: EvaluationResult, unallowed: &mut Vec<Unallowed>) {
+    let EvaluationResult {
+        eval_action_name: action,
+        eval_resource_name,
+        eval_decision,
+        missing_context_values,
+        resource_specific_results,
+    } = evaluated;
+    if eval_decision == "allowed" {
+        return;
+    }
+    let on: Vec<Unallowed> = (resource_specific_results.into_iter())
+        .filter(|on| on.eval_resource_decision != "allowed")
+        .map(
+            |ResourceSpecificResult {
+                 eval_resource_name,
+                 eval_resource_decision,
+                 missing_context_values,
+             }| Unallowed {
+                action: action.clone(),
+                resource: eval_resource_name,
+                decision: eval_resource_decision,
+                missing: missing_context_values,
+            },
+        )
+        .collect();
+    // Without a decision on each resource, `eval_decision` is the decision on the resource.
+    if on.is_empty() {
+        unallowed.push(Unallowed {
+            action,
+            resource: eval_resource_name.unwrap_or_default(),
+            decision: eval_decision,
+            missing: missing_context_values,
+        });
+    }
+    unallowed.extend(on);
 }
 
 fn resource_arn(resource: &Resource, filling: &Filling) -> Result<String, &'static str> {
@@ -320,13 +309,13 @@ fn contexts(conditions: &[Condition], filling: &Filling) -> Result<Vec<Context>,
         let (kind, choices) = match test {
             // The context always has the key, so `StringEqualsIfExists` acts as `StringEquals`.
             Test::ArnEquals | Test::StringEquals | Test::StringEqualsIfExists => {
-                ("string", choices)
+                (ContextKeyType::String, choices)
             }
-            Test::Bool => ("boolean", choices),
+            Test::Bool => (ContextKeyType::Boolean, choices),
             // `Null` with `false` holds when the key has any value, and with `true` when it has
             // none.
             Test::Null if choices == [vec!["false".to_owned()]] => {
-                ("string", vec![vec![ANY.to_owned()]])
+                (ContextKeyType::String, vec![vec![ANY.to_owned()]])
             }
             Test::Null => continue,
         };

@@ -4,6 +4,7 @@
 //! Its sandboxes rely on the timer's role ([`timer`]) and the sandbox instances' ([`sandbox`]).
 //! A check of the envelope reads it with calls of its own ([`checker`]).
 
+use aws::Operation;
 use aws::iam::{Allow, Call, Condition, Ecr, Key, List, Part, Placeholder, Resource, Test, Values};
 
 use crate::launch::RUN_TAG;
@@ -98,7 +99,7 @@ const RUN_TAGGED: Condition = Condition::new(
 /// The IAM access needed to publish images to the envelope's ECR repositories.
 pub(crate) const ECR: Ecr = Ecr::push_pull(REPOSITORIES);
 
-/// The provider's `aws` CLI calls.
+/// The provider's AWS calls.
 pub(crate) struct Calls {
     pub(crate) identity: Call,
     pub(crate) launch: Call,
@@ -110,7 +111,7 @@ pub(crate) struct Calls {
 }
 
 pub(crate) const CALLS: Calls = Calls {
-    identity: Call::open(["sts", "get-caller-identity"]),
+    identity: Call::open(Operation::StsGetCallerIdentity),
     // From the envelope's templates alone, with none of the resources they name overridden. Only
     // the resources that a request tags have `aws:RequestTag`, so the others, which the second
     // statement allows, don't require the run's tag, as EC2's example and Karpenter's split them:
@@ -119,7 +120,7 @@ pub(crate) const CALLS: Calls = Calls {
     // https://github.com/aws/karpenter-provider-aws/blob/475815f556945b1ce8cf4f38b478e39523bcb772/website/content/en/docs/reference/cloudformation.md#L164-L197
     // https://github.com/salesforce/policy_sentry/blob/2575f2b873e1c1f0fb604a448dee392f39ad74ad/policy_sentry/shared/data/iam-definition.json#L112453-L112698
     launch: Call::new(
-        ["ec2", "run-instances"],
+        Operation::Ec2RunInstances,
         Allow::new(&["ec2:RunInstances"], TAGGED).when(&[
             FROM_TEMPLATE,
             TEMPLATE_RESOURCE,
@@ -156,7 +157,7 @@ pub(crate) const CALLS: Calls = Calls {
         )]),
     ]),
     set_timer: Call::new(
-        ["scheduler", "create-schedule"],
+        Operation::SchedulerCreateSchedule,
         Allow::new(&["scheduler:CreateSchedule"], TIMER_SCHEDULES),
     )
     // The target's role, which the schedule names.
@@ -168,16 +169,16 @@ pub(crate) const CALLS: Calls = Calls {
         )]),
     ]),
     unset_timer: Call::new(
-        ["scheduler", "delete-schedule"],
+        Operation::SchedulerDeleteSchedule,
         Allow::new(&["scheduler:DeleteSchedule"], TIMER_SCHEDULES),
     ),
     describe: Call::new(
-        ["ec2", "describe-instances"],
+        Operation::Ec2DescribeInstances,
         Allow::new(&["ec2:DescribeInstances"], &[Resource::Any]),
     ),
-    terminate: Call::new(["ec2", "terminate-instances"], TERMINATE),
+    terminate: Call::new(Operation::Ec2TerminateInstances, TERMINATE),
     console: Call::new(
-        ["ec2", "get-console-output"],
+        Operation::Ec2GetConsoleOutput,
         Allow::new(&["ec2:GetConsoleOutput"], INSTANCES).when(SANDBOXES),
     ),
 };
@@ -198,11 +199,11 @@ pub(crate) struct Checks {
 
 pub(crate) const CHECKS: Checks = Checks {
     templates: Call::new(
-        ["ec2", "describe-launch-template-versions"],
+        Operation::Ec2DescribeLaunchTemplateVersions,
         Allow::new(&["ec2:DescribeLaunchTemplateVersions"], &[Resource::Any]),
     ),
     profile: Call::new(
-        ["iam", "get-instance-profile"],
+        Operation::IamGetInstanceProfile,
         Allow::new(
             &["iam:GetInstanceProfile"],
             &[Resource::Arn(&SANDBOX_PROFILE)],

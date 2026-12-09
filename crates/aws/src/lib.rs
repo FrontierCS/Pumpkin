@@ -1,56 +1,48 @@
-//! AWS's command line, `aws`, as Pumpkin runs it ([`Cli`]), parsed AWS identifiers, and EC2's
-//! instance metadata ([`imds`]).
+//! Native `SigV4` AWS HTTP client ([`Client`]), parsed AWS identifiers, IAM policy declarations
+//! ([`iam`]), and EC2 instance metadata ([`imds`]).
 //!
-//! `Cli` runs only a declared [`Call`], which states what IAM must allow of it. So a principal's
-//! policy is what its code's calls state ([`iam::policy`]).
+//! `Client` executes only a declared [`Call`], which states what IAM must allow of it. So a
+//! principal's policy is what its code's calls state ([`iam::policy`]).
 //!
-//! Every call `aws` makes is in the region its [`Cli`] was made for, with the credentials that
-//! `aws` finds on its own, which on an EC2 instance are the instance's role. No variable of this
-//! process's environment, such as `AWS_REGION` or `AWS_PROFILE`, steers `aws` to another region
-//! or account.
+//! Every call targets the region its [`Client`] was constructed for, authenticating via
+//! environment variables, an AWS CLI v2 `export-credentials` fallback for local profiles, or
+//! EC2 `IMDSv2` instance-role credentials.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
-use std::process::Command;
-use std::time::Duration;
 
-pub use problem::Problem;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stdx::Deadline;
-use stdx::process::{self, Echo, Environment, Failure, Run};
 
+use crate::credentials::{CacheInit, CredentialCache};
+use crate::endpoint::EndpointOverride;
 use crate::iam::Call;
+use crate::services::iam::{ContextEntry, EvaluationResult};
+use crate::transport::{CALL_TIMEOUT, Transport, TransportInit, system_roots};
 
+mod credentials;
+#[doc(hidden)]
+pub mod endpoint;
+mod error;
 pub mod iam;
 pub mod imds;
 mod problem;
+mod query;
+mod services;
+#[doc(hidden)]
+pub mod sigv4;
+mod transport;
+mod xml;
 
-// Every command a provider runs is one AWS answers at once, in one page. Throttled, `aws` tries
-// again ([`RETRIES`]), waiting about 7 min in all at most; it gives up on a connection, and on a
-// read that gets nothing, after 60 s each. So past 10 min a command is hung, as on a credentials
-// process that never ends, or AWS is out, and only a bound turns that into a failure, rather
-// than a wait without end.
-const CALL_TIMEOUT: Duration = Duration::from_mins(10);
-
-/// The variables of `aws`'s own that set how it retries a request, which it gets beside
-/// [`CALL_ENVIRONMENT`]: 25 attempts in all, in its standard mode.
-// AWS throttles a burst of calls, as when many runs are launched at once, and `aws`, which makes
-// 3 attempts by default, then fails runs that only had to wait. Its standard mode waits a random
-// time before each retry, up to twice the last bound, from 1 s to 20 s at most, so 25 attempts
-// wait 7 min at most, half that on average; legacy mode, which a configuration may name, has no
-// such cap.
-const RETRIES: [(&str, &str); 2] = [("AWS_MAX_ATTEMPTS", "25"), ("AWS_RETRY_MODE", "standard")];
-
-/// What `aws` gets of this process's environment: what it needs to find its own configuration.
-// `HOME`, for `~/.aws`; `PATH`, for the programs its configuration may run for credentials; and
-// its own variables for where that configuration lives. Any other variable of its, such as
-// `AWS_REGION`, `AWS_PROFILE` or `AWS_ACCESS_KEY_ID`, would steer it past the region it is given.
-const CALL_ENVIRONMENT: Environment = Environment::Only(&[
-    "HOME",
-    "PATH",
-    "AWS_CONFIG_FILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-]);
+pub use credentials::Credentials;
+#[doc(hidden)]
+pub use credentials::{ClockSource, CredentialError, Env};
+pub use error::{AwsError, ErrorKind, Operation};
+pub use problem::Problem;
+pub use services::{ec2, scheduler, sts};
+#[doc(hidden)]
+pub use transport::Sleeper;
 
 /// An AWS region, such as `us-west-1`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -269,161 +261,302 @@ impl TryFrom<String> for ParameterArn {
     }
 }
 
-/// An IAM instance profile, as IAM describes it ([`Cli::instance_profile`]).
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+/// An IAM instance profile, as IAM describes it ([`Client::iam_get_instance_profile`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceProfile {
     pub arn: String,
     pub roles: Vec<ProfileRole>,
 }
 
 /// A role that an instance profile holds, by its ARN.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileRole {
     pub arn: String,
 }
 
-/// When an `aws` command is killed if it hasn't ended.
-#[derive(Clone, Copy)]
+/// Deadline bound for an AWS API call or connect operation.
+#[derive(Clone, Copy, Debug)]
 pub enum Bound {
-    /// 10 min after it starts (`CALL_TIMEOUT`).
+    /// 10 minutes after the call starts (`CALL_TIMEOUT`).
     Call,
     /// At a caller-provided deadline.
     By(Deadline),
 }
 
-/// The `aws` command line, AWS CLI v2, found on `PATH`, run in one region, given only the
-/// environment that finds its own configuration.
-#[derive(Debug)]
-pub struct Cli {
-    region: Region,
-    version: String,
+impl Bound {
+    fn to_deadline(self) -> Deadline {
+        match self {
+            Self::Call => Deadline::after(CALL_TIMEOUT),
+            Self::By(deadline) => deadline,
+        }
+    }
 }
 
-impl Cli {
-    /// The command line, run in `region`, with the version `aws --version` printed.
+/// Injectable environment, clock, sleeper, and endpoint overrides for offline tests.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct ClientConfig {
+    pub env: Env,
+    pub clock: ClockSource,
+    pub sleeper: Sleeper,
+    pub imds_base: String,
+    pub export_program: OsString,
+    pub endpoint_override: Option<String>,
+    pub static_credentials: Option<Credentials>,
+}
+
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self {
+            env: Env::Process,
+            clock: ClockSource::system(),
+            sleeper: Sleeper::Real,
+            imds_base: imds::BASE.to_owned(),
+            export_program: OsString::from("aws"),
+            endpoint_override: None,
+            static_credentials: None,
+        }
+    }
+}
+
+/// Synchronous `SigV4` AWS client pinned to one region and bounded by [`Bound`].
+#[derive(Debug)]
+pub struct Client {
+    transport: Box<Transport>,
+}
+
+impl Client {
+    /// Connects in `region`, validating endpoint/TLS configuration and resolving credentials.
     pub fn connect(region: Region) -> Result<Self, String> {
-        Self::connect_bounded(region, Bound::Call)
+        Self::connect_inner(region, ClientConfig::default(), Bound::Call)
     }
 
-    /// As [`connect`](Self::connect), killing `aws --version` at `bound`.
+    /// Connects in `region`, bounding initial credential resolution to `bound`.
     pub fn connect_bounded(region: Region, bound: Bound) -> Result<Self, String> {
-        let how = bounded(bound).named("aws --version");
-        let output = process::run(aws().arg("--version"), how).map_err(|failure| {
-            match failure {
-                // Version 1, which some package managers install, takes none of the options that
-                // every other command gives, such as `--no-cli-pager`.
-                Failure::Unstarted { name, error, .. } => Failure::Unstarted {
-                    name,
-                    error,
-                    expected: "install AWS CLI v2 on `PATH`".to_owned(),
-                },
-                failure @ (Failure::Unwatched { .. }
-                | Failure::Unended { .. }
-                | Failure::Exited { .. }) => failure,
-            }
-            .to_string()
-        })?;
-        let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Ok(Self { region, version })
+        Self::connect_inner(region, ClientConfig::default(), bound)
     }
 
-    /// What `aws --version` printed, such as `aws-cli/2.38.1 Python/3.14.6 Linux/…`.
-    pub fn version(&self) -> &str {
-        &self.version
+    #[doc(hidden)]
+    pub fn connect_with_config(
+        region: Region,
+        config: ClientConfig,
+        bound: Bound,
+    ) -> Result<Self, String> {
+        Self::connect_inner(region, config, bound)
     }
 
-    /// Runs `call` with `args`, its options, killed at `bound`, and parses the JSON it prints.
-    pub fn json<T: DeserializeOwned>(
+    #[doc(hidden)]
+    pub fn for_testing(
+        region: Region,
+        endpoint: String,
+        credentials: Credentials,
+    ) -> Result<Self, String> {
+        let config = ClientConfig {
+            env: Env::Map(BTreeMap::new()),
+            clock: ClockSource::system(),
+            sleeper: Sleeper::Noop,
+            imds_base: imds::BASE.to_owned(),
+            export_program: OsString::from("aws"),
+            endpoint_override: Some(endpoint),
+            static_credentials: Some(credentials),
+        };
+        Self::connect_inner(region, config, Bound::Call)
+    }
+
+    fn connect_inner(region: Region, config: ClientConfig, bound: Bound) -> Result<Self, String> {
+        let endpoint_override = resolve_endpoint_override(&config)?;
+        let roots = system_roots(&config.env)?;
+        let credentials = CredentialCache::connect(
+            CacheInit {
+                env: config.env.clone(),
+                region: region.clone(),
+                imds_base: config.imds_base,
+                export_program: config.export_program,
+                static_credentials: config.static_credentials,
+                clock: config.clock,
+                sleeper: config.sleeper.clone(),
+            },
+            bound.to_deadline(),
+        )?;
+        let transport = Box::new(Transport::new(TransportInit {
+            roots,
+            env: config.env,
+            region,
+            endpoint_override,
+            credentials,
+            sleeper: config.sleeper,
+        }));
+        Ok(Self { transport })
+    }
+
+    /// Calls `sts:GetCallerIdentity` using the declared `call`.
+    pub fn sts_get_caller_identity(
         &self,
         call: &'static Call,
-        args: &[&str],
         bound: Bound,
-    ) -> Result<T, String> {
-        serde_json::from_slice(&self.run(call, args, bound)?).map_err(|error| {
-            format!(
-                "the JSON `{}` printed isn't of the form expected: {error}",
-                shown(call)
-            )
-        })
+    ) -> Result<sts::CallerIdentity, AwsError> {
+        assert_call(call, Operation::StsGetCallerIdentity);
+        services::sts::get_caller_identity(&self.transport, bound.to_deadline())
     }
 
-    /// Reads the instance profile named `name` with `call`, an `iam get-instance-profile`.
-    pub fn instance_profile(
+    /// Calls `ec2:RunInstances` using the declared `call` and returns the new instance ID.
+    pub fn ec2_run_instances(
+        &self,
+        call: &'static Call,
+        req: &ec2::RunInstances<'_>,
+        bound: Bound,
+    ) -> Result<String, AwsError> {
+        assert_call(call, Operation::Ec2RunInstances);
+        services::ec2::run_instances(&self.transport, req, bound.to_deadline())
+    }
+
+    /// Calls paginated `ec2:DescribeInstances` using the declared `call`.
+    pub fn ec2_describe_instances(
+        &self,
+        call: &'static Call,
+        filters: &[ec2::Filter<'_>],
+        bound: Bound,
+    ) -> Result<Vec<ec2::Instance>, AwsError> {
+        assert_call(call, Operation::Ec2DescribeInstances);
+        services::ec2::describe_instances(&self.transport, filters, bound.to_deadline())
+    }
+
+    /// Calls `ec2:TerminateInstances` for `ids` using the declared `call`.
+    pub fn ec2_terminate_instances(
+        &self,
+        call: &'static Call,
+        ids: &[&str],
+        bound: Bound,
+    ) -> Result<(), AwsError> {
+        assert_call(call, Operation::Ec2TerminateInstances);
+        services::ec2::terminate_instances(&self.transport, ids, bound.to_deadline())
+    }
+
+    /// Calls `ec2:StartInstances` for `ids` using the declared `call`.
+    pub fn ec2_start_instances(
+        &self,
+        call: &'static Call,
+        ids: &[&str],
+        bound: Bound,
+    ) -> Result<(), AwsError> {
+        assert_call(call, Operation::Ec2StartInstances);
+        services::ec2::start_instances(&self.transport, ids, bound.to_deadline())
+    }
+
+    /// Calls `ec2:GetConsoleOutput` (`Latest=true`) and returns lossy-UTF-8 decoded output.
+    pub fn ec2_get_console_output(
+        &self,
+        call: &'static Call,
+        instance_id: &str,
+        bound: Bound,
+    ) -> Result<String, AwsError> {
+        assert_call(call, Operation::Ec2GetConsoleOutput);
+        services::ec2::get_console_output(&self.transport, instance_id, bound.to_deadline())
+    }
+
+    /// Calls paginated `ec2:DescribeLaunchTemplateVersions` for one template version.
+    pub fn ec2_describe_launch_template_versions(
+        &self,
+        call: &'static Call,
+        template_id: &str,
+        version: u64,
+        bound: Bound,
+    ) -> Result<Vec<ec2::LaunchTemplateData>, AwsError> {
+        assert_call(call, Operation::Ec2DescribeLaunchTemplateVersions);
+        services::ec2::describe_launch_template_versions(
+            &self.transport,
+            template_id,
+            version,
+            bound.to_deadline(),
+        )
+    }
+
+    /// Calls `scheduler:CreateSchedule` using the declared `call`.
+    pub fn scheduler_create_schedule(
+        &self,
+        call: &'static Call,
+        req: &scheduler::CreateSchedule<'_>,
+        bound: Bound,
+    ) -> Result<(), AwsError> {
+        assert_call(call, Operation::SchedulerCreateSchedule);
+        services::scheduler::create_schedule(&self.transport, req, bound.to_deadline())
+    }
+
+    /// Calls `scheduler:DeleteSchedule` using the declared `call`.
+    pub fn scheduler_delete_schedule(
+        &self,
+        call: &'static Call,
+        group: &str,
+        name: &str,
+        bound: Bound,
+    ) -> Result<scheduler::DeleteOutcome, AwsError> {
+        assert_call(call, Operation::SchedulerDeleteSchedule);
+        services::scheduler::delete_schedule(&self.transport, group, name, bound.to_deadline())
+    }
+
+    /// Calls `ssm:GetParameter` and returns the parameter's string value.
+    pub fn ssm_get_parameter(
         &self,
         call: &'static Call,
         name: &str,
-    ) -> Result<InstanceProfile, String> {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "PascalCase")]
-        struct Got {
-            instance_profile: InstanceProfile,
-        }
-        let args = ["--instance-profile-name", name];
-        let Got { instance_profile } = self.json(call, &args, Bound::Call)?;
-        Ok(instance_profile)
+        bound: Bound,
+    ) -> Result<String, AwsError> {
+        assert_call(call, Operation::SsmGetParameter);
+        services::ssm::get_parameter(&self.transport, name, bound.to_deadline())
     }
 
-    /// Runs `call` with `args`, its options, killed at `bound`, and returns what it prints on
-    /// standard output.
-    pub fn run(&self, call: &'static Call, args: &[&str], bound: Bound) -> Result<Vec<u8>, String> {
-        let output = process::run(&mut self.command(call, args), bounded(bound));
-        Ok(output.map_err(|failure| failure.to_string())?.stdout)
-    }
-
-    /// As [`run`](Self::run) does, but returns `None` if AWS reports that what it names doesn't
-    /// exist (`ResourceNotFoundException`).
-    pub fn run_found(
+    /// Calls `iam:GetInstanceProfile` for `name` using the declared `call`.
+    pub fn iam_get_instance_profile(
         &self,
         call: &'static Call,
-        args: &[&str],
+        name: &str,
         bound: Bound,
-    ) -> Result<Option<Vec<u8>>, String> {
-        // How AWS CLI v2 writes the code of an error that AWS reports.
-        let absent = "An error occurred (ResourceNotFoundException)";
-        match process::run(&mut self.command(call, args), bounded(bound)) {
-            Ok(output) => Ok(Some(output.stdout)),
-            Err(failure) if failure.reported().contains(absent) => Ok(None),
-            Err(failure) => Err(failure.to_string()),
+    ) -> Result<InstanceProfile, AwsError> {
+        assert_call(call, Operation::IamGetInstanceProfile);
+        services::iam::get_instance_profile(&self.transport, name, bound.to_deadline())
+    }
+
+    pub(crate) fn iam_simulate_principal_policy(
+        &self,
+        call: &'static Call,
+        principal: &str,
+        actions: &[&str],
+        resources: &[&str],
+        context: &[ContextEntry<'_>],
+        bound: Bound,
+    ) -> Result<Vec<EvaluationResult>, AwsError> {
+        assert_call(call, Operation::IamSimulatePrincipalPolicy);
+        services::iam::simulate_principal_policy(
+            &self.transport,
+            principal,
+            actions,
+            resources,
+            context,
+            bound.to_deadline(),
+        )
+    }
+}
+
+fn assert_call(call: &Call, expected: Operation) {
+    assert_eq!(
+        call.operation(),
+        expected,
+        "declared IAM Call must match AWS operation"
+    );
+}
+
+fn resolve_endpoint_override(config: &ClientConfig) -> Result<Option<EndpointOverride>, String> {
+    if let Some(raw) = config.endpoint_override.as_deref() {
+        if raw.is_empty() {
+            return Ok(None);
         }
+        return EndpointOverride::parse(raw).map(Some);
     }
-
-    fn command(&self, call: &Call, args: &[&str]) -> Command {
-        let mut command = aws();
-        // After `args`, so that a failure is named by the command they give, as `aws` takes its
-        // global options anywhere: its parser of them reads every argument, and leaves the rest
-        // to the command.
-        // https://github.com/aws/aws-cli/blob/7372e144ac4a20def37cc46ba60f1bcce4aec215/awscli/clidriver.py#L454-L460
-        command.args(call.command()).args(args).args([
-            "--no-cli-pager",
-            "--output",
-            "json",
-            "--region",
-            &self.region.0,
-        ]);
-        command
-    }
-}
-
-fn aws() -> Command {
-    let mut command = stdx::process::command("aws", CALL_ENVIRONMENT);
-    command.envs(RETRIES);
-    command
-}
-
-/// A silent run of an `aws` command, killed at `bound`.
-fn bounded(bound: Bound) -> Run<'static> {
-    let bound = match bound {
-        Bound::Call => process::Bound::Within(CALL_TIMEOUT),
-        Bound::By(by) => process::Bound::By(by),
+    let Some(raw) = config.env.get_non_empty_os("AWS_ENDPOINT_URL") else {
+        return Ok(None);
     };
-    Run::new(bound, Echo::Silent)
-}
-
-/// How an error shows `call`'s command, such as `aws ec2 describe-images`, without its options,
-/// which can be long.
-fn shown(call: &Call) -> String {
-    let [service, operation] = call.command();
-    format!("aws {service} {operation}")
+    let text = raw
+        .to_str()
+        .ok_or_else(|| "AWS_ENDPOINT_URL contains non-UTF-8 bytes".to_owned())?;
+    EndpointOverride::parse(text).map(Some)
 }

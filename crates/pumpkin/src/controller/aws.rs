@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, io, thread};
 
+use aws::ec2::{Filter, Instance, InstanceState};
 use aws::iam::Call;
-use aws::{Bound, Cli, Region};
+use aws::{Bound, Client, Region};
 use jiff::Timestamp;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use stdx::process::{self, Echo, Environment, Run};
 use stdx::{Context as _, Deadline};
 
@@ -35,36 +34,6 @@ const START_POLL: Duration = Duration::from_secs(5);
 // public address, so a longer wait would only delay the next probe. SkyPilot's:
 // https://github.com/skypilot-org/skypilot/blob/052914aaccb29a9a2364dd73654f2e61f0af42a0/sky/provision/provisioner.py#L500-L501
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservations<T> {
-    reservations: Vec<Reservation<T>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservation<T> {
-    instances: Vec<T>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Instance {
-    #[serde(rename = "InstanceId")]
-    id: String,
-    state: State,
-    /// When it last started, as RFC 3339.
-    launch_time: String,
-    private_ip_address: Option<IpAddr>,
-    public_ip_address: Option<IpAddr>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct State {
-    name: String,
-}
 
 /// The directory that holds this machine's `ssh` key to its controllers, `key` and `key.pub`,
 /// which this makes if there is none, and `known_hosts`, which pins the host key that each
@@ -110,10 +79,11 @@ pub(super) fn kept() -> Result<PathBuf, String> {
 /// Finds controller `name` in `region` by its tag, starts it if it is stopped, and waits until its
 /// `sshd` answers at its address that `interface` names, and returns where it is.
 pub(super) fn find(region: &Region, name: &Name, interface: Interface) -> Result<Located, String> {
-    let cli = Cli::connect(region.clone())?;
-    let live = |instance: &Instance| live(&instance.state.name);
-    let found: Vec<Instance> = instances(&cli, &CLIENT.describe, &tagged(name))?;
-    let mut instances = found.into_iter().filter(live);
+    let client = Client::connect(region.clone())?;
+    let found = describe_tagged(&client, &CLIENT.describe, name)?;
+    let mut instances = found
+        .into_iter()
+        .filter(|instance| instance.state.is_live());
     let (Some(instance), None) = (instances.next(), instances.next()) else {
         return Err(format!(
             "no one instance in {} carries the tag {TAG}={name}: name the controller that \
@@ -121,13 +91,7 @@ pub(super) fn find(region: &Region, name: &Name, interface: Interface) -> Result
             region.as_str()
         ));
     };
-    ready(&cli, name, &instance.id, interface)
-}
-
-/// The filter of `aws ec2 describe-instances` that matches the instances of controller `name` by
-/// their tag. It matches terminated instances too.
-pub(crate) fn tagged(name: &Name) -> String {
-    format!("Name=tag:{TAG},Values={name}")
+    ready(&client, name, &instance.instance_id, interface)
 }
 
 /// The tag of controller `name`'s instance, as `key=value`.
@@ -135,45 +99,50 @@ pub(crate) fn tag(name: &Name) -> String {
     format!("{TAG}={name}")
 }
 
-/// Whether an instance in `state`, as EC2 names it, is live. An instance is live unless it is
-/// `shutting-down` or `terminated`.
-pub(crate) fn live(state: &str) -> bool {
-    !matches!(state, "shutting-down" | "terminated")
-}
-
-/// The instances that `filter` matches, each as `T` reads what `aws ec2 describe-instances` prints
-/// of it, by `call`.
-pub(crate) fn instances<T: DeserializeOwned>(
-    cli: &Cli,
+/// The EC2 instances matching controller `name`'s tag (including terminated ones), read via `call`.
+pub(crate) fn tagged_instances(
+    client: &Client,
     call: &'static Call,
-    filter: &str,
-) -> Result<Vec<T>, String> {
-    let found: Reservations<T> = cli.json(call, &["--filters", filter], Bound::Call)?;
-    Ok(found
-        .reservations
-        .into_iter()
-        .flat_map(|found| found.instances)
-        .collect())
+    name: &Name,
+) -> Result<Vec<Instance>, String> {
+    describe_tagged(client, call, name)
 }
 
-fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Located, String> {
+fn describe_tagged(
+    client: &Client,
+    call: &'static Call,
+    name: &Name,
+) -> Result<Vec<Instance>, String> {
+    let tag_filter = format!("tag:{TAG}");
+    let value = name.to_string();
+    let values = [value.as_str()];
+    let filters = [Filter {
+        name: &tag_filter,
+        values: &values,
+    }];
+    client
+        .ec2_describe_instances(call, &filters, Bound::Call)
+        .map_err(|error| error.to_string())
+}
+
+fn ready(client: &Client, name: &Name, id: &str, interface: Interface) -> Result<Located, String> {
     let by = Deadline::after(START_TIMEOUT);
     let mut started = None;
     loop {
-        let instance = instance(cli, name, id)?;
-        match instance.state.name.as_str() {
-            "running" => return answering(name, instance, interface, started),
-            "stopped" if started.is_none() => {
+        let instance = instance(client, name, id)?;
+        match instance.state {
+            InstanceState::Running => return answering(name, instance, interface, started),
+            InstanceState::Stopped if started.is_none() => {
                 say(format_args!(
                     "starting controller `{name}`, {id}, which is stopped"
                 ));
-                start(cli, id)?;
+                start(client, id)?;
                 started = Some(Instant::now());
                 continue;
             }
             // On its way to running, or to being stopped, which a start then follows.
-            "pending" | "stopping" | "stopped" => {}
-            state => {
+            InstanceState::Pending | InstanceState::Stopping | InstanceState::Stopped => {}
+            state @ (InstanceState::ShuttingDown | InstanceState::Terminated) => {
                 return Err(format!(
                     "controller `{name}`, {id}, is {state}: start it again once it can be"
                 ));
@@ -182,7 +151,7 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Locat
         if by.remaining().is_none() {
             return Err(format!(
                 "controller `{name}`, {id}, is {} after {} s: expected it to run by then",
-                instance.state.name,
+                instance.state,
                 START_TIMEOUT.as_secs()
             ));
         }
@@ -190,38 +159,42 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Locat
     }
 }
 
-/// The state that EC2 gives instance `id` of controller `name`, as it names it, such as `running`
-/// or `stopped`, and the instance's address that `interface` names, if it has one now.
+/// The state that EC2 gives instance `id` of controller `name`, and the instance's address that
+/// `interface` names, if it has one now.
 pub(super) fn state(
-    cli: &Cli,
+    client: &Client,
     name: &Name,
     id: &str,
     interface: Interface,
-) -> Result<(String, Option<IpAddr>), String> {
-    let instance = instance(cli, name, id)?;
-    let address = instance.address(interface);
-    Ok((instance.state.name, address))
+) -> Result<(InstanceState, Option<IpAddr>), String> {
+    let instance = instance(client, name, id)?;
+    let address = address(&instance, interface);
+    Ok((instance.state, address))
 }
 
-/// Starts instance `id`, as `start-instances` does: one that runs or is starting is left so.
-pub(super) fn start(cli: &Cli, id: &str) -> Result<(), String> {
-    let start = ["--instance-ids", id];
-    cli.run(&CLIENT.start, &start, Bound::Call).map(drop)
+/// Starts instance `id`, as `ec2:StartInstances` does: one that runs or is starting is left so.
+pub(super) fn start(client: &Client, id: &str) -> Result<(), String> {
+    client
+        .ec2_start_instances(&CLIENT.start, &[id], Bound::Call)
+        .map_err(|error| error.to_string())
 }
 
-impl Instance {
-    /// Its address that `interface` names, if it has one now.
-    fn address(&self, interface: Interface) -> Option<IpAddr> {
-        match interface {
-            Interface::PrivateIp => self.private_ip_address,
-            Interface::PublicIp => self.public_ip_address,
-        }
+fn address(instance: &Instance, interface: Interface) -> Option<IpAddr> {
+    match interface {
+        Interface::PrivateIp => instance.private_ip_address.map(IpAddr::V4),
+        Interface::PublicIp => instance.public_ip_address.map(IpAddr::V4),
     }
 }
 
-fn instance(cli: &Cli, name: &Name, id: &str) -> Result<Instance, String> {
-    let filter = format!("Name=instance-id,Values={id}");
-    let found: Vec<Instance> = instances(cli, &CLIENT.describe, &filter)?;
+fn instance(client: &Client, name: &Name, id: &str) -> Result<Instance, String> {
+    let values = [id];
+    let filters = [Filter {
+        name: "instance-id",
+        values: &values,
+    }];
+    let found = client
+        .ec2_describe_instances(&CLIENT.describe, &filters, Bound::Call)
+        .map_err(|error| error.to_string())?;
     found.into_iter().next().ok_or_else(|| {
         format!("controller `{name}`, {id}, is no longer there: run the command again")
     })
@@ -236,21 +209,22 @@ fn answering(
     interface: Interface,
     started: Option<Instant>,
 ) -> Result<Located, String> {
-    let address = instance.address(interface);
+    let address = address(&instance, interface);
     let Instance {
-        id,
-        state: _,
+        instance_id: id,
         launch_time,
-        private_ip_address: _,
-        public_ip_address: _,
+        ..
     } = instance;
     let Some(address) = address else {
         return Err(unaddressed(name, &id, interface));
     };
+    let launch_time = launch_time.ok_or_else(|| {
+        format!("`ec2:DescribeInstances` returned no launch time for instance `{id}`")
+    })?;
     let launched: Timestamp = launch_time.parse().map_err(|error| {
         format!(
-            "the launch time that `aws ec2 describe-instances` printed, `{launch_time}`, isn't \
-             a time: {error}"
+            "the launch time that `ec2:DescribeInstances` returned, `{launch_time}`, isn't a \
+             time: {error}"
         )
     })?;
     let launched = Duration::try_from(launched.as_duration()).unwrap_or_default();

@@ -11,9 +11,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::Duration;
 
-use aws::{Bound, Cli, Region, RoleArn};
+use aws::sts::CallerIdentity;
+use aws::{Bound, Client, Region, RoleArn};
 use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
 use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
 use identity::Documents;
@@ -28,6 +30,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::iam::CALLS;
+use crate::launch::{DESCRIBE_EVERY, LISTED_TIMEOUT, TERMINATED_TIMEOUT};
 
 pub mod envelope;
 pub mod iam;
@@ -121,10 +124,13 @@ impl TryFrom<String> for GroupName {
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-        if !(1..=64).contains(&name.len()) || !name.bytes().all(allowed) {
+        if !(1..=64).contains(&name.len())
+            || matches!(name.as_str(), "." | "..")
+            || !name.bytes().all(allowed)
+        {
             return Err(format!(
                 "`{}` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 \
-                 ASCII letters, digits, `-`, `_` and `.`",
+                 ASCII letters, digits, `-`, `_` and `.`, and not `.` or `..`",
                 name.escape_debug()
             ));
         }
@@ -207,7 +213,7 @@ impl TryFrom<String> for TemplateId {
     type Error = String;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        // Rejects `,` and `=` so IDs cannot inject `--launch-template` shorthand fields.
+        // Enforces canonical EC2 launch template ID syntax (`lt-` followed by 17 lowercase hex).
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
         let digits = id.strip_prefix("lt-").filter(|digits| digits.len() == 17);
         if !digits.is_some_and(|digits| digits.bytes().all(hex)) {
@@ -225,14 +231,14 @@ impl TryFrom<String> for TemplateId {
 #[derive(Debug)]
 pub struct Ec2<'e> {
     reached: Reached,
-    buildkit: &'e BuildKit,
+    buildkit: Option<&'e BuildKit>,
     classes: BTreeMap<Name, InstanceClass>,
     registry: Registry,
     images: Images,
     timer_role: RoleArn,
     ready: Ready,
     documents: Documents,
-    dir: PathBuf,
+    listed_timeout: Duration,
 }
 
 impl<'e> Ec2<'e> {
@@ -241,7 +247,64 @@ impl<'e> Ec2<'e> {
         settings: &Settings,
         registry: Registry,
         buildkit: &'e BuildKit,
-        dir: &Path,
+    ) -> Result<Self, String> {
+        let client = Client::connect(settings.region.clone())?;
+        let identity = client
+            .sts_get_caller_identity(&CALLS.identity, Bound::Call)
+            .map_err(|error| error.to_string())?;
+        registry.check_repository(&settings.images.roles)?;
+        registry.check_repository(&settings.images.sandboxd)?;
+        Self::build(
+            settings,
+            registry,
+            Some(buildkit),
+            client,
+            identity,
+            DESCRIBE_EVERY,
+            LISTED_TIMEOUT,
+            TERMINATED_TIMEOUT,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn for_testing(
+        settings: &Settings,
+        registry: Registry,
+        client: Client,
+        account: &str,
+        describe_every: Duration,
+        listed_timeout: Duration,
+        terminated_timeout: Duration,
+    ) -> Result<Self, String> {
+        let identity = CallerIdentity {
+            account: account.to_owned(),
+            arn: format!("arn:aws:iam::{account}:root"),
+        };
+        Self::build(
+            settings,
+            registry,
+            None,
+            client,
+            identity,
+            describe_every,
+            listed_timeout,
+            terminated_timeout,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared private builder unifying production and test timing parameters"
+    )]
+    fn build(
+        settings: &Settings,
+        registry: Registry,
+        buildkit: Option<&'e BuildKit>,
+        client: Client,
+        identity: CallerIdentity,
+        describe_every: Duration,
+        listed_timeout: Duration,
+        terminated_timeout: Duration,
     ) -> Result<Self, String> {
         let Settings {
             region,
@@ -249,11 +312,8 @@ impl<'e> Ec2<'e> {
             images,
             timer,
         } = settings;
-        let cli = Cli::connect(region.clone())?;
-        let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Call)?;
+        let CallerIdentity { account, arn } = identity;
         let documents = Documents::of_region(region.as_str(), account.clone())?;
-        registry.check_repository(&images.roles)?;
-        registry.check_repository(&images.sandboxd)?;
         let Timer { group, role_arn } = timer.clone();
         let report = json!({
             "account": account,
@@ -264,8 +324,9 @@ impl<'e> Ec2<'e> {
             },
             "timer": { "group": group.0, "role_arn": role_arn },
         });
+        let reached = Reached::new(client, group, describe_every, terminated_timeout);
         Ok(Self {
-            reached: Reached { cli, group },
+            reached,
             buildkit,
             classes: classes.clone(),
             registry,
@@ -276,7 +337,7 @@ impl<'e> Ec2<'e> {
                 classes: settings.classes(),
             },
             documents,
-            dir: dir.to_owned(),
+            listed_timeout,
         })
     }
 }
@@ -284,10 +345,16 @@ impl<'e> Ec2<'e> {
 impl Ec2<'_> {
     /// Connects to AWS in `settings.region` solely for sweeping a run's instances.
     pub fn reach(settings: &Settings) -> Result<Reached, String> {
-        let cli = Cli::connect(settings.region.clone())?;
-        let Identity { .. } = cli.json(&CALLS.identity, &[], Bound::Call)?;
-        let group = settings.timer.group.clone();
-        Ok(Reached { cli, group })
+        let client = Client::connect(settings.region.clone())?;
+        let _ = client
+            .sts_get_caller_identity(&CALLS.identity, Bound::Call)
+            .map_err(|error| error.to_string())?;
+        Ok(Reached::new(
+            client,
+            settings.timer.group.clone(),
+            DESCRIBE_EVERY,
+            TERMINATED_TIMEOUT,
+        ))
     }
 }
 
@@ -304,8 +371,37 @@ impl Sweep for Ec2<'_> {
 /// EC2 handle reached solely to list and delete a run's instances ([`Ec2::reach`]).
 #[derive(Debug)]
 pub struct Reached {
-    cli: Cli,
+    client: Client,
     group: GroupName,
+    describe_every: Duration,
+    terminated_timeout: Duration,
+}
+
+impl Reached {
+    fn new(
+        client: Client,
+        group: GroupName,
+        describe_every: Duration,
+        terminated_timeout: Duration,
+    ) -> Self {
+        Self {
+            client,
+            group,
+            describe_every,
+            terminated_timeout,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn for_testing(
+        client: Client,
+        group: &str,
+        describe_every: Duration,
+        terminated_timeout: Duration,
+    ) -> Result<Self, String> {
+        let group = GroupName::try_from(group.to_owned())?;
+        Ok(Self::new(client, group, describe_every, terminated_timeout))
+    }
 }
 
 impl Provider for Ec2<'_> {
@@ -339,15 +435,18 @@ impl Provider for Ec2<'_> {
         path: &Path,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
+        let Some(buildkit) = self.buildkit else {
+            return Err(PublishError::Failed(
+                "no BuildKit daemon configured for EC2 provider".to_owned(),
+            ));
+        };
         let boot = path.with_file_name("ec2-boot");
         let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
         let target = RegistryTarget {
             registry: self.registry.clone(),
             repository: self.images.sandboxd.clone(),
         };
-        let reference = self
-            .buildkit
-            .publish_sandboxd(&binaries, &target, interrupted)?;
+        let reference = buildkit.publish_sandboxd(&binaries, &target, interrupted)?;
         Ok(SandboxdRef::from(reference))
     }
 
@@ -368,11 +467,4 @@ impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
     fn create(&self, create: &Create, dial: PrivateDial) -> Result<(Created, Admits), String> {
         self.create_instance(create, dial.gateway)
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Identity {
-    account: String,
-    arn: String,
 }
