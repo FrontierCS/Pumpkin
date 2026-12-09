@@ -12,6 +12,7 @@ doctest = false
 [dependencies]
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
+jiff.workspace = true
 prost.workspace = true
 rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true

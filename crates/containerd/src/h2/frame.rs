@@ -1,4 +1,5 @@
-//! HTTP/2 wire types, bitflags, errors, and frame header codecs (RFC 9113 §3.4, §4.1, §6–§7).
+//! HTTP/2 wire types, bitflags, errors, and frame header codecs
+//! ([RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1)).
 
 use std::ops::Range;
 use std::{fmt, io};

@@ -1,32 +1,42 @@
-//! Minimal RFC 7541 HPACK encoder and decoder for gRPC over HTTP/2.
+//! Minimal [RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.html) HPACK encoder and decoder for
+//! gRPC over HTTP/2.
 //!
 //! Outgoing headers use static table indices and literal-without-indexing fields so the client
-//! maintains no outgoing dynamic table. Incoming headers support the full RFC 7541 static table,
-//! canonical Huffman decoding with strict EOS padding checks, and a bounded dynamic table for
-//! servers that index headers before applying our `SETTINGS_HEADER_TABLE_SIZE = 0`.
+//! maintains no outgoing dynamic table. Incoming headers support the full static table, canonical
+//! Huffman decoding with strict EOS padding checks, and a bounded dynamic table for servers that
+//! index headers before applying our `SETTINGS_HEADER_TABLE_SIZE = 0`.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-// RFC 7541 §4.1: default maximum dynamic table size before peer applies SETTINGS.
+// Default maximum dynamic table size (`SETTINGS_HEADER_TABLE_SIZE`) before peer applies SETTINGS:
+// https://www.rfc-editor.org/rfc/rfc9113.html#section-6.5.2
 const DEFAULT_HEADER_TABLE_SIZE: usize = 4096;
 
-// RFC 7541 §4.1: per-entry overhead added to name and value byte lengths.
+// Per-entry overhead added to name and value byte lengths:
+// https://www.rfc-editor.org/rfc/rfc7541.html#section-4.1
 const ENTRY_OVERHEAD: usize = 32;
 
 // Upper bound on total decoded header bytes in one HEADERS + CONTINUATION block.
 const MAX_DECODED_HEADER_BYTES: usize = 64 * 1024;
 
-// Static table indices used by outgoing gRPC request headers (1-based per RFC 7541 Appendix A).
+// Static table indices used by outgoing gRPC request headers (1-based):
+// https://www.rfc-editor.org/rfc/rfc7541.html#appendix-A
 const STATIC_AUTHORITY: usize = 1;
 const STATIC_METHOD_POST: usize = 3;
 const STATIC_PATH: usize = 4;
 const STATIC_SCHEME_HTTP: usize = 6;
 const STATIC_CONTENT_TYPE: usize = 31;
 
-/// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, and `timeout`.
-pub(crate) fn encode_request_headers(path: &str, namespace: &str, timeout: Duration) -> Vec<u8> {
-    let mut out = Vec::with_capacity(128 + path.len() + namespace.len());
+/// Encodes HTTP/2 gRPC request headers for `path`, `namespace`, optional `lease`, and `timeout`.
+pub(crate) fn encode_request_headers(
+    path: &str,
+    namespace: &str,
+    lease: Option<&str>,
+    timeout: Duration,
+) -> Vec<u8> {
+    let extra = lease.map_or(0, |id| 24 + id.len());
+    let mut out = Vec::with_capacity(128 + path.len() + namespace.len() + extra);
     encode_indexed(&mut out, STATIC_METHOD_POST);
     encode_indexed(&mut out, STATIC_SCHEME_HTTP);
     encode_literal_indexed_name(&mut out, STATIC_PATH, path);
@@ -34,6 +44,9 @@ pub(crate) fn encode_request_headers(path: &str, namespace: &str, timeout: Durat
     encode_literal_indexed_name(&mut out, STATIC_CONTENT_TYPE, "application/grpc");
     encode_literal_new_name(&mut out, "te", "trailers");
     encode_literal_new_name(&mut out, "containerd-namespace", namespace);
+    if let Some(lease_id) = lease {
+        encode_literal_new_name(&mut out, "containerd-lease", lease_id);
+    }
     let formatted = format_grpc_timeout(timeout);
     encode_literal_new_name(&mut out, "grpc-timeout", &formatted);
     out
@@ -300,7 +313,9 @@ fn decode_string(input: &[u8], pos: &mut usize, max_len: usize) -> Result<String
     })
 }
 
-/// Decodes an RFC 7541 Appendix B canonical Huffman string, rejecting EOS and invalid padding.
+/// Decodes a canonical Huffman string
+/// ([RFC 7541 Appendix B](https://www.rfc-editor.org/rfc/rfc7541.html#appendix-B)), rejecting EOS
+/// and invalid padding.
 fn decode_huffman(input: &[u8], max_len: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len().min(max_len));
     let mut code = 0_u32;
@@ -349,7 +364,8 @@ fn decode_huffman(input: &[u8], max_len: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// RFC 7541 Appendix A: 61-entry static header table (1-based index = array index + 1).
+// 61-entry static header table (1-based index = array index + 1):
+// https://www.rfc-editor.org/rfc/rfc7541.html#appendix-A
 const STATIC_TABLE: [(&str, &str); 61] = [
     (":authority", ""),
     (":method", "GET"),
@@ -414,13 +430,15 @@ const STATIC_TABLE: [(&str, &str); 61] = [
     ("www-authenticate", ""),
 ];
 
-// RFC 7541 Appendix B: count of canonical Huffman symbols for each code bit length 0..=30.
+// Count of canonical Huffman symbols for each code bit length 0..=30:
+// https://www.rfc-editor.org/rfc/rfc7541.html#appendix-B
 const HUFFMAN_COUNTS: [u8; 31] = [
     0, 0, 0, 0, 0, 10, 26, 32, 6, 0, 5, 3, 2, 6, 2, 3, 0, 0, 0, 3, 8, 13, 26, 29, 12, 4, 15, 19,
     29, 0, 3,
 ];
 
-// RFC 7541 Appendix B: all 256 byte symbols sorted by canonical (bit_length, code).
+// All 256 byte symbols sorted by canonical (bit_length, code):
+// https://www.rfc-editor.org/rfc/rfc7541.html#appendix-B
 const HUFFMAN_SYMBOLS: [u8; 256] = [
     48, 49, 50, 97, 99, 101, 105, 111, 115, 116, 32, 37, 45, 46, 47, 51, 52, 53, 54, 55, 56, 57,
     61, 65, 95, 98, 100, 102, 103, 104, 108, 109, 110, 112, 114, 117, 58, 66, 67, 68, 69, 70, 71,

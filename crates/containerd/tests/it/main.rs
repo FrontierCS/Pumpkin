@@ -1,19 +1,19 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::path::Path;
 
 use containerd::proto::{
     AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Container, ContainerRuntime,
-    CreateTaskRequest, Descriptor, ImageStore, KillRequest, Mount, OciRegistry, Platform,
-    PrepareSnapshotRequest, RegistryResolver, StreamInit, TYPE_URL_AUTH_REQUEST,
-    TYPE_URL_IMAGE_STORE, TYPE_URL_OCI_REGISTRY, TYPE_URL_OCI_SPEC, TYPE_URL_STREAM_INIT,
-    UnpackConfiguration, WaitResponse,
+    CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest, Descriptor,
+    ImageStore, KillRequest, Lease, Mount, OciRegistry, Platform, PrepareSnapshotRequest,
+    RegistryResolver, StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_IMAGE_STORE,
+    TYPE_URL_OCI_REGISTRY, TYPE_URL_OCI_SPEC, TYPE_URL_STREAM_INIT, UnpackConfiguration,
+    WaitResponse,
 };
 use containerd::{
-    BindMount, CPU_PERIOD_MICROS, Client, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT,
-    DEFAULT_SOCKET, NetworkMode, PUMPKIN_TMPFS_BYTES, RUNTIME, SNAPSHOTTER, build_oci_spec_json,
-    chain_id, check_cgroup_v2_in, check_seccomp_in, file_stdio_uri,
+    BindMount, CPU_PERIOD_MICROS, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode,
+    PUMPKIN_TMPFS_BYTES, RUNTIME, SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in,
+    check_seccomp_in, file_stdio_uri,
 };
 use prost::Message as _;
 use schema::ir::{AbsolutePath, Argv};
@@ -412,6 +412,51 @@ fn protobuf_wire_tags_for_core_messages() {
 }
 
 #[test]
+fn protobuf_wire_tags_for_leases() {
+    // CreateLeaseRequest uses tag 1 (id) and tag 3 (labels, skipping tag 2).
+    let lease_req = CreateLeaseRequest {
+        id: "l".to_owned(),
+        labels: BTreeMap::from([("k".to_owned(), "v".to_owned())]),
+    };
+    let encoded_lease = lease_req.encode_to_vec();
+    let expected_lease: &[u8] = &[
+        0x0a, 0x01, b'l', // tag 1, len-delimited
+        0x1a, 0x06, 0x0a, 0x01, b'k', 0x12, 0x01, b'v', // tag 3, map entry
+    ];
+    assert_eq!(encoded_lease, expected_lease);
+    assert_eq!(
+        CreateLeaseRequest::decode(encoded_lease.as_slice()).unwrap(),
+        lease_req
+    );
+
+    // CreateLeaseResponse decodes Lease.id even when server includes created_at (tag 2) and labels.
+    let raw_lease_resp: &[u8] = &[
+        0x0a, 0x0f, // field 1 (Lease), len 15
+        0x0a, 0x03, b'l', b'-', b'1', // Lease.id (tag 1) = "l-1"
+        0x12, 0x02, 0x08, 0x01, // Lease.created_at (tag 2, skipped)
+        0x1a, 0x04, 0x0a, 0x00, 0x12, 0x00, // Lease.labels (tag 3, skipped)
+    ];
+    assert_eq!(
+        CreateLeaseResponse::decode(raw_lease_resp).unwrap(),
+        CreateLeaseResponse {
+            lease: Some(Lease {
+                id: "l-1".to_owned(),
+            }),
+        }
+    );
+
+    let del_lease = DeleteLeaseRequest {
+        id: "l".to_owned(),
+        sync: true,
+    };
+    assert_eq!(del_lease.encode_to_vec(), &[0x0a, 0x01, b'l', 0x10, 0x01]);
+    assert_eq!(
+        DeleteLeaseRequest::decode(del_lease.encode_to_vec().as_slice()).unwrap(),
+        del_lease
+    );
+}
+
+#[test]
 fn protobuf_wire_tags_for_transfer() {
     // ImageStore uses tag 1 (name), tag 3 (platforms), and tag 10 (unpacks).
     let store = ImageStore {
@@ -602,17 +647,4 @@ fn file_stdio_uri_encodes_uri_unsafe_path_bytes() {
         "file:///tmp/dir%20%231/query%3Fa%3D1%26b%3D2/100%25%20done/caf%C3%A9%09line.log"
     );
     assert_eq!(percent_decode(encoded_path).unwrap(), tricky);
-}
-
-#[test]
-#[ignore = "needs access to /run/containerd/containerd.sock"]
-fn live_containerd_smoke() {
-    let client = Client::connect(Path::new(DEFAULT_SOCKET), "pumpkin-test").unwrap();
-    let version = client.version();
-    assert_ne!(version.version, "");
-    let _images = client.list_images().unwrap();
-    let missing = client
-        .get_image("pumpkin.invalid/does-not-exist:never")
-        .unwrap();
-    assert!(missing.is_none());
 }

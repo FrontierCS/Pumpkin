@@ -1,4 +1,5 @@
-//! Single-active-stream synchronous HTTP/2 client (RFC 9113) over a Unix domain socket.
+//! Single-active-stream synchronous HTTP/2 client
+//! ([RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html)) over a Unix domain socket.
 
 mod frame;
 
@@ -493,7 +494,8 @@ impl H2Conn {
             FrameType::WindowUpdate => self.handle_window_update(header, range).map(|()| None),
             FrameType::RstStream => self.handle_rst_stream(header, range).map(|()| None),
             FrameType::GoAway => self.handle_goaway(header, range),
-            // RFC 9113 §4.1: unknown or extension frame types are ignored.
+            // Unknown or extension frame types are ignored:
+            // https://www.rfc-editor.org/rfc/rfc9113.html#section-4.1
             FrameType::Unknown(_) => Ok(None),
         }
     }
@@ -775,7 +777,11 @@ impl H2Conn {
         Ok(())
     }
 
-    fn handle_rst_stream(&self, header: FrameHeader, range: Range<usize>) -> Result<(), H2Error> {
+    fn handle_rst_stream(
+        &mut self,
+        header: FrameHeader,
+        range: Range<usize>,
+    ) -> Result<(), H2Error> {
         if header.stream_id == 0 || range.len() != 4 {
             return Err(H2Error::Protocol(
                 "malformed HTTP/2 RST_STREAM frame".to_owned(),
@@ -784,6 +790,9 @@ impl H2Conn {
         let payload = self.read.slice(range);
         let code = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
         if self.active_stream_id == Some(header.stream_id) {
+            // RST_STREAM transitions the stream to closed:
+            // https://www.rfc-editor.org/rfc/rfc9113.html#section-5.1
+            self.active_stream_id = None;
             return Err(H2Error::RstStream {
                 stream_id: header.stream_id,
                 code,
@@ -806,7 +815,8 @@ impl H2Conn {
         let last_stream_id =
             u32::from_be_bytes([payload[0] & 0x7f, payload[1], payload[2], payload[3]]);
         let code = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
-        // RFC 9113 §6.8: NO_ERROR GOAWAY allows in-flight streams <= last_stream_id to finish.
+        // NO_ERROR GOAWAY allows in-flight streams <= last_stream_id to finish:
+        // https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8
         if code == 0
             && self
                 .active_stream_id
