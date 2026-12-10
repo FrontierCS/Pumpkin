@@ -286,15 +286,16 @@ impl Response {
     }
 }
 
-/// `body` deflated at `level`, in zlib's format, which HTTP's `deflate` names (RFC 9110, section
-/// 8.4.1.2), or `None` where that is no shorter.
+/// `body` deflated at `level`, in zlib's format, which HTTP's `deflate` names
+/// ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4.1.2)), or `None` where that
+/// is no shorter.
 pub(super) fn deflated(body: &[u8], level: CompressionLevel) -> Option<Vec<u8>> {
     let deflated = compress_to_vec_zlib(body, level as u8);
     (deflated.len() < body.len()).then_some(deflated)
 }
 
 /// Whether `codings`, a request's `Accept-Encoding`, names `deflate` with a weight other than 0
-/// (RFC 9110, section 12.5.3).
+/// ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)).
 fn accepts_deflate(codings: &str) -> bool {
     codings.split(',').any(|coding| {
         let mut parts = coding.split(';').map(str::trim);
@@ -488,15 +489,17 @@ pub(super) fn write(stream: TcpStream, response: Response, deflate: bool) -> io:
         stream,
         due: Instant::now() + STALL,
     };
-    // A 401 must name how to authenticate (RFC 9110, section 15.5.2): by the token's header.
+    // A 401 must name how to authenticate
+    // (https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.2): by the token's header.
     let challenge = if status == Status::Unauthorized {
         format!("WWW-Authenticate: {TOKEN_HEADER}\r\n")
     } else {
         String::new()
     };
     // A live record is read again and again, so nothing else is kept to be shown stale. What is
-    // immutable is kept a year and never asked for again (RFC 8246), as jupyter_server keeps a
-    // file whose path names its version:
+    // immutable is kept a year and never asked for again
+    // (https://www.rfc-editor.org/rfc/rfc8246.html#section-2), as jupyter_server keeps a file
+    // whose path names its version:
     // https://github.com/jupyter-server/jupyter_server/blob/0d1a13b2f5212a9f9da0122a9e7dbaf23f6cfcb7/jupyter_server/base/handlers.py#L998-L1012
     let cache = if immutable {
         "public, max-age=31536000, immutable"

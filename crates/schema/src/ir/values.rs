@@ -118,7 +118,7 @@ checked_string!(
 
 checked_string!(
     /// The name of an HTTP header that a model route's entry passes: 1 to 64 lowercase characters
-    /// of an HTTP token (RFC 9110).
+    /// of an HTTP token ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2)).
     ///
     /// None names a header that carries a credential, picks an account, signs a request, frames a
     /// message or sets its coding, which the route passes for no workflow. The refusal covers
@@ -130,9 +130,9 @@ checked_string!(
 );
 
 checked_string!(
-    /// A JSON pointer (RFC 6901): empty for the whole document, or `/`-prefixed reference
-    /// tokens, in which `~0` stands for `~` and `~1` for `/`. Every `~` starts one of those
-    /// escapes.
+    /// A JSON pointer ([RFC 6901](https://www.rfc-editor.org/rfc/rfc6901.html#section-3)): empty
+    /// for the whole document, or `/`-prefixed reference tokens, in which `~0` stands for `~` and
+    /// `~1` for `/`. Every `~` starts one of those escapes.
     JsonPointer,
     check_json_pointer
 );
@@ -554,8 +554,8 @@ fn check_model_name(name: &str) -> Result<(), String> {
 const MAX_HEADER_NAME_BYTES: usize = MAX_NAME_BYTES;
 
 fn check_header_name(name: &str) -> Result<(), String> {
-    // RFC 9110's `tchar`, letters in lowercase, as the gateway names a request's headers and the
-    // HTTP client a response's.
+    // HTTP `tchar`, letters in lowercase, as the gateway names a request's headers and the HTTP
+    // client a response's: https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2
     let token = |char: char| {
         char.is_ascii_lowercase() || char.is_ascii_digit() || "!#$%&'*+-.^_`|~".contains(char)
     };

@@ -14,7 +14,8 @@ pub(crate) const URL: &str = "https://docs.aws.amazon.com/AWSEC2/latest/UserGuid
 // Select the certificate for the instance identity document's `signature` field.
 const KIND: &str = "RSA";
 
-// AWS may publish longer lines than the 64 columns specified by RFC 7468.
+// AWS may publish longer lines than PEM's 64-column wrapping:
+// https://www.rfc-editor.org/rfc/rfc7468.html#section-2
 const PEM_COLUMNS: usize = 64;
 
 const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
