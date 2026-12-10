@@ -20,6 +20,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use carrier::Pending;
+use carrier::socket::Sockets;
 use containerd::Client;
 use containerd_provider::{AssetCache, Containerd};
 use engine::{
@@ -27,7 +29,7 @@ use engine::{
     Started as BuildStarted, finish,
 };
 use expect_test::{Expect, expect};
-use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Registration, Session, Sockets};
+use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Session};
 use provider::{Create, Created, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
 use recipe::Given;
 use schema::frame::MAX_MESSAGE_BYTES;
@@ -94,15 +96,15 @@ impl Fixture {
         ops: Option<OpPayloadLimit>,
         model: bool,
     ) -> Result<Started, String> {
-        let (create, dial, registration) =
+        let (create, dial, meeting) =
             self.publish(run, role, sandboxd, image, ops.is_some(), model)?;
-        Self::start_created(&create, dial, registration, ops, model)
+        Self::start_created(&create, dial, meeting, ops, model)
     }
 
     fn start_created(
         create: &Create,
         dial: SocketDial,
-        registration: Registration,
+        meeting: Box<dyn Pending>,
         ops: Option<OpPayloadLimit>,
         model: bool,
     ) -> Result<Started, String> {
@@ -110,7 +112,7 @@ impl Fixture {
         let by = startup();
         let Created { id, phases: _ } = provider().create(create, dial)?;
         let (sender, arrivals) = mpsc::channel();
-        let accepted = registration.accept((&Machine, by), ops, model, sender, |a| a, || false);
+        let accepted = test_support::opened(meeting, by, (ops, model), sender);
         let set_up = accepted
             .map_err(|error| error.to_string())
             .and_then(|mut session| {
@@ -144,9 +146,9 @@ impl Fixture {
         image: &Image,
         ops: bool,
         model: bool,
-    ) -> Result<(Create, SocketDial, Registration), String> {
+    ) -> Result<(Create, SocketDial, Box<dyn Pending>), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
-        let (dial, registration) = self.sockets.issue(&name).unwrap();
+        let (dial, meeting) = self.sockets.issue(&name).unwrap();
         let image = provider()
             .publish_image(image, &|| false)
             .map_err(|error| error.to_string())?;
@@ -161,7 +163,7 @@ impl Fixture {
             model,
             ..asked(run, role, class, (&image, &sandboxd), by)
         };
-        Ok((create, dial, registration))
+        Ok((create, dial, meeting))
     }
 }
 
@@ -572,9 +574,9 @@ fn cpus() {
             let reserved = reserve_with_room(provider(), first, &phases);
             let start = |run: &RunTag, name: &str, role: Role, instance: u32| {
                 let made = fixture.publish(run, name, &fixture.sandboxd, &image(), false, false);
-                let (mut create, dial, registration) = made.unwrap();
+                let (mut create, dial, meeting) = made.unwrap();
                 (create.role, create.instance) = (role, instance);
-                Fixture::start_created(&create, dial, registration, None, false).unwrap()
+                Fixture::start_created(&create, dial, meeting, None, false).unwrap()
             };
             let mut started = [
                 ("the agent", start(first, "agent", sized("agent", 2), 0)),
@@ -1001,11 +1003,11 @@ fn refused_calls() {
             );
             let process = sandbox.session().start(launch(1, &script), hung()).unwrap();
             // The command waits for the second `sandboxd`, which waits for its session to open, so
-            // that session is accepted beside the owner's loop.
+            // that session is opened beside the owner's loop.
             let (status, arrived) = thread::scope(|scope| {
                 let second = scope.spawn(move || {
                     let (arrivals, _) = mpsc::channel();
-                    second.accept((&Machine, hung()), None, false, arrivals, |a| a, || false)
+                    test_support::opened(second, hung(), (None, false), arrivals)
                 });
                 let served = serve(&mut sandbox, process, &[]);
                 drop(second.join().unwrap().unwrap());

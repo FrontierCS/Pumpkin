@@ -833,8 +833,8 @@ pub(super) fn sockets(dir: &Path) -> PathBuf {
 }
 
 // The most that the mode of a directory that `create` makes may be: a umask can only take bits from
-// it, so no other user may write the record's directory, as `gateway::Sockets::create` needs of the
-// directory where it makes the sockets.
+// it, so no other user may write the record's directory, as `carrier::socket::Sockets::create`
+// needs of the directory where it makes the sockets.
 const DIR_MODE: u32 = 0o755;
 
 fn create_dirs(host: &impl Host, dir: &Path) -> Result<(), String> {

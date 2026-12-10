@@ -10,10 +10,13 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::{fs, io};
 
-use schema::sandbox::{command_stdout, log_dir};
+use carrier::{Pending, Wait};
+use gateway::{Arrival, Session};
+use schema::sandbox::{OpPayloadLimit, command_stdout, log_dir};
 use serde_json::Value;
 use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
@@ -53,6 +56,35 @@ pub const HUNG: Duration = Duration::from_secs(60);
 /// A request's deadline, [`HUNG`] from now, as a time on [`Machine`].
 pub fn hung() -> Duration {
     Machine.now() + HUNG
+}
+
+/// Meets the container of `meeting` and opens its session, by `by`, as the runtime does.
+///
+/// `by` is a time on [`Machine`], and nothing stops either. The session takes ops and model
+/// requests as `takes` says, and sends its arrivals to `arrivals`.
+pub fn opened(
+    meeting: Box<dyn Pending>,
+    by: Duration,
+    takes: (Option<OpPayloadLimit>, bool),
+    arrivals: Sender<Arrival>,
+) -> io::Result<Session<Machine>> {
+    let (ops, models) = takes;
+    let left = || stdx::time::left(&Machine, by);
+    let unstopped = || false;
+    let wait = Wait {
+        left: &left,
+        stopped: &unstopped,
+    };
+    let carried = meeting.connect(wait)?;
+    Session::open(
+        carried,
+        (&Machine, by),
+        ops,
+        models,
+        arrivals,
+        |a| a,
+        || false,
+    )
 }
 
 /// The files and empty directories below `dir`, by their paths from it, sorted, each executable

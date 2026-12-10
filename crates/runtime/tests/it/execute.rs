@@ -16,9 +16,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, iter};
 
+use carrier::tunnel::Dialer;
 use decision::{Outcome, lasts};
 use expect_test::{Expect, expect};
-use gateway::Dialer;
 use placement::Placed;
 use provider::{
     AssetDigest, Assets, Console, Create, Created, Creator, ImageRef, Listed, ListenDials,
@@ -1898,7 +1898,7 @@ fn reaped_past_a_failing_provider() {
         &[Also::Interrupted(At::Created("job-0")), Also::Reaped],
     );
     expect![[r#"
-        failed: SIGTERM interrupted the run; sandbox sim-1: the accept was stopped before a sandbox connected to <sockets>/job-0/s: expected its sandbox to connect before the stop; deleting it failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `here` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `there` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`
+        failed: SIGTERM interrupted the run; sandbox sim-1: the meeting was stopped before a sandbox connected to <sockets>/job-0/s: expected its sandbox to connect before the stop; deleting it failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `here` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `there` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`
         it started: true
         it returned within 60 s: true
         agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"failed"},"id":"sim-1","provider":"here"}
@@ -1911,7 +1911,7 @@ fn reaped_past_a_failing_provider() {
         {"actions":[],"at_ns":"<ns>","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"<ns>","seq":2}
         {"actions":[{"kind":"reply","reply":{"job":0,"kind":"call","remaining":{"calls":99,"seconds":null}}},{"caller":"agent-0","grant":"train","job":0,"kind":"start_call","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6},"timeout_ns":"1000000000"}],"at_ns":"<ns>","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"grant":"train","kind":"call","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}},"observed_ns":"<ns>","seq":3}
         {"at_ns":"<ns>","note":"the run was interrupted by SIGTERM","seq":4}
-        {"at_ns":"<ns>","note":"the run failed: SIGTERM interrupted the run; sandbox sim-1: the accept was stopped before a sandbox connected to <sockets>/job-0/s: expected its sandbox to connect before the stop; deleting it failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `here` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `there` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`","seq":5}
+        {"at_ns":"<ns>","note":"the run failed: SIGTERM interrupted the run; sandbox sim-1: the meeting was stopped before a sandbox connected to <sockets>/job-0/s: expected its sandbox to connect before the stop; deleting it failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `here` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`; deleting the sandboxes the run left on provider `there` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`","seq":5}
         its last record came before the agent's teardown was to end
         reaped: ["here/sim-1"]
         the reap failed: deleting the sandboxes the run left on provider `there` failed: sim-1 can't be deleted by the simulated provider: create one with another `sandboxd`

@@ -52,11 +52,11 @@ pub(super) struct Deadlines {
 
 pub(super) enum Message<O> {
     /// What the session of one of its sandbox's containers handed over
-    /// ([`Registration::accept`]), at the time the run observed it. That is its commands' exits
+    /// ([`Session::open`]), at the time the run observed it. That is its commands' exits
     /// and its end, and the ops and model requests of a session that takes them. A shared target's
     /// end can come from the loop, which ended the target.
     ///
-    /// [`Registration::accept`]: gateway::Registration::accept
+    /// [`Session::open`]: gateway::Session::open
     Session(ContainerId, Duration, Arrival),
     Stop,
     /// An order of the core's for its driver, or the core's reply to its op.

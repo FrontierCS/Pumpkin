@@ -1,69 +1,29 @@
-//! The session with the gateway: how `sandboxd` meets it, and how it serves the session once the
-//! gateway accepts its hello.
+//! The session with the gateway: how `sandboxd` opens it on the connection that its carrier gives,
+//! and serves it once the gateway accepts its hello.
 //!
 //! A collect and a freeze, which may last, are served on threads of their own where one can
 //! start, so that the session reads on meanwhile; any other request is served before the next
 //! frame is read.
 
 use std::io::{self, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fmt, thread};
 
-use rustix::net::sockopt::{Timeout, set_socket_timeout};
+use carrier::Carried;
 use schema::frame;
 use schema::ir::GpuModel;
 use schema::sandbox::{
-    Attestation, FromSandbox, HELLO_TIMEOUT, Hello, HelloReply, MAX_HELLO_BYTES, RegistrationGrant,
-    ToSandbox, read_hello_reply,
+    FromSandbox, Hello, HelloReply, MAX_HELLO_BYTES, ToSandbox, read_hello_reply,
 };
 use stdx::process::{self, Bound, Echo, Environment, Run, printed};
-use stdx::{Context, Deadline, unpoisoned};
+use stdx::{Context, unpoisoned};
 
 use crate::commands::Commands;
 use crate::files::{self, Puts};
 use crate::model::{Model, Part};
 use crate::ops::Ops;
-use crate::until::Until;
-
-/// Where `sandboxd` meets its gateway.
-pub(crate) enum Gateway {
-    /// At a Unix socket of the sandbox's own, which identifies the sandbox.
-    Socket(PathBuf),
-    /// At a TCP address, where the hello presents the attestation that identifies the sandbox.
-    Tcp(SocketAddr, Attestation),
-    /// At a TCP address of the sandbox's own, where it listens, and the gateway's answer to the
-    /// hello presents the grant that identifies the gateway; until the deadline, past which no
-    /// gateway will. With a server, the session runs under its TLS.
-    Listen(SocketAddr, RegistrationGrant, Deadline, Option<tls::Server>),
-}
-
-// The listener doesn't block, so that the deadline is checked between polls. A twentieth of a
-// second is a delay that the gateway's dial, taking a round trip or more, hardly notices.
-const ACCEPT_POLL: Duration = Duration::from_millis(50);
-
-const UNCLAIMED: &str = "no gateway claimed the sandbox by its start's deadline, and the slack \
-                         after it: expected the gateway to dial while the start lasts, past which \
-                         nothing does, so the sandbox ends";
-
-// Any host behind the gateway's address may reach a listening `sandboxd`, as often as it
-// likes. Ten is enough to show why the gateway's own dials failed, which come first unless
-// another peer races them, and as many as the kernel's rate limit lets a burst of its
-// messages print (`printk_ratelimit_burst`).
-pub(crate) const TOLD_PEERS_COUNT: usize = 10;
-
-impl fmt::Display for Gateway {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Socket(socket) => socket.display().fmt(f),
-            Self::Tcp(address, _) | Self::Listen(address, _, _, _) => address.fmt(f),
-        }
-    }
-}
 
 type Reader = Box<dyn Read>;
 
@@ -73,12 +33,21 @@ type Writer = Box<dyn Write + Send>;
 // that, the start goes on without a fact that it can do without.
 const GPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Meets the gateway and serves its session until the gateway ends it, with a hello that names
-/// the sandbox's GPUs. With `serve_ops` it also serves ops, and with `serve_model` the model
-/// endpoint, both from before the first request. It fails, with the gateway's reason, if the
-/// gateway refuses the session, having started nothing.
-pub(crate) fn serve(gateway: &Gateway, serve_ops: bool, serve_model: bool) -> Result<(), String> {
-    let (reader, writer) = meet(gateway, gpus())?;
+/// Opens the session on `carried`, a connection to the gateway at `at`, with a hello that names
+/// `gpus`, and serves it until the gateway ends it. With `serve_ops` it also serves ops, and with
+/// `serve_model` the model endpoint, both from before the first request. It fails, with the
+/// gateway's reason, if the gateway refuses the session, having started nothing.
+pub(crate) fn serve(
+    (carried, at): (Carried, &dyn fmt::Display),
+    gpus: Option<Vec<GpuModel>>,
+    (serve_ops, serve_model): (bool, bool),
+) -> Result<(), String> {
+    let opening = format_args!("opening the session with the gateway at {at} failed");
+    open(&carried, &hello(gpus)).context(opening)?;
+    let writer = carried
+        .try_clone()
+        .context("cloning the connection to the gateway failed")?;
+    let (reader, writer): (Reader, Writer) = (Box::new(carried), Box::new(writer));
     let sender = Sender(Arc::new(Mutex::new(writer)));
     let ops = Ops::default();
     if serve_ops {
@@ -107,7 +76,7 @@ pub(crate) fn serve(gateway: &Gateway, serve_ops: bool, serve_model: bool) -> Re
 
 /// The sandbox's GPUs, each by its model, as `nvidia-smi` names them within `GPUS_TIMEOUT`;
 /// none where it isn't on `PATH`, fails, or names none.
-fn gpus() -> Option<Vec<GpuModel>> {
+pub(crate) fn gpus() -> Option<Vec<GpuModel>> {
     let mut nvidia_smi = process::command("nvidia-smi", Environment::Inherited);
     nvidia_smi.args(["--query-gpu=name", "--format=csv,noheader"]);
     let how = Run::new(Bound::Within(GPUS_TIMEOUT), Echo::Silent);
@@ -130,187 +99,26 @@ fn hello(gpus: Option<Vec<GpuModel>>) -> Hello {
     Hello { gpus: None }
 }
 
-/// Listens at `address` until a peer's answer to `hello` presents `grant`, and returns that
-/// peer's connection's two ends, the session open; or fails once `by` has passed. Each other
-/// peer is told nothing more, and its connection closed, with why on standard error. With a
-/// `server`, each peer's connection runs under its TLS, the hello included.
-fn listen(
-    address: &SocketAddr,
-    (grant, server): (&RegistrationGrant, Option<&tls::Server>),
-    by: Deadline,
-    hello: &Hello,
-) -> Result<(Reader, Writer), String> {
-    let listener = TcpListener::bind(address).context(format_args!(
-        "listening for the gateway at {address} failed"
-    ))?;
-    (listener.set_nonblocking(true)).context("making the listener wait in turns failed")?;
-    let mut told = 0;
-    loop {
-        // A peer that the kernel resets before it is taken costs one turn, as any other refusal.
-        let (stream, peer) = match listener.accept() {
-            Ok(taken) => taken,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if by.remaining().is_none() {
-                    return Err(UNCLAIMED.to_owned());
-                }
-                thread::sleep(ACCEPT_POLL);
-                continue;
-            }
-            Err(error) => {
-                return Err(error).context(format_args!("taking a connection at {address} failed"));
-            }
-        };
-        stream
-            .set_nonblocking(false)
-            .context("making the connection block failed")?;
-        match greet(stream, (grant, server), by, hello) {
-            // The listener closes as it drops, so no other peer reaches the session's sandbox.
-            Ok(Greeted::Tcp(stream)) => return halves(stream, TcpStream::try_clone),
-            Ok(Greeted::Tls(stream)) => return halves(stream, tls::Stream::try_clone),
-            Err(error) => {
-                told += 1;
-                if told <= TOLD_PEERS_COUNT {
-                    let line = format_args!("sandboxd: turned away the peer at {peer}: {error}");
-                    crate::print_line(io::stderr(), line);
-                }
-                if told == TOLD_PEERS_COUNT {
-                    let line = format_args!(
-                        "sandboxd: telling of no more peers it turns away, having told of \
-                         {TOLD_PEERS_COUNT}"
-                    );
-                    crate::print_line(io::stderr(), line);
-                }
-            }
-        }
-    }
-}
-
-enum Greeted {
-    Tcp(TcpStream),
-    Tls(tls::Stream),
-}
-
-/// Opens the session on `stream` with `hello`, as `open` does, with a peer whose answer presents
-/// `grant`. With a `server`, it first runs the server's TLS on `stream`, and opens the session
-/// under it. All of it is done within `HELLO_TIMEOUT` and by `by`.
-fn greet(
-    stream: TcpStream,
-    (grant, server): (&RegistrationGrant, Option<&tls::Server>),
-    by: Deadline,
-    hello: &Hello,
-) -> Result<Greeted, String> {
-    stdx::net::set_options(&stream).context("setting the connection's options failed")?;
-    // No later than `by`, past which no gateway claims the sandbox.
-    let left = by.remaining().unwrap_or_default();
-    let until = Deadline::after(left.min(HELLO_TIMEOUT));
-    match server {
-        None => opened(&stream, grant, until, hello).map(|()| Greeted::Tcp(stream)),
-        Some(server) => {
-            // Nothing is sent before the handshake is done, so the hello goes to no peer in the
-            // clear.
-            let secured = (server.accept(stream, until)).map_err(|error| error.to_string())?;
-            opened(&secured, grant, until, hello).map(|()| Greeted::Tls(secured))
-        }
-    }
-}
-
-/// Opens the session on `stream`, by `until`, with a peer whose answer to `hello` presents
-/// `grant`. Then lifts that bound.
-fn opened<S: AsFd>(
-    stream: &S,
-    grant: &RegistrationGrant,
-    until: Deadline,
-    hello: &Hello,
-) -> Result<(), String>
-where
-    for<'a> &'a S: Read + Write,
-{
-    let mut peer = Until::new(stream, until);
-    open(&mut peer, (hello, None), Some(grant))?;
-    let lifted = set_socket_timeout(stream, Timeout::Recv, None)
-        .and_then(|()| set_socket_timeout(stream, Timeout::Send, None));
-    lifted.context("lifting the bound on the connection's reads and writes failed")
-}
-
-fn meet(gateway: &Gateway, gpus: Option<Vec<GpuModel>>) -> Result<(Reader, Writer), String> {
-    let connecting = format_args!("connecting to the gateway at {gateway} failed");
-    let opening = format_args!("opening the session with the gateway at {gateway} failed");
-    match gateway {
-        Gateway::Listen(address, grant, by, server) => {
-            listen(address, (grant, server.as_ref()), *by, &hello(gpus))
-        }
-        Gateway::Socket(socket) => {
-            let stream = UnixStream::connect(socket).context(connecting)?;
-            open(&mut &stream, (&hello(gpus), None), None).context(opening)?;
-            halves(stream, UnixStream::try_clone)
-        }
-        Gateway::Tcp(address, attestation) => {
-            // One dial, as at a socket: the gateway listens before the sandbox starts, so a retry
-            // would meet no gateway that this dial missed, and the kernel's own retries of the
-            // handshake ride out lost packets. An exit then ends the sandbox's start before the
-            // start's deadline, with the reason, which the sandbox's console keeps.
-            let stream = TcpStream::connect(address).context(connecting)?;
-            stdx::net::set_options(&stream)
-                .context("setting the options of the connection to the gateway failed")?;
-            open(&mut &stream, (&hello(gpus), Some(attestation)), None).context(opening)?;
-            halves(stream, TcpStream::try_clone)
-        }
-    }
-}
-
-/// Says `hello` to `peer`, with `attestation` in its body, and returns once its answer accepts the
-/// session, presenting `expected`; or why not, saying what `it`, the peer, did.
-fn open(
-    peer: &mut (impl Read + Write),
-    (hello, attestation): (&Hello, Option<&Attestation>),
-    expected: Option<&RegistrationGrant>,
-) -> Result<(), String> {
-    let late = |error: io::Error| match error.kind() {
-        io::ErrorKind::TimedOut => format!(
-            "it didn't take the hello and answer it within {} s, or by the sandbox's deadline if \
-             sooner: expected the gateway, which answers at once",
-            HELLO_TIMEOUT.as_secs()
-        ),
-        _ => error.to_string(),
-    };
-    frame::write(peer, hello, attestation.map_or(&[], Attestation::bytes))
-        .map_err(late)
-        .context("sending the hello failed")?;
+/// Says `hello` to the gateway at the other end of `carried`, and returns once its answer accepts
+/// the session; or why not, saying what `it`, the gateway, did.
+///
+/// It waits for the answer as long as it takes: the gateway reads the hello only once the
+/// sandbox's create has returned, which may be well after `sandboxd` connected. What bounds the
+/// wait is the gateway's own deadline for the start, past which it closes the connection.
+fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
+    frame::write(&mut carried, hello, &[]).context("sending the hello failed")?;
     // Unbuffered, as a frame is read to its end and no further, so that the session's reads,
     // through a buffer of their own, start at the gateway's first request.
-    let answer = read_hello_reply(peer)
-        .map_err(late)
-        .context("reading its answer failed")?;
-    match (answer, expected) {
-        (Some(HelloReply::Accepted { grant }), expected) if grant.as_ref() == expected => Ok(()),
-        (Some(HelloReply::Accepted { grant: Some(_) }), Some(_)) => {
-            Err("it presented another registration grant: expected the sandbox's".to_owned())
-        }
-        (Some(HelloReply::Accepted { grant: Some(_) }), None) => Err(
-            "it presented a registration grant, which it never does where sandboxd dials it: \
-             expected none"
-                .to_owned(),
-        ),
-        (Some(HelloReply::Accepted { grant: None }), _) => {
-            Err("it presented no registration grant: expected the sandbox's".to_owned())
-        }
-        (Some(HelloReply::Refused { message }), _) => {
-            Err(format!("it refused the session: {message}"))
-        }
-        (None, _) => Err(
-            "it closed the connection before it answered the hello: expected it to accept or \
-             refuse the session"
+    let answer = read_hello_reply(&mut carried).context("reading its answer failed")?;
+    match answer {
+        Some(HelloReply::Accepted) => Ok(()),
+        Some(HelloReply::Refused { message }) => Err(format!("it refused the session: {message}")),
+        None => Err(
+            "it closed the connection before it answered the hello: expected it to \
+                     accept or refuse the session"
                 .to_owned(),
         ),
     }
-}
-
-fn halves<S: Read + Write + Send + 'static>(
-    stream: S,
-    clone: impl FnOnce(&S) -> io::Result<S>,
-) -> Result<(Reader, Writer), String> {
-    let writer = clone(&stream).context("cloning the connection to the gateway failed")?;
-    Ok((Box::new(stream), Box::new(writer)))
 }
 
 #[derive(Clone)]

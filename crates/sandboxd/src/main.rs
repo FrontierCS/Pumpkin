@@ -1,13 +1,13 @@
 //! `sandboxd`, the supervisor that runs in every sandbox, and, run under the file name
 //! `sandboxctl`, the shim through which callers in the sandbox make ops ([`ctl`]).
 //!
-//! It meets the gateway, at a Unix socket of the sandbox's own, at a TCP address, or with
-//! `--listen` where the gateway dials it, opens the session ([`schema::sandbox`]) with its hello,
-//! presenting the attestation in [`SANDBOXD_ATTESTATION`] where it dials a TCP address, and serves
-//! it until the gateway closes it. With `--tls`, it serves the session under TLS of its own.
-//! With `--relay`, it also carries the gateway's connections to its sandbox's companions
-//! ([`relay`]).
-//! When the session ends it kills its commands and exits, which stops a sandbox it is first in.
+//! It meets the gateway by one of [`carrier`]'s carriers: at a Unix socket of the sandbox's own, at
+//! a TCP address, presenting the attestation in [`SANDBOXD_ATTESTATION`], or with `--listen` where
+//! the gateway dials it and presents its grant. With `--tls`, the connection runs under TLS of its
+//! own. With `--relay`, it also carries the gateway's connections to its sandbox's companions
+//! ([`carrier::tunnel::relay`]). It then opens the session ([`schema::sandbox`]) with its hello,
+//! and serves it until the gateway closes it. When the session ends it kills its commands and
+//! exits, which stops a sandbox it is first in.
 //!
 //! As a sandbox's first process (PID 1) it reaps the orphans the kernel hands it, and freezing
 //! kills every other process in the sandbox. Started with `--user`, behind a platform's own first
@@ -22,10 +22,10 @@
 //! can't reach it through `/proc` ([`sys::make_non_dumpable`] says why).
 
 use std::ffi::OsString;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, Write};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, fchown};
@@ -34,6 +34,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::Duration;
 
+use carrier::Carried;
 use schema::ir::{CompanionName, User};
 use schema::sandbox::{
     Attestation, HELLO_TIMEOUT, RegistrationGrant, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN,
@@ -41,23 +42,18 @@ use schema::sandbox::{
 };
 use stdx::{Context, Deadline};
 
-use crate::session::Gateway;
-
 /// How long past its start's deadline a `sandboxd` that listens waits for the gateway (`--by`):
-/// four times the most a hello takes, which leaves a clock that runs ahead of the host's by up to
-/// three times that no start that the gateway would complete.
+/// four times the most a presentation takes, which leaves a clock that runs ahead of the host's by
+/// up to three times that no start that the gateway would complete.
 const UNCLAIMED_SLACK: Duration = HELLO_TIMEOUT.saturating_mul(4);
 
-mod accept;
 mod commands;
 mod ctl;
 mod files;
 mod model;
 mod ops;
-mod relay;
 mod session;
 mod sys;
-mod until;
 
 mod flags {
     #![expect(
@@ -90,9 +86,9 @@ mod flags {
             /// holds, which it keeps from the commands it starts.
             required gateway: Address
             /// Listens at the gateway's address, a TCP address of the sandbox's own, such as
-            /// `0.0.0.0:7434`, rather than dial it, until --by, and serves the first peer whose
-            /// answer to its hello presents the grant that SANDBOXD_GRANT holds, giving each peer
-            /// 15 s in all, and no time past that deadline, to take the hello and answer it.
+            /// `0.0.0.0:7434`, rather than dial it, until --by, and serves the first peer that
+            /// presents the grant that SANDBOXD_GRANT holds as it connects, giving each peer 15 s,
+            /// and no time past that deadline, to present it.
             /// Refused with a Unix socket's path.
             optional --listen
             /// With --listen, which needs it, when its start is due by, in whole seconds since the
@@ -218,11 +214,16 @@ fn main() -> ExitCode {
         let gateway = gateway_of(gateway, listen, by, tls, given?)?;
         // Before `sandboxd` listens for the gateway, which so finds the relay once it has met it.
         if let Some((address, relayed)) = relaying {
-            relay::serve(address, relayed)?;
+            carrier::tunnel::relay(address, relayed)?;
         }
         Ok(gateway)
     });
-    match gateway.and_then(|gateway| session::serve(&gateway, ops, model)) {
+    let served = gateway.and_then(|gateway| {
+        // Before the gateway is met, which the GPUs' names don't wait on then.
+        let gpus = session::gpus();
+        session::serve((gateway.meet()?, &gateway), gpus, (ops, model))
+    });
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("sandboxd: {error}");
@@ -272,6 +273,45 @@ fn gateway_of(
         (Address::Socket(_) | Address::Tcp(_), false, Some(_)) => Err(
             "--by bounds how long a sandboxd that listens waits: give it with --listen".to_owned(),
         ),
+    }
+}
+
+/// Where `sandboxd` meets its gateway, by which carrier.
+enum Gateway {
+    /// At a Unix socket of the sandbox's own, which identifies the sandbox.
+    Socket(PathBuf),
+    /// At a TCP address, where it presents the attestation that identifies the sandbox.
+    Tcp(SocketAddr, Attestation),
+    /// At a TCP address of the sandbox's own, where it listens until the deadline, past which no
+    /// gateway will, and admits the gateway that presents the grant. With a server, the connection
+    /// runs under its TLS.
+    Listen(SocketAddr, RegistrationGrant, Deadline, Option<tls::Server>),
+}
+
+impl fmt::Display for Gateway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Socket(socket) => socket.display().fmt(f),
+            Self::Tcp(address, _) | Self::Listen(address, _, _, _) => address.fmt(f),
+        }
+    }
+}
+
+impl Gateway {
+    /// Meets the gateway, and returns the connection that the carrier gives.
+    fn meet(&self) -> Result<Carried, String> {
+        match self {
+            Self::Socket(socket) => carrier::socket::dial(socket)
+                .context(format_args!("connecting to the gateway at {self} failed")),
+            Self::Tcp(address, attestation) => carrier::attested::dial(*address, attestation),
+            Self::Listen(address, grant, by, server) => {
+                let listener = TcpListener::bind(address).context(format_args!(
+                    "listening for the gateway at {address} failed"
+                ))?;
+                // It closes as it drops, so no other peer reaches the session's sandbox.
+                carrier::tunnel::listen(&listener, (grant, server.as_ref()), *by)
+            }
+        }
     }
 }
 

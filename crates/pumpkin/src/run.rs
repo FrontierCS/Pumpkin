@@ -10,10 +10,11 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use carrier::attested::{GatewayAddress, Listener};
+use carrier::tunnel::Dialer;
 use containerd_provider::{AssetCache, Containerd};
 use ec2::Ec2;
 use engine::{BuildKit, Registry, RegistryTarget};
-use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
 use placement::{ByProvider, Placed};

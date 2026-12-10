@@ -10,10 +10,9 @@ test = false
 doctest = false
 
 [dependencies]
+carrier = { path = "../carrier" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
-tls = { path = "../tls" }
-rcgen.workspace = true
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

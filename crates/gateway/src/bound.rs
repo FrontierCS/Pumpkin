@@ -3,10 +3,10 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use stdx::Deadline;
+use carrier::Carried;
 use stdx::time::{self, Clock};
 
-use crate::{Connection, ModelResponse, Session, Shared};
+use crate::{ModelResponse, Session, Shared};
 
 // The deadline `by`, a time on `clock`.
 pub(crate) struct Bound<'a, C> {
@@ -33,11 +33,6 @@ impl<C: Clock> Bound<'_, C> {
     pub(crate) fn wait(self) -> Option<Duration> {
         let left = self.left()?;
         Some(self.clock.look().map_or(left, |look| left.min(look)))
-    }
-
-    // The deadline by the machine's clock at the time left now.
-    pub(crate) fn deadline(self) -> Deadline {
-        Deadline::after(self.left().unwrap_or_default())
     }
 }
 
@@ -80,7 +75,7 @@ pub(crate) fn passed(error: &io::Error) -> bool {
 
 // Writes to a connection until `by`, after which every write fails as timed out.
 pub(crate) struct Until<'a, C> {
-    pub(crate) connection: &'a Connection,
+    pub(crate) connection: &'a Carried,
     pub(crate) by: Bound<'a, C>,
 }
 

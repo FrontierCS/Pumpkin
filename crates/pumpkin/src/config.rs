@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 mod unknown;
 
+use carrier::attested::GatewayAddress;
 use engine::{BuildKitConfig, RegistryConfig};
-use gateway::GatewayAddress;
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
 use schema::ir::{Api, ApiRoute, ModelName, ModelRoute, Name};

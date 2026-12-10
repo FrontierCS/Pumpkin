@@ -21,6 +21,7 @@ sha2.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+carrier = { path = "../../crates/carrier" }
 engine = { path = "../../crates/engine" }
 gateway = { path = "../../crates/gateway" }
 recipe = { path = "../../crates/recipe" }

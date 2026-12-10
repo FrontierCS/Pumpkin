@@ -37,7 +37,6 @@ use schema::sandbox::{
 };
 use stdx::{Context, unpoisoned};
 
-use crate::accept;
 use crate::session::Sender;
 
 // As JSON, a head grows to at most ten thirds of its size, from its shortest header line, three
@@ -118,7 +117,7 @@ impl Model {
     }
 
     fn accept(&self, listener: &TcpListener, sender: &Sender) -> ! {
-        accept::each(
+        stdx::net::accept_each(
             || listener.accept(),
             |(connection, _)| {
                 let (model, sender) = (self.clone(), sender.clone());

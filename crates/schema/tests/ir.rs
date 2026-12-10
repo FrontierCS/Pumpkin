@@ -17,10 +17,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Endpoint, ExitStatus, Hello, HelloReply, MAX_ATTESTATION_BYTES, MAX_OP_PAYLOAD_BYTES,
-    MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox,
-    command_env, command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs,
-    read_hello, read_route, route,
+    Admission, Endpoint, ExitStatus, Hello, HelloReply, MAX_ATTESTATION_BYTES,
+    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, REGISTRATION_GRANT_BYTES,
+    RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr,
+    command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_hello, read_presentation,
+    read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -101,31 +102,59 @@ impl Case for HelloJson {
     }
 }
 
-/// A hello's frame, of a message and a body of so many bytes, and what reading it gives. A body
-/// over the most an attestation holds is left out, as a reader refuses it from its length.
+/// A frame of a message and a body of so many bytes. A body over `MAX_ATTESTATION_BYTES` is left
+/// out, as a reader refuses it from its length.
+fn framed(message: &str, body_bytes: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
+    bytes.extend(message.as_bytes());
+    bytes.extend(u32::try_from(body_bytes).unwrap().to_be_bytes());
+    if body_bytes <= MAX_ATTESTATION_BYTES {
+        bytes.resize(bytes.len() + body_bytes, b'a');
+    }
+    bytes
+}
+
+/// A hello's frame, of a message and a body of so many bytes, and what reading it gives.
 struct HelloFrame(&'static str, usize);
 
 impl Case for HelloFrame {
     fn outcome(self) -> String {
         let Self(message, body_bytes) = self;
-        let mut bytes = Vec::new();
-        bytes.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
-        bytes.extend(message.as_bytes());
-        bytes.extend(u32::try_from(body_bytes).unwrap().to_be_bytes());
-        if body_bytes <= MAX_ATTESTATION_BYTES {
-            bytes.resize(bytes.len() + body_bytes, b'a');
-        }
-        let read = match read_hello(&mut &*bytes) {
-            Ok(Some((hello, attestation))) => {
-                let bytes = attestation
-                    .as_ref()
-                    .map(|attestation| attestation.bytes().len());
-                format!("{hello:?}, {attestation:?} of {bytes:?} bytes")
-            }
+        let read = match read_hello(&mut &*framed(message, body_bytes)) {
+            Ok(Some(hello)) => format!("{hello:?}"),
             Ok(None) => "nothing".to_owned(),
             Err(error) => format!("{:?}: {error}", error.kind()),
         };
         format!("{message} and {body_bytes} bytes: {read}")
+    }
+}
+
+/// A presentation's frame, of a message and a body of so many bytes, and what reading it gives,
+/// where it may present at most so many.
+struct PresentationFrame(&'static str, usize, usize);
+
+impl Case for PresentationFrame {
+    fn outcome(self) -> String {
+        let Self(message, body_bytes, max) = self;
+        let read = match read_presentation(&mut &*framed(message, body_bytes), max) {
+            Ok(Some(presented)) => format!("{} bytes presented", presented.len()),
+            Ok(None) => "nothing".to_owned(),
+            Err(error) => format!("{:?}: {error}", error.kind()),
+        };
+        format!("{message} and {body_bytes} bytes, of {max} at most: {read}")
+    }
+}
+
+/// An answer to a presentation as JSON, which reads as the answer shown, or is refused.
+struct AdmissionJson(&'static str);
+
+impl Case for AdmissionJson {
+    fn outcome(self) -> String {
+        match serde_json::from_str::<Admission>(self.0) {
+            Ok(admission) => format!("{admission:?}"),
+            Err(error) => error.to_string(),
+        }
     }
 }
 
@@ -453,18 +482,18 @@ fn lease_status_bound() {
 fn hellos_and_frames() {
     check(
         [
-            HelloJson(r#"{"version":4}"#),
-            HelloJson(r#"{"version":3,"grant":"00112233445566778899aabbccddeeff"}"#),
+            HelloJson(r#"{"version":5}"#),
             HelloJson(r#"{"version":4,"grant":"00112233445566778899aabbccddeeff"}"#),
-            HelloJson(r#"{"version":4,"gpus":["NVIDIA A100-SXM4-80GB","NVIDIA H100 80GB HBM3"]}"#),
-            HelloJson(r#"{"version":4,"gpus":["NVIDIA A100\u0000"]}"#),
+            HelloJson(r#"{"version":5,"grant":"00112233445566778899aabbccddeeff"}"#),
+            HelloJson(r#"{"version":5,"gpus":["NVIDIA A100-SXM4-80GB","NVIDIA H100 80GB HBM3"]}"#),
+            HelloJson(r#"{"version":5,"gpus":["NVIDIA A100\u0000"]}"#),
         ],
         &expect![[r#"
             Hello { gpus: None }
-            sandboxd speaks sandbox protocol 3: expected 4, which this gateway speaks, as a sandboxd built from the same Pumpkin does
-            the hello isn't of sandbox protocol 4's form: unknown field `grant`, expected `version` or `gpus`
+            sandboxd speaks sandbox protocol 4: expected 5, which this gateway speaks, as a sandboxd built from the same Pumpkin does
+            the hello isn't of sandbox protocol 5's form: unknown field `grant`, expected `version` or `gpus`
             Hello { gpus: Some([GpuModel("NVIDIA A100-SXM4-80GB"), GpuModel("NVIDIA H100 80GB HBM3")]) }
-            the hello isn't of sandbox protocol 4's form: `NVIDIA A100\0` is not a GPU's model: use one as `nvidia-smi` names it, such as `NVIDIA H100 80GB HBM3`"#]],
+            the hello isn't of sandbox protocol 5's form: `NVIDIA A100\0` is not a GPU's model: use one as `nvidia-smi` names it, such as `NVIDIA H100 80GB HBM3`"#]],
     );
     check(
         [
@@ -502,32 +531,83 @@ fn hellos_and_frames() {
 }
 
 #[test]
-fn hello_bodies_and_answers() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of it is the cases and their snapshot"
+)]
+fn presentations_hellos_and_answers() {
+    // What a presentation writes reads back as it presented.
+    let mut written = Vec::new();
+    write_presentation(&mut written, b"attested").unwrap();
+    let read = read_presentation(&mut &*written, MAX_ATTESTATION_BYTES).unwrap();
+    assert_eq!(read.as_deref(), Some(&b"attested"[..]));
     check(
         [
-            HelloFrame(r#"{"version":4}"#, 0),
-            HelloFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES),
-            HelloFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1),
-            HelloFrame(r#"{"version":3}"#, MAX_ATTESTATION_BYTES + 1),
+            PresentationFrame(r#"{"version":5}"#, 0, REGISTRATION_GRANT_BYTES),
+            PresentationFrame(r#"{"version":5}"#, 16, REGISTRATION_GRANT_BYTES),
+            PresentationFrame(r#"{"version":5}"#, 17, REGISTRATION_GRANT_BYTES),
+            PresentationFrame(
+                r#"{"version":5}"#,
+                MAX_ATTESTATION_BYTES,
+                MAX_ATTESTATION_BYTES,
+            ),
+            PresentationFrame(
+                r#"{"version":5}"#,
+                MAX_ATTESTATION_BYTES + 1,
+                MAX_ATTESTATION_BYTES,
+            ),
+            PresentationFrame(
+                r#"{"version":4}"#,
+                MAX_ATTESTATION_BYTES + 1,
+                MAX_ATTESTATION_BYTES,
+            ),
+            PresentationFrame(r#"{"version":5,"gpus":[]}"#, 16, REGISTRATION_GRANT_BYTES),
+            PresentationFrame(r#"{"type":"admitted"}"#, 16, REGISTRATION_GRANT_BYTES),
         ],
         &expect![[r#"
-            {"version":4} and 0 bytes: Hello { gpus: None }, None of None bytes
-            {"version":4} and 4096 bytes: Hello { gpus: None }, Some(Attestation(..)) of Some(4096) bytes
-            {"version":4} and 4097 bytes: InvalidData: the hello's body is 4097 bytes: a hello's holds at most 4096
-            {"version":3} and 4097 bytes: InvalidData: sandboxd speaks sandbox protocol 3: expected 4, which this gateway speaks, as a sandboxd built from the same Pumpkin does"#]],
+            {"version":5} and 0 bytes, of 16 at most: 0 bytes presented
+            {"version":5} and 16 bytes, of 16 at most: 16 bytes presented
+            {"version":5} and 17 bytes, of 16 at most: InvalidData: the presentation's body is 17 bytes: a presentation's holds at most 16
+            {"version":5} and 4096 bytes, of 4096 at most: 4096 bytes presented
+            {"version":5} and 4097 bytes, of 4096 at most: InvalidData: the presentation's body is 4097 bytes: a presentation's holds at most 4096
+            {"version":4} and 4097 bytes, of 4096 at most: InvalidData: the peer speaks sandbox protocol 4: expected 5, as a peer built from the same Pumpkin does
+            {"version":5,"gpus":[]} and 16 bytes, of 16 at most: InvalidData: the presentation isn't of sandbox protocol 5's form: unknown field `gpus`, expected `version`
+            {"type":"admitted"} and 16 bytes, of 16 at most: InvalidData: the connection's first frame is no presentation: missing field `version`: open it with one"#]],
     );
     check(
         [
-            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899aabbccddeeff"}"#),
-            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899AABBCCDDEEFF"}"#),
-            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899aabbccddee"}"#),
-            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899aabbccddeefg"}"#),
+            AdmissionJson(r#"{"type":"admitted"}"#),
+            AdmissionJson(r#"{"type":"refused","message":"no sandbox's start waits"}"#),
+            AdmissionJson(r#"{"type":"accepted"}"#),
         ],
         &expect![[r#"
-            Accepted { grant: Some(RegistrationGrant(..)) }
-            the registration grant isn't 32 lowercase hexadecimal digits: present the one the gateway issued for the sandbox
-            the registration grant isn't 32 lowercase hexadecimal digits: present the one the gateway issued for the sandbox
-            the registration grant isn't 32 lowercase hexadecimal digits: present the one the gateway issued for the sandbox"#]],
+            Admitted
+            Refused { message: "no sandbox's start waits" }
+            unknown variant `accepted`, expected `admitted` or `refused` at line 1 column 18"#]],
+    );
+    check(
+        [
+            HelloFrame(r#"{"version":5}"#, 0),
+            HelloFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES),
+            HelloFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1),
+        ],
+        &expect![[r#"
+            {"version":5} and 0 bytes: Hello { gpus: None }
+            {"version":5} and 4096 bytes: InvalidData: the hello has a 4096-byte body: a hello has none
+            {"version":4} and 4097 bytes: InvalidData: sandboxd speaks sandbox protocol 4: expected 5, which this gateway speaks, as a sandboxd built from the same Pumpkin does"#]],
+    );
+    check(
+        [
+            ReplyJson(r#"{"type":"accepted"}"#),
+            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899aabbccddeeff"}"#),
+            ReplyJson(
+                r#"{"type":"refused","message":"the hello isn't of sandbox protocol 5's form"}"#,
+            ),
+        ],
+        &expect![[r#"
+            Accepted
+            Accepted
+            Refused { message: "the hello isn't of sandbox protocol 5's form" }"#]],
     );
 }
 

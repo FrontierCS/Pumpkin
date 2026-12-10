@@ -32,7 +32,7 @@ use schema::sandbox::{CONTROL_SOCKET, FromSandbox, MAX_OP_PAYLOAD_BYTES};
 use stdx::{Context, unpoisoned};
 
 use crate::session::Sender;
-use crate::{accept, sys};
+use crate::sys;
 
 #[derive(Clone, Default)]
 /// The op in flight and the callers' turns, which the threads that carry ops and the session,
@@ -113,7 +113,7 @@ impl Ops {
     }
 
     fn accept(&self, listener: &UnixListener, sender: &Sender) -> ! {
-        accept::each(
+        stdx::net::accept_each(
             || listener.accept(),
             |(connection, _)| {
                 let (ops, sender) = (self.clone(), sender.clone());

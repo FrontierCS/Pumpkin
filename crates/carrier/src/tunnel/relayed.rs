@@ -132,8 +132,8 @@ fn certificate(companion: &CompanionName) -> Result<CertificateParams, rcgen::Er
     params.not_before = (start.unwrap_or(UNIX_EPOCH))
         .clamp(UNIX_EPOCH, no_expiration)
         .into();
-    // No expiration: only its registration's client trusts the certificate, and the session's
-    // opening spends that client. An end would only fail an accept that outlasts it.
+    // No expiration: only its meeting's client trusts the certificate, and the meeting is spent
+    // once it connects. An end would only fail a meeting that outlasts it.
     params.not_after = no_expiration.into();
     // The name that the client checks is the alternative name. The subject says it to a reader.
     params.subject_alt_names = vec![SanType::DnsName(companion.as_str().try_into()?)];

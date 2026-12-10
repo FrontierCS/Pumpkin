@@ -13,18 +13,17 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{fs, thread};
 
 use expect_test::{Expect, expect};
-use gateway::{Arrival, IncomingModelRequest, Registration, Sockets};
+use gateway::{Arrival, Carried, IncomingModelRequest, Session};
 use route::{
     Admission, Apart, Headers, Keep, Key, MAX_DROPPED_HEADERS, Route, Upstream, UpstreamUrl,
 };
 use schema::frame;
-use schema::ir::{Api, HeaderName, ModelName, Name};
-use schema::sandbox::{FromSandbox, Hello, HelloReply, SOCKET_NAME, SocketDial, ToSandbox};
+use schema::ir::{Api, HeaderName, ModelName};
+use schema::sandbox::{FromSandbox, Hello, HelloReply, ToSandbox};
 use serde_json::{Value, json};
 use stdx::time::Machine;
 use test_support::http::read_request;
@@ -150,12 +149,12 @@ fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Ex
         (route, Upstream::new(api, &url, &Key::read(&key).unwrap()))
     };
     let entries: Vec<(Route, Upstream)> = entries.iter().map(entry).collect();
-    // Its sockets fit in a socket's address by this path to their directory.
-    let (_sockets, registration, socket) = meeting(dir);
+    let (carried, connection) = connected();
     let requests: Vec<Request> = cases.iter().map(|(_, request)| request.clone()).collect();
-    let sandbox = thread::spawn(move || fake_sandbox(&socket, requests, None, None));
+    let sandbox = thread::spawn(move || fake_sandbox(connection, requests, None, None));
     let (sender, arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, hung()), None, true, sender, |a| a, || false);
+    let by = (&Machine, hung());
+    let accepted = Session::open(carried, by, None, true, sender, |a| a, || false);
     let session = accepted.unwrap();
     let mut first = None;
     let sent: Vec<Option<String>> = cases
@@ -253,33 +252,26 @@ fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
     }
 }
 
-/// The sockets of a run's sandboxes, made in `dir`, the registration of the agent's socket, and
-/// that socket's path.
-fn meeting(dir: &Path) -> (Sockets, Registration, PathBuf) {
-    let sockets = Sockets::create(dir.join("sockets")).unwrap();
-    let name = Name::try_from("agent".to_owned()).unwrap();
-    let (SocketDial { dir }, registration) = sockets.issue(&name).unwrap();
-    (sockets, registration, dir.join(SOCKET_NAME))
+/// The two ends of an agent's connection, as a carrier gives them: the gateway's, and the
+/// sandbox's.
+fn connected() -> (Carried, UnixStream) {
+    let (gateway, sandbox) = UnixStream::pair().unwrap();
+    (Carried::from(gateway), sandbox)
 }
 
-/// Opens a session at `socket` with a hello, then sends each request in turn, waiting for its
+/// Opens a session on `connection` with a hello, then sends each request in turn, waiting for its
 /// response's end before the next, and returns what it heard back for each: the status, the
 /// headers, the body, and whether it was cut short. It tells `parts`, if any, of each part of a
 /// body as it hears it, and hangs up as it hears the first of request `hangs_up`'s, if any.
 fn fake_sandbox(
-    socket: &Path,
+    mut connection: UnixStream,
     requests: Vec<Request>,
     parts: Option<&Sender<()>>,
     hangs_up: Option<u32>,
 ) -> Vec<String> {
-    let mut connection = UnixStream::connect(socket).unwrap();
     frame::write(&mut connection, &Hello { gpus: None }, &[]).unwrap();
     let (reply, _) = frame::read::<HelloReply>(&mut connection).unwrap().unwrap();
-    assert_eq!(
-        reply,
-        HelloReply::Accepted { grant: None },
-        "the answer to the hello"
-    );
+    assert_eq!(reply, HelloReply::Accepted, "the answer to the hello");
     let mut heard = Vec::new();
     for (request, (method, path, headers, body)) in (0..).zip(requests) {
         let open = FromSandbox::ModelRequest {

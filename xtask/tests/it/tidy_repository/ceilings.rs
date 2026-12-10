@@ -4,6 +4,6 @@
 use super::limits::Ceilings;
 
 pub(super) const CEILINGS: Ceilings<'static> = &[
-    ("crates/gateway/src/lib.rs", 1209),
+    ("crates/gateway/src/lib.rs", 1145),
     ("crates/runtime/src/record.rs", 1200),
 ];

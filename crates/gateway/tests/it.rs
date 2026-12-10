@@ -2,9 +2,8 @@
 //! with frames of its choosing, ops and model requests among them, waiting where it chooses for an
 //! op's reply or a model response's end, for a while or for the gateway to hang up, and then ends
 //! the session: it sends what a buggy `sandboxd` might. Other fakes open their sessions with first
-//! frames of their own. An accept that is stopped takes no connection. A dialer's fakes listen
-//! behind the stand-in TLS edge. A companion's fakes serve TLS of their own behind a relay there,
-//! which carries them or doesn't.
+//! frames of their own. Each fake has a connection of its own, as a carrier gives one, and an
+//! opening that is stopped opens no session.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -12,41 +11,33 @@
 )]
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::io::{Read as _, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::Shutdown;
 use std::num::NonZeroU64;
 use std::ops::Range;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 use std::{fs, iter, panic};
 
 use expect_test::{Expect, expect};
-use gateway::{
-    Arrival, Dialer, GatewayAddress, IncomingModelRequest, IncomingOp, Listener, Process, Put,
-    Registration, Sockets, Unattested, Unreached,
-};
+use gateway::{Arrival, Carried, IncomingModelRequest, IncomingOp, Process, Put};
 use schema::frame;
-use schema::ir::{AbsolutePath, Argv, CompanionName, Env, Name, Resources};
+use schema::ir::{AbsolutePath, Argv, Env, Name, Resources};
 use schema::sandbox::op::{OpReply, OpsReply};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Endpoint, HELLO_TIMEOUT, Hello, HelloReply, Launch, Listening, MAX_HELLO_BYTES,
-    MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES, OpPayloadLimit,
-    PROTOCOL_VERSION, PrivateDial, RegistrationGrant, RelativePath, Relayed, SOCKET_NAME,
-    SocketDial, TlsIdentity, ToSandbox, file_mode, read_route,
+    Hello, HelloReply, Launch, MAX_HELLO_BYTES, MAX_MODEL_REQUEST_BYTES,
+    MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES, OpPayloadLimit, PROTOCOL_VERSION,
+    RelativePath, ToSandbox, file_mode,
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
 use stdx::time::{self, Clock, Machine};
-use test_support::relayed::Carried;
-use test_support::{HUNG, TestDir, edge, hung, relayed};
+use test_support::{HUNG, TestDir, hung};
 
 type Session = gateway::Session<Still>;
 
@@ -60,14 +51,6 @@ type Opening = fn(&mut UnixStream);
 // link, whose end no event marks. A request by a `hung` deadline outlasts it, so no outcome rests
 // on a margin.
 const PAUSE: Duration = Duration::from_millis(30);
-
-// How long the private listener of a peer that stays silent gives it to say its hello, which is
-// that peer's only outcome.
-const HELLO_BOUND: Duration = Duration::from_millis(50);
-
-// The most hellos the listener reads at once: `crowd` holds that many silent, and `turns` sends one
-// more than that, each once the one before has been answered.
-const HELLOS_AT_ONCE: usize = 100;
 
 // What a case writes in its directory at its event, which a `Still` of the case reads: the fake
 // sandbox's stall, or what the case's action marks.
@@ -106,17 +89,6 @@ impl Still {
             }
             marker.exists()
         }))
-    }
-
-    // Its event is `reached`, which a fake sets.
-    fn until(reached: Arc<AtomicBool>) -> Self {
-        Self(Arc::new(move || reached.load(Ordering::Relaxed)))
-    }
-
-    // Its event is its second read.
-    fn after_a_read() -> Self {
-        let reads = AtomicU32::new(0);
-        Self(Arc::new(move || reads.fetch_add(1, Ordering::Relaxed) > 0))
     }
 }
 
@@ -197,11 +169,10 @@ fn bounded<R: Send + 'static>(what: &str, f: impl FnOnce() -> R + Send + 'static
     }
 }
 
-fn issued(dir: &Path) -> (Sockets, Registration, PathBuf) {
-    let sockets = Sockets::create(dir.to_owned()).unwrap();
-    let name = Name::try_from("sandbox".to_owned()).unwrap();
-    let (SocketDial { dir }, registration) = sockets.issue(&name).unwrap();
-    (sockets, registration, dir.join(SOCKET_NAME))
+/// The two ends of a connection that a carrier gave: the gateway's, and the fake sandbox's.
+fn carried() -> (Carried, UnixStream) {
+    let (gateway, sandbox) = UnixStream::pair().unwrap();
+    (Carried::from(gateway), sandbox)
 }
 
 fn connect(
@@ -211,21 +182,15 @@ fn connect(
     answer: Answer,
 ) -> (Session, Receiver<Arrival>, JoinHandle<Vec<String>>) {
     fs::create_dir(dir).unwrap();
-    let (_sockets, registration, socket) = issued(&dir.join("sockets"));
-    let sandbox_socket = socket.clone();
+    let (carried, mut connection) = carried();
     let stalled = dir.join(STALLED);
     let clock = Still::until_stalled(stalled.clone());
     let sandbox = thread::spawn(move || {
         let stall = || fs::write(&stalled, "").unwrap();
-        let mut connection = UnixStream::connect(sandbox_socket).unwrap();
         frame::write(&mut connection, &hello(), &[]).unwrap();
         let reply = frame::read::<HelloReply>(&mut connection).unwrap();
         let reply = reply.map(|(reply, _)| reply);
-        assert_eq!(
-            reply,
-            Some(HelloReply::Accepted { grant: None }),
-            "the answer to the hello"
-        );
+        assert_eq!(reply, Some(HelloReply::Accepted), "the answer to the hello");
         let Some((request, _)) = frame::read::<ToSandbox>(&mut connection).unwrap() else {
             // The gateway sends no request if it ends the session first.
             return Vec::new();
@@ -275,17 +240,20 @@ fn connect(
         replies
     });
     let (sender, arrivals) = mpsc::channel();
-    let session = registration
-        .accept((&clock, hung()), ops, models, sender, |a| a, || false)
-        .unwrap();
-    let second = UnixStream::connect(&socket).unwrap_err().kind();
-    assert_eq!(second, std::io::ErrorKind::NotFound, "a second connection");
-    (session, arrivals, sandbox)
+    let session = Session::open(
+        carried,
+        (&clock, hung()),
+        ops,
+        models,
+        sender,
+        |a| a,
+        || false,
+    );
+    (session.unwrap(), arrivals, sandbox)
 }
 
-fn opened(dir: &Path, opening: Opening, by: Duration) -> String {
-    let (_sockets, registration, socket) = issued(dir);
-    let mut connection = UnixStream::connect(socket).unwrap();
+fn opened(opening: Opening, by: Duration) -> String {
+    let (carried, mut connection) = carried();
     opening(&mut connection);
     let sandbox = thread::spawn(move || {
         // It waits for the gateway no longer than a test that hangs would.
@@ -302,8 +270,16 @@ fn opened(dir: &Path, opening: Opening, by: Duration) -> String {
         answer
     });
     let (sender, _arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, by), None, false, sender, |a| a, || false);
-    let outcome = outcome(accepted.and_then(|mut session| session.freeze(hung())));
+    let opened = gateway::Session::open(
+        carried,
+        (&Machine, by),
+        None,
+        false,
+        sender,
+        |a| a,
+        || false,
+    );
+    let outcome = outcome(opened.and_then(|mut session| session.freeze(hung())));
     format!("heard {}; {outcome}", sandbox.join().unwrap())
 }
 
@@ -1320,49 +1296,30 @@ fn deadlines() {
 }
 
 #[test]
-fn sockets() {
-    check(
-        |dir| {
-            let run = dir.join("sockets");
-            let (_sockets, _registration, socket) = issued(&run);
-            let sandbox = socket.parent().unwrap();
-            [&run, sandbox, &socket]
-                .map(|path| {
-                    let mode = fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-                    let path = path.strip_prefix(dir).unwrap().display();
-                    format!("{path}: {mode:o}")
-                })
-                .into()
-        },
-        &expect![[r#"
-            sockets: 700
-            sockets/sandbox: 711
-            sockets/sandbox/s: 666"#]],
-    );
-}
-
-#[test]
 fn stopped() {
     check(
-        |dir| {
-            let lines = [true, false].map(|first| {
-                let (_sockets, registration, socket) = issued(&dir.join(format!("{first}")));
-                let _waiting = UnixStream::connect(&socket).unwrap();
-                let (sender, _) = mpsc::channel();
-                let by = hung();
-                let stopped = || first || !socket.exists();
-                let accepted =
-                    registration.accept((&Machine, by), None, false, sender, |a| a, stopped);
-                let returned = time::left(&Machine, by).map_or("past", |_| "before");
-                let accepted = outcome(accepted.map(drop));
-                let accepted = accepted.replace(&dir.display().to_string(), "<dir>");
-                format!("returned {returned} its deadline: {accepted}")
-            });
-            lines.into()
+        |_| {
+            let (carried, _waiting) = carried();
+            let (sender, _) = mpsc::channel();
+            let by = hung();
+            let opened = gateway::Session::open(
+                carried,
+                (&Machine, by),
+                None,
+                false,
+                sender,
+                |a| a,
+                || true,
+            );
+            let returned = time::left(&Machine, by).map_or("past", |_| "before");
+            vec![format!(
+                "returned {returned} its deadline: {}",
+                outcome(opened.map(drop))
+            )]
         },
-        &expect![[r#"
-            returned before its deadline: Other: the accept was stopped before a sandbox connected to <dir>/true/sandbox/s: expected its sandbox to connect before the stop
-            returned before its deadline: Other: the accept was stopped before the sandbox's hello: expected its hello before the stop"#]],
+        &expect![
+            "returned before its deadline: Other: the session's opening was stopped before the sandbox's hello: expected its hello before the stop"
+        ],
     );
 }
 
@@ -1373,7 +1330,7 @@ fn stopped() {
 )]
 fn hellos() {
     check(
-        |dir| {
+        |_| {
             let cases: [(&str, Opening, Duration); 14] = [
                 (
                     "this version",
@@ -1420,7 +1377,7 @@ fn hellos() {
                     hung(),
                 ),
                 (
-                    "this version, with an attestation",
+                    "this version, with a body",
                     |c| frame::write(c, &hello(), b"x").unwrap(),
                     hung(),
                 ),
@@ -1464,11 +1421,8 @@ fn hellos() {
                 ),
                 ("nothing, past the deadline", |_| {}, short()),
             ];
-            (cases.into_iter().enumerate())
-                .map(|(n, (name, opening, by))| {
-                    let opened = opened(&dir.join(n.to_string()), opening, by);
-                    format!("{name}: {opened}")
-                })
+            (cases.into_iter())
+                .map(|(name, opening, by)| format!("{name}: {}", opened(opening, by)))
                 .collect()
         },
         &expect![[r#"
@@ -1478,779 +1432,17 @@ fn hellos() {
             this version, with a field it lacks: heard {"message":"the hello isn't of sandbox protocol <version>'s form: unknown field `later`, expected `version` or `gpus`","type":"refused"}; InvalidData: the gateway refused the session: the hello isn't of sandbox protocol <version>'s form: unknown field `later`, expected `version` or `gpus`
             a later version, as long as a hello may be: heard {"message":"sandboxd speaks sandbox protocol <later version>: expected <version>, which this gateway speaks, as a sandboxd built from the same Pumpkin does","type":"refused"}; InvalidData: the gateway refused the session: sandboxd speaks sandbox protocol <later version>: expected <version>, which this gateway speaks, as a sandboxd built from the same Pumpkin does
             a length a byte over a hello's, and nothing more: heard {"message":"the hello is 1025 bytes: a hello holds at most 1024","type":"refused"}; InvalidData: the gateway refused the session: the hello is 1025 bytes: a hello holds at most 1024
-            this version, with an attestation: heard {"message":"the hello presents an attestation on a socket of the sandbox's own, which identifies it: expected none there","type":"refused"}; InvalidData: the gateway refused the session: the hello presents an attestation on a socket of the sandbox's own, which identifies it: expected none there
+            this version, with a body: heard {"message":"the hello has a 1-byte body: a hello has none","type":"refused"}; InvalidData: the gateway refused the session: the hello has a 1-byte body: a hello has none
             a reply, not a hello: heard {"message":"the session's first frame is no hello: missing field `version`: open the session with one","type":"refused"}; InvalidData: the gateway refused the session: the session's first frame is no hello: missing field `version`: open the session with one
             a frame whose message, `null`, is no object: heard {"message":"the session's first frame is no hello: invalid type: null, expected an object with a `version`: open the session with one","type":"refused"}; InvalidData: the gateway refused the session: the session's first frame is no hello: invalid type: null, expected an object with a `version`: open the session with one
             a frame whose message, `hello`, isn't JSON: heard {"message":"a frame's message isn't JSON: expected value at line 1 column 1","type":"refused"}; InvalidData: the gateway refused the session: a frame's message isn't JSON: expected value at line 1 column 1
             part of a frame, then the connection's end: heard nothing; UnexpectedEof: the sandbox closed the connection inside its first frame: expected a whole hello
             a hello's message, then the connection's end: heard nothing; UnexpectedEof: the sandbox closed the connection inside its first frame: expected a whole hello
             nothing, then the connection's end: heard nothing; UnexpectedEof: the sandbox closed the connection before its hello: expected it to open its session with one
-            nothing, past the deadline: heard nothing; TimedOut: the sandbox connected but sent no hello by the deadline: expected its sandboxd to send one as it connects, as a sandboxd built from the same Pumpkin does"#]],
+            nothing, past the deadline: heard nothing; TimedOut: the sandbox sent no hello by the deadline: expected its sandboxd to send one as its connection opens, as a sandboxd built from the same Pumpkin does"#]],
     );
-}
-
-fn listen(hello_timeout: Duration) -> (Listener, SocketAddr) {
-    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let address = GatewayAddress::try_from(loopback).unwrap();
-    let listener = Listener::bind(&address, hello_timeout).unwrap();
-    let (PrivateDial { gateway }, _) = listener.issue(Deadline::after(HUNG));
-    (listener, gateway)
-}
-
-fn dial(address: SocketAddr) -> TcpStream {
-    let connection = TcpStream::connect(address).unwrap();
-    connection.set_read_timeout(Some(HUNG)).unwrap();
-    connection
-}
-
-fn answered(connection: &mut TcpStream) -> String {
-    match frame::read::<Value>(connection) {
-        Ok(Some((answer, _))) => answer.to_string(),
-        Ok(None) => "none".to_owned(),
-        Err(error) => format!("{:?}: {error}", error.kind()),
-    }
-}
-
-type Said = (Value, Vec<u8>);
-
-fn attesting(attestation: &str) -> Said {
-    let hello = serde_json::to_value(hello()).unwrap();
-    (hello, attestation.as_bytes().to_vec())
-}
-
-fn present(address: SocketAddr, (hello, body): &Said) -> String {
-    let mut connection = dial(address);
-    frame::write(&mut connection, hello, body).unwrap();
-    answered(&mut connection)
-}
-
-fn issue(listener: &Listener, address: SocketAddr, by: Deadline) -> Unattested {
-    let (PrivateDial { gateway }, unattested) = listener.issue(by);
-    assert_eq!(gateway, address, "the address the dial names");
-    unattested
-}
-
-/// The registration whose check admits `attestation` from `from` alone, and says which it
-/// refuses for: another attestation, or another address.
-fn admitting(unattested: Unattested, attestation: &'static str, from: Ipv4Addr) -> Registration {
-    unattested.admitting(move |presented, peer| {
-        if presented.bytes() != attestation.as_bytes() {
-            return Err("it attests another sandbox".to_owned());
-        }
-        if peer != IpAddr::V4(from) {
-            return Err(format!("it comes from {peer}, where its sandbox isn't"));
-        }
-        Ok(())
-    })
-}
-
-/// A registration whose check admits `attestation` from the loopback, where each hello comes from.
-fn admitted(listener: &Listener, address: SocketAddr, attestation: &'static str) -> Registration {
-    admitting(
-        issue(listener, address, Deadline::after(HUNG)),
-        attestation,
-        Ipv4Addr::LOCALHOST,
-    )
 }
 
 fn hello() -> Hello {
     Hello { gpus: None }
-}
-
-type Named = fn(stream: u32, name: &str) -> Vec<Value>;
-
-fn named(stream: u32, name: &str) -> Vec<Value> {
-    vec![json!({ "type": "failed", "stream": stream, "message": format!("I am {name}") })]
-}
-
-fn sandbox(
-    address: SocketAddr,
-    (hello, body): Said,
-    pause: Duration,
-    answer: Named,
-    said: (Sender<String>, &'static str),
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        thread::sleep(pause);
-        let mut connection = dial(address);
-        frame::write(&mut connection, &hello, &body).unwrap();
-        let opened = answered(&mut connection);
-        let (said, name) = said;
-        said.send(format!("{name}: {opened}")).unwrap();
-        if opened != r#"{"type":"accepted"}"# {
-            return;
-        }
-        let (request, _) = frame::read::<ToSandbox>(&mut connection).unwrap().unwrap();
-        for message in answer(stream_of(&request).unwrap(), name) {
-            frame::write(&mut connection, &message, &[]).unwrap();
-        }
-        while let Ok(Some(_)) = frame::read::<ToSandbox>(&mut connection) {}
-    })
-}
-
-fn twice(address: SocketAddr, said: &Sender<String>, name: &'static str) -> [JoinHandle<()>; 2] {
-    [(); 2].map(|()| {
-        let said = (said.clone(), name);
-        sandbox(address, attesting(name), Duration::ZERO, named, said)
-    })
-}
-
-fn accept_and_freeze(registration: Registration, by: Duration) -> String {
-    let (sender, _arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, by), None, false, sender, |a| a, || false);
-    outcome(accepted.and_then(|mut session| session.freeze(hung())))
-}
-
-fn refusals(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let late = admitted(listener, address, "late");
-    let waited = accept_and_freeze(late, Duration::ZERO);
-    drop(admitted(listener, address, "dropped"));
-    let unspent = issue(listener, address, Deadline::after(HUNG));
-    let elsewhere = admitting(unspent, "elsewhere", Ipv4Addr::new(192, 0, 2, 1));
-
-    // Its check never comes, and no hello waits for it, as its deadline has passed.
-    let _expired = issue(listener, address, Deadline::after(Duration::ZERO));
-    let version = |version| json!({ "version": version });
-    let hellos = [
-        ("no attestation", (version(PROTOCOL_VERSION), Vec::new())),
-        (
-            "a later version",
-            (version(PROTOCOL_VERSION + 1), b"late".to_vec()),
-        ),
-        (
-            "a field this version lacks",
-            (
-                json!({ "version": PROTOCOL_VERSION, "later": true }),
-                b"late".to_vec(),
-            ),
-        ),
-        ("an attestation that no check admits", attesting("foreign")),
-        (
-            "an attestation from where its check admits none",
-            attesting("elsewhere"),
-        ),
-    ];
-    let mut lines: Vec<String> = (hellos.iter())
-        .map(|(name, hello)| format!("{name}: {}", present(address, hello)))
-        .collect();
-    // Its accept tells why its check refused the last hello that no check admitted.
-    let elsewhere = accept_and_freeze(elsewhere, Duration::ZERO);
-    lines.extend([
-        format!("an accept by a passed deadline: {waited}"),
-        format!("  of another, once its check refused a hello: {elsewhere}"),
-        format!(
-            "  its attestation: {}",
-            present(address, &attesting("late"))
-        ),
-        format!(
-            "an attestation whose registration dropped: {}",
-            present(address, &attesting("dropped"))
-        ),
-    ]);
-    lines
-}
-
-fn awaited(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let (said, heard) = mpsc::channel();
-    let registration = admitted(listener, address, "awaited");
-    let answer: Named = |s, _| vec![done(s).0, op(0, json!({ "kind": "ops" }), 0).0];
-    let hello = attesting("awaited");
-    let sandbox = sandbox(address, hello.clone(), PAUSE, answer, (said, "awaited"));
-    let ops = Some(OpPayloadLimit::NONE);
-    let (sender, arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, hung()), ops, false, sender, |a| a, || false);
-    let mut session = accepted.unwrap();
-    let frozen = outcome(session.freeze(hung()));
-    let mut lines = vec![format!("{}; freeze: {frozen}", heard.recv().unwrap())];
-    let op = next_op(&arrivals);
-    lines.push(format!("  its op: {:?}", op.op));
-    session.reply(op, no_grants(), hung()).unwrap();
-    drop(session);
-    sandbox.join().unwrap();
-    lines.push(format!(
-        "  its attestation, again: {}",
-        present(address, &hello)
-    ));
-    lines
-}
-
-fn early(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let (said, heard) = mpsc::channel();
-    let pairs = ["a", "b"].map(|name| {
-        let registration = admitted(listener, address, name);
-        (name, registration, twice(address, &said, name))
-    });
-    let mut refused: Vec<String> = (0..2).map(|_| heard.recv().unwrap()).collect();
-    refused.sort();
-    let mut lines = vec![format!("presented early: {}", refused.join("; "))];
-    for (name, registration, sandboxes) in pairs.into_iter().rev() {
-        let accepted = accept_and_freeze(registration, hung());
-        lines.push(format!("  {name} accepted, then a freeze: {accepted}"));
-        for sandbox in sandboxes {
-            sandbox.join().unwrap();
-        }
-    }
-    lines
-}
-
-fn unchecked(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let (said, heard) = mpsc::channel();
-    let [checked, withdrawn] = [(); 2].map(|()| issue(listener, address, Deadline::after(HUNG)));
-    let hellos = ["checked", "withdrawn"].map(|name| {
-        let said = (said.clone(), name);
-        sandbox(address, attesting(name), Duration::ZERO, named, said)
-    });
-    // The hellos wait for the checks, which come once they have been read, as a create's do, or
-    // never: no outcome rests on which comes first.
-    thread::sleep(PAUSE);
-    let registration = admitting(checked, "checked", Ipv4Addr::LOCALHOST);
-    drop(withdrawn);
-    let accepted = accept_and_freeze(registration, hung());
-    let mut told: Vec<String> = (0..2).map(|_| heard.recv().unwrap()).collect();
-    told.sort();
-    for sandbox in hellos {
-        sandbox.join().unwrap();
-    }
-    vec![
-        format!("presented before the checks: {}", told.join("; ")),
-        format!("  checked accepted, then a freeze: {accepted}"),
-    ]
-}
-
-fn dropped(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let (said, heard) = mpsc::channel();
-    let registration = admitted(listener, address, "c");
-    let sandboxes = twice(address, &said, "c");
-    let refused = heard.recv().unwrap();
-    drop(registration);
-    let closed = heard.recv().unwrap();
-    for sandbox in sandboxes {
-        sandbox.join().unwrap();
-    }
-    vec![
-        format!("a registration dropped once presented: {refused}; then {closed}"),
-        format!("  its attestation: {}", present(address, &attesting("c"))),
-    ]
-}
-
-fn stopped_accept(listener: &Listener, address: SocketAddr) -> Vec<String> {
-    let registration = admitted(listener, address, "stopped");
-    let by = hung();
-    let looks = Cell::new(0);
-    let stopped = || {
-        looks.set(looks.get() + 1);
-        looks.get() > 2
-    };
-    let (sender, _) = mpsc::channel();
-    let accepted = registration.accept((&Machine, by), None, false, sender, |a| a, stopped);
-    let accepted = outcome(accepted.map(drop));
-    let returned = time::left(&Machine, by).map_or("past", |_| "before");
-    let presented = present(address, &attesting("stopped"));
-    vec![
-        format!("an accept stopped as it waits returned {returned} its deadline: {accepted}"),
-        format!("  its attestation: {presented}"),
-    ]
-}
-
-fn meet(address: SocketAddr, attestation: &str, waiting: JoinHandle<String>) -> String {
-    let (said, heard) = mpsc::channel();
-    let hello = attesting(attestation);
-    let sandbox = sandbox(address, hello, Duration::ZERO, named, (said, "meanwhile"));
-    let accepted = waiting.join().unwrap();
-    sandbox.join().unwrap();
-    let heard = heard.recv().unwrap();
-    format!("the accept waiting meanwhile: {heard}; then a freeze: {accepted}")
-}
-
-fn crowd() -> String {
-    let (_listener, address) = listen(HELLO_TIMEOUT);
-    let silent: Vec<TcpStream> = (0..HELLOS_AT_ONCE).map(|_| dial(address)).collect();
-    let heard = answered(&mut dial(address));
-    drop(silent);
-    format!("one past the hellos read at once: heard {heard}")
-}
-
-fn turns() -> String {
-    let (_listener, address) = listen(HELLO_TIMEOUT);
-    let hello = (json!({ "version": PROTOCOL_VERSION }), Vec::new());
-    let hellos = HELLOS_AT_ONCE + 1;
-    let mut heard: Vec<String> = (0..hellos).map(|_| present(address, &hello)).collect();
-    heard.dedup();
-    format!("{hellos} hellos, each in turn: {}", heard.join("; "))
-}
-
-#[test]
-fn gateway_addresses() {
-    check(
-        |_| {
-            let addresses = [
-                "127.0.0.1:0",
-                "10.0.0.7:7433",
-                "[::1]:7433",
-                "0.0.0.0:7433",
-                "[::]:7433",
-                "[::ffff:0.0.0.0]:7433",
-            ];
-            (addresses.iter())
-                .map(|address| {
-                    let parsed = GatewayAddress::try_from(address.parse::<SocketAddr>().unwrap());
-                    let parsed = parsed.map_or_else(|error| error, |_| "taken".to_owned());
-                    format!("{address}: {parsed}")
-                })
-                .collect()
-        },
-        &expect![[r#"
-            127.0.0.1:0: taken
-            10.0.0.7:7433: taken
-            [::1]:7433: taken
-            0.0.0.0:7433: the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
-            [::]:7433: the gateway's address [::]:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
-            [::ffff:0.0.0.0]:7433: the gateway's address [::ffff:0.0.0.0]:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial"#]],
-    );
-}
-
-#[test]
-fn registrations() {
-    check(
-        |_| {
-            let (listener, address) = listen(HELLO_TIMEOUT);
-            let (_bounded, bounded_address) = listen(HELLO_BOUND);
-            let mut silent = dial(bounded_address);
-            let meanwhile = admitted(&listener, address, "meanwhile");
-            let waiting = thread::spawn(|| accept_and_freeze(meanwhile, hung()));
-            let mut lines = refusals(&listener, address);
-            for meeting in [awaited, early, unchecked, dropped, stopped_accept] {
-                lines.extend(meeting(&listener, address));
-            }
-            lines.push(meet(address, "meanwhile", waiting));
-            let untold = answered(&mut silent);
-            lines.push(format!("the peer silent from the first: heard {untold}"));
-            drop(listener);
-            let refused = TcpStream::connect(address).map(drop).map_err(|e| e.kind());
-            lines.push(format!("a dial once the listener dropped: {refused:?}"));
-            lines.extend([crowd(), turns()]);
-            lines
-        },
-        &expect![[r#"
-            no attestation: {"message":"the hello presents no attestation: expected the sandbox's, at an address that several sandboxes share","type":"refused"}
-            a later version: {"message":"sandboxd speaks sandbox protocol <later version>: expected <version>, which this gateway speaks, as a sandboxd built from the same Pumpkin does","type":"refused"}
-            a field this version lacks: {"message":"the hello isn't of sandbox protocol <version>'s form: unknown field `later`, expected `version` or `gpus`","type":"refused"}
-            an attestation that no check admits: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            an attestation from where its check admits none: {"message":"the attestation opens no session: it attests another sandbox; it comes from 127.0.0.1, where its sandbox isn't: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            an accept by a passed deadline: TimedOut: no hello that the sandbox's check admits came by the deadline: expected the sandbox to say it while the deadline lasts
-              of another, once its check refused a hello: TimedOut: no hello that the sandbox's check admits came by the deadline, and it refused the last hello that none admitted: it comes from 127.0.0.1, where its sandbox isn't: expected the sandbox to say it while the deadline lasts
-              its attestation: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            an attestation whose registration dropped: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            awaited: {"type":"accepted"}; freeze: ok
-              its op: Ops
-              its attestation, again: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            presented early: a: {"message":"the attestation was presented already, on another connection: expected it once, as it opens one session","type":"refused"}; b: {"message":"the attestation was presented already, on another connection: expected it once, as it opens one session","type":"refused"}
-              b accepted, then a freeze: Other: I am b
-              a accepted, then a freeze: Other: I am a
-            presented before the checks: checked: {"type":"accepted"}; withdrawn: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-              checked accepted, then a freeze: Other: I am checked
-            a registration dropped once presented: c: {"message":"the attestation was presented already, on another connection: expected it once, as it opens one session","type":"refused"}; then c: none
-              its attestation: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            an accept stopped as it waits returned before its deadline: Other: the accept was stopped before the sandbox's hello was admitted: expected the sandbox to say it before the stop
-              its attestation: {"message":"the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once","type":"refused"}
-            the accept waiting meanwhile: meanwhile: {"type":"accepted"}; then a freeze: Other: I am meanwhile
-            the peer silent from the first: heard none
-            a dial once the listener dropped: Err(ConnectionRefused)
-            one past the hellos read at once: heard none
-            101 hellos, each in turn: {"message":"the hello presents no attestation: expected the sandbox's, at an address that several sandboxes share","type":"refused"}"#]],
-    );
-}
-
-#[test]
-fn dials() {
-    check(
-        |_| {
-            let dialer = Dialer::new(test_support::edge::client());
-            let issue = || {
-                let (Listening { grant }, unreached) = dialer.issue().unwrap();
-                (grant, unreached)
-            };
-            let accepted = |registration: Registration, by, stopped: bool| {
-                let (sender, _) = mpsc::channel();
-                let session =
-                    registration.accept((&Machine, by), None, false, sender, |a| a, || stopped);
-                session
-                    .map(drop)
-                    .map_err(|error| format!("{:?}: {error}", error.kind()))
-            };
-            let (grant, unreached) = issue();
-            let (port, sandbox) = listening(true, (json!(hello()), Vec::new()));
-            let session = accepted(unreached.at(endpoint(port)), hung(), false);
-            let heard = sandbox.join().unwrap();
-            let presented = heard == Some(HelloReply::Accepted { grant: Some(grant) });
-            let mut lines = vec![format!(
-                "a sandbox that listens once a dial has failed: {session:?}; it heard its grant: \
-                 {presented}"
-            )];
-            let attested = attesting("an attestation");
-            let later = (json!({ "version": PROTOCOL_VERSION + 1 }), Vec::new());
-            for (case, hello) in [("with an attestation", attested), ("later", later)] {
-                let (_, unreached) = issue();
-                let (port, sandbox) = listening(false, hello);
-                let session = accepted(unreached.at(endpoint(port)), hung(), false);
-                let heard = sandbox.join().unwrap();
-                lines.push(format!("a hello {case}: {session:?}; it heard {heard:?}"));
-            }
-            let closed = TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            let (_, unreached) = issue();
-            // Its deadline passes once the first dial has failed.
-            let (sender, _) = mpsc::channel();
-            let registration = unreached.at(endpoint(closed));
-            let clock = Still::after_a_read();
-            let session =
-                registration.accept((&clock, EVENT), None, false, sender, |a| a, || false);
-            let session = session
-                .map(drop)
-                .map_err(|error| format!("{:?}: {error}", error.kind()));
-            let session = session.map_err(|error| error.replace(&closed.to_string(), "$PORT"));
-            lines.push(format!("nothing listening: {session:?}"));
-            lines.push(format!(
-                "a certificate the dialer doesn't trust: {}",
-                untrusted()
-            ));
-            let (_, unreached) = issue();
-            let session = accepted(unreached.at(endpoint(closed)), hung(), true);
-            let session = session.map_err(|error| error.replace(&closed.to_string(), "$PORT"));
-            lines.push(format!("stopped: {session:?}"));
-            lines
-        },
-        &expect![[r#"
-            a sandbox that listens once a dial has failed: Ok(()); it heard its grant: true
-            a hello with an attestation: Err("InvalidData: the gateway refused the session: the hello presents an attestation where the gateway dialed the sandbox, which its endpoint identifies: expected none there"); it heard Some(Refused { message: "the hello presents an attestation where the gateway dialed the sandbox, which its endpoint identifies: expected none there" })
-            a hello later: Err("InvalidData: the gateway refused the session: sandboxd speaks sandbox protocol <later version>: expected <version>, which this gateway speaks, as a sandboxd built from the same Pumpkin does"); it heard Some(Refused { message: "sandboxd speaks sandbox protocol <later version>: expected <version>, which this gateway speaks, as a sandboxd built from the same Pumpkin does" })
-            nothing listening: Err("TimedOut: the gateway didn't reach the sandbox at localhost:$PORT by the deadline: its last dial failed: dialing localhost:$PORT failed: Connection refused (os error 111): expected its sandboxd to listen there while the deadline lasts")
-            a certificate the dialer doesn't trust: Err("InvalidData: the gateway can't trust the sandbox's endpoint localhost:$PORT: the TLS handshake failed: invalid peer certificate: UnknownIssuer: expected TLS 1.3 from `localhost`, with a certificate trusted for it"); Err(InvalidData)
-            stopped: Err("Other: the accept was stopped before the gateway reached the sandbox at localhost:$PORT: expected its sandboxd to listen there before the stop")"#]],
-    );
-}
-
-fn untrusted() -> String {
-    let (_, unreached) = Dialer::new(test_support::edge::web_pki()).issue().unwrap();
-    let edge = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = edge.local_addr().unwrap().port();
-    let shown = thread::spawn(move || {
-        let (stream, _) = edge.accept().unwrap();
-        let shown = test_support::edge::server().accept(stream, Deadline::after(HUNG));
-        shown.map(drop).map_err(|error| error.kind())
-    });
-    let (sender, _) = mpsc::channel();
-    let registration = unreached.at(endpoint(port));
-    let session = registration.accept((&Machine, hung()), None, false, sender, |a| a, || false);
-    let session = session.map(drop).map_err(|error| {
-        format!("{:?}: {error}", error.kind()).replace(&port.to_string(), "$PORT")
-    });
-    format!("{session:?}; {:?}", shown.join().unwrap())
-}
-
-fn endpoint(port: u16) -> Endpoint {
-    Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap()
-}
-
-fn listening(closes_first: bool, (hello, body): Said) -> (u16, JoinHandle<Option<HelloReply>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let sandbox = thread::spawn(move || {
-        if closes_first {
-            drop(listener.accept().unwrap());
-        }
-        let (stream, _) = listener.accept().unwrap();
-        let stream = test_support::edge::server()
-            .accept(stream, Deadline::after(HUNG))
-            .unwrap();
-        frame::write(&mut &stream, &hello, &body).unwrap();
-        frame::read::<HelloReply>(&mut &stream)
-            .unwrap()
-            .map(|(answer, _)| answer)
-    });
-    (port, sandbox)
-}
-
-// The deadline of an accept whose peer stalls, on a `Still` whose event is the stall, and so the
-// bound of each of its dials. A dial that ends before the stall is made again.
-// Unlike `HELLO_BOUND`, it holds a whole TLS handshake on the real clock. A handshake that
-// outlasts it ends the case as the handshake's timeout. One takes a few milliseconds on loopback,
-// so 250 ms leaves a loaded host its margin.
-const STALL_BOUND: Duration = Duration::from_millis(250);
-
-// What a fake companion says once a connection has its TLS: a hello, or nothing, having marked
-// that it has come so far.
-enum Says {
-    Hello(Said),
-    Nothing(Arc<AtomicBool>),
-}
-
-fn companion_named(name: &str) -> CompanionName {
-    CompanionName::try_from(name.to_owned()).unwrap()
-}
-
-fn relayed_to(dialer: &Dialer, name: &str) -> (RegistrationGrant, TlsIdentity, Unreached) {
-    let (Relayed { grant, identity }, unreached) = dialer.relayed(&companion_named(name)).unwrap();
-    (grant, identity, unreached)
-}
-
-/// A fake companion named `name`, which serves `server`'s TLS to each connection, then says
-/// `says`, and sends what the gateway answered. Accepted, it answers as [`named`].
-fn companion(
-    server: tls::Server,
-    name: &'static str,
-    says: Says,
-) -> (SocketAddr, Receiver<Option<HelloReply>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let (heard, answers) = mpsc::channel();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = server.accept(stream.unwrap(), Deadline::after(HUNG)) else {
-                continue;
-            };
-            let (hello, body) = match &says {
-                Says::Hello(said) => said,
-                Says::Nothing(reached) => {
-                    reached.store(true, Ordering::Relaxed);
-                    // Silent until the gateway ends the connection.
-                    let _ = (&stream).read(&mut [0]);
-                    continue;
-                }
-            };
-            frame::write(&mut &stream, hello, body).unwrap();
-            let answer = frame::read::<HelloReply>(&mut &stream).ok().flatten();
-            let answer = answer.map(|(answer, _)| answer);
-            let accepted = matches!(answer, Some(HelloReply::Accepted { .. }));
-            // Nothing receives it once the case has its outcome.
-            let _ = heard.send(answer);
-            if !accepted {
-                continue;
-            }
-            let Ok(Some((request, _))) = frame::read::<ToSandbox>(&mut &stream) else {
-                continue;
-            };
-            for message in named(stream_of(&request).unwrap(), name) {
-                frame::write(&mut &stream, &message, &[]).unwrap();
-            }
-            while let Ok(Some(_)) = frame::read::<ToSandbox>(&mut &stream) {}
-        }
-    });
-    (address, answers)
-}
-
-/// Whether `carried` holds none of the bytes of a session whose grant is `grant`. Those are the
-/// grant's digits, and what each frame of the session's holds.
-fn unread(carried: &[&[u8]], grant: &RegistrationGrant) -> bool {
-    let session = [&grant.digits(), "\"type\"", "\"version\"", "I am"];
-    let holds = |needle: &str| {
-        (carried.iter()).any(|carried| {
-            carried
-                .windows(needle.len())
-                .any(|at| at == needle.as_bytes())
-        })
-    };
-    !session.into_iter().any(holds)
-}
-
-/// The outcome of the accept of `unreached` at the relay behind the edge's `port`.
-fn accepted<C: Clock + Send + Sync + 'static>(
-    unreached: Unreached,
-    port: u16,
-    (clock, by): (&C, Duration),
-    stopped: bool,
-) -> String {
-    let (sender, _) = mpsc::channel();
-    let registration = unreached.at(endpoint(port));
-    let session = registration.accept((clock, by), None, false, sender, |a| a, || stopped);
-    let session = (session.map(drop)).map_err(|error| format!("{:?}: {error}", error.kind()));
-    format!("{session:?}").replace(&port.to_string(), "$PORT")
-}
-
-#[test]
-fn relayed_meetings() {
-    check(
-        |_| {
-            let dialer = Dialer::new(edge::client());
-            let met = ["scheduler", "swe-000"].map(|name| {
-                let (grant, identity, unreached) = relayed_to(&dialer, name);
-                let said = Says::Hello((json!(hello()), Vec::new()));
-                let (address, heard) = companion(relayed::server(&identity), name, said);
-                (name, grant, unreached, address, heard)
-            });
-            let behind =
-                (met.iter()).map(|(name, .., address, _)| (companion_named(name), *address));
-            let relay = relayed::relay(behind.collect());
-            let port = edge::front(relay.address);
-            let lines = met.map(|(name, grant, unreached, _, heard)| {
-                let session = accept_and_freeze(unreached.at(endpoint(port)), hung());
-                let Carried {
-                    to_companion,
-                    to_gateway,
-                } = relay.ended();
-                // Each way begins with a record of TLS's handshake, so the relay did carry it.
-                let tls = [&to_companion, &to_gateway].map(|sent| sent.starts_with(&[0x16, 0x03]));
-                let unread = unread(&[&to_companion, &to_gateway], &grant);
-                let granted = HelloReply::Accepted { grant: Some(grant) };
-                let presented = heard.recv_timeout(HUNG).unwrap() == Some(granted);
-                format!(
-                    "companion `{name}`, through its sandbox's relay: {session}; it heard its \
-                     grant: {presented}\n  the relay carried TLS each way: {tls:?}, and none of \
-                     the session's bytes: {unread}"
-                )
-            });
-            lines.to_vec()
-        },
-        &expect![[r#"
-            companion `scheduler`, through its sandbox's relay: Other: I am scheduler; it heard its grant: true
-              the relay carried TLS each way: [true, true], and none of the session's bytes: true
-            companion `swe-000`, through its sandbox's relay: Other: I am swe-000; it heard its grant: true
-              the relay carried TLS each way: [true, true], and none of the session's bytes: true"#]],
-    );
-}
-
-/// A relay behind an edge, which carries to one fake companion, named `name`. That one serves
-/// `server`'s TLS and says `says`. Returns the edge's port and the relay.
-fn relayed_behind(name: &'static str, server: tls::Server, says: Says) -> (u16, relayed::Relay) {
-    let (address, _) = companion(server, name, says);
-    let relay = relayed::relay(BTreeMap::from([(companion_named(name), address)]));
-    (edge::front(relay.address), relay)
-}
-
-/// Waits for a connection that `relay` carried to end, and says whether it is [`unread`].
-fn ended_unread(relay: &relayed::Relay, grant: &RegistrationGrant) -> bool {
-    let Carried {
-        to_companion,
-        to_gateway,
-    } = relay.ended();
-    unread(&[&to_companion, &to_gateway], grant)
-}
-
-#[test]
-fn untrusted_companions() {
-    check(
-        |_| {
-            let dialer = Dialer::new(edge::client());
-            let said = || Says::Hello((json!(hello()), Vec::new()));
-            // Each accept dials once, as a companion that it can't trust fails it for good.
-            let refused = |name: &'static str, server: tls::Server| {
-                let (grant, _, unreached) = relayed_to(&dialer, name);
-                let (port, relay) = relayed_behind(name, server, said());
-                let outcome = accepted(unreached, port, (&Machine, hung()), false);
-                assert!(ended_unread(&relay, &grant));
-                outcome
-            };
-            let (_, another, _) = relayed_to(&dialer, "swe-000");
-            let foreign = refused("scheduler", relayed::server(&another));
-            let (_, again, _) = relayed_to(&dialer, "scheduler");
-            let rekeyed = refused("scheduler", relayed::server(&again));
-            let public = refused(edge::OTHER_NAME, edge::other_server());
-            // The relay says a hello of its own, in the clear, and hears what the gateway sends.
-            let (grant, _, unreached) = relayed_to(&dialer, "scheduler");
-            let (heard, answers) = mpsc::channel();
-            let port = edge::front_of(move |mut stream| {
-                read_route(&mut stream).unwrap();
-                frame::write(&mut stream, &json!(hello()), &[]).unwrap();
-                let mut answered = Vec::new();
-                let _ = stream.read_to_end(&mut answered);
-                heard.send(answered).unwrap();
-            });
-            let answering = accepted(unreached, port, (&Machine, hung()), false);
-            assert!(unread(&[&answers.recv_timeout(HUNG).unwrap()], &grant));
-            vec![
-                format!("the certificate issued for another companion: {foreign}"),
-                format!("one issued for its name later, of another key: {rekeyed}"),
-                format!("one for its name that the dialer's own roots vouch for: {public}"),
-                format!("a relay that answers for the companion: {answering}"),
-            ]
-        },
-        &expect![[r#"
-            the certificate issued for another companion: Err("InvalidData: the gateway can't trust companion `scheduler` behind the relay at localhost:$PORT: the TLS handshake failed: invalid peer certificate: UnknownIssuer: expected TLS 1.3 from `scheduler`, with a certificate trusted for it")
-            one issued for its name later, of another key: Err("InvalidData: the gateway can't trust companion `scheduler` behind the relay at localhost:$PORT: the TLS handshake failed: invalid peer certificate: BadSignature: expected TLS 1.3 from `scheduler`, with a certificate trusted for it")
-            one for its name that the dialer's own roots vouch for: Err("InvalidData: the gateway can't trust companion `companion` behind the relay at localhost:$PORT: the TLS handshake failed: invalid peer certificate: UnknownIssuer: expected TLS 1.3 from `companion`, with a certificate trusted for it")
-            a relay that answers for the companion: Err("InvalidData: the gateway can't trust companion `scheduler` behind the relay at localhost:$PORT: the TLS handshake failed: received corrupt message of type InvalidContentType: expected TLS 1.3 from `scheduler`, with a certificate trusted for it")"#]],
-    );
-}
-
-#[test]
-fn closing_relays() {
-    check(
-        |_| {
-            let dialer = Dialer::new(edge::client());
-            // An accept whose deadline passes once its first dial has failed.
-            let once = |port: u16| {
-                let (_, _, unreached) = relayed_to(&dialer, "scheduler");
-                accepted(unreached, port, (&Still::after_a_read(), EVENT), false)
-            };
-            let unrouted = once(edge::front_of(drop));
-            let refused = once(edge::front_of(|mut stream| {
-                read_route(&mut stream).unwrap();
-            }));
-            // The relay takes the handshake's start, and answers with the header of a TLS record
-            // alone, as a server's answer cut short.
-            let cut = once(edge::front_of(|mut stream| {
-                read_route(&mut stream).unwrap();
-                stream.read_exact(&mut [0; 5]).unwrap();
-                stream.write_all(&[0x16, 0x03, 0x03, 0x00, 0x40]).unwrap();
-            }));
-            vec![
-                format!("a relay that closes before the route: {unrouted}"),
-                format!("one that closes at the route: {refused}"),
-                format!("one that closes in the companion's handshake: {cut}"),
-            ]
-        },
-        &expect![[r#"
-            a relay that closes before the route: Err("TimedOut: the gateway didn't reach companion `scheduler` through its sandbox's relay at localhost:$PORT by the deadline: its last dial failed: the relay at localhost:$PORT closed the connection before the TLS handshake with companion `scheduler` was done: expected its sandboxd to listen there while the deadline lasts")
-            one that closes at the route: Err("TimedOut: the gateway didn't reach companion `scheduler` through its sandbox's relay at localhost:$PORT by the deadline: its last dial failed: the relay at localhost:$PORT closed the connection before the TLS handshake with companion `scheduler` was done: expected its sandboxd to listen there while the deadline lasts")
-            one that closes in the companion's handshake: Err("TimedOut: the gateway didn't reach companion `scheduler` through its sandbox's relay at localhost:$PORT by the deadline: its last dial failed: the relay at localhost:$PORT closed the connection before the TLS handshake with companion `scheduler` was done: expected its sandboxd to listen there while the deadline lasts")"#]],
-    );
-}
-
-/// What becomes of the accept of a companion that says `says` within its TLS, on `clock`.
-fn greeted<C: Clock + Send + Sync + 'static>(
-    dialer: &Dialer,
-    says: Says,
-    (clock, by): (&C, Duration),
-) -> String {
-    let (grant, identity, unreached) = relayed_to(dialer, "scheduler");
-    let server = relayed::server(&identity);
-    let (port, relay) = relayed_behind("scheduler", server, says);
-    let outcome = accepted(unreached, port, (clock, by), false);
-    assert!(ended_unread(&relay, &grant));
-    outcome
-}
-
-#[test]
-fn unmet_companions() {
-    check(
-        |_| {
-            let dialer = Dialer::new(edge::client());
-            // The relay holds the connection and carries nothing, until the gateway ends it.
-            let (stalled, ended) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
-            let (reached, (end, ends)) = (Arc::clone(&stalled), ended);
-            let port = edge::front_of(move |mut stream| {
-                read_route(&mut stream).unwrap();
-                reached.store(true, Ordering::Relaxed);
-                let _ = stream.read_to_end(&mut Vec::new());
-                let _ = end.send(());
-            });
-            let (_, _, unreached) = relayed_to(&dialer, "scheduler");
-            let clock = Still::until(stalled);
-            let uncarried = accepted(unreached, port, (&clock, STALL_BOUND), false);
-            ends.recv_timeout(HUNG).unwrap();
-            let stalled = Arc::new(AtomicBool::new(false));
-            let clock = Still::until(Arc::clone(&stalled));
-            let silent = greeted(&dialer, Says::Nothing(stalled), (&clock, STALL_BOUND));
-            vec![
-                format!("a relay that carries nothing: {uncarried}"),
-                format!("a companion that says no hello: {silent}"),
-            ]
-        },
-        &expect![[r#"
-            a relay that carries nothing: Err("TimedOut: the gateway didn't reach companion `scheduler` through its sandbox's relay at localhost:$PORT by the deadline: its last dial failed: companion `scheduler` behind the relay at localhost:$PORT: the TLS handshake wasn't done by its deadline: expected TLS 1.3 from `scheduler`, with a certificate trusted for it: expected its sandboxd to listen there while the deadline lasts")
-            a companion that says no hello: Err("TimedOut: the gateway didn't reach companion `scheduler` through its sandbox's relay at localhost:$PORT by the deadline: its last dial failed: the sandbox connected but sent no hello by the deadline: expected its sandboxd to send one as it connects, as a sandboxd built from the same Pumpkin does: expected its sandboxd to listen there while the deadline lasts")"#]],
-    );
 }
