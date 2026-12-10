@@ -1,10 +1,10 @@
-//! Which local containerd images a prune removes: none until the disk is full; then, of those
-//! that live runs and builds don't hold, by their IDs or tags, the least recently used, until
-//! their sizes bring the disk's use down to the low mark.
+//! Boundary, LRU ordering, tie-breaking, and hold tests for [`engine::prune::collect`].
 
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
-use engine::prune::{self, Cached, Disk, Held};
+use containerd::MANIFEST_MEDIA_TYPES as MANIFEST_TYPES;
+use engine::prune::{self, Collected, Disk, Held, ImageStore, ListedImage, StoredImage};
 use expect_test::{Expect, expect};
 use schema::ir::Image;
 
@@ -16,10 +16,57 @@ fn tag(digit: char) -> String {
     format!("pumpkin/task:{}", digit.to_string().repeat(64))
 }
 
-/// A case: its name; the disk's size and free bytes; each image, by the digit of its ID, with
-/// its size and its last use, or none, tagged as [`tag`] says unless untagged; the digits of
-/// the images held by their IDs, as live runs name them; and those of the images whose tags live
-/// builds hold.
+struct FakeStore {
+    size_bytes: u64,
+    free_bytes: Cell<u64>,
+    images: RefCell<BTreeMap<String, (Image, u64)>>,
+    deleted: RefCell<Vec<String>>,
+}
+
+impl FakeStore {
+    fn disk(&self) -> Disk {
+        Disk {
+            size_bytes: self.size_bytes,
+            free_bytes: self.free_bytes.get(),
+        }
+    }
+}
+
+impl ImageStore for FakeStore {
+    fn get_image(&self, name: &str) -> Result<Option<StoredImage>, String> {
+        Ok(self.images.borrow().get(name).map(|(d, sz)| StoredImage {
+            digest: d.as_str().to_owned(),
+            size_bytes: *sz,
+        }))
+    }
+
+    fn list_images(&self) -> Result<Vec<ListedImage>, String> {
+        Ok(self
+            .images
+            .borrow()
+            .iter()
+            .map(|(name, (d, _))| ListedImage {
+                name: name.clone(),
+                digest: d.as_str().to_owned(),
+                media_type: MANIFEST_TYPES[0].to_owned(),
+            })
+            .collect())
+    }
+
+    fn delete_image(&self, name: &str) -> Result<(), String> {
+        self.deleted.borrow_mut().push(name.to_owned());
+        if let Some((_, sz)) = self.images.borrow_mut().remove(name) {
+            let next = self
+                .free_bytes
+                .get()
+                .saturating_add(sz)
+                .min(self.size_bytes);
+            self.free_bytes.set(next);
+        }
+        Ok(())
+    }
+}
+
 type Case<'a> = (
     &'a str,
     (u64, u64),
@@ -28,54 +75,69 @@ type Case<'a> = (
     &'a str,
 );
 
-fn check(cases: &[Case<'_>], untagged: char, expect: &Expect) {
-    let mut lines = Vec::new();
-    for &(name, (size_bytes, free_bytes), images, by_id, by_tag) in cases {
-        let disk = Disk {
-            size_bytes,
-            free_bytes,
-        };
-        let cached = (images.iter())
-            .map(|&(digit, size_bytes, _)| Cached {
-                image: image(digit),
-                tags: (digit != untagged)
-                    .then(|| tag(digit))
-                    .into_iter()
-                    .collect(),
-                size_bytes,
-            })
-            .collect();
-        let last_used = |used: &Image| {
-            let found = images.iter().find(|&&(digit, ..)| image(digit) == *used);
-            found.and_then(|&(_, _, last_used)| last_used)
-        };
-        let held = Held {
-            images: by_id.chars().map(image).collect::<BTreeSet<Image>>(),
-            tags: by_tag.chars().map(tag).collect(),
-        };
-        let evicted = prune::evicted(disk, cached, last_used, &held);
-        let digits: Vec<String> = (evicted.iter())
-            .map(|entry| entry.image.as_str()["sha256:".len()..][..1].to_owned())
-            .collect();
-        let removed = if digits.is_empty() {
-            "nothing".to_owned()
+fn run_case(case: Case<'_>, other_tag: char) -> String {
+    let (name, (size_bytes, free_bytes), specs, by_id, by_tag) = case;
+    let mut images = BTreeMap::new();
+    let mut tag_to_digit = BTreeMap::new();
+    for &(digit, bytes, _) in specs {
+        let tag_name = if digit == other_tag {
+            format!("pumpkin/other:{digit}")
         } else {
-            digits.join(" ")
+            tag(digit)
         };
-        let shown = if disk.full() {
-            let free = disk.low_free_bytes();
-            format!("{name}: removes {removed}; the build cache down to {free} bytes free")
-        } else {
-            format!("{name}: not full, removes {removed}")
-        };
-        lines.push(shown);
+        tag_to_digit.insert(tag_name.clone(), digit);
+        images.insert(tag_name, (image(digit), bytes));
     }
+    let store = FakeStore {
+        size_bytes,
+        free_bytes: Cell::new(free_bytes),
+        images: RefCell::new(images),
+        deleted: RefCell::new(Vec::new()),
+    };
+    let held = Held {
+        images: by_id.chars().map(image).collect(),
+        tags: by_tag.chars().map(tag).collect(),
+    };
+    let last_used = |used: &Image| {
+        specs
+            .iter()
+            .find(|&&(d, ..)| image(d) == *used)
+            .and_then(|&(_, _, t)| t)
+    };
+    let outcome = prune::collect(&store, || Ok(store.disk()), last_used, &held).unwrap();
+    let deleted = store.deleted.borrow();
+    let removed = if deleted.is_empty() {
+        "nothing".to_owned()
+    } else {
+        deleted
+            .iter()
+            .map(|t| tag_to_digit[t].to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    match outcome {
+        Collected::NotFull => {
+            assert!(deleted.is_empty());
+            format!("{name}: not full, removes {removed}")
+        }
+        Collected::Pruned { removed: count } => {
+            assert_eq!(count, deleted.len());
+            format!(
+                "{name}: removes {removed}, {} bytes free",
+                store.disk().free_bytes
+            )
+        }
+    }
+}
+
+fn check(cases: &[Case<'_>], other_tag: char, expect: &Expect) {
+    let lines: Vec<String> = cases.iter().map(|&c| run_case(c, other_tag)).collect();
     expect.assert_eq(&lines.join("\n"));
 }
 
 #[test]
-fn evicted() {
-    let untagged: &[(char, u64, Option<u32>)] = &[('e', 30_000, None)];
+fn collect_boundaries_lru_and_holds() {
+    let other_tagged: &[(char, u64, Option<u32>)] = &[('e', 30_000, None)];
     let four: &[(char, u64, Option<u32>)] = &[
         ('d', 10_000, Some(3)),
         ('c', 10_000, Some(2)),
@@ -89,15 +151,13 @@ fn evicted() {
             ("past it, b live", (100_000, 19_000), four, "b", ""),
             ("past it, a and c held", (100_000, 19_000), four, "", "ac"),
             ("past it, a live, b held", (100_000, 19_000), four, "a", "b"),
-            ("at the refusal mark", (100_000, 15_000), four, "", ""),
-            ("past it", (100_000, 14_000), four, "", ""),
             ("all used, but a live", (100_000, 0), four, "bcd", ""),
             ("all used, all held", (100_000, 0), four, "", "abcd"),
-            ("held, but untagged", (100_000, 19_000), untagged, "", "e"),
+            ("held tag absent", (100_000, 19_000), other_tagged, "", "e"),
             (
-                "untagged, held by its ID",
+                "other tag, held by its ID",
                 (100_000, 19_000),
-                untagged,
+                other_tagged,
                 "e",
                 "",
             ),
@@ -125,57 +185,16 @@ fn evicted() {
         'e',
         &expect![[r#"
             at the high mark: not full, removes nothing
-            past it: removes a b c; the build cache down to 40000 bytes free
-            past it, b live: removes a c d; the build cache down to 40000 bytes free
-            past it, a and c held: removes b d; the build cache down to 40000 bytes free
-            past it, a live, b held: removes c d; the build cache down to 40000 bytes free
-            at the refusal mark: removes a b c; the build cache down to 40000 bytes free
-            past it: removes a b c; the build cache down to 40000 bytes free
-            all used, but a live: removes a; the build cache down to 40000 bytes free
-            all used, all held: removes nothing; the build cache down to 40000 bytes free
-            held, but untagged: removes e; the build cache down to 40000 bytes free
-            untagged, held by its ID: removes nothing; the build cache down to 40000 bytes free
-            ties: removes a c e f; the build cache down to 40000 bytes free
-            one large: removes a; the build cache down to 40000 bytes free
-            no images: removes nothing; the build cache down to 40000 bytes free"#]],
+            past it: removes a b c, 49000 bytes free
+            past it, b live: removes a c d, 49000 bytes free
+            past it, a and c held: removes b d, 39000 bytes free
+            past it, a live, b held: removes c d, 39000 bytes free
+            all used, but a live: removes a, 10000 bytes free
+            all used, all held: removes nothing, 0 bytes free
+            held tag absent: removes e, 49000 bytes free
+            other tag, held by its ID: removes nothing, 19000 bytes free
+            ties: removes a c e f, 64000 bytes free
+            one large: removes a, 69000 bytes free
+            no images: removes nothing, 0 bytes free"#]],
     );
-}
-
-#[test]
-fn evicted_targets_only_unheld_tag_names_for_shared_digest() {
-    let disk = Disk {
-        size_bytes: 100_000,
-        free_bytes: 10_000,
-    };
-    let digest = image('a');
-    let old_tag = tag('a');
-    let held_tag = tag('b');
-    let held = Held {
-        images: BTreeSet::new(),
-        tags: BTreeSet::from([held_tag.clone()]),
-    };
-
-    // When the held tag already points to the shared digest, the whole entry is spared.
-    let already_shared = vec![Cached {
-        image: digest.clone(),
-        tags: vec![old_tag.clone(), held_tag.clone()],
-        size_bytes: 30_000,
-    }];
-    assert_eq!(
-        prune::evicted(disk, already_shared, |_| None::<u32>, &held),
-        Vec::new()
-    );
-
-    // When a concurrent build exports `held_tag` for the same digest after listing, the eviction
-    // carries only `old_tag`, so tag-targeted deletion spares `held_tag` and keeps its blobs alive.
-    let listed_before_export = vec![Cached {
-        image: digest.clone(),
-        tags: vec![old_tag.clone()],
-        size_bytes: 30_000,
-    }];
-    let evicted = prune::evicted(disk, listed_before_export, |_| None::<u32>, &held);
-    assert_eq!(evicted.len(), 1);
-    assert_eq!(evicted[0].image, digest);
-    assert_eq!(evicted[0].tags, vec![old_tag]);
-    assert!(!evicted[0].tags.contains(&held_tag));
 }

@@ -1,6 +1,7 @@
 //! Eviction of unheld local containerd images when disk usage exceeds [`HIGH_PERCENT`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use schema::ir::Image;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,55 @@ pub(crate) const LOW_PERCENT: u64 = 60;
 
 const _: () = assert!(LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT <= 100);
 
+/// Metadata for a single named image in a local image store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredImage {
+    pub digest: String,
+    pub size_bytes: u64,
+}
+
+/// One tag entry returned by [`ImageStore::list_images`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedImage {
+    pub name: String,
+    pub digest: String,
+    pub media_type: String,
+}
+
+/// Local containerd-compatible image store used by builds and pruning.
+pub trait ImageStore {
+    fn get_image(&self, name: &str) -> Result<Option<StoredImage>, String>;
+
+    fn list_images(&self) -> Result<Vec<ListedImage>, String>;
+
+    fn delete_image(&self, name: &str) -> Result<(), String>;
+}
+
+impl ImageStore for containerd::Client {
+    fn get_image(&self, name: &str) -> Result<Option<StoredImage>, String> {
+        Ok(self.get_image(name)?.map(|info| StoredImage {
+            digest: info.digest,
+            size_bytes: info.size_bytes,
+        }))
+    }
+
+    fn list_images(&self) -> Result<Vec<ListedImage>, String> {
+        Ok(self
+            .list_images()?
+            .into_iter()
+            .map(|listed| ListedImage {
+                name: listed.name,
+                digest: listed.digest,
+                media_type: listed.media_type,
+            })
+            .collect())
+    }
+
+    fn delete_image(&self, name: &str) -> Result<(), String> {
+        self.delete_image(name)
+    }
+}
+
 /// Disk capacity and space available to unprivileged users.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Disk {
@@ -23,12 +73,7 @@ pub struct Disk {
 impl Disk {
     /// Whether disk usage exceeds [`HIGH_PERCENT`].
     pub fn full(self) -> bool {
-        self.used_bytes() > self.size_bytes / 100 * HIGH_PERCENT
-    }
-
-    /// Free bytes remaining when `LOW_PERCENT` of the disk is used.
-    pub fn low_free_bytes(self) -> u64 {
-        self.size_bytes - self.size_bytes / 100 * LOW_PERCENT
+        self.excess_bytes().is_some()
     }
 
     /// Used percent rounded up, counting root-reserved blocks as used (reads above `df`).
@@ -38,17 +83,27 @@ impl Disk {
         u64::try_from(used.div_ceil(total)).unwrap_or(100).min(100)
     }
 
+    fn low_free_bytes(self) -> u64 {
+        self.size_bytes - self.size_bytes / 100 * LOW_PERCENT
+    }
+
+    fn excess_bytes(self) -> Option<NonZeroU64> {
+        if self.used_bytes() <= self.size_bytes / 100 * HIGH_PERCENT {
+            return None;
+        }
+        NonZeroU64::new(self.low_free_bytes().saturating_sub(self.free_bytes))
+    }
+
     fn used_bytes(self) -> u64 {
         self.size_bytes.saturating_sub(self.free_bytes)
     }
 }
 
 /// A local containerd image grouped by manifest digest.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Cached {
-    pub image: Image,
-    pub tags: Vec<String>,
-    pub size_bytes: u64,
+struct Cached {
+    image: Image,
+    tags: Vec<String>,
+    size_bytes: u64,
 }
 
 /// Image digests and tags protected from pruning by live runs and builds.
@@ -64,43 +119,70 @@ impl Held {
     }
 }
 
-/// Selects unheld images to evict (never-used first, then oldest `last_used`, tie-breaking by
-/// digest) until estimated freed bytes reach `LOW_PERCENT`.
-///
-/// Each returned [`Cached`] carries only the tag names seen before eviction so callers do not
-/// delete a held tag exported concurrently for the same digest.
-pub fn evicted<U: Ord>(
-    disk: Disk,
-    cached: Vec<Cached>,
+/// Outcome of one [`collect`] pass across a local image store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Collected {
+    /// Disk usage was at or below [`HIGH_PERCENT`], so no images were queried or deleted.
+    NotFull,
+    /// Disk usage exceeded [`HIGH_PERCENT`] and `removed` unheld images were evicted.
+    Pruned { removed: usize },
+}
+
+/// Evicts unheld LRU images from `store` in batches, re-checking `disk()` after each batch
+/// while disk usage remains above [`HIGH_PERCENT`] so shared-layer overcounting still converges.
+pub fn collect<S: ImageStore, U: Ord>(
+    store: &S,
+    mut disk: impl FnMut() -> Result<Disk, String>,
     last_used: impl Fn(&Image) -> Option<U>,
     held: &Held,
-) -> Vec<Cached> {
-    if !disk.full() {
-        return Vec::new();
+) -> Result<Collected, String> {
+    let mut current = disk()?;
+    if current.excess_bytes().is_none() {
+        return Ok(Collected::NotFull);
     }
-    // Shared layers are counted per image; later prunes free any remainder.
-    let excess_bytes = disk.low_free_bytes().saturating_sub(disk.free_bytes);
-    let mut candidates: Vec<Cached> = (cached.into_iter())
+    let candidates = eviction_candidates(list_cached(store)?, &last_used, held);
+    let mut next = 0_usize;
+    while let Some(excess) = current.excess_bytes()
+        && let [first, rest @ ..] = &candidates[next..]
+    {
+        let take = batch_len(excess, first, rest).get();
+        remove_cached(store, &candidates[next..next + take])?;
+        next += take;
+        current = disk()?;
+    }
+    Ok(Collected::Pruned { removed: next })
+}
+
+fn eviction_candidates<U: Ord>(
+    cached: Vec<Cached>,
+    last_used: &impl Fn(&Image) -> Option<U>,
+    held: &Held,
+) -> Vec<Cached> {
+    let mut candidates: Vec<Cached> = cached
+        .into_iter()
         .filter(|cached| !held.holds(cached))
         .collect();
     candidates.sort_by_cached_key(|cached| (last_used(&cached.image), cached.image.clone()));
-    let mut freed_bytes = 0u64;
-    let mut evicted = Vec::new();
-    for entry in candidates {
-        if freed_bytes >= excess_bytes {
+    candidates
+}
+
+fn batch_len(excess: NonZeroU64, first: &Cached, rest: &[Cached]) -> NonZeroUsize {
+    let mut freed_bytes = first.size_bytes;
+    let mut take = NonZeroUsize::MIN;
+    for entry in rest {
+        if freed_bytes >= excess.get() {
             break;
         }
         freed_bytes = freed_bytes.saturating_add(entry.size_bytes);
-        evicted.push(entry);
+        take = take.saturating_add(1);
     }
-    evicted
+    take
 }
 
-/// Lists containerd single-platform images grouped by manifest digest with their total blob sizes.
-pub fn containerd_images(client: &containerd::Client) -> Result<Vec<Cached>, String> {
+fn list_cached<S: ImageStore>(store: &S) -> Result<Vec<Cached>, String> {
     let mut by_digest: BTreeMap<Image, Vec<String>> = BTreeMap::new();
-    for listed in client.list_images()? {
-        if !containerd::MANIFEST_MEDIA_TYPES.contains(&listed.media_type.as_str()) {
+    for listed in store.list_images()? {
+        if !crate::MANIFEST_TYPES.contains(&listed.media_type.as_str()) {
             continue;
         }
         let Ok(digest) = Image::try_from(listed.digest) else {
@@ -113,7 +195,7 @@ pub fn containerd_images(client: &containerd::Client) -> Result<Vec<Cached>, Str
         let Some(first) = tags.first() else {
             continue;
         };
-        let Some(info) = client.get_image(first)? else {
+        let Some(info) = store.get_image(first)? else {
             continue;
         };
         cached.push(Cached {
@@ -125,14 +207,10 @@ pub fn containerd_images(client: &containerd::Client) -> Result<Vec<Cached>, Str
     Ok(cached)
 }
 
-/// Deletes the exact tag names in `evicted` so concurrently added held tags survive.
-pub fn remove_containerd_images(
-    client: &containerd::Client,
-    evicted: &[Cached],
-) -> Result<(), String> {
+fn remove_cached<S: ImageStore>(store: &S, evicted: &[Cached]) -> Result<(), String> {
     for entry in evicted {
         for tag in &entry.tags {
-            client.delete_image(tag)?;
+            store.delete_image(tag)?;
         }
     }
     Ok(())

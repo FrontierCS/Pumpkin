@@ -522,21 +522,24 @@ fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Resul
     pruning.lock().context(path.display())?;
     let locked = open_jobs(jobs)?;
     locked.lock().context(jobs_named(jobs))?;
-    let disk = volumes.engine_disk()?;
-    if !disk.full() {
-        return Ok(());
-    }
-    let images = engine::prune::containerd_images(client)?;
     let held = held(jobs, &runs)?;
     let last_used = |image: &Image| last_used.get(image).cloned();
-    let evicted = engine::prune::evicted(disk, images, last_used, &held);
-    engine::prune::remove_containerd_images(client, &evicted)?;
+    let collected = engine::prune::collect(client, || volumes.engine_disk(), last_used, &held)?;
     drop(locked);
-    say(format_args!(
-        "the volume is more than {HIGH_PERCENT}% used: the prune removed {}, least recently used \
-         first",
-        crate::counted(evicted.len(), "image")
-    ));
+    if let engine::prune::Collected::Pruned { removed } = collected {
+        if removed == 0 {
+            say(format_args!(
+                "the volume is more than {HIGH_PERCENT}% used: no unheld cached image could be \
+                 pruned"
+            ));
+        } else {
+            say(format_args!(
+                "the volume is more than {HIGH_PERCENT}% used: the prune removed {}, least \
+                 recently used first",
+                crate::counted(removed, "image")
+            ));
+        }
+    }
     Ok(())
 }
 
