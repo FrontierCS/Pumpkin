@@ -4,25 +4,34 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use rustix::process::Signal;
 use schema::ir::AbsolutePath;
 use stdx::Deadline;
 
 use crate::proto::{
     self, Any, Container, ContainerRuntime, CreateContainerRequest, CreateContainerResponse,
-    CreateTaskRequest, CreateTaskResponse, DeleteContainerRequest, DeleteTaskRequest,
-    DeleteTaskResponse, Empty, GetTaskRequest, GetTaskResponse, KillRequest, ListContainersRequest,
-    ListContainersResponse, PrepareSnapshotRequest, PrepareSnapshotResponse, RemoveSnapshotRequest,
-    StartRequest, StartResponse, TYPE_URL_OCI_SPEC, WaitRequest, WaitResponse,
+    CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, CreateTaskResponse,
+    DeleteContainerRequest, DeleteLeaseRequest, DeleteTaskRequest, DeleteTaskResponse, Empty,
+    GetTaskRequest, GetTaskResponse, KillRequest, ListContainersRequest, ListContainersResponse,
+    PrepareSnapshotRequest, PrepareSnapshotResponse, RemoveSnapshotRequest, StartRequest,
+    StartResponse, TYPE_URL_OCI_SPEC, WaitRequest, WaitResponse,
 };
 use crate::spec::{ContainerSpec, build_oci_spec_json};
-use crate::transport::{CALL_TIMEOUT, GrpcCode, Session, format_status};
+use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, Session, format_status};
 use crate::{Mount, RUNTIME, SNAPSHOTTER};
 
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+const LEASE_DELETE_TIMEOUT: Duration = Duration::from_secs(30);
+// Matches containerd's default 24-hour GC expiration safety net for client leases:
+// https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/client/lease.go#L39-L42
+const LEASE_TTL: Duration = Duration::from_hours(24);
+const LABEL_GC_EXPIRE: &str = "containerd.io/gc.expire";
 // Writable overlayfs snapshot deletion can take minutes on large layers.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
+const PATH_LEASES_CREATE: &str = "/containerd.services.leases.v1.Leases/Create";
+const PATH_LEASES_DELETE: &str = "/containerd.services.leases.v1.Leases/Delete";
 const PATH_SNAPSHOTS_PREPARE: &str = "/containerd.services.snapshots.v1.Snapshots/Prepare";
 const PATH_SNAPSHOTS_REMOVE: &str = "/containerd.services.snapshots.v1.Snapshots/Remove";
 const PATH_CONTAINERS_CREATE: &str = "/containerd.services.containers.v1.Containers/Create";
@@ -86,6 +95,84 @@ pub struct TaskStatus {
     pub pid: u32,
     pub state: TaskState,
     pub exit_status: u32,
+}
+
+fn lease_expiry_rfc3339() -> String {
+    let now = Timestamp::from_second(Timestamp::now().as_second()).unwrap_or(Timestamp::MAX);
+    now.saturating_add(LEASE_TTL)
+        .unwrap_or(Timestamp::MAX)
+        .to_string()
+}
+
+fn create_lease(session: &mut Session<'_>, deadline: Deadline) -> Result<String, String> {
+    let labels = BTreeMap::from([(LABEL_GC_EXPIRE.to_owned(), lease_expiry_rfc3339())]);
+    let response: CreateLeaseResponse = session
+        .unary(
+            PATH_LEASES_CREATE,
+            &CreateLeaseRequest {
+                id: String::new(),
+                labels,
+            },
+            deadline,
+        )
+        .map_err(|status| format_status("creating containerd lease", &status))?;
+    let lease_id = response
+        .lease
+        .map(|lease| lease.id)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            "creating containerd lease failed: response contained no lease ID".to_owned()
+        })?;
+    if lease_id.bytes().any(|b| !(0x20..=0x7e).contains(&b)) {
+        return Err(format!(
+            "creating containerd lease failed: lease ID `{}` is not valid ASCII gRPC metadata",
+            lease_id.escape_debug()
+        ));
+    }
+    Ok(lease_id)
+}
+
+fn delete_lease(
+    session: &mut Session<'_>,
+    lease_id: &str,
+    deadline: Deadline,
+) -> Result<(), GrpcError> {
+    let result: Result<Empty, GrpcError> = session.unary(
+        PATH_LEASES_DELETE,
+        &DeleteLeaseRequest {
+            id: lease_id.to_owned(),
+            sync: false,
+        },
+        deadline,
+    );
+    match result {
+        Ok(_) => Ok(()),
+        Err(err) if err.code() == Some(GrpcCode::NotFound) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Releases `lease_id`, reconnecting once to retry if `session` hits a transport error.
+/// Status errors are ignored because `containerd.io/gc.expire` bounds lease lifetime as a fallback.
+fn release_lease<'a>(
+    socket: &Path,
+    namespace: &'a str,
+    mut session: Session<'a>,
+    lease_id: &str,
+    deadline: Deadline,
+) -> Result<Session<'a>, GrpcError> {
+    if !matches!(
+        delete_lease(&mut session, lease_id, deadline),
+        Err(GrpcError::Transport(_))
+    ) {
+        return Ok(session);
+    }
+    drop(session);
+    let mut fresh = Session::connect(socket, namespace, deadline)?;
+    if let Err(err @ GrpcError::Transport(_)) = delete_lease(&mut fresh, lease_id, deadline) {
+        return Err(err);
+    }
+    Ok(fresh)
 }
 
 fn prepare_snapshot(
@@ -155,13 +242,49 @@ pub(crate) fn create_and_start(
 
     let deadline = Deadline::after(config.timeout);
     let mut session = Session::connect(socket, namespace, deadline)
-        .map_err(|status| format_status(&format!("preparing snapshot `{}`", config.id), &status))?;
-    let mounts = prepare_snapshot(&mut session, &config.id, &config.parent_chain_id, deadline)?;
+        .map_err(|status| format_status(&format!("creating container `{}`", config.id), &status))?;
 
-    if let Err(error) = create_container(&mut session, config, spec_json, deadline) {
-        drop(session);
-        return Err(rollback(socket, namespace, &config.id, error));
-    }
+    // Hold a GC lease across `Snapshots/Prepare` and `Containers/Create`, matching containerd's
+    // `Client.NewContainer`, so GC cannot reap the new active snapshot before the container record
+    // pins `snapshot_key`:
+    // https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/client/client.go#L340-L377
+    let lease_id = create_lease(&mut session, deadline)?;
+    let mut prepared = false;
+    let created = session.with_lease(&lease_id, |session| {
+        let mounts = prepare_snapshot(session, &config.id, &config.parent_chain_id, deadline)?;
+        prepared = true;
+        create_container(session, config, spec_json, deadline)?;
+        Ok(mounts)
+    });
+    let mounts = match created {
+        Ok(mounts) => {
+            // The container record now pins `snapshot_key` in boltdb; release the lease now,
+            // reconnecting on a transport error so a broken stream does not poison `create_task`.
+            session = match release_lease(socket, namespace, session, &lease_id, deadline) {
+                Ok(session) => session,
+                Err(status) => {
+                    let error = format_status(&format!("creating task `{}`", config.id), &status);
+                    return Err(rollback(socket, namespace, &config.id, error));
+                }
+            };
+            mounts
+        }
+        Err(error) => {
+            let _ = release_lease(
+                socket,
+                namespace,
+                session,
+                &lease_id,
+                Deadline::after(LEASE_DELETE_TIMEOUT),
+            );
+            return Err(if prepared {
+                rollback(socket, namespace, &config.id, error)
+            } else {
+                error
+            });
+        }
+    };
+
     if let Err(error) = create_task(&mut session, &config.id, mounts, &log_uri, deadline) {
         drop(session);
         return Err(rollback(socket, namespace, &config.id, error));
@@ -269,8 +392,9 @@ fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String
 
 /// Encodes an absolute host log file path as a `file://` URI for containerd's shim stdio.
 ///
-/// Percent-encodes every byte outside `/` and RFC 3986 unreserved characters so `url.Parse` in
-/// `containerd-shim-runc-v2` recovers the exact filesystem path:
+/// Percent-encodes every byte outside `/` and
+/// [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986.html#section-2.3) unreserved characters so
+/// `url.Parse` in `containerd-shim-runc-v2` recovers the exact filesystem path:
 /// <https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/cmd/containerd-shim-runc-v2/process/io.go#L110-L122>.
 pub fn file_stdio_uri(path: &AbsolutePath) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";

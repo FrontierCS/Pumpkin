@@ -190,6 +190,36 @@ pub struct ReadContentResponse {
     pub data: Vec<u8>,
 }
 
+// containerd.services.leases.v1
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct Lease {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CreateLeaseRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(btree_map = "string, string", tag = "3")]
+    pub labels: BTreeMap<String, String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CreateLeaseResponse {
+    #[prost(message, optional, tag = "1")]
+    pub lease: Option<Lease>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DeleteLeaseRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(bool, tag = "2")]
+    pub sync: bool,
+}
+
 // containerd.services.snapshots.v1
 
 #[derive(Clone, PartialEq, Eq, Message)]

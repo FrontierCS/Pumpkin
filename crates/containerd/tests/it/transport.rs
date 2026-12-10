@@ -16,13 +16,18 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use containerd::proto::{
-    AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Descriptor, Empty, GetImageResponse,
-    Image, ListImagesResponse, OciRegistry, ReadContentRequest, ReadContentResponse, StreamInit,
+    AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, CreateContainerResponse,
+    CreateLeaseRequest, CreateLeaseResponse, CreateTaskResponse, DeleteLeaseRequest, Descriptor,
+    Empty, GetImageResponse, Image, Lease, ListImagesResponse, Mount, OciRegistry,
+    PrepareSnapshotResponse, ReadContentRequest, ReadContentResponse, StartResponse, StreamInit,
     TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_STREAM_INIT, TransferRequest,
     VersionResponse,
 };
-use containerd::{Client, MANIFEST_MEDIA_TYPES, Platform, PullAuth, format_grpc_timeout};
+use containerd::{
+    Client, MANIFEST_MEDIA_TYPES, NetworkMode, Platform, PullAuth, RunConfig, format_grpc_timeout,
+};
 use prost::Message as _;
+use schema::ir::AbsolutePath;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 use test_support::TestDir;
 
@@ -318,7 +323,8 @@ fn grpc_timeout_formats_within_eight_digits_and_unit() {
 fn serve_hpack_cases(listener: &UnixListener) {
     serve_version_conn(listener, "v2.0.0");
 
-    // Conn 2: RFC 7541 C.4.1 ("www.example.com").
+    // Conn 2: "www.example.com" Huffman vector
+    // (https://www.rfc-editor.org/rfc/rfc7541.html#appendix-C.4.1).
     let mut c = accept_h2(listener);
     let sid = read_unary_request(&mut c).unwrap();
     send_trailers_only(
@@ -375,7 +381,8 @@ fn serve_hpack_cases(listener: &UnixListener) {
     send_trailers_only(&mut c, sid3, &[0x20, 0x88, 0x80 | 0x3e]);
     finish_conn(c);
 
-    // Conns 4..=7: RFC 7541 C.4.2 ("no-cache") + 3 invalid Huffman padding cases.
+    // Conns 4..=7: "no-cache" Huffman vector
+    // (https://www.rfc-editor.org/rfc/rfc7541.html#appendix-C.4.2) + 3 invalid padding cases.
     for hex in ["a8eb10649cbf", "f1e3c2e5f23a6ba0ab90f4fe", "ff", "ffffffff"] {
         let mut c = accept_h2(listener);
         let sid = read_unary_request(&mut c).unwrap();
@@ -1230,5 +1237,387 @@ fn get_image_normalizes_and_validates_working_dir() {
             assert!(err.contains("WorkingDir"), "for raw `{raw}`, got: {err}");
         }
     }
+    server.join().unwrap();
+}
+
+struct CapturedUnary {
+    stream_id: u32,
+    path: String,
+    lease: Option<String>,
+    body: Vec<u8>,
+}
+
+fn read_captured_unary(stream: &mut UnixStream) -> io::Result<CapturedUnary> {
+    let (stream_id, header_block, ended) = loop {
+        let frame = read_frame(stream)?;
+        match frame.frame_type {
+            FRAME_SETTINGS | FRAME_WINDOW_UPDATE | FRAME_PING => {}
+            FRAME_HEADERS => {
+                break (
+                    frame.stream_id,
+                    frame.payload,
+                    frame.flags & FLAG_END_STREAM != 0,
+                );
+            }
+            other => panic!("unexpected client frame type {other}"),
+        }
+    };
+    let headers = decode_client_headers(&header_block);
+    let path = headers
+        .iter()
+        .find(|(k, _)| k == ":path")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    let lease = headers
+        .iter()
+        .find(|(k, _)| k == "containerd-lease")
+        .map(|(_, v)| v.clone());
+    let body = read_remaining_unary_body(stream, stream_id, ended);
+    Ok(CapturedUnary {
+        stream_id,
+        path,
+        lease,
+        body,
+    })
+}
+
+fn send_grpc_error(conn: &mut UnixStream, stream_id: u32, code: u32, message: &str) {
+    let mut trailers = vec![0x88];
+    encode_plain_hpack_field(&mut trailers, "grpc-status", &code.to_string());
+    encode_plain_hpack_field(&mut trailers, "grpc-message", message);
+    send_trailers_only(conn, stream_id, &trailers);
+}
+
+fn assert_lease_create_req(req: &CapturedUnary) {
+    assert_eq!(req.path, "/containerd.services.leases.v1.Leases/Create");
+    assert_eq!(req.lease, None);
+    let parsed = CreateLeaseRequest::decode(req.body.as_slice()).unwrap();
+    assert_eq!(parsed.id, "");
+    let expire = &parsed.labels["containerd.io/gc.expire"];
+    assert_eq!(
+        expire.len(),
+        20,
+        "expected YYYY-MM-DDTHH:MM:SSZ, got `{expire}`"
+    );
+    let parsed_expire: jiff::Timestamp = expire.parse().unwrap();
+    let delta = parsed_expire.as_second() - jiff::Timestamp::now().as_second();
+    assert!(
+        (86_340..=86_460).contains(&delta),
+        "expected ~24h lease expiry, got `{expire}` (delta {delta}s)"
+    );
+}
+
+fn assert_lease_delete_req(req: &CapturedUnary, expected_id: &str) {
+    assert_eq!(req.path, "/containerd.services.leases.v1.Leases/Delete");
+    assert_eq!(req.lease, None);
+    let parsed = DeleteLeaseRequest::decode(req.body.as_slice()).unwrap();
+    assert_eq!(parsed.id, expected_id);
+    assert!(!parsed.sync);
+}
+
+fn serve_rollback_conn(listener: &UnixListener) {
+    let mut c = accept_h2(listener);
+    let get = read_captured_unary(&mut c).unwrap();
+    assert_eq!(get.path, "/containerd.services.tasks.v1.Tasks/Get");
+    assert_eq!(get.lease, None);
+    send_grpc_error(&mut c, get.stream_id, 5, "no task");
+
+    let del_c = read_captured_unary(&mut c).unwrap();
+    assert_eq!(
+        del_c.path,
+        "/containerd.services.containers.v1.Containers/Delete"
+    );
+    assert_eq!(del_c.lease, None);
+    send_grpc_error(&mut c, del_c.stream_id, 5, "no container");
+
+    let rm_s = read_captured_unary(&mut c).unwrap();
+    assert_eq!(
+        rm_s.path,
+        "/containerd.services.snapshots.v1.Snapshots/Remove"
+    );
+    assert_eq!(rm_s.lease, None);
+    send_unary_ok(&mut c, rm_s.stream_id, &Empty {}).unwrap();
+    finish_conn(c);
+}
+
+fn sample_run_config(id: &str) -> RunConfig {
+    RunConfig {
+        id: id.to_owned(),
+        image: "example.invalid/app:v1".to_owned(),
+        parent_chain_id: "sha256:parent".to_owned(),
+        labels: BTreeMap::new(),
+        spec: super::sample_spec(NetworkMode::None),
+        log_path: AbsolutePath::from_static("/tmp/sandbox.log"),
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DeleteOutcome {
+    Ok,
+    NotFound,
+    Unavailable,
+    RstStream,
+    DropSocket,
+}
+
+fn send_created_lease(conn: &mut UnixStream, stream_id: u32, id: &str) {
+    send_unary_ok(
+        conn,
+        stream_id,
+        &CreateLeaseResponse {
+            lease: Some(Lease { id: id.to_owned() }),
+        },
+    )
+    .unwrap();
+}
+
+fn serve_create_and_start_task(conn: &mut UnixStream, container_id: &str) {
+    let create_t = read_captured_unary(conn).unwrap();
+    assert_eq!(create_t.path, "/containerd.services.tasks.v1.Tasks/Create");
+    assert_eq!(create_t.lease, None);
+    send_unary_ok(
+        conn,
+        create_t.stream_id,
+        &CreateTaskResponse {
+            container_id: container_id.to_owned(),
+            pid: 123,
+        },
+    )
+    .unwrap();
+
+    let start_t = read_captured_unary(conn).unwrap();
+    assert_eq!(start_t.path, "/containerd.services.tasks.v1.Tasks/Start");
+    assert_eq!(start_t.lease, None);
+    send_unary_ok(conn, start_t.stream_id, &StartResponse { pid: 123 }).unwrap();
+}
+
+fn accept_retry_lease_delete(listener: &UnixListener, lease_id: &str) -> UnixStream {
+    let mut fresh = accept_h2(listener);
+    let retry = read_captured_unary(&mut fresh).unwrap();
+    assert_lease_delete_req(&retry, lease_id);
+    send_unary_ok(&mut fresh, retry.stream_id, &Empty {}).unwrap();
+    fresh
+}
+
+fn serve_create_and_start_success(
+    listener: &UnixListener,
+    container_id: &str,
+    lease_id: &str,
+    delete: DeleteOutcome,
+) {
+    let mut c = accept_h2(listener);
+
+    let create_lease = read_captured_unary(&mut c).unwrap();
+    assert_lease_create_req(&create_lease);
+    send_created_lease(&mut c, create_lease.stream_id, lease_id);
+
+    let prep = read_captured_unary(&mut c).unwrap();
+    assert_eq!(
+        prep.path,
+        "/containerd.services.snapshots.v1.Snapshots/Prepare"
+    );
+    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    send_unary_ok(
+        &mut c,
+        prep.stream_id,
+        &PrepareSnapshotResponse {
+            mounts: vec![Mount {
+                r#type: "overlay".to_owned(),
+                source: "overlay".to_owned(),
+                target: String::new(),
+                options: vec!["workdir=/work".to_owned()],
+            }],
+        },
+    )
+    .unwrap();
+
+    let create_c = read_captured_unary(&mut c).unwrap();
+    assert_eq!(
+        create_c.path,
+        "/containerd.services.containers.v1.Containers/Create"
+    );
+    assert_eq!(create_c.lease.as_deref(), Some(lease_id));
+    send_unary_ok(
+        &mut c,
+        create_c.stream_id,
+        &CreateContainerResponse { container: None },
+    )
+    .unwrap();
+
+    let del_lease = read_captured_unary(&mut c).unwrap();
+    assert_lease_delete_req(&del_lease, lease_id);
+    let mut task_conn = match delete {
+        DeleteOutcome::Ok => {
+            send_unary_ok(&mut c, del_lease.stream_id, &Empty {}).unwrap();
+            c
+        }
+        DeleteOutcome::NotFound => {
+            send_grpc_error(&mut c, del_lease.stream_id, 5, "lease%20expired");
+            c
+        }
+        DeleteOutcome::Unavailable => {
+            send_grpc_error(&mut c, del_lease.stream_id, 14, "transient");
+            c
+        }
+        DeleteOutcome::RstStream => {
+            write_frame(
+                &mut c,
+                FRAME_RST_STREAM,
+                0,
+                del_lease.stream_id,
+                &8_u32.to_be_bytes(),
+            )
+            .unwrap();
+            finish_conn(c);
+            accept_retry_lease_delete(listener, lease_id)
+        }
+        DeleteOutcome::DropSocket => {
+            drop(c);
+            accept_retry_lease_delete(listener, lease_id)
+        }
+    };
+
+    serve_create_and_start_task(&mut task_conn, container_id);
+    finish_conn(task_conn);
+}
+
+fn serve_prepare_failure(listener: &UnixListener, rst_stream: bool) {
+    let lease_id = if rst_stream {
+        "lease-prep-rst"
+    } else {
+        "lease-prep-err"
+    };
+    let mut c = accept_h2(listener);
+    let cl = read_captured_unary(&mut c).unwrap();
+    assert_lease_create_req(&cl);
+    send_created_lease(&mut c, cl.stream_id, lease_id);
+    let prep = read_captured_unary(&mut c).unwrap();
+    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    if rst_stream {
+        write_frame(
+            &mut c,
+            FRAME_RST_STREAM,
+            0,
+            prep.stream_id,
+            &8_u32.to_be_bytes(),
+        )
+        .unwrap();
+    } else {
+        send_grpc_error(&mut c, prep.stream_id, 5, "parent%20missing");
+    }
+    let dl = read_captured_unary(&mut c).unwrap();
+    assert_lease_delete_req(&dl, lease_id);
+    if rst_stream {
+        send_unary_ok(&mut c, dl.stream_id, &Empty {}).unwrap();
+    } else {
+        send_grpc_error(&mut c, dl.stream_id, 14, "delete ignored");
+    }
+    finish_conn(c);
+}
+
+fn serve_create_failure(listener: &UnixListener, drop_socket: bool) {
+    let lease_id = if drop_socket {
+        "lease-drop-err"
+    } else {
+        "lease-create-err"
+    };
+    let mut c = accept_h2(listener);
+    let cl = read_captured_unary(&mut c).unwrap();
+    send_created_lease(&mut c, cl.stream_id, lease_id);
+    let prep = read_captured_unary(&mut c).unwrap();
+    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    send_unary_ok(
+        &mut c,
+        prep.stream_id,
+        &PrepareSnapshotResponse { mounts: Vec::new() },
+    )
+    .unwrap();
+    let cc = read_captured_unary(&mut c).unwrap();
+    assert_eq!(cc.lease.as_deref(), Some(lease_id));
+    if drop_socket {
+        drop(c);
+        let mut fresh = accept_h2(listener);
+        let dl = read_captured_unary(&mut fresh).unwrap();
+        assert_lease_delete_req(&dl, lease_id);
+        send_unary_ok(&mut fresh, dl.stream_id, &Empty {}).unwrap();
+        finish_conn(fresh);
+    } else {
+        send_grpc_error(&mut c, cc.stream_id, 6, "already%20exists");
+        let dl = read_captured_unary(&mut c).unwrap();
+        assert_lease_delete_req(&dl, lease_id);
+        send_unary_ok(&mut c, dl.stream_id, &Empty {}).unwrap();
+        finish_conn(c);
+    }
+    serve_rollback_conn(listener);
+}
+
+fn serve_invalid_lease_responses(listener: &UnixListener) {
+    let bad_responses = [
+        CreateLeaseResponse { lease: None },
+        CreateLeaseResponse {
+            lease: Some(Lease { id: String::new() }),
+        },
+        CreateLeaseResponse {
+            lease: Some(Lease {
+                id: "bad\nlease".to_owned(),
+            }),
+        },
+    ];
+    for resp in bad_responses {
+        let mut c = accept_h2(listener);
+        let cl = read_captured_unary(&mut c).unwrap();
+        send_unary_ok(&mut c, cl.stream_id, &resp).unwrap();
+        finish_conn(c);
+    }
+}
+
+fn serve_create_and_start_failures(listener: &UnixListener) {
+    serve_prepare_failure(listener, false);
+    serve_prepare_failure(listener, true);
+    serve_create_failure(listener, false);
+    serve_create_failure(listener, true);
+    serve_invalid_lease_responses(listener);
+}
+
+#[test]
+fn create_and_start_holds_gc_lease_across_prepare_and_create() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("lease.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let success_cases = [
+        ("box-ok", "lease-42", DeleteOutcome::Ok),
+        ("box-ok-not-found", "lease-43", DeleteOutcome::NotFound),
+        ("box-ok-del-err", "lease-44", DeleteOutcome::Unavailable),
+        ("box-ok-del-rst", "lease-45", DeleteOutcome::RstStream),
+        ("box-ok-del-drop", "lease-46", DeleteOutcome::DropSocket),
+    ];
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        for (id, lease_id, outcome) in success_cases {
+            serve_create_and_start_success(&listener, id, lease_id, outcome);
+        }
+        serve_create_and_start_failures(&listener);
+    });
+
+    let client = Client::connect(&socket, "ns-lease").unwrap();
+    for (id, _, _) in success_cases {
+        client.create_and_start(&sample_run_config(id)).unwrap();
+    }
+
+    let failure_cases = [
+        ("box-prep-err", "parent missing"),
+        ("box-prep-rst", "CANCEL"),
+        ("box-create-err", "already exists"),
+        ("box-drop-err", "creating container `box-drop-err`"),
+        ("box-none-lease", "no lease ID"),
+        ("box-empty-lease", "no lease ID"),
+        ("box-bad-lease", "not valid ASCII gRPC metadata"),
+    ];
+    for (id, expected) in failure_cases {
+        let err = client.create_and_start(&sample_run_config(id)).unwrap_err();
+        assert!(err.contains(expected), "for `{id}`, got: {err}");
+    }
+
     server.join().unwrap();
 }

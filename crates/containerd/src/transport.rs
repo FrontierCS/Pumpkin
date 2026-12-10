@@ -165,6 +165,7 @@ fn connect_conn(socket: &Path, deadline: Deadline) -> Result<H2Conn, GrpcError> 
 pub(crate) struct Session<'a> {
     conn: H2Conn,
     namespace: &'a str,
+    lease: Option<String>,
 }
 
 impl<'a> Session<'a> {
@@ -174,7 +175,11 @@ impl<'a> Session<'a> {
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
         let conn = connect_conn(socket, deadline)?;
-        Ok(Self { conn, namespace })
+        Ok(Self {
+            conn,
+            namespace,
+            lease: None,
+        })
     }
 
     pub(crate) fn connect_initial(
@@ -190,7 +195,19 @@ impl<'a> Session<'a> {
                 socket.display()
             )
         })?;
-        Ok(Self { conn, namespace })
+        Ok(Self {
+            conn,
+            namespace,
+            lease: None,
+        })
+    }
+
+    /// Runs `f` with `lease` attached as the `containerd-lease` metadata header on unary calls.
+    pub(crate) fn with_lease<T>(&mut self, lease: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.lease.replace(lease.to_owned());
+        let out = f(self);
+        self.lease = prev;
+        out
     }
 
     pub(crate) fn unary<Req, Resp>(
@@ -203,8 +220,14 @@ impl<'a> Session<'a> {
         Req: Message,
         Resp: Message + Default,
     {
-        let stream_id =
-            send_unary_request(&mut self.conn, path, self.namespace, payload, deadline)?;
+        let stream_id = send_unary_request(
+            &mut self.conn,
+            path,
+            self.namespace,
+            self.lease.as_deref(),
+            payload,
+            deadline,
+        )?;
         let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
         let mut message: Option<Vec<u8>> = None;
         while !state.ended {
@@ -247,8 +270,14 @@ impl<'a> Session<'a> {
         Resp: Message + Default,
     {
         let limit = max_bytes.min(MAX_DECODING_BYTES);
-        let stream_id =
-            send_unary_request(&mut self.conn, path, self.namespace, payload, deadline)?;
+        let stream_id = send_unary_request(
+            &mut self.conn,
+            path,
+            self.namespace,
+            None,
+            payload,
+            deadline,
+        )?;
         let mut state = GrpcStreamState::new(limit);
         let mut responses = Vec::new();
         let mut total_bytes = 0_usize;
@@ -316,7 +345,7 @@ impl GrpcStream {
     ) -> Result<Self, GrpcError> {
         let mut conn = connect_conn(socket, deadline)?;
         let remaining = remaining_timeout(deadline)?;
-        let header_block = hpack::encode_request_headers(path, namespace, remaining);
+        let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
         let stream_id = conn.open_stream(&header_block, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
@@ -329,7 +358,7 @@ impl GrpcStream {
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
         let mut conn = connect_conn(socket, deadline)?;
-        let stream_id = send_unary_request(&mut conn, path, namespace, payload, deadline)?;
+        let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
 
@@ -411,11 +440,12 @@ fn send_unary_request<Req: Message>(
     conn: &mut H2Conn,
     path: &str,
     namespace: &str,
+    lease: Option<&str>,
     payload: &Req,
     deadline: Deadline,
 ) -> Result<u32, GrpcError> {
     let remaining = remaining_timeout(deadline)?;
-    let header_block = hpack::encode_request_headers(path, namespace, remaining);
+    let header_block = hpack::encode_request_headers(path, namespace, lease, remaining);
     let framed = encode_grpc_message(payload)?;
     let stream_id = conn.open_stream(&header_block, deadline)?;
     conn.send_data(stream_id, &framed, true, deadline)?;
