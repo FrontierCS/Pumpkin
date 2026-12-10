@@ -30,7 +30,8 @@ pub use inflight::{PendingBuild, TryStarted};
 
 const SANDBOXD_FORM: &str = "pumpkin-sandboxd/1";
 
-/// RFC 2606 non-routable domain prefix for images exported into local containerd.
+/// [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) non-routable domain prefix for
+/// images exported into local containerd.
 ///
 /// BuildKit's containerimage exporter writes `name=` verbatim into containerd while its
 /// `docker-image://` resolver normalizes names with `ParseNormalizedNamed`, so an explicit

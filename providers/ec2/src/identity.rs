@@ -182,7 +182,7 @@ fn rsa_key(certificate: &str) -> Result<Vec<u8>, String> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
     // The OID of `rsaEncryption` and its NULL parameters, the algorithm of an RSA key's
-    // `SubjectPublicKeyInfo`: RFC 3279, section 2.3.1.
+    // `SubjectPublicKeyInfo`: https://www.rfc-editor.org/rfc/rfc3279.html#section-2.3.1
     const RSA_ENCRYPTION: &[u8] = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
     let base64 = (certificate.trim())
         .strip_prefix(BEGIN)
@@ -192,9 +192,9 @@ fn rsa_key(certificate: &str) -> Result<Vec<u8>, String> {
     let der = STANDARD
         .decode(base64)
         .map_err(|error| format!("its base64 can't be read: {error}"))?;
-    // RFC 5280, section 4.1: the certificate's `tbsCertificate`, then in it a version, for all
-    // but version 1, the serial number, the signature's algorithm, the issuer, the validity and the
-    // subject, then the key's `SubjectPublicKeyInfo`.
+    // The certificate's `tbsCertificate` (https://www.rfc-editor.org/rfc/rfc5280.html#section-4.1):
+    // optional version (for all but version 1), serial number, signature algorithm, issuer,
+    // validity, and subject, then the key's `SubjectPublicKeyInfo`.
     let (certificate, _) = Der(&der).take(SEQUENCE)?;
     let (tbs, _) = certificate.take(SEQUENCE)?;
     let tbs = tbs.skip(VERSION).unwrap_or(tbs);
@@ -210,7 +210,8 @@ fn rsa_key(certificate: &str) -> Result<Vec<u8>, String> {
     let [0, key @ ..] = bits.0 else {
         return Err("its key's bits don't fill whole bytes".to_owned());
     };
-    // RFC 8017, appendix A.1.1: `RSAPublicKey`, the modulus, then the public exponent.
+    // `RSAPublicKey`, the modulus then the public exponent:
+    // https://www.rfc-editor.org/rfc/rfc8017.html#appendix-A.1.1
     let (fields, _) = Der(key).take(SEQUENCE)?;
     let (modulus, _) = fields.take(INTEGER)?;
     let significant = (modulus.0.iter()).position(|&byte| byte != 0);
