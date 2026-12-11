@@ -26,7 +26,7 @@ impl Repo<'_> {
         // alike on every machine, as Git's own tests run it:
         // https://github.com/git/git/blob/73876f4861cd3d187a4682290ab75c9dccadbc56/t/test-lib.sh#L516-L517
         // https://github.com/git/git/blob/73876f4861cd3d187a4682290ab75c9dccadbc56/t/test-lib.sh#L1493-L1496
-        let mut git = process::command("git", Environment::Only(&["PATH"]));
+        let mut git = process::command("git", Environment::Only(&["PATH", "SUDO_UID"]));
         git.current_dir(self.root).args(args).envs([
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
             ("GIT_CONFIG_NOSYSTEM", "1"),

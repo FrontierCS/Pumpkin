@@ -130,6 +130,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
         say(format_args!("the prune at the job's start failed: {error}"));
     }
     let run = cli::Run {
+        runs: None,
         config: Some(config),
         controller: Some(controller),
         wait: cli::Waiting(None),

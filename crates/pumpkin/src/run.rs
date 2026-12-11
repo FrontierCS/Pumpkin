@@ -73,6 +73,9 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
     for (flag, value) in flags.given() {
         args.extend([flag.into(), value.into()]);
     }
+    if let Some(controller) = &flags.controller {
+        args.extend(["--controller".into(), controller.to_string().into()]);
+    }
     args.extend(arg_flags(&flags.args.0).map(OsString::from));
     args.extend(["--".into(), flags.entry.path().into()]);
     match Driver::spawn(id, reader, &args)?.started(Path::new(&runs))? {
@@ -467,7 +470,7 @@ fn build<'e>(
         servings,
         budgets,
         prices,
-    } = upstreams.models(&task.workflow).context(config.display())?;
+    } = upstreams.models(&task.workflow).context(offered.source())?;
     let (placed_on, private, built) = match execution {
         config::Execution::Local {
             buildkit: bk_config,

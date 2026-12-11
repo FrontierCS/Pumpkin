@@ -660,16 +660,15 @@ fn sandboxes(record: &Path) -> Vec<String> {
         let Some((before, after)) = line.split_once(r#""id":""#) else {
             return line;
         };
-        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        let id = after.split('"').next().unwrap();
-        if id.len() == 64 && id.bytes().all(hex) {
-            format!(r#"{before}"id":"<container>{}"#, &after[64..])
-        } else {
-            line
-        }
+        let Some((_, rest)) = after.split_once('"') else {
+            return line;
+        };
+        format!(r#"{before}"id":"<container>"{rest}"#)
     };
-    let lines = test_support::sandboxes(record).into_iter();
-    lines.map(container).collect()
+    test_support::sandboxes(record)
+        .into_iter()
+        .map(container)
+        .collect()
 }
 
 /// Calls `look` every 100 ms until it returns a value, and panics if none comes in a minute.

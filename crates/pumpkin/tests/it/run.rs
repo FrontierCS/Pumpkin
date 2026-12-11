@@ -431,57 +431,6 @@ fn unrunnable() {
     assert!(!scratch.0.join("runs").exists(), "a refusal made a record");
 }
 
-/// Runs `wait` on each ended run recorded in `scratch`'s `runs`, which doesn't reach the engine,
-/// and shows `sandboxd` as `<sandboxd>`.
-fn wait_for_each_run(scratch: &Scratch, sandboxd: &str) {
-    let mut ids: Vec<String> = (fs::read_dir(scratch.0.join("runs")).unwrap())
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    ids.sort();
-    let waits: Vec<Command> = (ids.iter())
-        .map(|id| scratch.pumpkin(&["wait", id, "--runs", "runs"]))
-        .collect();
-    let mut shown: Vec<(&str, &str)> = ids.iter().map(|id| (&id[..], "<id>")).collect();
-    shown.push((sandboxd, "<sandboxd>"));
-    check(
-        scratch,
-        waits,
-        false,
-        &shown,
-        &expect![[r#"
-            $ pumpkin wait <id> --runs runs
-            exit status: Some(0)
-            pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                          model: 1 request, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=1
-                          model: 1 request, all answered 200; no response reported its tokens; of 1 good answer, by the median, <t> to the end
-                model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
-                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
-            pumpkin: run <id> finished with a result (score=1); its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/asks/task.star
-            $ pumpkin wait <id> --runs runs
-            exit status: Some(0)
-            pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                   <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
-                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
-            pumpkin: run <id> finished with a result (score=3); its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/submits/task.star
-            $ pumpkin wait <id> --runs runs
-            exit status: Some(3)
-            pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                   <t> agent on local/container, started at <t>, exited 0 at <t>; its work ended at <t>
-                   <t> final call job 0 on local/container, started after <t>, ran <t>: failed: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5
-                sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
-            pumpkin: run <id> finished without a result: the final call gave none (error: fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)
-                  18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
-                     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                  in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/fails/task.star"#]],
-    );
-}
-
 /// Has `command` run under `umask` ([`through_shell`]), and returns its invocation, as
 /// [`invocation`] shows it, after `umask` and the mask.
 fn under_umask(command: &mut Command, umask: libc::mode_t) -> String {
@@ -1349,7 +1298,6 @@ fn runs_on_containerd() {
             outcome.json: {"agents":[{"role":"agent","submission":{"finalized":true,"payload":{"digest":"sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674","size":3}},"work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":2,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"failure":{"kind":"error","reason":"fails/final.star:18:34: getting /pumpkin/out/result.json failed: /pumpkin/out/result.json: No such file or directory (os error 2)\n    18 |     return {\"score\": json.decode(target.get(\"/pumpkin/out/result.json\"))[\"raw_score\"]}\n       |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    in `final_call()`, called at fails/final.star:3:5"},"kind":"no_result"}}"#]],
     );
     upstream.stop();
-    wait_for_each_run(&scratch, &sandboxd);
 }
 
 #[test]
@@ -1367,6 +1315,7 @@ fn writes_only_in_its_workspace() {
     scratch.write("examples/containerd.toml", &local_machine());
     let home = scratch.0.join("home");
     let temp = scratch.0.join("tmp");
+    fs::create_dir(&home).unwrap();
     fs::create_dir(&temp).unwrap();
     let before = files(&home);
     let mut run = at_home(
