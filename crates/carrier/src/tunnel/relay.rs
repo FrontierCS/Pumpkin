@@ -21,20 +21,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use schema::ir::CompanionName;
-use schema::sandbox::{HELLO_TIMEOUT, LISTEN_PORT, read_route};
+use schema::sandbox::{LISTEN_PORT, PRESENTATION_TIMEOUT, read_route};
 use stdx::net::Until;
 use stdx::{Context, Deadline};
 
 use super::TOLD_PEERS_COUNT;
 use crate::tell;
 
-// A route is the first that its connection says, as a presentation is, so it waits for the network
-// alone.
-const ROUTE_TIMEOUT: Duration = HELLO_TIMEOUT;
-
-// How long a companion has to take the relay's connection: as long as a hello gets, as it waits
-// for the network alone too.
-const CONNECT_TIMEOUT: Duration = HELLO_TIMEOUT;
+const ROUTE_TIMEOUT: Duration = PRESENTATION_TIMEOUT;
+const CONNECT_TIMEOUT: Duration = PRESENTATION_TIMEOUT;
 
 /// Relays each connection at `address` to the companion that its route names: the sandbox's half.
 ///
@@ -120,20 +115,16 @@ impl Relay {
     }
 }
 
-/// The companion that the route of `gateway` names, read within `ROUTE_TIMEOUT`.
 fn routed(gateway: &TcpStream) -> Result<CompanionName, String> {
     let mut bounded = Until::new(gateway, Deadline::after(ROUTE_TIMEOUT));
-    let companion = read_route(&mut bounded).map_err(|error| match error.kind() {
+    read_route(&mut bounded).map_err(|error| match error.kind() {
         io::ErrorKind::TimedOut => format!(
             "it sent no route within {} s: expected a companion's name and a line feed, as the \
              connection opens",
             ROUTE_TIMEOUT.as_secs()
         ),
         _ => error.to_string(),
-    })?;
-    let lifted = gateway.set_read_timeout(None);
-    lifted.context("lifting the bound on its connection's reads failed")?;
-    Ok(companion)
+    })
 }
 
 /// Connects to `companion`, and carries bytes between it and `gateway` until either connection

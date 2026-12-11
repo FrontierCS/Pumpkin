@@ -5,7 +5,7 @@
 //! start, so that the session reads on meanwhile; any other request is served before the next
 //! frame is read.
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,18 +25,10 @@ use crate::files::{self, Puts};
 use crate::model::{Model, Part};
 use crate::ops::Ops;
 
-type Reader = Box<dyn Read>;
-
-type Writer = Box<dyn Write + Send>;
-
 // A first query wakes the GPUs' driver, which takes seconds where nothing keeps it awake; past
 // that, the start goes on without a fact that it can do without.
 const GPUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Opens the session on `carried`, a connection to the gateway at `at`, with a hello that names
-/// `gpus`, and serves it until the gateway ends it. With `serve_ops` it also serves ops, and with
-/// `serve_model` the model endpoint, both from before the first request. It fails, with the
-/// gateway's reason, if the gateway refuses the session, having started nothing.
 pub(crate) fn serve(
     (carried, at): (Carried, &dyn fmt::Display),
     gpus: Option<Vec<GpuModel>>,
@@ -44,11 +36,8 @@ pub(crate) fn serve(
 ) -> Result<(), String> {
     let opening = format_args!("opening the session with the gateway at {at} failed");
     open(&carried, &hello(gpus)).context(opening)?;
-    let writer = carried
-        .try_clone()
-        .context("cloning the connection to the gateway failed")?;
-    let (reader, writer): (Reader, Writer) = (Box::new(carried), Box::new(writer));
-    let sender = Sender(Arc::new(Mutex::new(writer)));
+    let connection = Arc::new((carried, Mutex::new(())));
+    let sender = Sender(Arc::clone(&connection));
     let ops = Ops::default();
     if serve_ops {
         ops.serve(sender.clone()).context("serving ops failed")?;
@@ -67,7 +56,7 @@ pub(crate) fn serve(
         model,
         puts: Puts::default(),
     };
-    let served = session.serve(&mut BufReader::new(reader));
+    let served = session.serve(&mut BufReader::new(&connection.0));
     // The op in flight, the callers waiting their turns and the model requests in flight end as
     // `sandboxd` exits, which closes their connections.
     session.commands.kill_all();
@@ -122,13 +111,12 @@ fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
 }
 
 #[derive(Clone)]
-/// Sends frames to the gateway, from any of the session's threads, each whole.
-pub(crate) struct Sender(Arc<Mutex<Writer>>);
+pub(crate) struct Sender(Arc<(Carried, Mutex<()>)>);
 
 impl Sender {
     pub(crate) fn send(&self, message: &FromSandbox, body: &[u8]) -> io::Result<()> {
-        let mut writer = unpoisoned(self.0.lock());
-        frame::write(&mut *writer, message, body)
+        let _guard = unpoisoned(self.0.1.lock());
+        frame::write(&mut &self.0.0, message, body)
     }
 
     pub(crate) fn reply(&self, stream: u32, outcome: Result<(), String>) -> io::Result<()> {

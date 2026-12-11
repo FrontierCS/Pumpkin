@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, iter, panic};
 
 use expect_test::{Expect, expect};
-use gateway::{Arrival, Carried, IncomingModelRequest, IncomingOp, Process, Put};
+use gateway::{Arrival, IncomingModelRequest, IncomingOp, Process, Put};
 use schema::frame;
 use schema::ir::{AbsolutePath, Argv, Env, Name, Resources};
 use schema::sandbox::op::{OpReply, OpsReply};
@@ -169,12 +169,6 @@ fn bounded<R: Send + 'static>(what: &str, f: impl FnOnce() -> R + Send + 'static
     }
 }
 
-/// The two ends of a connection that a carrier gave: the gateway's, and the fake sandbox's.
-fn carried() -> (Carried, UnixStream) {
-    let (gateway, sandbox) = UnixStream::pair().unwrap();
-    (Carried::from(gateway), sandbox)
-}
-
 fn connect(
     dir: &Path,
     ops: Option<OpPayloadLimit>,
@@ -182,7 +176,7 @@ fn connect(
     answer: Answer,
 ) -> (Session, Receiver<Arrival>, JoinHandle<Vec<String>>) {
     fs::create_dir(dir).unwrap();
-    let (carried, mut connection) = carried();
+    let (carried, mut connection) = test_support::carried_pair();
     let stalled = dir.join(STALLED);
     let clock = Still::until_stalled(stalled.clone());
     let sandbox = thread::spawn(move || {
@@ -253,7 +247,7 @@ fn connect(
 }
 
 fn opened(opening: Opening, by: Duration) -> String {
-    let (carried, mut connection) = carried();
+    let (carried, mut connection) = test_support::carried_pair();
     opening(&mut connection);
     let sandbox = thread::spawn(move || {
         // It waits for the gateway no longer than a test that hangs would.
@@ -1299,7 +1293,7 @@ fn deadlines() {
 fn stopped() {
     check(
         |_| {
-            let (carried, _waiting) = carried();
+            let (carried, _waiting) = test_support::carried_pair();
             let (sender, _) = mpsc::channel();
             let by = hung();
             let opened = gateway::Session::open(

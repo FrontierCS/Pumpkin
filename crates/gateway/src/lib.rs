@@ -34,7 +34,7 @@ use std::time::Duration;
 use std::{fmt, fs};
 
 use bound::{Bound, Until};
-pub use carrier::Carried;
+use carrier::Carried;
 use ended::Ended;
 pub use op::Op;
 pub use process::Process;

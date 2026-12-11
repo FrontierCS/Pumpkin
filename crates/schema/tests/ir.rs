@@ -17,10 +17,10 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Endpoint, ExitStatus, Hello, HelloReply, MAX_ATTESTATION_BYTES,
-    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, REGISTRATION_GRANT_BYTES,
-    RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr,
-    command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_hello, read_presentation,
+    Admission, Attestation, Endpoint, ExitStatus, Hello, HelloReply, MAX_ATTESTATION_BYTES,
+    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, Presented, RegistrationGrant,
+    RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr, command_stdin,
+    command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation, read_grant, read_hello,
     read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
@@ -130,19 +130,26 @@ impl Case for HelloFrame {
     }
 }
 
-/// A presentation's frame, of a message and a body of so many bytes, and what reading it gives,
-/// where it may present at most so many.
-struct PresentationFrame(&'static str, usize, usize);
+struct PresentationFrame(&'static str, usize, bool);
 
 impl Case for PresentationFrame {
     fn outcome(self) -> String {
-        let Self(message, body_bytes, max) = self;
-        let read = match read_presentation(&mut &*framed(message, body_bytes), max) {
-            Ok(Some(presented)) => format!("{} bytes presented", presented.len()),
-            Ok(None) => "nothing".to_owned(),
-            Err(error) => format!("{:?}: {error}", error.kind()),
+        let Self(message, body_bytes, is_grant) = self;
+        let bytes = framed(message, body_bytes);
+        let read = if is_grant {
+            match read_grant(&mut &*bytes) {
+                Ok(Some(_)) => "grant".to_owned(),
+                Ok(None) => "nothing".to_owned(),
+                Err(error) => format!("{:?}: {error}", error.kind()),
+            }
+        } else {
+            match read_attestation(&mut &*bytes) {
+                Ok(Some(att)) => format!("{} bytes attested", att.bytes().len()),
+                Ok(None) => "nothing".to_owned(),
+                Err(error) => format!("{:?}: {error}", error.kind()),
+            }
         };
-        format!("{message} and {body_bytes} bytes, of {max} at most: {read}")
+        format!("{message} and {body_bytes} bytes: {read}")
     }
 }
 
@@ -531,48 +538,34 @@ fn hellos_and_frames() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "most of it is the cases and their snapshot"
-)]
 fn presentations_hellos_and_answers() {
-    // What a presentation writes reads back as it presented.
     let mut written = Vec::new();
-    write_presentation(&mut written, b"attested").unwrap();
-    let read = read_presentation(&mut &*written, MAX_ATTESTATION_BYTES).unwrap();
-    assert_eq!(read.as_deref(), Some(&b"attested"[..]));
+    let att = Attestation::try_from(b"attested".to_vec()).unwrap();
+    write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
+    let read = read_attestation(&mut &*written).unwrap().unwrap();
+    assert_eq!(read.bytes(), b"attested");
     check(
         [
-            PresentationFrame(r#"{"version":5}"#, 0, REGISTRATION_GRANT_BYTES),
-            PresentationFrame(r#"{"version":5}"#, 16, REGISTRATION_GRANT_BYTES),
-            PresentationFrame(r#"{"version":5}"#, 17, REGISTRATION_GRANT_BYTES),
-            PresentationFrame(
-                r#"{"version":5}"#,
-                MAX_ATTESTATION_BYTES,
-                MAX_ATTESTATION_BYTES,
-            ),
-            PresentationFrame(
-                r#"{"version":5}"#,
-                MAX_ATTESTATION_BYTES + 1,
-                MAX_ATTESTATION_BYTES,
-            ),
-            PresentationFrame(
-                r#"{"version":4}"#,
-                MAX_ATTESTATION_BYTES + 1,
-                MAX_ATTESTATION_BYTES,
-            ),
-            PresentationFrame(r#"{"version":5,"gpus":[]}"#, 16, REGISTRATION_GRANT_BYTES),
-            PresentationFrame(r#"{"type":"admitted"}"#, 16, REGISTRATION_GRANT_BYTES),
+            PresentationFrame(r#"{"version":5}"#, 0, true),
+            PresentationFrame(r#"{"version":5}"#, 16, true),
+            PresentationFrame(r#"{"version":5}"#, 17, true),
+            PresentationFrame(r#"{"version":5}"#, 0, false),
+            PresentationFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES, false),
+            PresentationFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES + 1, false),
+            PresentationFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1, false),
+            PresentationFrame(r#"{"version":5,"gpus":[]}"#, 16, true),
+            PresentationFrame(r#"{"type":"admitted"}"#, 16, true),
         ],
         &expect![[r#"
-            {"version":5} and 0 bytes, of 16 at most: 0 bytes presented
-            {"version":5} and 16 bytes, of 16 at most: 16 bytes presented
-            {"version":5} and 17 bytes, of 16 at most: InvalidData: the presentation's body is 17 bytes: a presentation's holds at most 16
-            {"version":5} and 4096 bytes, of 4096 at most: 4096 bytes presented
-            {"version":5} and 4097 bytes, of 4096 at most: InvalidData: the presentation's body is 4097 bytes: a presentation's holds at most 4096
-            {"version":4} and 4097 bytes, of 4096 at most: InvalidData: the peer speaks sandbox protocol 4: expected 5, as a peer built from the same Pumpkin does
-            {"version":5,"gpus":[]} and 16 bytes, of 16 at most: InvalidData: the presentation isn't of sandbox protocol 5's form: unknown field `gpus`, expected `version`
-            {"type":"admitted"} and 16 bytes, of 16 at most: InvalidData: the connection's first frame is no presentation: missing field `version`: open it with one"#]],
+            {"version":5} and 0 bytes: InvalidData: the registration grant has the wrong length: expected the sandbox's
+            {"version":5} and 16 bytes: grant
+            {"version":5} and 17 bytes: InvalidData: the presentation's body is 17 bytes: a presentation's holds at most 16
+            {"version":5} and 0 bytes: InvalidData: the attestation is 0 bytes: expected 1 to 4096
+            {"version":5} and 4096 bytes: 4096 bytes attested
+            {"version":5} and 4097 bytes: InvalidData: the presentation's body is 4097 bytes: a presentation's holds at most 4096
+            {"version":4} and 4097 bytes: InvalidData: the peer speaks sandbox protocol 4: expected 5, as a peer built from the same Pumpkin does
+            {"version":5,"gpus":[]} and 16 bytes: InvalidData: the presentation isn't of sandbox protocol 5's form: unknown field `gpus`, expected `version`
+            {"type":"admitted"} and 16 bytes: InvalidData: the connection's first frame is no presentation: missing field `version`: open it with one"#]],
     );
     check(
         [

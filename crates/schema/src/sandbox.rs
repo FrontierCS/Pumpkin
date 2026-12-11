@@ -5,7 +5,7 @@
 //! sandbox before the session opens: a socket of the sandbox's own, an [`Attestation`] that the
 //! sandbox presents, or a [`RegistrationGrant`] that the gateway presents to the sandbox's
 //! endpoint ([`Listening`]), or through its sandbox's relay to a companion ([`Relayed`]). A
-//! presentation ([`read_presentation`]) and its [`Admission`] come first on such a connection.
+//! presentation ([`write_presentation`]) and its [`Admission`] come first on such a connection.
 //! Then `sandboxd` sends a [`Hello`], and the gateway answers with a [`HelloReply`], accepting its
 //! own [`PROTOCOL_VERSION`] alone. Every version keeps that order, the [`frame`] encoding, the
 //! `version` of a presentation and a hello and the size of their messages ([`MAX_HELLO_BYTES`]),
@@ -233,54 +233,71 @@ pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_HELLO_BYTES: usize = 1024;
 const _: () = assert!(8 * (96 + 3) + 128 <= MAX_HELLO_BYTES);
 
-/// How long an end that takes a connection gives its peer to present itself, from when it takes
-/// it: the gateway that a sandbox dials, or a `sandboxd` that listens.
-// A peer presents as it connects, so this waits for the network alone: a presentation lost three
-// times still arrives within it, resent at TCP's first retransmission timeout, 1 s, and then at
-// twice the wait before each time.
-pub const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+/// Per-handshake network timeout.
+// Covers 3 TCP retransmissions (1 s + 2 s + 4 s + 8 s) for an immediate peer message.
+pub const PRESENTATION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Reads a [`Hello`], the frame that opens a session, or `None` if the connection ended cleanly
 /// before it.
-///
-/// It refuses, from its length alone, a message longer than [`MAX_HELLO_BYTES`]; then a message
-/// that isn't JSON or is no hello, such as one of another version; then a frame with a body.
 pub fn read_hello(reader: &mut impl Read) -> io::Result<Option<Hello>> {
     frame::read_bodiless(reader, MAX_HELLO_BYTES, ["the hello", "a hello"])
 }
 
-/// Writes a presentation of `presented`, what proves one end of a connection to the other before
-/// its session opens ([the protocol](crate::sandbox)).
-///
-/// Its message is `{"version":v}`, with `v` the [`PROTOCOL_VERSION`]. Its body is `presented`: an
-/// [`Attestation`]'s bytes, or a [`RegistrationGrant`]'s.
-pub fn write_presentation(writer: &mut impl Write, presented: &[u8]) -> io::Result<()> {
-    let message = Presentation {
-        version: PROTOCOL_VERSION,
-    };
-    frame::write(writer, &message, presented)
+/// What one end presents to prove itself before the session opens.
+#[derive(Clone, Copy, Debug)]
+pub enum Presented<'a> {
+    Attestation(&'a Attestation),
+    Grant(&'a RegistrationGrant),
 }
 
-/// Reads a presentation's body, what it presents, or `None` if the connection ended cleanly
-/// before it.
-///
-/// It refuses, from its length alone, a message longer than [`MAX_HELLO_BYTES`]; then a message
-/// that isn't JSON or is no presentation, such as one of another version; then, from its length
-/// alone, a body longer than `max_presented`.
-pub fn read_presentation(
-    reader: &mut impl Read,
-    max_presented: usize,
-) -> io::Result<Option<Vec<u8>>> {
+/// Writes a presentation frame carrying `presented`.
+pub fn write_presentation(writer: &mut impl Write, presented: Presented<'_>) -> io::Result<()> {
+    let body = match presented {
+        Presented::Attestation(attestation) => attestation.bytes(),
+        Presented::Grant(grant) => grant.bytes(),
+    };
+    frame::write(
+        writer,
+        &PresentationJson {
+            version: PROTOCOL_VERSION,
+        },
+        body,
+    )
+}
+
+/// Reads an [`Attestation`] presentation, rejecting oversized headers/bodies from their lengths
+/// alone, or `None` on clean EOF before the frame.
+pub fn read_attestation(reader: &mut impl Read) -> io::Result<Option<Attestation>> {
+    let Some(bytes) = read_presentation(reader, MAX_ATTESTATION_BYTES)? else {
+        return Ok(None);
+    };
+    Attestation::try_from(bytes)
+        .map(Some)
+        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
+}
+
+/// Reads a [`RegistrationGrant`] presentation, rejecting oversized headers/bodies from their
+/// lengths alone, or `None` on clean EOF before the frame.
+pub fn read_grant(reader: &mut impl Read) -> io::Result<Option<RegistrationGrant>> {
+    let Some(bytes) = read_presentation(reader, REGISTRATION_GRANT_BYTES)? else {
+        return Ok(None);
+    };
+    let Ok(bytes) = <[u8; REGISTRATION_GRANT_BYTES]>::try_from(bytes.as_slice()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the registration grant has the wrong length: expected the sandbox's",
+        ));
+    };
+    Ok(Some(RegistrationGrant::from(bytes)))
+}
+
+fn read_presentation(reader: &mut impl Read, max_presented: usize) -> io::Result<Option<Vec<u8>>> {
     let names = ["the presentation", "a presentation"];
     let read = frame::read_capped(reader, MAX_HELLO_BYTES, max_presented, names)?;
-    Ok(read.map(|(Presentation { version: _ }, presented)| presented))
+    Ok(read.map(|(Presentation, presented)| presented))
 }
 
-/// Reads an [`Admission`], the answer to a presentation, or `None` if the connection ended cleanly
-/// before it.
-///
-/// It reads a message of at most [`frame::MAX_MESSAGE_BYTES`] and no body, and refuses a longer
-/// frame from its lengths alone.
+/// Reads an [`Admission`], or `None` on clean EOF before it.
 pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
     frame::read_bodiless(
         reader,
@@ -289,11 +306,35 @@ pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
     )
 }
 
-// A presentation's message. Its `Deserialize` refuses a presentation of another version for its
-// version, whatever else it holds, as a hello's does, then a field that this version's form lacks.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[serde(expecting = "an object with a `version`")]
+struct Versioned {
+    version: u32,
+}
+
+fn check_version(
+    json: &Value,
+    missing: &str,
+    hint: &str,
+    mismatch: impl FnOnce(u32) -> String,
+) -> Result<(), String> {
+    // From a `Value`, whose errors omit byte positions, unlike a reader's.
+    let Versioned { version } =
+        Versioned::deserialize(json).map_err(|error| format!("{missing}: {error}: {hint}"))?;
+    if version != PROTOCOL_VERSION {
+        return Err(mismatch(version));
+    }
+    Ok(())
+}
+
+// Checks version before unknown fields so mismatched builds get a version error.
+#[derive(Deserialize)]
 #[serde(try_from = "Value")]
-struct Presentation {
+struct Presentation;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresentationJson {
     version: u32,
 }
 
@@ -301,48 +342,37 @@ impl TryFrom<Value> for Presentation {
     type Error = String;
 
     fn try_from(json: Value) -> Result<Self, Self::Error> {
-        #[derive(Deserialize)]
-        #[serde(expecting = "an object with a `version`")]
-        struct Versioned {
-            version: u32,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct PresentationJson {
-            version: u32,
-        }
-        let Versioned { version } = Versioned::deserialize(&json).map_err(|error| {
-            format!("the connection's first frame is no presentation: {error}: open it with one")
-        })?;
-        if version != PROTOCOL_VERSION {
-            return Err(format!(
-                "the peer speaks sandbox protocol {version}: expected {PROTOCOL_VERSION}, as a \
-                 peer built from the same Pumpkin does"
-            ));
-        }
-        let PresentationJson { version } =
+        check_version(
+            &json,
+            "the connection's first frame is no presentation",
+            "open it with one",
+            |version| {
+                format!(
+                    "the peer speaks sandbox protocol {version}: expected {PROTOCOL_VERSION}, as \
+                     a peer built from the same Pumpkin does"
+                )
+            },
+        )?;
+        let PresentationJson { version: _ } =
             PresentationJson::deserialize(json).map_err(|error| {
                 format!(
                     "the presentation isn't of sandbox protocol {PROTOCOL_VERSION}'s form: {error}"
                 )
             })?;
-        Ok(Self { version })
+        Ok(Self)
     }
 }
 
-/// The answer to a presentation, with an empty body: `{"type":"admitted"}`, or a refusal.
-///
-/// The end that checks a presentation sends it. Where a `sandboxd` checks the gateway's, it admits
-/// it alone, and refuses no other peer, but closes the connection, telling it nothing. Its
-/// `Deserialize` reads an admission's `type`, and a refusal's `message`, whatever else it holds.
+/// The answer to a presentation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 // Without `deny_unknown_fields`, as `HelloReply`, for a refusal from a peer of any version.
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Admission {
-    /// The presentation proves the end that sent it: its peer's hello follows.
+    /// The presentation is valid; `sandboxd`'s hello follows.
     Admitted,
-    /// The presentation proves nothing, for the reason `message` gives, and the connection closes.
-    Refused { message: String },
+    Refused {
+        message: String,
+    },
 }
 
 /// Reads a [`HelloReply`], the answer to a hello, or `None` if the connection ended cleanly before
@@ -396,22 +426,17 @@ impl TryFrom<Value> for Hello {
     type Error = String;
 
     fn try_from(json: Value) -> Result<Self, Self::Error> {
-        #[derive(Deserialize)]
-        #[serde(expecting = "an object with a `version`")]
-        struct Versioned {
-            version: u32,
-        }
-        // From a `Value`, whose errors give no position, unlike a reader's, which would put one at
-        // the end of each refusal.
-        let Versioned { version } = Versioned::deserialize(&json).map_err(|error| {
-            format!("the session's first frame is no hello: {error}: open the session with one")
-        })?;
-        if version != PROTOCOL_VERSION {
-            return Err(format!(
-                "sandboxd speaks sandbox protocol {version}: expected {PROTOCOL_VERSION}, which \
-                 this gateway speaks, as a sandboxd built from the same Pumpkin does"
-            ));
-        }
+        check_version(
+            &json,
+            "the session's first frame is no hello",
+            "open the session with one",
+            |version| {
+                format!(
+                    "sandboxd speaks sandbox protocol {version}: expected {PROTOCOL_VERSION}, which \
+                     this gateway speaks, as a sandboxd built from the same Pumpkin does"
+                )
+            },
+        )?;
         let HelloJson { version: _, gpus } = HelloJson::deserialize(json).map_err(|error| {
             format!("the hello isn't of sandbox protocol {PROTOCOL_VERSION}'s form: {error}")
         })?;
@@ -495,12 +520,10 @@ impl TryFrom<String> for RegistrationGrant {
 }
 
 impl RegistrationGrant {
-    /// Its digits, as [`SANDBOXD_GRANT`] holds them.
     pub fn digits(&self) -> String {
         hex(&self.0)
     }
 
-    /// Its bytes, as a presentation of it holds them ([`write_presentation`]).
     pub fn bytes(&self) -> &[u8] {
         &self.0
     }
@@ -508,10 +531,7 @@ impl RegistrationGrant {
 
 impl PartialEq for RegistrationGrant {
     fn eq(&self, other: &Self) -> bool {
-        // Every byte is compared, without a branch on any, so that a peer that presents grants
-        // learns nothing of an issued one from how long `sandboxd` takes to refuse its own.
-        // `black_box` keeps the optimizer from compiling the fold to an equality that stops at the
-        // first byte that differs.
+        // Constant-time comparison; `black_box` prevents short-circuit optimization.
         let differ = (self.0.iter().zip(&other.0)).fold(0, |differ, (a, b)| differ | (a ^ b));
         core::hint::black_box(differ) == 0
     }
@@ -521,59 +541,31 @@ impl Eq for RegistrationGrant {}
 
 impl fmt::Debug for RegistrationGrant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // None of its digits, so that no message or log carries a grant by accident.
         f.write_str("RegistrationGrant(..)")
     }
 }
 
-/// Where a sandbox's `sandboxd` dials the gateway on the gateway's host: the Unix socket at
-/// [`SOCKET_NAME`] in `dir`, which the gateway issued for this sandbox
-/// (`carrier::socket::Sockets`).
-///
-/// The gateway listens there from before the create, since `sandboxd` dials once, as it starts. The
-/// socket takes the first connection, whoever makes it, so the provider shows `dir` to this
-/// sandbox alone; the role's user needs to traverse only `dir`.
+/// Local Unix socket directory containing [`SOCKET_NAME`]. Expose `dir` to this sandbox alone
+/// (the first connection identifies it; traverse permission suffices).
 #[derive(Debug)]
 pub struct SocketDial {
     pub dir: PathBuf,
 }
 
-/// Where a sandbox's `sandboxd` dials the gateway on a private network: `gateway`, which every
-/// sandbox of the run there dials (`carrier::attested::Listener`).
-///
-/// The gateway listens before the create, and `sandboxd` dials once as it starts, `gateway` its
-/// argument, with the [`Attestation`] in [`SANDBOXD_ATTESTATION`], which the provider makes on the
-/// sandbox's host. The gateway admits the first connection whose attestation, presented as it
-/// opens, and the address it comes from, the provider's check admits as this sandbox's, so the
-/// provider starts nothing else as the role's user before `sandboxd`. The session is cleartext, so
-/// `gateway` is on a private network of the run's.
+/// Private-network gateway address (`gateway`). Must be on a private network (cleartext) with no
+/// role code running before `sandboxd`.
 #[derive(Debug)]
 pub struct PrivateDial {
     pub gateway: SocketAddr,
 }
 
-/// What a sandbox whose `sandboxd` listens is given: the grant that the gateway presents as it
-/// connects.
-///
-/// `sandboxd` listens, with `--listen` and an address of the sandbox's own, and `--by` the start's
-/// deadline, `grant`'s digits in [`SANDBOXD_GRANT`], and the gateway dials it after the create,
-/// until that deadline, at the [`Endpoint`] the create gives, behind TLS that the provider ends
-/// with a Web PKI certificate for the endpoint's name. `sandboxd` admits the first peer that
-/// presents `grant` as it connects ([`Admission`]), and then says its hello. TLS keeps the grant
-/// from any but the provider.
+/// Grant for a listening `sandboxd` behind provider-terminated Web PKI TLS.
 #[derive(Debug)]
 pub struct Listening {
     pub grant: RegistrationGrant,
 }
 
-/// What a companion that the gateway reaches through its sandbox's relay is given.
-///
-/// `grant` is as a [`Listening`] sandbox's. The companion's `sandboxd` is to listen within the
-/// sandbox, and serve TLS with `identity` ([`SANDBOXD_TLS_CERTIFICATE`], [`SANDBOXD_TLS_KEY`]).
-/// The gateway dials the relay's [`Endpoint`], which the create gives, sends the companion's
-/// [`route`], and runs TLS within that connection. That TLS ends in the companion. Its one root
-/// is `identity`'s certificate, which this companion's registration alone trusts. The session
-/// follows inside it, so what carries it can neither read it nor answer for the companion.
+/// Grant and pinned TLS identity for a companion reached behind its sandbox's relay.
 #[derive(Debug)]
 pub struct Relayed {
     pub grant: RegistrationGrant,
@@ -758,50 +750,23 @@ impl fmt::Display for Endpoint {
     }
 }
 
-/// The name of a [`SocketDial`]'s socket in its directory.
 pub const SOCKET_NAME: &str = "s";
 
-/// The environment variable that holds, as its digits, the [`RegistrationGrant`] that a `sandboxd`
-/// that listens expects the gateway to present as it connects.
-///
-/// A provider that starts `sandboxd` for a [`Listening`] sets it, and `sandboxd` keeps it from
-/// every command it starts.
-// The environment, not `argv`, which every process may read through `/proc`: a process's
-// environment is open only to those that may trace it. The role's code runs as `sandboxd`'s user,
-// which may until `sandboxd` is non-dumpable, and may keep a handle opened by then, so what keeps
-// the grant from that code is that none of it runs before the session opens, which spends the
-// grant: `sandboxd` starts each command after it, and before it only the image's `nvidia-smi`, to
-// name the sandbox's GPUs, without this variable, once it is non-dumpable; and the provider starts
-// nothing else as the role's user before it (`Listening`).
+/// Hex-encoded [`RegistrationGrant`] for a listening `sandboxd`.
 pub const SANDBOXD_GRANT: &str = "SANDBOXD_GRANT";
 
-/// The environment variable that holds, as its digits, the certificate of the [`TlsIdentity`] that
-/// a companion's `sandboxd` serves its session's TLS with ([`Relayed`]).
-///
-/// A provider that starts `sandboxd` for a [`Relayed`] sets it and [`SANDBOXD_TLS_KEY`], and
-/// `sandboxd` must keep both from every command it starts.
-// Digits, as an environment variable holds no NUL byte, which DER does, and this crate reads and
-// writes them already. Two variables, so that each holds one thing, named for it.
+/// Hex-encoded DER certificate for a relayed companion's `sandboxd`.
 pub const SANDBOXD_TLS_CERTIFICATE: &str = "SANDBOXD_TLS_CERTIFICATE";
 
-/// The environment variable that holds, as its digits, the private key of the [`TlsIdentity`]
-/// whose certificate [`SANDBOXD_TLS_CERTIFICATE`] holds.
-// To be kept as `SANDBOXD_GRANT` is, for the same reason. A role's code that had the key before
-// the session opened could serve the gateway's TLS in `sandboxd`'s place, and so take the grant.
-// The session's opening spends the key as it spends the grant: the certificate opens one session.
+/// Hex-encoded PKCS #8 DER private key matching [`SANDBOXD_TLS_CERTIFICATE`].
 pub const SANDBOXD_TLS_KEY: &str = "SANDBOXD_TLS_KEY";
 
-/// The environment variable that holds, as its bytes, the [`Attestation`] that a `sandboxd`
-/// presents as it connects, where it dials its gateway at a TCP address.
-///
-/// A provider that starts `sandboxd` for a [`PrivateDial`] sets it, and `sandboxd` keeps it from
-/// every command it starts.
-// Kept as `SANDBOXD_GRANT` is, for the same reason: a role's code that ran before `sandboxd`
-// connects could present it first, from the sandbox's own address.
+/// Raw [`Attestation`] bytes for a private-network `sandboxd`.
 pub const SANDBOXD_ATTESTATION: &str = "SANDBOXD_ATTESTATION";
 
-/// The environment variables that hold what a provider gives `sandboxd` alone. `sandboxd` takes
-/// each from its environment as it starts, so no program that it runs inherits one.
+/// Environment variables consumed and cleared by `sandboxd` at startup so no child inherits them.
+// Passed via env (not argv, which is world-readable via /proc); safe because sandboxd becomes
+// non-dumpable and runs no role code before opening the session (which spends these secrets).
 pub const SANDBOXD_GIVEN: [&str; 4] = [
     SANDBOXD_ATTESTATION,
     SANDBOXD_GRANT,
@@ -809,18 +774,11 @@ pub const SANDBOXD_GIVEN: [&str; 4] = [
     SANDBOXD_TLS_KEY,
 ];
 
-/// The gateway's answer to the session's first frame, with an empty body: `{"type":"accepted"}`,
-/// or a refusal.
-///
-/// Its `Deserialize` reads a reply's `type`, and a refusal's `message`, whatever else it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-// Without `deny_unknown_fields`, so that `sandboxd` reads a refusal from a gateway of any version,
-// whose form may hold more.
+// Without `deny_unknown_fields`, so `sandboxd` reads a refusal from any gateway version.
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelloReply {
-    /// The session is open: the gateway's requests follow.
     Accepted,
-    /// The gateway refuses the session, for the reason `message` gives, and closes the connection.
     Refused { message: String },
 }
 

@@ -17,7 +17,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::{fs, thread};
 
 use expect_test::{Expect, expect};
-use gateway::{Arrival, Carried, IncomingModelRequest, Session};
+use gateway::{Arrival, IncomingModelRequest, Session};
 use route::{
     Admission, Apart, Headers, Keep, Key, MAX_DROPPED_HEADERS, Route, Upstream, UpstreamUrl,
 };
@@ -149,7 +149,7 @@ fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Ex
         (route, Upstream::new(api, &url, &Key::read(&key).unwrap()))
     };
     let entries: Vec<(Route, Upstream)> = entries.iter().map(entry).collect();
-    let (carried, connection) = connected();
+    let (carried, connection) = test_support::carried_pair();
     let requests: Vec<Request> = cases.iter().map(|(_, request)| request.clone()).collect();
     let sandbox = thread::spawn(move || fake_sandbox(connection, requests, None, None));
     let (sender, arrivals) = mpsc::channel();
@@ -250,13 +250,6 @@ fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
         Ok(Arrival::ModelRequest(incoming)) => incoming,
         arrived => panic!("a model request was to arrive, not {arrived:?}"),
     }
-}
-
-/// The two ends of an agent's connection, as a carrier gives them: the gateway's, and the
-/// sandbox's.
-fn connected() -> (Carried, UnixStream) {
-    let (gateway, sandbox) = UnixStream::pair().unwrap();
-    (Carried::from(gateway), sandbox)
 }
 
 /// Opens a session on `connection` with a hello, then sends each request in turn, waiting for its

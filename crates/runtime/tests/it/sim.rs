@@ -57,9 +57,8 @@ use schema::sandbox::op::{
 };
 use schema::sandbox::{
     Admission, Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, Launch, PROTOCOL_VERSION,
-    REGISTRATION_GRANT_BYTES, RESULT_MAX_BYTES, RegistrationGrant, RelativePath, Relayed, Root,
-    SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode, log_dir, out_dir, pumpkin_dir,
-    read_presentation,
+    RESULT_MAX_BYTES, RegistrationGrant, RelativePath, Relayed, Root, SOCKET_NAME, SocketDial,
+    ToSandbox, dir_mode, file_mode, log_dir, out_dir, pumpkin_dir, read_grant,
 };
 use schema::workflow::{Class, Offers, UsdPerHour};
 use serde_json::{Map, Value, json};
@@ -1786,10 +1785,8 @@ fn opened(
     Some(connection)
 }
 
-// Whether the peer on `connection` presents `grant`, which it then admits, as `sandboxd` does.
 fn claimed(connection: &mut Wire, grant: &RegistrationGrant) -> bool {
-    let presented = read_presentation(connection, REGISTRATION_GRANT_BYTES);
-    let ours = matches!(presented, Ok(Some(presented)) if presented == grant.bytes());
+    let ours = matches!(read_grant(connection), Ok(Some(presented)) if presented == *grant);
     ours && frame::write(connection, &Admission::Admitted, &[]).is_ok()
 }
 

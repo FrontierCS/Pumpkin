@@ -30,23 +30,15 @@ use expect_test::{Expect, expect};
 use schema::frame;
 use schema::ir::{CompanionName, Name};
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, HELLO_TIMEOUT, Listening, PROTOCOL_VERSION, PrivateDial,
-    REGISTRATION_GRANT_BYTES, RegistrationGrant, Relayed, SOCKET_NAME, SocketDial, TlsIdentity,
-    read_presentation, read_route,
+    Admission, Attestation, Endpoint, Listening, PROTOCOL_VERSION, PrivateDial, RegistrationGrant,
+    Relayed, SOCKET_NAME, SocketDial, TlsIdentity, read_grant, read_route,
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
 use test_support::{HUNG, TestDir, edge, relayed};
 
-// How long a fake waits before it presents, where a case has it come late, as over a slow link.
 const PAUSE: Duration = Duration::from_millis(30);
 
-// How long the private listener of a peer that stays silent gives it to present, which is that
-// peer's only outcome.
-const PRESENTS_WITHIN: Duration = Duration::from_millis(50);
-
-// The most presentations the listener reads at once: `crowd` holds that many silent, and `turns`
-// sends one more than that, each once the one before has been answered.
 const PRESENTING_AT_ONCE: usize = 100;
 
 // The deadline of a meeting whose peer stalls, and so the bound of each of its dials. A dial that
@@ -74,10 +66,8 @@ fn check(scenario: impl FnOnce(&Path) -> Vec<String>, expect: &Expect) {
     expect.assert_eq(&text);
 }
 
-/// What became of `meeting`, given until `left` says no time is left, and stopped once `stopped`
-/// says so: the line that the peer it met says first, or why it met none.
 fn met(
-    meeting: Box<dyn Pending>,
+    meeting: Pending,
     left: impl Fn() -> Option<Duration>,
     stopped: impl Fn() -> bool,
 ) -> String {
@@ -91,14 +81,11 @@ fn met(
     }
 }
 
-/// [`met`] by `deadline`, with nothing to stop it.
-fn met_by(meeting: Box<dyn Pending>, deadline: Deadline) -> String {
+fn met_by(meeting: Pending, deadline: Deadline) -> String {
     met(meeting, move || deadline.remaining(), || false)
 }
 
-/// [`met`] with a deadline that passes once the first dial has failed: the time left is asked once
-/// before each dial, and once in each wait to dial again.
-fn met_once(meeting: Box<dyn Pending>) -> String {
+fn met_once(meeting: Pending) -> String {
     let asked = Cell::new(0);
     met(
         meeting,
@@ -110,9 +97,7 @@ fn met_once(meeting: Box<dyn Pending>) -> String {
     )
 }
 
-/// The first line that `carried`'s peer says, read within `HUNG`.
 fn said(carried: &Carried) -> String {
-    carried.set_nonblocking(false).unwrap();
     let mut line = String::new();
     BufReader::new(carried).read_line(&mut line).unwrap();
     line.trim_end().to_owned()
@@ -171,10 +156,10 @@ fn sockets() {
     );
 }
 
-fn listen(presents_within: Duration) -> (Listener, SocketAddr) {
+fn listen() -> (Listener, SocketAddr) {
     let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let address = GatewayAddress::try_from(loopback).unwrap();
-    let listener = Listener::bind(&address, presents_within).unwrap();
+    let listener = Listener::bind(&address).unwrap();
     let (PrivateDial { gateway }, _) = listener.issue(hung());
     (listener, gateway)
 }
@@ -215,11 +200,7 @@ fn issue(listener: &Listener, address: SocketAddr, by: Deadline) -> Unattested {
 
 /// The meeting whose check admits `attestation` from `from` alone, and says which it refuses for:
 /// another attestation, or another address.
-fn admitting(
-    unattested: Unattested,
-    attestation: &'static str,
-    from: Ipv4Addr,
-) -> Box<dyn Pending> {
+fn admitting(unattested: Unattested, attestation: &'static str, from: Ipv4Addr) -> Pending {
     unattested.admitting(move |presented, peer| {
         if presented.bytes() != attestation.as_bytes() {
             return Err("it attests another sandbox".to_owned());
@@ -232,11 +213,7 @@ fn admitting(
 }
 
 /// A meeting whose check admits `attestation` from the loopback, where each fake comes from.
-fn admitted(
-    listener: &Listener,
-    address: SocketAddr,
-    attestation: &'static str,
-) -> Box<dyn Pending> {
+fn admitted(listener: &Listener, address: SocketAddr, attestation: &'static str) -> Pending {
     admitting(
         issue(listener, address, hung()),
         attestation,
@@ -460,7 +437,7 @@ fn dialed(listener: &Listener, address: SocketAddr) -> Vec<String> {
 }
 
 fn crowd() -> String {
-    let (_listener, address) = listen(HELLO_TIMEOUT);
+    let (_listener, address) = listen();
     let silent: Vec<TcpStream> = (0..PRESENTING_AT_ONCE).map(|_| dial(address)).collect();
     let heard = answered(&mut dial(address));
     drop(silent);
@@ -468,7 +445,7 @@ fn crowd() -> String {
 }
 
 fn turns() -> String {
-    let (_listener, address) = listen(HELLO_TIMEOUT);
+    let (_listener, address) = listen();
     let empty = (json!({ "version": PROTOCOL_VERSION }), Vec::new());
     let count = PRESENTING_AT_ONCE + 1;
     let mut heard: Vec<String> = (0..count).map(|_| present(address, &empty)).collect();
@@ -510,9 +487,7 @@ fn gateway_addresses() {
 fn attested() {
     check(
         |_| {
-            let (listener, address) = listen(HELLO_TIMEOUT);
-            let (_bounded, bounded_address) = listen(PRESENTS_WITHIN);
-            let mut silent = dial(bounded_address);
+            let (listener, address) = listen();
             let waiting = admitted(&listener, address, "meanwhile");
             let waiting = thread::spawn(|| met_by(waiting, hung()));
             let mut lines = refusals(&listener, address);
@@ -520,8 +495,6 @@ fn attested() {
                 lines.extend(meeting(&listener, address));
             }
             lines.push(meanwhile(address, waiting));
-            let untold = answered(&mut silent);
-            lines.push(format!("the peer silent from the first: heard {untold}"));
             drop(listener);
             let refused = TcpStream::connect(address).map(drop).map_err(|e| e.kind());
             lines.push(format!("a dial once the listener dropped: {refused:?}"));
@@ -552,7 +525,6 @@ fn attested() {
             the sandbox's half: met I am dialed
               with an attestation that no check admits: Err("presenting the attestation to the gateway at <gateway> failed: it refused the attestation: the attestation opens no session: it attests another sandbox: expected the attestation of a sandbox whose start waits, presented once")
             the meeting waiting meanwhile: meanwhile: {"type":"admitted"}; met I am meanwhile
-            the peer silent from the first: heard none
             a dial once the listener dropped: Err(ConnectionRefused)
             one past the presentations read at once: heard none
             101 presentations, each in turn: {"message":"the attestation is 0 bytes: expected 1 to 4096","type":"refused"}"#]],
@@ -586,8 +558,7 @@ fn listening(closes_first: bool, answers: Answers) -> (u16, JoinHandle<Vec<u8>>)
             drop(listener.accept().unwrap());
         }
         let (mut stream, _) = listener.accept().unwrap();
-        let presented = read_presentation(&mut stream, REGISTRATION_GRANT_BYTES);
-        let presented = presented.unwrap().unwrap();
+        let presented = read_grant(&mut stream).unwrap().unwrap().bytes().to_vec();
         match answers {
             Answers::Admits => {
                 frame::write(&mut stream, &Admission::Admitted, &[]).unwrap();
@@ -777,12 +748,10 @@ fn companion(
                 let _ = (&stream).read(&mut [0]);
                 continue;
             }
-            let presented = read_presentation(&mut &stream, REGISTRATION_GRANT_BYTES);
-            let Ok(Some(presented)) = presented else {
+            let Ok(Some(presented)) = read_grant(&mut &stream) else {
                 continue;
             };
-            // Nothing receives it once the case has its outcome.
-            let _ = heard.send(presented);
+            let _ = heard.send(presented.bytes().to_vec());
             frame::write(&mut &stream, &Admission::Admitted, &[]).unwrap();
             writeln!(&stream, "I am {name}").unwrap();
             let _ = (&stream).read(&mut [0]);
@@ -860,11 +829,7 @@ fn ended_unread(relay: &relayed::Relay, grant: &RegistrationGrant) -> bool {
 
 /// What became of the meeting of `unreached` at the relay behind the edge's `port`, as `meet` meets
 /// it.
-fn relay_met(
-    unreached: Unreached,
-    port: u16,
-    meet: impl FnOnce(Box<dyn Pending>) -> String,
-) -> String {
+fn relay_met(unreached: Unreached, port: u16, meet: impl FnOnce(Pending) -> String) -> String {
     meet(unreached.at(endpoint(port))).replace(&port.to_string(), "$PORT")
 }
 

@@ -14,7 +14,6 @@ schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }
 rcgen.workspace = true
-rustix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

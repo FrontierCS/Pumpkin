@@ -26,7 +26,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
@@ -40,8 +40,8 @@ use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{AbsolutePath, Argv, CompanionName, Env, EnvVar, Mode, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Admission, Endpoint, Entry, ExitStatus, FromSandbox, HELLO_TIMEOUT, HelloReply, LISTEN_PORT,
-    Launch, Listening, MAX_ATTESTATION_BYTES, PROTOCOL_VERSION, PrivateDial, RegistrationGrant,
+    Admission, Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, LISTEN_PORT, Launch,
+    Listening, MAX_ATTESTATION_BYTES, PROTOCOL_VERSION, Presented, PrivateDial, RegistrationGrant,
     RelativePath, Relayed, Root, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN, SANDBOXD_GRANT,
     SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY, SOCKET_NAME, SocketDial, ToSandbox, dir_mode,
     file_mode, read_admission, write_presentation,
@@ -132,7 +132,7 @@ impl Sandbox {
             Meeting::Tcp => {
                 let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
                 let address = GatewayAddress::try_from(loopback).unwrap();
-                let listener = Listener::bind(&address, HELLO_TIMEOUT).unwrap();
+                let listener = Listener::bind(&address).unwrap();
                 let (PrivateDial { gateway }, unattested) = listener.issue(Deadline::after(HUNG));
                 let meeting = unattested.admitting(|attestation, peer| {
                     let ours = attestation.bytes() == ATTESTATION.as_bytes() && peer.is_loopback();
@@ -163,7 +163,7 @@ impl Sandbox {
             Meeting::Relayed => {
                 let dialer = Dialer::new(test_support::edge::client());
                 let (relayed, unreached) = dialer.relayed(&companion()).unwrap();
-                write_presentation(&mut in_the_clear, relayed.grant.bytes()).unwrap();
+                write_presentation(&mut in_the_clear, Presented::Grant(&relayed.grant)).unwrap();
                 let address = unlistened();
                 let by = unix_seconds(3600);
                 sandboxd
@@ -187,9 +187,9 @@ impl Sandbox {
                 assert!(!hello, "a peer that speaks no TLS was to hear no hello");
             }
         }
-        let (sender, arrivals) = mpsc::channel();
-        let opened = test_support::opened(meeting_of, hung(), (None, false), sender);
-        let mut session = opened.unwrap();
+        let (mut session, arrivals) =
+            test_support::open(meeting_of, hung(), test_support::SessionOptions::default())
+                .unwrap();
         let dirs = ["in", "out", "home", "log"].map(relative);
         session
             .put(
@@ -1035,8 +1035,8 @@ fn listening() {
             16 bytes presented: closed, with no admission
             16 bytes presented: closed, with no admission
             16 bytes presented: admitted, its hello Some(Object {"version": Number(<version>)}), then served: {"message":"/nonexistent: No such file or directory (os error 2)","stream":1,"type":"failed"}
-            then, its session ended: exit status: 0: sandboxd: turned away the peer at $PEER0: it presented another registration grant: expected the sandbox's
-            sandboxd: turned away the peer at $PEER1: it presented another registration grant: expected the sandbox's
+            then, its session ended: exit status: 0: sandboxd: turned away the peer at $PEER0: reading its presentation failed: the registration grant has the wrong length: expected the sandbox's
+            sandboxd: turned away the peer at $PEER1: reading its presentation failed: the registration grant has the wrong length: expected the sandbox's
             sandboxd: turned away the peer at $PEER2: it presented another registration grant: expected the sandbox's
             sandboxd: turned away the peer at $PEER3: it presented another registration grant: expected the sandbox's
             sandboxd: turned away the peer at $PEER4: it presented another registration grant: expected the sandbox's
@@ -1200,7 +1200,12 @@ fn listening_apart(sandbox: &Sandbox) -> Vec<String> {
 fn greeted(address: SocketAddr, presented: &[u8], peers: &mut Vec<String>) -> String {
     let mut peer = dialed(address);
     peers.push(peer.local_addr().unwrap().to_string());
-    write_presentation(&mut peer, presented).unwrap();
+    frame::write(
+        &mut peer,
+        &json!({ "version": PROTOCOL_VERSION }),
+        presented,
+    )
+    .unwrap();
     let closed = |error: &io::Error| error.kind() == io::ErrorKind::ConnectionReset;
     let presented = format!("{} bytes presented", presented.len());
     match read_admission(&mut peer) {
@@ -1735,9 +1740,12 @@ fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
 fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     let port = test_support::edge::front(at);
     let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
-    let (sender, arrivals) = mpsc::channel();
-    let opened = test_support::opened(unreached.at(endpoint), hung(), (None, false), sender);
-    (opened.unwrap(), arrivals)
+    test_support::open(
+        unreached.at(endpoint),
+        hung(),
+        test_support::SessionOptions::default(),
+    )
+    .unwrap()
 }
 
 /// Loopback containers for the relay test, with a shared `/etc/hosts` and per-container logs.

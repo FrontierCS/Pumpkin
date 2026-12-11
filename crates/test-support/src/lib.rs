@@ -8,15 +8,18 @@
 )]
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use std::{fs, io};
 
-use carrier::{Pending, Wait};
+use carrier::socket::Sockets;
+use carrier::{Carried, Pending, Wait};
 use gateway::{Arrival, Session};
-use schema::sandbox::{OpPayloadLimit, command_stdout, log_dir};
+use schema::ir::Name;
+use schema::sandbox::{OpPayloadLimit, SOCKET_NAME, command_stdout, log_dir};
 use serde_json::Value;
 use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
@@ -58,17 +61,18 @@ pub fn hung() -> Duration {
     Machine.now() + HUNG
 }
 
-/// Meets the container of `meeting` and opens its session, by `by`, as the runtime does.
-///
-/// `by` is a time on [`Machine`], and nothing stops either. The session takes ops and model
-/// requests as `takes` says, and sends its arrivals to `arrivals`.
-pub fn opened(
-    meeting: Box<dyn Pending>,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SessionOptions {
+    pub ops: Option<OpPayloadLimit>,
+    pub models: bool,
+}
+
+/// Connects `meeting` and opens its session on [`Machine`] with no cancellation.
+pub fn open(
+    meeting: Pending,
     by: Duration,
-    takes: (Option<OpPayloadLimit>, bool),
-    arrivals: Sender<Arrival>,
-) -> io::Result<Session<Machine>> {
-    let (ops, models) = takes;
+    options: SessionOptions,
+) -> io::Result<(Session<Machine>, Receiver<Arrival>)> {
     let left = || stdx::time::left(&Machine, by);
     let unstopped = || false;
     let wait = Wait {
@@ -76,15 +80,39 @@ pub fn opened(
         stopped: &unstopped,
     };
     let carried = meeting.connect(wait)?;
-    Session::open(
+    let (sender, arrivals) = mpsc::channel();
+    let session = Session::open(
         carried,
         (&Machine, by),
-        ops,
-        models,
-        arrivals,
+        options.ops,
+        options.models,
+        sender,
         |a| a,
         || false,
-    )
+    )?;
+    Ok((session, arrivals))
+}
+
+/// Returns a connected gateway [`Carried`] and peer [`UnixStream`].
+pub fn carried_pair() -> (Carried, UnixStream) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = test_dir::checkout_root().join(format!("p-{}-{seq}", std::process::id()));
+    let sockets = Sockets::create(dir).unwrap();
+    let name = Name::try_from("peer".to_owned()).unwrap();
+    let (dial, pending) = sockets.issue(&name).unwrap();
+    let peer = UnixStream::connect(dial.dir.join(SOCKET_NAME)).unwrap();
+    let left = || Some(HUNG);
+    let unstopped = || false;
+    let carried = pending
+        .connect(Wait {
+            left: &left,
+            stopped: &unstopped,
+        })
+        .unwrap();
+    (carried, peer)
 }
 
 /// The files and empty directories below `dir`, by their paths from it, sorted, each executable

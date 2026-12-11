@@ -1,45 +1,22 @@
-//! What carries a session between the gateway and one container's `sandboxd`: a connection that a
-//! carrier binds to that container, both ways, before the session opens
-//! ([the protocol](schema::sandbox)).
-//!
-//! Each module is one carrier, with the gateway's half and the sandbox's half. The gateway's half
-//! issues what the container is given, before its create, with a [`Pending`] that waits for the
-//! container once it is created and hands the gateway its [`Carried`]. The sandbox's half hands
-//! `sandboxd` its own.
-//!
-//! - [`socket`]: the container dials a Unix socket of its own on the gateway's host, which
-//!   identifies it.
-//! - [`attested`]: the container dials an address on a private network that several share, and
-//!   presents an attestation that its provider checks.
-//! - [`tunnel`]: the gateway dials the container through its platform's TLS tunnel, and presents a
-//!   registration grant. It reaches a companion through its sandbox's relay.
-//!
-//! What the session says knows no carrier, and nor does the gateway.
+//! Carriers that bind a connection to one container before the session opens.
 
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use std::{fmt, thread};
 
-use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use stdx::Deadline;
 
 pub mod attested;
 pub mod socket;
 pub mod tunnel;
 
-// How long a wait sleeps between looks at its stop, its deadline and what it waits for.
 const POLL: Duration = Duration::from_millis(10);
 
-/// The end of a connection that a carrier has bound to one container: a connected stream socket.
-///
-/// It is read and written through shared references, as `UnixStream` is, so that a session's
-/// reader thread reads beside its writers. Where TLS carries it, its socket is the
-/// [`tls::Stream`]'s, so a read that would give its end fails instead once the TLS connection has
-/// ended uncleanly, saying why.
+/// A connection bound to one container; supports concurrent `Read` and `Write` via `&Carried`.
 #[derive(Debug)]
 pub struct Carried(Socket);
 
@@ -51,15 +28,19 @@ enum Socket {
 }
 
 impl Carried {
-    pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self(match &self.0 {
-            Socket::Unix(stream) => Socket::Unix(stream.try_clone()?),
-            Socket::Tcp(stream) => Socket::Tcp(stream.try_clone()?),
-            Socket::Tls(stream) => Socket::Tls(stream.try_clone()?),
-        }))
+    pub(crate) fn unix(stream: UnixStream) -> Self {
+        Self(Socket::Unix(stream))
     }
 
-    /// Ends the connection both ways, for every clone, and so what carries it.
+    pub(crate) fn tcp(stream: TcpStream) -> Self {
+        Self(Socket::Tcp(stream))
+    }
+
+    pub(crate) fn tls(stream: tls::Stream) -> Self {
+        Self(Socket::Tls(stream))
+    }
+
+    /// Ends the connection both ways.
     pub fn shutdown(&self) -> io::Result<()> {
         match &self.0 {
             Socket::Unix(stream) => stream.shutdown(Shutdown::Both),
@@ -68,42 +49,66 @@ impl Carried {
         }
     }
 
-    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.set_nonblocking(nonblocking),
-            Socket::Tcp(stream) => stream.set_nonblocking(nonblocking),
-            Socket::Tls(stream) => stream.set_nonblocking(nonblocking),
+    /// Reads from the connection while `next_wait` yields a poll interval and `stopped` is false.
+    pub fn read_until<T>(
+        &self,
+        mut next_wait: impl FnMut() -> Option<Duration>,
+        mut stopped: impl FnMut() -> bool,
+        read: impl FnOnce(&mut ReadUntil<'_>) -> io::Result<T>,
+    ) -> ReadOutcome<T> {
+        let mut reader = ReadUntil {
+            carried: self,
+            next_wait: &mut next_wait,
+            stopped: &mut stopped,
+            was_stopped: false,
+        };
+        let result = read(&mut reader);
+        if reader.was_stopped {
+            ReadOutcome::Stopped
+        } else {
+            ReadOutcome::Done(result)
         }
     }
+}
 
-    // Lifts the bounds on its reads and writes that a carrier's exchange set (`stdx::net::Until`),
-    // which the session's own would otherwise keep.
-    fn unbounded(self) -> io::Result<Self> {
-        set_socket_timeout(&self, Timeout::Recv, None)?;
-        set_socket_timeout(&self, Timeout::Send, None)?;
-        Ok(self)
+/// Result of a cancellable read on a [`Carried`] connection.
+#[derive(Debug)]
+pub enum ReadOutcome<T> {
+    Done(io::Result<T>),
+    Stopped,
+}
+
+/// Reader scoped to [`Carried::read_until`] that polls for readiness without mutating the socket.
+pub struct ReadUntil<'a> {
+    carried: &'a Carried,
+    next_wait: &'a mut dyn FnMut() -> Option<Duration>,
+    stopped: &'a mut dyn FnMut() -> bool,
+    was_stopped: bool,
+}
+
+impl Read for ReadUntil<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if (self.stopped)() {
+                self.was_stopped = true;
+                // Break out of `read_exact` (which retries `Interrupted`). `Carried::read_until`
+                // translates `was_stopped` into `ReadOutcome::Stopped`.
+                return Err(io::ErrorKind::Other.into());
+            }
+            let Some(wait) = (self.next_wait)() else {
+                return Err(io::ErrorKind::TimedOut.into());
+            };
+            match stdx::net::Socket::try_read(self.carried, buf) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    stdx::net::wait_readable(self.carried, wait)?;
+                }
+                read => return read,
+            }
+        }
     }
 }
 
-impl From<UnixStream> for Carried {
-    fn from(stream: UnixStream) -> Self {
-        Self(Socket::Unix(stream))
-    }
-}
-
-impl From<TcpStream> for Carried {
-    fn from(stream: TcpStream) -> Self {
-        Self(Socket::Tcp(stream))
-    }
-}
-
-impl From<tls::Stream> for Carried {
-    fn from(stream: tls::Stream) -> Self {
-        Self(Socket::Tls(stream))
-    }
-}
-
-// Its socket, for the options of a socket, such as a bound on its reads.
 impl AsFd for Carried {
     fn as_fd(&self) -> BorrowedFd<'_> {
         match &self.0 {
@@ -176,87 +181,72 @@ impl Write for Carried {
     }
 }
 
-/// The gateway's half of one container's meeting: issued with what the container is given, before
-/// its create, and spent once the create has returned.
-///
-/// Dropping it unspent withdraws what its carrier issued for the container.
-pub trait Pending: Send {
-    /// Waits until the container's `sandboxd` is reached and the carrier admits the connection as
-    /// the container's alone, and returns it, before the session's hello.
-    ///
-    /// The wait ends at `wait`'s deadline, failing with `TimedOut`, and once its owner stops it,
-    /// failing with `Other`. What no later try would change, such as a certificate that the carrier
-    /// doesn't trust, fails it at once.
-    fn connect(self: Box<Self>, wait: Wait<'_>) -> io::Result<Carried>;
+/// The gateway's half of one container's meeting. Dropping it unspent withdraws the registration.
+#[derive(Debug)]
+pub struct Pending(PendingKind);
+
+#[derive(Debug)]
+enum PendingKind {
+    Socket(socket::SocketListener),
+    Attested(attested::Awaiting),
+    Tunnel(tunnel::Dialed),
 }
 
-/// What ends a wait: its owner's deadline, by its owner's clock, and its owner's stop.
+impl Pending {
+    pub(crate) fn socket(listener: socket::SocketListener) -> Self {
+        Self(PendingKind::Socket(listener))
+    }
+
+    pub(crate) fn attested(awaiting: attested::Awaiting) -> Self {
+        Self(PendingKind::Attested(awaiting))
+    }
+
+    pub(crate) fn tunnel(dialed: tunnel::Dialed) -> Self {
+        Self(PendingKind::Tunnel(dialed))
+    }
+
+    /// Waits until the container's `sandboxd` is reached and admitted, before the session's hello.
+    ///
+    /// Fails with `TimedOut` at `wait`'s deadline, `Other` once stopped, or immediately on a
+    /// non-retryable failure (e.g. an untrusted certificate).
+    pub fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
+        match self.0 {
+            PendingKind::Socket(listener) => listener.connect(wait),
+            PendingKind::Attested(awaiting) => awaiting.connect(wait),
+            PendingKind::Tunnel(dialed) => dialed.connect(wait),
+        }
+    }
+}
+
+/// Deadline and cancellation callbacks for a [`Pending::connect`] wait.
 #[derive(Clone, Copy)]
 pub struct Wait<'a> {
-    /// The time left until the deadline, none once it has passed.
     pub left: &'a dyn Fn() -> Option<Duration>,
-    /// Whether the owner has stopped the wait. The stop is final.
     pub stopped: &'a dyn Fn() -> bool,
 }
 
 impl Wait<'_> {
-    // The deadline by the machine's clock at the time left now.
     fn deadline(self) -> Deadline {
         Deadline::after((self.left)().unwrap_or_default())
     }
 
-    // Fails, saying what it awaited, once the owner has stopped the wait. Asked before each look,
-    // so that a stopped wait takes no connection, even one that waits already. The stop is final,
-    // so its kind is `Other`: `Interrupted` would say that a retry may succeed.
+    // Use `Other`, not `Interrupted`, because a stop is final and non-retryable.
     fn unstopped(self, awaited: impl fmt::Display, expected: &str) -> io::Result<()> {
         if (self.stopped)() {
-            return Err(io::Error::other(format!(
-                "the meeting was stopped before {awaited}: expected {expected} before the stop"
-            )));
+            return Err(stop_error(awaited, expected));
         }
         Ok(())
     }
 }
 
-// Says `line` on standard error, as `sandboxd` says what it does. A failed write is ignored: what
-// `sandboxd` prints never changes its outcome.
+fn stop_error(awaited: impl fmt::Display, expected: &str) -> io::Error {
+    io::Error::other(format!(
+        "the meeting was stopped before {awaited}: expected {expected} before the stop"
+    ))
+}
+
 fn tell(line: impl fmt::Display) {
     let _ = writeln!(io::stderr(), "{line}");
-}
-
-/// Reads from a connection made non-blocking, until `by` or the stop of `wait`'s owner, looking at
-/// each every `POLL`, so that a stop ends the read within a look.
-struct Polled<'a, R> {
-    reader: R,
-    by: Deadline,
-    wait: Wait<'a>,
-    // What the read awaits, and what was expected of the peer, for the stop's error to say.
-    awaited: &'a dyn fmt::Display,
-    expected: &'a str,
-    // Kept apart from the error returned, which a reader of a frame may wrap, so that the stop is
-    // told by where it came from, not by its kind.
-    stop: Option<io::Error>,
-}
-
-impl<R: Read> Read for Polled<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.reader.read(buf) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if let Err(stop) = self.wait.unstopped(self.awaited, self.expected) {
-                        let kind = stop.kind();
-                        self.stop = Some(stop);
-                        return Err(kind.into());
-                    }
-                    if self.by.remaining().is_none() {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    thread::sleep(POLL);
-                }
-                read => return read,
-            }
-        }
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

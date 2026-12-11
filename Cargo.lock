@@ -183,7 +183,6 @@ version = "0.0.0"
 dependencies = [
  "expect-test",
  "rcgen",
- "rustix",
  "schema",
  "serde_json",
  "stdx",

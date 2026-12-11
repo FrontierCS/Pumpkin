@@ -7,13 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 use std::{fmt, io};
 
 use schema::frame;
 use schema::sandbox::{
-    Admission, Attestation, MAX_ATTESTATION_BYTES, PrivateDial, read_admission, read_presentation,
-    write_presentation,
+    Admission, Attestation, PRESENTATION_TIMEOUT, Presented, PrivateDial, read_admission,
+    read_attestation, write_presentation,
 };
 use stdx::Deadline;
 use stdx::net::Until;
@@ -106,11 +105,8 @@ impl fmt::Debug for Check {
 }
 
 impl Listener {
-    /// Binds `address`, and gives each connection `presents_within` to present its attestation
-    /// ([`HELLO_TIMEOUT`](schema::sandbox::HELLO_TIMEOUT) is the protocol's), from when it takes
-    /// the connection. Where the port of `address` is 0, the dials issued name the port that was
-    /// bound.
-    pub fn bind(address: &GatewayAddress, presents_within: Duration) -> io::Result<Self> {
+    /// Binds `address`, giving each connection [`PRESENTATION_TIMEOUT`] to present its attestation.
+    pub fn bind(address: &GatewayAddress) -> io::Result<Self> {
         let GatewayAddress(address) = *address;
         let listener = TcpListener::bind(address).map_err(|error| {
             context(
@@ -128,7 +124,7 @@ impl Listener {
         let shared = Arc::clone(&registry);
         let listening = thread::Builder::new()
             .name("private".to_owned())
-            .spawn(move || listen(&listener, &shared, presents_within))
+            .spawn(move || listen(&listener, &shared))
             .map_err(|error| context("the private listener's thread didn't start", &error))?;
         Ok(Self {
             gateway,
@@ -194,7 +190,7 @@ impl Unattested {
     pub fn admitting(
         self,
         check: impl Fn(&Attestation, IpAddr) -> Result<(), String> + Send + 'static,
-    ) -> Box<dyn Pending> {
+    ) -> Pending {
         let Self { awaiting } = self;
         let mut registry = lock(&awaiting.registry);
         let Some(awaited) = registry.awaited.get_mut(&awaiting.number) else {
@@ -205,7 +201,7 @@ impl Unattested {
         };
         awaited.check = Some(Check(Box::new(check)));
         drop(registry);
-        Box::new(awaiting)
+        Pending::attested(awaiting)
     }
 }
 
@@ -225,12 +221,11 @@ pub fn dial(gateway: SocketAddr, attestation: &Attestation) -> Result<Carried, S
     stdx::net::set_options(&stream)
         .map_err(|error| failed("setting the options of the connection to", &error))?;
     let presenting = "presenting the attestation to the gateway at";
-    write_presentation(&mut &stream, attestation.bytes())
+    write_presentation(&mut &stream, Presented::Attestation(attestation))
         .map_err(|error| failed(presenting, &error))?;
-    // Unbuffered, as a frame is read to its end and no further, so that the hello follows it.
     let admission = read_admission(&mut &stream).map_err(|error| failed(presenting, &error));
     match admission? {
-        Some(Admission::Admitted) => Ok(Carried::from(stream)),
+        Some(Admission::Admitted) => Ok(Carried::tcp(stream)),
         Some(Admission::Refused { message }) => Err(failed(
             presenting,
             &format!("it refused the attestation: {message}"),
@@ -243,14 +238,16 @@ pub fn dial(gateway: SocketAddr, attestation: &Attestation) -> Result<Carried, S
     }
 }
 
-fn listen(listener: &TcpListener, registry: &Arc<Mutex<Registry>>, timeout: Duration) {
-    // The listener doesn't block, so that `closed` is seen.
+fn listen(listener: &TcpListener, registry: &Arc<Mutex<Registry>>) {
     while !lock(registry).closed {
         match listener.accept() {
             Ok((stream, peer)) => {
-                // As an IPv4 address, where a socket of both families gives it mapped to IPv6.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                // As an IPv4 address, where a dual-stack socket gives it IPv4-mapped.
                 let peer = peer.ip().to_canonical();
-                admit(registry, stream, peer, timeout);
+                admit(registry, stream, peer);
             }
             // None waits, or one was reset before it was taken, or the process has no file
             // descriptor to spare: each passes, and the kernel keeps the rest waiting.
@@ -259,9 +256,8 @@ fn listen(listener: &TcpListener, registry: &Arc<Mutex<Registry>>, timeout: Dura
     }
 }
 
-fn admit(registry: &Arc<Mutex<Registry>>, stream: TcpStream, peer: IpAddr, timeout: Duration) {
+fn admit(registry: &Arc<Mutex<Registry>>, stream: TcpStream, peer: IpAddr) {
     let mut locked = lock(registry);
-    // Past the bound the connection closes unread and untold: the peer may dial again.
     if locked.presenting >= MAX_PRESENTATIONS {
         return;
     }
@@ -270,37 +266,32 @@ fn admit(registry: &Arc<Mutex<Registry>>, stream: TcpStream, peer: IpAddr, timeo
     let reader = Arc::clone(registry);
     let spawned = thread::Builder::new()
         .name("presentation".to_owned())
-        .spawn(move || register(&reader, stream, peer, timeout));
-    // A thread that doesn't start drops its closure, which closes the connection.
+        .spawn(move || register(&reader, stream, peer));
     if spawned.is_err() {
         lock(registry).presenting -= 1;
     }
 }
 
-fn register(registry: &Mutex<Registry>, stream: TcpStream, peer: IpAddr, timeout: Duration) {
+fn register(registry: &Mutex<Registry>, stream: TcpStream, peer: IpAddr) {
     // Only its own timeout ends the read: no meeting waits on it until a check admits it.
     let read = stdx::net::set_options(&stream)
         .map_err(|error| context("the connection's TCP options can't be set", &error))
-        .and_then(|()| attestation(&stream, Deadline::after(timeout)));
+        .and_then(|()| attestation(&stream, Deadline::after(PRESENTATION_TIMEOUT)));
     let unadmitted = match read {
         Ok(attestation) => present(registry, &attestation, peer, stream).err(),
         Err(error) => Some((stream, error)),
     };
-    // No meeting waits on a connection that it doesn't admit, so its error goes no further. The
-    // refusal gets a time of its own, as the presentation may have waited past its own for a check.
+    // Fresh deadline for writing the refusal: `present` may have waited past the read timeout.
     if let Some((stream, error)) = unadmitted {
-        refuse(&stream, Deadline::after(timeout), &error);
+        refuse(&stream, Deadline::after(PRESENTATION_TIMEOUT), &error);
     }
-    // Freed last, so that the threads reading presentations, or refusing them, stay within bounds.
     lock(registry).presenting -= 1;
 }
 
-/// The attestation that `stream` presents, read by `by`.
 fn attestation(stream: &TcpStream, by: Deadline) -> io::Result<Attestation> {
-    let read = read_presentation(&mut Until::new(stream, by), MAX_ATTESTATION_BYTES);
+    let read = read_attestation(&mut Until::new(stream, by));
     match read {
-        Ok(Some(presented)) => Attestation::try_from(presented)
-            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason)),
+        Ok(Some(attestation)) => Ok(attestation),
         Ok(None) => Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "the sandbox closed the connection before it presented its attestation: expected it \
@@ -435,15 +426,13 @@ fn present(
 }
 
 #[derive(Debug)]
-struct Awaiting {
+pub(crate) struct Awaiting {
     registry: Arc<Mutex<Registry>>,
     number: u64,
 }
 
-impl Pending for Awaiting {
-    /// Waits for the connection whose attestation this registration's check admitted, admits it,
-    /// and returns it.
-    fn connect(self: Box<Self>, wait: Wait<'_>) -> io::Result<Carried> {
+impl Awaiting {
+    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let stream = loop {
             let awaited = "the sandbox's attestation was admitted";
             wait.unstopped(awaited, "the sandbox to present it")?;
@@ -476,7 +465,6 @@ impl Pending for Awaiting {
                 ));
             }
             drop(registry);
-            // Nothing wakes the wait on a presentation or a stop, so it looks again.
             thread::sleep(POLL);
         };
         let admitted = frame::write(
@@ -485,7 +473,7 @@ impl Pending for Awaiting {
             &[],
         );
         admitted
-            .and_then(|()| Carried::from(stream).unbounded())
+            .map(|()| Carried::tcp(stream))
             .map_err(|error| context("the sandbox's attestation can't be admitted", &error))
     }
 }

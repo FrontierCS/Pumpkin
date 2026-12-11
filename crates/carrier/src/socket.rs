@@ -2,11 +2,11 @@
 //! ([`SocketDial`]), which identifies it, so nothing is presented.
 
 use std::fs::{self, DirBuilder, File};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::{io, thread};
 
 use schema::ir::Name;
 use schema::sandbox::{SOCKET_NAME, SocketDial};
@@ -39,10 +39,7 @@ impl Sockets {
         Ok(Self { dir })
     }
 
-    /// Makes the directory and the socket of the sandbox `name`, which is new, and returns where
-    /// the sandbox dials, with its meeting. The socket takes the first connection, whoever makes
-    /// it, which identifies the sandbox, so show the directory to that sandbox alone.
-    pub fn issue(&self, name: &Name) -> io::Result<(SocketDial, Box<dyn Pending>)> {
+    pub fn issue(&self, name: &Name) -> io::Result<(SocketDial, Pending)> {
         // A name is one path component, neither `.` nor `..`, so each sandbox's directory is
         // directly within this one: none is outside it, and none holds another's.
         let dir = self.dir.join(name.as_str());
@@ -56,7 +53,7 @@ impl Sockets {
             context(what, &error)
         })?;
         let listener = SocketListener::bind(&dir)?;
-        Ok((SocketDial { dir }, Box::new(listener)))
+        Ok((SocketDial { dir }, Pending::socket(listener)))
     }
 }
 
@@ -68,14 +65,12 @@ impl Drop for Sockets {
     }
 }
 
-/// Dials the socket at `path`, once, as the sandbox's `sandboxd` starts: the gateway listens there
-/// from before the sandbox's create.
 pub fn dial(path: &Path) -> io::Result<Carried> {
-    UnixStream::connect(path).map(Carried::from)
+    UnixStream::connect(path).map(Carried::unix)
 }
 
 #[derive(Debug)]
-struct SocketListener {
+pub(crate) struct SocketListener {
     listener: UnixListener,
     path: PathBuf,
 }
@@ -100,10 +95,8 @@ impl SocketListener {
         })?;
         Ok(Self { listener, path })
     }
-}
 
-impl Pending for SocketListener {
-    fn connect(self: Box<Self>, wait: Wait<'_>) -> io::Result<Carried> {
+    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let path = self.path.display();
         self.listener
             .set_nonblocking(true)
@@ -113,8 +106,9 @@ impl Pending for SocketListener {
             wait.unstopped(awaited, "its sandbox to connect")?;
             match self.listener.accept() {
                 Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if (wait.left)().is_none() {
+                    let Some(left) = (wait.left)() else {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
                             format!(
@@ -122,8 +116,13 @@ impl Pending for SocketListener {
                                  sandbox to connect while the deadline lasts"
                             ),
                         ));
-                    }
-                    thread::sleep(POLL);
+                    };
+                    stdx::net::wait_readable(&self.listener, left.min(POLL)).map_err(|error| {
+                        context(
+                            format_args!("waiting for a connection to {path} failed"),
+                            &error,
+                        )
+                    })?;
                 }
                 Err(error) => {
                     let what = format_args!("a connection to {path} can't be accepted");
@@ -131,10 +130,9 @@ impl Pending for SocketListener {
                 }
             }
         };
-        // The socket goes at once, so that no second connection waits on it while the session
-        // opens.
+        // Unlink before returning so no second connection queues on the path.
         drop(self);
-        Ok(Carried::from(stream))
+        Ok(Carried::unix(stream))
     }
 }
 

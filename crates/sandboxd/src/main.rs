@@ -37,15 +37,14 @@ use std::time::Duration;
 use carrier::Carried;
 use schema::ir::{CompanionName, User};
 use schema::sandbox::{
-    Attestation, HELLO_TIMEOUT, RegistrationGrant, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN,
+    Attestation, PRESENTATION_TIMEOUT, RegistrationGrant, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN,
     SANDBOXD_GRANT, SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY, TlsIdentity, pumpkin_dir,
 };
 use stdx::{Context, Deadline};
 
-/// How long past its start's deadline a `sandboxd` that listens waits for the gateway (`--by`):
-/// four times the most a presentation takes, which leaves a clock that runs ahead of the host's by
-/// up to three times that no start that the gateway would complete.
-const UNCLAIMED_SLACK: Duration = HELLO_TIMEOUT.saturating_mul(4);
+// Grace period past --by so host/sandbox clock skew does not exit a sandbox the gateway still
+// tries to claim.
+const UNCLAIMED_SLACK: Duration = PRESENTATION_TIMEOUT.saturating_mul(4);
 
 mod commands;
 mod ctl;

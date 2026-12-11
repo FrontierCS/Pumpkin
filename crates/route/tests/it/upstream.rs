@@ -26,8 +26,8 @@ use super::kept::{
 };
 use super::read::CHAT_CUSTOM;
 use super::{
-    Request, chat, connected, fake_sandbox, generate_content, listed, messages, models,
-    next_model_request, post, shown_received,
+    Request, chat, fake_sandbox, generate_content, listed, messages, models, next_model_request,
+    post, shown_received,
 };
 
 const KEY: &str = "sk-test-0123\n";
@@ -266,7 +266,7 @@ fn exchanged(cases: &[Case]) -> String {
     let (parts, heard_part) = mpsc::channel();
     let (holds, held) = mpsc::channel();
     let stand_in = thread::spawn(move || serve(&stand_in, answers, &heard_part, &holds));
-    let (carried, connection) = connected();
+    let (carried, connection) = test_support::carried_pair();
     let mut requests = Vec::new();
     let mut hangs_up = None;
     for case in &forwarded {

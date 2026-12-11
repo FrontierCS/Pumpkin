@@ -47,14 +47,12 @@ pub(super) enum Meets<'p> {
 }
 
 impl Meets<'_> {
-    /// Issues what the new sandbox dials, creates it with `main` alone, and returns its meeting,
-    /// which awaits it by `by`.
     pub(super) fn create(
         self,
         sockets: &Sockets,
         create: &Create,
         by: Deadline,
-    ) -> Result<(Created, Box<dyn Pending>), String> {
+    ) -> Result<(Created, Pending), String> {
         let issued = |error: io::Error| error.to_string();
         match self {
             Self::Sockets(creator) => {
@@ -91,11 +89,9 @@ pub(super) struct WithCompanions<'p> {
     companions: Vec<((CompanionId, &'p Companion), ImageRef)>,
 }
 
-/// The meetings of a new sandbox's containers, one for each.
 pub(super) struct Registrations {
-    pub(super) main: Box<dyn Pending>,
-    /// Each companion's, by its id and its name, in the order that its runner declares them.
-    pub(super) companions: Vec<(CompanionId, CompanionName, Box<dyn Pending>)>,
+    pub(super) main: Pending,
+    pub(super) companions: Vec<(CompanionId, CompanionName, Pending)>,
 }
 
 impl WithCompanions<'_> {
@@ -346,13 +342,10 @@ impl<H: Host> Sandboxes<'_, H> {
         }
     }
 
-    /// Meets `main` of `sandbox`, the sandbox `id` of `provider`, by `meeting`, and sets its
-    /// session up, as [`meet`](Self::meet) says. Tells the log as `main` meets, if the sandbox
-    /// holds it `alone`.
     fn meet_main<T: Send + 'static>(
         &self,
         (sandbox, id, provider, alone): (&Name, &SandboxId, &dyn Provider, bool),
-        meeting: Box<dyn Pending>,
+        meeting: Pending,
         (clock, by): (&H::Clock, Duration),
         opens: Opens<T, impl Fn(Arrival) -> T + Send + 'static>,
         (looks, stop): (&Looks<'_, H::Clock>, &AtomicBool),
@@ -477,11 +470,8 @@ fn of<T>(
     move |arrival| wrap(container, arrival)
 }
 
-/// Waits for a container to meet the gateway by `meeting` by `by`, a time on `clock`, opens its
-/// session, and returns it with when it opened. The wait ends as [`stopped`] says, and once `ended`
-/// says so. Its error comes with whether `stopped` ended it.
 fn accepted<C: Clock + Send + Sync + 'static, T: Send + 'static>(
-    meeting: Box<dyn Pending>,
+    meeting: Pending,
     (clock, by): (&C, Duration),
     (ops, model, arrivals, wrap): Opens<T, impl Fn(Arrival) -> T + Send + 'static>,
     (stop, ended): (&AtomicBool, impl Fn() -> bool),

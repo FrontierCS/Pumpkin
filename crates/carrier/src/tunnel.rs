@@ -18,13 +18,13 @@ pub use relay::relay;
 use relayed::Within;
 use schema::frame;
 use schema::sandbox::{
-    Admission, Endpoint, HELLO_TIMEOUT, Listening, REGISTRATION_GRANT_BYTES, RegistrationGrant,
-    read_admission, read_presentation, write_presentation,
+    Admission, Endpoint, Listening, PRESENTATION_TIMEOUT, Presented, REGISTRATION_GRANT_BYTES,
+    RegistrationGrant, read_admission, read_grant, write_presentation,
 };
 use stdx::Deadline;
 use stdx::net::Until;
 
-use crate::{Carried, POLL, Pending, Polled, Wait, context, tell};
+use crate::{Carried, POLL, Pending, ReadOutcome, Wait, context, stop_error, tell};
 
 mod relay;
 mod relayed;
@@ -40,11 +40,6 @@ const REDIAL_FIRST: Duration = Duration::from_secs(1);
 
 // Shorter than gRPC's 120 s, as a start's window is minutes, of which a wait spends little.
 const REDIAL_MOST: Duration = Duration::from_secs(15);
-
-// A `sandboxd` that listens doesn't block on its listener, so that its deadline is checked between
-// polls. A twentieth of a second is a delay that the gateway's dial, taking a round trip or more,
-// hardly notices.
-const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
 const UNCLAIMED: &str = "no gateway claimed the sandbox by its start's deadline, and the slack \
                          after it: expected the gateway to dial while the start lasts, past which \
@@ -98,15 +93,13 @@ pub struct Unreached {
 }
 
 impl Unreached {
-    /// The meeting at the endpoint where the sandbox listens. For a companion, that is the endpoint
-    /// of its sandbox's relay.
-    pub fn at(self, endpoint: Endpoint) -> Box<dyn Pending> {
+    pub fn at(self, endpoint: Endpoint) -> Pending {
         let Self {
             client,
             grant,
             within,
         } = self;
-        Box::new(Dialed {
+        Pending::tunnel(Dialed {
             client,
             grant,
             endpoint,
@@ -116,16 +109,15 @@ impl Unreached {
 }
 
 #[derive(Debug)]
-struct Dialed {
+pub(crate) struct Dialed {
     client: tls::Client,
     grant: RegistrationGrant,
     endpoint: Endpoint,
-    // For a companion, what reaches it within a connection to `endpoint`, its sandbox's relay.
     within: Option<Within>,
 }
 
-impl Pending for Dialed {
-    fn connect(self: Box<Self>, wait: Wait<'_>) -> io::Result<Carried> {
+impl Dialed {
+    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
         let dialed = self.dialed();
         let late = |failed: &dyn std::fmt::Display| {
             io::Error::new(
@@ -146,15 +138,12 @@ impl Pending for Dialed {
                     None => late(&"it passed before the first dial"),
                 });
             };
-            // A dial gets the hello timeout at most, so that one that hangs leaves time for
-            // another.
-            match self.dial(Deadline::after(left.min(HELLO_TIMEOUT)), wait) {
+            // Cap each dial attempt so one that hangs leaves time for a retry.
+            match self.dial(Deadline::after(left.min(PRESENTATION_TIMEOUT)), wait) {
                 Ok(carried) => return Ok(carried),
                 Err(DialError::Again(error)) => failed = Some(error),
                 Err(DialError::Never(error)) => return Err(error),
             }
-            // Waited out in looks, so that a stop is heeded within one, and none outlasts the
-            // deadline.
             let until = Deadline::after(redial);
             while until.remaining().is_some() && (wait.left)().is_some() {
                 wait.unstopped(self.awaited(), LISTENING)?;
@@ -163,9 +152,7 @@ impl Pending for Dialed {
             redial = (redial * 2).min(REDIAL_MOST);
         }
     }
-}
 
-impl Dialed {
     // What the gateway dials, as a message names it.
     fn dialed(&self) -> String {
         match &self.within {
@@ -180,7 +167,7 @@ impl Dialed {
 
     fn dial(&self, by: Deadline, wait: Wait<'_>) -> Result<Carried, DialError> {
         let endpoint = &self.endpoint;
-        let stream = self.connect(by, wait)?;
+        let stream = self.connect_tcp(by, wait)?;
         wait.unstopped(self.awaited(), LISTENING)
             .map_err(DialError::Never)?;
         let secured = match self.client.connect(stream, endpoint.host(), by) {
@@ -204,44 +191,35 @@ impl Dialed {
                 within.connect(secured, endpoint, by)?
             }
         };
-        let carried = Carried::from(secured);
+        let carried = Carried::tls(secured);
         self.claim(&carried, by, wait)?;
-        carried.unbounded().map_err(|error| {
-            DialError::Never(context("the connection's bounds can't be lifted", &error))
-        })
+        Ok(carried)
     }
 
-    // Presents the grant on `carried`, by `by`, and returns once `sandboxd` admits it. The wait for
-    // the admission ends once `wait`'s owner stops it.
     fn claim(&self, carried: &Carried, by: Deadline, wait: Wait<'_>) -> Result<(), DialError> {
         let dialed = self.dialed();
-        let presented = write_presentation(&mut Until::new(carried, by), self.grant.bytes());
+        let presented =
+            write_presentation(&mut Until::new(carried, by), Presented::Grant(&self.grant));
         presented.map_err(|error| {
             DialError::Again(context(
                 format_args!("presenting the grant to {dialed} failed"),
                 &error,
             ))
         })?;
-        let blocking = |nonblocking| {
-            carried.set_nonblocking(nonblocking).map_err(|error| {
-                DialError::Never(context("the connection's blocking can't be set", &error))
-            })
+        let admission = match carried.read_until(
+            || {
+                by.remaining()
+                    .zip((wait.left)())
+                    .map(|(a, b)| a.min(b).min(POLL))
+            },
+            wait.stopped,
+            |reader| read_admission(reader),
+        ) {
+            ReadOutcome::Stopped => {
+                return Err(DialError::Never(stop_error(self.awaited(), LISTENING)));
+            }
+            ReadOutcome::Done(admission) => admission,
         };
-        blocking(true)?;
-        let awaited = self.awaited();
-        let mut polled = Polled {
-            reader: carried,
-            by,
-            wait,
-            awaited: &awaited,
-            expected: LISTENING,
-            stop: None,
-        };
-        let admission = read_admission(&mut polled);
-        if let Some(stop) = polled.stop {
-            return Err(DialError::Never(stop));
-        }
-        blocking(false)?;
         match admission {
             Ok(Some(Admission::Admitted)) => Ok(()),
             // A `sandboxd` admits its grant, or closes the connection, telling the peer nothing.
@@ -272,7 +250,7 @@ impl Dialed {
         }
     }
 
-    fn connect(&self, by: Deadline, wait: Wait<'_>) -> Result<TcpStream, DialError> {
+    fn connect_tcp(&self, by: Deadline, wait: Wait<'_>) -> Result<TcpStream, DialError> {
         let endpoint = &self.endpoint;
         let dialing = format_args!("dialing {endpoint} failed");
         // The resolver's own timeouts and attempts (`resolv.conf(5)`) bound the lookup.
@@ -343,14 +321,27 @@ pub fn listen(
         .map_err(|error| format!("making the listener wait in turns failed: {error}"))?;
     let mut told = 0;
     loop {
-        // A peer that the kernel resets before it is taken costs one turn, as any other refusal.
+        if by.remaining().is_none() {
+            return Err(UNCLAIMED.to_owned());
+        }
         let (stream, peer) = match listener.accept() {
             Ok(taken) => taken,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if by.remaining().is_none() {
+                let Some(left) = by.remaining() else {
                     return Err(UNCLAIMED.to_owned());
-                }
-                thread::sleep(ACCEPT_POLL);
+                };
+                stdx::net::wait_readable(listener, left)
+                    .map_err(|error| format!("waiting for a connection failed: {error}"))?;
+                continue;
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                ) =>
+            {
                 continue;
             }
             Err(error) => return Err(format!("taking a connection failed: {error}")),
@@ -375,8 +366,6 @@ pub fn listen(
     }
 }
 
-/// `stream`, under `server`'s TLS if any, once its peer has presented `grant`, which it admits.
-/// All of it is done within `HELLO_TIMEOUT` and by `by`.
 fn admitted(
     stream: TcpStream,
     (grant, server): (&RegistrationGrant, Option<&tls::Server>),
@@ -386,25 +375,22 @@ fn admitted(
         .map_err(|error| format!("making the connection block failed: {error}"))?;
     stdx::net::set_options(&stream)
         .map_err(|error| format!("setting the connection's options failed: {error}"))?;
-    // No later than `by`, past which no gateway claims the sandbox.
     let left = by.remaining().unwrap_or_default();
-    let until = Deadline::after(left.min(HELLO_TIMEOUT));
+    let until = Deadline::after(left.min(PRESENTATION_TIMEOUT));
     let carried = match server {
-        None => Carried::from(stream),
-        // Nothing is read before the handshake is done, so no grant comes in the clear.
-        Some(server) => Carried::from(
+        None => Carried::tcp(stream),
+        Some(server) => Carried::tls(
             server
                 .accept(stream, until)
                 .map_err(|error| error.to_string())?,
         ),
     };
     let mut bounded = Until::new(&carried, until);
-    let presented = read_presentation(&mut bounded, REGISTRATION_GRANT_BYTES);
-    let presented = presented.map_err(|error| match error.kind() {
+    let presented = read_grant(&mut bounded).map_err(|error| match error.kind() {
         io::ErrorKind::TimedOut => format!(
             "it presented nothing within {} s, or by the sandbox's deadline if sooner: expected \
              the gateway, which presents the sandbox's grant as it connects",
-            HELLO_TIMEOUT.as_secs()
+            PRESENTATION_TIMEOUT.as_secs()
         ),
         _ => format!("reading its presentation failed: {error}"),
     })?;
@@ -414,13 +400,10 @@ fn admitted(
                 .to_owned(),
         );
     };
-    // A presentation of another length is no grant's, and so not the sandbox's.
-    let presented = <[u8; REGISTRATION_GRANT_BYTES]>::try_from(presented.as_slice());
-    if !presented.is_ok_and(|bytes| RegistrationGrant::from(bytes) == *grant) {
+    if presented != *grant {
         return Err("it presented another registration grant: expected the sandbox's".to_owned());
     }
     frame::write(&mut bounded, &Admission::Admitted, &[])
         .map_err(|error| format!("admitting its grant failed: {error}"))?;
-    (carried.unbounded())
-        .map_err(|error| format!("lifting the bounds on the connection failed: {error}"))
+    Ok(carried)
 }

@@ -48,7 +48,7 @@ Only the core authorizes ops, so every grant is checked in one place. `ops.rs` l
 
 ### `crates/gateway`, `crates/carrier`, `crates/tls`, `crates/sandboxd`
 
-A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, `tls`, and `carrier`, so they agree on the protocol and on how each carrier meets, and nothing else.
+A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, and `carrier` (which wraps `tls`), so they agree on the protocol and on how each carrier meets, and nothing else.
 
 A carrier binds a connection to one sandbox before its session opens. Each module of `carrier` holds both ends of one carrier, so a change to how sandboxes meet the gateway stays in one place. The gateway takes the connection a carrier gives and knows no carrier or provider, so every provider's sandboxes get the same sessions.
 

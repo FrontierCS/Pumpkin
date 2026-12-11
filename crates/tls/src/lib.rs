@@ -94,8 +94,6 @@ impl Client {
     /// then fail as on a connection cut short.
     pub fn connect_within(&self, outer: Stream, name: &str, by: Deadline) -> io::Result<Stream> {
         let Stream { socket, ended: _ } = outer;
-        // Whatever its holder set, as the handshake's reads and writes wait until `by`.
-        socket.set_nonblocking(false)?;
         self.carried(Wire::Within(socket), name, by)
     }
 
@@ -204,13 +202,8 @@ impl Stream {
     pub fn shutdown(&self) -> io::Result<()> {
         self.socket.shutdown(Shutdown::Both)
     }
-
-    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        self.socket.set_nonblocking(nonblocking)
-    }
 }
 
-// Its socket, for the options of a socket, such as a bound on its reads.
 impl AsFd for Stream {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.socket.as_fd()

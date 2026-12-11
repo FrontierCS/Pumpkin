@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -104,25 +104,29 @@ impl Fixture {
     fn start_created(
         create: &Create,
         dial: SocketDial,
-        meeting: Box<dyn Pending>,
+        meeting: Pending,
         ops: Option<OpPayloadLimit>,
         model: bool,
     ) -> Result<Started, String> {
         let run = &create.run;
         let by = startup();
         let Created { id, phases: _ } = provider().create(create, dial)?;
-        let (sender, arrivals) = mpsc::channel();
-        let accepted = test_support::opened(meeting, by, (ops, model), sender);
-        let set_up = accepted
-            .map_err(|error| error.to_string())
-            .and_then(|mut session| {
-                session
-                    .set_up(by)
-                    .context(format_args!("sandbox {}", id.as_str()))?;
-                Ok(session)
-            });
+        let accepted = test_support::open(
+            meeting,
+            by,
+            test_support::SessionOptions { ops, models: model },
+        );
+        let set_up =
+            accepted
+                .map_err(|error| error.to_string())
+                .and_then(|(mut session, arrivals)| {
+                    session
+                        .set_up(by)
+                        .context(format_args!("sandbox {}", id.as_str()))?;
+                    Ok((session, arrivals))
+                });
         match set_up {
-            Ok(session) => Ok(Started {
+            Ok((session, arrivals)) => Ok(Started {
                 id,
                 session,
                 arrivals,
@@ -146,7 +150,7 @@ impl Fixture {
         image: &Image,
         ops: bool,
         model: bool,
-    ) -> Result<(Create, SocketDial, Box<dyn Pending>), String> {
+    ) -> Result<(Create, SocketDial, Pending), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
         let (dial, meeting) = self.sockets.issue(&name).unwrap();
         let image = provider()
@@ -1006,8 +1010,7 @@ fn refused_calls() {
             // that session is opened beside the owner's loop.
             let (status, arrived) = thread::scope(|scope| {
                 let second = scope.spawn(move || {
-                    let (arrivals, _) = mpsc::channel();
-                    test_support::opened(second, hung(), (None, false), arrivals)
+                    test_support::open(second, hung(), test_support::SessionOptions::default())
                 });
                 let served = serve(&mut sandbox, process, &[]);
                 drop(second.join().unwrap().unwrap());

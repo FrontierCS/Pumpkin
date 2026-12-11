@@ -30,36 +30,8 @@ impl TestDir {
         clippy::new_without_default,
         reason = "making one removes what the test's last run left"
     )]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "it is the scratch in the system's temporary directory that the ban leads to"
-    )]
     pub fn new() -> Self {
-        // As Cargo's tests have theirs, but at a path no longer than a `tempfile` directory's, such
-        // as `/tmp/route-XXXXXX`, so that the tests' sockets fit below it; Cargo's is in `target`,
-        // and named by the test's path.
-        // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/crates/cargo-test-support/src/paths.rs#L64-L77
-        // Each name is a hash, of 25 bits for the checkout and 30 for the test, so that two of
-        // some hundreds share one about once in a thousand.
-        let root = env::temp_dir().join(short_hash(env!("CARGO_MANIFEST_DIR"), 5));
-        // Any local user can know its name and make it first, so it must be private, as tmux's
-        // socket directory must.
-        // https://github.com/tmux/tmux/blob/a73616d781f2af13085691c741cfb0780d365328/tmux.c#L271-L288
-        if let Err(error) = DirBuilder::new().mode(0o700).create(&root)
-            && error.kind() != ErrorKind::AlreadyExists
-        {
-            panic!(
-                "the tests' directory {} can't be made: {error}",
-                root.display()
-            );
-        }
-        let metadata = fs::symlink_metadata(&root).unwrap();
-        assert!(
-            metadata.is_dir() && metadata.mode() & 0o777 == 0o700,
-            "the tests' directory {} is no directory of mode 700: expected one that its owner \
-             alone may enter",
-            root.display()
-        );
+        let root = checkout_root();
         let dir = root.join(short_hash(&test_name(), 6));
         if let Err(error) = wipe(&dir) {
             panic!(
@@ -75,6 +47,33 @@ impl TestDir {
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it is the scratch in the system's temporary directory that the ban leads to"
+)]
+pub(crate) fn checkout_root() -> PathBuf {
+    let root = env::temp_dir().join(short_hash(env!("CARGO_MANIFEST_DIR"), 5));
+    // Any local user can know its name and make it first, so it must be private, as tmux's
+    // socket directory must.
+    // https://github.com/tmux/tmux/blob/a73616d781f2af13085691c741cfb0780d365328/tmux.c#L271-L288
+    if let Err(error) = DirBuilder::new().mode(0o700).create(&root)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        panic!(
+            "the tests' directory {} can't be made: {error}",
+            root.display()
+        );
+    }
+    let metadata = fs::symlink_metadata(&root).unwrap();
+    assert!(
+        metadata.is_dir() && metadata.mode() & 0o777 == 0o700,
+        "the tests' directory {} is no directory of mode 700: expected one that its owner \
+         alone may enter",
+        root.display()
+    );
+    root
 }
 
 impl Drop for TestDir {

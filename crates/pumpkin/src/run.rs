@@ -22,7 +22,6 @@ use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
-use schema::sandbox::HELLO_TIMEOUT;
 use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
 
@@ -695,7 +694,7 @@ fn refused(error: String, again: Option<&str>) -> String {
 }
 
 fn listen(address: &GatewayAddress, config: &Path) -> Result<Listener, String> {
-    Listener::bind(address, HELLO_TIMEOUT).map_err(|error| {
+    Listener::bind(address).map_err(|error| {
         format!(
             "{}: {error}: name in `[gateway] private` an address of this machine's where no other \
              run listens",
