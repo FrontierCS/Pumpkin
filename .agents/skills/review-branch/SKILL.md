@@ -11,6 +11,8 @@ Identify the branch this change targets. For a stacked PR, use its parent branch
 
 Trace the changed behavior through a real caller. Identify a plausible regression and check whether a test would catch it. Use the [architecture guide](../../../docs/architecture.md) for affected boundaries and the [review guide](../../../docs/dev/review.md) for Pumpkin's review expectations.
 
+For any deleted variant, branch, or helper, check surviving callers and callees for newly-constant parameters, `_`-discarded tuple returns, over-wide visibility, converged siblings, and string-discriminant dispatch.
+
 Ask the [writing guide](../../../docs/dev/writing.md)'s two questions about each new comment and doc. Report each one that fails either.
 
 ## Follow-up
