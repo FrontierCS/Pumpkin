@@ -1,9 +1,3 @@
-//! What the EC2 provider decides without an instance: whether an attestation is the identity
-//! document of the instance that a create launched, from that instance's address (`identity`,
-//! which this binary compiles itself, as the crate keeps it private), the certificates of AWS's
-//! keys that it holds, and what the read of an envelope takes of its launch templates
-//! (`envelope`).
-
 #![expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"

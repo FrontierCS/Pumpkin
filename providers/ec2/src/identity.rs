@@ -1,9 +1,5 @@
-//! How the gateway knows an EC2 sandbox: by its instance's identity document, which AWS signs and
-//! the instance's metadata serves to whatever runs on the instance, so `ec2-boot` fetches it before
-//! the container starts ([`Identity`]). A connection is the sandbox's if the document it presents
-//! is signed by the region's key, names the instance that the create launched, in the envelope's
-//! account and region, and names as its private address the one the connection comes from, which
-//! no other host has. The gateway admits the first such connection alone.
+//! Verifies EC2 instance identity documents fetched by `ec2-boot` ([`Identity`]): signed by the
+//! region's AWS key, matching the launched instance/account/region and the peer IP, admitted once.
 //!
 //! It is the check of SPIRE's `aws_iid` node attestor, which trusts an instance on its first use,
 //! and of Vault's `ec2` login, where `disallow_reauthentication` holds an instance to one login
@@ -93,9 +89,6 @@ impl Documents {
         })
     }
 
-    /// The check that admits only the sandbox of instance `instance_id`: a connection whose
-    /// attestation is that instance's [`Identity`], its document signed by the key, and that comes
-    /// from the document's `privateIp`. Why it refuses one names nothing of `instance_id`'s.
     pub(crate) fn admits(self, instance_id: String) -> Admits {
         Box::new(move |attestation: &Attestation, peer: IpAddr| {
             self.is_of(attestation, &instance_id, peer)

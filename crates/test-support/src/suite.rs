@@ -231,9 +231,7 @@ fn lifecycle(
         ),
         suite.listed(),
     ];
-    // Each namesake's meeting is kept until the namesake is deleted, so that its `sandboxd`
-    // waits there to be met rather than end: to a delete, an ended sandbox that a provider has
-    // freed itself would be no sandbox, not another run's.
+    // Keep `_first` alive until delete so `sandboxd` stays running and listed by the provider.
     let (namesake, _first) = suite.namesake("lifecycle", &theirs.0, &theirs.1);
     lines.extend([
         format!(

@@ -1,10 +1,3 @@
-//! The session with the gateway: how `sandboxd` opens it on the connection that its carrier gives,
-//! and serves it once the gateway accepts its hello.
-//!
-//! A collect and a freeze, which may last, are served on threads of their own where one can
-//! start, so that the session reads on meanwhile; any other request is served before the next
-//! frame is read.
-
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -88,12 +81,8 @@ fn hello(gpus: Option<Vec<GpuModel>>) -> Hello {
     Hello { gpus: None }
 }
 
-/// Says `hello` to the gateway at the other end of `carried`, and returns once its answer accepts
-/// the session; or why not, saying what `it`, the gateway, did.
-///
-/// It waits for the answer as long as it takes: the gateway reads the hello only once the
-/// sandbox's create has returned, which may be well after `sandboxd` connected. What bounds the
-/// wait is the gateway's own deadline for the start, past which it closes the connection.
+// No read timeout: on local sockets the gateway only accepts after create returns, and closes the
+// connection at its startup deadline.
 fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
     frame::write(&mut carried, hello, &[]).context("sending the hello failed")?;
     // Unbuffered, as a frame is read to its end and no further, so that the session's reads,

@@ -153,7 +153,6 @@ impl Dialed {
         }
     }
 
-    // What the gateway dials, as a message names it.
     fn dialed(&self) -> String {
         match &self.within {
             None => format!("the sandbox at {}", self.endpoint),
@@ -186,8 +185,8 @@ impl Dialed {
             Some(within) => {
                 wait.unstopped(self.awaited(), LISTENING)
                     .map_err(DialError::Never)?;
-                // The relay reads `secured`, so nothing of the session goes there: the grant is
-                // presented, and the hello said, on the companion's own stream alone.
+                // `outer` terminates at the untrusted relay; present the grant only inside the
+                // companion's own TLS stream.
                 within.connect(secured, endpoint, by)?
             }
         };
@@ -284,8 +283,6 @@ impl Dialed {
     }
 }
 
-// `Again` where a later dial may succeed, as the sandbox may not listen yet; `Never` where it
-// can't.
 enum DialError {
     Again(io::Error),
     Never(io::Error),

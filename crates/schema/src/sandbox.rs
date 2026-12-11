@@ -220,9 +220,7 @@ pub fn model_url() -> String {
     format!("http://127.0.0.1:{MODEL_PORT}")
 }
 
-/// The version of the protocol that both ends of a session speak, which its [`Hello`] gives, and
-/// a presentation too.
-// `examples/smoke/probe.py` states it too, for the presentation that it forges.
+// Keep in sync with PROTOCOL_VERSION in examples/smoke/probe.py.
 pub const PROTOCOL_VERSION: u32 = 5;
 
 /// The most bytes the message of a [`Hello`], or of a presentation, holds, at any version
@@ -388,14 +386,7 @@ pub fn read_hello_reply(reader: &mut impl Read) -> io::Result<Option<HelloReply>
     )
 }
 
-/// The message that `sandboxd` sends first on every session; [`read_hello`] reads one.
-///
-/// Its message is `{"version":v}`, with `v` its [`PROTOCOL_VERSION`], and `"gpus":[…]` where it
-/// saw GPUs. The frame's body is empty.
-///
-/// Its `Deserialize` refuses a hello of another version for its version, whatever else it holds,
-/// then a field that this version's form lacks or a GPU's model that isn't one, and a frame that
-/// gives no version.
+/// First frame `sandboxd` sends to open a session.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(into = "HelloJson", try_from = "Value")]
 pub struct Hello {
@@ -444,11 +435,7 @@ impl TryFrom<Value> for Hello {
     }
 }
 
-/// What proves which sandbox a connection is from, where several sandboxes dial one address.
-///
-/// The sandbox presents it as the connection opens ([`write_presentation`]): bytes that the
-/// protocol leaves opaque, 1 to [`MAX_ATTESTATION_BYTES`] of them, which the sandbox's provider
-/// makes and checks. It may name the sandbox's host, so its `Debug` shows none of its bytes.
+/// Opaque sandbox attestation (1..=[`MAX_ATTESTATION_BYTES`] bytes). Redacted in `Debug`.
 #[derive(Clone)]
 pub struct Attestation(Vec<u8>);
 
@@ -483,14 +470,9 @@ impl fmt::Debug for Attestation {
     }
 }
 
-/// A registration grant: the secret by which the gateway that dials a sandbox's `sandboxd` tells
-/// it that it is the gateway ([`Listening`]).
+/// [`REGISTRATION_GRANT_BYTES`]-byte secret authenticating the gateway to a listening `sandboxd`.
 ///
-/// The gateway issues each, of random bytes, for one sandbox's start, and presents its bytes as
-/// each connection that it dials there opens ([`write_presentation`]). It is
-/// [`REGISTRATION_GRANT_BYTES`] bytes, written as twice as many lowercase hexadecimal digits. Its
-/// `==` takes the same time whichever of its bytes differ. Its `Debug` shows none of them, it has
-/// no `Display`, and the error that refuses digits quotes none.
+/// Uses constant-time `==`, redacted `Debug`, no `Display`, and never quotes input on parse error.
 #[derive(Clone)]
 pub struct RegistrationGrant([u8; REGISTRATION_GRANT_BYTES]);
 

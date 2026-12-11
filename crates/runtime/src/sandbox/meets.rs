@@ -1,8 +1,4 @@
 //! How a new sandbox meets the gateway, as its provider's [`Meeting`](provider::Meeting) says.
-//!
-//! A sandbox's create is given what each of its containers meets the gateway by, and leaves a
-//! meeting for each ([`Registrations`]). The start then meets every container at once
-//! ([`Sandboxes::meet`]). `main` meets on the thread that starts the sandbox.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -95,9 +91,7 @@ pub(super) struct Registrations {
 }
 
 impl WithCompanions<'_> {
-    /// Issues what each container of the new sandbox is given, and creates it with the
-    /// companions. Returns the meetings of its containers, or why it can't be met, though it was
-    /// created.
+    /// Inner `Err` means the sandbox was created but cannot be met.
     pub(super) fn create(
         &self,
         create: &Create,
@@ -262,8 +256,6 @@ struct Opened<C> {
 /// The meeting of a companion: its thread, or how it went, once the thread has ended.
 type Meeting<'scope, C> = Result<thread::ScopedJoinHandle<'scope, Opened<C>>, Opened<C>>;
 
-// As long as the gateway's accept sleeps between two looks. Each session stamps its own end, so
-// this bounds only how late a start notices one.
 const WATCH: Duration = Duration::from_millis(10);
 
 /// What a container's session opens with. That is the limit on an op's payload, if it takes ops,
@@ -271,15 +263,8 @@ const WATCH: Duration = Duration::from_millis(10);
 type Opens<T, W> = (Option<OpPayloadLimit>, bool, Sender<T>, W);
 
 impl<H: Host> Sandboxes<'_, H> {
-    /// Meets each container of sandbox `id` of `provider` by its meeting, and sets its
-    /// session up, all by `by`, a time on `clock`. `main`'s session takes ops as `ops` says, and
-    /// model requests if `model`. A companion's takes neither. `arrivals` and `wrap` are as
-    /// [`start`](Self::start)'s.
-    ///
-    /// The containers meet at once, each companion on a thread that has ended when this returns.
-    /// The first failure stops the others' waits, and is the one returned, by its container's
-    /// name where the sandbox holds companions. Then every session that opened has been dropped.
-    /// The sandbox's end, and that of a session that opened, are such failures until all have met.
+    /// Meets all containers concurrently; the first failure (including sandbox or session end)
+    /// cancels the remaining waits and drops any opened sessions.
     pub(super) fn meet<T: Send + 'static>(
         &self,
         (which, id, provider): (Which, &SandboxId, &dyn Provider),
@@ -476,8 +461,7 @@ fn accepted<C: Clock + Send + Sync + 'static, T: Send + 'static>(
     (ops, model, arrivals, wrap): Opens<T, impl Fn(Arrival) -> T + Send + 'static>,
     (stop, ended): (&AtomicBool, impl Fn() -> bool),
 ) -> Result<(Session<C>, Duration), (io::Error, bool)> {
-    // The meeting and the opening fail as soon as `ends` says yes, so `told` says whether a stop
-    // ended them.
+    // Distinguishes a stop from provider-reported sandbox exit.
     let told = Cell::new(false);
     let ends = || {
         if stopped(stop) {

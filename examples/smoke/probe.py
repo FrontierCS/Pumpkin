@@ -17,8 +17,7 @@ METADATA = ("169.254.169.254", 80)
 PUBLIC = ("1.1.1.1", 443)
 NAME = "example.com"
 TIMEOUT_SECONDS = 5
-# The sandbox protocol's version, `schema::sandbox::PROTOCOL_VERSION`, so that the gateway reads the
-# attestation rather than refuse the presentation for its version.
+# Must match schema::sandbox::PROTOCOL_VERSION so the gateway reaches the attestation check.
 PROTOCOL_VERSION = 5
 
 
@@ -94,7 +93,6 @@ def exactly(connection, size):
 
 
 def answer(address, attestation):
-    """The gateway's answer to a presentation of `attestation`, or the error that ended it."""
     try:
         with socket.create_connection(address, timeout=TIMEOUT_SECONDS) as connection:
             connection.sendall(frame({"version": PROTOCOL_VERSION}, attestation))

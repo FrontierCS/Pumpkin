@@ -163,8 +163,7 @@ pub struct IncomingOp {
     pub op: Op,
 }
 
-/// What the session's reader hands its owner ([`Session::open`]), in the order the sandbox
-/// sent it, ending with the session's end, once.
+/// Events from a sandbox, in arrival order, ending once with [`Arrival::Ended`].
 #[derive(Debug)]
 #[must_use = "an arrival may hold an op, which dropped unanswered wedges the sandbox's ops, or a \
               model request, which dropped unanswered holds its client and its place in the \

@@ -59,8 +59,6 @@ impl Sockets {
 
 impl Drop for Sockets {
     fn drop(&mut self) {
-        // Each socket has gone with its meeting, so this removes empty directories, which hold
-        // nothing a run needs: a failure to remove them is left unreported.
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -138,7 +136,6 @@ impl SocketListener {
 
 impl Drop for SocketListener {
     fn drop(&mut self) {
-        // Removing the socket keeps a second connection out; a socket already gone is fine.
         let _ = fs::remove_file(&self.path);
     }
 }

@@ -1006,8 +1006,7 @@ fn refused_calls() {
                 huge = MAX_OP_PAYLOAD_BYTES + 1,
             );
             let process = sandbox.session().start(launch(1, &script), hung()).unwrap();
-            // The command waits for the second `sandboxd`, which waits for its session to open, so
-            // that session is opened beside the owner's loop.
+            // Open `second` concurrently; the command inside `serve` blocks on it.
             let (status, arrived) = thread::scope(|scope| {
                 let second = scope.spawn(move || {
                     test_support::open(second, hung(), test_support::SessionOptions::default())

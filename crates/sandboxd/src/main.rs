@@ -1,25 +1,9 @@
-//! `sandboxd`, the supervisor that runs in every sandbox, and, run under the file name
-//! `sandboxctl`, the shim through which callers in the sandbox make ops ([`ctl`]).
+//! `sandboxd`, the supervisor that runs in every sandbox, and (when invoked as `sandboxctl`) the
+//! op client shim ([`ctl`]).
 //!
-//! It meets the gateway by one of [`carrier`]'s carriers: at a Unix socket of the sandbox's own, at
-//! a TCP address, presenting the attestation in [`SANDBOXD_ATTESTATION`], or with `--listen` where
-//! the gateway dials it and presents its grant. With `--tls`, the connection runs under TLS of its
-//! own. With `--relay`, it also carries the gateway's connections to its sandbox's companions
-//! ([`carrier::tunnel::relay`]). It then opens the session ([`schema::sandbox`]) with its hello,
-//! and serves it until the gateway closes it. When the session ends it kills its commands and
-//! exits, which stops a sandbox it is first in.
-//!
-//! As a sandbox's first process (PID 1) it reaps the orphans the kernel hands it, and freezing
-//! kills every other process in the sandbox. Started with `--user`, behind a platform's own first
-//! process, it asks for its descendants' orphans ([`sys::adopt_orphans`]), and freezing kills
-//! every other process of the role's user. Run as any other process, as in tests, it kills only
-//! the process groups of the commands still running.
-//!
-//! It runs as the role's user, needing no privileges, from the start or, started as root with
-//! `--user`, from before it does anything else but give `/pumpkin` to that user
-//! ([`sys::become_user`]). Everything it does, the role's own code could do too, so it is no
-//! boundary within its sandbox. It does make itself non-dumpable first, so that the role's code
-//! can't reach it through `/proc` ([`sys::make_non_dumpable`] says why).
+//! As PID 1 it reaps orphans and freezes the whole sandbox; with `--user` it drops root after
+//! chowning `/pumpkin`, adopts descendant orphans, and freezes the user's processes. It marks
+//! itself non-dumpable so role code cannot inspect it via `/proc`.
 
 use std::ffi::OsString;
 use std::fmt::{self, Display};
@@ -218,7 +202,7 @@ fn main() -> ExitCode {
         Ok(gateway)
     });
     let served = gateway.and_then(|gateway| {
-        // Before the gateway is met, which the GPUs' names don't wait on then.
+        // Query GPUs before connecting so slow `nvidia-smi` startup doesn't stall the hello.
         let gpus = session::gpus();
         session::serve((gateway.meet()?, &gateway), gpus, (ops, model))
     });
@@ -275,15 +259,9 @@ fn gateway_of(
     }
 }
 
-/// Where `sandboxd` meets its gateway, by which carrier.
 enum Gateway {
-    /// At a Unix socket of the sandbox's own, which identifies the sandbox.
     Socket(PathBuf),
-    /// At a TCP address, where it presents the attestation that identifies the sandbox.
     Tcp(SocketAddr, Attestation),
-    /// At a TCP address of the sandbox's own, where it listens until the deadline, past which no
-    /// gateway will, and admits the gateway that presents the grant. With a server, the connection
-    /// runs under its TLS.
     Listen(SocketAddr, RegistrationGrant, Deadline, Option<tls::Server>),
 }
 
@@ -297,7 +275,6 @@ impl fmt::Display for Gateway {
 }
 
 impl Gateway {
-    /// Meets the gateway, and returns the connection that the carrier gives.
     fn meet(&self) -> Result<Carried, String> {
         match self {
             Self::Socket(socket) => carrier::socket::dial(socket)

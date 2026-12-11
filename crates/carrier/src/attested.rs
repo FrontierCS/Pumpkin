@@ -65,9 +65,6 @@ impl TryFrom<SocketAddr> for GatewayAddress {
 /// and one that no check admits, saying which; a presentation that no check admits while a
 /// registration issued before it still awaits its check waits for that check, until the
 /// registration's deadline. Dropping it stops the listening; connections already taken live on.
-// A peer costs little until a check admits its presentation: at most its bytes and a thread, within
-// its timeout and the deadlines of the registrations that await their checks, before the
-// connection closes untold.
 #[derive(Debug)]
 pub struct Listener {
     gateway: SocketAddr,
@@ -85,7 +82,6 @@ struct Registry {
 
 #[derive(Debug)]
 struct Awaited {
-    // None until the registration is given its check.
     check: Option<Check>,
     // Until when a presentation that no check admits waits for this registration's check.
     by: Deadline,
@@ -308,14 +304,12 @@ fn attestation(stream: &TcpStream, by: Deadline) -> io::Result<Attestation> {
              present its attestation as it connects, as a sandboxd built from the same Pumpkin \
              does",
         )),
-        // Its message says why the gateway refuses the frame, as the sandbox is to be told.
         Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
         Err(error) => Err(context("the sandbox's presentation can't be read", &error)),
     }
 }
 
-/// Tells the sandbox at `stream` why its presentation is refused, by `by`, if the presentation
-/// was wrong. After any other failure the connection can't be trusted to carry an answer.
+// Only send a refusal on InvalidData; after other errors stream framing is untrustworthy.
 fn refuse(stream: &TcpStream, by: Deadline, error: &io::Error) {
     if error.kind() != io::ErrorKind::InvalidData {
         return;
@@ -326,7 +320,6 @@ fn refuse(stream: &TcpStream, by: Deadline, error: &io::Error) {
     let _ = frame::write(&mut Until::new(stream, by), &refused, &[]);
 }
 
-/// Why a presentation that no check admits is refused, from the distinct `reasons` of the checks.
 fn said_no(reasons: &BTreeSet<String>) -> String {
     let expected = "expected the attestation of a sandbox whose start waits, presented once";
     let mut said: Vec<&str> = reasons
@@ -349,8 +342,6 @@ fn said_no(reasons: &BTreeSet<String>) -> String {
     )
 }
 
-/// Gives `stream`, from `peer`, to the registration whose check admits `attestation`, or returns it
-/// with why none does.
 fn present(
     registry: &Mutex<Registry>,
     attestation: &Attestation,
@@ -386,7 +377,6 @@ fn present(
                 }
             }
         }
-        // The listener's drop ends the wait for a check.
         unchecked &= !locked.closed;
         let message = match admitting.and_then(|number| locked.awaited.get_mut(&number)) {
             Some(Awaited {
@@ -403,7 +393,6 @@ fn present(
                  as it opens one session"
                     .to_owned()
             }
-            // Nothing wakes the wait on a check, so it looks again.
             None if unchecked => {
                 drop(locked);
                 thread::sleep(POLL);
@@ -480,8 +469,6 @@ impl Awaiting {
 
 impl Drop for Awaiting {
     fn drop(&mut self) {
-        // The registration ends here, unless it took a connection, closing the connection that its
-        // check admitted, if any.
         lock(&self.registry).awaited.remove(&self.number);
     }
 }
