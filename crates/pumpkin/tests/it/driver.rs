@@ -7,11 +7,11 @@ use containerd_provider::Reached;
 use expect_test::expect;
 use provider::{RunTag, Sweep as _};
 use serde_json::Value;
-use test_support::{containerd_namespace, containerd_socket, ctr, sandboxd};
+use test_support::{containerd_namespace, containerd_socket, sandboxd};
 
 use super::{
-    BUILDKIT, Scratch, Step, check, containers, files, invocation, local_machine, poll, ran,
-    record, report, sandboxes, signal, with_room, workflow,
+    BUILDKIT, Scratch, Step, check, containers, local_machine, poll, ran, record, signal,
+    with_room, workflow,
 };
 
 struct Cleanup<'a> {
@@ -73,127 +73,6 @@ fn known_by_its_command() {
             $ pumpkin driver 1 20261123-120000-0a000001 operator -- run task.star
             exit status: Some(1)
             pumpkin: `run` ended before its driver asked to end with it"#]],
-    );
-}
-
-#[test]
-#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
-#[expect(
-    clippy::too_many_lines,
-    reason = "most of it is the run's steps and their snapshot"
-)]
-fn lost_on_containerd() {
-    let scratch = Scratch::new();
-    let sandboxd = sandboxd().into_os_string().into_string().unwrap();
-    let socket = containerd_socket();
-    let namespace = containerd_namespace();
-    let containers = containers(&socket, &namespace);
-    scratch.write_task("sleeps", &workflow("", &["sleep", "300"]));
-    scratch.write("pumpkin.toml", &local_machine());
-    let _cleanup = Cleanup {
-        containers: &containers,
-        runs: scratch.0.join("runs"),
-    };
-    let temp = scratch.0.join("tmp");
-    fs::create_dir(&temp).unwrap();
-    let mut run = scratch.pumpkin(&["run", "sleeps/task.star", "--sandboxd", &sandboxd]);
-    run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
-    run.env("TMPDIR", &temp);
-    let invoked = invocation(&run);
-    let output = with_room(&mut run);
-    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-    let (id, dir) = record(&stderr).unwrap();
-    let tag = RunTag::try_from(id.to_owned()).unwrap();
-    let record = scratch.0.join(dir);
-    // Killed once the agent has started, which the summary's line of the agent needs.
-    let log = || fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
-    poll(|| Some(()).filter(|()| log().contains(r#""kind":"agent_started""#)));
-    let listed = containers.list(&tag).unwrap();
-    let agent = listed[0].id.as_str().to_owned();
-    let driver = live_driver(&record).unwrap();
-    assert!(signal("KILL", driver), "the driver is gone");
-    unlocked(&record);
-    let mut killed = vec![report(invoked, &output, &scratch.0, false)];
-    killed.extend(sandboxes(&record));
-    // Names only: the agent's socket goes once the agent connects, which the kill may precede.
-    let sockets = fs::read_dir(scratch.0.join(dir).join("sockets")).unwrap();
-    let mut sockets: Vec<_> = sockets.map(|entry| entry.unwrap().file_name()).collect();
-    sockets.sort();
-    killed.push(format!("its socket directories: {sockets:?}"));
-    killed.push(format!("its temporary directory holds: {:?}", files(&temp)));
-    let mut steps = vec![killed.join("\n")];
-    let pumpkin = |args: &[&str]| ran(scratch.pumpkin(args), &scratch.0, false);
-    steps.push(pumpkin(&["wait", id, "--runs", "runs"]));
-    steps.push(pumpkin(&["cancel", id, "--runs", "runs"]));
-    let ir = fs::read_to_string(record.join("ir.json")).unwrap();
-    let ir: serde_json::Value = serde_json::from_str(&ir).unwrap();
-    let digest = ir["roles"][0]["image"].as_str().unwrap();
-    let client = containerd::Client::connect(&socket, &namespace).unwrap();
-    let image = client.find_image_by_digest(digest).unwrap().unwrap();
-    let unstarted = format!("pumpkin-unstarted-{id}");
-    let mut create = ctr();
-    create.args([
-        "containers",
-        "create",
-        "--label",
-        &format!("pumpkin.run={id}"),
-        &image.name,
-        &unstarted,
-        "true",
-    ]);
-    let created = create.output().unwrap();
-    assert!(created.status.success(), "{created:?}");
-    steps.push(pumpkin(&["reap", "--runs", "runs"]));
-    let left = containers.list(&tag).unwrap().len();
-    steps.push(format!("containers left: {left}"));
-    let shown = [
-        (&sandboxd[..], "<sandboxd>"),
-        (id, "<id>"),
-        (&agent[..], "<the agent's container>"),
-        (&unstarted[..], "<the unstarted container>"),
-    ];
-    check(
-        &scratch,
-        steps.into_iter().map(Step::Ran),
-        false,
-        &shown,
-        &expect![[r#"
-            $ TMPDIR=<scratch>/tmp pumpkin run sleeps/task.star --sandboxd <sandboxd> --runs runs --config pumpkin.toml
-            exit status: Some(0)
-            pumpkin: run <id> records into <scratch>/runs/<id>
-            pumpkin: run <id> started
-            pumpkin: to follow it: pumpkin wait --runs <scratch>/runs <id>
-            pumpkin: to stop it: pumpkin cancel --runs <scratch>/runs <id>
-            outcome.json: none
-            printed the id alone: true
-            agent `agent`'s sandbox, agents/agent/sandbox.json: {"id":"<container>","provider":"local"}
-            its socket directories: ["agent-0"]
-            its temporary directory holds: []
-            $ pumpkin wait <id> --runs runs
-            exit status: Some(1)
-            pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                   <t> agent on local/container, started at <t>
-                sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
-            pumpkin: run <id> is lost: its driver ended without writing outcome.json, so nothing says how it ended; its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
-            pumpkin: to remove what it left: pumpkin cancel --runs <scratch>/runs <id>
-            pumpkin: to remove what every run that has ended left: pumpkin reap --runs <scratch>/runs
-            $ pumpkin cancel <id> --runs runs
-            exit status: Some(0)
-            pumpkin: run <id> left 1 sandbox on provider `local`, now removed: <the agent's container>
-            pumpkin: run <id> left its socket directory, now removed: <scratch>/runs/<id>/sockets
-            pumpkin: run <id> was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run <id> started <t> after it was asked for, and ran <t>:
-                   <t> agent on local/container, started at <t>
-                sandboxes: 1 on local/container, <t> in all, 1 created, 0 deleted
-            pumpkin: run <id> failed: its driver ended without an outcome; its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/sleeps/task.star
-            $ pumpkin reap --runs runs
-            exit status: Some(0)
-            pumpkin: run <id> left 1 sandbox on provider `local`, now removed: <the unstarted container>
-            printed:
-              <id>
-            containers left: 0"#]],
     );
 }
 

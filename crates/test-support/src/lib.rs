@@ -6,10 +6,6 @@
     clippy::missing_panics_doc,
     reason = "a test helper fails the test that calls it"
 )]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "nextest bounds each test that calls it"
-)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -133,63 +129,6 @@ pub fn ctr() -> Command {
         .arg("--namespace")
         .arg(containerd_namespace());
     cmd
-}
-
-/// Builds `dockerfile` via `buildctl` into containerd under `name` (unpacked), returning its
-/// manifest digest.
-pub fn build(
-    dockerfile: &str,
-    context: Option<&Path>,
-    contexts: &[(&str, &str)],
-    name: &str,
-) -> String {
-    let scratch = TestDir::new();
-    let df_dir = scratch.path().join("df");
-    fs::create_dir_all(&df_dir).unwrap();
-    fs::write(df_dir.join("Dockerfile"), dockerfile).unwrap();
-    let ctx_dir = if let Some(dir) = context {
-        dir.to_path_buf()
-    } else {
-        let empty = scratch.path().join("empty");
-        fs::create_dir_all(&empty).unwrap();
-        empty
-    };
-    let metadata = scratch.path().join("metadata.json");
-    let mut cmd = stdx::process::command("buildctl", Environment::Inherited);
-    cmd.args([
-        "--addr",
-        &buildkit_host(),
-        "build",
-        "--progress=plain",
-        "--frontend=dockerfile.v0",
-        "--opt",
-        "filename=Dockerfile",
-        "--opt",
-        "platform=linux/amd64",
-        "--opt",
-        "image-resolve-mode=local",
-        "--local",
-        &format!("context={}", ctx_dir.display()),
-        "--local",
-        &format!("dockerfile={}", df_dir.display()),
-        "--output",
-        &format!(
-            "type=image,name={name},unpack=true,compression=zstd,oci-mediatypes=true,\
-             force-compression=true"
-        ),
-        "--metadata-file",
-    ])
-    .arg(&metadata);
-    for (ctx_name, image) in contexts {
-        cmd.args([
-            "--opt",
-            &format!("context:{ctx_name}=docker-image://{image}"),
-        ]);
-    }
-    let output = cmd.output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let json: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
-    json["containerimage.digest"].as_str().unwrap().to_owned()
 }
 
 /// The static `sandboxd` that `PUMPKIN_SANDBOXD` names, by its canonical path.

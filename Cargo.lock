@@ -608,13 +608,11 @@ dependencies = [
 name = "library"
 version = "0.0.0"
 dependencies = [
- "containerd",
  "expect-test",
  "lang",
  "recipe",
  "schema",
  "serde_json",
- "test-support",
 ]
 
 [[package]]

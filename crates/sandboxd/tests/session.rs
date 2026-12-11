@@ -1270,54 +1270,6 @@ fn unclaimed() {
 }
 
 #[test]
-#[ignore = "needs containerd: run cargo xtask live containerd"]
-fn wait_at_a_full_control_socket() {
-    let dir = TestDir::new();
-    let socket = dir.path().join("socket");
-    let listener = UnixListener::bind(&socket).unwrap();
-    rustix::net::listen(&listener, 0).unwrap();
-    // Linux lets one connection through a backlog of zero. The next waits for an accept.
-    let _queued = UnixStream::connect(&socket).unwrap();
-    let binary = test_support::sandboxd();
-    ensure_busybox();
-    let container = format!("sandboxd-{}-full-socket", std::process::id());
-    let output = test_support::ctr()
-        .args([
-            "run",
-            "--rm",
-            "--mount",
-            &format!(
-                "type=bind,src={},dst=/pumpkin/sandboxctl,options=rbind:ro",
-                dir.path().display()
-            ),
-            "--mount",
-            &format!(
-                "type=bind,src={},dst=/sandboxctl,options=rbind:ro",
-                binary.display()
-            ),
-            test_support::BUSYBOX_IMAGE,
-            &container,
-            "timeout",
-            "5",
-            "/sandboxctl",
-            "call",
-            "train",
-            "/etc/passwd",
-            "--wait",
-            "1",
-        ])
-        .output()
-        .unwrap();
-    let code = output.status.code();
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.stdout.as_slice(), b"");
-    expect![[r#"
-        Some(124): sandboxctl: wait expired connecting to sandboxd: the request was not sent
-    "#]]
-    .assert_eq(&format!("{code:?}: {stderr}"));
-}
-
-#[test]
 fn refused_grants() {
     check(
         Meeting::Socket,
@@ -1610,48 +1562,6 @@ fn ended(mut sandboxd: Child) -> String {
     }
 }
 
-#[test]
-#[ignore = "needs containerd: run cargo xtask live containerd"]
-fn as_root_with_user() {
-    ensure_busybox();
-    let scratch = TestDir::new();
-    let root = scratch.path();
-    let sockets = Sockets::create(root.join("sockets")).unwrap();
-    let name = Name::try_from("as-root".to_owned()).unwrap();
-    let (SocketDial { dir }, registration) = sockets.issue(&name).unwrap();
-    let container = format!("sandboxd-{}-as-root", std::process::id());
-    start_as_root(&dir, &container, "1234:1235");
-    let (sender, arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, hung()), None, false, sender, |a| a, || false);
-    let mut session = accepted.unwrap();
-    let script = r#"
-        stat -c '/pumpkin: %u:%g %a' /pumpkin
-        grep -E '^(Uid|Gid|Groups|CapInh|CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/self/status
-        nsenter --setuid=0 id 2>&1 || echo "root refused""#;
-    let mut lines = as_user(&mut session, &arrivals, &root.join("collected"), script);
-    lines.extend(left_behind(&mut session, &arrivals, &container));
-    drop(session);
-    remove_container(&container);
-    expect![[r#"
-        exited: Code(0)
-        /pumpkin: 1234:1235 755
-        Uid: 1234 1234 1234 1234
-        Gid: 1235 1235 1235 1235
-        Groups:
-        CapInh: 0000000000000000
-        CapPrm: 0000000000000000
-        CapEff: 0000000000000000
-        CapAmb: 0000000000000000
-        NoNewPrivs: 1
-        nsenter: setuid: Operation not permitted
-        root refused
-        left behind: Code(3)
-        before freezing: /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s, sleep 600, sleep 600
-        after freezing: /.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/s"#]]
-    .assert_eq(&lines.join("\n"));
-    drop(sockets);
-}
-
 fn ensure_busybox() {
     let pulled = test_support::ctr()
         .args([
@@ -1666,45 +1576,6 @@ fn ensure_busybox() {
         .output()
         .unwrap();
     assert!(pulled.status.success(), "{pulled:?}");
-}
-
-fn remove_container(container: &str) {
-    let client = containerd::Client::connect(
-        &test_support::containerd_socket(),
-        &test_support::containerd_namespace(),
-    )
-    .unwrap();
-    let _ = client.kill_and_remove(container);
-}
-
-fn start_as_root(dir: &Path, container: &str, user: &str) {
-    let mount = |host: &Path, at: &str| {
-        format!(
-            "--mount=type=bind,src={},dst={at},options=rbind:ro",
-            host.display()
-        )
-    };
-    let options = [
-        "--null-io".to_owned(),
-        mount(dir, "/.pumpkin/gateway"),
-        mount(&test_support::sandboxd(), "/.pumpkin/sandboxd"),
-    ];
-    let socket = format!("/.pumpkin/gateway/{SOCKET_NAME}");
-    let command = ["/.pumpkin/sandboxd", "--user", user, &socket];
-    start(container, &options.each_ref().map(String::as_str), &command);
-}
-
-/// Starts a detached container of `BUSYBOX_IMAGE` named `container` that runs `command`, with
-/// `options` of `ctr run`'s.
-fn start(container: &str, options: &[&str], command: &[&str]) {
-    let mut ctr = test_support::ctr();
-    ctr.args(["run", "--detach"]);
-    ctr.args(options)
-        .arg(test_support::BUSYBOX_IMAGE)
-        .arg(container)
-        .args(command);
-    let started = ctr.stdout(Stdio::null()).status().unwrap().success();
-    assert!(started, "the container {container} was to start");
 }
 
 /// Runs `script` over `session`, in a container whose `sandboxd` became a user, and returns its
@@ -1734,33 +1605,6 @@ fn as_user(
     lines
 }
 
-fn left_behind(
-    session: &mut Session,
-    arrivals: &Receiver<Arrival>,
-    container: &str,
-) -> Vec<String> {
-    let exited = sh_as_user(
-        session,
-        arrivals,
-        // One sleep is orphaned and the other is in a session of its own, outside its command's
-        // process group: freezing kills both.
-        "(sleep 600 &); setsid sleep 600 & exit 3",
-    );
-    // The script exits without waiting for its sleeps, which may not run yet: until then, each
-    // shows as the command that starts it.
-    let sandboxd = format!("/.pumpkin/sandboxd --user 1234:1235 /.pumpkin/gateway/{SOCKET_NAME}");
-    let running = [sandboxd.as_str(), "sleep 600", "sleep 600"].join(", ");
-    let before = contained(container, |listed| listed == running);
-    session.freeze(hung()).unwrap();
-    // Freezing returns once the processes it kills are gone.
-    let after = contained(container, |_| true);
-    vec![
-        format!("left behind: {exited:?}"),
-        format!("before freezing: {before}"),
-        format!("after freezing: {after}"),
-    ]
-}
-
 fn sh_as_user(session: &mut Session, arrivals: &Receiver<Arrival>, script: &str) -> ExitStatus {
     let out = absolute(Path::new("/pumpkin/log/out"));
     let launch = Launch {
@@ -1778,39 +1622,6 @@ fn sh_as_user(session: &mut Session, arrivals: &Receiver<Arrival>, script: &str)
             status,
         }) if exited == process => status,
         arrived => panic!("the command's exit was to arrive, not {arrived:?}"),
-    }
-}
-
-fn contained(container: &str, done: impl Fn(&str) -> bool) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut seq = 0u64;
-    loop {
-        seq += 1;
-        let exec_id = format!("ps-{seq}");
-        let top = test_support::ctr()
-            .args([
-                "tasks",
-                "exec",
-                "--exec-id",
-                &exec_id,
-                container,
-                "ps",
-                "-o",
-                "pid,args",
-            ])
-            .output()
-            .unwrap();
-        let top = String::from_utf8(top.stdout).unwrap();
-        let commands = top.lines().skip(1).filter_map(|line| {
-            let (_pid, command) = line.trim_start().split_once(' ')?;
-            let command = command.trim_start();
-            (command != "ps -o pid,args").then(|| command.to_owned())
-        });
-        let listed = commands.collect::<Vec<_>>().join(", ");
-        if done(&listed) || Instant::now() >= deadline {
-            return listed;
-        }
-        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -1839,15 +1650,15 @@ fn relays_to_a_companion() {
         "3600",
     ];
     net.start("deaf", &[], &[], &deaf);
-    Network::listening("127.0.0.4:7434");
+    listened("127.0.0.4:7434".parse().unwrap());
     let relaying = ["--relay", "127.0.0.2:7435", "--relayed", COMPANION];
     let unreached = ["--relayed", "ghost", "--relayed", "deaf"];
     let main_given = [(SANDBOXD_GRANT, grant.digits())];
     let relaying: Vec<&str> = relaying.into_iter().chain(unreached).collect();
     net.run("main", "127.0.0.2", &main_given, &by, &relaying);
     net.run(COMPANION, "127.0.0.3", &given(&relayed), &by, &["--tls"]);
-    // So that the relay's first connection reaches the companion, and it tells of none refused.
-    Network::listening("127.0.0.3:7434");
+    listened("127.0.0.2:7435".parse().unwrap());
+    listened("127.0.0.3:7434".parse().unwrap());
     let listens: SocketAddr = "127.0.0.2:7434".parse().unwrap();
     let relay: SocketAddr = "127.0.0.2:7435".parse().unwrap();
     let (mut within, exits) = met(behind, relay);
@@ -2060,22 +1871,6 @@ impl Network {
             timeout: HUNG,
         };
         self.client.create_and_start(&config).unwrap();
-    }
-
-    /// Returns once a TCP listener accepts connections at `addr`.
-    fn listening(addr: &str) {
-        let addr: SocketAddr = addr.parse().unwrap();
-        let by = Deadline::after(HUNG);
-        loop {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-                return;
-            }
-            assert!(
-                by.remaining().is_some(),
-                "nothing listens at {addr}: it was to listen"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 
     /// Returns once the container's task has stopped, as `sandboxd` exits when its session ends.

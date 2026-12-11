@@ -463,8 +463,6 @@ fn build_root() {
             &format!("context={}", root.display()),
             "--local",
             &format!("dockerfile={}", root.display()),
-            "--output",
-            "type=cacheonly",
         ])
         .output()
         .unwrap();
