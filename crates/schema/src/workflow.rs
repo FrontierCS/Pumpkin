@@ -13,6 +13,7 @@ use crate::ir::{
 };
 use crate::sandbox::OpPayloadLimit;
 
+pub mod body;
 mod capacity;
 mod errors;
 mod ops;

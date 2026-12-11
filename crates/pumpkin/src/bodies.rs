@@ -3,12 +3,11 @@
 //! the same function, whatever changed on disk since.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 
 use lang::{Args, Body, BodyKind, Bounds, Host, Label, Loader, Problems};
-use schema::ir::{self, AbsolutePath, Argv, Container, Name};
-use schema::sandbox::op::RunnerOutput;
+use schema::ir::{self, Name};
 use schema::workflow::Workflow;
+use schema::workflow::body::{Effect, Target};
 use serde_json::{Map, Value};
 
 /// The text of each file that the workflow's evaluation read, by its label.
@@ -120,6 +119,24 @@ impl<'a> Bodies<'a> {
     pub(crate) fn new(sources: &'a Sources, args: &'a Args) -> Self {
         Self { sources, args }
     }
+
+    fn call(
+        &self,
+        body: &Body<'_>,
+        host: Host<'_>,
+        arguments: &BTreeMap<Name, ir::ArgumentValue>,
+    ) -> Result<Vec<(Name, Value)>, String> {
+        let mut sources = self.sources;
+        lang::call(
+            body,
+            host,
+            arguments,
+            &mut sources,
+            self.args,
+            Bounds::WORKFLOW,
+        )
+        .map_err(|problems| problems.to_string())
+    }
 }
 
 impl runtime::Bodies for Bodies<'_> {
@@ -132,14 +149,10 @@ impl runtime::Bodies for Bodies<'_> {
         body: &ir::Body,
         keywords: &Map<String, Value>,
         arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        target: &mut dyn runtime::Target,
+        target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String> {
         let body = self::body(&body.file, &body.def, keywords);
-        let host = Host::Job(&mut Driven(target));
-        let mut sources = self.sources;
-        let bounds = Bounds::WORKFLOW;
-        let returned = lang::call(&body, host, arguments, &mut sources, self.args, bounds);
-        returned.map_err(|problems| problems.to_string())
+        self.call(&body, Host::Job(target), arguments)
     }
 
     fn final_call(
@@ -147,105 +160,20 @@ impl runtime::Bodies for Bodies<'_> {
         body: &ir::FinalBody,
         keywords: &Map<String, Value>,
         submissions: &[(Name, Option<usize>)],
-        target: &mut dyn runtime::Target,
+        target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String> {
         let body = self::body(&body.file, &body.def, keywords);
-        let host = Host::Final(&mut Driven(target), submissions);
-        let mut sources = self.sources;
-        let bounds = Bounds::WORKFLOW;
-        let arguments = BTreeMap::new();
-        let returned = lang::call(&body, host, &arguments, &mut sources, self.args, bounds);
-        returned.map_err(|problems| problems.to_string())
+        self.call(&body, Host::Final(target, submissions), &BTreeMap::new())
     }
 
     fn now(
         &self,
         body: &ir::Body,
         arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        run: &mut dyn runtime::RunState,
+        effects: &mut Vec<Effect>,
     ) -> Result<Vec<(Name, Value)>, String> {
         let keywords = Map::new();
         let body = self::body(&body.file, &body.def, &keywords);
-        let host = Host::Now(&mut Proposing(run));
-        let mut sources = self.sources;
-        let bounds = Bounds::WORKFLOW;
-        let returned = lang::call(&body, host, arguments, &mut sources, self.args, bounds);
-        returned.map_err(|problems| problems.to_string())
-    }
-}
-
-/// The run's state, as a now function's body proposes effects on it.
-struct Proposing<'r>(&'r mut dyn runtime::RunState);
-
-impl lang::Run for Proposing<'_> {
-    fn set_submission(&mut self) {
-        self.0.set_submission();
-    }
-
-    fn end_work(&mut self) {
-        self.0.end_work();
-    }
-}
-
-/// The runtime's target of a call, as a job's body drives it.
-struct Driven<'t>(&'t mut dyn runtime::Target);
-
-impl lang::Target for Driven<'_> {
-    fn runner_open(&mut self, grant: &Name) -> Result<u64, String> {
-        self.0.runner_open(grant)
-    }
-    fn runner_put(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        tree: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String> {
-        self.0.runner_put(grant, lease, container, tree, to)
-    }
-    fn runner_get(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        from: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String> {
-        self.0.runner_get(grant, lease, container, from, to)
-    }
-    fn runner_run(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        argv: Argv,
-        timeout_seconds: Option<NonZeroU64>,
-    ) -> Result<RunnerOutput, String> {
-        self.0
-            .runner_run(grant, lease, container, argv, timeout_seconds)
-    }
-    fn runner_close(&mut self, grant: &Name, lease: u64) -> Result<(), String> {
-        self.0.runner_close(grant, lease)
-    }
-
-    fn caller(&self) -> Option<&str> {
-        self.0.caller()
-    }
-
-    fn put(&mut self, path: &AbsolutePath, input: usize) -> Result<(), String> {
-        self.0.put(path, input)
-    }
-
-    fn run(&mut self, argv: &Argv) -> Result<(), String> {
-        self.0.run(argv)
-    }
-
-    fn capture(&mut self, argv: &Argv, stdin: Option<usize>) -> Result<String, String> {
-        self.0.capture(argv, stdin)
-    }
-
-    fn get(&mut self, path: &AbsolutePath) -> Result<String, String> {
-        self.0.get(path)
+        self.call(&body, Host::Now(effects), arguments)
     }
 }

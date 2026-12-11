@@ -7,8 +7,9 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use schema::ir;
+use schema::workflow::body::Target;
 
-use super::body::{Host, Target, absolute, command_argv};
+use super::body::{Host, absolute, command_argv};
 use super::{Evaluation, Purpose};
 use crate::builtins::{Call, origin, place, string};
 use crate::problem::Fault;

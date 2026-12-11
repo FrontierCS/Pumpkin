@@ -36,8 +36,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use decision::{
-    Action, CallResult, Caller, Core, Direction, Effect, Evaluated, Event, JobId, LeaseId, OpId,
-    Outcome, PayloadRef, Request, Submission, Unevaluated,
+    Action, CallResult, Caller, Core, Direction, Evaluated, Event, JobId, LeaseId, OpId, Outcome,
+    PayloadRef, Request, Submission, Unevaluated,
 };
 use expect_test::{Expect, expect};
 use schema::ir::{
@@ -45,6 +45,7 @@ use schema::ir::{
 };
 use schema::sandbox::op::{CommandEnd, OpReply, REASON_BYTES, SessionOp, TransferEnd};
 use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
+use schema::workflow::body::Effect;
 use schema::workflow::{Class, ContainerId, Offers, Workflow};
 use serde_json::{Value, json};
 use test_support::workflow;

@@ -31,13 +31,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use decision::{
-    Action, Caller, Effect, Evaluated, Event, JobId, Outcome, PayloadRef, Request, Unevaluated,
+    Action, Caller, Evaluated, Event, JobId, Outcome, PayloadRef, Request, Unevaluated,
 };
 use gateway::RefusedOp;
 use provider::{AssetDigest, Phase, UnixTime};
 use route::{Answer, Bar, Usage};
 use schema::ir::{AbsolutePath, Api, Argv, Container, GpuModel, Name};
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp};
+use schema::workflow::body::Effect;
 use schema::workflow::{AgentId, TargetId, Workflow};
 use serde::Deserialize;
 use serde_json::{Value, json};

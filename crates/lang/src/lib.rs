@@ -43,7 +43,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub use eval::body::{Body, BodyKind, Host, Run, Target};
+pub use eval::body::{Body, BodyKind, Host};
 pub use ir::SourceMap;
 pub use plan::{Declared, ImageUse, Plan, ReadyBuild, Recipe, Resolver, TargetedPlan};
 pub use problem::{Finding, Problems};

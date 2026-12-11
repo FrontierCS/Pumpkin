@@ -21,10 +21,9 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
 
-use schema::ir::{self, AbsolutePath, Argv, Container};
-use schema::sandbox::op::RunnerOutput;
+use schema::ir::{self, AbsolutePath, Argv};
+use schema::workflow::body::{Effect, Target};
 
 use super::call::refusal_inside;
 use super::{Evaluation, Purpose};
@@ -58,7 +57,7 @@ pub enum BodyKind {
 /// final call's target.
 pub enum Host<'h> {
     Job(&'h mut dyn Target),
-    Now(&'h mut dyn Run),
+    Now(&'h mut Vec<Effect>),
     /// Each agent in declaration order and the slot of its submitted payload, if any.
     Final(&'h mut dyn Target, &'h [(ir::Name, Option<usize>)]),
 }
@@ -71,74 +70,6 @@ impl Host<'_> {
             Self::Final(..) => BodyKind::Final,
         }
     }
-}
-
-/// What a job's body drives through its `Target`: the call's target. A method's `Err` is why it
-/// failed, which ends the call with that message.
-pub trait Target {
-    /// Waits for a fresh runner to be ready and returns a lease number unique within this call.
-    fn runner_open(&mut self, grant: &ir::Name) -> Result<u64, String>;
-
-    /// Copies the target's directory to a new directory in `container` of its runner.
-    fn runner_put(
-        &mut self,
-        grant: &ir::Name,
-        lease: u64,
-        container: Container,
-        tree: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String>;
-
-    /// Copies the file or tree of `container` of the runner into a new directory on the target.
-    fn runner_get(
-        &mut self,
-        grant: &ir::Name,
-        lease: u64,
-        container: Container,
-        from: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String>;
-
-    /// Runs a command in `container` of the runner, and waits for its exit or timeout and both
-    /// recorded output streams.
-    fn runner_run(
-        &mut self,
-        grant: &ir::Name,
-        lease: u64,
-        container: Container,
-        argv: Argv,
-        timeout_seconds: Option<NonZeroU64>,
-    ) -> Result<RunnerOutput, String>;
-
-    /// Waits for deletion of the callback's runner.
-    fn runner_close(&mut self, grant: &ir::Name, lease: u64) -> Result<(), String>;
-
-    /// The issuing agent role for a job, or none for the final call.
-    fn caller(&self) -> Option<&str>;
-
-    /// Puts the payload in slot `input` at `path`, one file, its parents made.
-    fn put(&mut self, path: &AbsolutePath, input: usize) -> Result<(), String>;
-
-    /// Runs `argv`, and waits for it to end, whatever its exit status.
-    fn run(&mut self, argv: &Argv) -> Result<(), String>;
-
-    /// Runs `argv` with the optional payload slot as stdin. Returns its complete UTF-8 stdout
-    /// on success. The call charges the returned text to its evaluation budget.
-    fn capture(&mut self, argv: &Argv, stdin: Option<usize>) -> Result<String, String>;
-
-    /// The text of the file at `path`, all of it: the call charges it to the bytes of its
-    /// [`Bounds`](crate::Bounds) once it is returned, so a text longer than they have left ends
-    /// the call.
-    fn get(&mut self, path: &AbsolutePath) -> Result<String, String>;
-}
-
-/// What a now function's body proposes effects on through its `Run`: the run's state.
-pub trait Run {
-    /// Proposes that the call's payload become the caller's submission, replacing the last.
-    fn set_submission(&mut self);
-
-    /// Proposes locking the caller's submission and ending its work.
-    fn end_work(&mut self);
 }
 
 /// A body read against its kind: the kind, its function, and the grant's keywords, each a value
@@ -560,7 +491,7 @@ pub(crate) enum Method {
     WithRunner,
     Runner(super::runner::RunnerMethod),
     Target(fn(&mut dyn Target, &Name, &Call<'_>) -> Result<value::Kind, Fault>),
-    Run(fn(&mut dyn Run, &Name, &Call<'_>) -> Result<value::Kind, Fault>),
+    Run(Effect),
 }
 
 impl<P, R> Hosted<P, R> {
@@ -580,8 +511,8 @@ impl<P, R> Hosted<P, R> {
                 ("run", Method::Runner(super::runner::RunnerMethod::Run)),
             ]),
             Self::Run => Ok(&[
-                ("end_work", Method::Run(end_work)),
-                ("set_submission", Method::Run(set_submission)),
+                ("end_work", Method::Run(Effect::EndWork)),
+                ("set_submission", Method::Run(Effect::SetSubmission)),
             ]),
             Self::Payload(_) => {
                 Err("pass it to `target.put`, `target.capture` as stdin, or `run.set_submission`")
@@ -619,15 +550,22 @@ impl Method {
                 };
                 method(&mut **target, name, call)
             }
-            Self::Run(method) => {
-                let Purpose::Call(Host::Now(run)) = &mut evaluation.purpose else {
+            Self::Run(effect) => {
+                let Purpose::Call(Host::Now(effects)) = &mut evaluation.purpose else {
                     unreachable!(
                         "a `Run`'s method is called outside a call of a now function's body, \
                          though only that call makes a `Run`, and the value it is in lives no \
                          longer than its evaluation"
                     )
                 };
-                method(&mut **run, name, call)
+                match effect {
+                    Effect::EndWork => {
+                        positional::<0>(&name.text, Takes::exactly(0), call)?;
+                    }
+                    Effect::SetSubmission => check_submission_payload(name, call)?,
+                }
+                effects.push(effect);
+                Ok(value::Kind::None)
             }
         }?;
         Ok(Value {
@@ -728,7 +666,7 @@ fn get(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value::K
     Ok(value::Kind::Str(Text::new(&text, call.at, call.budget)?))
 }
 
-fn set_submission(run: &mut dyn Run, name: &Name, call: &Call<'_>) -> Result<value::Kind, Fault> {
+fn check_submission_payload(name: &Name, call: &Call<'_>) -> Result<(), Fault> {
     let [payload] = positional::<1>(&name.text, Takes::exactly(1), call)?;
     if !matches!(payload.1.kind, value::Kind::Hosted(Hosted::Payload(_))) {
         let message = format!(
@@ -741,14 +679,7 @@ fn set_submission(run: &mut dyn Run, name: &Name, call: &Call<'_>) -> Result<val
             &payload.1,
         ));
     }
-    run.set_submission();
-    Ok(value::Kind::None)
-}
-
-fn end_work(run: &mut dyn Run, name: &Name, call: &Call<'_>) -> Result<value::Kind, Fault> {
-    positional::<0>(&name.text, Takes::exactly(0), call)?;
-    run.end_work();
-    Ok(value::Kind::None)
+    Ok(())
 }
 
 // The absolute path that `argument`, `what`, gives.
