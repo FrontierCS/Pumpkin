@@ -169,6 +169,18 @@ impl Client {
         )
     }
 
+    /// Checks the container's labels before removal. Its owned stdio log, if any, is
+    /// unlinked after the task has stopped and before its metadata disappears.
+    pub fn remove_checked(
+        &self,
+        id: &str,
+        log_if_owned: impl FnOnce(
+            &std::collections::BTreeMap<String, String>,
+        ) -> Result<Option<PathBuf>, String>,
+    ) -> Result<(), String> {
+        containers::remove_checked(&self.socket, &self.namespace, id, log_if_owned)
+    }
+
     /// Prepares the snapshot, creates the container and task, and starts init; rolls back on error.
     pub fn create_and_start(&self, config: &RunConfig) -> Result<(), String> {
         containers::create_and_start(&self.socket, &self.namespace, config)

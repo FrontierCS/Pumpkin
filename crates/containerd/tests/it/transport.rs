@@ -114,6 +114,124 @@ fn accept_h2(listener: &UnixListener) -> UnixStream {
     conn
 }
 
+#[test]
+fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
+    use containerd::proto::{Container, GetContainerResponse, SnapshotKey};
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let log = dir.path().join("task.log");
+    fs::create_dir(&log).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        // One refused owner, a failed snapshot removal, a failed log unlink, then completion.
+        for attempt in 0..4 {
+            let mut conn = accept_h2(&listener);
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            let container = Container {
+                id: "box".into(),
+                snapshotter: "overlayfs".into(),
+                snapshot_key: "rootfs".into(),
+                labels: BTreeMap::from([(
+                    "owner".into(),
+                    if attempt == 0 { "other" } else { "ours" }.into(),
+                )]),
+                ..Container::default()
+            };
+            send_unary_ok(
+                &mut conn,
+                get.stream_id,
+                &GetContainerResponse {
+                    container: Some(container),
+                },
+            )
+            .unwrap();
+            if attempt > 0 {
+                let task = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+                send_grpc_error(&mut conn, task.stream_id, 5, "no task");
+                let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove");
+                let key = SnapshotKey::decode(snapshot.body.as_slice()).unwrap();
+                assert_eq!(
+                    (key.snapshotter.as_str(), key.key.as_str()),
+                    ("overlayfs", "rootfs")
+                );
+                match attempt {
+                    1 => send_grpc_error(&mut conn, snapshot.stream_id, 14, "snapshot busy"),
+                    2 => send_unary_ok(&mut conn, snapshot.stream_id, &Empty {}).unwrap(),
+                    _ => send_grpc_error(&mut conn, snapshot.stream_id, 5, "already removed"),
+                }
+            }
+            if attempt == 3 {
+                let remove = next_rpc(&mut conn, "containers.v1.Containers/Delete");
+                send_unary_ok(&mut conn, remove.stream_id, &Empty {}).unwrap();
+            }
+            finish_conn(conn);
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    let remove = || {
+        client.remove_checked("box", |labels| {
+            if labels["owner"] != "ours" {
+                return Err("different run".into());
+            }
+            Ok(Some(log.clone()))
+        })
+    };
+    assert!(remove().unwrap_err().contains("different run"));
+    assert!(remove().unwrap_err().contains("snapshot busy"));
+    assert!(remove().unwrap_err().contains("task.log"));
+    fs::remove_dir(&log).unwrap();
+    fs::write(&log, b"stderr").unwrap();
+    remove().unwrap();
+    assert!(!log.exists());
+    server.join().unwrap();
+}
+
+#[test]
+fn absent_metadata_requires_an_absent_rootfs() {
+    use containerd::proto::SnapshotKey;
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        for code in [0, 14, 5] {
+            let mut conn = accept_h2(&listener);
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            send_grpc_error(&mut conn, get.stream_id, 5, "no container");
+            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
+            let key = SnapshotKey::decode(stat.body.as_slice()).unwrap();
+            assert_eq!(
+                (key.snapshotter.as_str(), key.key.as_str()),
+                ("overlayfs", "box")
+            );
+            if code == 0 {
+                send_unary_ok(&mut conn, stat.stream_id, &Empty {}).unwrap();
+            } else {
+                send_grpc_error(&mut conn, stat.stream_id, code, "snapshot status");
+            }
+            finish_conn(conn);
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    let remove = || client.remove_checked("box", |_| panic!("no owner metadata"));
+    assert!(remove().unwrap_err().contains("without container metadata"));
+    assert!(remove().unwrap_err().contains("checking for snapshot"));
+    remove().unwrap();
+    server.join().unwrap();
+}
+
+fn next_rpc(conn: &mut UnixStream, method: &str) -> CapturedUnary {
+    let request = read_captured_unary(conn).unwrap();
+    assert_eq!(
+        request.path.strip_prefix("/containerd.services."),
+        Some(method)
+    );
+    assert_eq!(request.lease, None);
+    request
+}
+
 fn serve_version_conn(listener: &UnixListener, version: &str) {
     let mut conn = accept_h2(listener);
     let stream_id = read_unary_request(&mut conn).unwrap();
@@ -1315,31 +1433,6 @@ fn assert_lease_delete_req(req: &CapturedUnary, expected_id: &str) {
     assert!(!parsed.sync);
 }
 
-fn serve_rollback_conn(listener: &UnixListener) {
-    let mut c = accept_h2(listener);
-    let get = read_captured_unary(&mut c).unwrap();
-    assert_eq!(get.path, "/containerd.services.tasks.v1.Tasks/Get");
-    assert_eq!(get.lease, None);
-    send_grpc_error(&mut c, get.stream_id, 5, "no task");
-
-    let del_c = read_captured_unary(&mut c).unwrap();
-    assert_eq!(
-        del_c.path,
-        "/containerd.services.containers.v1.Containers/Delete"
-    );
-    assert_eq!(del_c.lease, None);
-    send_grpc_error(&mut c, del_c.stream_id, 5, "no container");
-
-    let rm_s = read_captured_unary(&mut c).unwrap();
-    assert_eq!(
-        rm_s.path,
-        "/containerd.services.snapshots.v1.Snapshots/Remove"
-    );
-    assert_eq!(rm_s.lease, None);
-    send_unary_ok(&mut c, rm_s.stream_id, &Empty {}).unwrap();
-    finish_conn(c);
-}
-
 fn sample_run_config(id: &str) -> RunConfig {
     RunConfig {
         id: id.to_owned(),
@@ -1549,7 +1642,6 @@ fn serve_create_failure(listener: &UnixListener, drop_socket: bool) {
         send_unary_ok(&mut c, dl.stream_id, &Empty {}).unwrap();
         finish_conn(c);
     }
-    serve_rollback_conn(listener);
 }
 
 fn serve_invalid_lease_responses(listener: &UnixListener) {
@@ -1567,6 +1659,7 @@ fn serve_invalid_lease_responses(listener: &UnixListener) {
     for resp in bad_responses {
         let mut c = accept_h2(listener);
         let cl = read_captured_unary(&mut c).unwrap();
+        assert_lease_create_req(&cl);
         send_unary_ok(&mut c, cl.stream_id, &resp).unwrap();
         finish_conn(c);
     }

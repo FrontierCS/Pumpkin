@@ -1,21 +1,22 @@
 //! Snapshots, container lifecycle, and task supervision over containerd's gRPC API.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fs, io};
 
 use jiff::Timestamp;
 use rustix::process::Signal;
 use schema::ir::AbsolutePath;
-use stdx::Deadline;
+use stdx::{Context as _, Deadline};
 
 use crate::proto::{
     self, Any, Container, ContainerRuntime, CreateContainerRequest, CreateContainerResponse,
     CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, CreateTaskResponse,
     DeleteContainerRequest, DeleteLeaseRequest, DeleteTaskRequest, DeleteTaskResponse, Empty,
     GetTaskRequest, GetTaskResponse, KillRequest, ListContainersRequest, ListContainersResponse,
-    PrepareSnapshotRequest, PrepareSnapshotResponse, RemoveSnapshotRequest, StartRequest,
-    StartResponse, TYPE_URL_OCI_SPEC, WaitRequest, WaitResponse,
+    PrepareSnapshotRequest, PrepareSnapshotResponse, SnapshotKey, StartRequest, StartResponse,
+    TYPE_URL_OCI_SPEC, WaitRequest, WaitResponse,
 };
 use crate::spec::{ContainerSpec, build_oci_spec_json};
 use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, Session, format_status};
@@ -33,6 +34,7 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
 const PATH_LEASES_CREATE: &str = "/containerd.services.leases.v1.Leases/Create";
 const PATH_LEASES_DELETE: &str = "/containerd.services.leases.v1.Leases/Delete";
 const PATH_SNAPSHOTS_PREPARE: &str = "/containerd.services.snapshots.v1.Snapshots/Prepare";
+const PATH_SNAPSHOTS_STAT: &str = "/containerd.services.snapshots.v1.Snapshots/Stat";
 const PATH_SNAPSHOTS_REMOVE: &str = "/containerd.services.snapshots.v1.Snapshots/Remove";
 const PATH_CONTAINERS_CREATE: &str = "/containerd.services.containers.v1.Containers/Create";
 const PATH_CONTAINERS_LIST: &str = "/containerd.services.containers.v1.Containers/List";
@@ -60,9 +62,7 @@ pub struct RunConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainerSummary {
     pub id: String,
-    pub image: String,
     pub labels: BTreeMap<String, String>,
-    pub snapshot_key: String,
 }
 
 /// `containerd.v1.types.Status` task states.
@@ -206,11 +206,16 @@ fn prepare_snapshot(
         .collect())
 }
 
-fn remove_snapshot(session: &mut Session<'_>, key: &str, deadline: Deadline) -> Result<(), String> {
+fn remove_snapshot(
+    session: &mut Session<'_>,
+    snapshotter: &str,
+    key: &str,
+    deadline: Deadline,
+) -> Result<(), String> {
     let result: Result<Empty, _> = session.unary(
         PATH_SNAPSHOTS_REMOVE,
-        &RemoveSnapshotRequest {
-            snapshotter: SNAPSHOTTER.to_owned(),
+        &SnapshotKey {
+            snapshotter: snapshotter.to_owned(),
             key: key.to_owned(),
         },
         deadline,
@@ -249,10 +254,8 @@ pub(crate) fn create_and_start(
     // pins `snapshot_key`:
     // https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/client/client.go#L340-L377
     let lease_id = create_lease(&mut session, deadline)?;
-    let mut prepared = false;
     let created = session.with_lease(&lease_id, |session| {
         let mounts = prepare_snapshot(session, &config.id, &config.parent_chain_id, deadline)?;
-        prepared = true;
         create_container(session, config, spec_json, deadline)?;
         Ok(mounts)
     });
@@ -277,11 +280,9 @@ pub(crate) fn create_and_start(
                 &lease_id,
                 Deadline::after(LEASE_DELETE_TIMEOUT),
             );
-            return Err(if prepared {
-                rollback(socket, namespace, &config.id, error)
-            } else {
-                error
-            });
+            // An unacknowledged create may have collided with another container's ID.
+            // Releasing the lease lets containerd collect an unreferenced snapshot.
+            return Err(error);
         }
     };
 
@@ -413,6 +414,59 @@ pub fn file_stdio_uri(path: &AbsolutePath) -> String {
     uri
 }
 
+pub(crate) fn remove_checked(
+    socket: &Path,
+    namespace: &str,
+    id: &str,
+    log_if_owned: impl FnOnce(&BTreeMap<String, String>) -> Result<Option<PathBuf>, String>,
+) -> Result<(), String> {
+    use crate::proto::{GetContainerRequest, GetContainerResponse};
+    let by = Deadline::after(REMOVE_TIMEOUT);
+    let op = format!("inspecting container `{id}`");
+    let mut session =
+        Session::connect(socket, namespace, by).map_err(|why| format_status(&op, &why))?;
+    let got: Result<GetContainerResponse, _> = session.unary(
+        "/containerd.services.containers.v1.Containers/Get",
+        &GetContainerRequest { id: id.to_owned() },
+        by,
+    );
+    let entry = match got {
+        Ok(found) => found
+            .container
+            .filter(|entry| entry.id == id)
+            .ok_or_else(|| format!("containerd answered without the requested container `{id}`"))?,
+        Err(why) if why.code() == Some(GrpcCode::NotFound) => {
+            // Older clients removed metadata before the ID-named rootfs. Without its
+            // ownership labels, a surviving snapshot cannot be deleted safely.
+            let key = SnapshotKey {
+                snapshotter: SNAPSHOTTER.to_owned(),
+                key: id.to_owned(),
+            };
+            let stat: Result<Empty, _> = session.unary(PATH_SNAPSHOTS_STAT, &key, by);
+            return match stat {
+                Err(why) if why.code() == Some(GrpcCode::NotFound) => Ok(()),
+                Err(why) => Err(format_status(
+                    &format!("checking for snapshot `{id}`"),
+                    &why,
+                )),
+                Ok(_) => Err(format!(
+                    "snapshot `{id}` remains without container metadata identifying its owner"
+                )),
+            };
+        }
+        Err(why) => return Err(format_status(&op, &why)),
+    };
+    let log = log_if_owned(&entry.labels)?;
+    remove_on(
+        &mut session,
+        id,
+        &entry.snapshotter,
+        &entry.snapshot_key,
+        log.as_deref(),
+        by,
+    )
+}
+
 pub(crate) fn list_containers(
     socket: &Path,
     namespace: &str,
@@ -439,9 +493,7 @@ pub(crate) fn list_containers(
         .into_iter()
         .map(|container| ContainerSummary {
             id: container.id,
-            image: container.image,
             labels: container.labels,
-            snapshot_key: container.snapshot_key,
         })
         .collect())
 }
@@ -508,22 +560,42 @@ pub(crate) fn kill_and_remove(socket: &Path, namespace: &str, id: &str) -> Resul
     let deadline = Deadline::after(REMOVE_TIMEOUT);
     let mut session = Session::connect(socket, namespace, deadline)
         .map_err(|status| format_status(&format!("inspecting task `{id}`"), &status))?;
-    if let Some(status) = task_status_on(&mut session, id, deadline)? {
+    remove_on(&mut session, id, SNAPSHOTTER, id, None, deadline)
+}
+
+fn remove_on(
+    session: &mut Session<'_>,
+    id: &str,
+    snapshotter: &str,
+    key: &str,
+    log: Option<&Path>,
+    deadline: Deadline,
+) -> Result<(), String> {
+    if let Some(status) = task_status_on(session, id, deadline)? {
         if matches!(
             status.state,
             TaskState::Running | TaskState::Paused | TaskState::Pausing
         ) {
-            kill_task(&mut session, id, deadline)?;
+            kill_task(session, id, deadline)?;
             wait_killed_task(
-                &mut session,
+                session,
                 id,
                 deadline.earlier(Deadline::after(KILL_WAIT_TIMEOUT)),
             )?;
         }
-        delete_task(&mut session, id, deadline)?;
+        delete_task(session, id, deadline)?;
     }
-    delete_container(&mut session, id, deadline)?;
-    remove_snapshot(&mut session, id, deadline)
+    // Keep the ownership labels until every part can be confirmed gone on a retry.
+    if !key.is_empty() {
+        remove_snapshot(session, snapshotter, key, deadline)?;
+    }
+    if let Some(log) = log {
+        match fs::remove_file(log) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+            result => result.context(log.display())?,
+        }
+    }
+    delete_container(session, id, deadline)
 }
 
 fn kill_task(session: &mut Session<'_>, id: &str, deadline: Deadline) -> Result<(), String> {

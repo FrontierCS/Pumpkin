@@ -241,7 +241,7 @@ pub struct PrepareSnapshotResponse {
 }
 
 #[derive(Clone, PartialEq, Eq, Message)]
-pub struct RemoveSnapshotRequest {
+pub struct SnapshotKey {
     #[prost(string, tag = "1")]
     pub snapshotter: String,
     #[prost(string, tag = "2")]
@@ -292,6 +292,18 @@ pub struct CreateContainerRequest {
 
 #[derive(Clone, PartialEq, Eq, Message)]
 pub struct CreateContainerResponse {
+    #[prost(message, optional, tag = "1")]
+    pub container: Option<Container>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct GetContainerRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct GetContainerResponse {
     #[prost(message, optional, tag = "1")]
     pub container: Option<Container>,
 }
