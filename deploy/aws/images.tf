@@ -26,10 +26,12 @@ resource "aws_ecr_lifecycle_policy" "images" {
       }],
       each.key != "sandboxd" && var.image_retention_days != null ? [{
         rulePriority = 2
-        description  = "Expire images ${var.image_retention_days} days after their push"
+        description  = "Expire images ${var.image_retention_days} days after their last pull"
         selection = {
-          tagStatus   = "any"
-          countType   = "sinceImagePushed"
+          tagStatus = "any"
+          # Falls back to push time if never pulled:
+          # https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html
+          countType   = "sinceImagePulled"
           countUnit   = "days"
           countNumber = var.image_retention_days
         }
