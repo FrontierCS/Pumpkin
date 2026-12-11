@@ -9,10 +9,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde_json::Value;
 use stdx::Context as _;
 
-use crate::Record;
-use crate::record::REAPS;
+use super::{REAPS, RECORD_VERSION, Record};
+use crate::read_error::read_optional;
 
 // The suffix, after `.<id>`, of the name of a record's directory that its removal moved aside.
 const REMOVED: &str = ".removed";
@@ -33,9 +34,9 @@ impl Record {
 
     /// Removes the record in `dir`. Leaves it if its driver holds it, a reader holds it
     /// ([`Record::released`]) or a reap is under way. Also leaves it if its driver or a reap has
-    /// written its end or a reap's line since `since`. Before the removal, calls `measure` on the
-    /// record where no reader finds it. Returns what `measure` gave, or `None` if it left the
-    /// record. A record that is gone gives `None` too.
+    /// written its end or a reap's line since `since`, or a v1 record still names a sandbox
+    /// awaiting deletion. Before removal, calls `measure` on the record where no reader finds it.
+    /// Returns what `measure` gave, or `None` if the record stayed or was already gone.
     pub fn remove<T>(
         dir: &Path,
         since: SystemTime,
@@ -51,7 +52,7 @@ impl Record {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(error).context(dir.display()),
         }
-        if !let_go(dir)? || written_since(dir, since)? {
+        if !let_go(dir)? || written_since(dir, since)? || has_unreaped_sandboxes(dir)? {
             return Ok(None);
         }
         // Aside first, under a name that a reader of the runs directory skips, as it skips a record
@@ -107,6 +108,15 @@ fn let_go(dir: &Path) -> Result<bool, String> {
         Err(TryLockError::WouldBlock) => Ok(false),
         Err(TryLockError::Error(error)) => Err(error).context(path.display()),
     }
+}
+
+fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
+    let path = dir.join("record.json");
+    let Some(bytes) = read_optional(&path)? else {
+        return Ok(false);
+    };
+    let header: Value = serde_json::from_slice(&bytes).context(path.display())?;
+    Ok(header["record_version"] == RECORD_VERSION && !Record::undeleted(dir)?.is_empty())
 }
 
 /// Whether the end of the record in `dir`, or a line of its reaps, was written after `since`.

@@ -51,6 +51,7 @@ use super::{Durable, Host, System, TokenPrices};
 
 mod ending;
 mod payload;
+mod removal;
 mod used;
 mod writer;
 
@@ -294,13 +295,12 @@ pub struct Record {
     other_build: Option<String>,
 }
 
-/// The file of a record in which each [`Record::reap`] appends a line for each sandbox it deleted,
-/// which a later reap then leaves be.
+/// [`Record::reap`] appends one line per confirmed sandbox deletion.
 ///
 /// A line is `{"at_ns": t, "provider": p, "id": i, "reaped": "removed"}`: at `t` nanoseconds since
 /// the Unix epoch, a decimal string, as the run log gives times, the reap deleted sandbox `i` of
 /// provider `p`, as `p` listed it or the record held it undeleted.
-pub(crate) const REAPS: &str = "reaps.jsonl";
+const REAPS: &str = "reaps.jsonl";
 
 /// What [`Record::reap`] deleted.
 #[derive(Debug)]
@@ -591,7 +591,7 @@ impl Record {
                 &json!({ "state": "failed", "reason": LOST }),
             )?;
         }
-        let undeleted = self.undeleted()?;
+        let undeleted = Self::undeleted(&self.dir)?;
         // The sandboxes' records keep what the run's deletes said; `reaps.jsonl`, the reap's.
         let after =
             |name: &Name, ids: &[SandboxId], deleted: &_| self.note_reaped(name, ids, deleted);
@@ -627,19 +627,17 @@ impl Record {
             Some(State::Finished) => true,
             Some(State::Failed | State::Interrupted) | None => false,
         };
-        Ok(finished && self.undeleted()?.is_empty())
+        Ok(finished && Self::undeleted(&self.dir)?.is_empty())
     }
 
-    /// The `sandbox.json` of each sandbox that has one, with its directory below the record, in
-    /// order.
-    fn sandboxes(&self) -> Result<Vec<(PathBuf, Value)>, String> {
+    fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
         let mut dirs = Vec::new();
         for of in ["agents", "shared", "jobs", "leases"] {
-            let path = self.dir.join(of);
+            let path = root.join(of);
             match fs::read_dir(&path) {
                 Ok(entries) => {
                     for entry in entries {
-                        dirs.push(Path::new(of).join(entry.context(path.display())?.file_name()));
+                        dirs.push(entry.context(path.display())?.path());
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -647,37 +645,31 @@ impl Record {
             }
         }
         dirs.sort();
-        let mut sandboxes = Vec::new();
-        for dir in dirs {
-            let path = self.dir.join(&dir).join("sandbox.json");
-            let Some(bytes) = read_optional(&path)? else {
-                continue;
-            };
-            let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
-            sandboxes.push((dir, sandbox));
-        }
-        Ok(sandboxes)
+        Ok(dirs)
     }
 
-    fn undeleted(&self) -> Result<Vec<(Name, SandboxId)>, String> {
-        let reaps = self.dir.join(REAPS);
+    fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
+        let reaps = root.join(REAPS);
         let reaped = read_optional(&reaps)?.unwrap_or_default();
         let reaped = String::from_utf8(reaped).context(reaps.display())?;
         let mut removed = Vec::new();
         for line in reaped.lines() {
             let line: Value = serde_json::from_str(line).context(reaps.display())?;
             if line["reaped"] == "removed" {
-                removed.push((line["provider"].clone(), line["id"].clone()));
+                let on = serde_json::from_value::<Name>(line["provider"].clone())
+                    .context(reaps.display())?;
+                let id = serde_json::from_value::<String>(line["id"].clone())
+                    .context(reaps.display())?;
+                removed.push((on, id));
             }
         }
         let mut undeleted = Vec::new();
-        for (dir, sandbox) in self.sandboxes()? {
-            let path = self.dir.join(dir).join("sandbox.json");
-            let reaped = (removed.iter())
-                .any(|(provider, id)| *provider == sandbox["provider"] && *id == sandbox["id"]);
-            if sandbox["delete"]["state"] == "deleted" || reaped {
+        for dir in Self::sandbox_dirs(root)? {
+            let path = dir.join("sandbox.json");
+            let Some(bytes) = read_optional(&path)? else {
                 continue;
-            }
+            };
+            let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
             let (Some(provider), Some(id)) = (sandbox["provider"].as_str(), sandbox["id"].as_str())
             else {
                 return Err(format!(
@@ -686,6 +678,13 @@ impl Record {
                 ));
             };
             let provider = Name::try_from(provider.to_owned()).context(path.display())?;
+            if sandbox["delete"]["state"] == "deleted"
+                || removed
+                    .iter()
+                    .any(|(on, removed_id)| *on == provider && removed_id == id)
+            {
+                continue;
+            }
             undeleted.push((provider, SandboxId::from(id.to_owned())));
         }
         Ok(undeleted)

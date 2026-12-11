@@ -122,3 +122,74 @@ fn reaps_ended() {
           {"at_ns":"<at>","id":"d","provider":"simulated","reaped":"removed"}"#]]
     .assert_eq(&lines.join("\n"));
 }
+
+#[test]
+fn pruning_waits_for_the_recorded_sandbox_to_be_reaped() {
+    let runs = TestDir::new();
+    let dir = runs.path().join(OLDER_ENDED);
+    begin_record(&dir);
+    fs::write(dir.join("driver.pid"), "4242\n").unwrap();
+    fs::write(
+        dir.join("outcome.json"),
+        r#"{"state":"finished","verdict":{"kind":"graded"}}"#,
+    )
+    .unwrap();
+    let place = dir.join("agents/solver");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(
+        place.join("sandbox.json"),
+        json!({"provider": PROVIDER, "id": "box", "delete": {"state": "failed"}}).to_string(),
+    )
+    .unwrap();
+    let reaps = dir.join("reaps.jsonl");
+    fs::write(
+        &reaps,
+        json!({"provider":"other","id":"box","reaped":"removed"}).to_string() + "\n",
+    )
+    .unwrap();
+    let copied = fs::metadata(&reaps).unwrap().modified().unwrap();
+    assert!(Record::remove(&dir, copied, |_| ()).unwrap().is_none());
+    let name = Name::try_from(PROVIDER.to_owned()).unwrap();
+    let record = Record::open(&dir).unwrap();
+    let reaped = record.reap(&[(&name, &Sim::new())]).unwrap();
+    assert!(reaped.failed.is_none());
+    let copied_again = copied + std::time::Duration::from_secs(1);
+    fs::File::open(&reaps)
+        .unwrap()
+        .set_modified(copied_again)
+        .unwrap();
+    assert!(Record::remove(&dir, copied, |_| ()).unwrap().is_none());
+    assert!(
+        Record::remove(&dir, copied_again, |_| ())
+            .unwrap()
+            .is_some()
+    );
+    assert!(!dir.exists());
+}
+
+#[test]
+fn pruning_interprets_only_v1_sandbox_receipts() {
+    let runs = TestDir::new();
+    let dir = runs.path().join(ENDED);
+    for version in [Some("pumpkin.record/v1"), Some("another format"), None] {
+        fs::create_dir_all(dir.join("jobs/0")).unwrap();
+        let path = dir.join("record.json");
+        if let Some(version) = version {
+            fs::write(&path, json!({"record_version":version}).to_string()).unwrap();
+        }
+        fs::write(dir.join("driver.pid"), "4242\n").unwrap();
+        fs::write(
+            dir.join("jobs/0/sandbox.json"),
+            r#"{"delete":{"state":"deleted"}}"#,
+        )
+        .unwrap();
+        let removed = Record::remove(&dir, std::time::SystemTime::now(), |_| ());
+        if version == Some("pumpkin.record/v1") {
+            assert!(removed.unwrap_err().contains("names no provider and id"));
+            assert!(dir.join("jobs/0/sandbox.json").exists());
+        } else {
+            assert!(removed.unwrap().is_some());
+            assert!(!dir.exists());
+        }
+    }
+}
