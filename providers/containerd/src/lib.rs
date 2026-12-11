@@ -419,47 +419,24 @@ fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
 }
 
 fn delete(client: &Client, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let filter = format!("labels.\"{RUN_LABEL}\"");
-    let shown: Vec<&str> = ids.iter().map(SandboxId::as_str).collect();
-    let unfound = format_args!(
-        "looking up {} failed, so no container was removed",
-        shown.join(", ")
-    );
-    let found = match client.list_containers(&filter).context(unfound) {
-        Ok(found) => found,
-        Err(why) => {
-            let failed = ids.iter().map(|id| (id.clone(), why.clone())).collect();
-            return Undeleted::of(failed);
-        }
-    };
-
     let failures = ids.iter().filter_map(|sandbox| {
         let id = sandbox.as_str();
-        let entry = found.iter().find(|c| c.id == id)?;
-        if entry.labels.get(RUN_LABEL).map(String::as_str) != Some(run.as_str()) {
-            return Some((
-                sandbox.clone(),
-                format!(
+        let removed = client.remove_checked(id, |labels| {
+            if labels.get(RUN_LABEL).map(String::as_str) != Some(run.as_str()) {
+                return Err(format!(
                     "container {id} is another run's sandbox, not run {}'s, so it was left: name \
                      only the run's own, which its list finds",
                     run.as_str()
-                ),
-            ));
-        }
-        match client.kill_and_remove(id).context(format_args!(
-            "container {id} is left, as removing it failed"
-        )) {
-            Ok(()) => {
-                if let Some(log_path) = entry.labels.get(LOG_LABEL) {
-                    let _ = fs::remove_file(log_path);
-                }
-                None
+                ));
             }
-            Err(why) => Some((sandbox.clone(), why)),
-        }
+            Ok(labels.get(LOG_LABEL).map(PathBuf::from))
+        });
+        removed
+            .context(format_args!(
+                "container {id} is left, as removing it failed"
+            ))
+            .err()
+            .map(|why| (sandbox.clone(), why))
     });
     Undeleted::of(failures.collect())
 }
