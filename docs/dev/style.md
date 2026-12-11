@@ -10,6 +10,8 @@ A controller's configuration has two optional fields, an address and an EC2 regi
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
 
+Return a small private struct rather than a multi-value tuple when callers may stop needing one of its parts, so `rustc`'s `dead_code` lint flags unused fields instead of hiding them behind `_`.
+
 Decode only as much of a stored record as the caller's decision needs. `pumpkin reap` reads an ended run's state and sandbox IDs but not its verdict, so it still cleans up after a build whose verdict it cannot read. [Outcome reader](../../crates/runtime/src/record/ending.rs) · [Cleanup of an older record](../../crates/runtime/tests/it/reap.rs)
 
 Name numbers by what they measure, with the unit last, as in `cpu_millis`. A caller then reads a value without looking up its scale. [Sandbox resource request](../../crates/schema/src/ir.rs)
@@ -51,6 +53,10 @@ On a reusable connection, decide what the peer will be doing when it receives an
 Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `crates/test-support` when a second crate needs it.
 
 Place new code according to [the architecture guide](../architecture.md). Update the guide when you add, remove, or rename a crate or change a documented boundary. Prefer an interface that expresses the choices its callers need. If two consumers must agree on a rule, give the rule one owner. Keep provider-specific behavior inside the provider.
+
+At OS and kernel boundaries, rely on documented contracts and non-mutating operations rather than mutating shared descriptor state or coding around kernel-specific quirks.
+
+After deleting a variant, branch, or helper, trace surviving callers and callees until nothing remains to collapse: parameters where every caller passes the same value, tuple return elements every caller discards, visibility wider than the item's callers need, and sibling helpers that now repeat the same work.
 
 For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
 
