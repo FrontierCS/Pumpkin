@@ -262,22 +262,50 @@ fn evaluated(entry: &str, args: &Args) -> Result<(Workflow, Vec<String>), String
             let plan = plan.map_err(|problems| problems.to_string())?;
             plan.check(checked_recipe)
                 .map_err(|problems| problems.to_string())?;
-            let mut images = Vec::new();
-            let built = plan.build(NonZeroUsize::MIN, |ready| {
-                (ready.into_iter())
-                    .map(|(index, declared)| {
-                        let number = index + 1;
-                        images.push(shown(number, &declared));
-                        let image = image(number);
-                        (index, Ok(Built { number, image }))
-                    })
-                    .collect()
-            });
-            let built = built.unwrap_or_else(|problems| panic!("{problems}"));
-            Ok((built, images))
+            let mut images = BuiltImages::default();
+            let built = plan
+                .resolve(NonZeroUsize::MIN, &mut images)
+                .unwrap_or_else(|problems| panic!("{problems}"));
+            Ok((built, images.0))
         });
         evaluation.unwrap().join().unwrap()
     })
+}
+
+#[derive(Default)]
+struct BuiltImages(Vec<String>);
+
+impl lang::Resolver for BuiltImages {
+    type Prepared = ();
+    type Built = Built;
+
+    fn prepare(&mut self, _: usize, _: Declared<'_, ()>, (): &()) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn probe(&mut self, _: usize, (): &(), (): &()) -> Result<Option<Built>, String> {
+        Ok(None)
+    }
+
+    fn step(
+        &mut self,
+        ready: Vec<lang::ReadyBuild<'_, (), Built, ()>>,
+    ) -> Vec<(usize, Result<Built, String>)> {
+        ready
+            .into_iter()
+            .map(|build| {
+                let number = build.index + 1;
+                self.0.push(shown(number, &build.declared));
+                (
+                    build.index,
+                    Ok(Built {
+                        number,
+                        image: image(number),
+                    }),
+                )
+            })
+            .collect()
+    }
 }
 
 /// The ID that stands for the image of `number`.

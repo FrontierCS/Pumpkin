@@ -318,22 +318,55 @@ fn run(
         .chain(mounts)
         .collect()
     })?;
-    let mut running: VecDeque<(usize, usize, Result<Built, String>)> = VecDeque::new();
-    let mut started = 0;
-    plan.build(JOBS, |ready: Vec<(usize, Declared<'_, Built>)>| {
-        for (index, declared) in ready {
-            started += 1;
-            running.push_back((index, started, stand_in(declared, started, built)));
+    plan.resolve(
+        JOBS,
+        &mut Building {
+            log: built,
+            started: 0,
+            running: VecDeque::new(),
+        },
+    )
+}
+
+struct Building<'a> {
+    log: &'a mut Vec<String>,
+    started: usize,
+    running: VecDeque<(usize, usize, Result<Built, String>)>,
+}
+
+impl lang::Resolver for Building<'_> {
+    type Prepared = ();
+    type Built = Built;
+
+    fn prepare(&mut self, _: usize, _: Declared<'_, ()>, (): &()) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn probe(&mut self, _: usize, (): &(), (): &()) -> Result<Option<Built>, String> {
+        Ok(None)
+    }
+
+    fn step(
+        &mut self,
+        ready: Vec<lang::ReadyBuild<'_, (), Built, ()>>,
+    ) -> Vec<(usize, Result<Built, String>)> {
+        for build in ready {
+            self.started += 1;
+            let result = stand_in(build.declared, self.started, self.log);
+            self.running.push_back((build.index, self.started, result));
         }
-        let numbers: Vec<String> = (running.iter())
+        let numbers: Vec<_> = self
+            .running
+            .iter()
             .map(|(_, number, _)| number.to_string())
             .collect();
-        built.push(format!("building {}", numbers.join(" and ")));
-        let ended = running
+        self.log.push(format!("building {}", numbers.join(" and ")));
+        self.running
             .pop_front()
-            .map(|(index, _, result)| (index, result));
-        Vec::from_iter(ended)
-    })
+            .map(|(index, _, result)| (index, result))
+            .into_iter()
+            .collect()
+    }
 }
 
 /// How many images the stand-in build of [`run`] builds at once.
@@ -5030,25 +5063,13 @@ fn plan_image_uses_and_skips_unused() {
     // is never visited.
     assert_eq!(assigned, vec!["other", "runner", "agent", "shared<-agent"]);
 
-    let mut built = Vec::new();
-    let built_workflow = targeted
-        .build(JOBS, |ready| {
-            ready
-                .into_iter()
-                .map(|(index, _, target)| {
-                    built.push((index, target.clone()));
-                    let id = schema::ir::Image::try_from(format!("sha256:{:064x}", 0x1000 + index))
-                        .unwrap();
-                    (index, Ok(BuiltId(id)))
-                })
-                .collect()
-        })
-        .unwrap();
-    built.sort_by_key(|(index, _)| *index);
+    let mut resolver = DagProbeResolver::new([]);
+    let built_workflow = targeted.resolve(JOBS, &mut resolver).unwrap();
+    resolver.built.sort_by_key(|(index, _)| *index);
     // UNUSED (index 0) is skipped; BASE (1), AGENT (2), COMPANION (3), and OTHER_USED (4) are
     // built with their paired targets.
     assert_eq!(
-        built,
+        resolver.built,
         vec![
             (1, "shared<-agent".to_owned()),
             (2, "agent".to_owned()),
@@ -5119,17 +5140,17 @@ fn test_digest(tag: usize) -> schema::ir::Image {
     schema::ir::Image::try_from(format!("sha256:{tag:064x}")).unwrap()
 }
 
-struct DagProbeResolver {
+struct DagProbeResolver<T> {
     cached: Vec<usize>,
     fail_prepare: Option<usize>,
     fail_probe: Option<usize>,
     prepared: Vec<usize>,
     probed: Vec<usize>,
-    built: Vec<usize>,
+    built: Vec<(usize, T)>,
     built_parents: BTreeMap<usize, BTreeMap<String, schema::ir::Image>>,
 }
 
-impl DagProbeResolver {
+impl<T> DagProbeResolver<T> {
     fn new(cached: impl IntoIterator<Item = usize>) -> Self {
         Self {
             cached: cached.into_iter().collect(),
@@ -5143,11 +5164,11 @@ impl DagProbeResolver {
     }
 }
 
-impl lang::Resolver<()> for DagProbeResolver {
+impl<T: Clone> lang::Resolver<T> for DagProbeResolver<T> {
     type Prepared = usize;
     type Built = BuiltId;
 
-    fn prepare(&mut self, index: usize, _: Declared<'_, usize>, (): &()) -> Result<usize, String> {
+    fn prepare(&mut self, index: usize, _: Declared<'_, usize>, _: &T) -> Result<usize, String> {
         self.prepared.push(index);
         if self.fail_prepare == Some(index) {
             return Err(format!("prepare boom at {index}"));
@@ -5155,7 +5176,7 @@ impl lang::Resolver<()> for DagProbeResolver {
         Ok(index)
     }
 
-    fn probe(&mut self, index: usize, _: &usize, (): &()) -> Result<Option<BuiltId>, String> {
+    fn probe(&mut self, index: usize, _: &usize, _: &T) -> Result<Option<BuiltId>, String> {
         self.probed.push(index);
         if self.fail_probe == Some(index) {
             return Err(format!("probe boom at {index}"));
@@ -5168,7 +5189,7 @@ impl lang::Resolver<()> for DagProbeResolver {
 
     fn step(
         &mut self,
-        ready: Vec<lang::ReadyBuild<'_, usize, BuiltId, ()>>,
+        ready: Vec<lang::ReadyBuild<'_, usize, BuiltId, T>>,
     ) -> Vec<(usize, Result<BuiltId, String>)> {
         ready
             .into_iter()
@@ -5177,10 +5198,10 @@ impl lang::Resolver<()> for DagProbeResolver {
                      index,
                      prepared,
                      declared,
-                     target: (),
+                     target,
                  }| {
                     assert_eq!(index, prepared);
-                    self.built.push(index);
+                    self.built.push((index, target.clone()));
                     let parents = declared
                         .contexts
                         .iter()
@@ -5201,7 +5222,7 @@ fn plan_resolve_top_down_skips_cached_ancestors() {
     let workflow = eval_three_node_dag().resolve(JOBS, &mut hit_c).unwrap();
     assert_eq!(hit_c.prepared, vec![0, 1, 2]);
     assert_eq!(hit_c.probed, vec![2]);
-    assert_eq!(hit_c.built, Vec::<usize>::new());
+    assert_eq!(hit_c.built, []);
     assert_eq!(workflow.ir().roles[0].image, test_digest(0xc002));
 
     // Case 2: C (2) misses, B (1) hits -> A (0) is skipped, only C builds using cached B.
@@ -5209,7 +5230,7 @@ fn plan_resolve_top_down_skips_cached_ancestors() {
     let workflow = eval_three_node_dag().resolve(JOBS, &mut hit_b).unwrap();
     assert_eq!(hit_b.prepared, vec![0, 1, 2]);
     assert_eq!(hit_b.probed, vec![2, 1]);
-    assert_eq!(hit_b.built, vec![2]);
+    assert_eq!(hit_b.built, [(2, ())]);
     assert_eq!(hit_b.built_parents[&2].get("b"), Some(&test_digest(0xc001)));
     assert_eq!(workflow.ir().roles[0].image, test_digest(0xb002));
 }
@@ -5275,7 +5296,7 @@ fn plan_resolve_diamond_and_multiple_roots() {
     let workflow = plan.resolve(JOBS, &mut resolver).unwrap();
     assert_eq!(resolver.prepared, vec![0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(resolver.probed, vec![4, 6, 2, 3, 1]);
-    assert_eq!(resolver.built, vec![1, 3, 4]);
+    assert_eq!(resolver.built, [(1, ()), (3, ()), (4, ())]);
     assert_eq!(
         resolver.built_parents[&4].get("b"),
         Some(&test_digest(0xc002))
@@ -5303,7 +5324,7 @@ fn plan_resolve_reports_prepare_and_probe_errors() {
     // Downstream C (index 2) is skipped during prepare once parent B (index 1) fails.
     assert_eq!(bad_prepare.prepared, vec![0, 1]);
     assert_eq!(bad_prepare.probed, Vec::<usize>::new());
-    assert_eq!(bad_prepare.built, Vec::<usize>::new());
+    assert_eq!(bad_prepare.built, []);
 
     let mut bad_probe = DagProbeResolver::new([]);
     bad_probe.fail_probe = Some(1);
@@ -5316,5 +5337,5 @@ fn plan_resolve_reports_prepare_and_probe_errors() {
         "unexpected error: {rendered}"
     );
     assert_eq!(bad_probe.probed, vec![2, 1]);
-    assert_eq!(bad_probe.built, Vec::<usize>::new());
+    assert_eq!(bad_probe.built, []);
 }
