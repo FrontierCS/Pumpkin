@@ -172,10 +172,9 @@ pub struct Headers {
     pub response: Vec<schema::ir::HeaderName>,
 }
 
-/// A model request that keeps the route closed, ready to go upstream. Only [`Route::close`]
-/// makes one.
+/// A model request admitted for forwarding upstream.
 #[derive(Debug)]
-pub(crate) struct Closed<'r> {
+pub struct Closed<'r> {
     /// What the upstream's URL takes after the endpoint's, of an API whose path names the model:
     /// the model, as the upstream takes it, and the method.
     path: Option<String>,
@@ -194,7 +193,7 @@ pub(crate) struct Closed<'r> {
 /// Why the route answers a model request with an error: a rule broken, the route's end, or an
 /// upstream's answer missing or not passed on.
 #[derive(Debug)]
-pub(crate) struct Refusal {
+pub struct Refusal {
     status: Status,
     message: String,
 }
@@ -311,8 +310,16 @@ impl Route {
         }
     }
 
-    /// The form of `request` that goes upstream, with its model named as its upstream takes it, or
-    /// the refusal that answers it. `body` is the request's body as [`parsed`] gives it.
+    /// Applies this endpoint's rules before forwarding any request bytes.
+    pub fn prepare(
+        &self,
+        request: &ModelRequest,
+        admission: crate::Admission<'_>,
+    ) -> Result<Closed<'_>, (Bar, Refusal)> {
+        admission.admit(self, || self.close(request, parsed(&request.body)))
+    }
+
+    /// Reuses the parsed body when several routes share an endpoint.
     pub(crate) fn close(
         &self,
         request: &ModelRequest,
@@ -442,8 +449,8 @@ impl Closed<'_> {
         self.stream
     }
 
-    /// The request's body, as [`Route::close`] parsed it.
-    pub(crate) fn body(&self) -> &[u8] {
+    /// The bytes the route forwards after applying the model mapping.
+    pub fn body(&self) -> &[u8] {
         &self.body
     }
 

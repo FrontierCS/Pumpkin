@@ -188,6 +188,7 @@ enum Answer {
     /// It tells the test that it holds the request, then holds it without an answer until the
     /// route's end hangs up on it.
     Holds,
+    HoldsAfterHead,
 }
 
 fn spent() -> Admission<'static> {
@@ -332,7 +333,7 @@ fn serve_case(
 ) -> Vec<(Option<Told>, String)> {
     let by = hung();
     let incoming = next_model_request(arrivals);
-    let first = if case.answer == Some(Answer::Holds) {
+    let first = if matches!(case.answer, Some(Answer::Holds | Answer::HoldsAfterHead)) {
         thread::scope(|scope| {
             let served = scope.spawn(move || serve_one(entry, incoming, Admission::Open, by));
             held.recv_timeout(HUNG).unwrap();
@@ -429,7 +430,10 @@ fn upstream(case: &Case, key: &Path, address: &str) -> Result<(Route, Upstream),
     }
     let url = UpstreamUrl::try_from(case.url.replace("{stand-in}", address))?;
     let route = Route::new(case.api, models(&["m-large", "m-small"]), &listed(case.api));
-    Ok((route, Upstream::new(case.api, &url, &Key::read(key)?)))
+    Ok((
+        route,
+        Upstream::new(case.api, &url, &Key::read(key)?, route::ReadIdle::default()),
+    ))
 }
 
 fn got((head, body): (String, Vec<u8>), sent: &[u8], first: &mut Option<String>) -> String {
@@ -547,7 +551,12 @@ fn serve(
                 connection.write_all(rest.as_bytes()).unwrap();
             }
             Answer::HangsUp => {}
-            Answer::Holds => {
+            Answer::Holds | Answer::HoldsAfterHead => {
+                if answer == Answer::HoldsAfterHead {
+                    write!(connection, "HTTP/1.1 200 OK\r\n{STREAM_HEAD}").unwrap();
+                    write_chunk(&mut connection, PARTS[0]);
+                    heard_part.recv_timeout(HUNG).unwrap();
+                }
                 holds.send(()).unwrap();
                 let _ = io::copy(&mut connection, &mut io::sink());
             }
@@ -555,6 +564,74 @@ fn serve(
         let _ = connection.shutdown(Shutdown::Both);
     }
     received
+}
+
+#[test]
+fn a_quiet_response_wakes_on_route_shutdown() {
+    let report = exchanged(&[case("a silent upstream", Answer::HoldsAfterHead)]);
+    assert!(report.contains("Some(Cut { reason: Cancelled,"), "{report}");
+    assert!(report.contains("response 59 bytes"), "{report}");
+}
+
+#[test]
+fn quiet_read_deadlines() {
+    use std::num::NonZeroU32;
+
+    use route::{BodyStep, Cut, ReadIdle};
+    let s = Duration::from_secs;
+    let api = Api::GenerateContent;
+    let route = Route::new(api, models(&["m-large"]), &listed(api));
+    let (method, path, headers, body) = request(api);
+    let request = gateway::ModelRequest {
+        method: method.into(),
+        path,
+        headers,
+        body,
+    };
+    let closed = route.prepare(&request, Admission::Open).unwrap();
+    let default = ReadIdle::default();
+    let long = ReadIdle(NonZeroU32::new(600).unwrap());
+    let run = |idle, deadline, arrival, cancelled| {
+        let mut body = closed.response(200, None, idle, s(deadline));
+        let kept = Kept::default();
+        let gap = body.waiting(s(4));
+        let now = s(arrival);
+        let read = gap.check(now).map(|()| b"final".as_slice());
+        let end = match body.received(now, cancelled, read, &kept) {
+            BodyStep::End(end) => end,
+            BodyStep::Deliver(bytes) => {
+                assert_eq!(bytes, b"final");
+                let BodyStep::End(end) = body.received(now, cancelled, Ok(&[]), &kept) else {
+                    panic!("an empty read should finish the response");
+                };
+                end
+            }
+            BodyStep::Wait => panic!("read made no progress"),
+        };
+        let delivered = kept.response.into_inner();
+        (delivered, body.finish(end))
+    };
+    assert_eq!(run(long, 1000, 305, false).0, b"final");
+    assert_eq!(run(default, 1000, 303, false).0, b"final");
+    for (idle, deadline, arrival, cancelled, expected) in [
+        (
+            default,
+            1000,
+            304,
+            false,
+            Cut::IdleRead { seconds: default.0 },
+        ),
+        (default, 304, 304, false, Cut::Deadline),
+        (long, 300, 305, false, Cut::Deadline),
+        (default, 304, 304, true, Cut::Cancelled),
+    ] {
+        let (bytes, answer) = run(idle, deadline, arrival, cancelled);
+        assert_eq!(bytes, b"");
+        assert!(
+            matches!(answer,Told::Cut {reason,..} if reason==expected),
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]
@@ -702,7 +779,7 @@ fn forward() {
             a request forbidden: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows" }); kept: request 552 bytes, response 81 bytes; key refused: false
             a redirect: the stand-in got the same head with the body as sent; the sandbox heard 307 [] ; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 307, request_id: None, usage: None, failed: None }); kept: request 552 bytes, response 0 bytes; key refused: false
             a coded body: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider coded its answer, though the request asked for it uncoded: try again","param":null,"type":"server_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(200), request_id: None, status: 502, message: "the model provider coded its answer, though the request asked for it uncoded: try again" }); kept: request 552 bytes, response 20 bytes; key refused: false
-            a stream broken off: the stand-in got the same head with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\n, cut short; told: Some(Cut { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: None, failed: None }); kept: request 552 bytes, response 59 bytes; key refused: false
+            a stream broken off: the stand-in got the same head with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\n, cut short; told: Some(Cut { reason: Upstream, model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: None, failed: None }); kept: request 552 bytes, response 59 bytes; key refused: false
             a hang-up: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider gave no answer: try again","param":null,"type":"server_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: None, request_id: None, status: 502, message: "the model provider gave no answer: try again" }); kept: request 552 bytes, response 115 bytes; key refused: false
             plain http beyond the loopback: the upstream's URL is plain http to a host beyond the loopback: name an https URL without a user, or an http URL to a loopback IP address such as 127.0.0.1
             a user: the upstream's URL names a user: name an https URL without a user, or an http URL to a loopback IP address such as 127.0.0.1
@@ -746,7 +823,7 @@ fn sandbox_hangs_up_mid_stream() {
     check(
         &[case("a hang-up within the stream", Answer::Unheard)],
         &expect![[
-            r#"a hang-up within the stream: the stand-in got POST /v1/responses HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\n, then hung up; told: Some(Cut { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 12, output_tokens: 5, cached_tokens: Some(8), cache_write_tokens: None, reasoning_tokens: Some(3) }), failed: None }); kept: request 552 bytes, response 271 bytes; key refused: false"#
+            r#"a hang-up within the stream: the stand-in got POST /v1/responses HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\n, then hung up; told: Some(Cut { reason: Downstream, model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 12, output_tokens: 5, cached_tokens: Some(8), cache_write_tokens: None, reasoning_tokens: Some(3) }), failed: None }); kept: request 552 bytes, response 271 bytes; key refused: false"#
         ]],
     );
 }

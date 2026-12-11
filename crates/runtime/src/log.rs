@@ -211,6 +211,7 @@ impl<'h, H: Host> Log<'h, H> {
                 json!({ "kind": "forwarded" }),
             ),
             Answer::Cut {
+                reason,
                 model,
                 stream,
                 status,
@@ -222,7 +223,7 @@ impl<'h, H: Host> Log<'h, H> {
                 Some(*status),
                 request_id,
                 (usage, failed),
-                json!({ "kind": "cut" }),
+                json!({ "kind": "cut", "reason": reason }),
             ),
             Answer::Barred {
                 bar,

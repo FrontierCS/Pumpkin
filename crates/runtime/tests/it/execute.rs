@@ -3228,7 +3228,7 @@ fn model_provider_down() {
         {"actions":[],"at_ns":"0","event":{"answer":{"bar":"rules","kind":"barred","message":"the request names `m-huge`, which the route doesn't allow: name `m-large`","status":400},"api":"responses","caller":"agent-0","kept":{"request":{"body_bytes":166,"body_sha256":"dcfd721111dd302f62bb2078dcfe197c15dda58b0c7a7d865cbb8106e6da33d4","bytes":166},"response":{"bytes":153}},"kind":"model_answered","request":4,"upstream":"stand-in","upstream_status":null},"observed_ns":"0","seq":11}
         {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"model_request_started","request":5},"observed_ns":"0","seq":12}
         {"actions":[{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_exited","status":{"code":0}},"observed_ns":"0","seq":13}
-        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut"},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":5,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":14}
+        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":5,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":14}
         {"at_ns":"0","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 2 files of 900 bytes","seq":15}
         {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_collected"},"seq":16}
         {"actions":[],"at_ns":"0","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":17}
@@ -3277,7 +3277,10 @@ fn model_provider_down_at_the_deadline() {
         &[(PROVIDER, &Sim::new())],
         &routed(short_workflow(&argv, 2)),
         SANDBOXD,
-        &[Also::Exchanges, Also::Racing(r#""answer":{"kind":"cut"}"#)],
+        &[
+            Also::Exchanges,
+            Also::Racing(r#""answer":{"kind":"cut","reason":"#),
+        ],
     );
     expect![[r#"
         finished, showing [score=6]
@@ -3306,7 +3309,7 @@ fn model_provider_down_at_the_deadline() {
         {"actions":[],"at_ns":"2000000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":18}
         {"actions":[{"kind":"finish"}],"at_ns":"2000000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"2000000000","seq":19}
         log.jsonl, at no fixed place:
-        {"actions":[],"at_ns":"2000000000","event":{"answer":{"kind":"cut"},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":1,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"2000000000"}
+        {"actions":[],"at_ns":"2000000000","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":1,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"2000000000"}
         its last record came before the agent's teardown was to end
         agent `agent`'s standard output:
         model request 0: 502 [("content-type", "text/plain"), ("x-request-id", "req-502")] refused
@@ -3335,12 +3338,15 @@ fn model_stream_cut() {
     let host = SimHost::new();
     let judging = &[
         r#""job":0,"kind":"target_run""#,
-        r#""answer":{"kind":"cut"}"#,
+        r#""answer":{"kind":"cut","reason":{"kind":"cancelled"}}"#,
     ];
     let sim = Sim::new().once_logged(judging, host.moving_to(Duration::from_secs(2)));
     // The stalled request ends as the deadline ends the agent's route, beside the agent's
     // teardown, which nothing orders it against.
-    let also = [Also::Exchanges, Also::Racing(r#""answer":{"kind":"cut"}"#)];
+    let also = [
+        Also::Exchanges,
+        Also::Racing(r#""answer":{"kind":"cut","reason":"#),
+    ];
     let shown = executed(
         &host,
         "model-stream-cut",
@@ -3373,7 +3379,7 @@ fn model_stream_cut() {
         {"actions":[],"at_ns":"2000000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":15}
         {"actions":[{"kind":"finish"}],"at_ns":"2000000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"2000000000","seq":16}
         log.jsonl, at no fixed place:
-        {"actions":[],"at_ns":"1000000000","event":{"answer":{"kind":"cut"},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"1000000000"}
+        {"actions":[],"at_ns":"1000000000","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"1000000000"}
         its last record came before the agent's teardown was to end
         agent `agent`'s standard output:
         model request 0: 200 [("content-type", "text/event-stream")] event: response.created\n\n
@@ -3398,7 +3404,10 @@ fn model_grace_cut() {
     ir["roles"][0]["runtime"]["agent"]["finalize_grace_seconds"] = json!(1);
     // The stalled request ends as the grace's end ends the agent's route, beside the agent's
     // teardown, which nothing orders it against.
-    let also = [Also::Exchanges, Also::Racing(r#""answer":{"kind":"cut"}"#)];
+    let also = [
+        Also::Exchanges,
+        Also::Racing(r#""answer":{"kind":"cut","reason":"#),
+    ];
     let shown = executed(
         &SimHost::new(),
         "model-grace-cut",
@@ -3432,7 +3441,7 @@ fn model_grace_cut() {
         {"actions":[],"at_ns":"1000000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":16}
         {"actions":[{"kind":"finish"}],"at_ns":"1000000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"1000000000","seq":17}
         log.jsonl, at no fixed place:
-        {"actions":[],"at_ns":"1000000000","event":{"answer":{"kind":"cut"},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"1000000000"}
+        {"actions":[],"at_ns":"1000000000","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"agent-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"1000000000"}
         its last record came before the agent's teardown was to end
         agent `agent`'s standard output:
         model request 0: 200 [("content-type", "text/event-stream")] event: response.created\n\n
@@ -3556,7 +3565,7 @@ fn call_and_agent_model() {
     ir["roles"].as_array_mut().unwrap().reverse();
     // The call's delete is recorded once its cut is.
     let deleted = Synced::Holding("jobs/0/.sandbox.json.partial", DELETED);
-    let cut = r#""answer":{"kind":"cut"},"api":"responses","caller":"job-0""#;
+    let cut = r#""answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"job-0""#;
     let shown = executed(
         &SimHost::new().held_sync(deleted, cut),
         "call-and-agent-model",
@@ -3585,12 +3594,12 @@ fn call_and_agent_model() {
         {"actions":[],"at_ns":"0","event":{"caller":"job-0","kind":"model_request_started","request":2},"observed_ns":"0","seq":10}
         {"actions":[],"at_ns":"0","event":{"command":0,"end":{"exited":{"code":0}},"job":0,"kind":"command_ended"},"observed_ns":"0","seq":11}
         {"actions":[],"at_ns":"0","event":{"job":0,"kind":"call_returned","returned":[]},"observed_ns":"0","seq":12}
-        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut"},"api":"responses","caller":"job-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"ec0d3ba6df672edb7aa80d93ee65128ce79f7ebf9cd6691b1adefef48fed5c2b","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-small","request":2,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":13}
+        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"job-0","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"ec0d3ba6df672edb7aa80d93ee65128ce79f7ebf9cd6691b1adefef48fed5c2b","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-small","request":2,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":13}
         {"actions":[],"at_ns":"0","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":14}
         {"actions":[],"at_ns":"0","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"0","seq":15}
         {"actions":[{"kind":"reply","reply":{"kind":"call","remaining_seconds":30,"returned":{"state":"stored"}}}],"at_ns":"0","event":{"caller":"agent-2","kind":"op_arrived","op":1,"request":{"evaluated":{"effects":["set_submission"],"returned":[{"name":"state","value":"stored"}]},"grant":"submit","kind":"now","payload":{"digest":"sha256:b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd","size":6}}},"observed_ns":"0","seq":16}
         {"actions":[{"caller":"agent-2","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-2","kind":"agent_exited","status":{"code":0}},"observed_ns":"0","seq":17}
-        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut"},"api":"responses","caller":"agent-2","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":18}
+        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"agent-2","first_byte_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"47bf6d5b1bdebfa49b0689b8f69a5f19e3d3ae113fde67c00dd2d2edb81ec513","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":25}},"kind":"model_answered","model":"m-large","request":0,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":18}
         {"at_ns":"0","note":"collected from agent `solver`'s sandbox: out, 1 file of 9 bytes; log, 2 files of 97 bytes","seq":19}
         {"actions":[],"at_ns":"0","event":{"caller":"agent-2","kind":"agent_collected"},"seq":20}
         {"actions":[],"at_ns":"0","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-2"},"seq":21}
@@ -3736,7 +3745,7 @@ fn budgets_spent() {
         {"actions":[],"at_ns":"0","event":{"caller":"job-0","kind":"model_request_started","request":2},"observed_ns":"0","seq":11}
         {"actions":[],"at_ns":"0","event":{"answer":{"kind":"forwarded"},"api":"responses","caller":"job-0","first_byte_ns":"0","kept":{"request":{"body_bytes":169,"body_sha256":"0687d2985455096f15d6a4404ef14584b391c7b3d31d6355df3fbfda36a3a57a","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":1}},"kind":"model_answered","model":"m-small","request":2,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":12}
         {"actions":[],"at_ns":"0","event":{"caller":"job-0","kind":"model_request_started","request":3},"observed_ns":"0","seq":13}
-        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut"},"api":"responses","caller":"job-0","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":171,"body_sha256":"c038d8c8ced74099f33f300abdb4f2be4ac15b5575f81b89ed1ab5d833607b01","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":3,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":14}
+        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut","reason":{"kind":"upstream"}},"api":"responses","caller":"job-0","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":171,"body_sha256":"c038d8c8ced74099f33f300abdb4f2be4ac15b5575f81b89ed1ab5d833607b01","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":3,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":14}
         {"actions":[],"at_ns":"0","event":{"caller":"job-0","kind":"model_request_started","request":4},"observed_ns":"0","seq":15}
         {"actions":[],"at_ns":"0","event":{"answer":{"kind":"forwarded"},"api":"responses","caller":"job-0","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"adf416133003fe506e3c6c79d89b48d93a2fab8fa6183b4146e91bfcb0cdf293","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":4,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":16}
         {"actions":[],"at_ns":"0","event":{"caller":"job-0","kind":"model_request_started","request":5},"observed_ns":"0","seq":17}
@@ -3755,7 +3764,7 @@ fn budgets_spent() {
         {"actions":[],"at_ns":"0","event":{"caller":"job-1","kind":"model_request_started","request":8},"observed_ns":"0","seq":30}
         {"actions":[],"at_ns":"0","event":{"answer":{"kind":"forwarded"},"api":"responses","caller":"job-1","first_byte_ns":"0","kept":{"request":{"body_bytes":169,"body_sha256":"0687d2985455096f15d6a4404ef14584b391c7b3d31d6355df3fbfda36a3a57a","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":1}},"kind":"model_answered","model":"m-small","request":8,"stream":false,"upstream":"stand-in","upstream_status":200},"observed_ns":"0","seq":31}
         {"actions":[],"at_ns":"0","event":{"caller":"job-1","kind":"model_request_started","request":9},"observed_ns":"0","seq":32}
-        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut"},"api":"responses","caller":"job-1","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":171,"body_sha256":"c038d8c8ced74099f33f300abdb4f2be4ac15b5575f81b89ed1ab5d833607b01","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":9,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":33}
+        {"actions":[],"at_ns":"0","event":{"answer":{"kind":"cut","reason":{"kind":"upstream"}},"api":"responses","caller":"job-1","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":171,"body_sha256":"c038d8c8ced74099f33f300abdb4f2be4ac15b5575f81b89ed1ab5d833607b01","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":9,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":33}
         {"actions":[],"at_ns":"0","event":{"caller":"job-1","kind":"model_request_started","request":10},"observed_ns":"0","seq":34}
         {"actions":[],"at_ns":"0","event":{"answer":{"kind":"forwarded"},"api":"responses","caller":"job-1","first_byte_ns":"0","first_token_ns":"0","kept":{"request":{"body_bytes":173,"body_sha256":"adf416133003fe506e3c6c79d89b48d93a2fab8fa6183b4146e91bfcb0cdf293","bytes":198,"dropped_headers":["user-agent"],"items":{"count":2,"field":"input"}},"response":{"bytes":330}},"kind":"model_answered","model":"m-small","request":10,"stream":false,"upstream":"stand-in","upstream_status":200,"usage":{"cached_tokens":8,"input_tokens":12,"output_tokens":5,"reasoning_tokens":3}},"observed_ns":"0","seq":35}
         {"actions":[],"at_ns":"0","event":{"answer":{"bar":"budget","kind":"barred","message":"the model budget of the role's entry for `m-small`, $0.0003 at the configured prices, is exhausted: make no more requests for its models","status":400},"api":"responses","caller":"job-1","kept":{"request":{"body_bytes":162,"body_sha256":"fbad949ecafca6d36e3c4e8eb7a799e56b2d6e36bc2cdab84f9326a5cdf05b4f","bytes":162},"response":{"bytes":216}},"kind":"model_answered","request":11,"upstream":"stand-in","upstream_status":null},"observed_ns":"0","seq":36}

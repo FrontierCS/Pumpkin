@@ -252,6 +252,8 @@ struct Upstream {
     url: String,
     // Key stays in a separate file so configs contain no secrets.
     key_file: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idle_read_timeout_seconds: Option<route::ReadIdle>,
     models: Vec<Model>,
 }
 
@@ -531,6 +533,7 @@ impl Upstreams {
         let Upstream {
             url,
             key_file,
+            idle_read_timeout_seconds,
             models,
         } = upstream;
         let models = models
@@ -541,6 +544,7 @@ impl Upstreams {
             api: *api,
             url: UpstreamUrl::try_from(endpoint(url, *api))?,
             key: Key::read(key_file)?,
+            read_idle: idle_read_timeout_seconds.unwrap_or_default(),
             models: models.collect(),
             headers: Headers {
                 request: request_headers.clone(),

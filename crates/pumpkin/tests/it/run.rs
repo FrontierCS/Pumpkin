@@ -702,7 +702,7 @@ fn configurations() {
                  |
               10 | key = "sk-1"
                  | ^^^
-              unknown field `key`, expected one of `url`, `key_file`, `models`
+              unknown field `key`, expected one of `url`, `key_file`, `idle_read_timeout_seconds`, `models`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/inline.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config priced.toml
             exit status: Some(1)
@@ -965,7 +965,7 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
         (
             "conf/served",
             format!(
-                "{gateway}\n{}",
+                "{gateway}idle_read_timeout_seconds = 600\n\n{}",
                 direct.replace(" }", ", usd_per_mtok = { input = 0.3, output = 2.5 } }")
             ),
         ),
