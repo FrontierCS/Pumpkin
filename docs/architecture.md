@@ -30,7 +30,7 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 ### `crates/schema`
 
-`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `workflow::body` defines the target operations that a job or final body calls and the effects that a now body proposes. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
 
 ### `crates/placement`
 

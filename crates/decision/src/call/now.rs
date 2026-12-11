@@ -10,10 +10,11 @@ use core::time::Duration;
 use schema::ir::Name;
 use schema::sandbox::op::{CallReply, NowReply, OpReply};
 use schema::workflow::AgentId;
+use schema::workflow::body::Effect;
 
 use crate::jobs::BODY_FAILED;
 use crate::ops::{Held, Working, fits};
-use crate::{Action, Core, Effect, Evaluated, PayloadRef, Unevaluated, WorkEnd};
+use crate::{Action, Core, Evaluated, PayloadRef, Unevaluated, WorkEnd};
 
 impl Core<'_> {
     /// The reply to the call of the now function `function` with `payload`, by `working`, whose

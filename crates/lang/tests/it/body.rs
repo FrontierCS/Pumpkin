@@ -10,6 +10,7 @@ use lang::{Args, Body, BodyKind, Bounds, Host, Label};
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Container, Name};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, RunnerOutput};
+use schema::workflow::body::{Effect, Target};
 use serde_json::{Value, json};
 
 use crate::{Case, Sources, assert_snapshot, files, on_stack};
@@ -32,7 +33,7 @@ fn in_container(container: &Container, path: &(impl std::fmt::Display + ?Sized))
 #[derive(Default)]
 struct Logged(Vec<String>);
 
-impl lang::Target for Logged {
+impl Target for Logged {
     fn runner_open(&mut self, grant: &Name) -> Result<u64, String> {
         let lease = self.0.len() as u64;
         self.0.push(format!("{grant} open"));
@@ -126,16 +127,6 @@ impl lang::Target for Logged {
     }
 }
 
-impl lang::Run for Logged {
-    fn set_submission(&mut self) {
-        self.0.push(String::from("set the submission"));
-    }
-
-    fn end_work(&mut self) {
-        self.0.push(String::from("end the work"));
-    }
-}
-
 #[track_caller]
 fn check(def: &str, kind: BodyKind, keywords: Value, fixture: &str, expect: &Expect) {
     let given = json!({});
@@ -215,14 +206,20 @@ pub(crate) fn shown(
         };
         let checked = lang::check(&body, kind, &mut sources, &args, bounds);
         let mut host = Logged::default();
+        let mut effects = Vec::new();
         let submissions = [("z", Some(1)), ("a", None), ("b", Some(0))]
             .map(|(role, slot)| (Name::try_from(role.to_owned()).unwrap(), slot));
         let host_of_kind = match kind {
             BodyKind::Job => Host::Job(&mut host),
-            BodyKind::Now => Host::Now(&mut host),
+            BodyKind::Now => Host::Now(&mut effects),
             BodyKind::Final => Host::Final(&mut host, &submissions),
         };
         let called = lang::call(&body, host_of_kind, &arguments, &mut sources, &args, bounds);
+        host.0
+            .extend(effects.into_iter().map(|effect| match effect {
+                Effect::SetSubmission => "set the submission".to_owned(),
+                Effect::EndWork => "end the work".to_owned(),
+            }));
         match (checked, called) {
             (Ok(()), called) => {
                 let logged: String = host.0.iter().flat_map(|line| [line, "\n"]).collect();

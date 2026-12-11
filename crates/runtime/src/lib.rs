@@ -54,7 +54,7 @@ mod sources;
 mod start;
 
 use agent::Agent;
-pub use body::{Bodies, RunState, Target};
+pub use body::Bodies;
 use budget::Budget;
 pub use budget::{Budgets, budgets};
 use child::{Message, Report};

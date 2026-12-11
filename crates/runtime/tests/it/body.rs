@@ -11,6 +11,7 @@ use std::path::Path;
 
 use schema::ir::{self, AbsolutePath, Argv, Container, Name};
 use schema::sandbox::RESULT_MAX_BYTES;
+use schema::workflow::body::{Effect, Target};
 use serde_json::{Map, Value, json};
 
 use crate::sim;
@@ -39,7 +40,7 @@ impl runtime::Bodies for Bodies<'_> {
         body: &ir::Body,
         keywords: &Map<String, Value>,
         arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        target: &mut dyn runtime::Target,
+        target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String> {
         let argv = |words: &[&str]| -> Argv { serde_json::from_value(json!(words)).unwrap() };
         match body.def.as_str() {
@@ -123,7 +124,7 @@ impl runtime::Bodies for Bodies<'_> {
         body: &ir::FinalBody,
         keywords: &Map<String, Value>,
         submissions: &[(Name, Option<usize>)],
-        target: &mut dyn runtime::Target,
+        target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String> {
         let argv = |words: &[&str]| -> Argv { serde_json::from_value(json!(words)).unwrap() };
         match body.def.as_str() {
@@ -180,16 +181,16 @@ impl runtime::Bodies for Bodies<'_> {
         &self,
         body: &ir::Body,
         arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        run: &mut dyn runtime::RunState,
+        effects: &mut Vec<Effect>,
     ) -> Result<Vec<(Name, Value)>, String> {
         match body.def.as_str() {
             "submit" => {
                 deep(DEEP_BYTES / FRAME_BYTES);
-                run.set_submission();
+                effects.push(Effect::SetSubmission);
                 let finalize = arguments.get(&Name::from_static("finalize"))
                     == Some(&ir::ArgumentValue::Bool(true));
                 if finalize {
-                    run.end_work();
+                    effects.push(Effect::EndWork);
                 }
                 let state = if finalize { "accepted" } else { "stored" };
                 Ok(vec![(Name::from_static("state"), json!(state))])
@@ -223,13 +224,13 @@ fn deep(frames: usize) -> u8 {
     }
 }
 
-fn raw_score(target: &mut dyn runtime::Target) -> Result<Value, String> {
+fn raw_score(target: &mut dyn Target) -> Result<Value, String> {
     let result = target.get(&AbsolutePath::from_static("/pumpkin/out/result.json"))?;
     let mut result: Value = serde_json::from_str(&result).map_err(|error| error.to_string())?;
     Ok(result["raw_score"].take())
 }
 
-fn board(target: &mut dyn runtime::Target) -> Result<Vec<(Name, Value)>, String> {
+fn board(target: &mut dyn Target) -> Result<Vec<(Name, Value)>, String> {
     let caller = target.caller().unwrap().to_owned();
     let path = AbsolutePath::from_static("/work/message");
     if caller == "alpha" {
@@ -241,7 +242,7 @@ fn board(target: &mut dyn runtime::Target) -> Result<Vec<(Name, Value)>, String>
 }
 
 fn capture(
-    target: &mut dyn runtime::Target,
+    target: &mut dyn Target,
     keywords: &Map<String, Value>,
 ) -> Result<Vec<(Name, Value)>, String> {
     let argv = serde_json::from_value(keywords["argv"].clone()).unwrap();
@@ -251,7 +252,7 @@ fn capture(
 }
 
 fn scoped(
-    target: &mut dyn runtime::Target,
+    target: &mut dyn Target,
     keywords: &Map<String, Value>,
     input: usize,
 ) -> Result<Vec<(Name, Value)>, String> {

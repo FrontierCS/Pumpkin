@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use decision::{CallResult, Effect, Evaluated, Unevaluated};
+use decision::{CallResult, Evaluated, Unevaluated};
 use schema::ir::{Name, argument};
 use schema::workflow::NowFunction;
 
-use crate::body::{Bodies, RunState};
+use crate::body::Bodies;
 
 /// What the body of `function` gave, called with its caller's `arguments`, each read against its
 /// parameter's type, through `bodies`.
@@ -20,10 +20,10 @@ pub(crate) fn evaluate(
     let arguments =
         argument::read(&function.name, parameters, arguments).map_err(Unevaluated::Unread)?;
     let evaluate = || {
-        let mut proposed = Proposed(Vec::new());
-        let returned = bodies.now(&function.body, &arguments, &mut proposed)?;
+        let mut effects = Vec::new();
+        let returned = bodies.now(&function.body, &arguments, &mut effects)?;
         Ok(Evaluated {
-            effects: proposed.0,
+            effects,
             returned: CallResult::returned_by(returned)?,
         })
     };
@@ -35,18 +35,5 @@ pub(crate) fn evaluate(
         Err(error) => Err(Unevaluated::Failed(format!(
             "the body's thread didn't start: {error}"
         ))),
-    }
-}
-
-// The effects a body proposes, in order.
-struct Proposed(Vec<Effect>);
-
-impl RunState for Proposed {
-    fn set_submission(&mut self) {
-        self.0.push(Effect::SetSubmission);
-    }
-
-    fn end_work(&mut self) {
-        self.0.push(Effect::EndWork);
     }
 }

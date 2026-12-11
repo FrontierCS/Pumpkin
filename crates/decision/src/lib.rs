@@ -26,6 +26,7 @@ use placement::Placed;
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp, TransferEnd};
+use schema::workflow::body::Effect;
 use schema::workflow::{AgentId, ContainerId, JobFunctionId, SessionId, TargetId, Workflow};
 
 mod call;
@@ -116,15 +117,6 @@ pub enum Unevaluated {
     /// Its body failed, for this reason, which the record keeps, and its caller hears a fixed
     /// sentence of.
     Failed(String),
-}
-
-/// An effect on the run's state that a now function's body proposes, which its call applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    /// The call's payload becomes the caller's submission, replacing the last.
-    SetSubmission,
-    /// Locks the caller's submission and ends its work once its grace has run out.
-    EndWork,
 }
 
 /// What the runtime observed.

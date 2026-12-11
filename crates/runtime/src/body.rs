@@ -25,6 +25,7 @@ use schema::sandbox::{
     ExitStatus, Launch, RESULT_MAX_BYTES, RelativePath, Root, command_env, dir_mode, file_mode,
     log_dir, out_dir, pumpkin_dir,
 };
+use schema::workflow::body::{Effect, Target};
 use schema::workflow::{self, Final, JobFunction, TargetId};
 use serde_json::{Map, Value};
 use stdx::Context;
@@ -74,8 +75,8 @@ pub trait Bodies: Sync {
         target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String>;
 
-    /// Calls the now function's body `body`, given its caller's `arguments`, with a handle on
-    /// `run` and the payload, on the calling thread, whose stack is
+    /// Calls the now function's body `body`, given its caller's `arguments` and payload. Appends
+    /// the effects it proposes, in order, on the calling thread, whose stack is
     /// [`stack_bytes`](Self::stack_bytes).
     ///
     /// # Errors
@@ -85,74 +86,8 @@ pub trait Bodies: Sync {
         &self,
         body: &ir::Body,
         arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        run: &mut dyn RunState,
+        effects: &mut Vec<Effect>,
     ) -> Result<Vec<(Name, Value)>, String>;
-}
-
-/// The run's state, as a now function's body proposes effects on it, which the core applies.
-pub trait RunState {
-    /// Proposes that the call's payload become the caller's submission, replacing the last.
-    fn set_submission(&mut self);
-
-    /// Proposes locking the caller's submission and ending its work.
-    fn end_work(&mut self);
-}
-
-/// The target of a job's call, as its body drives it. A method's `Err` is why it failed, which
-/// ends the call.
-pub trait Target {
-    /// Waits for a fresh runner to be ready and returns a lease number unique within this call.
-    fn runner_open(&mut self, grant: &Name) -> Result<u64, String>;
-
-    /// Copies the target's directory to a new directory in `container` of its runner.
-    fn runner_put(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        tree: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String>;
-
-    /// Copies the file or tree of `container` of the runner into a new directory on the target.
-    fn runner_get(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        from: AbsolutePath,
-        to: AbsolutePath,
-    ) -> Result<(), String>;
-
-    /// Runs a command in `container` of the runner, and waits for its exit or timeout and both
-    /// recorded output streams.
-    fn runner_run(
-        &mut self,
-        grant: &Name,
-        lease: u64,
-        container: Container,
-        argv: Argv,
-        timeout_seconds: Option<NonZeroU64>,
-    ) -> Result<RunnerOutput, String>;
-
-    /// Waits for deletion of the callback's runner.
-    fn runner_close(&mut self, grant: &Name, lease: u64) -> Result<(), String>;
-
-    /// The issuing agent's declared role name, or none in the final body.
-    fn caller(&self) -> Option<&str>;
-
-    /// Puts the input at `path`, one file, its parents made. A job's payload has slot zero.
-    fn put(&mut self, path: &AbsolutePath, input_slot: usize) -> Result<(), String>;
-
-    /// Runs `argv`, and waits for it to end, whatever its exit status.
-    fn run(&mut self, argv: &Argv) -> Result<(), String>;
-
-    /// Runs `argv` with the optional input slot as stdin. Returns its complete UTF-8 stdout,
-    /// at most [`RESULT_MAX_BYTES`], on exit code zero.
-    fn capture(&mut self, argv: &Argv, stdin: Option<usize>) -> Result<String, String>;
-
-    /// The text of the file at `path`.
-    fn get(&mut self, path: &AbsolutePath) -> Result<String, String>;
 }
 
 /// What a body gets from its target: one file, of at most [`RESULT_MAX_BYTES`].
