@@ -16,7 +16,6 @@ stdx = { path = "../stdx" }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
-expect-test.workspace = true
 serde_json.workspace = true
 
 [lints]

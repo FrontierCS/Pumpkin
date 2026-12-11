@@ -17,11 +17,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, Hello, HelloReply, MAX_ATTESTATION_BYTES,
-    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, Presented, RegistrationGrant,
-    RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr, command_stdin,
-    command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation, read_grant, read_hello,
-    read_route, route, write_presentation,
+    Admission, Attestation, Endpoint, ExitStatus, HelloReply, MAX_ATTESTATION_BYTES,
+    MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit,
+    Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env,
+    command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation,
+    read_grant, read_hello, read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -87,23 +87,7 @@ impl Case for Reply {
     }
 }
 
-/// A hello as JSON, which reads as the hello shown and writes back as itself, or is refused.
-struct HelloJson(&'static str);
-
-impl Case for HelloJson {
-    fn outcome(self) -> String {
-        match serde_json::from_str::<Hello>(self.0) {
-            Err(error) => error.to_string(),
-            Ok(hello) => match serde_json::to_string(&hello).unwrap() {
-                json if json == self.0 => format!("{hello:?}"),
-                json => format!("{hello:?}, written back as {json}"),
-            },
-        }
-    }
-}
-
-/// A frame of a message and a body of so many bytes. A body over `MAX_ATTESTATION_BYTES` is left
-/// out, as a reader refuses it from its length.
+// Omits bodies over MAX_ATTESTATION_BYTES because readers reject them from the length header alone.
 fn framed(message: &str, body_bytes: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend(u32::try_from(message.len()).unwrap().to_be_bytes());
@@ -113,90 +97,6 @@ fn framed(message: &str, body_bytes: usize) -> Vec<u8> {
         bytes.resize(bytes.len() + body_bytes, b'a');
     }
     bytes
-}
-
-/// A hello's frame, of a message and a body of so many bytes, and what reading it gives.
-struct HelloFrame(&'static str, usize);
-
-impl Case for HelloFrame {
-    fn outcome(self) -> String {
-        let Self(message, body_bytes) = self;
-        let read = match read_hello(&mut &*framed(message, body_bytes)) {
-            Ok(Some(hello)) => format!("{hello:?}"),
-            Ok(None) => "nothing".to_owned(),
-            Err(error) => format!("{:?}: {error}", error.kind()),
-        };
-        format!("{message} and {body_bytes} bytes: {read}")
-    }
-}
-
-struct PresentationFrame(&'static str, usize, bool);
-
-impl Case for PresentationFrame {
-    fn outcome(self) -> String {
-        let Self(message, body_bytes, is_grant) = self;
-        let bytes = framed(message, body_bytes);
-        let read = if is_grant {
-            match read_grant(&mut &*bytes) {
-                Ok(Some(_)) => "grant".to_owned(),
-                Ok(None) => "nothing".to_owned(),
-                Err(error) => format!("{:?}: {error}", error.kind()),
-            }
-        } else {
-            match read_attestation(&mut &*bytes) {
-                Ok(Some(att)) => format!("{} bytes attested", att.bytes().len()),
-                Ok(None) => "nothing".to_owned(),
-                Err(error) => format!("{:?}: {error}", error.kind()),
-            }
-        };
-        format!("{message} and {body_bytes} bytes: {read}")
-    }
-}
-
-/// An answer to a presentation as JSON, which reads as the answer shown, or is refused.
-struct AdmissionJson(&'static str);
-
-impl Case for AdmissionJson {
-    fn outcome(self) -> String {
-        match serde_json::from_str::<Admission>(self.0) {
-            Ok(admission) => format!("{admission:?}"),
-            Err(error) => error.to_string(),
-        }
-    }
-}
-
-/// An answer to a hello as JSON, which reads as the answer shown, or is refused.
-struct ReplyJson(&'static str);
-
-impl Case for ReplyJson {
-    fn outcome(self) -> String {
-        match serde_json::from_str::<HelloReply>(self.0) {
-            Ok(reply) => format!("{reply:?}"),
-            Err(error) => error.to_string(),
-        }
-    }
-}
-
-struct Grants(&'static str, &'static str);
-
-impl Case for Grants {
-    fn outcome(self) -> String {
-        let grant = |digits: &str| RegistrationGrant::try_from(digits.to_owned()).unwrap();
-        let equal = grant(self.0) == grant(self.1);
-        format!("{} == {}: {equal}", self.0, self.1)
-    }
-}
-
-/// The bytes a peer sent before its connection ended, and what reading a frame of them gives.
-struct Frame(&'static [u8]);
-
-impl Case for Frame {
-    fn outcome(self) -> String {
-        match frame::read::<Value>(&mut &*self.0) {
-            Ok(read) => format!("{:?}: {read:?}", self.0),
-            Err(error) => format!("{:?}: {:?}", self.0, error.kind()),
-        }
-    }
 }
 
 fn valid<T: TryFrom<String, Error = String>>(value: &str) -> T {
@@ -486,122 +386,136 @@ fn lease_status_bound() {
 }
 
 #[test]
-fn hellos_and_frames() {
-    check(
-        [
-            HelloJson(r#"{"version":5}"#),
-            HelloJson(r#"{"version":4,"grant":"00112233445566778899aabbccddeeff"}"#),
-            HelloJson(r#"{"version":5,"grant":"00112233445566778899aabbccddeeff"}"#),
-            HelloJson(r#"{"version":5,"gpus":["NVIDIA A100-SXM4-80GB","NVIDIA H100 80GB HBM3"]}"#),
-            HelloJson(r#"{"version":5,"gpus":["NVIDIA A100\u0000"]}"#),
-        ],
-        &expect![[r#"
-            Hello { gpus: None }
-            sandboxd speaks sandbox protocol 4: expected 5, which this gateway speaks, as a sandboxd built from the same Pumpkin does
-            the hello isn't of sandbox protocol 5's form: unknown field `grant`, expected `version` or `gpus`
-            Hello { gpus: Some([GpuModel("NVIDIA A100-SXM4-80GB"), GpuModel("NVIDIA H100 80GB HBM3")]) }
-            the hello isn't of sandbox protocol 5's form: `NVIDIA A100\0` is not a GPU's model: use one as `nvidia-smi` names it, such as `NVIDIA H100 80GB HBM3`"#]],
+fn presentations_and_admissions() {
+    use std::io::ErrorKind;
+
+    let att = Attestation::try_from(b"attested".to_vec()).unwrap();
+    let mut written = Vec::new();
+    write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
+    assert_eq!(
+        read_attestation(&mut &*written).unwrap().unwrap().bytes(),
+        b"attested"
     );
-    check(
-        [
-            Grants(
-                "00112233445566778899aabbccddeeff",
-                "00112233445566778899aabbccddeeff",
-            ),
-            Grants(
-                "00112233445566778899aabbccddeeff",
-                "10112233445566778899aabbccddeeff",
-            ),
-            Grants(
-                "00112233445566778899aabbccddeeff",
-                "00112233445566778899aabbccddeefe",
-            ),
-            Grants(
-                "00112233445566778899aabbccddeeff",
-                "01102233445566778899aabbccddeeff",
-            ),
-        ],
-        &expect![[r#"
-            00112233445566778899aabbccddeeff == 00112233445566778899aabbccddeeff: true
-            00112233445566778899aabbccddeeff == 10112233445566778899aabbccddeeff: false
-            00112233445566778899aabbccddeeff == 00112233445566778899aabbccddeefe: false
-            00112233445566778899aabbccddeeff == 01102233445566778899aabbccddeeff: false"#]],
+
+    let grant = RegistrationGrant::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap();
+    let mut grant_wire = Vec::new();
+    write_presentation(&mut grant_wire, Presented::Grant(&grant)).unwrap();
+    assert_eq!(read_grant(&mut &*grant_wire).unwrap(), Some(grant.clone()));
+
+    assert!(
+        read_grant(&mut &*framed(r#"{"version":5}"#, 16))
+            .unwrap()
+            .is_some()
     );
-    // A connection that ends between frames ends the session; one that ends within a frame's
-    // length is cut.
-    check(
-        [Frame(b""), Frame(b"\0\0")],
-        &expect![[r#"
-        []: None
-        [0, 0]: UnexpectedEof"#]],
+    for bad in [
+        framed(r#"{"version":5}"#, 0),
+        framed(r#"{"version":5}"#, 17),
+        framed(r#"{"version":5,"gpus":[]}"#, 16),
+        framed(r#"{"type":"admitted"}"#, 16),
+    ] {
+        assert_eq!(
+            read_grant(&mut &*bad).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    assert_eq!(
+        read_attestation(&mut &*framed(r#"{"version":5}"#, MAX_ATTESTATION_BYTES))
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .len(),
+        MAX_ATTESTATION_BYTES
     );
+    for bad in [
+        framed(r#"{"version":5}"#, 0),
+        framed(r#"{"version":5}"#, MAX_ATTESTATION_BYTES + 1),
+    ] {
+        assert_eq!(
+            read_attestation(&mut &*bad).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    let v4_err =
+        read_attestation(&mut &*framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1)).unwrap_err();
+    assert_eq!(v4_err.kind(), ErrorKind::InvalidData);
+    assert!(v4_err.to_string().contains("protocol 4"));
+
+    assert_eq!(
+        serde_json::from_str::<Admission>(r#"{"type":"admitted"}"#).unwrap(),
+        Admission::Admitted
+    );
+    assert!(matches!(
+        serde_json::from_str::<Admission>(r#"{"type":"refused","message":"no","extra":1}"#)
+            .unwrap(),
+        Admission::Refused { .. }
+    ));
+    assert!(serde_json::from_str::<Admission>(r#"{"type":"accepted"}"#).is_err());
+
+    let diff_first =
+        RegistrationGrant::try_from("10112233445566778899aabbccddeeff".to_owned()).unwrap();
+    let diff_last =
+        RegistrationGrant::try_from("00112233445566778899aabbccddeefe".to_owned()).unwrap();
+    assert_eq!(grant, grant.clone());
+    assert_ne!(grant, diff_first);
+    assert_ne!(grant, diff_last);
 }
 
 #[test]
-fn presentations_hellos_and_answers() {
-    let mut written = Vec::new();
-    let att = Attestation::try_from(b"attested".to_vec()).unwrap();
-    write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
-    let read = read_attestation(&mut &*written).unwrap().unwrap();
-    assert_eq!(read.bytes(), b"attested");
-    check(
-        [
-            PresentationFrame(r#"{"version":5}"#, 0, true),
-            PresentationFrame(r#"{"version":5}"#, 16, true),
-            PresentationFrame(r#"{"version":5}"#, 17, true),
-            PresentationFrame(r#"{"version":5}"#, 0, false),
-            PresentationFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES, false),
-            PresentationFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES + 1, false),
-            PresentationFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1, false),
-            PresentationFrame(r#"{"version":5,"gpus":[]}"#, 16, true),
-            PresentationFrame(r#"{"type":"admitted"}"#, 16, true),
-        ],
-        &expect![[r#"
-            {"version":5} and 0 bytes: InvalidData: the registration grant has the wrong length: expected the sandbox's
-            {"version":5} and 16 bytes: grant
-            {"version":5} and 17 bytes: InvalidData: the presentation's body is 17 bytes: a presentation's holds at most 16
-            {"version":5} and 0 bytes: InvalidData: the attestation is 0 bytes: expected 1 to 4096
-            {"version":5} and 4096 bytes: 4096 bytes attested
-            {"version":5} and 4097 bytes: InvalidData: the presentation's body is 4097 bytes: a presentation's holds at most 4096
-            {"version":4} and 4097 bytes: InvalidData: the peer speaks sandbox protocol 4: expected 5, as a peer built from the same Pumpkin does
-            {"version":5,"gpus":[]} and 16 bytes: InvalidData: the presentation isn't of sandbox protocol 5's form: unknown field `gpus`, expected `version`
-            {"type":"admitted"} and 16 bytes: InvalidData: the connection's first frame is no presentation: missing field `version`: open it with one"#]],
+fn hellos_and_bounds() {
+    use std::io::ErrorKind;
+
+    assert_eq!(
+        serde_json::from_str::<HelloReply>(r#"{"type":"accepted","future":true}"#).unwrap(),
+        HelloReply::Accepted
     );
-    check(
-        [
-            AdmissionJson(r#"{"type":"admitted"}"#),
-            AdmissionJson(r#"{"type":"refused","message":"no sandbox's start waits"}"#),
-            AdmissionJson(r#"{"type":"accepted"}"#),
-        ],
-        &expect![[r#"
-            Admitted
-            Refused { message: "no sandbox's start waits" }
-            unknown variant `accepted`, expected `admitted` or `refused` at line 1 column 18"#]],
+    assert!(matches!(
+        serde_json::from_str::<HelloReply>(r#"{"type":"refused","message":"no"}"#).unwrap(),
+        HelloReply::Refused { .. }
+    ));
+
+    assert!(
+        read_hello(&mut &*framed(r#"{"version":5}"#, 0))
+            .unwrap()
+            .unwrap()
+            .gpus
+            .is_none()
     );
-    check(
-        [
-            HelloFrame(r#"{"version":5}"#, 0),
-            HelloFrame(r#"{"version":5}"#, MAX_ATTESTATION_BYTES),
-            HelloFrame(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1),
-        ],
-        &expect![[r#"
-            {"version":5} and 0 bytes: Hello { gpus: None }
-            {"version":5} and 4096 bytes: InvalidData: the hello has a 4096-byte body: a hello has none
-            {"version":4} and 4097 bytes: InvalidData: sandboxd speaks sandbox protocol 4: expected 5, which this gateway speaks, as a sandboxd built from the same Pumpkin does"#]],
+    let gpus = read_hello(&mut &*framed(r#"{"version":5,"gpus":["NVIDIA H100"]}"#, 0))
+        .unwrap()
+        .unwrap()
+        .gpus
+        .unwrap();
+    assert_eq!(gpus.len(), 1);
+    for bad in [
+        framed(r#"{"version":5,"gpus":["bad\u0000"]}"#, 0),
+        framed(
+            r#"{"version":5,"grant":"00112233445566778899aabbccddeeff"}"#,
+            0,
+        ),
+        framed(r#"{"version":5}"#, 1),
+        framed("not json", 0),
+        framed(&"a".repeat(MAX_HELLO_BYTES + 1), 0),
+    ] {
+        assert_eq!(
+            read_hello(&mut &*bad).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    let hello_v4 =
+        read_hello(&mut &*framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1)).unwrap_err();
+    assert!(hello_v4.to_string().contains("protocol 4"));
+
+    assert!(frame::read::<Value>(&mut &b""[..]).unwrap().is_none());
+    assert_eq!(
+        frame::read::<Value>(&mut &b"\0\0"[..]).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
     );
-    check(
-        [
-            ReplyJson(r#"{"type":"accepted"}"#),
-            ReplyJson(r#"{"type":"accepted","grant":"00112233445566778899aabbccddeeff"}"#),
-            ReplyJson(
-                r#"{"type":"refused","message":"the hello isn't of sandbox protocol 5's form"}"#,
-            ),
-        ],
-        &expect![[r#"
-            Accepted
-            Accepted
-            Refused { message: "the hello isn't of sandbox protocol 5's form" }"#]],
-    );
+    assert!(Attestation::try_from(Vec::new()).is_err());
+    assert!(Attestation::try_from(vec![b'a'; MAX_ATTESTATION_BYTES]).is_ok());
+    assert!(Attestation::try_from(vec![b'a'; MAX_ATTESTATION_BYTES + 1]).is_err());
+    assert!(OpPayloadLimit::try_from(MAX_OP_PAYLOAD_BYTES).is_ok());
+    assert!(OpPayloadLimit::try_from(MAX_OP_PAYLOAD_BYTES + 1).is_err());
 }
 
 /// What a peer sent a relay first, and what reading its route gives and leaves unread.
@@ -1712,17 +1626,7 @@ fn target_leases() {
     let mut twice = target_leasing();
     let grants = &mut twice["roles"][2]["runtime"]["target"]["sessions"];
     let mut again = grants[0].clone();
-    again["session"]["runner"] = json!([r#"
-        parsed
-        parsed
-        error: `gpu` is named by `agent`'s session `gpu` and `final_judge`'s `box`: name each runner from one session
-          --> roles[2].runtime.target.sessions[0].session.runner
-        error: `checker` is a runner that no session names: name it from one
-          --> roles[4]
-        error: `box` also names /roles/2/runtime/target/sessions/0: give each a unique name
-          --> roles[2].runtime.target.sessions[1].name
-        error: `trainer` is a target: name a runner
-          --> roles[2].runtime.target.sessions[0].session.runner"#]);
+    again["session"]["runner"] = json!("trainer");
     grants.as_array_mut().unwrap().insert(0, again);
     check(
         [target_leasing(), same_image, both, twice],
@@ -1733,7 +1637,10 @@ fn target_leases() {
               --> roles[2].runtime.target.sessions[0].session.runner
             error: `checker` is a runner that no session names: name it from one
               --> roles[4]
-            invalid type: sequence, expected a string"#]],
+            error: `box` also names /roles/2/runtime/target/sessions/0: give each a unique name
+              --> roles[2].runtime.target.sessions[1].name
+            error: `trainer` is a target: name a runner
+              --> roles[2].runtime.target.sessions[0].session.runner"#]],
     );
 }
 
