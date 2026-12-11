@@ -134,7 +134,7 @@ pub struct Recipe {
     pub repository: String,
 }
 
-/// An image to build, as [`Plan::build`] asks for it, `B` being what a build gives: its recipe,
+/// An image to build, as [`Resolver::step`] asks for it, `B` being what a build gives: its recipe,
 /// and each image of its named contexts, built before, by its name.
 #[derive(Debug)]
 pub struct Declared<'p, B> {
@@ -337,34 +337,6 @@ impl Plan {
         }))
     }
 
-    /// The workflow, with every reachable image built through `step`, at most `jobs` at once.
-    ///
-    /// # Errors
-    ///
-    /// Each build that fails, at the call that declares its image, or the workflow's problems.
-    ///
-    /// # Panics
-    ///
-    /// `step` gives no build while some run, or one that it wasn't given or gave already.
-    pub fn build<B: AsRef<ir::Image>>(
-        self,
-        jobs: NonZeroUsize,
-        mut step: impl FnMut(Vec<(usize, Declared<'_, B>)>) -> Vec<(usize, Result<B, String>)>,
-    ) -> Result<Workflow, Problems> {
-        let targeted = match self.with_targets(|_, _| Ok::<(), core::convert::Infallible>(()))? {
-            Ok(targeted) => targeted,
-            Err(never) => match never {},
-        };
-        targeted.build(jobs, |ready| {
-            step(
-                ready
-                    .into_iter()
-                    .map(|(index, declared, ())| (index, declared))
-                    .collect(),
-            )
-        })
-    }
-
     /// Resolves the workflow's images top-down through `resolver`, skipping ancestors of cache
     /// hits, then builds only the missed subgraph with at most `jobs` concurrent builds.
     ///
@@ -410,57 +382,6 @@ impl<T> TargetedPlan<T> {
     /// Iterates over the targets assigned to reachable images in declaration order.
     pub fn targets(&self) -> impl Iterator<Item = &T> {
         self.targets.iter().flatten()
-    }
-
-    /// The workflow, with every reachable image built through `step`, at most `jobs` at once.
-    ///
-    /// # Errors
-    ///
-    /// Each build that fails, at the call that declares its image, or the workflow's problems.
-    ///
-    /// # Panics
-    ///
-    /// `step` gives no build while some run, or one that it wasn't given or gave already.
-    pub fn build<B: AsRef<ir::Image>>(
-        self,
-        jobs: NonZeroUsize,
-        step: impl FnMut(Vec<(usize, Declared<'_, B>, &T)>) -> Vec<(usize, Result<B, String>)>,
-    ) -> Result<Workflow, Problems> {
-        struct BuildOnly<F, B> {
-            step: F,
-            _built: core::marker::PhantomData<B>,
-        }
-        impl<T, F, B: AsRef<ir::Image>> Resolver<T> for BuildOnly<F, B>
-        where
-            F: FnMut(Vec<(usize, Declared<'_, B>, &T)>) -> Vec<(usize, Result<B, String>)>,
-        {
-            type Prepared = ();
-            type Built = B;
-
-            fn prepare(&mut self, _: usize, _: Declared<'_, ()>, _: &T) -> Result<(), String> {
-                Ok(())
-            }
-
-            fn probe(&mut self, _: usize, (): &(), _: &T) -> Result<Option<B>, String> {
-                Ok(None)
-            }
-
-            fn step(
-                &mut self,
-                ready: Vec<ReadyBuild<'_, (), B, T>>,
-            ) -> Vec<(usize, Result<B, String>)> {
-                let ready = ready
-                    .into_iter()
-                    .map(|item| (item.index, item.declared, item.target))
-                    .collect();
-                (self.step)(ready)
-            }
-        }
-        let mut resolver = BuildOnly {
-            step,
-            _built: core::marker::PhantomData,
-        };
-        self.resolve(jobs, &mut resolver)
     }
 
     /// Resolves the workflow's images top-down through `resolver`, skipping ancestors of cache
