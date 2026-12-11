@@ -10,6 +10,7 @@ use rcgen::{
 use schema::ir::CompanionName;
 use schema::sandbox::{Endpoint, Relayed, TlsIdentity, route};
 use stdx::Deadline;
+use stdx::net::Until;
 
 use super::{DialError, Dialer, Unreached, random_grant};
 use crate::context;
@@ -85,12 +86,7 @@ impl Within {
         let Self { companion, client } = self;
         // The route alone goes to the relay as it is. A deadline that has passed sends nothing.
         let route = route(companion);
-        let sent = match by.remaining() {
-            Some(left) => outer
-                .set_write_timeout(Some(left))
-                .and_then(|()| (&outer).write_all(route.as_bytes())),
-            None => Err(io::ErrorKind::TimedOut.into()),
-        };
+        let sent = Until::new(&outer, by).write_all(route.as_bytes());
         let within = sent.and_then(|()| client.connect_within(outer, companion.as_str(), by));
         within.map_err(|error| match error.kind() {
             // TLS's own failures, a certificate that the issued key didn't sign among them:

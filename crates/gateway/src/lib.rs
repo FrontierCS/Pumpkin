@@ -33,7 +33,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use bound::{Bound, Until, passed};
+use bound::{Bound, Until};
 pub use carrier::Carried;
 use ended::Ended;
 pub use op::Op;
@@ -696,7 +696,7 @@ impl Shared {
 
     fn write_failed(&self, error: &io::Error, due: Due) -> io::Error {
         // A failed write may leave part of a frame on the connection.
-        if passed(error) {
+        if error.kind() == io::ErrorKind::TimedOut {
             let reason = format!(
                 "the sandbox didn't take what was sent before the {}'s deadline: expected it to \
                  read while the deadline lasts",

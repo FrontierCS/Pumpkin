@@ -76,14 +76,6 @@ impl Carried {
         }
     }
 
-    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match &self.0 {
-            Socket::Unix(stream) => stream.set_write_timeout(timeout),
-            Socket::Tcp(stream) => stream.set_write_timeout(timeout),
-            Socket::Tls(stream) => stream.set_write_timeout(timeout),
-        }
-    }
-
     // Lifts the bounds on its reads and writes that a carrier's exchange set (`stdx::net::Until`),
     // which the session's own would otherwise keep.
     fn unbounded(self) -> io::Result<Self> {
@@ -118,6 +110,24 @@ impl AsFd for Carried {
             Socket::Unix(stream) => stream.as_fd(),
             Socket::Tcp(stream) => stream.as_fd(),
             Socket::Tls(stream) => stream.as_fd(),
+        }
+    }
+}
+
+impl stdx::net::Socket for Carried {
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match &self.0 {
+            Socket::Unix(stream) => stream.try_read(buf),
+            Socket::Tcp(stream) => stream.try_read(buf),
+            Socket::Tls(stream) => stream.try_read(buf),
+        }
+    }
+
+    fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
+        match &self.0 {
+            Socket::Unix(stream) => stream.try_write(buf),
+            Socket::Tcp(stream) => stream.try_write(buf),
+            Socket::Tls(stream) => stream.try_write(buf),
         }
     }
 }

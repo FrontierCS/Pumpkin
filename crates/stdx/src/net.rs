@@ -7,10 +7,13 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Duration;
 
-use rustix::net::sockopt::{self, Timeout};
+use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
+use rustix::net::{self, RecvFlags, SendFlags, sockopt};
 
 use crate::Deadline;
 
@@ -48,50 +51,98 @@ pub fn set_options(stream: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads and writes on a socket, `S`, each bounded by one deadline, which a frame's reads and
-/// writes share: each fails as timed out once it has passed.
-///
-/// It sets the socket's timeout before each, so the socket keeps the last one set: lift it once the
-/// bound reads and writes are done.
-pub struct Until<S> {
-    stream: S,
+/// A connected stream socket that supports per-call non-blocking I/O without mutating socket state.
+pub trait Socket: AsFd {
+    /// Reads available bytes without blocking, returning `WouldBlock` when none are ready.
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let (read, _) = net::recv(self.as_fd(), buf, RecvFlags::DONTWAIT)?;
+        Ok(read)
+    }
+
+    /// Writes bytes without blocking, returning `WouldBlock` when the send buffer is full.
+    fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(net::send(
+            self.as_fd(),
+            buf,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        )?)
+    }
+}
+
+impl Socket for TcpStream {}
+impl Socket for UnixStream {}
+
+/// Waits up to `wait` for `socket` to become readable (or hit an error or hangup).
+pub fn wait_readable(socket: &(impl AsFd + ?Sized), wait: Duration) -> io::Result<()> {
+    wait_ready(socket, PollFlags::IN, wait)
+}
+
+/// Waits up to `wait` for `socket` to become writable (or hit an error or hangup).
+pub fn wait_writable(socket: &(impl AsFd + ?Sized), wait: Duration) -> io::Result<()> {
+    wait_ready(socket, PollFlags::OUT, wait)
+}
+
+fn wait_ready(socket: &(impl AsFd + ?Sized), events: PollFlags, wait: Duration) -> io::Result<()> {
+    let timeout = Timespec::try_from(wait).ok();
+    let fd = socket.as_fd();
+    let mut fds = [PollFd::new(&fd, events)];
+    match event::poll(&mut fds, timeout.as_ref()) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Reads and writes on socket `S`, each bounded by one deadline, without mutating socket options
+/// or blocking mode.
+#[derive(Debug)]
+pub struct Until<'a, S: ?Sized> {
+    stream: &'a S,
     by: Deadline,
 }
 
-impl<S: AsFd> Until<S> {
-    pub fn new(stream: S, by: Deadline) -> Self {
+impl<'a, S: ?Sized> Until<'a, S> {
+    pub fn new(stream: &'a S, by: Deadline) -> Self {
         Self { stream, by }
     }
-
-    fn bound(&self, timeout: Timeout) -> io::Result<()> {
-        let left = self.by.remaining().ok_or(io::ErrorKind::TimedOut)?;
-        sockopt::set_socket_timeout(&self.stream, timeout, Some(left))?;
-        Ok(())
-    }
 }
 
-fn timed_out(error: io::Error) -> io::Error {
-    match error.kind() {
-        io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
-        _ => error,
-    }
-}
-
-impl<S: AsFd + Read> Read for Until<S> {
+impl<S: Socket + ?Sized> Read for Until<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.bound(Timeout::Recv)?;
-        self.stream.read(buf).map_err(timed_out)
+        loop {
+            let left = self.by.remaining().ok_or(io::ErrorKind::TimedOut)?;
+            match self.stream.try_read(buf) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    wait_ready(self.stream, PollFlags::IN, left)?;
+                }
+                read => return read,
+            }
+        }
     }
 }
 
-impl<S: AsFd + Write> Write for Until<S> {
+impl<S: Socket + ?Sized> Write for Until<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.bound(Timeout::Send)?;
-        self.stream.write(buf).map_err(timed_out)
+        loop {
+            let left = self.by.remaining().ok_or(io::ErrorKind::TimedOut)?;
+            match self.stream.try_write(buf) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    wait_ready(self.stream, PollFlags::OUT, left)?;
+                }
+                written => return written,
+            }
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        Ok(())
     }
 }
 

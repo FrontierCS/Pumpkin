@@ -164,13 +164,12 @@ fn backpressure() {
         Peer::Server,
         HUNG,
         |client, server, _| {
-            server
-                .set_write_timeout(Some(Duration::from_millis(100)))
-                .unwrap();
+            let mut bounded =
+                stdx::net::Until::new(&server, Deadline::after(Duration::from_millis(100)));
             let bytes = pattern();
             let mut written = 0;
             let stalled = loop {
-                match (&server).write(&bytes[written..]) {
+                match bounded.write(&bytes[written..]) {
                     Ok(wrote) => written += wrote,
                     Err(error) => break Some(error.kind()),
                 }
@@ -184,7 +183,7 @@ fn backpressure() {
                 written < 4 << 20
             )]
         },
-        &expect!["stalled: Some(WouldBlock), under 4 MiB: true"],
+        &expect!["stalled: Some(TimedOut), under 4 MiB: true"],
     );
 }
 

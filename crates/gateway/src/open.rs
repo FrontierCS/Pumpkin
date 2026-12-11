@@ -11,7 +11,7 @@ use schema::frame;
 use schema::sandbox::{Hello, HelloReply, OpPayloadLimit};
 use stdx::time::Clock;
 
-use crate::{Arrival, Bound, Session, Until, context, passed};
+use crate::{Arrival, Bound, Session, Until, context};
 
 // How long a wait for the hello sleeps between looks at its stop and its deadline.
 const POLL: Duration = Duration::from_millis(10);
@@ -126,7 +126,7 @@ fn welcome(carried: &Carried, by: Bound<'_, impl Clock>) -> io::Result<()> {
         by,
     };
     frame::write(&mut until, &HelloReply::Accepted, &[]).map_err(|error| {
-        if !passed(&error) {
+        if error.kind() != io::ErrorKind::TimedOut {
             return context("the answer to the sandbox's hello can't be sent", &error);
         }
         io::Error::new(

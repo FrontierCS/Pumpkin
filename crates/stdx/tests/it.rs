@@ -752,6 +752,76 @@ fn tcp_options() {
 }
 
 #[test]
+fn until_bounds_io_without_mutating_socket() {
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
+
+    struct FatalTimedOut(UnixStream);
+    impl AsFd for FatalTimedOut {
+        fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+            self.0.as_fd()
+        }
+    }
+    impl stdx::net::Socket for FatalTimedOut {
+        fn try_read(&self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fatal"))
+        }
+        fn try_write(&self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fatal"))
+        }
+    }
+
+    let (a, b) = UnixStream::pair().unwrap();
+    let mut bounded_a = stdx::net::Until::new(&a, Deadline::after(Duration::from_secs(5)));
+    let mut bounded_b = stdx::net::Until::new(&b, Deadline::after(Duration::from_secs(5)));
+    bounded_a.write_all(b"hi").unwrap();
+    let mut buf = [0; 2];
+    bounded_b.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"hi");
+
+    // Pre-existing non-blocking mode is preserved while Until still waits until its deadline.
+    b.set_nonblocking(true).unwrap();
+    let mut waiting = stdx::net::Until::new(&b, Deadline::after(Duration::from_millis(20)));
+    let error = waiting.read(&mut [0; 1]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(error.to_string(), "timed out");
+    assert_eq!(
+        (&b).read(&mut [0; 1]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // Until::write times out on a full send buffer while preserving O_NONBLOCK and socket timeouts.
+    let mut stalled_write = stdx::net::Until::new(&b, Deadline::after(Duration::from_millis(20)));
+    let chunk = [0u8; 16 << 10];
+    let error = loop {
+        if let Err(error) = stalled_write.write(&chunk) {
+            break error;
+        }
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(
+        (&b).write(&[0; 1]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(b.read_timeout().unwrap().is_none());
+    assert!(b.write_timeout().unwrap().is_none());
+
+    // An expired deadline fails even when bytes are already buffered.
+    bounded_a.write_all(b"x").unwrap();
+    let mut expired = stdx::net::Until::new(&b, Deadline::after(Duration::ZERO));
+    assert_eq!(
+        expired.read(&mut [0; 1]).unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+
+    // Fatal socket `TimedOut` (e.g. TCP ETIMEDOUT) propagates immediately instead of retrying.
+    let fatal = FatalTimedOut(a);
+    let mut bounded = stdx::net::Until::new(&fatal, Deadline::after(Duration::from_secs(60)));
+    assert_eq!(bounded.read(&mut [0; 1]).unwrap_err().to_string(), "fatal");
+    assert_eq!(bounded.write(b"x").unwrap_err().to_string(), "fatal");
+}
+
+#[test]
 fn try_lock_contends_and_releases_on_interrupt() {
     let dir = scratch();
     let slot = dir.path().join("lock");

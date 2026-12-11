@@ -208,10 +208,6 @@ impl Stream {
     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         self.socket.set_nonblocking(nonblocking)
     }
-
-    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.socket.set_write_timeout(timeout)
-    }
 }
 
 // Its socket, for the options of a socket, such as a bound on its reads.
@@ -237,16 +233,33 @@ impl Write for Stream {
     }
 }
 
-impl Read for &Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = (&self.socket).read(buf)?;
+impl Stream {
+    fn check_eof(&self, read: usize, buf_empty: bool) -> io::Result<usize> {
         if read == 0
-            && !buf.is_empty()
+            && !buf_empty
             && let Some((kind, why)) = self.ended.get()
         {
             return Err(io::Error::new(*kind, why.clone()));
         }
         Ok(read)
+    }
+}
+
+impl stdx::net::Socket for Stream {
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.socket.try_read(buf)?;
+        self.check_eof(read, buf.is_empty())
+    }
+
+    fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.try_write(buf)
+    }
+}
+
+impl Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = (&self.socket).read(buf)?;
+        self.check_eof(read, buf.is_empty())
     }
 }
 
