@@ -1,22 +1,16 @@
 //! OCI manifest and image config verification (single-platform manifest + platform check).
 
-use std::io::Read as _;
-
 use schema::ir::{Image, Sha256Digest};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 use ureq::http::{Response, Uri};
 
-use super::oci::{MAX_MANIFEST_BYTES, Method, OPERATION_TIMEOUT, Registry, Scheme};
+use super::oci::{MAX_MANIFEST_BYTES, OPERATION_TIMEOUT, Registry, Scheme, read_bounded};
 use super::{Host, ManifestRef, RegistryAddress, RepositoryName};
 use crate::{MANIFEST_TYPES, Platform};
 
 const MAX_BLOB_REDIRECTS: usize = 5;
-const INDEX_TYPES: [&str; 2] = [
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-];
 
 impl Registry {
     /// Verifies that `image` exists in `repository`, is a single-platform image manifest (not an
@@ -65,18 +59,8 @@ impl Registry {
         image: &Image,
         by: Deadline,
     ) -> Result<(Image, Option<String>), String> {
-        let url = format!(
-            "{}://{}/v2/{repository}/manifests/{image}",
-            self.scheme().as_str(),
-            self.address()
-        );
         let qualified = ManifestRef::Digest(image).qualified(repository);
-        let accept = MANIFEST_TYPES
-            .into_iter()
-            .chain(INDEX_TYPES)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let (response, auth_header) = self.oci_request(Method::Get, &url, &accept, None, by)?;
+        let (response, auth_header) = self.get_manifest(repository, image, None, by)?;
         match response.status().as_u16() {
             200 => {}
             404 => {
@@ -188,17 +172,14 @@ impl Registry {
         let accept = "application/octet-stream, application/json, */*";
         let target = format!("registry `{}`", self.address());
         let mut response = if let Some(auth) = auth_header {
-            let resp =
-                self.send_with_retry(Method::Get, &initial_url, accept, Some(auth), &target, by)?;
+            let resp = self.get_with_retry(&initial_url, accept, Some(auth), &target, by)?;
             if resp.status().as_u16() == 401 {
-                self.oci_request(Method::Get, &initial_url, accept, None, by)?
-                    .0
+                self.oci_get(&initial_url, accept, None, by)?.0
             } else {
                 resp
             }
         } else {
-            self.oci_request(Method::Get, &initial_url, accept, None, by)?
-                .0
+            self.oci_get(&initial_url, accept, None, by)?.0
         };
         let mut current_url = initial_url;
         for _ in 0..MAX_BLOB_REDIRECTS {
@@ -219,14 +200,7 @@ impl Registry {
                     resolve_redirect_url(&current_url, location, self.scheme(), self.address())?;
                 let redirect_target = format!("blob redirect for `{qualified}`");
                 // Never forward registry Authorization headers to redirected blob storage.
-                response = self.send_with_retry(
-                    Method::Get,
-                    &next_url,
-                    accept,
-                    None,
-                    &redirect_target,
-                    by,
-                )?;
+                response = self.get_with_retry(&next_url, accept, None, &redirect_target, by)?;
                 current_url = next_url;
                 continue;
             }
@@ -276,29 +250,6 @@ fn not_single_manifest(image: &Image, media_type: &str) -> String {
          platform with no attestation, as by `buildctl build --opt attest:provenance=false`, whose ID is its \
          manifest's digest"
     )
-}
-
-fn read_bounded(
-    response: Response<ureq::Body>,
-    limit: u64,
-    qualified: &str,
-    registry: &RegistryAddress,
-) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(limit + 1)
-        .read_to_end(&mut body)
-        .map_err(|error| {
-            format!("reading `{qualified}` from registry `{registry}` failed: {error}")
-        })?;
-    if body.len() as u64 > limit {
-        return Err(format!(
-            "`{qualified}` from registry `{registry}` exceeded {limit} bytes"
-        ));
-    }
-    Ok(body)
 }
 
 fn resolve_redirect_url(

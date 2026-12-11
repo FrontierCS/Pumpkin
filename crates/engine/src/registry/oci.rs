@@ -23,7 +23,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: usize = 4;
 const MAX_ERROR_BODY: u64 = 64 * 1024;
-// OCI Distribution Spec recommends registries support manifests up to at least 4 MiB.
+// OCI Distribution Spec (v1.1.1) recommends supporting manifests of at least 4 MB:
+// https://github.com/opencontainers/distribution-spec/blob/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md#L493-L495
 pub(super) const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 const PROBE_DIGEST: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -147,42 +148,22 @@ impl Registry {
         // Verify the credential helper up front before any long build, even if the repository
         // allows anonymous reads.
         let initial_login = self.login()?;
-        let url = format!(
-            "{}://{}/v2/{repository}/manifests/{PROBE_DIGEST}",
-            self.scheme.as_str(),
-            self.config.address
-        );
-        let by = Deadline::after(OPERATION_TIMEOUT);
-        let (response, _) = self.manifest_request(Method::Get, &url, initial_login.as_ref(), by)?;
+        let (response, _) = self.get_manifest(
+            repository,
+            PROBE_DIGEST,
+            initial_login.as_ref(),
+            Deadline::after(OPERATION_TIMEOUT),
+        )?;
         let status = response.status().as_u16();
-        let has_oci_header = response
-            .headers()
-            .get("docker-distribution-api-version")
-            .is_some();
         match status {
             200 => Ok(()),
-            404 => match read_not_found_body(response, &self.config.address)? {
-                NotFoundBody::OciErrors(codes) => {
-                    if codes.iter().any(|code| code == "NAME_UNKNOWN") {
-                        return Err(format!(
-                            "repository `{repository}` does not exist in registry `{}`",
-                            self.config.address
-                        ));
-                    }
-                    if codes.iter().any(|code| code == "MANIFEST_UNKNOWN")
-                        || (has_oci_header && codes.is_empty())
-                    {
-                        return Ok(());
-                    }
-                    Err(format!(
-                        "registry `{}` returned HTTP 404 for `{repository}` without an OCI \
-                         `MANIFEST_UNKNOWN` response: check the registry address and repository \
-                         name",
-                        self.config.address
-                    ))
-                }
-                NotFoundBody::Empty if has_oci_header => Ok(()),
-                NotFoundBody::Empty | NotFoundBody::Other => Err(format!(
+            404 => match classify_not_found(response, &self.config.address)? {
+                NotFound::ManifestMissing => Ok(()),
+                NotFound::RepositoryMissing => Err(format!(
+                    "repository `{repository}` does not exist in registry `{}`",
+                    self.config.address
+                )),
+                NotFound::Unrecognized => Err(format!(
                     "registry `{}` returned HTTP 404 for `{repository}` without an OCI \
                      `MANIFEST_UNKNOWN` response: check the registry address and repository name",
                     self.config.address
@@ -202,81 +183,33 @@ impl Registry {
     }
 
     /// Returns the manifest digest for `reference` in `repository`, or `None` if absent.
+    ///
+    /// Uses `GET` rather than `HEAD` so registries with pull-based lifecycle policies record the
+    /// lookup as a pull, and hashes the manifest body when `Docker-Content-Digest` is omitted.
     pub fn manifest_digest(
         &self,
         repository: &RepositoryName,
         reference: ManifestRef<'_>,
     ) -> Result<Option<Image>, String> {
-        let url = format!(
-            "{}://{}/v2/{repository}/manifests/{reference}",
-            self.scheme.as_str(),
-            self.config.address
-        );
         let qualified = reference.qualified(repository);
-        let by = Deadline::after(OPERATION_TIMEOUT);
-        let (response, auth_header) = self.manifest_request(Method::Head, &url, None, by)?;
+        let (response, _) = self.get_manifest(
+            repository,
+            reference,
+            None,
+            Deadline::after(OPERATION_TIMEOUT),
+        )?;
         let status = response.status().as_u16();
         match status {
             200 => {
                 if let Some(header) = response.headers().get("docker-content-digest") {
                     return self.parse_digest_header(header, &qualified).map(Some);
                 }
-                // Per OCI Distribution Spec, `Docker-Content-Digest` is `SHOULD` on `HEAD`; fall
-                // back to `GET` and hash the manifest body when omitted.
-                self.manifest_digest_via_get(&url, &qualified, auth_header.as_deref(), by)
-            }
-            404 => Ok(None),
-            401 | 403 => Err(format!(
-                "registry `{}` refused access to `{qualified}` (HTTP {status}): \
-                 check credentials and permissions",
-                self.config.address
-            )),
-            _ => Err(format!(
-                "checking `{qualified}` in registry `{}` returned unexpected HTTP {status}",
-                self.config.address
-            )),
-        }
-    }
-
-    fn manifest_digest_via_get(
-        &self,
-        url: &str,
-        qualified: &str,
-        auth_header: Option<&str>,
-        by: Deadline,
-    ) -> Result<Option<Image>, String> {
-        let response = if let Some(auth) = auth_header {
-            let accept = ACCEPT_MANIFESTS.join(", ");
-            let target = format!("registry `{}`", self.config.address);
-            self.send_with_retry(Method::Get, url, &accept, Some(auth), &target, by)?
-        } else {
-            self.manifest_request(Method::Get, url, None, by)?.0
-        };
-        let status = response.status().as_u16();
-        match status {
-            200 => {
-                if let Some(header) = response.headers().get("docker-content-digest") {
-                    return self.parse_digest_header(header, qualified).map(Some);
-                }
-                let mut body = Vec::new();
-                response
-                    .into_body()
-                    .into_reader()
-                    .take(MAX_MANIFEST_BYTES + 1)
-                    .read_to_end(&mut body)
-                    .map_err(|error| {
-                        format!(
-                            "reading manifest `{qualified}` from registry `{}` failed: {error}",
-                            self.config.address
-                        )
-                    })?;
-                if body.len() as u64 > MAX_MANIFEST_BYTES {
-                    return Err(format!(
-                        "manifest `{qualified}` from registry `{}` exceeded {MAX_MANIFEST_BYTES} \
-                         bytes",
-                        self.config.address
-                    ));
-                }
+                let body = read_bounded(
+                    response,
+                    MAX_MANIFEST_BYTES,
+                    &qualified,
+                    &self.config.address,
+                )?;
                 if body.is_empty() {
                     return Err(format!(
                         "registry `{}` returned an empty manifest body for `{qualified}` without \
@@ -326,27 +259,31 @@ impl Registry {
         })
     }
 
-    fn manifest_request(
+    pub(super) fn get_manifest(
         &self,
-        method: Method<'_>,
-        url: &str,
+        repository: &RepositoryName,
+        reference: impl std::fmt::Display,
         prefetched_login: Option<&Login>,
         by: Deadline,
     ) -> Result<(Response<ureq::Body>, Option<String>), String> {
+        let url = format!(
+            "{}://{}/v2/{repository}/manifests/{reference}",
+            self.scheme.as_str(),
+            self.config.address
+        );
         let accept = ACCEPT_MANIFESTS.join(", ");
-        self.oci_request(method, url, &accept, prefetched_login, by)
+        self.oci_get(&url, &accept, prefetched_login, by)
     }
 
-    pub(super) fn oci_request(
+    pub(super) fn oci_get(
         &self,
-        method: Method<'_>,
         url: &str,
         accept: &str,
         prefetched_login: Option<&Login>,
         by: Deadline,
     ) -> Result<(Response<ureq::Body>, Option<String>), String> {
         let target = format!("registry `{}`", self.config.address);
-        let response = self.send_with_retry(method, url, accept, None, &target, by)?;
+        let response = self.get_with_retry(url, accept, None, &target, by)?;
         if response.status().as_u16() != 401 {
             return Ok((response, None));
         }
@@ -400,8 +337,7 @@ impl Registry {
                 self.fetch_bearer_token(&realm, service.as_deref(), scope.as_deref(), login, by)?
             }
         };
-        let response =
-            self.send_with_retry(method, url, accept, Some(&auth_header), &target, by)?;
+        let response = self.get_with_retry(url, accept, Some(&auth_header), &target, by)?;
         Ok((response, Some(auth_header)))
     }
 
@@ -418,36 +354,22 @@ impl Registry {
             Some(Credentials::IdentityToken(refresh_token)) => {
                 let body = oauth2_refresh_body(refresh_token, service, scope);
                 self.send_with_retry(
-                    Method::PostForm(&body),
+                    Method::PostForm { body: &body },
                     realm.as_str(),
                     "application/json",
-                    None,
                     &target,
                     by,
                 )?
             }
-            Some(Credentials::Basic { username, password }) => {
+            other => {
                 let token_url = realm.token_url(service, scope);
-                let basic = Credentials::basic_header(username, password);
-                self.send_with_retry(
-                    Method::Get,
-                    &token_url,
-                    "application/json",
-                    Some(&basic),
-                    &target,
-                    by,
-                )?
-            }
-            None => {
-                let token_url = realm.token_url(service, scope);
-                self.send_with_retry(
-                    Method::Get,
-                    &token_url,
-                    "application/json",
-                    None,
-                    &target,
-                    by,
-                )?
+                let auth = match other {
+                    Some(Credentials::Basic { username, password }) => {
+                        Some(Credentials::basic_header(username, password))
+                    }
+                    _ => None,
+                };
+                self.get_with_retry(&token_url, "application/json", auth.as_deref(), &target, by)?
             }
         };
         let status = response.status().as_u16();
@@ -467,12 +389,22 @@ impl Registry {
         }
     }
 
-    pub(super) fn send_with_retry(
+    pub(super) fn get_with_retry(
+        &self,
+        url: &str,
+        accept: &str,
+        authorization: Option<&str>,
+        target: &str,
+        by: Deadline,
+    ) -> Result<Response<ureq::Body>, String> {
+        self.send_with_retry(Method::Get { authorization }, url, accept, target, by)
+    }
+
+    fn send_with_retry(
         &self,
         method: Method<'_>,
         url: &str,
         accept: &str,
-        authorization: Option<&str>,
         target: &str,
         by: Deadline,
     ) -> Result<Response<ureq::Body>, String> {
@@ -483,7 +415,7 @@ impl Registry {
                     "contacting {target} timed out after {OPERATION_TIMEOUT:?}"
                 ));
             };
-            let result = self.send_once(method, url, accept, authorization, remaining);
+            let result = self.send_once(method, url, accept, remaining);
             match result {
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -514,24 +446,10 @@ impl Registry {
         method: Method<'_>,
         url: &str,
         accept: &str,
-        authorization: Option<&str>,
         timeout: Duration,
     ) -> Result<Response<ureq::Body>, ureq::Error> {
         match method {
-            Method::Head => {
-                let mut req = self
-                    .agent
-                    .head(url)
-                    .header("Accept", accept)
-                    .config()
-                    .timeout_global(Some(timeout))
-                    .build();
-                if let Some(auth) = authorization {
-                    req = req.header("Authorization", auth);
-                }
-                req.call()
-            }
-            Method::Get => {
+            Method::Get { authorization } => {
                 let mut req = self
                     .agent
                     .get(url)
@@ -544,29 +462,46 @@ impl Registry {
                 }
                 req.call()
             }
-            Method::PostForm(body) => {
-                let mut req = self
-                    .agent
-                    .post(url)
-                    .header("Accept", accept)
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .config()
-                    .timeout_global(Some(timeout))
-                    .build();
-                if let Some(auth) = authorization {
-                    req = req.header("Authorization", auth);
-                }
-                req.send(body)
-            }
+            Method::PostForm { body } => self
+                .agent
+                .post(url)
+                .header("Accept", accept)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+                .send(body),
         }
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Method<'a> {
-    Head,
-    Get,
-    PostForm(&'a str),
+enum Method<'a> {
+    Get { authorization: Option<&'a str> },
+    PostForm { body: &'a str },
+}
+
+pub(super) fn read_bounded(
+    response: Response<ureq::Body>,
+    limit: u64,
+    qualified: &str,
+    registry: &RegistryAddress,
+) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .map_err(|error| {
+            format!("reading `{qualified}` from registry `{registry}` failed: {error}")
+        })?;
+    if body.len() as u64 > limit {
+        return Err(format!(
+            "`{qualified}` from registry `{registry}` exceeded {limit} bytes"
+        ));
+    }
+    Ok(body)
 }
 
 fn is_transient(error: &ureq::Error) -> bool {
@@ -871,19 +806,35 @@ struct ErrorBody {
 
 #[derive(Deserialize)]
 struct OciError {
-    code: String,
+    code: OciErrorCode,
 }
 
-enum NotFoundBody {
-    OciErrors(Vec<String>),
-    Empty,
+// OCI Distribution Spec (v1.1.1) error codes:
+// https://github.com/opencontainers/distribution-spec/blob/a139cc423184af6078077b9b7ee336eddbd03f8f/spec.md#L786-L824
+#[derive(Deserialize, PartialEq, Eq)]
+enum OciErrorCode {
+    #[serde(rename = "NAME_UNKNOWN")]
+    NameUnknown,
+    #[serde(rename = "MANIFEST_UNKNOWN")]
+    ManifestUnknown,
+    #[serde(other)]
     Other,
 }
 
-fn read_not_found_body(
+enum NotFound {
+    RepositoryMissing,
+    ManifestMissing,
+    Unrecognized,
+}
+
+fn classify_not_found(
     response: Response<ureq::Body>,
     registry: &RegistryAddress,
-) -> Result<NotFoundBody, String> {
+) -> Result<NotFound, String> {
+    let has_oci_header = response
+        .headers()
+        .get("docker-distribution-api-version")
+        .is_some();
     let mut body = Vec::new();
     response
         .into_body()
@@ -894,13 +845,30 @@ fn read_not_found_body(
             format!("reading 404 response from registry `{registry}` failed: {error}")
         })?;
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(NotFoundBody::Empty);
+        return Ok(if has_oci_header {
+            NotFound::ManifestMissing
+        } else {
+            NotFound::Unrecognized
+        });
     }
-    match serde_json::from_slice::<ErrorBody>(&body) {
-        Ok(parsed) => Ok(NotFoundBody::OciErrors(
-            parsed.errors.into_iter().map(|e| e.code).collect(),
-        )),
-        Err(_) => Ok(NotFoundBody::Other),
+    let Ok(parsed) = serde_json::from_slice::<ErrorBody>(&body) else {
+        return Ok(NotFound::Unrecognized);
+    };
+    if parsed
+        .errors
+        .iter()
+        .any(|e| e.code == OciErrorCode::NameUnknown)
+    {
+        Ok(NotFound::RepositoryMissing)
+    } else if parsed
+        .errors
+        .iter()
+        .any(|e| e.code == OciErrorCode::ManifestUnknown)
+        || (has_oci_header && parsed.errors.is_empty())
+    {
+        Ok(NotFound::ManifestMissing)
+    } else {
+        Ok(NotFound::Unrecognized)
     }
 }
 

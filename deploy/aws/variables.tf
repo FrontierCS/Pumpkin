@@ -77,13 +77,13 @@ variable "controller_volume_gib" {
 variable "controller_volume_iops" {
   description = "The records volume's provisioned IOPS."
   type        = number
-  default     = 6000
+  default     = 3000
 }
 
 variable "controller_volume_throughput" {
   description = "The records volume's provisioned throughput, in MiB/s."
   type        = number
-  default     = 500
+  default     = 125
 }
 
 variable "controller_engine_volume_gib" {
@@ -150,9 +150,9 @@ variable "controller_buildkit_min_free_space" {
 }
 
 variable "image_retention_days" {
-  description = "Days after push before ECR expires images in `roles` and `cache`. Set to `null` to keep images indefinitely."
+  description = "Days after last pull (or push, if never pulled) before ECR expires images in `roles` and `cache`. Set to `null` to keep images indefinitely."
   type        = number
-  default     = 30
+  default     = 3
   nullable    = true
 
   validation {

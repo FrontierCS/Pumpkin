@@ -145,16 +145,13 @@ impl MockHttps {
                     .accept(tcp, Deadline::after(Duration::from_secs(10)))
                     .unwrap();
                 let seen = read_request(&mut BufReader::new(s.try_clone().unwrap()));
-                let is_head = seen.0.starts_with("HEAD ");
                 log.push(seen);
                 let head = format!(
                     "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n{hdrs}\r\n",
                     body.len()
                 );
                 s.write_all(head.as_bytes()).unwrap();
-                if !is_head {
-                    s.write_all(body.as_bytes()).unwrap();
-                }
+                s.write_all(body.as_bytes()).unwrap();
                 let _ = s.flush();
             }
             log
@@ -194,8 +191,7 @@ fn bearer_manifest_digest_fallback_and_retries() {
             rep(200, JSON, r#"{"token":"tok"}"#),
             dig(&img),
             rep(404, "", ""),
-            rep(200, "", ""),
-            rep(200, ct, body), // HEAD -> GET body hash
+            rep(200, ct, body), // GET body hash when Docker-Content-Digest is omitted
             rep(403, "", ""),   // non-transient: no retry
         ]
     });
@@ -207,7 +203,7 @@ fn bearer_manifest_digest_fallback_and_retries() {
     assert!(get("latest").unwrap_err().contains("HTTP 403"));
 
     let seen = srv.finish();
-    assert_eq!((seen.len(), hdr(&seen[0], "authorization")), (8, None));
+    assert_eq!((seen.len(), hdr(&seen[0], "authorization")), (7, None));
     let acc = hdr(&seen[0], "accept").unwrap();
     assert!(acc.contains("oci.image.index.v1+json") && acc.contains("manifest.list.v2+json"));
     assert!(
@@ -216,7 +212,7 @@ fn bearer_manifest_digest_fallback_and_retries() {
             .starts_with("GET /t?service=s&scope=repository%3Aa%2Fb%3Apull ")
     );
     assert_eq!(hdr(&seen[3], "authorization"), Some("Bearer tok"));
-    assert!(seen[5].0.starts_with("HEAD ") && seen[6].0.starts_with("GET "));
+    assert!(seen[3].0.starts_with("GET ") && seen[5].0.starts_with("GET "));
 }
 
 #[test]
