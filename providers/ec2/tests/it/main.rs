@@ -1,9 +1,3 @@
-//! What the EC2 provider decides without an instance: whether a hello's attestation is the identity
-//! document of the instance that a create launched, from that instance's address (`identity`,
-//! which this binary compiles itself, as the crate keeps it private), the certificates of AWS's
-//! keys that it holds, and what the read of an envelope takes of its launch templates
-//! (`envelope`).
-
 #![expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
@@ -238,8 +232,8 @@ fn identity_documents() {
         another instance's: Err("the identity document names an instance that no start awaits: expected that of an instance launched for a sandbox")
         another account's: Err("the identity document names an account other than the envelope's: expected an instance of the envelope's account")
         another region's: Err("the identity document names region `us-east-1`: expected us-west-1, the envelope's")
-        from another address: Err("the hello comes from 10.0.1.6, not 10.0.1.5, the private address that its identity document names: expected it from its instance's own address, with no network address translation between")
-        from its address, IPv4-mapped: Err("the hello comes from ::ffff:10.0.1.5, not 10.0.1.5, the private address that its identity document names: expected it from its instance's own address, with no network address translation between")
+        from another address: Err("the connection comes from 10.0.1.6, not 10.0.1.5, the private address that its identity document names: expected it from its instance's own address, with no network address translation between")
+        from its address, IPv4-mapped: Err("the connection comes from ::ffff:10.0.1.5, not 10.0.1.5, the private address that its identity document names: expected it from its instance's own address, with no network address translation between")
         a signature not in base64: Err("the document's signature isn't base64: Invalid symbol 37, offset 0.")
         no identity: Err("the attestation isn't an EC2 instance's identity document and its signature, as JSON: expected them as `ec2-boot` reads them")
         signed by a key other than AWS's: Err("the identity document's signature doesn't verify with the key of AWS's certificate for us-west-1: expected a document that AWS signed, of an instance there, by the key of the certificate that the provider holds")"#]],

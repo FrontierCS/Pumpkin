@@ -13,7 +13,7 @@ use std::time::Duration;
 use std::{fs, iter, slice, thread};
 
 use expect_test::{Expect, expect};
-use gateway::{Arrival, IncomingModelRequest};
+use gateway::{Arrival, IncomingModelRequest, Session};
 use route::{Admission, Answer as Told, Apart, Keep, Key, Route, Upstream, UpstreamUrl};
 use schema::ir::{Api, ModelBudget};
 use stdx::time::Machine;
@@ -26,8 +26,8 @@ use super::kept::{
 };
 use super::read::CHAT_CUSTOM;
 use super::{
-    Request, chat, fake_sandbox, generate_content, listed, meeting, messages, models,
-    next_model_request, post, shown_received,
+    Request, chat, fake_sandbox, generate_content, listed, messages, models, next_model_request,
+    post, shown_received,
 };
 
 const KEY: &str = "sk-test-0123\n";
@@ -266,8 +266,7 @@ fn exchanged(cases: &[Case]) -> String {
     let (parts, heard_part) = mpsc::channel();
     let (holds, held) = mpsc::channel();
     let stand_in = thread::spawn(move || serve(&stand_in, answers, &heard_part, &holds));
-    // Its sockets fit in a socket's address by this path to their directory.
-    let (_sockets, registration, socket) = meeting(dir);
+    let (carried, connection) = test_support::carried_pair();
     let mut requests = Vec::new();
     let mut hangs_up = None;
     for case in &forwarded {
@@ -277,9 +276,10 @@ fn exchanged(cases: &[Case]) -> String {
         let count = 1 + usize::from(case.then.is_some());
         requests.extend(iter::repeat_n((case.request)(case.api), count));
     }
-    let sandbox = thread::spawn(move || fake_sandbox(&socket, requests, Some(&parts), hangs_up));
+    let sandbox = thread::spawn(move || fake_sandbox(connection, requests, Some(&parts), hangs_up));
     let (sender, arrivals) = mpsc::channel();
-    let accepted = registration.accept((&Machine, hung()), None, true, sender, |a| a, || false);
+    let by = (&Machine, hung());
+    let accepted = Session::open(carried, by, None, true, sender, |a| a, || false);
     let session = accepted.unwrap();
     let mut outcomes = Vec::new();
     for (case, entry) in cases.iter().zip(&made) {

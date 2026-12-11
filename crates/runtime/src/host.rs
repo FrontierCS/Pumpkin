@@ -3,8 +3,7 @@
 //! Every deadline of a run is a time on the run's clock. A session's requests, a model response's
 //! frames and a start's wait for its sandbox take their deadlines as times on it. What a run waits
 //! on by the machine's time, whatever its host:
-//! - within a start's wait for its sandbox, each dial, its TLS and its hello, and the private
-//!   listener's wait for a check, which take the time left as they begin;
+//! - carrier connection setup, which bounds network I/O on the machine clock from remaining time;
 //! - a provider's own calls, which wait on its platform;
 //! - the model route's exchange upstream, through `ureq`, which takes the time left as it begins,
 //!   and its resolve, connect and reads, by bounds of their own.

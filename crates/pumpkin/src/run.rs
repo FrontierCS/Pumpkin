@@ -10,10 +10,11 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use carrier::attested::{GatewayAddress, Listener};
+use carrier::tunnel::Dialer;
 use containerd_provider::{AssetCache, Containerd};
 use ec2::Ec2;
 use engine::{BuildKit, Registry, RegistryTarget};
-use gateway::{Dialer, GatewayAddress, Listener};
 use lang::SourceMap;
 use modal::Modal;
 use placement::{ByProvider, Placed};
@@ -21,7 +22,6 @@ use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
-use schema::sandbox::HELLO_TIMEOUT;
 use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
 
@@ -694,7 +694,7 @@ fn refused(error: String, again: Option<&str>) -> String {
 }
 
 fn listen(address: &GatewayAddress, config: &Path) -> Result<Listener, String> {
-    Listener::bind(address, HELLO_TIMEOUT).map_err(|error| {
+    Listener::bind(address).map_err(|error| {
         format!(
             "{}: {error}: name in `[gateway] private` an address of this machine's where no other \
              run listens",

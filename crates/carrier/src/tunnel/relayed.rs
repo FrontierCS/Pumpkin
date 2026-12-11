@@ -10,6 +10,7 @@ use rcgen::{
 use schema::ir::CompanionName;
 use schema::sandbox::{Endpoint, Relayed, TlsIdentity, route};
 use stdx::Deadline;
+use stdx::net::Until;
 
 use super::{DialError, Dialer, Unreached, random_grant};
 use crate::context;
@@ -85,12 +86,7 @@ impl Within {
         let Self { companion, client } = self;
         // The route alone goes to the relay as it is. A deadline that has passed sends nothing.
         let route = route(companion);
-        let sent = match by.remaining() {
-            Some(left) => outer
-                .set_write_timeout(Some(left))
-                .and_then(|()| (&outer).write_all(route.as_bytes())),
-            None => Err(io::ErrorKind::TimedOut.into()),
-        };
+        let sent = Until::new(&outer, by).write_all(route.as_bytes());
         let within = sent.and_then(|()| client.connect_within(outer, companion.as_str(), by));
         within.map_err(|error| match error.kind() {
             // TLS's own failures, a certificate that the issued key didn't sign among them:
@@ -121,7 +117,6 @@ impl Within {
     }
 }
 
-// The certificate of `companion`, yet to be signed.
 fn certificate(companion: &CompanionName) -> Result<CertificateParams, rcgen::Error> {
     let no_expiration = UNIX_EPOCH + NO_EXPIRATION;
     let start = SystemTime::now().checked_sub(CLOCK_STEP);
@@ -132,8 +127,7 @@ fn certificate(companion: &CompanionName) -> Result<CertificateParams, rcgen::Er
     params.not_before = (start.unwrap_or(UNIX_EPOCH))
         .clamp(UNIX_EPOCH, no_expiration)
         .into();
-    // No expiration: only its registration's client trusts the certificate, and the session's
-    // opening spends that client. An end would only fail an accept that outlasts it.
+    // Single-use pinned certificate: expiring it adds failure modes without limiting trust.
     params.not_after = no_expiration.into();
     // The name that the client checks is the alternative name. The subject says it to a reader.
     params.subject_alt_names = vec![SanType::DnsName(companion.as_str().try_into()?)];

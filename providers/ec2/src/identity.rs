@@ -1,9 +1,5 @@
-//! How the gateway knows an EC2 sandbox: by its instance's identity document, which AWS signs and
-//! the instance's metadata serves to whatever runs on the instance, so `ec2-boot` fetches it before
-//! the container starts ([`Identity`]). A hello is the sandbox's if its document is signed by the
-//! region's key, names the instance that the create launched, in the envelope's account and
-//! region, and names as its private address the one the hello comes from, which no other host
-//! has. The gateway opens a session for the first such hello alone.
+//! Verifies EC2 instance identity documents fetched by `ec2-boot` ([`Identity`]): signed by the
+//! region's AWS key, matching the launched instance/account/region and the peer IP, admitted once.
 //!
 //! It is the check of SPIRE's `aws_iid` node attestor, which trusts an instance on its first use,
 //! and of Vault's `ec2` login, where `disallow_reauthentication` holds an instance to one login
@@ -13,8 +9,8 @@
 //! <https://github.com/hashicorp/vault/blob/558abfa75702b5dab4c98e86b802fb9aef43b0eb/builtin/credential/aws/path_login.go#L771-L779>.
 //!
 //! What it leaves open is what SPIRE says of `aws_iid`: whatever runs on the instance before
-//! `sandboxd` says its hello could say one first. Only the image's root services and the boot run
-//! there before it, and the container never reaches the metadata:
+//! `sandboxd` presents its document could present it first. Only the image's root services and the
+//! boot run there before it, and the container never reaches the metadata:
 //! <https://github.com/spiffe/spire/blob/a676d95d6e6992ce73715f01c17525e60b50b5e8/doc/plugin_server_nodeattestor_aws_iid.md#L86-L91>.
 //!
 //! The key is the one in AWS's certificate for the region ([`IDENTITY_CERTIFICATES`], which
@@ -93,9 +89,6 @@ impl Documents {
         })
     }
 
-    /// The check that admits only the sandbox of instance `instance_id`: a hello whose attestation
-    /// is that instance's [`Identity`], its document signed by the key, and that comes from the
-    /// document's `privateIp`. Why it refuses one names nothing of `instance_id`'s.
     pub(crate) fn admits(self, instance_id: String) -> Admits {
         Box::new(move |attestation: &Attestation, peer: IpAddr| {
             self.is_of(attestation, &instance_id, peer)
@@ -167,7 +160,7 @@ impl Documents {
         // whose source address isn't its sender's.
         if document.private_ip != peer {
             return Err(format!(
-                "the hello comes from {peer}, not {}, the private address that its identity \
+                "the connection comes from {peer}, not {}, the private address that its identity \
                  document names: expected it from its instance's own address, with no network \
                  address translation between",
                 document.private_ip

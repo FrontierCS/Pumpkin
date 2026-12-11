@@ -46,9 +46,11 @@ Only the core authorizes ops, so every grant is checked in one place. `ops.rs` l
 
 `evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `pumpkin` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` and the tests of `library` depend on `lang`, so the runtime, core, and providers never see the language. `recipe` checks Dockerfiles for unpinned fetches. `library` builds the top-level `library/` directory into `pumpkin`. `pumpkin` serves it under `@pumpkin//`, so a task loads the harnesses its build was tested with.
 
-### `crates/gateway`, `crates/tls`, `crates/sandboxd`
+### `crates/gateway`, `crates/carrier`, `crates/tls`, `crates/sandboxd`
 
-A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, and `tls`, so the protocol is all they agree on. The gateway knows no provider, so every provider's sandboxes get the same sessions.
+A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, and `carrier` (which wraps `tls`), so they agree on the protocol and on how each carrier meets, and nothing else.
+
+A carrier binds a connection to one sandbox before its session opens. Each module of `carrier` holds both ends of one carrier, so a change to how sandboxes meet the gateway stays in one place. The gateway takes the connection a carrier gives and knows no carrier or provider, so every provider's sandboxes get the same sessions.
 
 ### `crates/route`
 
@@ -88,7 +90,7 @@ Whatever a sandbox runs is untrusted. A sandbox reaches the host only through it
 
 `sandboxd` is not a boundary inside its container, because it runs as the role's user.
 
-A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said.
+A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said and admits the gateway by its grant.
 
 No sandbox can reach a model provider key, because the driver's `Upstream` adds it. EC2 containers cannot reach the instance's metadata. EC2 pulls private images with its sandbox instances' IAM role, and Modal pulls them with a named Modal secret. The record keeps no request header's value, only dropped header names and the provider's request ID.
 

@@ -1,8 +1,4 @@
 //! How a new sandbox meets the gateway, as its provider's [`Meeting`](provider::Meeting) says.
-//!
-//! A sandbox's create is given what each of its containers meets the gateway by, and leaves a
-//! registration for each ([`Registrations`]). The start then meets every container at once
-//! ([`Sandboxes::meet`]). `main` meets on the thread that starts the sandbox.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -11,7 +7,11 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 use std::{io, iter, panic, thread};
 
-use gateway::{Arrival, Dialer, Listener, Session, Sockets};
+use carrier::attested::Listener;
+use carrier::socket::Sockets;
+use carrier::tunnel::Dialer;
+use carrier::{Pending, Wait};
+use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed, Placement};
 use provider::{
     Admits, CompanionDial, Create, Created, Creator, ImageRef, ListenDials, Listened, Listens,
@@ -43,19 +43,17 @@ pub(super) enum Meets<'p> {
 }
 
 impl Meets<'_> {
-    /// Issues what the new sandbox dials, creates it with `main` alone, and returns the
-    /// registration of its session, which awaits it by `by`.
     pub(super) fn create(
         self,
         sockets: &Sockets,
         create: &Create,
         by: Deadline,
-    ) -> Result<(Created, gateway::Registration), String> {
+    ) -> Result<(Created, Pending), String> {
         let issued = |error: io::Error| error.to_string();
         match self {
             Self::Sockets(creator) => {
-                let (dial, registration) = sockets.issue(&create.name).map_err(issued)?;
-                Ok((creator.create(create, dial)?, registration))
+                let (dial, meeting) = sockets.issue(&create.name).map_err(issued)?;
+                Ok((creator.create(create, dial)?, meeting))
             }
             Self::Private(creator, listener) => {
                 let (dial, unattested) = listener.issue(by);
@@ -87,17 +85,13 @@ pub(super) struct WithCompanions<'p> {
     companions: Vec<((CompanionId, &'p Companion), ImageRef)>,
 }
 
-/// The registrations of a new sandbox's sessions, one for each of its containers.
 pub(super) struct Registrations {
-    pub(super) main: gateway::Registration,
-    /// Each companion's, by its id and its name, in the order that its runner declares them.
-    pub(super) companions: Vec<(CompanionId, CompanionName, gateway::Registration)>,
+    pub(super) main: Pending,
+    pub(super) companions: Vec<(CompanionId, CompanionName, Pending)>,
 }
 
 impl WithCompanions<'_> {
-    /// Issues what each container of the new sandbox is given, and creates it with the
-    /// companions. Returns the registrations of its sessions, or why it can't be met, though it
-    /// was created.
+    /// Inner `Err` means the sandbox was created but cannot be met.
     pub(super) fn create(
         &self,
         create: &Create,
@@ -262,8 +256,6 @@ struct Opened<C> {
 /// The meeting of a companion: its thread, or how it went, once the thread has ended.
 type Meeting<'scope, C> = Result<thread::ScopedJoinHandle<'scope, Opened<C>>, Opened<C>>;
 
-// As long as the gateway's accept sleeps between two looks. Each session stamps its own end, so
-// this bounds only how late a start notices one.
 const WATCH: Duration = Duration::from_millis(10);
 
 /// What a container's session opens with. That is the limit on an op's payload, if it takes ops,
@@ -271,15 +263,8 @@ const WATCH: Duration = Duration::from_millis(10);
 type Opens<T, W> = (Option<OpPayloadLimit>, bool, Sender<T>, W);
 
 impl<H: Host> Sandboxes<'_, H> {
-    /// Meets each container of sandbox `id` of `provider` at its registration, and sets its
-    /// session up, all by `by`, a time on `clock`. `main`'s session takes ops as `ops` says, and
-    /// model requests if `model`. A companion's takes neither. `arrivals` and `wrap` are as
-    /// [`start`](Self::start)'s.
-    ///
-    /// The containers meet at once, each companion on a thread that has ended when this returns.
-    /// The first failure stops the others' waits, and is the one returned, by its container's
-    /// name where the sandbox holds companions. Then every session that opened has been dropped.
-    /// The sandbox's end, and that of a session that opened, are such failures until all have met.
+    /// Meets all containers concurrently; the first failure (including sandbox or session end)
+    /// cancels the remaining waits and drops any opened sessions.
     pub(super) fn meet<T: Send + 'static>(
         &self,
         (which, id, provider): (Which, &SandboxId, &dyn Provider),
@@ -300,14 +285,13 @@ impl<H: Host> Sandboxes<'_, H> {
         // its provider's `fits` checked (`Role::companions`).
         let (main, companions, ended) = thread::scope(|scope| {
             let meeting: Vec<_> = (companions.into_iter())
-                .map(|(id, name, registration)| {
+                .map(|(id, name, meeting)| {
                     let container = ContainerId::Companion(id);
                     let opens = (None, false, arrivals.clone(), of(wrap.clone(), container));
                     let meet = {
                         let clock = clock.clone();
                         move || {
-                            let accepted =
-                                accepted(registration, (&clock, by), opens, (stop, || false));
+                            let accepted = accepted(meeting, (&clock, by), opens, (stop, || false));
                             let accepted =
                                 accepted.map_err(|(error, stopped)| (error.to_string(), stopped));
                             set_up(accepted, (&clock, by), stop)
@@ -343,13 +327,10 @@ impl<H: Host> Sandboxes<'_, H> {
         }
     }
 
-    /// Meets `main` of `sandbox`, the sandbox `id` of `provider`, at `registration`, and sets its
-    /// session up, as [`meet`](Self::meet) says. Tells the log as `main` meets, if the sandbox
-    /// holds it `alone`.
     fn meet_main<T: Send + 'static>(
         &self,
         (sandbox, id, provider, alone): (&Name, &SandboxId, &dyn Provider, bool),
-        registration: gateway::Registration,
+        meeting: Pending,
         (clock, by): (&H::Clock, Duration),
         opens: Opens<T, impl Fn(Arrival) -> T + Send + 'static>,
         (looks, stop): (&Looks<'_, H::Clock>, &AtomicBool),
@@ -357,7 +338,7 @@ impl<H: Host> Sandboxes<'_, H> {
         // The wait ends also for a sandbox that its provider lists as ended, which will never
         // connect.
         let ended = || looks.ended(self.between_looks, || self.ended(provider, id));
-        let accepted = accepted(registration, (clock, by), opens, (stop, ended));
+        let accepted = accepted(meeting, (clock, by), opens, (stop, ended));
         if alone && let Ok((_, at)) = &accepted {
             let (sandbox, at) = (sandbox.clone(), *at);
             self.send([log::Entry::Met { sandbox, at }]);
@@ -474,16 +455,13 @@ fn of<T>(
     move |arrival| wrap(container, arrival)
 }
 
-/// Waits for a container to meet the gateway at `registration` by `by`, a time on `clock`, and
-/// returns its session with when it met. The wait ends as [`stopped`] says, and once `ended` says
-/// so. Its error comes with whether `stopped` ended it.
-fn accepted<C: Clock, T: Send + 'static>(
-    registration: gateway::Registration,
+fn accepted<C: Clock + Send + Sync + 'static, T: Send + 'static>(
+    meeting: Pending,
     (clock, by): (&C, Duration),
     (ops, model, arrivals, wrap): Opens<T, impl Fn(Arrival) -> T + Send + 'static>,
     (stop, ended): (&AtomicBool, impl Fn() -> bool),
 ) -> Result<(Session<C>, Duration), (io::Error, bool)> {
-    // The accept fails as soon as `ends` says yes, so `told` says whether a stop ended it.
+    // Distinguishes a stop from provider-reported sandbox exit.
     let told = Cell::new(false);
     let ends = || {
         if stopped(stop) {
@@ -492,7 +470,13 @@ fn accepted<C: Clock, T: Send + 'static>(
         }
         ended()
     };
-    let session = registration.accept((clock, by), ops, model, arrivals, wrap, ends);
+    let left = || stdx::time::left(clock, by);
+    let carried = meeting.connect(Wait {
+        left: &left,
+        stopped: &ends,
+    });
+    let session = carried
+        .and_then(|carried| Session::open(carried, (clock, by), ops, model, arrivals, wrap, ends));
     let session = session.map_err(|error| (error, told.get()))?;
     Ok((session, clock.now()))
 }

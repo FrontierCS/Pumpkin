@@ -56,9 +56,9 @@ use schema::sandbox::op::{
     JobState, Last, LeaseStatusReply, OpCall, OpReply, SessionOp, StatusReply, TransferStatus,
 };
 use schema::sandbox::{
-    Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, Launch, PROTOCOL_VERSION,
+    Admission, Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, Launch, PROTOCOL_VERSION,
     RESULT_MAX_BYTES, RegistrationGrant, RelativePath, Relayed, Root, SOCKET_NAME, SocketDial,
-    ToSandbox, dir_mode, file_mode, log_dir, out_dir, pumpkin_dir,
+    ToSandbox, dir_mode, file_mode, log_dir, out_dir, pumpkin_dir, read_grant,
 };
 use schema::workflow::{Class, Offers, UsdPerHour};
 use serde_json::{Map, Value, json};
@@ -549,8 +549,8 @@ impl Sim {
 
     #[must_use]
     /// Makes its sandboxes listen, as [`Meeting::Listen`] has them do, on the loopback behind the
-    /// stand-in edge ([`test_support::edge`]). Each opens its session with the first peer that
-    /// presents its grant, as `sandboxd` does.
+    /// stand-in edge ([`test_support::edge`]). Each admits the first peer that presents its grant,
+    /// and opens its session with it, as `sandboxd` does.
     pub(crate) fn listening(self) -> Self {
         Self {
             listens: true,
@@ -1754,8 +1754,8 @@ fn listen(
     }
 }
 
-// The session on `connection`, if it opens with a peer that presents `grant`. The clone is kept
-// for a delete to shut down.
+// The session on `connection`, if it opens with a peer that presents `grant`, where there is one
+// to present. The clone is kept for a delete to shut down.
 fn opened(
     (mut connection, other): (Wire, Wire),
     hello: &Value,
@@ -1769,21 +1769,25 @@ fn opened(
     }
     kept.connection = Some(other);
     drop(kept);
-    let sent = frame::write(&mut connection, hello, &[]);
-    let answer = sent.and_then(|()| frame::read::<HelloReply>(&mut connection));
     // Unlike `sandboxd`, it prints no refusal: a run reads the console of a start that failed as
     // soon as the refusal is sent, so what it found would depend on a race. A connection may also
     // end before the session opens, as a delete ends it.
-    let accepted = matches!(
-        answer,
-        Ok(Some((HelloReply::Accepted { grant: presented }, _))) if presented.as_ref() == grant
-    );
+    let accepted = grant.is_none_or(|grant| claimed(&mut connection, grant)) && {
+        let sent = frame::write(&mut connection, hello, &[]);
+        let answer = sent.and_then(|()| frame::read::<HelloReply>(&mut connection));
+        matches!(answer, Ok(Some((HelloReply::Accepted, _))))
+    };
     if !accepted {
         // Its clone too, so that the connection closes.
         status(shared).connection = None;
         return None;
     }
     Some(connection)
+}
+
+fn claimed(connection: &mut Wire, grant: &RegistrationGrant) -> bool {
+    let ours = matches!(read_grant(connection), Ok(Some(presented)) if presented == *grant);
+    ours && frame::write(connection, &Admission::Admitted, &[]).is_ok()
 }
 
 enum Step {

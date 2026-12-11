@@ -94,8 +94,6 @@ impl Client {
     /// then fail as on a connection cut short.
     pub fn connect_within(&self, outer: Stream, name: &str, by: Deadline) -> io::Result<Stream> {
         let Stream { socket, ended: _ } = outer;
-        // Whatever its holder set, as the handshake's reads and writes wait until `by`.
-        socket.set_nonblocking(false)?;
         self.carried(Wire::Within(socket), name, by)
     }
 
@@ -204,17 +202,8 @@ impl Stream {
     pub fn shutdown(&self) -> io::Result<()> {
         self.socket.shutdown(Shutdown::Both)
     }
-
-    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        self.socket.set_nonblocking(nonblocking)
-    }
-
-    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.socket.set_write_timeout(timeout)
-    }
 }
 
-// Its socket, for the options of a socket, such as a bound on its reads.
 impl AsFd for Stream {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.socket.as_fd()
@@ -237,16 +226,33 @@ impl Write for Stream {
     }
 }
 
-impl Read for &Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let read = (&self.socket).read(buf)?;
+impl Stream {
+    fn check_eof(&self, read: usize, buf_empty: bool) -> io::Result<usize> {
         if read == 0
-            && !buf.is_empty()
+            && !buf_empty
             && let Some((kind, why)) = self.ended.get()
         {
             return Err(io::Error::new(*kind, why.clone()));
         }
         Ok(read)
+    }
+}
+
+impl stdx::net::Socket for Stream {
+    fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.socket.try_read(buf)?;
+        self.check_eof(read, buf.is_empty())
+    }
+
+    fn try_write(&self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.try_write(buf)
+    }
+}
+
+impl Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = (&self.socket).read(buf)?;
+        self.check_eof(read, buf.is_empty())
     }
 }
 

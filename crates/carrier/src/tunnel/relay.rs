@@ -21,24 +21,21 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use schema::ir::CompanionName;
-use schema::sandbox::{HELLO_TIMEOUT, LISTEN_PORT, read_route};
+use schema::sandbox::{LISTEN_PORT, PRESENTATION_TIMEOUT, read_route};
+use stdx::net::Until;
 use stdx::{Context, Deadline};
 
-use crate::session::TOLD_PEERS_COUNT;
-use crate::until::Until;
-use crate::{accept, print_line};
+use super::TOLD_PEERS_COUNT;
+use crate::tell;
 
-// A route is the first that its connection says, as a hello is, so it waits for the network
-// alone.
-const ROUTE_TIMEOUT: Duration = HELLO_TIMEOUT;
+const ROUTE_TIMEOUT: Duration = PRESENTATION_TIMEOUT;
+const CONNECT_TIMEOUT: Duration = PRESENTATION_TIMEOUT;
 
-// How long a companion has to take the relay's connection: as long as a hello gets, as it waits
-// for the network alone too.
-const CONNECT_TIMEOUT: Duration = HELLO_TIMEOUT;
-
-/// Listens at `address`, and from then on relays each connection there to the companion that
-/// its route names, one of `relayed`. It relays as long as the process lasts.
-pub(crate) fn serve(address: SocketAddr, relayed: Vec<CompanionName>) -> Result<(), String> {
+/// Relays each connection at `address` to the companion that its route names: the sandbox's half.
+///
+/// Each companion is one of `relayed`. It listens before it returns, and relays on a thread of its
+/// own as long as the process lasts.
+pub fn relay(address: SocketAddr, relayed: Vec<CompanionName>) -> Result<(), String> {
     let listener = TcpListener::bind(address)
         .context(format_args!("listening as a relay at {address} failed"))?;
     let mut relay = Relay {
@@ -61,7 +58,7 @@ struct Relay {
 
 impl Relay {
     fn take(&mut self, listener: &TcpListener) -> ! {
-        accept::each(
+        stdx::net::accept_each(
             || listener.accept(),
             |(gateway, peer)| match self.routed(&gateway) {
                 Ok(companion) => self.carry(gateway, peer, &companion),
@@ -118,20 +115,16 @@ impl Relay {
     }
 }
 
-/// The companion that the route of `gateway` names, read within `ROUTE_TIMEOUT`.
 fn routed(gateway: &TcpStream) -> Result<CompanionName, String> {
     let mut bounded = Until::new(gateway, Deadline::after(ROUTE_TIMEOUT));
-    let companion = read_route(&mut bounded).map_err(|error| match error.kind() {
+    read_route(&mut bounded).map_err(|error| match error.kind() {
         io::ErrorKind::TimedOut => format!(
             "it sent no route within {} s: expected a companion's name and a line feed, as the \
              connection opens",
             ROUTE_TIMEOUT.as_secs()
         ),
         _ => error.to_string(),
-    })?;
-    let lifted = gateway.set_read_timeout(None);
-    lifted.context("lifting the bound on its connection's reads failed")?;
-    Ok(companion)
+    })
 }
 
 /// Connects to `companion`, and carries bytes between it and `gateway` until either connection
@@ -200,15 +193,15 @@ impl Told {
         // As many as a `sandboxd` that listens tells of. Any container of the sandbox may reach
         // the relay, as often as it likes.
         if told <= TOLD_PEERS_COUNT {
-            let line = format_args!("sandboxd: the relay closed the connection from {peer}: {why}");
-            print_line(io::stderr(), line);
+            tell(format_args!(
+                "sandboxd: the relay closed the connection from {peer}: {why}"
+            ));
         }
         if told == TOLD_PEERS_COUNT {
-            let line = format_args!(
+            tell(format_args!(
                 "sandboxd: telling of no more connections that the relay closes, having told of \
                  {TOLD_PEERS_COUNT}"
-            );
-            print_line(io::stderr(), line);
+            ));
         }
     }
 }

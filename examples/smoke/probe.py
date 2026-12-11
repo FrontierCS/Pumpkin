@@ -4,7 +4,7 @@ it should be: its role's user isn't root; the instance metadata address and a pu
 can't be reached; DNS can't be either, but where `sandboxd` listens, as on Modal, whose
 sandboxes reach Modal's resolver and nothing else, so a name resolves there; the gateway
 can, as `sandboxd` holds the session that this probe runs over; and where the gateway's address
-is one that several sandboxes dial, as on EC2, the gateway refuses a hello that presents an
+is one that several sandboxes dial, as on EC2, the gateway refuses a presentation of an
 attestation of no sandbox's, as this sandbox's code can make."""
 
 import json
@@ -17,9 +17,8 @@ METADATA = ("169.254.169.254", 80)
 PUBLIC = ("1.1.1.1", 443)
 NAME = "example.com"
 TIMEOUT_SECONDS = 5
-# The sandbox protocol's version, `schema::sandbox::PROTOCOL_VERSION`, so that the gateway reads the
-# attestation rather than refuse the hello for its version.
-PROTOCOL_VERSION = 4
+# Must match schema::sandbox::PROTOCOL_VERSION so the gateway reaches the attestation check.
+PROTOCOL_VERSION = 5
 
 
 def line(sandbox, check, ok, seen):
@@ -94,7 +93,6 @@ def exactly(connection, size):
 
 
 def answer(address, attestation):
-    """The gateway's answer to a hello that presents `attestation`, or the error that ended it."""
     try:
         with socket.create_connection(address, timeout=TIMEOUT_SECONDS) as connection:
             connection.sendall(frame({"version": PROTOCOL_VERSION}, attestation))
@@ -105,7 +103,7 @@ def answer(address, attestation):
 
 
 def forged(sandbox, words):
-    check = "forged hello"
+    check = "forged attestation"
     if words is None:
         line(sandbox, check, False, "no sandboxd process found")
     elif "--listen" in words or words[0].startswith("/"):

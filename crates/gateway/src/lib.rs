@@ -1,10 +1,11 @@
 //! The host's end of the sessions that sandboxes open, by [the protocol](schema::sandbox).
 //!
-//! A [`Registration`] meets one sandbox and becomes a [`Session`], which one owner drives: it puts
-//! and collects trees, starts commands, and hears of whatever the sandbox sends, as the
-//! [`Arrival`]s that the session's reader thread hands it. What an op or a model request means is
-//! the owner's to decide: the gateway authorizes nothing, but bounds what they cost the host. The
-//! owner answers an op with [`Session::reply`] or [`Session::refuse`], and a model request with
+//! A [`Session`] opens on a connection that a carrier has bound to one sandbox ([`Session::open`]).
+//! It knows no carrier, and so no provider. One owner drives it: it puts and collects trees, starts
+//! commands, and hears of whatever the sandbox sends, as the [`Arrival`]s that the session's
+//! reader thread hands it. What an op or a model request means is the owner's to decide: the
+//! gateway authorizes nothing, but bounds what they cost the host. The owner answers an op with
+//! [`Session::reply`] or [`Session::refuse`], and a model request with
 //! [`IncomingModelRequest::respond`], which may run on any thread.
 //!
 //! A sandbox, however buggy, can't harm the host through its session: a message that fails to
@@ -23,9 +24,7 @@
 //! wait behind another writer's, until that writer's deadline.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::os::unix::net::UnixStream;
+use std::io::{self, BufReader};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -34,9 +33,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use bound::{Bound, Until, passed};
+use bound::{Bound, Until};
+use carrier::Carried;
 use ended::Ended;
-pub use meeting::{Dialer, GatewayAddress, Listener, Registration, Sockets, Unattested, Unreached};
 pub use op::Op;
 pub use process::Process;
 use schema::ir::{AbsolutePath, GpuModel, Mode};
@@ -51,8 +50,8 @@ use stdx::time::Clock;
 
 mod bound;
 mod ended;
-mod meeting;
 mod op;
+mod open;
 mod process;
 mod trees;
 
@@ -83,7 +82,7 @@ pub struct Session<C> {
 struct Shared {
     // Every writer writes it and the reader reads it, and it ends the session without waiting for
     // a writer.
-    connection: Connection,
+    connection: Carried,
     // Held for a whole frame, so that the frames of different threads don't interleave.
     writer: Mutex<()>,
     routes: Mutex<Routes>,
@@ -164,8 +163,7 @@ pub struct IncomingOp {
     pub op: Op,
 }
 
-/// What the session's reader hands its owner ([`Registration::accept`]), in the order the sandbox
-/// sent it, ending with the session's end, once.
+/// Events from a sandbox, in arrival order, ending once with [`Arrival::Ended`].
 #[derive(Debug)]
 #[must_use = "an arrival may hold an op, which dropped unanswered wedges the sandbox's ops, or a \
               model request, which dropped unanswered holds its client and its place in the \
@@ -266,7 +264,7 @@ struct Responder {
 impl<C: Clock> Session<C> {
     fn new(
         clock: C,
-        stream: Connection,
+        stream: Carried,
         gpus: Option<Vec<GpuModel>>,
         limit: Option<OpPayloadLimit>,
         takes_models: bool,
@@ -697,7 +695,7 @@ impl Shared {
 
     fn write_failed(&self, error: &io::Error, due: Due) -> io::Error {
         // A failed write may leave part of a frame on the connection.
-        if passed(error) {
+        if error.kind() == io::ErrorKind::TimedOut {
             let reason = format!(
                 "the sandbox didn't take what was sent before the {}'s deadline: expected it to \
                  read while the deadline lasts",
@@ -738,69 +736,6 @@ impl Shared {
             )
         };
         io::Error::new(io::ErrorKind::ConnectionAborted, reason)
-    }
-}
-
-#[derive(Debug)]
-enum Connection {
-    Unix(UnixStream),
-    Tcp(TcpStream),
-    Tls(tls::Stream),
-}
-
-impl Connection {
-    fn shutdown(&self) -> io::Result<()> {
-        match self {
-            Self::Unix(stream) => stream.shutdown(Shutdown::Both),
-            Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
-            Self::Tls(stream) => stream.shutdown(),
-        }
-    }
-
-    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            Self::Unix(stream) => stream.set_nonblocking(nonblocking),
-            Self::Tcp(stream) => stream.set_nonblocking(nonblocking),
-            Self::Tls(stream) => stream.set_nonblocking(nonblocking),
-        }
-    }
-
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Unix(stream) => stream.set_write_timeout(timeout),
-            Self::Tcp(stream) => stream.set_write_timeout(timeout),
-            Self::Tls(stream) => stream.set_write_timeout(timeout),
-        }
-    }
-}
-
-// Through a shared reference, as `UnixStream` and `TcpStream` read and write, since the session's
-// reader thread reads beside the owner that writes and may end the session.
-impl Read for &Connection {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Connection::Unix(stream) => (&mut &*stream).read(buf),
-            Connection::Tcp(stream) => (&mut &*stream).read(buf),
-            Connection::Tls(stream) => (&mut &*stream).read(buf),
-        }
-    }
-}
-
-impl Write for &Connection {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Connection::Unix(stream) => (&mut &*stream).write(buf),
-            Connection::Tcp(stream) => (&mut &*stream).write(buf),
-            Connection::Tls(stream) => (&mut &*stream).write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Connection::Unix(stream) => (&mut &*stream).flush(),
-            Connection::Tcp(stream) => (&mut &*stream).flush(),
-            Connection::Tls(stream) => (&mut &*stream).flush(),
-        }
     }
 }
 

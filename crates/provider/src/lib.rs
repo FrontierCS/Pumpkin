@@ -150,12 +150,10 @@ pub trait Assets: Sync {
     ) -> Result<PublishedAsset, PublishError>;
 }
 
-/// Whether a hello over a private network ([`Meeting::Private`]) is from the sandbox that a create
-/// made.
+/// Checks whether an attestation from a peer IP belongs to the created sandbox.
 ///
-/// It is asked of the hello's attestation and the address that the hello comes from, admits that
-/// sandbox's alone, and answers at once, the same each time it is asked. Why it refuses a hello is
-/// told to the hello's sender, so it names nothing of its sandbox's that the hello doesn't.
+/// Must be fast and deterministic. Refusal messages are sent to the peer, so omit secrets and
+/// details not already in the attestation.
 pub type Admits = Box<dyn Fn(&Attestation, IpAddr) -> Result<(), String> + Send>;
 
 /// The create of a provider's sandboxes that are given `D` to meet the gateway by, which returns

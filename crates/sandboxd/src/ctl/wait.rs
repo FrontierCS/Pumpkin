@@ -8,9 +8,9 @@ use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use schema::sandbox::CONTROL_SOCKET;
 use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, StatusReply};
 use stdx::Deadline;
+use stdx::net::Until;
 
 use super::exchange;
-use crate::until::Until;
 
 // A short call gets its first check promptly. Doubling up to two seconds limits repeated
 // payload transfers while a function stays busy and keeps the result within a short poll.
@@ -86,7 +86,7 @@ fn request(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, Str
             format!("sandboxd at {CONTROL_SOCKET} can't be reached: {error}"),
         ),
     })?;
-    let answer = exchange(Until::new(stream, by), call, body).map_err(|message| {
+    let answer = exchange(Until::new(&stream, by), call, body).map_err(|message| {
         let (code, message) = if by.remaining().is_none() {
             (124, "wait expired before the reply".to_owned())
         } else {

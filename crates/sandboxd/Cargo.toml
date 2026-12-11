@@ -11,6 +11,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+carrier = { path = "../carrier" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }

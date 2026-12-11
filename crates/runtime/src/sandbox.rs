@@ -15,8 +15,11 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime};
 
+use carrier::attested::Listener;
+use carrier::socket::Sockets;
+use carrier::tunnel::Dialer;
 use decision::{JobId, LeaseId};
-use gateway::{Arrival, Dialer, Listener, Session, Sockets};
+use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed};
 use provider::{
     Create, Created, ImageRef, Listed, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef,

@@ -17,12 +17,15 @@
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use carrier::Pending;
+use carrier::socket::Sockets;
+use carrier::tunnel::Dialer;
 use expect_test::expect;
-use gateway::{Arrival, Dialer, Put, Registration, Session, Sockets};
+use gateway::{Arrival, Put, Session};
 use provider::{
     Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, PublishError,
     Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
@@ -228,9 +231,7 @@ fn lifecycle(
         ),
         suite.listed(),
     ];
-    // Each namesake's registration is kept until the namesake is deleted, so that its `sandboxd`
-    // waits there to be accepted rather than end: to a delete, an ended sandbox that a provider has
-    // freed itself would be no sandbox, not another run's.
+    // Keep `_first` alive until delete so `sandboxd` stays running and listed by the provider.
     let (namesake, _first) = suite.namesake("lifecycle", &theirs.0, &theirs.1);
     lines.extend([
         format!(
@@ -445,10 +446,10 @@ impl<'a> Suite<'a> {
         image: &ImageRef,
         sandboxd: &SandboxdRef,
         by: UnixTime,
-    ) -> Result<(SandboxId, Registration), String> {
-        let (id, registration) = self.make(&self.run, role, role, (image, sandboxd), by)?;
+    ) -> Result<(SandboxId, Pending), String> {
+        let (id, meeting) = self.make(&self.run, role, role, (image, sandboxd), by)?;
         self.made.push((id.clone(), role, false));
-        Ok((id, registration))
+        Ok((id, meeting))
     }
 
     fn namesake(
@@ -456,13 +457,13 @@ impl<'a> Suite<'a> {
         role: &'static str,
         image: &ImageRef,
         sandboxd: &SandboxdRef,
-    ) -> (SandboxId, Registration) {
+    ) -> (SandboxId, Pending) {
         let socket = format!("other-{role}-{}", self.namesakes.len());
         let by = from_now(self.startup());
         let made = self.make(&self.other, role, &socket, (image, sandboxd), by);
-        let (id, registration) = made.unwrap();
+        let (id, meeting) = made.unwrap();
         self.namesakes.push((id.clone(), role));
-        (id, registration)
+        (id, meeting)
     }
 
     fn make(
@@ -472,14 +473,14 @@ impl<'a> Suite<'a> {
         socket: &str,
         published: (&ImageRef, &SandboxdRef),
         by: UnixTime,
-    ) -> Result<(SandboxId, Registration), String> {
+    ) -> Result<(SandboxId, Pending), String> {
         let create = asked(run, role, self.slowest.0.clone(), published, by);
         let provider = self.connect();
         match provider.meeting() {
             Meeting::Local(creator) => {
                 let socket = Name::try_from(socket.to_owned()).unwrap();
-                let (dial, registration) = self.sockets.issue(&socket).unwrap();
-                Ok((creator.create(&create, dial)?.id, registration))
+                let (dial, meeting) = self.sockets.issue(&socket).unwrap();
+                Ok((creator.create(&create, dial)?.id, meeting))
             }
             Meeting::Listen(creator) => {
                 let (main, unreached) = self.dialer.issue().unwrap();
@@ -538,12 +539,10 @@ impl<'a> Suite<'a> {
     ) -> (SandboxId, Started) {
         let startup = self.startup();
         let by = Machine.now() + startup;
-        let (id, registration) = (self.create(role, image, sandboxd, from_now(startup))).unwrap();
-        // Nothing stops the start, whose `sandboxd` dials.
-        let (sender, arrivals) = mpsc::channel();
-        let accepted = registration.accept((&Machine, by), None, false, sender, |a| a, || false);
-        let accepted = accepted.map_err(|error| error.to_string());
-        let session = accepted.and_then(|mut session| {
+        let (id, meeting) = (self.create(role, image, sandboxd, from_now(startup))).unwrap();
+        let accepted = crate::open(meeting, by, crate::SessionOptions::default())
+            .map_err(|error| error.to_string());
+        let session = accepted.and_then(|(mut session, arrivals)| {
             session
                 .set_up(by)
                 .context(format_args!("sandbox {}", id.as_str()))?;

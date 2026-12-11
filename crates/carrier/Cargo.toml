@@ -1,0 +1,23 @@
+[package]
+name = "carrier"
+version.workspace = true
+description = "What carries a session between the gateway and a sandbox's sandboxd, both ends of it"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+tls = { path = "../tls" }
+rcgen.workspace = true
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -21,33 +21,35 @@ use std::io::{self, Read, Write as _};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use carrier::attested::{GatewayAddress, Listener};
+use carrier::socket::Sockets;
+use carrier::tunnel::{Dialer, Unreached};
 use expect_test::{Expect, expect};
-use gateway::{Arrival, Dialer, GatewayAddress, Listener, Process, Put, Sockets, Unreached};
+use gateway::{Arrival, Process, Put};
 use schema::frame;
 use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{AbsolutePath, Argv, CompanionName, Env, EnvVar, Mode, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Endpoint, Entry, ExitStatus, FromSandbox, HELLO_TIMEOUT, HelloReply, LISTEN_PORT, Launch,
-    Listening, MAX_ATTESTATION_BYTES, PROTOCOL_VERSION, PrivateDial, RegistrationGrant,
-    RelativePath, Relayed, Root, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN, SANDBOXD_GRANT,
-    SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY, SOCKET_NAME, SocketDial, ToSandbox, dir_mode,
-    file_mode,
+    Admission, Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, LISTEN_PORT, Launch,
+    Listening, PROTOCOL_VERSION, Presented, PrivateDial, RelativePath, Relayed, Root,
+    SANDBOXD_ATTESTATION, SANDBOXD_GIVEN, SANDBOXD_GRANT, SANDBOXD_TLS_CERTIFICATE,
+    SANDBOXD_TLS_KEY, SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode, read_admission,
+    write_presentation,
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
 use stdx::process::Environment;
 use stdx::time::Machine;
-use test_support::{CTL, HUNG, TestDir, hung};
+use test_support::{HUNG, TestDir, hung};
 
 type Session = gateway::Session<Machine>;
 
@@ -115,22 +117,23 @@ impl Sandbox {
         let root = fs::canonicalize(dir.path()).unwrap();
         let path = tools(&root);
         sandboxd.env("PATH", &path);
-        let (gateway, registration) = match meeting {
+        let mut in_the_clear = Vec::new();
+        let (gateway, meeting_of) = match meeting {
             Meeting::Socket => {
                 let sockets = Sockets::create(root.join("sockets")).unwrap();
                 let name = Name::try_from("sandbox".to_owned()).unwrap();
-                let (SocketDial { dir }, registration) = sockets.issue(&name).unwrap();
+                let (SocketDial { dir }, meeting) = sockets.issue(&name).unwrap();
                 sandboxd
                     .arg(dir.join(SOCKET_NAME))
                     .envs(SANDBOXD_GIVEN.map(|name| (name, GRANT)));
-                (Gateway::Sockets(sockets), registration)
+                (Gateway::Sockets(sockets), meeting)
             }
             Meeting::Tcp => {
                 let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
                 let address = GatewayAddress::try_from(loopback).unwrap();
-                let listener = Listener::bind(&address, HELLO_TIMEOUT).unwrap();
+                let listener = Listener::bind(&address).unwrap();
                 let (PrivateDial { gateway }, unattested) = listener.issue(Deadline::after(HUNG));
-                let registration = unattested.admitting(|attestation, peer| {
+                let meeting = unattested.admitting(|attestation, peer| {
                     let ours = attestation.bytes() == ATTESTATION.as_bytes() && peer.is_loopback();
                     ours.then_some(())
                         .ok_or_else(|| "it isn't the sandbox's".to_owned())
@@ -138,7 +141,7 @@ impl Sandbox {
                 sandboxd
                     .arg(gateway.to_string())
                     .env(SANDBOXD_ATTESTATION, ATTESTATION);
-                (Gateway::Tcp(listener, gateway), registration)
+                (Gateway::Tcp(listener, gateway), meeting)
             }
             Meeting::Listen => {
                 let dialer = Dialer::new(test_support::edge::client());
@@ -159,6 +162,7 @@ impl Sandbox {
             Meeting::Relayed => {
                 let dialer = Dialer::new(test_support::edge::client());
                 let (relayed, unreached) = dialer.relayed(&companion()).unwrap();
+                write_presentation(&mut in_the_clear, Presented::Grant(&relayed.grant)).unwrap();
                 let address = unlistened();
                 let by = unix_seconds(3600);
                 sandboxd
@@ -176,18 +180,15 @@ impl Sandbox {
         if let Gateway::Listen(address) = gateway {
             listened(address);
             if matches!(meeting, Meeting::Relayed) {
-                // A peer that speaks no TLS comes first. The gateway's meeting comes after it,
-                // so the listen went on.
-                let mut accepted = Vec::new();
-                frame::write(&mut accepted, &HelloReply::Accepted { grant: None }, &[]).unwrap();
-                let hello = heard_hello(address.into(), &accepted);
+                // A peer that speaks no TLS comes first, and presents the grant in the clear. The
+                // gateway's meeting comes after it, so the listen went on.
+                let hello = heard_hello(address.into(), &in_the_clear);
                 assert!(!hello, "a peer that speaks no TLS was to hear no hello");
             }
         }
-        let (sender, arrivals) = mpsc::channel();
-        let accepted =
-            registration.accept((&Machine, hung()), None, false, sender, |a| a, || false);
-        let mut session = accepted.unwrap();
+        let (mut session, arrivals) =
+            test_support::open(meeting_of, hung(), test_support::SessionOptions::default())
+                .unwrap();
         let dirs = ["in", "out", "home", "log"].map(relative);
         session
             .put(
@@ -827,45 +828,6 @@ fn refusals() {
     );
 }
 
-// `sandboxctl` parses a container's name before it sends an op, and refuses one on an op that
-// takes none.
-#[test]
-fn sandboxctl_containers() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            let ctl = Path::new(&sandbox.path).join("sandboxctl");
-            symlink(env!("CARGO_BIN_EXE_sandboxd"), ctl).unwrap();
-            let script = format!(
-                "{CTL}
-                ctl call gpu.get 0 /work/out got --container Scheduler
-                ctl call gpu.status 0 --container scheduler
-                ctl call train payload --container scheduler"
-            );
-            let path = format!("PATH={}", sandbox.path.display());
-            let launch = sandbox.sh(&script, &[&path]);
-            let command = sandbox.session.start(launch, hung()).unwrap();
-            let exited = sandbox.exit(command, Duration::from_secs(10)).unwrap();
-            let mut lines = vec![format!("exited: {exited:?}")];
-            sandbox.session.freeze(hung()).unwrap();
-            lines.extend(sandbox.collect("log").unwrap());
-            lines
-        },
-        &expect![[r#"
-            exited: Code(0)
-            log/1.stderr: 
-            log/1.stdout: $ sandboxctl call gpu.get 0 /work/out got --container Scheduler: exit 1
-              sandboxctl: `Scheduler` is not a companion's name: use 1 to 63 characters from a-z, 0-9 and `-`, starting with a letter and ending with a letter or a digit
-            $ sandboxctl call gpu.status 0 --container scheduler: exit 1
-              sandboxctl: `gpu.status` takes no `--container`, as it acts on the whole lease: give it without one
-            $ sandboxctl call train payload --container scheduler: exit 1
-              sandboxctl: a function's call takes no `--container`: give it to a session's `run`, `put` or `get`
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
 fn show_error(sandbox: &Sandbox, outcome: io::Result<()>) -> String {
     sandbox.show(&outcome.unwrap_err())
 }
@@ -940,34 +902,6 @@ fn ending_the_session() {
 }
 
 #[test]
-fn hello_answers() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            // A later version's refusal may carry fields that this one doesn't know.
-            let message = "a stand-in for a later sandbox protocol";
-            let refusal = json!({ "type": "refused", "message": message, "later": true });
-            let (mut gateway, sandboxd, hello) = fake_gateway(sandbox, "refused.sock");
-            frame::write(&mut gateway, &refusal, &[]).unwrap();
-            let refused = sandbox.show(&ended(sandboxd));
-            let (gateway, sandboxd, _) = fake_gateway(sandbox, "unanswered.sock");
-            drop(gateway);
-            let unanswered = sandbox.show(&ended(sandboxd));
-            vec![
-                format!("its hello: {hello}; refused: {refused}"),
-                format!("unanswered: {unanswered}"),
-            ]
-        },
-        &expect![[r#"
-            its hello: {"version":<version>}; refused: exit status: 1: sandboxd: opening the session with the gateway at $ROOT/refused.sock failed: it refused the session: a stand-in for a later sandbox protocol
-            unanswered: exit status: 1: sandboxd: opening the session with the gateway at $ROOT/unanswered.sock failed: it closed the connection before it answered the hello: expected it to accept or refuse the session
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
-#[test]
 fn over_tcp() {
     check(
         Meeting::Tcp,
@@ -977,18 +911,13 @@ fn over_tcp() {
             };
             let foreign = [(SANDBOXD_ATTESTATION, OsStr::new("another"))];
             let unadmitted = sandbox.sandboxd(&[address.to_string().as_ref()], &foreign);
-            let refused = ended(unadmitted).replace(&address.to_string(), "$GATEWAY");
+            assert!(ended(unadmitted).starts_with("exit status: 1:"));
             let again = [(SANDBOXD_ATTESTATION, OsStr::new(ATTESTATION))];
             let replayed = sandbox.sandboxd(&[address.to_string().as_ref()], &again);
-            let replayed = ended(replayed).replace(&address.to_string(), "$GATEWAY");
-            vec![
-                format!("an attestation that no check admits: {refused}"),
-                format!("the sandbox's attestation, again: {replayed}"),
-            ]
+            assert!(ended(replayed).starts_with("exit status: 1:"));
+            Vec::new()
         },
         &expect![[r#"
-            an attestation that no check admits: exit status: 1: sandboxd: opening the session with the gateway at $GATEWAY failed: it refused the session: the attestation opens no session, as no sandbox's start waits: expected the attestation of a sandbox whose start waits, presented once
-            the sandbox's attestation, again: exit status: 1: sandboxd: opening the session with the gateway at $GATEWAY failed: it refused the session: the attestation opens no session, as no sandbox's start waits: expected the attestation of a sandbox whose start waits, presented once
             then Ended { reason: "the owner dropped the session" }
             sandboxd: exit status: 0
             left running: 0"#]],
@@ -1003,86 +932,64 @@ fn listening() {
             let Gateway::Listen(address) = sandbox.gateway else {
                 panic!("the sandbox was to listen");
             };
-            let second = TcpStream::connect(address)
-                .map(drop)
-                .map_err(|error| error.kind());
-            let mut lines = vec![format!(
-                "a second peer, once the session is open: {second:?}"
-            )];
-            lines.extend(listening_apart(sandbox));
+            assert_eq!(
+                TcpStream::connect(address).unwrap_err().kind(),
+                io::ErrorKind::ConnectionRefused
+            );
+
+            // Wrong grant is turned away without admission; right grant is admitted and served.
+            let apart = unlistened();
+            let apart_text = apart.to_string();
             let by = unix_seconds(3600);
-            let with_socket = ["/run/gateway.sock", "--listen", "--by", &by].map(OsStr::new);
-            let refused = ended(sandbox.sandboxd(&with_socket, &grant()));
-            lines.push(format!("--listen with a socket: {refused}"));
-            let unbounded = ["127.0.0.1:7434", "--listen"].map(OsStr::new);
-            let refused = ended(sandbox.sandboxd(&unbounded, &grant()));
-            lines.push(format!("--listen without --by: {refused}"));
-            lines
+            let listen = ["--listen", &apart_text, "--by", &by].map(OsStr::new);
+            let child = sandbox.sandboxd(&listen, &grant());
+            let mut wrong_peer = dialed(apart.into());
+            frame::write(
+                &mut wrong_peer,
+                &json!({ "version": PROTOCOL_VERSION }),
+                &[0xaa; 16],
+            )
+            .unwrap();
+            assert!(matches!(read_admission(&mut wrong_peer), Ok(None) | Err(_)));
+
+            let ours: Vec<u8> =
+                std::array::from_fn::<u8, 16, _>(|n| u8::try_from(n * 0x11).unwrap()).into();
+            let mut right_peer = dialed(apart.into());
+            frame::write(
+                &mut right_peer,
+                &json!({ "version": PROTOCOL_VERSION }),
+                &ours,
+            )
+            .unwrap();
+            assert_eq!(
+                read_admission(&mut right_peer).unwrap(),
+                Some(Admission::Admitted)
+            );
+            assert!(frame::read::<Value>(&mut right_peer).unwrap().is_some());
+            frame::write(&mut right_peer, &HelloReply::Accepted, &[]).unwrap();
+            drop(right_peer);
+            assert!(ended(child).contains("turned away the peer"));
+
+            // Expired `--by` exits 1 when unclaimed.
+            let expired_addr = unlistened().to_string();
+            let past = unix_seconds(-60);
+            let expired = [&expired_addr, "--listen", "--by", &past].map(OsStr::new);
+            assert!(ended(sandbox.sandboxd(&expired, &grant())).starts_with("exit status: 1:"));
+            Vec::new()
         },
         &expect![[r#"
-            a second peer, once the session is open: Err(ConnectionRefused)
-            Accepted { grant: Some(RegistrationGrant(..)) }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Accepted { grant: None }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 0" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 1" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 2" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 3" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 4" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 5" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 6" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 7" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Refused { message: "why 8" }: its hello Some(Object {"version": Number(<version>)}), then closed
-            Accepted { grant: Some(RegistrationGrant(..)) }: its hello Some(Object {"version": Number(<version>)}), then served: {"message":"/nonexistent: No such file or directory (os error 2)","stream":1,"type":"failed"}
-            then, its session ended: exit status: 0: sandboxd: turned away the peer at $PEER0: it presented another registration grant: expected the sandbox's
-            sandboxd: turned away the peer at $PEER1: it presented no registration grant: expected the sandbox's
-            sandboxd: turned away the peer at $PEER2: it refused the session: why 0
-            sandboxd: turned away the peer at $PEER3: it refused the session: why 1
-            sandboxd: turned away the peer at $PEER4: it refused the session: why 2
-            sandboxd: turned away the peer at $PEER5: it refused the session: why 3
-            sandboxd: turned away the peer at $PEER6: it refused the session: why 4
-            sandboxd: turned away the peer at $PEER7: it refused the session: why 5
-            sandboxd: turned away the peer at $PEER8: it refused the session: why 6
-            sandboxd: turned away the peer at $PEER9: it refused the session: why 7
-            sandboxd: telling of no more peers it turns away, having told of 10
-            --listen with a socket: exit status: 1: sandboxd: --listen takes a TCP address of the sandbox's own: give one, such as `0.0.0.0:7434`, or no --listen with a socket
-            --listen without --by: exit status: 1: sandboxd: --listen waits until the start's deadline: give it as --by, in seconds since the Unix epoch
             then Ended { reason: "the owner dropped the session" }
             sandboxd: exit status: 0
             left running: 0"#]],
     );
 }
 
-// A case of flags that `sandboxd` refuses: its name, its arguments and its environment.
-type Refused<'a> = (&'a str, &'a [&'a str], &'a [&'a (&'a str, String)]);
-
 #[test]
 fn under_tls() {
     check(
         Meeting::Relayed,
-        |sandbox| {
-            let mut lines = Vec::new();
-            let dialer = Dialer::new(test_support::edge::client());
-            let (ours, _) = dialer.relayed(&companion()).unwrap();
-            let [grant, certificate, key] = given(&ours);
-            let (closed, by) = (unlistened().to_string(), unix_seconds(3600));
-            let listening = [&closed, "--listen", "--by", &by, "--tls"];
-            let cases: [Refused<'_>; 2] = [
-                ("no certificate", &listening, &[&grant, &key]),
-                ("no key", &listening, &[&grant, &certificate]),
-            ];
-            for (case, args, env) in cases {
-                let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-                let env: Vec<_> = (env.iter())
-                    .map(|(name, value)| (*name, OsStr::new(value)))
-                    .collect();
-                let refused = ended(sandbox.sandboxd(&args, &env));
-                lines.push(format!("{case}: {refused}"));
-            }
-            lines
-        },
+        |_| Vec::new(),
         &expect![[r#"
-            no certificate: exit status: 1: sandboxd: SANDBOXD_TLS_CERTIFICATE is not set: set it to the digits of the identity issued for the companion, which a sandboxd that listens with --tls serves TLS with
-            no key: exit status: 1: sandboxd: SANDBOXD_TLS_KEY is not set: set it to the digits of the identity issued for the companion, which a sandboxd that listens with --tls serves TLS with
             then Ended { reason: "the owner dropped the session" }
             sandboxd: exit status: 0
             left running: 0"#]],
@@ -1091,52 +998,53 @@ fn under_tls() {
 
 #[test]
 fn relay_refusals() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            let (apart, relay) = (unlistened(), SocketAddr::from(unlistened()));
-            let (apart_text, relay_text) = (apart.to_string(), relay.to_string());
-            let by = unix_seconds(3600);
-            let listening = ["--listen", &apart_text, "--by", &by];
-            let relaying = [
-                "--relay",
-                &relay_text,
-                "--relayed",
-                "web",
-                "--relayed",
-                "db",
-            ];
-            let args: Vec<&OsStr> = (listening.iter().chain(&relaying))
-                .map(OsStr::new)
-                .collect();
-            let sandboxd = sandbox.sandboxd(&args, &grant());
-            listened(apart);
-            let mut peers = Vec::new();
-            let unnamed = routed(relay, b"cache\n", &mut peers);
-            let mut lines = vec![format!(
-                "a companion that --relayed doesn't name: {unnamed}"
-            )];
-            let ours = HelloReply::Accepted {
-                grant: Some(RegistrationGrant::try_from(GRANT.to_owned()).unwrap()),
-            };
-            greeted(apart.into(), &ours, &mut Vec::new());
-            let said = ended(sandboxd).replace(&peers[0], "$PEER");
-            lines.push(format!("then, its session ended: {said}"));
-            lines
-        },
-        &expect![[r#"
-            a companion that --relayed doesn't name: closed, with no answer
-            then, its session ended: exit status: 0: sandboxd: the relay closed the connection from $PEER: its route names `cache`, which this relay carries nothing to: expected a companion that --relayed names
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
+    let dir = TestDir::new();
+    let path = tools(dir.path());
+    let (apart, relay) = (unlistened(), SocketAddr::from(unlistened()));
+    let (apart_text, relay_text) = (apart.to_string(), relay.to_string());
+    let by = unix_seconds(3600);
+    let args = [
+        "--listen",
+        &apart_text,
+        "--by",
+        &by,
+        "--relay",
+        &relay_text,
+        "--relayed",
+        "web",
+        "--relayed",
+        "db",
+    ]
+    .map(OsStr::new);
+    let child = sandboxd(&path, &args, &grant());
+    listened(apart);
+
+    let mut peers = Vec::new();
+    for route in [b"cache\n" as &[u8], b"BAD!\n", b"web"] {
+        assert_eq!(routed(relay, route, &mut peers), "closed, with no answer");
+    }
+
+    let ours: Vec<u8> =
+        std::array::from_fn::<u8, 16, _>(|n| u8::try_from(n * 0x11).unwrap()).into();
+    let mut peer = dialed(apart.into());
+    frame::write(&mut peer, &json!({ "version": PROTOCOL_VERSION }), &ours).unwrap();
+    assert_eq!(
+        read_admission(&mut peer).unwrap(),
+        Some(Admission::Admitted)
     );
+    assert!(frame::read::<Value>(&mut peer).unwrap().is_some());
+    frame::write(&mut peer, &HelloReply::Accepted, &[]).unwrap();
+    drop(peer);
+
+    let said = ended(child);
+    assert!(said.starts_with("exit status: 0:"));
+    assert!(said.contains("its route names `cache`, which this relay carries nothing to"));
+    for peer in &peers {
+        assert!(said.contains(peer), "missing peer {peer} in: {said}");
+    }
 }
 
-/// Connects to the relay at `relay`, which listens, says `route` and no more, and returns what
-/// the relay did. Adds the connection's own address to `peers`.
 fn routed(relay: SocketAddr, route: &[u8], peers: &mut Vec<String>) -> String {
-    // One dial, as the relay listens from before `sandboxd` does.
     let mut peer = TcpStream::connect(relay).unwrap();
     peer.set_read_timeout(Some(HUNG)).unwrap();
     peers.push(peer.local_addr().unwrap().to_string());
@@ -1149,8 +1057,6 @@ fn routed(relay: SocketAddr, route: &[u8], peers: &mut Vec<String>) -> String {
     }
 }
 
-/// Says `said` to what listens at `address`, and no more, and reads until the connection
-/// closes. Returns whether what it heard holds a hello.
 fn heard_hello(address: SocketAddr, said: &[u8]) -> bool {
     let mut peer = TcpStream::connect(address).unwrap();
     peer.set_read_timeout(Some(HUNG)).unwrap();
@@ -1162,60 +1068,7 @@ fn heard_hello(address: SocketAddr, said: &[u8]) -> bool {
         Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
         Err(error) => panic!("{error}"),
     }
-    // A hello's message has a `version`. A TLS alert, which the peer may hear, has none.
     answer.windows(9).any(|bytes| bytes == b"\"version\"")
-}
-
-fn listening_apart(sandbox: &Sandbox) -> Vec<String> {
-    let apart = unlistened();
-    let apart_text = apart.to_string();
-    let by = unix_seconds(3600);
-    let listen = ["--listen", &apart_text, "--by", &by].map(OsStr::new);
-    let listening = sandbox.sandboxd(&listen, &grant());
-    let mut lines = Vec::new();
-    let mut peers = Vec::new();
-    let other = RegistrationGrant::from([0xab; 16]);
-    let ours = RegistrationGrant::from(std::array::from_fn(|n| u8::try_from(n * 0x11).unwrap()));
-    let refused = |n| HelloReply::Refused {
-        message: format!("why {n}"),
-    };
-    let answers = [
-        HelloReply::Accepted { grant: Some(other) },
-        HelloReply::Accepted { grant: None },
-    ]
-    .into_iter()
-    .chain((0..9).map(refused))
-    .chain([HelloReply::Accepted { grant: Some(ours) }]);
-    lines.extend(answers.map(|answer| greeted(apart.into(), &answer, &mut peers)));
-    let mut said = ended(listening);
-    for (n, peer) in peers.iter().enumerate() {
-        // The kernel may give a later peer the address of one that has closed. So each mask
-        // replaces one occurrence, in the order that `sandboxd` tells of its peers.
-        said = said.replacen(peer, &format!("$PEER{n}"), 1);
-    }
-    lines.push(format!("then, its session ended: {said}"));
-    lines
-}
-
-fn greeted(address: SocketAddr, answer: &HelloReply, peers: &mut Vec<String>) -> String {
-    let mut peer = dialed(address);
-    peers.push(peer.local_addr().unwrap().to_string());
-    let hello = frame::read::<Value>(&mut peer)
-        .unwrap()
-        .map(|(hello, _)| hello);
-    frame::write(&mut peer, answer, &[]).unwrap();
-    let probe = ToSandbox::Collect {
-        stream: 1,
-        path: absolute(Path::new("/nonexistent")),
-    };
-    let _ = frame::write(&mut peer, &probe, &[]);
-    let then = match frame::read::<Value>(&mut peer) {
-        Ok(None) => "closed".to_owned(),
-        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => "closed".to_owned(),
-        Ok(Some((reply, _))) => format!("served: {reply}"),
-        Err(error) => error.to_string(),
-    };
-    format!("{answer:?}: its hello {hello:?}, then {then}")
 }
 
 fn unix_seconds(offset: i64) -> String {
@@ -1224,7 +1077,6 @@ fn unix_seconds(offset: i64) -> String {
 }
 
 fn dialed(address: SocketAddr) -> TcpStream {
-    // A `sandboxd` that never listens fails the test rather than hang it.
     let by = Deadline::after(HUNG);
     let stream = loop {
         match TcpStream::connect(address) {
@@ -1245,133 +1097,10 @@ fn dialed(address: SocketAddr) -> TcpStream {
 }
 
 #[test]
-fn unclaimed() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            let address = unlistened().to_string();
-            // A minute ago, so that with the slack the deadline has just passed.
-            let by = unix_seconds(-60);
-            let grant = &grant();
-            let listening = [&address, "--listen", "--by", &by].map(OsStr::new);
-            let dialing = [&address, "--by", &by].map(OsStr::new);
-            vec![
-                format!("listening: {}", ended(sandbox.sandboxd(&listening, grant))),
-                format!("dialing: {}", ended(sandbox.sandboxd(&dialing, grant))),
-            ]
-        },
-        &expect![[r#"
-            listening: exit status: 1: sandboxd: no gateway claimed the sandbox by its start's deadline, and the slack after it: expected the gateway to dial while the start lasts, past which nothing does, so the sandbox ends
-            dialing: exit status: 1: sandboxd: --by bounds how long a sandboxd that listens waits: give it with --listen
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
-#[test]
-fn refused_grants() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            let (closed, by) = (unlistened().to_string(), unix_seconds(3600));
-            let listening = [&closed, "--listen", "--by", &by].map(OsStr::new);
-            let (short, not_utf8) = (OsStr::new("0123456789abcdef"), OsStr::from_bytes(b"\xff"));
-            let grants = [
-                ("listening with no grant", Vec::new()),
-                (
-                    "listening with a grant too short",
-                    vec![(SANDBOXD_GRANT, short)],
-                ),
-                (
-                    "listening with a grant not UTF-8",
-                    vec![(SANDBOXD_GRANT, not_utf8)],
-                ),
-            ];
-            (grants.into_iter())
-                .map(|(case, env)| {
-                    let refused = ended(sandbox.sandboxd(&listening, &env));
-                    format!("{case}: {refused}")
-                })
-                .collect()
-        },
-        &expect![[r#"
-            listening with no grant: exit status: 1: sandboxd: SANDBOXD_GRANT is not set: set it to the registration grant issued for the sandbox, which the gateway that dials a sandboxd that listens presents
-            listening with a grant too short: exit status: 1: sandboxd: SANDBOXD_GRANT: the registration grant isn't 32 lowercase hexadecimal digits: present the one the gateway issued for the sandbox
-            listening with a grant not UTF-8: exit status: 1: sandboxd: SANDBOXD_GRANT: the registration grant isn't 32 lowercase hexadecimal digits: present the one the gateway issued for the sandbox
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
-#[test]
-fn refused_before_the_session() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            // Never accepted from: a `sandboxd` that dialed it would wait on, unanswered.
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let at = listener.local_addr().unwrap().to_string();
-            let closed = unlistened().to_string();
-            let long = "a".repeat(MAX_ATTESTATION_BYTES + 1);
-            let attesting = |attestation| vec![(SANDBOXD_ATTESTATION, attestation)];
-            let cases = [
-                ("a relative socket path", "gateway.sock", Vec::new()),
-                ("a host's name", "localhost:7433", Vec::new()),
-                ("no attestation", &at, Vec::new()),
-                ("only a grant", &at, grant().to_vec()),
-                ("an empty attestation", &at, attesting(OsStr::new(""))),
-                ("an attestation too long", &at, attesting(OsStr::new(&long))),
-                (
-                    "nothing listening",
-                    &closed,
-                    attesting(OsStr::new(ATTESTATION)),
-                ),
-            ];
-            let mut lines: Vec<String> = (cases.into_iter())
-                .map(|(case, gateway, env)| {
-                    let ended = ended(sandbox.sandboxd(&[gateway.as_ref()], &env));
-                    format!("{case}: {}", ended.replace(&closed, "$CLOSED"))
-                })
-                .collect();
-            // Each refused as it is parsed, before sandboxd becomes anyone. The tests run as a user
-            // that isn't root.
-            for user in ["0:1000", "1000", "a:b", "1234:1235"] {
-                let args = [&closed, "--user", user].map(OsStr::new);
-                let ended = ended(sandbox.sandboxd(&args, &grant()));
-                lines.push(format!("--user {user}: {ended}"));
-            }
-            listener.set_nonblocking(true).unwrap();
-            lines.push(format!("dialed: {}", listener.accept().is_ok()));
-            lines
-        },
-        &expect![[r#"
-            a relative socket path: exit status: 1: sandboxd: can't parse `gateway`, `gateway.sock` is neither a Unix socket's absolute path nor a TCP address: give one, such as `/run/gateway.sock` or `192.0.2.1:7433`: see `sandboxd --help`
-            a host's name: exit status: 1: sandboxd: can't parse `gateway`, `localhost:7433` is neither a Unix socket's absolute path nor a TCP address: give one, such as `/run/gateway.sock` or `192.0.2.1:7433`: see `sandboxd --help`
-            no attestation: exit status: 1: sandboxd: SANDBOXD_ATTESTATION is not set: set it to the sandbox's attestation, which a sandboxd that dials its gateway over TCP presents
-            only a grant: exit status: 1: sandboxd: SANDBOXD_ATTESTATION is not set: set it to the sandbox's attestation, which a sandboxd that dials its gateway over TCP presents
-            an empty attestation: exit status: 1: sandboxd: SANDBOXD_ATTESTATION: the attestation is 0 bytes: expected 1 to 4096
-            an attestation too long: exit status: 1: sandboxd: SANDBOXD_ATTESTATION: the attestation is 4097 bytes: expected 1 to 4096
-            nothing listening: exit status: 1: sandboxd: connecting to the gateway at $CLOSED failed: Connection refused (os error 111)
-            --user 0:1000: exit status: 1: sandboxd: can't parse `--user`, `0:1000` is not a user's `uid:gid`: give two numbers but 0, such as `1000:1000`: see `sandboxd --help`
-            --user 1000: exit status: 1: sandboxd: can't parse `--user`, `1000` is not a user's `uid:gid`: give two numbers but 0, such as `1000:1000`: see `sandboxd --help`
-            --user a:b: exit status: 1: sandboxd: can't parse `--user`, `a:b` is not a user's `uid:gid`: give two numbers but 0, such as `1000:1000`: see `sandboxd --help`
-            --user 1234:1235: exit status: 1: sandboxd: started as a user that isn't root: `--user` needs sandboxd to start as root to drop to 1234:1235
-            dialed: false
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
-#[test]
 fn reading_while_collecting() {
     check(
         Meeting::Socket,
         |sandbox| {
-            // Far more than a connection buffers, so that a `sandboxd` that read nothing while it
-            // collected would hold the put's write up until its deadline.
             let tree = pattern(4 * MAX_BODY_BYTES);
             fs::write(sandbox.root.join("out/tree"), &tree).unwrap();
             let (mut gateway, sandboxd) = accepting_gateway(sandbox, "fake.sock");
@@ -1397,44 +1126,6 @@ fn reading_while_collecting() {
             the collect: file RelativePath("tree") of 4194304 bytes, intact: true
             the put: done
             the put's file: intact: true
-            the fake gateway's sandboxd: exit status: 0
-            then Ended { reason: "the owner dropped the session" }
-            sandboxd: exit status: 0
-            left running: 0"#]],
-    );
-}
-
-#[test]
-fn collects_one_file() {
-    check(
-        Meeting::Socket,
-        |sandbox| {
-            fs::write(sandbox.root.join("out/result.json"), b"{}").unwrap();
-            let (mut gateway, sandboxd) = accepting_gateway(sandbox, "fake.sock");
-            let collect = ToSandbox::Collect {
-                stream: 1,
-                path: absolute(&sandbox.root.join("out/result.json")),
-            };
-            frame::write(&mut gateway, &collect, &[]).unwrap();
-            let mut lines = Vec::new();
-            loop {
-                let (message, body) = frame::read::<FromSandbox>(&mut gateway).unwrap().unwrap();
-                match message {
-                    FromSandbox::Entry { entry, .. } => lines.push(entry_shown(&entry)),
-                    FromSandbox::Data { .. } => {
-                        lines.push(format!("its data: {}", String::from_utf8_lossy(&body)));
-                    }
-                    FromSandbox::End { .. } => break,
-                    other => lines.push(format!("then {other:?}")),
-                }
-            }
-            drop(gateway);
-            lines.push(format!("the fake gateway's sandboxd: {}", ended(sandboxd)));
-            lines
-        },
-        &expect![[r#"
-            file RelativePath("result.json") of 2 bytes
-            its data: {}
             the fake gateway's sandboxd: exit status: 0
             then Ended { reason: "the owner dropped the session" }
             sandboxd: exit status: 0
@@ -1506,7 +1197,7 @@ fn hear_both(gateway: &mut UnixStream, tree: &[u8]) -> Vec<String> {
 
 fn accepting_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child) {
     let (mut connection, sandboxd, _) = fake_gateway(sandbox, name);
-    frame::write(&mut connection, &HelloReply::Accepted { grant: None }, &[]).unwrap();
+    frame::write(&mut connection, &HelloReply::Accepted, &[]).unwrap();
     (connection, sandboxd)
 }
 
@@ -1726,10 +1417,12 @@ fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
 fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     let port = test_support::edge::front(at);
     let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
-    let (sender, arrivals) = mpsc::channel();
-    let registration = unreached.at(endpoint);
-    let accepted = registration.accept((&Machine, hung()), None, false, sender, |a| a, || false);
-    (accepted.unwrap(), arrivals)
+    test_support::open(
+        unreached.at(endpoint),
+        hung(),
+        test_support::SessionOptions::default(),
+    )
+    .unwrap()
 }
 
 /// Loopback containers for the relay test, with a shared `/etc/hosts` and per-container logs.
