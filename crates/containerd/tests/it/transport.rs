@@ -651,7 +651,7 @@ fn serve_unary_protocol_features(listener: &UnixListener) {
 }
 
 fn serve_unary_error_conns(listener: &UnixListener) {
-    // Conn 4: HTTP 503 with plain-text DATA body and no grpc-status -> Unavailable.
+    // Conn 4: HTTP 503 with a maximum-size DATA frame and no grpc-status -> Unavailable.
     let mut c4 = accept_h2(listener);
     let sid4 = read_unary_request(&mut c4).unwrap();
     let mut http503 = Vec::new();
@@ -663,7 +663,7 @@ fn serve_unary_error_conns(listener: &UnixListener) {
         FRAME_DATA,
         FLAG_END_STREAM,
         sid4,
-        b"Service Unavailable",
+        &vec![b'x'; 1 << 20],
     )
     .unwrap();
     finish_conn(c4);
