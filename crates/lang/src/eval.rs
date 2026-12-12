@@ -610,7 +610,9 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
     ) -> Result<Value, Fault> {
         let call = self.arguments(scope, args, at)?;
         match function.kind {
-            Kind::Function(function) => self.function(&function, &call, depth),
+            Kind::Function(function) => {
+                self.function(&function, &call, call::Caller::Expression { depth })
+            }
             Kind::Builtin(Builtin::Universal(universal)) => universal.call(&call),
             Kind::Builtin(Builtin::Pumpkin(pumpkin)) => {
                 let site = Site {

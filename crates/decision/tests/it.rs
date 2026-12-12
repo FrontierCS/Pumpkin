@@ -1659,6 +1659,15 @@ fn return_bytes() {
 }
 
 #[test]
+fn a_duplicate_field_cannot_hide_an_oversized_result() {
+    let field = Name::from_static("text");
+    let large = "x".repeat(usize::try_from(RESULT_MAX_BYTES).unwrap());
+    let error = CallResult::returned_by(vec![(field.clone(), large.into()), (field, Value::Null)])
+        .unwrap_err();
+    expect!["the body's return repeats `text`: use each name once"].assert_eq(&error);
+}
+
+#[test]
 fn now_calls() {
     check(
         |ir| ir["final"]["payload_max_bytes"] = 10.into(),

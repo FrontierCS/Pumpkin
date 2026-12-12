@@ -8,8 +8,8 @@ use std::num::NonZeroU64;
 use expect_test::{Expect, expect};
 use lang::{Args, Body, BodyKind, Bounds, Host, Label};
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Container, Name};
-use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, RunnerOutput};
+use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
 use schema::workflow::body::{Effect, Target};
 use serde_json::{Value, json};
 
@@ -250,6 +250,133 @@ pub(crate) fn shown(
             }
         }
     })
+}
+
+#[test]
+fn return_limits_include_the_dict() {
+    let reply = |data: Value| {
+        shown(
+            Bounds::WORKFLOW,
+            "judge",
+            BodyKind::Final,
+            json!({"data": data}),
+            json!({}),
+            r#"
+#- //judge.star
+def judge(target, submissions, *, data):
+    return {"ok": True, "data": data}
+"#,
+        )
+    };
+    let mut text = String::from("é\\\"\n\u{1}\u{7f}");
+    let bytes = json!({"ok": true, "data": text}).to_string().len();
+    text.push_str(&"x".repeat(usize::try_from(RESULT_MAX_BYTES).unwrap() - bytes));
+    let actual = reply(json!(text));
+    let expected = format!("returns ok=true data={}", json!(text));
+    assert!(actual == expected, "the exact-limit reply changed");
+    text.push('x');
+    assert!(reply(json!(text)).contains("takes 1048577 bytes as JSON"));
+
+    let mut data = Value::Null;
+    for _ in 1..RESULT_MAX_DEPTH {
+        data = Value::Array(vec![data]);
+    }
+    assert_eq!(reply(data.clone()), format!("returns ok=true data={data}"));
+    assert!(reply(Value::Array(vec![data])).contains("more than 120 deep"));
+}
+
+#[test]
+fn shared_return_stops_at_the_json_limit() {
+    // The return would exceed even a 64-bit byte count. The evaluation only holds 64 pairs.
+    let annotation = format!(" -> dict[str, {}str{}]", "list[".repeat(64), "]".repeat(64));
+    for returns in ["", &annotation] {
+        let mut source =
+            format!("#- //job.star\ndef job(target, payload, *, text){returns}:\n    x0 = text\n");
+        for n in 0..64 {
+            writeln!(source, "    x{} = [x{n}, x{n}]", n + 1).unwrap();
+        }
+        source.push_str("    return {\"data\": x64}\n");
+        let error = shown(
+            Bounds {
+                bytes: 2 << 20,
+                ..Bounds::WORKFLOW
+            },
+            "job",
+            BodyKind::Job,
+            json!({"text": "x".repeat(4096)}),
+            json!({}),
+            &source,
+        );
+        assert!(
+            error.contains("the body's return takes at least"),
+            "{error}"
+        );
+        assert!(error.contains("over the limit of 1048576"), "{error}");
+    }
+}
+
+#[test]
+fn invalid_values_have_no_json_byte_count() {
+    for (field, reason) in [
+        ("1: 0", "numeric key"),
+        (r#""job": target"#, "JSON cannot encode"),
+    ] {
+        let source = format!(
+            r#"
+#- //job.star
+def job(target, payload, *, data):
+    return {{{field}, "data": data}}
+"#
+        );
+        let error = shown(
+            Bounds::WORKFLOW,
+            "job",
+            BodyKind::Job,
+            json!({"data": "x".repeat(usize::try_from(RESULT_MAX_BYTES).unwrap())}),
+            json!({}),
+            &source,
+        );
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("bytes as JSON"), "{error}");
+    }
+}
+
+#[test]
+fn helpers_can_return_values_larger_than_a_reply() {
+    check(
+        "job",
+        BodyKind::Job,
+        json!({"text": "x".repeat(4096), "items": vec![0; 256]}),
+        r#"
+#- //job.star
+def rows(text, items) -> list[str]:
+    return [text for _ in items]
+
+def job(target, payload, *, text, items) -> dict[str, int]:
+    return {"count": len(rows(text, items))}
+"#,
+        &expect!["returns count=256"],
+    );
+}
+
+#[test]
+fn a_small_return_still_has_to_match_its_annotation() {
+    check(
+        "job",
+        BodyKind::Job,
+        json!({}),
+        r#"
+#- //job.star
+def job(target, payload) -> dict[str, int]:
+    return {"count": True}
+"#,
+        &expect![[r#"
+            job.star:2:5: a value of what `job` returns can't be `True`: give an int
+                2 |     return {"count": True}
+                  |     ^^^^^^
+                the value, `True`, is made at job.star:2:22
+                in `job()`, called at job.star:1:5"#]],
+    );
 }
 
 #[test]

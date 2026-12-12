@@ -21,16 +21,18 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use schema::ir::{self, AbsolutePath, Argv};
-use schema::workflow::body::{Effect, Target};
+use schema::workflow::body::{Effect, Target, check_return};
+use serde::{Serialize, Serializer};
 
-use super::call::refusal_inside;
+use super::call::{Caller, refusal_inside};
 use super::{Evaluation, Purpose};
 use crate::builtins::{Call, Takes, origin, place, positional, string};
 use crate::problem::{Fault, Problem, count, list};
 use crate::syntax::{Def, Misfit, Name, Type};
-use crate::value::{self, Budget, FileId, Function, Hosted, Key, Span, Text, Value};
+use crate::value::{self, Budget, Element as _, FileId, Function, Hosted, Key, Span, Text, Value};
 use crate::{Label, Loader, json};
 
 /// A `def` of a loaded file, which a host calls by its file and name, and the keyword arguments
@@ -217,7 +219,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             self.budget,
         )?);
         let call = Call::of(at, positional, keywords, self.budget);
-        let returned = self.function(&read.function, &call, 0)?;
+        let returned = self.function(&read.function, &call, Caller::Host)?;
         let def = &read.function.def.name.text;
         let value::Kind::Dict(dict) = &returned.kind else {
             let message = format!(
@@ -254,14 +256,12 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                     fault.note(note, None)
                 },
             )?;
-            let Ok(json) = serde_json::from_str(&text) else {
-                unreachable!(
-                    "`serde_json` refuses the text that `json.encode` writes of a dict's value, \
-                     though that text is JSON nested no deeper than `serde_json` reads, as a \
-                     value nests at most `MAX_NESTING` deep, whose doc says how the two limits \
-                     stand, and the dict takes one of those levels"
+            let json = serde_json::from_str(&text).map_err(|error| {
+                Fault::new(
+                    returned.span,
+                    format!("reading the return as JSON failed: {error}"),
                 )
-            };
+            })?;
             values.push((name, json));
         }
         Ok(values)
@@ -385,6 +385,64 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             Ok(keywords)
         } else {
             Err(faults)
+        }
+    }
+}
+
+pub(super) fn check_reply(value: &Value) -> Result<(), Fault> {
+    let invalid = Cell::new(None);
+    let reply = Reply {
+        value,
+        invalid: &invalid,
+    };
+    check_return(&reply, value.depth()).map_err(|why| {
+        // Invalid values have no JSON length. Report the cause if the count stops early.
+        Fault::new(value.span, invalid.get().map_or(why, String::from))
+    })
+}
+
+// The reply writes U+007F as one byte where `json.encode` writes six. Count invalid
+// parts too, so type checks are bounded, but let the language explain them on small returns.
+struct Reply<'a> {
+    value: &'a Value,
+    invalid: &'a Cell<Option<&'static str>>,
+}
+
+impl Serialize for Reply<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let nested = |value| Reply { value, ..*self };
+        match &self.value.kind {
+            value::Kind::None => serializer.serialize_none(),
+            value::Kind::Bool(b) => serializer.serialize_bool(*b),
+            value::Kind::Int(n) => serializer.serialize_i64(*n),
+            value::Kind::Float(f) if f.is_finite() => serializer.serialize_f64(*f),
+            value::Kind::Str(s) => serializer.serialize_str(s),
+            value::Kind::List(items) | value::Kind::Tuple(items) => {
+                serializer.collect_seq(items.iter().map(nested))
+            }
+            value::Kind::Dict(dict) => serializer.collect_map(dict.iter().map(|entry| {
+                let key = match &entry.key {
+                    Key::Str(key) => &**key,
+                    Key::Number(_) => {
+                        self.invalid.set(Some(
+                            "the body's return contains a numeric key: key each dict with strings",
+                        ));
+                        ""
+                    }
+                };
+                (key, nested(&entry.value))
+            })),
+            value::Kind::Float(_)
+            | value::Kind::Function(_)
+            | value::Kind::Builtin(_)
+            | value::Kind::Image(_)
+            | value::Kind::Module(_)
+            | value::Kind::Hosted(_) => {
+                self.invalid.set(Some(
+                    "the body's return contains a value that JSON cannot encode",
+                ));
+                serializer.serialize_none()
+            }
         }
     }
 }

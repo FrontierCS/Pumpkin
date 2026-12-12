@@ -10,6 +10,7 @@ use schema::ir;
 use schema::workflow::body::Target;
 
 use super::body::{Host, absolute, command_argv};
+use super::call::Caller;
 use super::{Evaluation, Purpose};
 use crate::builtins::{Call, origin, place, string};
 use crate::problem::Fault;
@@ -67,7 +68,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             .chain(arguments.iter().cloned())
             .collect();
         let callback = Call::of(at, positional, Vec::new(), call.budget);
-        let returned = self.function(function, &callback, depth);
+        let returned = self.function(function, &callback, Caller::Expression { depth });
         self.runners.remove(&lease);
         match (returned, self.runner_target().runner_close(&grant, lease)) {
             (returned, Ok(())) => returned,

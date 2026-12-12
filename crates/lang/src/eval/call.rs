@@ -13,6 +13,12 @@ use crate::syntax::{Def, Inside, Misfit, Simple, Step};
 use crate::value::{FileId, Function, Kind, Span, Value};
 use crate::{Loader, MAX_NESTING};
 
+#[derive(Clone, Copy)]
+pub(super) enum Caller {
+    Host,
+    Expression { depth: usize },
+}
+
 impl<L: Loader> Evaluation<'_, '_, L> {
     /// The function that `def` makes, run at `module`'s top level, where its defaults are
     /// evaluated, each refused unless it fits its parameter's annotation.
@@ -57,13 +63,11 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         })
     }
 
-    /// What `call` of `function` gives: what its body returns, or `None`, the body run as deep
-    /// as the call's arguments nest, `depth` deep, in the calls that run.
     pub(super) fn function(
         &mut self,
         function: &Function,
         call: &Call<'_>,
-        depth: usize,
+        caller: Caller,
     ) -> Result<Value, Fault> {
         let def = &*function.def;
         let name = &def.name.text;
@@ -82,7 +86,10 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             );
             return Err(Fault::new(at, message));
         }
-        let base = self.depth + depth;
+        let base = match caller {
+            Caller::Host => 0,
+            Caller::Expression { depth } => self.depth + depth,
+        };
         if base + def.depth > MAX_NESTING {
             let message = format!(
                 "this call nests `{name}`'s body {} deep, counting the calls it is in: nest \
@@ -93,10 +100,16 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         }
         let mut locals = bind(function, call)?;
         self.calls.push((Rc::clone(&function.def), at));
-        let caller = mem::replace(&mut self.depth, base);
+        let previous = mem::replace(&mut self.depth, base);
         let returned = self.steps(function.module, &mut locals, &def.body);
         self.calls.pop();
-        self.depth = caller;
+        self.depth = previous;
+        // Checking a return annotation can traverse every occurrence of a shared value.
+        if let Caller::Host = caller
+            && let Ok(Some((_, value))) = &returned
+        {
+            super::body::check_reply(value)?;
+        }
         let returned = returned.and_then(|returned| checked_return(def, returned, at));
         returned.map_err(|fault| fault.note(called(def), Some(at)))
     }
