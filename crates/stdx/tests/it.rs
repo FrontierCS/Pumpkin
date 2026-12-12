@@ -23,6 +23,10 @@ use stdx::Deadline;
 use stdx::process::{Bound, Echo, Environment, Failure, Run, Stream};
 use stdx::terminal::{Relay, Text};
 
+#[cfg(target_os = "linux")]
+#[path = "it/dns.rs"]
+mod dns;
+
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
 /// stand-in has started its process by then.
 // The floor: the doubling finds the bound by which `sh` starts on this machine.
