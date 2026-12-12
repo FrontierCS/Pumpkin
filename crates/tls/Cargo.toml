@@ -1,7 +1,7 @@
 [package]
 name = "tls"
 version.workspace = true
-description = "TLS 1.3 below a session whose connection crosses the Internet, carried to a Unix socket"
+description = "TLS for sessions and nonblocking connections"
 edition.workspace = true
 publish.workspace = true
 
@@ -12,7 +12,8 @@ doctest = false
 [dependencies]
 stdx = { path = "../stdx" }
 rustix = { workspace = true, features = ["event"] }
-rustls.workspace = true
+rustls = { workspace = true, features = ["tls12"] }
+webpki-roots.workspace = true
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

@@ -1299,6 +1299,7 @@ dependencies = [
  "rustls",
  "stdx",
  "test-support",
+ "webpki-roots",
 ]
 
 [[package]]
