@@ -29,6 +29,7 @@ use std::time::Duration;
 use std::{fmt, slice};
 
 use op::{OpCall, OpReply};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -235,10 +236,15 @@ const _: () = assert!(8 * (96 + 3) + 128 <= MAX_HELLO_BYTES);
 // Covers 3 TCP retransmissions (1 s + 2 s + 4 s + 8 s) for an immediate peer message.
 pub const PRESENTATION_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A hello has no body, and even an older peer must fit [`MAX_HELLO_BYTES`].
+pub fn hello_decoder() -> frame::Decoder<Hello> {
+    frame::Decoder::named(MAX_HELLO_BYTES, 0, ["the hello", "a hello"])
+}
+
 /// Reads a [`Hello`], the frame that opens a session, or `None` if the connection ended cleanly
 /// before it.
 pub fn read_hello(reader: &mut impl Read) -> io::Result<Option<Hello>> {
-    frame::read_bodiless(reader, MAX_HELLO_BYTES, ["the hello", "a hello"])
+    Ok(hello_decoder().read_one(reader)?.map(|(hello, _)| hello))
 }
 
 /// What one end presents to prove itself before the session opens.
@@ -266,18 +272,37 @@ pub fn write_presentation(writer: &mut impl Write, presented: Presented<'_>) -> 
 /// Reads an [`Attestation`] presentation, rejecting oversized headers/bodies from their lengths
 /// alone, or `None` on clean EOF before the frame.
 pub fn read_attestation(reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-    let Some(bytes) = read_presentation(reader, MAX_ATTESTATION_BYTES)? else {
-        return Ok(None);
-    };
-    Attestation::try_from(bytes)
-        .map(Some)
+    let read = presentation(MAX_ATTESTATION_BYTES).read_one(reader)?;
+    attestation(read)
+}
+
+/// A partial presentation. No read reaches into the hello following it.
+pub struct AttestationDecoder(frame::Decoder<Presentation>);
+
+impl Default for AttestationDecoder {
+    fn default() -> Self {
+        Self(presentation(MAX_ATTESTATION_BYTES))
+    }
+}
+
+impl AttestationDecoder {
+    /// Retry a `WouldBlock` error when readable. `None` is EOF before the first byte.
+    pub fn read(&mut self, reader: &mut impl Read) -> io::Result<Option<Attestation>> {
+        attestation(self.0.available(reader)?)
+    }
+}
+
+fn attestation(read: Option<(Presentation, Vec<u8>)>) -> io::Result<Option<Attestation>> {
+    read.map(|(_, bytes)| Attestation::try_from(bytes))
+        .transpose()
         .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
 /// Reads a [`RegistrationGrant`] presentation, rejecting oversized headers/bodies from their
 /// lengths alone, or `None` on clean EOF before the frame.
 pub fn read_grant(reader: &mut impl Read) -> io::Result<Option<RegistrationGrant>> {
-    let Some(bytes) = read_presentation(reader, REGISTRATION_GRANT_BYTES)? else {
+    let Some((Presentation, bytes)) = presentation(REGISTRATION_GRANT_BYTES).read_one(reader)?
+    else {
         return Ok(None);
     };
     let Ok(bytes) = <[u8; REGISTRATION_GRANT_BYTES]>::try_from(bytes.as_slice()) else {
@@ -289,19 +314,22 @@ pub fn read_grant(reader: &mut impl Read) -> io::Result<Option<RegistrationGrant
     Ok(Some(RegistrationGrant::from(bytes)))
 }
 
-fn read_presentation(reader: &mut impl Read, max_presented: usize) -> io::Result<Option<Vec<u8>>> {
+fn presentation(max_presented: usize) -> frame::Decoder<Presentation> {
     let names = ["the presentation", "a presentation"];
-    let read = frame::read_capped(reader, MAX_HELLO_BYTES, max_presented, names)?;
-    Ok(read.map(|(Presentation, presented)| presented))
+    frame::Decoder::named(MAX_HELLO_BYTES, max_presented, names)
 }
 
 /// Reads an [`Admission`], or `None` on clean EOF before it.
 pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
-    frame::read_bodiless(
-        reader,
-        frame::MAX_MESSAGE_BYTES,
-        ["the answer to the presentation", "an answer"],
-    )
+    read_answer(reader, "the answer to the presentation")
+}
+
+fn read_answer<T: DeserializeOwned>(
+    reader: &mut impl Read,
+    name: &'static str,
+) -> io::Result<Option<T>> {
+    let decoder = frame::Decoder::named(frame::MAX_MESSAGE_BYTES, 0, [name, "an answer"]);
+    Ok(decoder.read_one(reader)?.map(|(answer, _)| answer))
 }
 
 #[derive(Deserialize)]
@@ -379,11 +407,7 @@ pub enum Admission {
 /// It reads a message of at most [`frame::MAX_MESSAGE_BYTES`] and no body, and refuses a longer
 /// frame from its lengths alone.
 pub fn read_hello_reply(reader: &mut impl Read) -> io::Result<Option<HelloReply>> {
-    frame::read_bodiless(
-        reader,
-        frame::MAX_MESSAGE_BYTES,
-        ["the answer to the hello", "an answer"],
-    )
+    read_answer(reader, "the answer to the hello")
 }
 
 /// First frame `sandboxd` sends to open a session.

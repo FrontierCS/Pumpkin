@@ -17,11 +17,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, HelloReply, MAX_ATTESTATION_BYTES,
+    Admission, Attestation, Endpoint, ExitStatus, FromSandbox, HelloReply, MAX_ATTESTATION_BYTES,
     MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit,
     Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env,
-    command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation,
-    read_grant, read_hello, read_route, route, write_presentation,
+    command_stderr, command_stdin, command_stdout, hello_decoder, pumpkin_dir, pumpkin_subdirs,
+    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -383,6 +383,89 @@ fn lease_status_bound() {
             61951 bytes
             37333 bytes"#]],
     );
+}
+
+#[test]
+fn a_fragmented_frame_leaves_the_next_frame_intact() {
+    let data = FromSandbox::Data { stream: 7 };
+    let end = FromSandbox::End { stream: 7 };
+    let mut wire = frame::encode(&data, b"aaa").unwrap();
+    assert_eq!(wire, framed(r#"{"type":"data","stream":7}"#, 3));
+    let boundary = wire.len();
+    frame::write(&mut wire, &end, &[]).unwrap();
+    for split in 0..boundary {
+        let mut decoder = frame::Decoder::<FromSandbox>::default();
+        let (mut first, mut rest) = wire.split_at(split);
+        assert_eq!(decoder.push(&mut first).unwrap(), None);
+        assert_eq!(first, b"");
+        if split == 0 {
+            decoder.eof().unwrap();
+        } else {
+            let error = decoder.eof().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+            let blocking = frame::read::<FromSandbox>(&mut &wire[..split]).unwrap_err();
+            assert_eq!(blocking.kind(), error.kind());
+        }
+        assert_eq!(
+            decoder.push(&mut rest).unwrap(),
+            Some((data.clone(), b"aaa".to_vec()))
+        );
+        assert_eq!(rest, &wire[boundary..]);
+        decoder.eof().unwrap();
+        assert_eq!(
+            decoder.push(&mut rest).unwrap(),
+            Some((end.clone(), vec![]))
+        );
+        assert_eq!(rest, b"");
+        decoder.eof().unwrap();
+    }
+}
+
+#[test]
+fn a_bad_frame_stops_at_the_first_invalid_field() {
+    use std::io::ErrorKind;
+
+    let too_long = u32::try_from(frame::MAX_MESSAGE_BYTES + 1)
+        .unwrap()
+        .to_be_bytes();
+    for (wire, left) in [
+        (too_long.to_vec(), 0),
+        (framed("", 0), 4),
+        (framed("!", 3), 7),
+        (framed("false", 2), 6),
+        (framed("7", frame::MAX_BODY_BYTES + 1), 0),
+    ] {
+        let mut bytes = wire.as_slice();
+        let error = frame::Decoder::<u32>::default()
+            .push(&mut bytes)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(bytes.len(), left);
+        let mut bytes = wire.as_slice();
+        let expected = frame::read::<u32>(&mut bytes).unwrap_err();
+        assert_eq!(expected.to_string(), error.to_string());
+        assert_eq!(bytes.len(), left);
+    }
+}
+
+#[test]
+fn incremental_hello_checks_the_version_before_the_body() {
+    let too_long = u32::try_from(MAX_HELLO_BYTES + 1).unwrap().to_be_bytes();
+    for (wire, left) in [
+        (too_long.to_vec(), 0),
+        (framed(r#"{"version":5}"#, 1), 5),
+        (framed(r#"{"version":6}"#, 1), 1),
+    ] {
+        let mut decoder = hello_decoder();
+        let (mut first, mut bytes) = wire.split_at(3);
+        assert!(decoder.push(&mut first).unwrap().is_none());
+        assert_eq!(first, b"");
+        let error = decoder.push(&mut bytes).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(bytes.len(), left);
+        let expected = read_hello(&mut &*wire).unwrap_err();
+        assert_eq!(error.to_string(), expected.to_string());
+    }
 }
 
 #[test]
