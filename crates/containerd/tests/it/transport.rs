@@ -1050,6 +1050,10 @@ fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullS
     assert_eq!(any.type_url, TYPE_URL_STREAM_INIT);
     let init = StreamInit::decode(any.value.as_slice()).unwrap();
 
+    // The client can issue Transfer on the other socket as soon as it reads the ack.
+    let auth = conn.try_clone().unwrap();
+    state.auth_streams.lock().unwrap().insert(init.id, auth);
+
     // Auth open 1 coalesces HEADERS + StreamInit ack + two AuthRequests in one `write_all()`.
     if open_idx == 1 {
         let mut batch = Vec::new();
@@ -1089,7 +1093,6 @@ fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullS
         )
         .unwrap();
     }
-    state.auth_streams.lock().unwrap().insert(init.id, conn);
 }
 
 fn read_auth_reply(auth_conn: &mut UnixStream) -> Option<AuthResponse> {
