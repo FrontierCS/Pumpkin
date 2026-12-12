@@ -78,48 +78,69 @@ pub(in crate::view) enum Side {
 
 /// What `parts`, the path's parts past the run's id, and `request` ask for; refused if nothing
 /// is there, or a number, caller, kind or digest is none.
-#[expect(clippy::too_many_lines, reason = "an arm for each of its paths")]
 pub(in crate::view) fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response> {
-    let bad = |message: String| Response::refused(Status::BadRequest, &message);
-    let caller = |caller: &str| {
-        // A caller has one name, as the log writes it, so `job-01` is none.
-        let parsed = named::<CallerName>(caller)
-            .ok()
-            .filter(|parsed| parsed.to_string() == caller);
-        parsed.ok_or_else(|| {
-            bad(format!(
-                "`{caller}` is no caller: expected `agent-<n>` or `job-<n>`"
+    let exchange = |n: &str, part| {
+        let request = n
+            .parse()
+            .map_err(|_| bad(&format!("the request is `{n}`: expected a whole number")))?;
+        Ok(Asked::Exchange { request, part })
+    };
+    let digest = |what: &str, hex: &str| {
+        Sha256Digest::try_from(format!("sha256:{hex}")).map_err(|_| {
+            bad(&format!(
+                "`{hex}` is no {what}: expected 64 lowercase hexadecimal digits"
             ))
         })
     };
-    let kind = || {
-        let Some(kind) = request.query("kind") else {
-            return Ok(None);
-        };
-        // serde's message lists the kinds there are.
-        let kind = named(kind).map_err(|error| bad(format!("`kind` is no entry's kind: {error}")));
-        kind.map(Some)
-    };
-    let number = |name: &str, value: &str| {
-        value
-            .parse::<u64>()
-            .map_err(|_| bad(format!("the {name} is `{value}`: expected a whole number")))
-    };
-    let request_of = |name: &str| {
-        request
-            .number(name)?
-            .ok_or_else(|| bad(format!("give a request's number: `?{name}=<request>`")))
-    };
     match parts {
-        ["trace", who, "steps"] => Ok(Asked::Steps {
+        ["trace", who, query] => trace(who, query, request),
+        ["exchange", n] => exchange(n, None),
+        ["exchange", n, "request"] => exchange(n, Some(Side::Request)),
+        ["exchange", n, "response"] => exchange(n, Some(Side::Response)),
+        ["item", hex] => Ok(Asked::Item {
+            digest: digest("item", hex)?,
+        }),
+        ["payload", hex] => Ok(Asked::Payload {
+            digest: digest("payload", hex)?,
+        }),
+        ["diff"] => Ok(Asked::Diff {
+            a: required(request, "a")?,
+            b: required(request, "b")?,
+            part: match request.query("part").unwrap_or_default() {
+                "system" => diff::Compared::System,
+                "tools" => diff::Compared::Tools,
+                part => {
+                    return Err(bad(&format!(
+                        "`part` is `{part}`: expected `system` or `tools`"
+                    )));
+                }
+            },
+        }),
+        _ => Err(not_found(request)),
+    }
+}
+
+fn trace(who: &str, query: &str, request: &Request) -> Result<Asked, Response> {
+    let kind = || {
+        // serde's message lists the kinds there are.
+        request
+            .query("kind")
+            .map(named)
+            .transpose()
+            .map_err(|error| bad(&format!("`kind` is no entry's kind: {error}")))
+    };
+    match query {
+        "steps" => Ok(Asked::Steps {
             caller: caller(who)?,
             since: request.number("since")?,
             log_epoch: request.number("log_epoch")?,
         }),
-        ["trace", who, "entries"] => {
-            let (caller, from, to) = (caller(who)?, request_of("from")?, request_of("to")?);
+        "entries" => {
+            let caller = caller(who)?;
+            let from = required(request, "from")?;
+            let to = required(request, "to")?;
             if to < from {
-                return Err(bad(format!(
+                return Err(bad(&format!(
                     "`to` is {to}, before `from`, {from}: expected `from` <= `to`"
                 )));
             }
@@ -134,10 +155,10 @@ pub(in crate::view) fn asked(parts: &[&str], request: &Request) -> Result<Asked,
                 thread: request.number("thread")?,
             })
         }
-        ["trace", who, "search"] => {
+        "search" => {
             let query = request.query("q").unwrap_or_default();
             if query.len() > SEARCH_QUERY_BYTES {
-                return Err(bad(format!(
+                return Err(bad(&format!(
                     "`q` is {} bytes: expected at most {SEARCH_QUERY_BYTES}",
                     query.len()
                 )));
@@ -149,88 +170,75 @@ pub(in crate::view) fn asked(parts: &[&str], request: &Request) -> Result<Asked,
                 thread: request.number("thread")?,
             })
         }
-        ["trace", who, "entry"] => {
-            let caller = caller(who)?;
-            let at = request
-                .query("at")
-                .ok_or_else(|| bad("give an entry's address: `?at=<address>`".to_owned()))?;
-            let (request, address) = Address::parse(at).ok_or_else(|| {
-                bad(format!(
-                    "`{at}` is no entry's address: expected `<request>/in/<item>/<part>`, \
-                     `<request>/head/<field>/<part>` or `<request>/out/<part>`"
-                ))
-            })?;
-            Ok(Asked::Entry {
-                caller,
-                request,
-                address,
-            })
-        }
-        ["exchange", n] => Ok(Asked::Exchange {
-            request: number("request", n)?,
-            part: None,
-        }),
-        ["exchange", n, side @ ("request" | "response")] => Ok(Asked::Exchange {
-            request: number("request", n)?,
-            part: Some(if *side == "request" {
-                Side::Request
-            } else {
-                Side::Response
-            }),
-        }),
-        ["trace", who, "stats"] => Ok(Asked::Stats {
+        "entry" => entry(caller(who)?, request),
+        "stats" => Ok(Asked::Stats {
             caller: caller(who)?,
             by: match request.query("by").unwrap_or("step") {
                 "step" => stats::By::Step,
                 "turn" => stats::By::Turn,
                 "thread" => stats::By::Thread,
                 by => {
-                    return Err(bad(format!(
+                    return Err(bad(&format!(
                         "`by` is `{by}`: expected `step`, `turn` or `thread`"
                     )));
                 }
             },
         }),
-        ["trace", who, "ops"] => Ok(Asked::Ops {
+        "ops" => Ok(Asked::Ops {
             caller: caller(who)?,
         }),
-        ["diff"] => Ok(Asked::Diff {
-            a: request_of("a")?,
-            b: request_of("b")?,
-            part: match request.query("part") {
-                Some("system") => diff::Compared::System,
-                Some("tools") => diff::Compared::Tools,
-                part => {
-                    return Err(bad(format!(
-                        "`part` is `{}`: expected `system` or `tools`",
-                        part.unwrap_or_default()
-                    )));
-                }
-            },
-        }),
-        ["item", hex] => Ok(Asked::Item {
-            digest: Sha256Digest::try_from(format!("sha256:{hex}")).map_err(|_| {
-                bad(format!(
-                    "`{hex}` is no item: expected 64 lowercase hexadecimal digits"
-                ))
-            })?,
-        }),
-        ["payload", hex] => Ok(Asked::Payload {
-            digest: Sha256Digest::try_from(format!("sha256:{hex}")).map_err(|_| {
-                bad(format!(
-                    "`{hex}` is no payload: expected 64 lowercase hexadecimal digits"
-                ))
-            })?,
-        }),
-        _ => Err(Response::refused(
-            Status::NotFound,
-            &format!(
-                "nothing is at `{}`: expected a run's `trace/<caller>/steps`, `…/entries`, \
-                 `…/entry`, `…/search`, `…/stats` or `…/ops`, `exchange/<n>`, `item/<hex>`, `payload/<hex>`, or `diff`",
-                request.path
-            ),
-        )),
+        _ => Err(not_found(request)),
     }
+}
+
+fn caller(who: &str) -> Result<CallerName, Response> {
+    // A caller has one name, as the log writes it, so `job-01` is none.
+    named::<CallerName>(who)
+        .ok()
+        .filter(|parsed| parsed.to_string() == who)
+        .ok_or_else(|| {
+            bad(&format!(
+                "`{who}` is no caller: expected `agent-<n>` or `job-<n>`"
+            ))
+        })
+}
+
+fn required(request: &Request, name: &str) -> Result<u64, Response> {
+    request
+        .number(name)?
+        .ok_or_else(|| bad(&format!("give a request's number: `?{name}=<request>`")))
+}
+
+fn entry(caller: CallerName, request: &Request) -> Result<Asked, Response> {
+    let at = request
+        .query("at")
+        .ok_or_else(|| bad("give an entry's address: `?at=<address>`"))?;
+    let (request, address) = Address::parse(at).ok_or_else(|| {
+        bad(&format!(
+            "`{at}` is no entry's address: expected `<request>/in/<item>/<part>`, \
+             `<request>/head/<field>/<part>` or `<request>/out/<part>`"
+        ))
+    })?;
+    Ok(Asked::Entry {
+        caller,
+        request,
+        address,
+    })
+}
+
+fn bad(message: &str) -> Response {
+    Response::refused(Status::BadRequest, message)
+}
+
+fn not_found(request: &Request) -> Response {
+    Response::refused(
+        Status::NotFound,
+        &format!(
+            "nothing is at `{}`: expected a run's `trace/<caller>/steps`, `…/entries`, \
+                 `…/entry`, `…/search`, `…/stats` or `…/ops`, `exchange/<n>`, `item/<hex>`, `payload/<hex>`, or `diff`",
+            request.path
+        ),
+    )
 }
 
 /// `name` as a JSON string of it reads as a `T`, or why it names none.

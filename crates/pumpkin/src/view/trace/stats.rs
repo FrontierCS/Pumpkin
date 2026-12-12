@@ -250,12 +250,33 @@ impl Trace {
     }
 }
 
+struct Rates {
+    cache_hit: Option<f64>,
+    tok_s: Option<f64>,
+}
+
+// Each rate needs both measurements from the same step.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a rate: tokens and nanoseconds past 2^52 are past any run"
 )]
-fn rate(output: u64, decode: u64) -> Option<f64> {
-    (decode >= RATE_DECODE_NS).then(|| output as f64 * 1e9 / decode as f64)
+fn rates(steps: &[&Measured]) -> Rates {
+    let (mut cached, mut input) = (0, 0);
+    let (mut output, mut decode) = (0, 0);
+    for step in steps {
+        if let [Some(of), Some(hit), ..] = step.tokens {
+            (cached, input) = (cached + hit, input + of);
+        }
+        if let (Some(tokens), Some(ns)) = (step.tokens[3], step.decode)
+            && ns >= RATE_DECODE_NS
+        {
+            (output, decode) = (output + tokens, decode + ns);
+        }
+    }
+    Rates {
+        cache_hit: share(cached, input),
+        tok_s: (decode >= RATE_DECODE_NS).then(|| output as f64 * 1e9 / decode as f64),
+    }
 }
 
 #[expect(
@@ -276,8 +297,7 @@ fn by_name<'c>(calls: impl Iterator<Item = &'c String>) -> Value {
 }
 
 fn step_row(step: &Measured) -> Vec<(String, Value)> {
-    let [input, cached, ..] = step.tokens;
-    let output = step.tokens[3];
+    let rates = rates(&[step]);
     let outcome = match step.outcome {
         Outcome::Ok => "ok",
         Outcome::Failed => "failed",
@@ -295,20 +315,14 @@ fn step_row(step: &Measured) -> Vec<(String, Value)> {
             .map(|(name, tokens)| ((*name).to_owned(), json!(tokens))),
     );
     row.push(("usd".to_owned(), json!(step.usd)));
-    let tok_s = output
-        .zip(step.decode)
-        .and_then(|(output, decode)| rate(output, decode));
     row.extend([
-        (
-            "cache_hit".to_owned(),
-            json!(cached.zip(input).and_then(|(c, i)| share(c, i))),
-        ),
+        ("cache_hit".to_owned(), json!(rates.cache_hit)),
         ("queue_ns".to_owned(), json!(step.queue)),
         ("to_first_byte_ns".to_owned(), json!(step.to_first_byte)),
         ("to_first_token_ns".to_owned(), json!(step.to_first_token)),
         ("decode_ns".to_owned(), json!(step.decode)),
         ("model_ns".to_owned(), json!(step.model)),
-        ("tok_s".to_owned(), json!(tok_s)),
+        ("tok_s".to_owned(), json!(rates.tok_s)),
         ("calls".to_owned(), by_name(step.calls.iter())),
         ("status".to_owned(), json!(step.status)),
         ("outcome".to_owned(), json!(outcome)),
@@ -361,7 +375,6 @@ fn median(values: impl Iterator<Item = Option<u64>>) -> (Value, usize) {
     (json!(middle), values.len() - known.len())
 }
 
-#[expect(clippy::too_many_lines, reason = "a column of the fold after another")]
 /// The row of totals for `steps`. Each sum or median that some step doesn't know is followed by
 /// how many steps didn't, as `<name>_unknown`.
 fn fold(steps: &[&Measured]) -> Vec<(String, Value)> {
@@ -398,42 +411,25 @@ fn fold(steps: &[&Measured]) -> Vec<(String, Value)> {
         "median_to_first_token_ns",
         median(steps.iter().map(|step| step.to_first_token)),
     );
-    let (mut cached, mut input) = (0, 0);
-    for step in steps {
-        if let [Some(of), Some(hit), ..] = step.tokens {
-            (cached, input) = (cached + hit, input + of);
-        }
-    }
-    let (mut output, mut decode) = (0, 0);
-    for step in steps {
-        if let (Some(tokens), Some(ns)) = (step.tokens[3], step.decode)
-            && ns >= RATE_DECODE_NS
-        {
-            (output, decode) = (output + tokens, decode + ns);
-        }
-    }
+    let rates = rates(steps);
     let count = |is: fn(&Measured) -> bool| json!(steps.iter().filter(|step| is(step)).count());
     row.extend([
-        ("cache_hit".to_owned(), json!(share(cached, input))),
-        ("tok_s".to_owned(), json!(rate(output, decode))),
+        ("cache_hit".to_owned(), json!(rates.cache_hit)),
+        ("tok_s".to_owned(), json!(rates.tok_s)),
         (
             "calls".to_owned(),
             by_name(steps.iter().flat_map(|step| &step.calls)),
         ),
         ("retries".to_owned(), count(|step| step.retry_of.is_some())),
         ("repeats".to_owned(), count(|step| step.repeat_of.is_some())),
-        (
-            "refusals".to_owned(),
-            count(|step| step.outcome == Outcome::Refused),
-        ),
-        (
-            "failures".to_owned(),
-            count(|step| step.outcome == Outcome::Failed),
-        ),
-        (
-            "in_flight".to_owned(),
-            count(|step| step.outcome == Outcome::InFlight),
-        ),
     ]);
+    for (name, outcome) in [
+        ("refusals", Outcome::Refused),
+        ("failures", Outcome::Failed),
+        ("in_flight", Outcome::InFlight),
+    ] {
+        let matches = steps.iter().filter(|step| step.outcome == outcome).count();
+        row.push((name.to_owned(), json!(matches)));
+    }
     row
 }

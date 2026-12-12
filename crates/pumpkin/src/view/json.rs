@@ -118,7 +118,45 @@ fn how(ending: &Ending) -> String {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "a field of the reply after another")]
+struct Status {
+    state: &'static str,
+    verdict: String,
+    stage: Option<Value>,
+}
+
+fn status(held: &Held, row: &Row) -> Status {
+    let id = &row.id;
+    let publishing = held.ending.is_none() && held.readout.progress.is_none();
+    let phase = row
+        .phase
+        .as_ref()
+        .filter(|_| held.ending.is_none())
+        .map(|phase| (phase, progress::time(phase), progress::bound(phase)));
+    let verdict = match (&held.ending, &phase) {
+        (Some(ending), _) => format!("Run {id} {}", how(ending)),
+        (None, Some((phase, time, bound))) if !publishing => {
+            let (first, others) = phase.name.split_at(1);
+            let first = first.to_uppercase();
+            let task = row.task.as_deref().unwrap_or("-");
+            let doing = &phase.doing;
+            let separator = if doing.is_empty() { "" } else { ": " };
+            format!("{first}{others} for {time} {bound}: {task}{separator}{doing}")
+        }
+        (None, _) => format!("Run {id} is publishing what its sandboxes run"),
+    };
+    Status {
+        state: if publishing {
+            "publishing"
+        } else {
+            row.state.name()
+        },
+        verdict,
+        stage: phase.map(
+            |(phase, time, bound)| json!({ "name": phase.name, "time": time, "bound": bound }),
+        ),
+    }
+}
+
 /// The reply for one run: its state and verdict, times, lanes, talk, model use, cost and log end.
 ///
 /// `again` adds the command that starts the run over.
@@ -137,38 +175,7 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         None,
     );
     let row = Row::of(id, &listed, now, at);
-    // The phase of a run that goes on, as `ls` shows it: its name, how long it has lasted, and
-    // ` of ` how long it may, or nothing where it has no bound.
-    let phase = (row.phase.as_ref()).map(|phase| {
-        let (time, bound) = (progress::time(phase), progress::bound(phase));
-        (phase, time, bound)
-    });
-    let verdict = match (&held.ending, &phase) {
-        (Some(ending), _) => format!("Run {id} {}", how(ending)),
-        (None, Some((phase, time, bound))) if progress.is_some() => {
-            // A sentence, as the page's words are (`page/h.js`): its first word, the phase's
-            // name, takes a capital.
-            let (first, others) = phase.name.split_at(1);
-            let task = row.task.as_deref().unwrap_or("-");
-            let doing = if phase.doing.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", phase.doing)
-            };
-            format!(
-                "{}{others} for {time} {bound}: {task}{doing}",
-                first.to_uppercase()
-            )
-        }
-        (None, _) => format!("Run {id} is publishing what its sandboxes run"),
-    };
-    let going = held.ending.is_none().then_some(phase).flatten();
-    let going = going
-        .map(|(phase, time, bound)| json!({ "name": phase.name, "time": time, "bound": bound }));
-    let state = match (&held.ending, &progress) {
-        (None, None) => "publishing",
-        (Some(_), _) | (None, Some(_)) => row.state.name(),
-    };
+    let status = status(held, &row);
     let times = progress.as_ref().map(|progress| {
         let live_at = (held.ending.is_none()).then(|| now.since(progress.started));
         json!({
@@ -179,11 +186,10 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
             "now": live_at.map(|at| at.as_secs_f64()),
         })
     });
-    let ended = progress
-        .as_ref()
-        .map(|progress| progress.end.unwrap_or(progress.last));
     let failure = held.ending.as_ref().map(|ending| {
-        let ended = ended.map(|ended| ended.as_secs_f64());
+        let ended = progress
+            .as_ref()
+            .map(|p| p.end.unwrap_or(p.last).as_secs_f64());
         failure::ended_json(ending, ended, &held.failures)
     });
     let lanes = progress
@@ -195,10 +201,10 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "id": id,
         "task": held.task,
         "live": held.ending.is_none(),
-        "state": state,
+        "state": status.state,
         "has_result": row.result.is_some(),
-        "verdict": verdict,
-        "stage": going,
+        "verdict": status.verdict,
+        "stage": status.stage,
         "result": result_json(held.ending.as_ref()),
         "failure": failure,
         "failures": held.failures.json(),
