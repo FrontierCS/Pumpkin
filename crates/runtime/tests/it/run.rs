@@ -656,6 +656,37 @@ fn rebuilds_a_request_whose_log_names_no_whole_fields() {
     );
 }
 
+#[test]
+fn rebuilds_requests_only_from_complete_log_lines() {
+    use std::io::Write as _;
+
+    let dir = TestDir::new();
+    let path = dir.path().join("20261114-120000-00000001");
+    begin_record(&path);
+    fs::create_dir(path.join("model")).unwrap();
+    fs::write(path.join("model/0.request"), b"first").unwrap();
+    fs::write(path.join("model/1.request"), b"second").unwrap();
+    let record = Record::open(&path).unwrap();
+    let mut log = File::create(path.join("log.jsonl")).unwrap();
+    let answer = |request| {
+        serde_json::json!({
+            "at_ns":"0", "event":{
+                "kind":"model_answered", "request":request, "answer":{"kind":"forwarded"},
+                "kept":{"request":{}}, "model":"café"
+            }
+        })
+    };
+    writeln!(log, "{}", answer(0)).unwrap();
+    let next = answer(1).to_string();
+    let (prefix, rest) = next.as_bytes().split_at(next.find('é').unwrap() + 1);
+    log.write_all(prefix).unwrap();
+    assert_eq!(record.model_request(0).unwrap(), b"first");
+    log.write_all(rest).unwrap();
+    assert!(record.model_request(1).is_err());
+    writeln!(log).unwrap();
+    assert_eq!(record.model_request(1).unwrap(), b"second");
+}
+
 // Each command is busy until its lease's charge ends, so that busy is never more than charged.
 #[test]
 fn reads_unended_commands() {

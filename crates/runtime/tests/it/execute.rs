@@ -2869,6 +2869,72 @@ fn setup_started_past_its_deadline() {
 }
 
 #[test]
+fn a_short_log_write_preserves_the_prefix_and_allows_cleanup() {
+    use std::sync::{Arc, Mutex};
+
+    use rustix::process::{Resource, Rlimit, Signal, getrlimit, setrlimit};
+
+    struct Limit(Rlimit);
+
+    impl Drop for Limit {
+        fn drop(&mut self) {
+            setrlimit(Resource::Fsize, self.0).unwrap();
+        }
+    }
+
+    let _signals = stdx::signal::catch_scoped(&[Signal::XFSZ]).unwrap();
+    let limit = Limit(getrlimit(Resource::Fsize));
+    let reader = Arc::new(Mutex::new(None));
+    let saved = Arc::clone(&reader);
+    let host = SimHost::new().on_sync(move |path| {
+        if stdx::signal::caught() == Some(Signal::XFSZ) {
+            // Restore space when the sweep records the deletion, before its log entry.
+            setrlimit(Resource::Fsize, limit.0).unwrap();
+        } else if path.ends_with("log.jsonl")
+            && fs::read_to_string(path)
+                .unwrap()
+                .contains(r#""request":{"kind":"ops"}"#)
+        {
+            let mut fold = Record::open(path.parent().unwrap()).unwrap().fold();
+            fold.take().unwrap();
+            let short = Rlimit {
+                current: Some(fold.taken() + 32),
+                ..limit.0
+            };
+            *saved.lock().unwrap() = Some(fold);
+            setrlimit(Resource::Fsize, short).unwrap();
+        }
+    });
+    let dir = TestDir::new();
+    let ir = ops_workflow(&["ops", "ops", "call train 6", "exit"], 30);
+    let (path, outcome) = execute_agents(&host, 30, ir, &dir, None);
+    assert_eq!(stdx::signal::caught(), Some(Signal::XFSZ));
+    assert!(outcome.unwrap_err().to_string().contains("log.jsonl"));
+    let mut reader = reader.lock().unwrap().take().unwrap();
+    assert_eq!(
+        fs::metadata(path.join("log.jsonl")).unwrap().len(),
+        reader.taken()
+    );
+    assert!(reader.take().unwrap().is_none());
+    assert!(reader.readout().unwrap().unread.is_empty());
+    assert_eq!(
+        read_log(&path).last().unwrap()["event"]["request"]["kind"],
+        "ops"
+    );
+    assert!(!path.join("jobs/0").exists());
+    let record = Record::open(&path).unwrap();
+    let progress = record.progress().unwrap().progress.unwrap();
+    assert_eq!(
+        progress.agents.values().next().unwrap().sandbox.deleted,
+        Some(true)
+    );
+    assert!(record.used().unwrap().unwrap().partial);
+    let outcome: Value =
+        serde_json::from_slice(&fs::read(path.join("outcome.json")).unwrap()).unwrap();
+    assert_eq!(outcome["usage"]["incomplete_log"], true);
+}
+
+#[test]
 fn sync_fails() {
     check(
         &SimHost::new().failed_sync(Synced::Holding("log.jsonl", r#""kind":"agent_started""#)),

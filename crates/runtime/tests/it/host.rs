@@ -38,6 +38,7 @@ const LOOK: Duration = Duration::from_millis(10);
 pub(crate) struct SimHost {
     state: Arc<Mutex<State>>,
     journal: Option<Journal>,
+    on_sync: Box<dyn Fn(&Path) + Sync>,
 }
 
 struct State {
@@ -109,6 +110,7 @@ impl SimHost {
         Self {
             state: Arc::new(Mutex::new(state)),
             journal: None,
+            on_sync: Box::new(|_| {}),
         }
     }
 
@@ -185,6 +187,11 @@ impl SimHost {
         self.journal = Some(journal.clone());
         self
     }
+
+    pub(crate) fn on_sync(mut self, action: impl Fn(&Path) + Sync + 'static) -> Self {
+        self.on_sync = Box::new(action);
+        self
+    }
 }
 
 impl Host for SimHost {
@@ -200,6 +207,7 @@ impl Host for SimHost {
     fn sync(&self, file: &File, durable: Durable) -> io::Result<()> {
         // A file knows no path of its own, but the kernel's table of the process's files does.
         let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        (self.on_sync)(&path);
         let kind = match durable {
             Durable::Data => "fdatasync",
             Durable::All => "fsync",
