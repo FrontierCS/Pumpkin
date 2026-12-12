@@ -142,12 +142,12 @@ pub fn check(
 /// Calls the body that `body` names, on an evaluation of its file as [`check`] has it.
 ///
 /// The body's second argument is the payload, or the per-role submissions for a final call.
-/// The returned dictionary gives each name with its JSON value.
 ///
 /// # Errors
 ///
-/// What [`check`] refuses; an argument that names no parameter after the payload, or one without a
-/// default not given; the body's first error; a return that is no dict of names to JSON values.
+/// Fails if [`check`] refuses the body, the arguments do not match its parameters, or the body
+/// fails. The returned dict must map names to JSON values and fit both
+/// [`schema::sandbox::RESULT_MAX_DEPTH`] and [`schema::sandbox::RESULT_MAX_BYTES`].
 pub fn call(
     body: &Body<'_>,
     host: Host<'_>,

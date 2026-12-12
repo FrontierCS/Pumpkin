@@ -1,9 +1,55 @@
 //! Operations a workflow body can perform on its host.
 
+use std::io::{self, Write};
 use std::num::NonZeroU64;
+
+use serde::Serialize;
 
 use crate::ir::{AbsolutePath, Argv, Container, Name};
 use crate::sandbox::op::RunnerOutput;
+use crate::sandbox::{RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
+
+/// Check the returned dict as it will appear in a reply, before copying its contents.
+/// `depth` counts nested arrays and objects, including the dict itself.
+pub fn check_return(dict: &impl Serialize, depth: usize) -> Result<(), String> {
+    if depth > RESULT_MAX_DEPTH {
+        return Err(format!(
+            "the body's return nests lists, tuples and dicts more than {RESULT_MAX_DEPTH} \
+             deep, its dict included: nest them at most that deep"
+        ));
+    }
+    let mut bytes = Count(0);
+    let result = serde_json::to_writer(&mut bytes, dict);
+    if bytes.0 <= RESULT_MAX_BYTES {
+        return result.map_err(|error| error.to_string());
+    }
+    let size = if result.is_ok() {
+        bytes.0.to_string()
+    } else {
+        format!("at least {}", bytes.0)
+    };
+    Err(format!(
+        "the body's return takes {size} bytes as JSON, over the limit of \
+         {RESULT_MAX_BYTES}: return at most that"
+    ))
+}
+
+struct Count(u64);
+
+impl Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len() as u64;
+        // Keep exact diagnostics for nearby misses. Shared elements can expand exponentially.
+        if self.0 > 2 * RESULT_MAX_BYTES {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// An effect on the run's state that a now function's body proposes, which its call applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
