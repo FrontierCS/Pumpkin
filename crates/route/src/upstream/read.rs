@@ -15,51 +15,43 @@ pub struct ReadIdle(pub NonZeroU32);
 
 impl Default for ReadIdle {
     fn default() -> Self {
-        Self(NonZeroU32::new(300).unwrap_or(NonZeroU32::MIN))
+        Self(const { NonZeroU32::new(300).unwrap() })
     }
 }
 
 impl ReadIdle {
-    /// When the next transport read must wake, on the clock that supplied both times.
-    pub fn waiting(self, now: Duration, deadline: Duration) -> ReadWait {
-        self.read_budget(
-            now,
-            NextTimeout {
-                after: deadline.saturating_sub(now).into(),
-                ..NextTimeout::default()
-            },
-        )
+    pub(super) fn duration(self) -> Duration {
+        Duration::from_secs(self.0.get().into())
     }
+}
 
-    fn read_budget(self, now: Duration, mut timeout: NextTimeout) -> ReadWait {
-        timeout.per_read = Some(Duration::from_secs(u64::from(self.0.get())).into());
-        let timeout = timeout.for_read();
-        ReadWait {
-            until: now.saturating_add(*timeout.after),
-            timeout,
-        }
-    }
-
-    pub(super) fn agent(self, config: ureq::config::Config) -> ureq::Agent {
-        // Apply the read budget at TCP. TLS may need to read while writing a request.
-        let connector = TcpConnector::default()
-            .chain(SocketReads(self))
-            .chain(RustlsConnector::default());
-        ureq::Agent::with_parts(config, connector, DefaultResolver::default())
-    }
+pub(super) fn agent(config: ureq::config::Config) -> ureq::Agent {
+    // Observe the TCP wait only. Reading one HTTP chunk can require many TLS records.
+    let connector = TcpConnector::default()
+        .chain(SocketReads)
+        .chain(RustlsConnector::default());
+    ureq::Agent::with_parts(config, connector, DefaultResolver::default())
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ReadWait {
-    pub until: Duration,
-    timeout: NextTimeout,
+    until: Duration,
+    reason: ureq::Timeout,
 }
 
 impl ReadWait {
-    /// Rejects bytes observed after this read expired, including a late OS wake.
+    pub(super) fn new(now: Duration, timeout: NextTimeout) -> Self {
+        let timeout = timeout.for_read();
+        Self {
+            until: now.saturating_add(*timeout.after),
+            reason: timeout.reason,
+        }
+    }
+
+    /// Reject a late wake even if the OS returned data.
     pub fn check(self, now: Duration) -> io::Result<()> {
         if now >= self.until {
-            Err(ureq::Error::Timeout(self.timeout.reason).into_io())
+            Err(ureq::Error::Timeout(self.reason).into_io())
         } else {
             Ok(())
         }
@@ -76,6 +68,16 @@ pub enum Cut {
     Downstream,
 }
 
+impl Cut {
+    pub(super) fn read(error: &ureq::Error, idle: ReadIdle) -> Self {
+        match error {
+            ureq::Error::Timeout(ureq::Timeout::PerRead) => Self::IdleRead { seconds: idle.0 },
+            ureq::Error::Timeout(ureq::Timeout::Global) => Self::Deadline,
+            _ => Self::Upstream,
+        }
+    }
+}
+
 impl fmt::Display for Cut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -89,12 +91,11 @@ impl fmt::Display for Cut {
 }
 
 #[derive(Debug)]
-struct SocketReads(ReadIdle);
+struct SocketReads;
 
 #[derive(Debug)]
 struct Bounded<T> {
     inner: T,
-    read_idle: ReadIdle,
 }
 
 impl<T: Transport> Connector<T> for SocketReads {
@@ -105,10 +106,7 @@ impl<T: Transport> Connector<T> for SocketReads {
         _: &ConnectionDetails,
         chained: Option<T>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
-        Ok(chained.map(|inner| Bounded {
-            inner,
-            read_idle: self.0,
-        }))
+        Ok(chained.map(|inner| Bounded { inner }))
     }
 }
 
@@ -118,10 +116,9 @@ impl<T: Transport> Transport for Bounded<T> {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        let read = self.read_idle.read_budget(Duration::ZERO, timeout);
+        let read = ReadWait::new(Duration::ZERO, timeout);
         let start = Instant::now();
-        let result = self.inner.await_input(read.timeout);
-        // The OS can wake after the selected deadline with bytes ready.
+        let result = self.inner.await_input(timeout);
         read.check(start.elapsed()).map_err(ureq::Error::from)?;
         result
     }

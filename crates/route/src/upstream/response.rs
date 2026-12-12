@@ -10,7 +10,7 @@ use crate::{Answer, Closed, Cut, Keep, ReadIdle, ReadWait};
 pub struct ResponseBody {
     model: ModelName,
     stream: bool,
-    status: u16,
+    pub(super) status: u16,
     request_id: Option<String>,
     scan: Scan,
     read_idle: ReadIdle,
@@ -48,10 +48,17 @@ pub struct BodyEnd(pub(super) Option<Cut>);
 
 impl ResponseBody {
     pub fn waiting(&self, now: Duration) -> ReadWait {
-        self.read_idle.waiting(now, self.by)
+        ReadWait::new(
+            now,
+            ureq::unversioned::transport::NextTimeout {
+                after: self.by.saturating_sub(now).into(),
+                per_read: Some(self.read_idle.duration().into()),
+                ..Default::default()
+            },
+        )
     }
 
-    pub fn preempted(&self, now: Duration, cancelled: bool) -> Option<BodyEnd> {
+    pub(super) fn preempted(&self, now: Duration, cancelled: bool) -> Option<BodyEnd> {
         if cancelled {
             Some(BodyEnd(Some(Cut::Cancelled)))
         } else if now >= self.by {
@@ -61,7 +68,7 @@ impl ResponseBody {
         }
     }
 
-    /// Accepts one transport read. An empty slice is the end of the HTTP body.
+    /// Accepts decoded HTTP body bytes. An empty slice is the end of the HTTP body.
     pub fn received<'b>(
         &mut self,
         now: Duration,
@@ -69,27 +76,24 @@ impl ResponseBody {
         read: io::Result<&'b [u8]>,
         keep: &dyn Keep,
     ) -> BodyStep<'b> {
+        // A route can close after a read completed. The provider may still bill these bytes.
+        if let Ok(bytes) = read
+            && !bytes.is_empty()
+        {
+            let began = self.scan.feed(bytes);
+            keep.response(bytes);
+            if began {
+                keep.first_output();
+            }
+        }
         if let Some(end) = self.preempted(now, cancelled) {
             return BodyStep::End(end);
         }
         match read {
             Ok([]) => BodyStep::End(BodyEnd(None)),
-            Ok(bytes) => {
-                let began = self.scan.feed(bytes);
-                keep.response(bytes);
-                if began {
-                    keep.first_output();
-                }
-                BodyStep::Deliver(bytes)
-            }
+            Ok(bytes) => BodyStep::Deliver(bytes),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => BodyStep::Wait,
-            Err(error) => BodyStep::End(BodyEnd(Some(match ureq::Error::from(error) {
-                ureq::Error::Timeout(ureq::Timeout::PerRead) => Cut::IdleRead {
-                    seconds: self.read_idle.0,
-                },
-                ureq::Error::Timeout(ureq::Timeout::Global) => Cut::Deadline,
-                _ => Cut::Upstream,
-            }))),
+            Err(error) => BodyStep::End(BodyEnd(Some(Cut::read(&error.into(), self.read_idle)))),
         }
     }
 

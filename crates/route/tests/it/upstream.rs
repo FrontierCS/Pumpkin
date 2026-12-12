@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::io::{self, BufReader, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -29,6 +29,8 @@ use super::{
     Request, chat, fake_sandbox, generate_content, listed, messages, models, next_model_request,
     post, shown_received,
 };
+
+mod silence;
 
 const KEY: &str = "sk-test-0123\n";
 
@@ -185,10 +187,20 @@ enum Answer {
     /// the stream's end, come then.
     Unheard,
     HangsUp,
-    /// It tells the test that it holds the request, then holds it without an answer until the
-    /// route's end hangs up on it.
-    Holds,
-    HoldsAfterHead,
+    Silent(At, Until),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    Headers,
+    Body,
+    Refusal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    Shutdown,
+    Timeout,
 }
 
 fn spent() -> Admission<'static> {
@@ -333,7 +345,7 @@ fn serve_case(
 ) -> Vec<(Option<Told>, String)> {
     let by = hung();
     let incoming = next_model_request(arrivals);
-    let first = if matches!(case.answer, Some(Answer::Holds | Answer::HoldsAfterHead)) {
+    let first = if matches!(case.answer, Some(Answer::Silent(_, Until::Shutdown))) {
         thread::scope(|scope| {
             let served = scope.spawn(move || serve_one(entry, incoming, Admission::Open, by));
             held.recv_timeout(HUNG).unwrap();
@@ -343,6 +355,22 @@ fn serve_case(
     } else {
         serve_one(entry, incoming, Admission::Open, by)
     };
+    if let Some(Answer::Silent(at, until)) = case.answer {
+        let cut = match until {
+            Until::Timeout => route::Cut::IdleRead {
+                seconds: NonZeroU32::MIN,
+            },
+            Until::Shutdown => route::Cut::Cancelled,
+        };
+        match (at, &first.0) {
+            (At::Headers, Some(Told::Abandoned { .. })) if until == Until::Shutdown => {}
+            (At::Headers | At::Refusal, Some(Told::Refused { cut: reason, .. })) => {
+                assert_eq!(*reason, Some(cut));
+            }
+            (At::Body, Some(Told::Cut { reason, .. })) => assert_eq!(*reason, cut),
+            _ => panic!("unexpected result {first:?}"),
+        }
+    }
     let mut served = vec![first];
     if let Some(admission) = case.then {
         let incoming = next_model_request(arrivals);
@@ -430,10 +458,11 @@ fn upstream(case: &Case, key: &Path, address: &str) -> Result<(Route, Upstream),
     }
     let url = UpstreamUrl::try_from(case.url.replace("{stand-in}", address))?;
     let route = Route::new(case.api, models(&["m-large", "m-small"]), &listed(case.api));
-    Ok((
-        route,
-        Upstream::new(case.api, &url, &Key::read(key)?, route::ReadIdle::default()),
-    ))
+    let idle = match case.answer {
+        Some(Answer::Silent(_, Until::Timeout)) => route::ReadIdle(NonZeroU32::MIN),
+        _ => route::ReadIdle::default(),
+    };
+    Ok((route, Upstream::new(case.api, &url, &Key::read(key)?, idle)))
 }
 
 fn got((head, body): (String, Vec<u8>), sent: &[u8], first: &mut Option<String>) -> String {
@@ -551,87 +580,28 @@ fn serve(
                 connection.write_all(rest.as_bytes()).unwrap();
             }
             Answer::HangsUp => {}
-            Answer::Holds | Answer::HoldsAfterHead => {
-                if answer == Answer::HoldsAfterHead {
-                    write!(connection, "HTTP/1.1 200 OK\r\n{STREAM_HEAD}").unwrap();
-                    write_chunk(&mut connection, PARTS[0]);
-                    heard_part.recv_timeout(HUNG).unwrap();
+            Answer::Silent(at, until) => {
+                match at {
+                    At::Headers => {}
+                    At::Refusal => {
+                        write!(connection, "HTTP/1.1 403 Forbidden\r\n{STREAM_HEAD}").unwrap();
+                        write_chunk(&mut connection, "forbidden");
+                    }
+                    At::Body => {
+                        write!(connection, "HTTP/1.1 200 OK\r\n{STREAM_HEAD}").unwrap();
+                        write_chunk(&mut connection, PARTS[0]);
+                        heard_part.recv_timeout(HUNG).unwrap();
+                    }
                 }
-                holds.send(()).unwrap();
+                if until == Until::Shutdown {
+                    holds.send(()).unwrap();
+                }
                 let _ = io::copy(&mut connection, &mut io::sink());
             }
         }
         let _ = connection.shutdown(Shutdown::Both);
     }
     received
-}
-
-#[test]
-fn a_quiet_response_wakes_on_route_shutdown() {
-    let report = exchanged(&[case("a silent upstream", Answer::HoldsAfterHead)]);
-    assert!(report.contains("Some(Cut { reason: Cancelled,"), "{report}");
-    assert!(report.contains("response 59 bytes"), "{report}");
-}
-
-#[test]
-fn quiet_read_deadlines() {
-    use std::num::NonZeroU32;
-
-    use route::{BodyStep, Cut, ReadIdle};
-    let s = Duration::from_secs;
-    let api = Api::GenerateContent;
-    let route = Route::new(api, models(&["m-large"]), &listed(api));
-    let (method, path, headers, body) = request(api);
-    let request = gateway::ModelRequest {
-        method: method.into(),
-        path,
-        headers,
-        body,
-    };
-    let closed = route.prepare(&request, Admission::Open).unwrap();
-    let default = ReadIdle::default();
-    let long = ReadIdle(NonZeroU32::new(600).unwrap());
-    let run = |idle, deadline, arrival, cancelled| {
-        let mut body = closed.response(200, None, idle, s(deadline));
-        let kept = Kept::default();
-        let gap = body.waiting(s(4));
-        let now = s(arrival);
-        let read = gap.check(now).map(|()| b"final".as_slice());
-        let end = match body.received(now, cancelled, read, &kept) {
-            BodyStep::End(end) => end,
-            BodyStep::Deliver(bytes) => {
-                assert_eq!(bytes, b"final");
-                let BodyStep::End(end) = body.received(now, cancelled, Ok(&[]), &kept) else {
-                    panic!("an empty read should finish the response");
-                };
-                end
-            }
-            BodyStep::Wait => panic!("read made no progress"),
-        };
-        let delivered = kept.response.into_inner();
-        (delivered, body.finish(end))
-    };
-    assert_eq!(run(long, 1000, 305, false).0, b"final");
-    assert_eq!(run(default, 1000, 303, false).0, b"final");
-    for (idle, deadline, arrival, cancelled, expected) in [
-        (
-            default,
-            1000,
-            304,
-            false,
-            Cut::IdleRead { seconds: default.0 },
-        ),
-        (default, 304, 304, false, Cut::Deadline),
-        (long, 300, 305, false, Cut::Deadline),
-        (default, 304, 304, true, Cut::Cancelled),
-    ] {
-        let (bytes, answer) = run(idle, deadline, arrival, cancelled);
-        assert_eq!(bytes, b"");
-        assert!(
-            matches!(answer,Told::Cut {reason,..} if reason==expected),
-            "{answer:?}"
-        );
-    }
 }
 
 #[test]
@@ -773,14 +743,14 @@ fn forward() {
         &expect![[r#"
             a stream: the stand-in got POST /v1/responses HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\nevent: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":12,"input_tokens_details":{"cached_tokens":8},"output_tokens":5,"output_tokens_details":{"reasoning_tokens":3}}}}\n\n; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 12, output_tokens: 5, cached_tokens: Some(8), cache_write_tokens: None, reasoning_tokens: Some(3) }), failed: None }); kept: request 552 bytes, response 271 bytes; key refused: false
             the provider's refusal: the stand-in got the same head with the body as sent; the sandbox heard 429 [("content-type", "application/json"), ("retry-after", "2")] {"error":{"message":"slow down","type":"requests"}}; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 429, request_id: None, usage: None, failed: None }); kept: request 552 bytes, response 51 bytes; key refused: false
-            the key refused: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(401), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 552 bytes, response 35 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 552 bytes, response 179 bytes; key refused: true
+            the key refused: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(401), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 552 bytes, response 35 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 552 bytes, response 179 bytes; key refused: true
             the work phase ended: the stand-in got the same head with the body as sent; the sandbox heard 429 [("content-type", "application/json"), ("retry-after", "2")] {"error":{"message":"slow down","type":"requests"}}; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 429, request_id: None, usage: None, failed: None }); kept: request 552 bytes, response 51 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model route has ended: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model route has ended: make no more model requests" }); kept: request 552 bytes, response 134 bytes; key refused: false
             the entry's budget spent: the stand-in got the same head with the body as sent; the sandbox heard 429 [("content-type", "application/json"), ("retry-after", "2")] {"error":{"message":"slow down","type":"requests"}}; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 429, request_id: None, usage: None, failed: None }); kept: request 552 bytes, response 51 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model budget of the role's entry for `m-large`, `m-small`, $1.50 at the configured prices, is exhausted: make no more requests for its models","param":null,"type":"invalid_request_error"}}; told: Some(Barred { bar: Budget, status: 400, message: "the model budget of the role's entry for `m-large`, `m-small`, $1.50 at the configured prices, is exhausted: make no more requests for its models" }); kept: request 552 bytes, response 225 bytes; key refused: false
-            a request forbidden: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows" }); kept: request 552 bytes, response 81 bytes; key refused: false
+            a request forbidden: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 ({\"code\":\"model_access_denied\",\"message\":\"No permission to access model: glm-5.4\"}): send only requests that it allows" }); kept: request 552 bytes, response 81 bytes; key refused: false
             a redirect: the stand-in got the same head with the body as sent; the sandbox heard 307 [] ; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 307, request_id: None, usage: None, failed: None }); kept: request 552 bytes, response 0 bytes; key refused: false
-            a coded body: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider coded its answer, though the request asked for it uncoded: try again","param":null,"type":"server_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(200), request_id: None, status: 502, message: "the model provider coded its answer, though the request asked for it uncoded: try again" }); kept: request 552 bytes, response 20 bytes; key refused: false
+            a coded body: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider coded its answer, though the request asked for it uncoded: try again","param":null,"type":"server_error"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(200), request_id: None, status: 502, message: "the model provider coded its answer, though the request asked for it uncoded: try again" }); kept: request 552 bytes, response 20 bytes; key refused: false
             a stream broken off: the stand-in got the same head with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("openai-model", "m-large"), ("x-request-id", "req_1"), ("x-codex-primary-used-percent", "5")] event: response.created\ndata: {"type":"response.created"}\n\n, cut short; told: Some(Cut { reason: Upstream, model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: None, failed: None }); kept: request 552 bytes, response 59 bytes; key refused: false
-            a hang-up: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider gave no answer: try again","param":null,"type":"server_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: None, request_id: None, status: 502, message: "the model provider gave no answer: try again" }); kept: request 552 bytes, response 115 bytes; key refused: false
+            a hang-up: the stand-in got the same head with the body as sent; the sandbox heard 502 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider gave no answer: try again","param":null,"type":"server_error"}}; told: Some(Refused { cut: Some(Upstream), model: ModelName("m-large"), stream: true, upstream_status: None, request_id: None, status: 502, message: "the model provider gave no answer: try again" }); kept: request 552 bytes, response 115 bytes; key refused: false
             plain http beyond the loopback: the upstream's URL is plain http to a host beyond the loopback: name an https URL without a user, or an http URL to a loopback IP address such as 127.0.0.1
             a user: the upstream's URL names a user: name an https URL without a user, or an http URL to a loopback IP address such as 127.0.0.1
             a port beyond 65535: the upstream's URL names a port that is not a number up to 65535: name one, or none for the scheme's default
@@ -807,13 +777,13 @@ fn forward() {
             a stream of Messages that counts its input again: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("request-id", "req_1")] event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m-large","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":2000,"output_tokens":1}}}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":20,"cache_read_input_tokens":2100,"output_tokens":7,"output_tokens_details":{"thinking_tokens":4}}}\n\n; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 2420, output_tokens: 7, cached_tokens: Some(2100), cache_write_tokens: Some(300), reasoning_tokens: Some(4) }), failed: None }); kept: request 813 bytes, response 467 bytes; key refused: false
             a failure of Messages: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("request-id", "req_1")] event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m-large","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":2000,"output_tokens":1}}}\n\nevent: error\ndata: {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}\n\n; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 2312, output_tokens: 1, cached_tokens: Some(2000), cache_write_tokens: Some(300), reasoning_tokens: None }), failed: Some(Failure { code: Some("overloaded_error") }) }); kept: request 813 bytes, response 358 bytes; key refused: false
             a message of Messages: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "application/json"), ("request-id", "req_1")] {"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"7"}],"model":"m-large","stop_reason":"end_turn","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":2000,"output_tokens":5,"output_tokens_details":{"thinking_tokens":3}}}; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 2312, output_tokens: 5, cached_tokens: Some(2000), cache_write_tokens: Some(300), reasoning_tokens: Some(3) }), failed: None }); kept: request 813 bytes, response 289 bytes; key refused: false
-            the key refused by Messages: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"message":"the model provider refused the route's key, which ends the model route: make no more model requests","type":"invalid_request_error"},"type":"error"}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(401), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 813 bytes, response 35 bytes; key refused: true
-            the key refused by the Gemini API: the stand-in got POST /v1beta/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/3.5.1"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","status":"INVALID_ARGUMENT"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(400), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 746 bytes, response 424 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","status":"INVALID_ARGUMENT"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 746 bytes, response 162 bytes; key refused: true
+            the key refused by Messages: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"message":"the model provider refused the route's key, which ends the model route: make no more model requests","type":"invalid_request_error"},"type":"error"}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(401), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 813 bytes, response 35 bytes; key refused: true
+            the key refused by the Gemini API: the stand-in got POST /v1beta/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/3.5.1"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","status":"INVALID_ARGUMENT"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(400), request_id: None, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 746 bytes, response 424 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the model provider refused the route's key, which ends the model route: make no more model requests","status":"INVALID_ARGUMENT"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model provider refused the route's key, which ends the model route: make no more model requests" }); kept: request 746 bytes, response 162 bytes; key refused: true
             a request refused by the Gemini API: the stand-in got POST /v1beta/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/3.5.1"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"* GenerateContentRequest.contents: contents is not specified","status":"INVALID_ARGUMENT"}}; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 400, request_id: None, usage: None, failed: None }); kept: request 746 bytes, response 123 bytes; key refused: false
             a request of the Gemini API for no stream, refused: the stand-in got POST /v1beta/models/m-large:generateContent HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/3.5.1"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":400,"message":"* GenerateContentRequest.contents: contents is not specified","status":"INVALID_ARGUMENT"}}; told: Some(Forwarded { model: ModelName("m-large"), stream: false, status: 400, request_id: None, usage: None, failed: None }); kept: request 746 bytes, response 123 bytes; key refused: false
             a tool call's input of Messages: the stand-in got POST /v1/messages HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] with the body as sent; the sandbox heard 200 [("content-type", "text/event-stream"), ("request-id", "req_1")] event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"m-large","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":2000,"output_tokens":1}}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\""}}\n\n; told: Some(Forwarded { model: ModelName("m-large"), stream: true, status: 200, request_id: Some("req_1"), usage: Some(Usage { input_tokens: 2312, output_tokens: 1, cached_tokens: Some(2000), cache_write_tokens: Some(300), reasoning_tokens: None }), failed: None }); kept: request 813 bytes, response 388 bytes, its output begun by byte 388; key refused: false
-            a request forbidden at length: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…): send only requests that it allows" }); kept: request 552 bytes, response 2048 bytes; key refused: false
-            a request forbidden in no text: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 ({ \"message\": \"denied \\xff\\u{1b}[2J\" }): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 ({ \"message\": \"denied \\xff\\u{1b}[2J\" }): send only requests that it allows" }); kept: request 552 bytes, response 32 bytes; key refused: false"#]],
+            a request forbidden at length: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…): send only requests that it allows" }); kept: request 552 bytes, response 2048 bytes; key refused: false
+            a request forbidden in no text: the stand-in got the same head with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 ({ \"message\": \"denied \\xff\\u{1b}[2J\" }): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { cut: None, model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: None, status: 400, message: "the model provider refused the request, with a 403 ({ \"message\": \"denied \\xff\\u{1b}[2J\" }): send only requests that it allows" }); kept: request 552 bytes, response 32 bytes; key refused: false"#]],
     );
 }
 
@@ -833,7 +803,10 @@ fn shutdown() {
     check(
         &[Case {
             then: Some(Admission::Open),
-            ..case("a request in flight", Answer::Holds)
+            ..case(
+                "a request in flight",
+                Answer::Silent(At::Headers, Until::Shutdown),
+            )
         }],
         &expect![[
             r#"a request in flight: the stand-in got POST /v1/responses HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model route has ended: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Abandoned { model: ModelName("m-large"), stream: true }); kept: request 552 bytes, response 134 bytes; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model route has ended: make no more model requests","param":null,"type":"invalid_request_error"}}; told: Some(Barred { bar: Ended, status: 400, message: "the model route has ended: make no more model requests" }); kept: request 552 bytes, response 134 bytes; key refused: false"#

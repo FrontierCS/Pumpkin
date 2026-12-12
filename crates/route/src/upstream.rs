@@ -119,6 +119,7 @@ pub enum Answer {
     /// With a refusal of the route's own, with `status` and `message`, in place of the
     /// upstream's response for `model` with the status `upstream_status`, if one came.
     Refused {
+        cut: Option<Cut>,
         model: ModelName,
         stream: bool,
         upstream_status: Option<u16>,
@@ -269,9 +270,10 @@ impl Upstream {
             .accept_encoding("identity")
             .timeout_resolve(Some(RESOLVE_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_per_read(Some(read_idle.duration()))
             .timeout_per_write(Some(WRITE_TIMEOUT))
             .build();
-        let agent = read_idle.agent(config);
+        let agent = read::agent(config);
         let (UpstreamUrl(url), Key(key)) = (url, key);
         let mut authorization = match api {
             Api::Responses | Api::Chat => {
@@ -309,7 +311,7 @@ impl Upstream {
     /// the key or the request is refused, and else the response, cut short if it breaks off.
     /// It calls `forwarding` just before it sends the request. Fails if the head is too long for
     /// a frame or the deadline passes.
-    pub(crate) fn forward(
+    fn forward(
         &self,
         closed: &Closed<'_>,
         client: Client<'_, impl Clock>,
@@ -321,7 +323,7 @@ impl Upstream {
         let call = match self.url(closed) {
             Ok(url) => self.agent.post(url).config(),
             Err(refusal) => {
-                let answer = refusal.answered(closed, None, None);
+                let answer = refusal.answered(closed, None, None, None);
                 return refuse(refusal, answer, closed, client, answered);
             }
         };
@@ -344,17 +346,36 @@ impl Upstream {
         let (key_refused, mut body) = key_refusal(self.refuses_key, status, body.into_reader());
         if let Some(refusal) = self.refusal(status, key_refused, &head.headers) {
             let upstream = (status, request_id);
-            return replaced(refusal, upstream, closed, &mut body, client, answered);
+            return replaced(
+                refusal,
+                upstream,
+                closed,
+                &mut body,
+                client,
+                self.read_idle,
+                answered,
+            );
         }
         let headers = returned(&head.headers, closed);
+        let stream = closed.response(status, request_id, self.read_idle, client.by.1);
+        self.relay(client, headers, &mut body, stream, answered)
+    }
+
+    fn relay(
+        &self,
+        client: Client<'_, impl Clock>,
+        headers: Vec<(String, String)>,
+        body: &mut impl Read,
+        mut stream: ResponseBody,
+        answered: impl FnOnce(Answer),
+    ) -> io::Result<()> {
         let Client { request, by, keep } = client;
-        let mut stream = closed.response(status, request_id, self.read_idle, by.1);
         let lost = |stream: &ResponseBody| {
             stream
                 .preempted(by.0.now(), self.was_shut_down())
                 .unwrap_or(BodyEnd(Some(Cut::Downstream)))
         };
-        let mut client = match request.respond(status, headers, by) {
+        let mut client = match request.respond(stream.status, headers, by) {
             Ok(client) => client,
             Err(error) => {
                 let end = lost(&stream);
@@ -392,7 +413,8 @@ impl Upstream {
             (Refusal::ended(), Answer::Abandoned { model, stream })
         } else {
             let refusal = unanswered(error);
-            let answer = refusal.answered(closed, None, None);
+            let cause = Cut::read(error, self.read_idle);
+            let answer = refusal.answered(closed, None, None, Some(cause));
             (refusal, answer)
         }
     }
@@ -601,7 +623,7 @@ pub fn serve<'b, C: Clock>(
     upstream.serve(route, client, body, admission(index), forwarding, answered);
 }
 
-pub(crate) struct Client<'k, C> {
+struct Client<'k, C> {
     request: IncomingModelRequest,
     // The deadline, as a time on the clock.
     by: (&'k C, Duration),
@@ -660,20 +682,28 @@ fn replaced(
     closed: &Closed<'_>,
     body: &mut impl Read,
     client: Client<'_, impl Clock>,
+    idle: ReadIdle,
     answered: impl FnOnce(Answer),
 ) -> io::Result<()> {
     let Client { request, by, keep } = client;
     let mut buffer = vec![0; frame::MAX_BODY_BYTES];
-    let (mut opening, mut cut) = (Vec::new(), false);
-    // A body that breaks off, or is given up on, is kept as far as it came.
-    while let Ok(read @ 1..) = body.read(&mut buffer) {
-        keep.response(&buffer[..read]);
-        let room = MAX_REASON_BYTES - opening.len();
-        opening.extend_from_slice(&buffer[..read.min(room)]);
-        cut |= read > room;
-    }
-    let refusal = refusal(&reason(&opening, cut));
-    answered(refusal.answered(closed, Some(status), request_id));
+    let mut opening = Vec::new();
+    let mut truncated = false;
+    let cut = loop {
+        match body.read(&mut buffer) {
+            Ok(0) => break None,
+            Ok(read) => {
+                keep.response(&buffer[..read]);
+                let room = MAX_REASON_BYTES - opening.len();
+                opening.extend_from_slice(&buffer[..read.min(room)]);
+                truncated |= read > room;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => break Some(Cut::read(&error.into(), idle)),
+        }
+    };
+    let refusal = refusal(&reason(&opening, truncated || cut.is_some()));
+    answered(refusal.answered(closed, Some(status), request_id, cut));
     refusal.answer(closed.route().api(), request, by)
 }
 

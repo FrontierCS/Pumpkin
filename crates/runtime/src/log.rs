@@ -244,6 +244,7 @@ impl<'h, H: Host> Log<'h, H> {
                 (None, None, &None, (&None, &None), barred)
             }
             Answer::Refused {
+                cut,
                 model,
                 stream,
                 upstream_status,
@@ -251,7 +252,11 @@ impl<'h, H: Host> Log<'h, H> {
                 status,
                 message,
             } => {
-                let refused = json!({ "kind": "refused", "status": status, "message": message });
+                let mut refused =
+                    json!({ "kind": "refused", "status": status, "message": message });
+                if let Some(cut) = cut {
+                    refused["cut"] = json!(cut);
+                }
                 let asked = Some((model, stream));
                 (asked, *upstream_status, request_id, (&None, &None), refused)
             }

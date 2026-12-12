@@ -579,8 +579,10 @@ impl Refusal {
         closed: &Closed<'_>,
         upstream_status: Option<u16>,
         request_id: Option<String>,
+        cut: Option<crate::Cut>,
     ) -> Answer {
         Answer::Refused {
+            cut,
             model: closed.model().clone(),
             stream: closed.stream(),
             upstream_status,
