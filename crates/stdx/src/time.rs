@@ -1,12 +1,10 @@
 //! A clock that a component reads time by, which its owner injects, so that a test can script it.
 //!
 //! A time on a clock is the time since the clock's origin, and a deadline is such a time. The
-//! machine's clock is [`Machine`]. A test may give one that moves only as the test says, and a wait
-//! on the machine's timers then reads it again every [`Clock::look`].
+//! machine's clock on Linux is `Machine`. A test may give one that moves only as the test says.
+//! A wait on the machine's timers then reads it again every [`Clock::look`].
 
 use std::time::{Duration, Instant, SystemTime};
-
-use rustix::time::ClockId;
 
 /// A clock: its monotonic time, its wall-clock time, and how often a wait reads it again.
 ///
@@ -26,14 +24,16 @@ pub trait Clock: Clone {
     fn look(&self) -> Option<Duration>;
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 /// The machine's monotonic clock, whose origin the kernel sets, at its boot.
 #[derive(Clone, Copy, Debug)]
 pub struct Machine;
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 impl Clock for Machine {
     fn now(&self) -> Duration {
         // `Instant`'s clock on Linux, which `Instant` doesn't give as a time since its origin.
-        let now = rustix::time::clock_gettime(ClockId::Monotonic);
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         let Ok(now) = Duration::try_from(now) else {
             unreachable!("the monotonic clock read before its origin: {now:?}")
         };
