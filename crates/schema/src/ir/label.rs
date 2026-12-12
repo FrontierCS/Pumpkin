@@ -43,7 +43,7 @@ pub enum Root {
 const LIBRARY: &str = "@pumpkin//";
 
 impl Label {
-    /// Parses a label, such as `//lib/bench.star` or `@pumpkin//harness/codex/codex.star`.
+    /// Parses a label, such as `//lib/bench.star` or `@pumpkin//lib/parts.star`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let (root, path) = if let Some(path) = text.strip_prefix(LIBRARY) {
             (Root::Library, path)

@@ -14,4 +14,4 @@ NODE = "/harness/node-24.14.0/node"
 
 def node():
     """The image that carries Node 24.14.0, which `image()` makes, for a recipe's named context."""
-    return image("Dockerfile", context = "@pumpkin//harness/node/layer")
+    return image("Dockerfile", context = "//harness/node/layer")

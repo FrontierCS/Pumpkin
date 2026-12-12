@@ -10,7 +10,7 @@ through the one provider its settings name, with a stand-in key: the host holds 
 route passes no client's.
 """
 
-load("@pumpkin//harness/node/node.star", "NODE", "node")
+load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs Qwen Code.
 _ROOT = "/harness/qwen-code-0.25.0"
@@ -35,19 +35,17 @@ def qwen_code(
     """An agent role's `image` and `runtime`, for Qwen Code on `model` at `effort`.
 
     Qwen Code runs once, as `qwen --prompt`, unattended, with its files readable by the agent's
-    user alone. It takes the arguments every harness takes, `max_output_tokens` and
-    `context_tokens`, in the sense `crates/library` gives them, and `extra_body`, its own.
+    user alone.
 
     Args:
-      base: as every harness, and must have `bash`, which Qwen Code's shell tool runs; the image
-        adds Node too.
-      model: as every harness.
-      effort: as every harness; the request's `reasoning_effort`: one of `_EFFORTS`.
-      workspace: as every harness.
-      prompt: as every harness; not empty.
-      finalize_grace_seconds: as every harness.
-      max_output_tokens: as every harness that takes it; the request's `max_tokens`.
-      context_tokens: as every harness that takes it.
+      base: agent image with `bash` for Qwen Code's shell tool. The layer adds Node.
+      model: model name to request through the route.
+      effort: value from `_EFFORTS` for the request's `reasoning_effort`.
+      workspace: absolute working directory that holds the harness's home.
+      prompt: nonempty task description.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
+      max_output_tokens: positive token limit for each answer (`max_tokens`).
+      context_tokens: size of the model's context window in tokens.
       extra_body: the other fields each request's body holds, a dict, such as a sampling
         temperature; `effort` and `max_output_tokens` give `reasoning_effort` and `max_tokens`.
 
@@ -111,7 +109,7 @@ def qwen_code(
     return {
         "image": image(
             "Dockerfile",
-            context = "@pumpkin//harness/qwen_code/layer",
+            context = "//harness/qwen_code/layer",
             contexts = {"base": base, "node": node()},
         ),
         "runtime": {"agent": {

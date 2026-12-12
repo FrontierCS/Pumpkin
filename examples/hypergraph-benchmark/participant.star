@@ -1,7 +1,7 @@
 """One private Codex session and its grants per participant."""
 
-load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")
+load("//harness/codex/codex.star", "codex")
 load("//hypergraph-benchmark/workflow.star", "GRANTS")
 
 MODEL = arg("model", str)

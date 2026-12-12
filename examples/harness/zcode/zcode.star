@@ -9,7 +9,7 @@ Completions API, through the one provider its provider file names, with a stand-
 holds the key, and the route passes no client's.
 """
 
-load("@pumpkin//harness/node/node.star", "NODE", "node")
+load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs ZCode.
 _ROOT = "/harness/zcode-0.16.9"
@@ -33,18 +33,17 @@ def zcode(
     """An agent role's `image` and `runtime`, for ZCode on `model` at `effort`.
 
     ZCode runs once, as `zcode --prompt`, unattended, with its files readable by the agent's
-    user alone. It takes the arguments every harness takes, `max_output_tokens` and
-    `context_tokens`, in the sense `crates/library` gives them, and none of its own.
+    user alone.
 
     Args:
-      base: as every harness; the image adds Node too.
-      model: as every harness.
-      effort: as every harness; the request's `reasoning_effort`: one of `_EFFORTS`.
-      workspace: as every harness.
-      prompt: as every harness; not empty.
-      finalize_grace_seconds: as every harness.
-      max_output_tokens: as every harness that takes it; the request's `max_tokens`.
-      context_tokens: as every harness that takes it.
+      base: agent image. The layer adds Node.
+      model: model name to request through the route.
+      effort: value from `_EFFORTS` for the request's `reasoning_effort`.
+      workspace: absolute working directory that holds the harness's home.
+      prompt: nonempty task description.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
+      max_output_tokens: positive token limit for each answer (`max_tokens`).
+      context_tokens: size of the model's context window in tokens.
 
     Returns:
       A dict of `image`, `base` with ZCode added; and `runtime`, the agent's runtime that runs it,
@@ -128,7 +127,7 @@ def zcode(
     return {
         "image": image(
             "Dockerfile",
-            context = "@pumpkin//harness/zcode/layer",
+            context = "//harness/zcode/layer",
             contexts = {"base": base, "node": node()},
         ),
         "runtime": {"agent": {

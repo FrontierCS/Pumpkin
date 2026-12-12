@@ -46,16 +46,15 @@ def agy(
     """An agent role's `image` and `runtime`, for agy on `model` at `effort`.
 
     agy runs once, as `antigravity --print`, unattended, with its files readable by the agent's
-    user alone. It takes the arguments every harness takes, in the sense `crates/library` gives
-    them, and none of its own.
+    user alone.
 
     Args:
-      base: as every harness, and must have `bash`, which agy's shell tool runs.
-      model: as every harness; the model agy is started on: one `_EFFORTS` names.
-      effort: as every harness; the thinking level agy is started at: one of `_EFFORTS[model]`.
-      workspace: as every harness.
-      prompt: as every harness; not empty.
-      finalize_grace_seconds: as every harness.
+      base: agent image with `bash` for agy's shell tool.
+      model: name of a model listed in `_EFFORTS`.
+      effort: thinking level from `_EFFORTS[model]`.
+      workspace: absolute working directory that holds the harness's home.
+      prompt: nonempty task description.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
 
     Returns:
       A dict of `image`, `base` with agy added; and `runtime`, the agent's runtime that runs it,
@@ -73,7 +72,7 @@ def agy(
     tmp = home + "/tmp"
     settings = home + "/.gemini/antigravity-cli"
     return {
-        "image": image("Dockerfile", context = "@pumpkin//harness/agy/layer", contexts = {"base": base}),
+        "image": image("Dockerfile", context = "//harness/agy/layer", contexts = {"base": base}),
         "runtime": {"agent": {
             "command": {
                 # `antigravity`, started directly, which `layer/Dockerfile` makes run on any

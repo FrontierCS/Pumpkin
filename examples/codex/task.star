@@ -1,9 +1,9 @@
 """Codex writes a greeting with the model named by `--arg model=<name>`. The final call counts
 the submitted bytes."""
 
-load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")
 load("//codex/final.star", "final_call")
+load("//harness/codex/codex.star", "codex")
 load("//submit.star", "submission")
 
 MODEL = arg("model", str)

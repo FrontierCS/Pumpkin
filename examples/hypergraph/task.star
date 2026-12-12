@@ -1,7 +1,7 @@
 """Find the core numbers of a hypergraph, with Codex on a named model."""
 
-load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")
+load("//harness/codex/codex.star", "codex")
 load("//hypergraph/score.star", "final_score", "score")
 load("//submit.star", "submission")
 

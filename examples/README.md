@@ -17,6 +17,8 @@ These tasks show Pumpkin's features, from one scripted agent to five Codex agent
 
 Run the commands from the root of a Pumpkin checkout after building `pumpkin` with `cargo xtask build`. Or use `./pumpkin` from the README's [Start](../README.md#start) in place of `.pumpkin/bin/pumpkin`. They use the [machine's configuration](../docs/running.md#the-machines-configuration), which must name a provider that supports what the task needs. The commands below omit `--config`. Either add `--config examples/containerd.toml` to `check` and `run`, as the Start does for `run`, or copy that [example containerd configuration](containerd.toml) to `~/.config/pumpkin/pumpkin.toml`, which replaces any configuration already there. Only the containerd and Modal providers support [assets](../docs/workflows.md#roles), and only Modal supports companions. Local runs keep their records in `.pumpkin/runs`. The `wait` commands in the guides below pass it to `--runs`, so they never [act on a controller](../docs/running.md#following-and-listing-runs).
 
+The Codex tasks load [their adapter](harness/codex/codex.star) from this repository. See [Harnesses](../docs/models.md#harnesses) to use an adapter in your own task.
+
 For a task that uses a model, add an [upstream](../docs/models.md#upstreams-and-prices) to the configuration. Then set `MODEL` to a Responses API model that supports Codex's native tools:
 
 ```sh

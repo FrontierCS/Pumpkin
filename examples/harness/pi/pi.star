@@ -10,7 +10,7 @@ its model file names, with a stand-in key: the host holds the key, and the route
 client's.
 """
 
-load("@pumpkin//harness/node/node.star", "NODE", "node")
+load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs Pi.
 _ROOT = "/harness/pi-1.2.0"
@@ -34,18 +34,16 @@ def pi(
     """An agent role's `image` and `runtime`, for Pi on `model` at `effort`.
 
     Pi runs once, as `pi --print`, unattended, with its files readable by the agent's user alone.
-    It takes the arguments every harness takes, `max_output_tokens` and `context_tokens`, in the
-    sense `crates/library` gives them, and none of its own.
 
     Args:
-      base: as every harness; the image adds Node too.
-      model: as every harness.
-      effort: as every harness; the request's `reasoning_effort`: one of `_EFFORTS`.
-      workspace: as every harness.
-      prompt: as every harness; not empty, and not beginning with `@`.
-      finalize_grace_seconds: as every harness.
-      max_output_tokens: as every harness that takes it; the request's `max_completion_tokens`.
-      context_tokens: as every harness that takes it.
+      base: agent image. The layer adds Node.
+      model: model name to request through the route.
+      effort: value from `_EFFORTS` for the request's `reasoning_effort`.
+      workspace: absolute working directory that holds the harness's home.
+      prompt: nonempty task description that does not begin with `@`.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
+      max_output_tokens: positive token limit for each answer (`max_completion_tokens`).
+      context_tokens: size of the model's context window in tokens.
 
     Returns:
       A dict of `image`, `base` with Pi added; and `runtime`, the agent's runtime that runs it,
@@ -104,7 +102,7 @@ def pi(
     return {
         "image": image(
             "Dockerfile",
-            context = "@pumpkin//harness/pi/layer",
+            context = "//harness/pi/layer",
             contexts = {"base": base, "node": node()},
         ),
         "runtime": {"agent": {

@@ -14,7 +14,7 @@ use lang::{Declared, ImageUse, Plan, Problems, ReadyBuild, Resolver, TargetedPla
 use rustix::process::Signal;
 use stdx::WaitError;
 
-use super::{Library, Root, Tags, TaskImages};
+use super::{Root, Tags, TaskImages};
 use crate::bodies::Sources;
 use crate::say;
 
@@ -81,17 +81,11 @@ impl TaskImages<'_> {
     }
 }
 
-pub(super) struct PreparedNode {
-    pub(super) build: PreparedBuild,
-    pub(super) library: Option<Library>,
-}
-
 struct WaitingBuild {
     index: usize,
     repository: String,
     stage: String,
     pending: Box<PendingBuild>,
-    library: Option<Library>,
 }
 
 trait ExportMode {
@@ -222,29 +216,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
         Some(format!("interrupted by {}", signal_name(signal)))
     }
 
-    fn prepare(&mut self, declared: &Declared<'_, PreparedNode>) -> Result<PreparedNode, String> {
-        if let Some(why) = self.check_interrupted() {
-            return Err(why);
-        }
-        self.root.prepare(declared, Some(&self.platform))
-    }
-
-    fn probe(
-        &mut self,
-        prepared: &PreparedNode,
-        target: &M::Target,
-    ) -> Result<Option<Built>, String> {
-        if let Some(why) = self.check_interrupted() {
-            return Err(why);
-        }
-        let found = self.mode.probe(self.buildkit, &prepared.build, target)?;
-        if let Some(built) = &found {
-            self.tags
-                .insert(built.image().clone(), built.tag().to_owned());
-        }
-        Ok(found)
-    }
-
     fn record_building(&mut self, index: usize, repository: &str, stage: &str, started: Building) {
         if self.said.insert(repository.to_owned()) {
             say(format_args!("building an image in {repository}"));
@@ -278,7 +249,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                 repository,
                 stage,
                 pending,
-                library,
             } = waiting;
             match self
                 .buildkit
@@ -287,7 +257,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                 }) {
                 Ok(TryStarted::Found(built)) => ended.push((index, Ok(built))),
                 Ok(TryStarted::Building(building)) => {
-                    drop(library);
                     started.push((index, repository, stage, building));
                 }
                 Ok(TryStarted::Contended(pending)) => remaining.push(WaitingBuild {
@@ -295,7 +264,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                     repository,
                     stage,
                     pending,
-                    library,
                 }),
                 Err(WaitError::Interrupted) => {
                     remaining.extend(iter);
@@ -311,7 +279,7 @@ impl<'a, M: ExportMode> Builds<'a, M> {
 
     fn start_ready(
         &mut self,
-        ready: Vec<ReadyBuild<'_, PreparedNode, Built, M::Target>>,
+        ready: Vec<ReadyBuild<'_, PreparedBuild, Built, M::Target>>,
         ended: &mut Vec<(usize, Result<Built, String>)>,
     ) {
         let mut iter = ready.into_iter();
@@ -332,14 +300,12 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                 .iter()
                 .map(|(name, built)| ((*name).to_owned(), (*built).clone()))
                 .collect();
-            let library = prepared.library;
             match self
                 .mode
-                .try_start(self.buildkit, prepared.build, owned_contexts, target)
+                .try_start(self.buildkit, prepared, owned_contexts, target)
             {
                 Ok(TryStarted::Found(built)) => ended.push((index, Ok(built))),
                 Ok(TryStarted::Building(started)) => {
-                    drop(library);
                     self.record_building(index, repository, &stage, started);
                 }
                 Ok(TryStarted::Contended(pending)) => {
@@ -348,7 +314,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
                         repository: repository.to_owned(),
                         stage,
                         pending,
-                        library,
                     });
                 }
                 Err(WaitError::Interrupted) => {
@@ -376,10 +341,60 @@ impl<'a, M: ExportMode> Builds<'a, M> {
         }
         self.cancel_all(why, ended);
     }
+}
+
+impl<M: ExportMode> Resolver<M::Target> for Builds<'_, M> {
+    type Prepared = PreparedBuild;
+    type Built = Built;
+
+    fn prepare(
+        &mut self,
+        _: usize,
+        Declared { recipe, contexts }: Declared<'_, PreparedBuild>,
+        _: &M::Target,
+    ) -> Result<PreparedBuild, String> {
+        if let Some(why) = self.check_interrupted() {
+            return Err(why);
+        }
+        let context = self.root.build_context(recipe)?;
+        let given = recipe::Given {
+            target: recipe.target.clone(),
+            args: recipe.args.clone(),
+            contexts: contexts
+                .into_iter()
+                .map(|(name, parent)| (name.to_owned(), parent.tag()))
+                .collect(),
+        };
+        let file = engine::Recipe::File(recipe.recipe.clone());
+        PreparedBuild::prepare(
+            &context,
+            &file,
+            &given,
+            &recipe.repository,
+            Some(&self.platform),
+        )
+    }
+
+    fn probe(
+        &mut self,
+        _: usize,
+        prepared: &PreparedBuild,
+        target: &M::Target,
+    ) -> Result<Option<Built>, String> {
+        if let Some(why) = self.check_interrupted() {
+            return Err(why);
+        }
+        let found = self.mode.probe(self.buildkit, prepared, target)?;
+        if let Some(built) = &found {
+            self.tags
+                .insert(built.image().clone(), built.tag().to_owned());
+        }
+        Ok(found)
+    }
 
     fn step(
         &mut self,
-        ready: Vec<ReadyBuild<'_, PreparedNode, Built, M::Target>>,
+        ready: Vec<ReadyBuild<'_, PreparedBuild, Built, M::Target>>,
     ) -> Vec<(usize, Result<Built, String>)> {
         let mut ended = Vec::new();
         self.start_ready(ready, &mut ended);
@@ -425,36 +440,6 @@ impl<'a, M: ExportMode> Builds<'a, M> {
             }
         }
         ended
-    }
-}
-
-impl<M: ExportMode> Resolver<M::Target> for Builds<'_, M> {
-    type Prepared = PreparedNode;
-    type Built = Built;
-
-    fn prepare(
-        &mut self,
-        _: usize,
-        declared: Declared<'_, PreparedNode>,
-        _: &M::Target,
-    ) -> Result<PreparedNode, String> {
-        Builds::prepare(self, &declared)
-    }
-
-    fn probe(
-        &mut self,
-        _: usize,
-        prepared: &PreparedNode,
-        target: &M::Target,
-    ) -> Result<Option<Built>, String> {
-        Builds::probe(self, prepared, target)
-    }
-
-    fn step(
-        &mut self,
-        ready: Vec<ReadyBuild<'_, PreparedNode, Built, M::Target>>,
-    ) -> Vec<(usize, Result<Built, String>)> {
-        Builds::step(self, ready)
     }
 }
 
