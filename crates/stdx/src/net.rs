@@ -17,6 +17,8 @@ use rustix::net::{self, RecvFlags, SendFlags, sockopt};
 
 use crate::Deadline;
 
+pub mod dns;
+
 // Network address translators and load balancers forget a connection that has been silent for
 // some minutes, after which neither end reaches the other through it, and neither is told. A
 // probe this soon keeps such a path, at a few bytes a probe.
@@ -167,5 +169,27 @@ pub fn accept_each<C>(mut accept: impl FnMut() -> io::Result<C>, mut take: impl 
         };
         waited = None;
         take(connection);
+    }
+}
+
+/// Starts a nonblocking TCP connection. Wait for writability and check
+/// [`TcpStream::take_error`] before using it.
+pub fn connect(address: std::net::SocketAddr) -> io::Result<TcpStream> {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType};
+
+    let family = if address.is_ipv4() {
+        AddressFamily::INET
+    } else {
+        AddressFamily::INET6
+    };
+    let socket = net::socket_with(
+        family,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    match net::connect(&socket, &address) {
+        Ok(()) | Err(Errno::INPROGRESS) => Ok(TcpStream::from(socket)),
+        Err(error) => Err(error.into()),
     }
 }
