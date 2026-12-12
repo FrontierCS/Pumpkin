@@ -155,7 +155,7 @@ impl ReadBuf {
     fn fill(&mut self, stream: &mut UnixStream) -> Result<ReadProgress, H2Error> {
         self.compact();
         let mut total = 0_usize;
-        while total < READ_BATCH_LIMIT {
+        while total < READ_BATCH_LIMIT && self.end < MAX_READ_BUF {
             if self.end == self.buf.len() {
                 let next_len = if self.buf.len() < READ_BATCH_LIMIT {
                     (self.buf.len() * 2).min(READ_BATCH_LIMIT)
@@ -165,12 +165,6 @@ impl ReadBuf {
                         .saturating_add(READ_BATCH_LIMIT)
                         .min(MAX_READ_BUF)
                 };
-                if next_len == self.buf.len() {
-                    return Err(H2Error::Protocol(format!(
-                        "HTTP/2 read buffer reached {MAX_READ_BUF}-byte cap without a complete \
-                         frame"
-                    )));
-                }
                 self.buf.resize(next_len, 0);
             }
             let max_read = (READ_BATCH_LIMIT - total).min(self.buf.len() - self.end);
