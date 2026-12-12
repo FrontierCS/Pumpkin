@@ -14,3 +14,10 @@ ureq-proto.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+live = ["dep:stdx", "dep:tls"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+stdx = { path = "../stdx", optional = true }
+tls = { path = "../tls", optional = true }

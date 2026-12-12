@@ -1,18 +1,19 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Read as _, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use containerd::READ_ONLY_TMP;
+use http_client::http::uri::Scheme;
+use http_client::http::{Request, StatusCode, Uri, header};
+use http_client::live::{Body, send};
+use http_client::redirect;
 use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -25,37 +26,62 @@ const MAX_REDIRECTS: u32 = 40;
 #[derive(Debug)]
 pub struct AssetCache {
     dir: PathBuf,
-    agent: ureq::Agent,
+    tls: tls::Client,
 }
 
 impl AssetCache {
     /// Creates a cache in `dir` trusting Web PKI roots.
     pub fn new(dir: &Path) -> Self {
-        Self::of(dir, RootCerts::WebPki)
+        Self {
+            dir: dir.to_owned(),
+            tls: tls::Client::web_pki(),
+        }
     }
 
     /// Creates a cache in `dir` trusting only the DER-encoded `root` certificate.
-    pub fn trusting(dir: &Path, root: &[u8]) -> Self {
-        let root = Certificate::from_der(root).to_owned();
-        Self::of(dir, RootCerts::new_with_certs(&[root]))
+    pub fn trusting(dir: &Path, root: Vec<u8>) -> io::Result<Self> {
+        Ok(Self {
+            dir: dir.to_owned(),
+            tls: tls::Client::trusting_der([root])?,
+        })
     }
 
-    fn of(dir: &Path, roots: RootCerts) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
-            .https_only(true)
-            .max_redirects(MAX_REDIRECTS)
-            // Ignore env proxies so asset fetches do not depend on the driver's environment.
-            .proxy(None)
-            .timeout_resolve(Some(CONNECT_TIMEOUT))
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_per_read(Some(STALL_TIMEOUT))
-            .build()
-            .into();
-        Self {
-            dir: dir.to_owned(),
-            agent,
+    fn get(&self, url: &str, by: Deadline) -> io::Result<Body> {
+        let mut uri: Uri = url.parse().map_err(io::Error::other)?;
+        for _ in 0..=MAX_REDIRECTS {
+            if uri.scheme() != Some(&Scheme::HTTPS) {
+                return Err(io::Error::other("asset downloads require HTTPS"));
+            }
+            let left = by.remaining().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the fetch took over {FETCH_TIMEOUT:?}"),
+                )
+            })?;
+            let request = Request::get(uri.clone())
+                .body(Vec::new())
+                .map_err(io::Error::other)?;
+            let response = send(request, &self.tls, left, STALL_TIMEOUT)?;
+            match response.status() {
+                status if status.is_success() => return Ok(response.into_body()),
+                StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT => {
+                    let location = response
+                        .headers()
+                        .get(header::LOCATION)
+                        .and_then(|header| header.to_str().ok())
+                        .ok_or_else(|| io::Error::other("asset redirect lacks a valid Location"))?;
+                    uri = redirect(&uri, location)?;
+                }
+                status => return Err(io::Error::other(format!("HTTP {status}"))),
+            }
         }
+        Err(io::Error::other(format!(
+            "exceeded {MAX_REDIRECTS} asset redirects"
+        )))
     }
 
     fn fetch(&self, staging: &Path, file: &AssetFile, by: Deadline) -> Result<(), String> {
@@ -70,22 +96,16 @@ impl AssetCache {
         fs::create_dir_all(dir).context(dir.display())?;
         let failed =
             |error: &dyn std::fmt::Display| format!("fetching `{path}` from {url} failed: {error}");
-        let Some(left) = by.remaining() else {
-            return Err(failed(&format_args!(
-                "the fetch took over {FETCH_TIMEOUT:?}"
-            )));
-        };
-        let call = self.agent.get(url.as_str()).config();
-        let call = call.timeout_global(Some(left)).build();
-        let response = call.call().map_err(|error| failed(&error))?;
+        let body = self.get(url.as_str(), by).map_err(|error| failed(&error))?;
         let mut written = File::create_new(&to).context(to.display())?;
         let mut hashed = Hashed {
             to: &mut written,
             sha256: Sha256::new(),
         };
         // Read one extra byte to detect oversized responses.
-        let mut body = (response.into_body().into_reader()).take(size.saturating_add(1));
-        let fetched = io::copy(&mut body, &mut hashed).map_err(|error| failed(&error))?;
+        let fetched = body
+            .copy_to(&mut hashed, size.saturating_add(1))
+            .map_err(|error| failed(&error))?;
         if fetched != *size {
             let held = if fetched > *size {
                 format!("holds more than its {size} bytes")

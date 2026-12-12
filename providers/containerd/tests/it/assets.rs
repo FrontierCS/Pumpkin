@@ -63,7 +63,7 @@ fn publish(
     files: &AssetFiles,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PublishedAsset, PublishError> {
-    let cache = AssetCache::trusting(dir, &edge::root());
+    let cache = AssetCache::trusting(dir, edge::root()).unwrap();
     let run = RunTag::try_from("run-1".to_owned()).unwrap();
     cache.publish_asset(&run, &digest(), files, cancelled)
 }

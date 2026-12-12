@@ -165,7 +165,7 @@ impl MockHttps {
     }
 
     fn reg(&self, h: Option<CredentialHelper>) -> Registry {
-        Registry::trusting_root(cfg(self.address.clone(), h), &self.root_der)
+        Registry::trusting_root(cfg(self.address.clone(), h), &self.root_der).unwrap()
     }
 
     fn finish(self) -> Vec<Seen> {
