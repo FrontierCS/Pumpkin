@@ -346,9 +346,7 @@ impl GrpcStream {
         path: &str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = Session::dial(socket, namespace, deadline)
-            .map_err(GrpcError::Transport)?
-            .conn;
+        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
         let remaining = conn.remaining(deadline)?;
         let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
         let stream_id = conn.open_stream(&header_block, deadline)?;
@@ -362,9 +360,7 @@ impl GrpcStream {
         payload: &Req,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = Session::dial(socket, namespace, deadline)
-            .map_err(GrpcError::Transport)?
-            .conn;
+        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
         let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
