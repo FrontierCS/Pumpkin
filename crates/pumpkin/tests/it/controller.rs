@@ -585,7 +585,10 @@ fn start_with_large_arguments_and_model_catalog() {
     let contents = fs::read_to_string(&config).unwrap();
     fs::write(
         &config,
-        contents.replace("models = [", &format!("models = [{models}, ")),
+        contents.replace(
+            "models = [",
+            &format!("idle_read_timeout_seconds = 600\nmodels = [{models}, "),
+        ),
     )
     .unwrap();
     let key = b"\0binary key\xff\n";
@@ -618,13 +621,9 @@ fn start_with_large_arguments_and_model_catalog() {
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(
-        config["upstreams"]["gateway"]["models"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1501
-    );
+    let gateway = &config["upstreams"]["gateway"];
+    assert_eq!(gateway["models"].as_array().unwrap().len(), 1501);
+    assert_eq!(gateway["idle_read_timeout_seconds"].as_integer(), Some(600));
     assert_eq!(fs::read(sent.join("gateway.key")).unwrap(), key);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert!(argv.lines().any(|line| line == word));

@@ -44,7 +44,9 @@ In the `pumpkin wait` summary, each `budget <role> (<models>)` line compares spe
 
 For each upstream, add an `[upstreams.<name>]` table to the machine's configuration. Give its base URL and the path to its key file. For each model, map the workflow's name to the upstream's name and set `usd_per_mtok`, its price in US dollars per million tokens of each kind. Run `pumpkin help config` for the keys and an example.
 
-A read from the model provider can wait 300 seconds by default. For a model that goes quiet while producing a response, set `idle_read_timeout_seconds` to a longer positive interval in its upstream table. The request deadline and cancellation still apply. The run log records an idle cut with the configured number of seconds.
+A read from a model provider can wait 300 seconds by default. If a model goes quiet while producing a response, you can allow longer gaps by setting `idle_read_timeout_seconds = 600` in its upstream table. For a controller run, set it on the machine that submits the run. The setting applies to every model on that upstream. The request deadline and cancellation still apply.
+
+In `log.jsonl`, look for `"kind":"idle_read"` and the configured number of seconds in the answer's cut reason. If the agent itself gives up sooner, increasing this setting won't extend the agent's wait.
 
 The driver reads the key and adds it to admitted requests. See the [record](record.md) for exchanges and the prices in effect at startup.
 
