@@ -50,14 +50,10 @@ pub(super) fn publish<T>(
     context: fmt::Arguments<'_>,
 ) -> Result<T, Stopped> {
     check()?;
-    call(&|| signal().is_some()).map_err(|error| {
-        if let provider::PublishError::Interrupted = error
-            && let Some(signal) = signal()
-        {
-            return Stopped::Interrupted(signal);
-        }
-        Stopped::Failed(format!("{context}: {error}"))
-    })
+    let result = call(&|| signal().is_some());
+    // A signal can also interrupt a registry or asset transfer inside the call.
+    check()?;
+    result.map_err(|error| Stopped::Failed(format!("{context}: {error}")))
 }
 
 /// Why a run stopped without an outcome, as its `outcome.json` records it.
