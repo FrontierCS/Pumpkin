@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use runtime::{DriverUse, JobUse, Record};
+use runtime::{DriverUse, JobUse, ReadError};
 use stdx::terminal::Text;
 
 use super::model::seconds;
@@ -14,13 +14,11 @@ pub(crate) type Figure = (String, String);
 /// The value of a figure that the driver couldn't read.
 const UNREAD: &str = "unread";
 
-/// Adds to `summary` the line of what `record`'s driver used, if its record keeps that, such as
-/// `driver: CPU 0.85s, children's CPU unread, peak memory 12.3 MiB`.
-pub(super) fn summarize(summary: &mut String, record: &Record) {
-    let _ = match record.driver_use() {
+pub(super) fn summarize(summary: &mut String, used: &Result<Option<DriverUse>, ReadError>) {
+    let _ = match used {
         Ok(None) => Ok(()),
         Ok(Some(used)) => {
-            let (driver, job) = figures(&used);
+            let (driver, job) = figures(used);
             let job = job.map(|job| format!("; job: {}", said(&job)));
             writeln!(
                 summary,

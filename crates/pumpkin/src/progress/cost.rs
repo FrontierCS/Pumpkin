@@ -10,10 +10,29 @@ use std::collections::BTreeMap;
 
 use runtime::{Cost, ModelUse, Priced, Progress, TokenPrices, TokensCost};
 use schema::ir::{self, ApiRoute, ModelBudget, ModelName, Models};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub(crate) struct Summary {
+    shown: String,
+    pub(super) said: String,
+}
+
+pub(super) fn summary(progress: &Progress, incomplete: bool) -> Option<Summary> {
+    let cost = progress.cost()?;
+    let mut said = line(&cost);
+    if incomplete {
+        said.insert_str(0, "at least ");
+    }
+    Some(Summary {
+        shown: usd(cost.usd(), cost.partial() || incomplete),
+        said,
+    })
+}
 
 /// The cost column of a run that cost `usd`, in dollars, and more if the cost is `partial`
 /// ([`Cost::partial`]), as `$1.20+`.
-pub(crate) fn usd(usd: f64, partial: bool) -> String {
+pub(super) fn usd(usd: f64, partial: bool) -> String {
     let more = if partial { "+" } else { "" };
     format!("${usd:.2}{more}")
 }
@@ -92,7 +111,7 @@ fn owners(models: &[String]) -> Option<String> {
 /// response's unreported tokens`, or `, and more without a price, and for 1 response's unreported
 /// tokens`; of a run of which only one part has a price, that part, then what it leaves out:
 /// `$1.02 for tokens, and more for sandboxes, which lack a price`.
-pub(crate) fn line(cost: &Cost) -> String {
+fn line(cost: &Cost) -> String {
     let unpriced_models = !cost.unpriced_models.is_empty();
     // Each amount is its exact sum rounded, so the parts may add up to a cent off the whole.
     let (priced, unpriced) = match cost.priced {
@@ -134,9 +153,8 @@ pub(super) fn more(unpriced: Option<&str>, unreported: u64) -> String {
 /// A line for each entry of a role's model route that `ir`, the run's, gives a model budget, in
 /// the IR's order, naming the role and the entry's models, with what the role spent of it at as
 /// many places as the budget states: `budget trainer (m-task): $20.04 of $20.00, exhausted`.
-/// The spend is `at least` that if a response left its tokens unreported or its tokens can't be
-/// costed; the budget is `exhausted` once the spend reaches it ([`ModelBudget`]).
-pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow) -> Vec<String> {
+/// Missing events, token counts or prices make the spend a lower bound.
+pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow, incomplete: bool) -> Vec<String> {
     let prices = &progress.token_prices;
     let entries = ir.roles.iter().flat_map(|role| {
         let (agent, egress) = match &role.runtime {
@@ -152,7 +170,7 @@ pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow) -> Vec<String> {
     });
     let lines = entries.filter_map(|(agent, name, entry)| {
         let budget = entry.budget.as_ref()?;
-        let spent = if agent {
+        let mut spent = if agent {
             let agent = progress.agents.values().find(|agent| agent.role == name)?;
             Spent::of(agent.model.as_ref()?, entry, prices)
         } else {
@@ -161,6 +179,7 @@ pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow) -> Vec<String> {
                 spent.plus(Spent::of(&call.model, entry, prices))
             })
         };
+        spent.partial |= incomplete;
         Some(spent.line(name, &entry.models, budget))
     });
     lines.collect()
@@ -170,7 +189,6 @@ pub(super) fn budgets(progress: &Progress, ir: &ir::Workflow) -> Vec<String> {
 #[derive(Clone, Copy, Default)]
 struct Spent {
     usd: f64,
-    // Whether a response left its tokens unreported, or its tokens can't be costed.
     partial: bool,
 }
 

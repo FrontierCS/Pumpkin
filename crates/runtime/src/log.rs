@@ -59,7 +59,7 @@ mod usage;
 
 pub use call::{CallEnd, CallOf, CallSpan, CallStart};
 pub use fold::{LogFold, StartedOver, TakenLine};
-pub(super) use fold::{final_call, lines, progress};
+pub(super) use fold::{final_call, kept_request, lines, progress};
 pub use logged::{CallerName, Direction};
 pub use model_use::{ModelUse, Tokens};
 pub(super) use progress::places;
@@ -69,15 +69,21 @@ pub use progress::{
 };
 pub(super) use roles::ir_in;
 pub use usage::{Cost, DriverUse, JobUse, PlaceUse, Priced, TokensCost, Used};
-pub(super) use usage::{driver_json, driver_use, usage_of, used};
+pub(super) use usage::{Report, driver_json, driver_use, used};
 
 pub(super) struct Log<'h, H: Host> {
     path: PathBuf,
     file: File,
-    seq: u64,
+    written: Option<Cursor>,
     host: &'h H,
     clock: H::Clock,
     published: Vec<AssetPublished>,
+}
+
+#[derive(Default)]
+struct Cursor {
+    size: u64,
+    lines: u64,
 }
 
 impl<'h, H: Host> Log<'h, H> {
@@ -99,7 +105,7 @@ impl<'h, H: Host> Log<'h, H> {
         Ok(Self {
             path,
             file,
-            seq: 0,
+            written: Some(Cursor::default()),
             host,
             clock,
             published,
@@ -452,18 +458,39 @@ impl<'h, H: Host> Log<'h, H> {
     }
 
     fn append(&mut self, mut record: Value) -> Result<(), String> {
-        record["seq"] = self.seq.into();
+        let Some(mut written) = self.written.take() else {
+            return Err(format!(
+                "{} stopped after a write failure",
+                self.path.display()
+            ));
+        };
+        record["seq"] = written.lines.into();
         record["at_ns"] = nanos(self.clock.now()).into();
         let mut line = record.to_string();
         line.push('\n');
-        self.file
-            .write_all(line.as_bytes())
-            .context(self.path.display())?;
-        self.seq += 1;
+        if let Err(error) = self.file.write_all(line.as_bytes()) {
+            // A reader may already have buffered the prefix. Never replace it with bytes
+            // from a later event, even when the truncate succeeds.
+            let path = self.path.display();
+            let truncated = self
+                .file
+                .set_len(written.size)
+                .context(format_args!("truncating {path}"));
+            let why =
+                format!("{path}: {error}. Usage and cost cover only the log before this failure");
+            return super::failed_also(Err(why), truncated);
+        }
+        written.size += line.len() as u64;
+        written.lines += 1;
+        self.written = Some(written);
         Ok(())
     }
 
-    pub(super) fn sync(&self) -> Result<(), String> {
+    pub(super) fn incomplete(&self) -> bool {
+        self.written.is_none()
+    }
+
+    fn sync(&self) -> Result<(), String> {
         (self.host)
             .sync(&self.file, Durable::Data)
             .context(self.path.display())

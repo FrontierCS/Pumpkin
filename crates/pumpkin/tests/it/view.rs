@@ -174,6 +174,95 @@ const SERVED_ENDED: &str = "20261110-090000-0000000a";
 
 const SERVED_LIVE: &str = "20261110-110000-0000000c";
 
+#[test]
+fn missing_first_response_leaves_budget_spend_unknown() {
+    let scratch = Scratch::new();
+    let id = SERVED_ENDED;
+    let outcome = json!({
+        "state": "failed", "reason": "log write failed",
+        "usage": {
+            "ran_ns": "10000000000", "model_requests": 0,
+            "tokens": { "responses": 0, "input": 0, "output": 0 },
+            "sandboxes": [{}], "incomplete_log": true,
+        },
+    });
+    let mut log = Vec::from(super::started_work(5));
+    log.push(started(10, "agent-0", 0));
+    write_run(
+        &scratch,
+        id,
+        asked(id, 30),
+        &log,
+        Some(outcome),
+        &lease_places(Prices::Tokens),
+    );
+    let mut task = super::lease_task();
+    task["roles"][0]["runtime"]["agent"]["egress"]["model"][0] =
+        json!({ "api": "responses", "models": ["model-a"], "budget": { "microusd": 100_000 } });
+    scratch.write(&format!("runs/{id}/ir.json"), &task);
+    let run = Served::start(&scratch).get(&format!("/api/runs/{id}"));
+    assert_eq!(run["cost"], Value::Null);
+    let waited = scratch
+        .pumpkin(&["wait", "--runs", "runs", id])
+        .output()
+        .unwrap();
+    assert_eq!(waited.status.code(), Some(1));
+    let stderr = String::from_utf8(waited.stderr).unwrap();
+    for summary in [run["summary"].as_str().unwrap(), &stderr] {
+        assert!(summary.contains("the log is incomplete"), "{summary}");
+        assert!(
+            summary.contains("budget solver (model-a): at least $0.00 of $0.10"),
+            "{summary}"
+        );
+    }
+}
+
+#[test]
+fn a_clean_log_prefix_can_still_leave_costs_out() {
+    let scratch = Scratch::new();
+    let id = SERVED_ENDED;
+    let outcome = json!({
+        "state": "failed", "reason": "log write failed",
+        "usage": {
+            "ran_ns": "1000000000000", "model_requests": 0,
+            "tokens": { "responses": 0, "input": 0, "output": 0 },
+            "sandboxes": [{ "usd_per_hour": 0.3672 }],
+            "usd": 0.102, "incomplete_log": true,
+        },
+    });
+    write_run(
+        &scratch,
+        id,
+        asked(id, 30),
+        &super::started_work(1000),
+        Some(outcome),
+        &lease_places(Prices::Both),
+    );
+    let listed = scratch
+        .pumpkin(&["ls", "--runs", "runs", "--json"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let served = Served::start(&scratch);
+    let spent = json!({"usd": 0.102, "partial": true});
+    assert_eq!(listed["runs"][0]["spent"], spent);
+    assert_eq!(served.get("/api/runs")["runs"][0]["spent"], spent);
+    let run = served.get(&format!("/api/runs/{id}"));
+    assert_eq!(run["unread"], Value::Null);
+    assert_eq!(run["cost"]["shown"], "$0.10+");
+    let said = "at least $0.10 for sandboxes";
+    assert_eq!(run["cost"]["said"], said);
+    let line = format!("cost: {said}");
+    assert!(run["summary"].as_str().unwrap().contains(&line));
+    let waited = scratch
+        .pumpkin(&["wait", "--runs", "runs", id])
+        .output()
+        .unwrap();
+    assert_eq!(waited.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&waited.stderr).contains(&line));
+}
+
 /// Writes the runs that the tests of the served page share, and returns the lock on the live
 /// run's `driver.pid`, which keeps `SERVED_LIVE` live until it is dropped.
 fn write_served(scratch: &Scratch) -> File {

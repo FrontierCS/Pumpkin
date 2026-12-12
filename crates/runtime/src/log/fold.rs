@@ -7,13 +7,16 @@
 
 use std::fmt::{self, Write as _};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read as _, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read as _, Seek, SeekFrom};
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+use serde_json::{Map, Value};
 use stdx::Context;
 
+use super::Cursor;
 use super::logged::{self, Line};
 use super::progress::{Reading, Readout, Unread, json_file, readout};
 use super::roles::Roles;
@@ -80,12 +83,6 @@ fn open(path: &Path) -> Result<Option<File>, ReadError> {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Cursor {
-    size: u64,
-    lines: u64,
-}
-
 fn take_lines(
     log: File,
     path: &Path,
@@ -97,21 +94,50 @@ fn take_lines(
     log.seek(SeekFrom::Start(cursor.size))
         .map_err(failed(path.display()))?;
     let mut line = Vec::new();
-    loop {
-        line.clear();
-        log.read_until(b'\n', &mut line)
-            .map_err(failed(path.display()))?;
-        // A last line without its newline is one being written, or that a crash cut short: it is
-        // left to a later read.
-        let Some(whole) = line.strip_suffix(b"\n") else {
-            return Ok(());
-        };
+    while let Some(whole) = next_line(&mut log, &mut line).map_err(failed(path.display()))? {
         let byte = cursor.size;
-        cursor.size += line.len() as u64;
+        cursor.size += whole.len() as u64 + 1;
         cursor.lines += 1;
         let record = Line::read(whole, cursor.lines, unread);
         take(TakenLine { byte, bytes: whole }, record);
     }
+    Ok(())
+}
+
+fn next_line<'a>(reader: &mut impl BufRead, line: &'a mut Vec<u8>) -> io::Result<Option<&'a [u8]>> {
+    line.clear();
+    reader.read_until(b'\n', line)?;
+    Ok(line.strip_suffix(b"\n"))
+}
+
+pub(crate) fn kept_request(record: &Path, number: u64) -> Result<Map<String, Value>, String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        event: Event,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Event {
+        ModelAnswered { request: u64, kept: Kept },
+    }
+    #[derive(Deserialize)]
+    struct Kept {
+        request: Map<String, Value>,
+    }
+
+    let log = record.join("log.jsonl");
+    let mut reader = BufReader::new(File::open(&log).context(log.display())?);
+    let mut line = Vec::new();
+    while let Some(bytes) = next_line(&mut reader, &mut line).context(log.display())? {
+        if let Ok(Entry {
+            event: Event::ModelAnswered { request, kept },
+        }) = serde_json::from_slice(bytes)
+            && request == number
+        {
+            return Ok(kept.request);
+        }
+    }
+    Err(format!("the run log names no kept model request {number}"))
 }
 
 /// The lines of the log in `dir` within `bytes`, each without its newline and with the byte it

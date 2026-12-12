@@ -23,7 +23,7 @@ use stdx::terminal::Text;
 mod agent;
 mod child;
 mod clip;
-pub(crate) mod cost;
+mod cost;
 pub(crate) mod driver;
 mod lines;
 mod model;
@@ -34,7 +34,7 @@ use child::{call_end, call_name, command, lease_end, lease_name, over_budget};
 pub(crate) use child::{called, leased};
 use clip::Clip;
 pub(crate) use clip::clipped;
-pub(crate) use cost::usd;
+use cost::usd;
 pub(crate) use lines::{Layout, Scope, bound, json, lines, time};
 pub(crate) use model::median;
 use model::model;
@@ -499,17 +499,22 @@ pub(crate) fn column_span(span: Duration) -> String {
     }
 }
 
-pub(crate) fn summary(record: &Record) -> Result<Option<String>, String> {
-    let readout = record.progress()?;
-    Ok(summary_of(record, &readout))
+pub(crate) struct Summary {
+    pub(crate) text: Option<String>,
+    pub(crate) cost: Option<cost::Summary>,
+    pub(crate) driver: Option<runtime::DriverUse>,
 }
 
-/// The summary of what `readout` says of `record`'s run, or `None` if it says nothing.
-pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Option<String> {
+pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Summary {
     let Readout { progress, unread } = readout;
     let unread = self::unread(unread);
+    let driver = record.driver_use();
     let Some(progress) = progress else {
-        return unread.map(|unread| format!("run {}: {unread}\n", record.id()));
+        return Summary {
+            text: unread.map(|unread| format!("run {}: {unread}\n", record.id())),
+            cost: None,
+            driver: driver.ok().flatten(),
+        };
     };
     let ran = span(progress.end.unwrap_or(progress.last));
     let mut summary = match runtime::minted(record.id()) {
@@ -520,12 +525,59 @@ pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Option<String> {
         ),
         None => format!("run {} ran {ran}:\n", record.id()),
     };
-    let now = progress.end.unwrap_or(progress.last);
-    let cost = progress.cost();
+    let incomplete = match record.used() {
+        Ok(Some(used)) if used.incomplete_log => {
+            summary.push_str("  the log is incomplete, so usage and cost may be higher\n");
+            true
+        }
+        Err(error) => {
+            let error = Text::line(&error.to_string());
+            let _ = writeln!(summary, "  recorded usage can't be read: {error}");
+            true
+        }
+        Ok(_) => false,
+    };
+    let cost = cost::summary(progress, incomplete);
     // Only a run that has a cost says what its tokens cost.
     let prices = cost.is_some().then_some(&progress.token_prices);
-    agent::summarize(&mut summary, progress, prices);
-    shared_summary(&mut summary, progress);
+    summarize_roles(&mut summary, progress, prices);
+    match record.ir() {
+        Ok(ir) => {
+            for line in ir
+                .iter()
+                .flat_map(|ir| cost::budgets(progress, ir, incomplete))
+            {
+                let _ = writeln!(summary, "  {line}");
+            }
+        }
+        Err(error) => {
+            let error = Text::line(&error.to_string());
+            let _ = writeln!(summary, "  its budgets can't be read: {error}");
+        }
+    }
+    let _ = writeln!(summary, "  sandboxes: {}", sandboxes(progress));
+    driver::summarize(&mut summary, &driver);
+    if let Some(cost) = &cost {
+        let _ = writeln!(summary, "  cost: {}", cost.said);
+    }
+    if let Some(unread) = unread {
+        let _ = writeln!(summary, "  {unread}");
+    }
+    Summary {
+        text: Some(summary),
+        cost,
+        driver: driver.ok().flatten(),
+    }
+}
+
+fn summarize_roles(
+    summary: &mut String,
+    progress: &Progress,
+    prices: Option<&BTreeMap<String, runtime::TokenPrices>>,
+) {
+    let now = progress.end.unwrap_or(progress.last);
+    agent::summarize(summary, progress, prices);
+    shared_summary(summary, progress);
     let calls = (progress.calls.iter()).map(|call| {
         let asked = call.sandbox.asked;
         let mut line = called(call);
@@ -558,26 +610,6 @@ pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Option<String> {
         let model = model(&progress.model, prices);
         let _ = writeln!(summary, "  model: {model}");
     }
-    match record.ir() {
-        Ok(ir) => {
-            for line in ir.iter().flat_map(|ir| cost::budgets(progress, ir)) {
-                let _ = writeln!(summary, "  {line}");
-            }
-        }
-        Err(error) => {
-            let error = Text::line(&error.to_string());
-            let _ = writeln!(summary, "  its budgets can't be read: {error}");
-        }
-    }
-    let _ = writeln!(summary, "  sandboxes: {}", sandboxes(progress));
-    driver::summarize(&mut summary, record);
-    if let Some(cost) = &cost {
-        let _ = writeln!(summary, "  cost: {}", cost::line(cost));
-    }
-    if let Some(unread) = unread {
-        let _ = writeln!(summary, "  {unread}");
-    }
-    Some(summary)
 }
 
 fn shared_summary(summary: &mut String, progress: &Progress) {

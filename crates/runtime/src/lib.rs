@@ -191,12 +191,12 @@ impl<'r, H: Host> Run<'r, H> {
         started: impl FnOnce() -> Result<(), String>,
         used: impl FnOnce() -> DriverUse,
     ) -> Result<Outcome, Stopped> {
-        let outcome = self.run_on(sandboxd, (private, dialer), bodies, started);
-        // None if the run never began its log.
-        let (outcome, usage) = match log::progress(&self.dir) {
-            Ok(readout) => (outcome, readout.progress.as_ref().map(log::usage_of)),
-            Err(error) => (failed_also(outcome, Err(error.into())), None),
-        };
+        let log::Report { outcome, usage } = self
+            .run_on(sandboxd, (private, dialer), bodies, started)
+            .unwrap_or_else(|error| log::Report {
+                outcome: Err(error),
+                usage: None,
+            });
         let mut recorded = log::outcome_json(self.placed.workflow(), &outcome);
         if let Some(usage) = usage {
             recorded["usage"] = usage;
@@ -218,7 +218,7 @@ impl<'r, H: Host> Run<'r, H> {
         (private, dialer): (Option<&Listener>, &Dialer),
         bodies: &dyn Bodies,
         started: impl FnOnce() -> Result<(), String>,
-    ) -> Result<Outcome, Stopped> {
+    ) -> Result<log::Report, Stopped> {
         let host = self.host;
         let provided = record::provided(&self.placed, &self.providers, &self.routes, self.prices);
         record::write_json(host, &self.dir, "provider.json", &provided)?;
@@ -278,15 +278,7 @@ impl<'r, H: Host> Run<'r, H> {
         let keyed = runtime.routes_held(&mut outcome);
         let outcome = failed_also(failed_also(outcome, keyed), runtime.sweep());
         let outcome = failed_also(outcome, runtime.settle());
-        let noted = match &outcome {
-            // An interruption is noted as the loop heeds it (`Runtime::drive`).
-            Ok(_) | Err(Stopped::Interrupted(_)) => Ok(()),
-            Err(failed @ Stopped::Failed(_)) => runtime.log.note(&format!("the run {failed}")),
-        };
-        // The log's last records may have led to no act, and so be unsynced: they last before
-        // `outcome.json` says the run has ended, or the run fails.
-        let synced = runtime.log.sync();
-        failed_also(failed_also(outcome, noted), synced)
+        Ok(runtime.log.finish(&self.dir, outcome))
     }
 }
 
@@ -958,6 +950,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let mut failures = Vec::new();
         while let Some(input) = self.held.take().or_else(|| self.inbox.take()) {
             let logged = match input {
+                Input::Logged(_) if self.log.incomplete() => continue,
                 Input::Logged(entry) => self.log.entry(entry),
                 Input::Child(Report::Undeleted(reason)) => Err(reason),
                 Input::Agent(..)

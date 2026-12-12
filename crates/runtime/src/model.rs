@@ -440,17 +440,7 @@ impl<C: Clock> Exchange<C> {
 }
 
 pub(super) fn rebuilt_request(record: &Path, number: u64) -> Result<Vec<u8>, String> {
-    let log = record.join("log.jsonl");
-    let text = fs::read_to_string(&log).context(log.display())?;
-    let kept = text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .map(|line| line["event"].clone())
-        .find(|event| event["kind"] == "model_answered" && event["request"] == number)
-        .map(|event| event["kept"]["request"].clone());
-    let Some(Value::Object(kept)) = kept else {
-        return Err(format!("the run log names no kept model request {number}"));
-    };
+    let kept = crate::log::kept_request(record, number)?;
     let body = rebuilt_body(record, number, &kept)?;
     if let Some(sent) = kept.get("body_sha256") {
         let rebuilt = sha256(&body);

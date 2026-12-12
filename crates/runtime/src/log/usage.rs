@@ -7,8 +7,10 @@
 //! for more than it covers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Duration;
 
+use decision::Outcome;
 use schema::ir::{Api, ApiRoute};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,8 +18,38 @@ use serde_json::{Value, json};
 use super::call::CallOf;
 use super::model_use::{ModelUse, Tokens};
 use super::progress::{Place, Progress, Sandbox};
-use super::{logged, nanos};
-use crate::TokenPrices;
+use super::{Log, logged, nanos};
+use crate::{Host, Stopped, TokenPrices, failed_also};
+
+pub(crate) struct Report {
+    pub(crate) outcome: Result<Outcome, Stopped>,
+    pub(crate) usage: Option<Value>,
+}
+
+impl<H: Host> Log<'_, H> {
+    pub(crate) fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
+        // An interruption is already recorded when the loop observes it.
+        let noted = match &outcome {
+            Err(failed @ Stopped::Failed(_)) if !self.incomplete() => {
+                self.note(&format!("the run {failed}"))
+            }
+            _ => Ok(()),
+        };
+        // Even lines that led to no action must last before publishing the outcome.
+        let outcome = failed_also(failed_also(outcome, noted), self.sync());
+        match super::progress(dir) {
+            Ok(readout) => {
+                let partial = self.incomplete() || !readout.unread.is_empty();
+                let usage = readout.progress.as_ref().map(|p| usage_of(p, partial));
+                Report { outcome, usage }
+            }
+            Err(error) => Report {
+                outcome: failed_also(outcome, Err(error.into())),
+                usage: None,
+            },
+        }
+    }
+}
 
 impl Progress {
     fn each_sandbox(&self) -> impl Iterator<Item = &Sandbox> {
@@ -243,7 +275,7 @@ impl PlaceUse {
 /// some weren't deleted, and `usd_per_hour` and `usd` if its class is priced; `calls`, if a call
 /// made model requests, each with its `job`, `grant`, `model_requests` and `tokens`; and `usd`
 /// with `unpriced_models` and `unreported_responses` ([`Cost`]), unless nothing is priced.
-pub(crate) fn usage_of(progress: &Progress) -> Value {
+fn usage_of(progress: &Progress, incomplete_log: bool) -> Value {
     let sandboxes = progress.sandboxes().into_iter().map(|(place, used)| {
         let mut sandboxes = json!({
             "provider": place.provider,
@@ -285,6 +317,9 @@ pub(crate) fn usage_of(progress: &Progress) -> Value {
             })
         })
         .collect();
+    if incomplete_log {
+        usage["incomplete_log"] = json!(true);
+    }
     if progress.unplaced_sandbox {
         usage["unplaced_sandbox"] = json!(true);
     }
@@ -314,6 +349,8 @@ pub struct Used {
     pub usd: Option<f64>,
     /// Whether `usd` leaves something out, as [`Cost::partial`] says it of a total.
     pub partial: bool,
+    /// The log may end on a whole line even after a write failed.
+    pub incomplete_log: bool,
 }
 
 /// The [`Used`] that a `usage` says, or why it isn't one.
@@ -332,6 +369,8 @@ pub(crate) fn used(usage: &Value) -> Result<Used, String> {
         unreported_responses: u64,
         #[serde(default)]
         unplaced_sandbox: bool,
+        #[serde(default)]
+        incomplete_log: bool,
     }
     #[derive(Deserialize)]
     struct Counted {
@@ -355,6 +394,7 @@ pub(crate) fn used(usage: &Value) -> Result<Used, String> {
         unpriced_models,
         unreported_responses,
         unplaced_sandbox,
+        incomplete_log,
     } = Usage::deserialize(usage).map_err(|error| error.to_string())?;
     let Counted {
         responses,
@@ -376,7 +416,9 @@ pub(crate) fn used(usage: &Value) -> Result<Used, String> {
             reasoning,
         },
         usd,
-        partial: unplaced_sandbox
+        incomplete_log,
+        partial: incomplete_log
+            || unplaced_sandbox
             || !unpriced_models.is_empty()
             || unreported_responses > 0
             || sandboxes.iter().any(|placed| placed.usd_per_hour.is_none()),
