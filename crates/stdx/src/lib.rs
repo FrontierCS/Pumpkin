@@ -5,9 +5,14 @@ use std::sync::LockResult;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fmt, io, panic, thread};
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod env;
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod net;
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod process;
+pub mod reactor;
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod signal;
 pub mod slots;
 pub mod terminal;

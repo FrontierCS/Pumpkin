@@ -821,6 +821,75 @@ fn until_bounds_io_without_mutating_socket() {
     assert_eq!(bounded.write(b"x").unwrap_err().to_string(), "fatal");
 }
 
+#[cfg(target_os = "linux")]
+mod reactor {
+    use std::io;
+    use std::os::fd::AsFd as _;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use stdx::net::Socket as _;
+    use stdx::reactor::{Interest, Poll};
+
+    #[test]
+    fn a_blocked_writer_can_still_receive() -> io::Result<()> {
+        let (writer, peer) = UnixStream::pair()?;
+        let (reader, sender) = UnixStream::pair()?;
+        let mut sent = 0;
+        loop {
+            match writer.try_write(&[0; 4096]) {
+                Ok(0) => panic!("no progress filling the send buffer"),
+                Ok(n) => sent += n,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+        }
+        let mut poll = Poll::epoll()?;
+        poll.add(1, &writer, Interest::Write)?;
+        poll.add(2, &reader, Interest::Read)?;
+        assert_eq!(peer.try_write(b"a")?, 1);
+        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
+        assert_eq!(sender.try_write(b"b")?, 1);
+        assert_eq!(poll.wait(Duration::MAX)?, [2]);
+        assert_eq!(poll.wait(Duration::ZERO)?, [2]);
+        assert_eq!(reader.try_read(&mut [0])?, 1);
+
+        poll.interest(1, Interest::Both)?;
+        assert_eq!(poll.wait(Duration::ZERO)?, [1]);
+        assert_eq!(writer.try_read(&mut [0])?, 1);
+        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
+        while sent > 0 {
+            let read = peer.try_read(&mut [0; 4096])?;
+            assert!(read > 0);
+            sent -= read;
+        }
+        assert_eq!(poll.wait(Duration::ZERO)?, [1]);
+        assert_eq!(writer.try_write(b"c")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reused_descriptor_reports_only_its_new_token() -> io::Result<()> {
+        let (old, sender) = UnixStream::pair()?;
+        let slot = old.as_fd().try_clone_to_owned()?;
+        let mut poll = Poll::epoll()?;
+        poll.add(0, slot, Interest::Read)?;
+        assert_eq!(sender.try_write(b"x")?, 1);
+        assert_eq!(poll.wait(Duration::ZERO)?, [0]);
+        let mut slot = poll.remove(0)?.unwrap();
+
+        let (new, peer) = UnixStream::pair()?;
+        rustix::io::dup2(&new, &mut slot)?;
+        poll.add(u64::MAX, slot, Interest::Read)?;
+        assert_eq!(poll.wait(Duration::ZERO)?, Vec::<u64>::new());
+        drop(peer);
+        assert_eq!(poll.wait(Duration::ZERO)?, [u64::MAX]);
+        assert_eq!(new.try_read(&mut [0])?, 0);
+        assert_eq!(old.try_read(&mut [0])?, 1);
+        Ok(())
+    }
+}
+
 #[test]
 fn try_lock_contends_and_releases_on_interrupt() {
     let dir = scratch();
