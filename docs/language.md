@@ -45,7 +45,7 @@ lib.star:2:5: a `for` statement is not in Pumpkin's Starlark: build the list wit
 
 ## Files and `load`
 
-Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Labels starting with `@pumpkin//`, such as `@pumpkin//harness/codex/codex.star`, resolve from the standard library. Standard library files can load only other standard library files.
+Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.star`. Its directory is the task root. `PUMPKIN.star` may hold only comments. Labels starting with `//` resolve from that root. Pumpkin reserves `@pumpkin//` for the standard library, which currently contains no files. A label with that prefix never resolves to a task file. For harnesses, see [Models](models.md#harnesses).
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
@@ -192,7 +192,7 @@ Only the host makes handles. A body can pass them to other functions but cannot 
 
 ## Bounds
 
-Workflow evaluation reads only `--arg` values and labeled files from the task and the standard library. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
+Workflow evaluation reads only `--arg` values and labeled files from the task. It has no access to the clock, environment, or network, so the same files and arguments produce the same workflow.
 
 Each workflow evaluation and each body call has its own limits.
 

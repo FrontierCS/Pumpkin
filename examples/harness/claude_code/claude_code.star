@@ -52,19 +52,17 @@ def claude_code(
     """An agent role's `image` and `runtime`, for Claude Code on `model` at `effort`.
 
     Claude Code runs once, as `claude --print`, on the prompt it reads on its standard input,
-    with its files readable by the agent's user alone. It takes the arguments every harness takes,
-    and `max_output_tokens`, in the sense `crates/library` gives them, and none of its own.
+    with its files readable by the agent's user alone.
 
     Args:
-      base: as every harness, and must have `bash`, which Claude Code's shell tool runs.
-      model: as every harness; every model Claude Code calls.
-      effort: as every harness; Claude Code's `--effort`: one of `_EFFORTS`.
-      workspace: as every harness.
-      prompt: as every harness; what Claude Code reads on its standard input, not empty.
-      finalize_grace_seconds: as every harness.
-      max_output_tokens: as every harness that takes it; Claude Code's
-        `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, which it lowers to the model's cap, 128,000 for a model
-        it can't resolve (https://code.claude.com/docs/en/env-vars).
+      base: agent image with `bash` for Claude Code's shell tool.
+      model: model name for all Claude Code requests.
+      effort: value from `_EFFORTS` for Claude Code's `--effort`.
+      workspace: absolute working directory that holds the harness's home.
+      prompt: nonempty task description on Claude Code's standard input.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
+      max_output_tokens: positive token limit for each answer, set through
+        `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
 
     Returns:
       A dict of `image`, `base` with Claude Code added; and `runtime`, the agent's runtime that
@@ -102,7 +100,7 @@ def claude_code(
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS=" + str(max_output_tokens),
     ]
     return {
-        "image": image("Dockerfile", context = "@pumpkin//harness/claude_code/layer", contexts = {"base": base}),
+        "image": image("Dockerfile", context = "//harness/claude_code/layer", contexts = {"base": base}),
         "runtime": {"agent": {
             "command": {
                 # `claude`, started directly, which `layer/Dockerfile` makes run on any base.

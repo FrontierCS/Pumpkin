@@ -17,7 +17,7 @@ use super::{Scratch, Step, check, copy_tree, ran};
 const LIBRARY: &str = r##""""A neutral library: `bench_task` writes the workflow of the task in the entry's package,
 `tasks/<id>`, from its own values."""
 
-load("@pumpkin//harness/codex/codex.star", "codex")
+load("//harness/codex/codex.star", "codex")
 
 # The run's choices, each given as `--arg <name>=<value>`, or else its default.
 MODEL = arg("model", str)
@@ -190,6 +190,10 @@ fn write_repository(scratch: &Scratch, dir: &str) {
         "# The root of a repository of tasks, where `//` labels start.\n",
     );
     write("lib/bench.star", LIBRARY);
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/harness/codex"),
+        &scratch.0.join(dir).join("harness/codex"),
+    );
     write("shared/README", "What every image of the tasks copies.\n");
     write("tasks/bench/task.star", &task(8000));
     let agent = format!("FROM {BUSYBOX}\nCOPY shared/ /opt/shared/\nWORKDIR /workspace\n");
@@ -798,7 +802,7 @@ fn roots() {
 }
 
 #[test]
-fn library() {
+fn library_labels_never_read_task_files() {
     let scratch = Scratch::new();
     write_repository(&scratch, "");
     write_repository(&scratch, "images/");
@@ -808,16 +812,17 @@ fn library() {
          mount = {\"m\": \"@pumpkin//harness/two\"},\n    )",
     );
     scratch.write("images/lib/bench.star", &library);
-    let loads = "load(\"@pumpkin//harness/codex.star\", \"codex_agent\")\n";
+    scratch.write(
+        "images/harness/one/Dockerfile",
+        &format!("FROM {BUSYBOX}\n"),
+    );
+    scratch.write("images/harness/two/README", "");
+    let loads = "load(\"@pumpkin//harness/codex/codex.star\", \"codex\")\n";
     scratch.write("tasks/loads/task.star", loads);
-    // The library's `codex`, whose recipe's path a task's recipe that fails the check shares.
-    write_repository(&scratch, "served/");
-    scratch.write("served/harness/codex/layer/Dockerfile", "FROM busybox\n");
     let pumpkin = |entry: &str| Step::from(scratch.pumpkin(&["check", entry, "--arg=model=m"]));
     let steps = [
         pumpkin("tasks/loads/task.star"),
         pumpkin("images/tasks/bench/task.star"),
-        pumpkin("served/tasks/bench/task.star"),
     ];
     check(
         &scratch,
@@ -827,49 +832,23 @@ fn library() {
         &expect![[r#"
             $ pumpkin check tasks/loads/task.star --arg=model=m
             exit status: Some(1)
-            tasks/loads/task.star:1:6: loading `@pumpkin//harness/codex.star`: `@pumpkin//harness/codex.star` names no regular file of the standard library: name one that it holds
-                1 | load("@pumpkin//harness/codex.star", "codex_agent")
-                  |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            tasks/loads/task.star:1:6: loading `@pumpkin//harness/codex/codex.star`: `@pumpkin//harness/codex/codex.star` names no regular file of the standard library: use a `//` label for a regular file in the task
+                1 | load("@pumpkin//harness/codex/codex.star", "codex")
+                  |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
             pumpkin: tasks/loads/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/tasks/loads/task.star
             $ pumpkin check images/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:52:19: `@pumpkin//harness/one` names no directory of the standard library: name one that it holds
+            lib/bench.star:52:19: `@pumpkin//harness/one` names no directory of the standard library: use a `//` label for a directory in the task
                 52 |     agent_image = image(
                    |                   ^^^^^^
                 in `bench_task()`, called at tasks/bench/task.star:5:1
-            lib/bench.star:52:19: `@pumpkin//harness/two` names no directory of the standard library: name one that it holds
+            lib/bench.star:52:19: `@pumpkin//harness/two` names no directory of the standard library: use a `//` label for a directory in the task
                 52 |     agent_image = image(
                    |                   ^^^^^^
                 in `bench_task()`, called at tasks/bench/task.star:5:1
             pumpkin: images/tasks/bench/task.star: the task has 2 problems
-            pumpkin: to check it again: pumpkin check --arg model=m <scratch>/images/tasks/bench/task.star
-            $ pumpkin check served/tasks/bench/task.star --arg=model=m
-            exit status: Some(0)"#]],
-    );
-}
-
-#[test]
-fn library_lints() {
-    // The standard library's files as a task's, below `//`, so that `check` lints
-    // them, as it doesn't the library's own.
-    let scratch = Scratch::new();
-    write_repository(&scratch, "");
-    copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library"),
-        "",
-        &scratch,
-    );
-    scratch.write("lib/bench.star", &LIBRARY.replace("\"@pumpkin//", "\"//"));
-    let pumpkin = scratch.pumpkin(&["check", "tasks/bench/task.star", "--arg=model=m"]);
-    check(
-        &scratch,
-        [Step::from(pumpkin)],
-        false,
-        &[],
-        &expect![[r#"
-            $ pumpkin check tasks/bench/task.star --arg=model=m
-            exit status: Some(0)"#]],
+            pumpkin: to check it again: pumpkin check --arg model=m <scratch>/images/tasks/bench/task.star"#]],
     );
 }
 
@@ -897,7 +876,9 @@ fn examples() {
     for entry in fs::read_dir(examples).unwrap() {
         let entry = entry.unwrap();
         let dest = root.join(entry.file_name());
-        if entry.path().join("task.star").is_file() {
+        if entry.file_name() == "harness" {
+            copy_tree(&entry.path(), &dest);
+        } else if entry.path().join("task.star").is_file() {
             copy_tree(&entry.path(), &dest);
             names.push(format!(
                 "{}/task.star",
@@ -980,21 +961,6 @@ fn readme_start() {
     );
 }
 
-/// Writes each file below `dir` into `scratch`, at its path below `dir` after `below`, with each
-/// `@pumpkin//` label in quotes a `//` one.
-fn copy(dir: &Path, below: &str, scratch: &Scratch) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let path = format!("{below}{}", entry.file_name().to_str().unwrap());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &format!("{path}/"), scratch);
-            continue;
-        }
-        let text = fs::read_to_string(entry.path()).unwrap();
-        scratch.write(&path, &text.replace("\"@pumpkin//", "\"//"));
-    }
-}
-
 /// `lib/verify.star`, which defines a job function's body that a check accepts.
 const VERIFY: &str = r#""""The body of the agent's check calls."""
 
@@ -1049,8 +1015,8 @@ fn bodies() {
         );
         let library = LIBRARY
             .replace(
-                "load(\"@pumpkin//harness/codex/codex.star\", \"codex\")\n",
-                "load(\"@pumpkin//harness/codex/codex.star\", \"codex\")\n\
+                "load(\"//harness/codex/codex.star\", \"codex\")\n",
+                "load(\"//harness/codex/codex.star\", \"codex\")\n\
                  load(\"//lib/verify.star\", \"verify\")\n",
             )
             .replace(

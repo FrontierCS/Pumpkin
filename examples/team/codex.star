@@ -1,7 +1,7 @@
 """Two Codex agents write C++ hypergraph solvers and cross-check a case on the shared board."""
 
-load("@pumpkin//harness/codex/codex.star", "codex")
 load("//budget.star", "budgeted")
+load("//harness/codex/codex.star", "codex")
 load("//team/workflow.star", "PARTICIPANTS", "team")
 
 MODEL = arg("model", str)

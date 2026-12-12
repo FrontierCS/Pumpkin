@@ -25,7 +25,7 @@ text{font:12.5px system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;f
 <rect class="box" x="32" y="52" width="152" height="52" rx="8"/>
 <text class="name mid" x="108" y="74">the entry file</text><text class="note mid" x="108" y="92">its workflow() call</text>
 <rect class="box" x="32" y="116" width="152" height="52" rx="8"/>
-<text class="name mid" x="108" y="138">the files it loads</text><text class="note mid" x="108" y="156">the task's and the library's</text>
+<text class="name mid" x="108" y="138">the files it loads</text><text class="note mid" x="108" y="156">below the task root</text>
 <rect class="box" x="32" y="180" width="152" height="52" rx="8"/>
 <text class="name mid" x="108" y="202">Dockerfiles</text><text class="note mid" x="108" y="220">its images' recipes</text>
 

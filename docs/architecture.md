@@ -42,9 +42,9 @@ A `Placed` workflow assigns each role to a provider and class. Providers supply 
 
 Only the core authorizes ops, so every grant is checked in one place. `ops.rs` lists the checks. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted, so nothing from work runs during the final call.
 
-### `crates/lang`, `crates/library`, `crates/recipe`
+### `crates/lang`, `crates/recipe`
 
-`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `pumpkin` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` and the tests of `library` depend on `lang`, so the runtime, core, and providers never see the language. `recipe` checks Dockerfiles for unpinned fetches. `library` builds the top-level `library/` directory into `pumpkin`. `pumpkin` serves it under `@pumpkin//`, so a task loads the harnesses its build was tested with.
+`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `pumpkin` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` depends on `lang`, so the runtime, core, and providers never see the language. Its loader resolves `//` labels from the task root and `@pumpkin//` labels from a separate, currently empty catalog. `recipe` checks Dockerfiles for unpinned fetches.
 
 ### `crates/gateway`, `crates/carrier`, `crates/tls`, `crates/sandboxd`
 

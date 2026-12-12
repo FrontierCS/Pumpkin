@@ -148,16 +148,15 @@ def codex(
     """An agent role's `image` and `runtime`, for Codex on `model` at `effort`.
 
     Codex runs once, as `codex exec`, on the prompt it reads on its standard input, with its files
-    readable by the agent's user alone. It takes the arguments every harness takes, in the sense
-    `crates/library` gives them, and `tools` and `catalog_entry`, its own.
+    readable by the agent's user alone.
 
     Args:
-      base: as every harness.
-      model: as every harness; Codex's `model`.
-      effort: as every harness; Codex's `model_reasoning_effort`: one of `_EFFORTS`.
-      workspace: as every harness; it holds Codex's temporary directory too.
-      prompt: as every harness; the task on Codex's standard input, following its grant guide.
-      finalize_grace_seconds: as every harness.
+      base: agent image to install Codex on.
+      model: model name for Codex requests.
+      effort: value from `_EFFORTS` for Codex's `model_reasoning_effort`.
+      workspace: absolute working directory for Codex, including its home and temporary files.
+      prompt: task description following the grant guide on Codex's standard input.
+      finalize_grace_seconds: how long the agent may run after a call ends its work.
       tools: how Codex sends the model its tools: one of `_TOOLS`. `functions` needs
         `catalog_entry`.
       catalog_entry: Codex's catalog entry for `model`, a dict of the JSON object that its
@@ -219,7 +218,7 @@ def codex(
         content = json.encode({"models": catalog})
         files = files + [{"path": catalog_path, "mode": "0600", "content": content}]
     return {
-        "image": image("Dockerfile", context = "@pumpkin//harness/codex/layer", contexts = {"base": base}),
+        "image": image("Dockerfile", context = "//harness/codex/layer", contexts = {"base": base}),
         "runtime": {"agent": {
             "command": {
                 # `exec` runs one turn, unattended, on the prompt it reads on its standard input

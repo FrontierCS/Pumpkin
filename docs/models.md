@@ -4,11 +4,15 @@ This page is for task authors whose roles use models, and for operators who conf
 
 ![The harness sends a request to sandboxd. The driver checks the model and budget, records the exchange, and sends the request upstream with the upstream's key.](figures/model-route.svg)
 
+## Harnesses
+
+The task repository owns its harness adapters and version pins. To migrate a task that loads `@pumpkin//harness/…`, copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory. Pi, Qwen Code and ZCode also need `harness/node/`. Change loads and image contexts to start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
+
 ## A route
 
-List the route's entries under the role's `egress.model`. The [Codex harness](../library/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
+List the route's entries under the role's `egress.model`. The [Codex harness](../examples/harness/codex/codex.star) lets its agent use the model that the workflow selects, through the Responses API.
 
-<!-- include: library/harness/codex/codex.star#model-route -->
+<!-- include: examples/harness/codex/codex.star#model-route -->
 
 <!-- prettier-ignore -->
 ```python

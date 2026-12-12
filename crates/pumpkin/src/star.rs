@@ -1,34 +1,24 @@
-//! A task's source, read below its root, and the standard library's, as the language's loader and
-//! the builds read them.
-//!
-//! The root is the nearest directory at or above the entry that holds [`MARKER`], a file of
-//! comments alone, as this `pumpkin` reads nothing else there. Each path that a task names is
-//! looked up below the root with no symbolic link on the way, and each one found is kept, as what
-//! the task reaches. A `@pumpkin//` path is a file or a directory of the standard library, which
-//! this `pumpkin` holds: a build is given one of its directories as files written out
-//! ([`Library`]). Evaluating is `lang`'s and building is `engine`'s: this module gives them the
-//! files, and says each task's problems.
+//! Resolve task paths below the nearest `PUMPKIN.star` without following
+//! symbolic links. Keep the paths a controller needs to reproduce the task.
+//! Only the standard library catalog can supply a `@pumpkin//` source.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, iter};
 
-use engine::{BuildContext, Platform, PreparedBuild};
-use lang::{Args, Declared, Label, Loader, Plan, Problems, Recipe, SourceMap};
+use engine::BuildContext;
+use lang::{Args, Label, Loader, Plan, Problems, Recipe, SourceMap};
 use recipe::Given;
 use schema::ir::Image;
 use schema::workflow::Workflow;
-use tempfile::TempDir;
 
 mod build;
 
 pub(crate) use build::BuildMode;
-use build::PreparedNode;
 
 use crate::bodies::{self, Keeping, Sources};
 use crate::style::Formatter;
-use crate::workspace::Workspace;
 
 /// The file at a task's root, where its `//` labels start.
 pub(crate) const MARKER: &str = "PUMPKIN.star";
@@ -189,14 +179,13 @@ impl Root {
         Ok(path)
     }
 
-    fn bytes(&mut self, below: &str) -> Result<(PathBuf, Vec<u8>), String> {
+    fn bytes(&mut self, below: &str) -> Result<Vec<u8>, String> {
         let path = self.reach(below, Kind::File)?;
-        let bytes = fs::read(&path).map_err(|error| format!("`{below}` can't be read: {error}"))?;
-        Ok((path, bytes))
+        fs::read(&path).map_err(|error| format!("`{below}` can't be read: {error}"))
     }
 
     fn text(&mut self, below: &str) -> Result<String, String> {
-        let (_, bytes) = self.bytes(below)?;
+        let bytes = self.bytes(below)?;
         String::from_utf8(bytes)
             .map_err(|error| format!("`{below}` isn't UTF-8 ({error}): write it in UTF-8"))
     }
@@ -211,21 +200,17 @@ impl Root {
             repository: _,
         } = declared;
         let mut problems = Vec::new();
-        let mut reached = Vec::new();
-        for dir in iter::once(context).chain(mounts.values()) {
-            let found = match dir.root() {
-                lang::Root::Task => self.reach(dir.path(), Kind::Directory).map(|_| ()),
-                lang::Root::Library if library_dir(dir.path()) => Ok(()),
-                lang::Root::Library => Err(not_in_library(dir, Kind::Directory)),
-            };
-            match found {
-                Ok(()) => reached.push(dir),
+        let path = declared.recipe.as_str();
+        let (dir, within) = engine::mounted(mounts, path).unwrap_or((context, path));
+        let mut found = false;
+        for label in iter::once(context).chain(mounts.values()) {
+            match task_directory(label).and_then(|path| self.reach(path, Kind::Directory)) {
+                Ok(_) => found |= label == dir,
                 Err(problem) => problems.push(problem),
             }
         }
-        let (dir, file) = Self::located(declared);
         // A recipe in a directory that wasn't found has that problem already.
-        if reached.contains(&dir) {
+        if found {
             let given = Given {
                 target: target.clone(),
                 args: args.clone(),
@@ -233,155 +218,56 @@ impl Root {
                     .map(|name| ((*name).to_owned(), ()))
                     .collect(),
             };
-            let text = match file.root {
-                lang::Root::Task => self.bytes(&file.path).map(|(_, text)| text),
-                lang::Root::Library => (library_file(&file.path).map(<[u8]>::to_vec))
-                    .ok_or_else(|| not_in_library(&file, Kind::File)),
-            };
-            let checked = text.and_then(|text| recipe::check(&file.to_string(), &text, &given));
+            let path = format!("{}/{within}", dir.path());
+            let checked = self
+                .bytes(&path)
+                .and_then(|text| recipe::check(&path, &text, &given));
             problems.extend(checked.err());
         }
         problems
     }
 
-    fn prepare(
-        &self,
-        declared: &Declared<'_, PreparedNode>,
-        platform: Option<&Platform>,
-    ) -> Result<PreparedNode, String> {
-        let Declared {
-            recipe,
-            ref contexts,
-        } = *declared;
-        let (context, library) = self.build_context(recipe)?;
-        let given = Given {
-            target: recipe.target.clone(),
-            args: recipe.args.clone(),
-            contexts: contexts
-                .iter()
-                .map(|(name, parent)| ((*name).to_owned(), parent.build.tag()))
-                .collect(),
-        };
-        let file = engine::Recipe::File(recipe.recipe.clone());
-        let build = PreparedBuild::prepare(&context, &file, &given, &recipe.repository, platform)?;
-        Ok(PreparedNode { build, library })
-    }
-
-    /// Resolves `recipe`'s context and mounts. Keep the returned `Library` alive until staging
-    /// finishes copying any standard-library files.
-    fn build_context(&self, recipe: &Recipe) -> Result<(BuildContext, Option<Library>), String> {
-        let Recipe {
-            context,
-            recipe: _,
+    fn build_context(&self, recipe: &Recipe) -> Result<BuildContext, String> {
+        let dir = |label: &Label| task_directory(label).map(|path| self.dir.join(path));
+        let mounts = recipe
+            .mounts
+            .iter()
+            .map(|(at, label)| Ok((at.clone(), dir(label)?)))
+            .collect::<Result<_, String>>()?;
+        Ok(BuildContext {
+            dir: Some(dir(&recipe.context)?),
             mounts,
-            target: _,
-            args: _,
-            repository: _,
-        } = recipe;
-        let library: Vec<&str> = (iter::once(context).chain(mounts.values()))
-            .filter(|dir| dir.root() == lang::Root::Library)
-            .map(Label::path)
-            .collect();
-        let library = if library.is_empty() {
-            None
-        } else {
-            Some(Library::write(&library)?)
-        };
-        let dir = |label: &Label| match (label.root(), &library) {
-            (lang::Root::Task, _) => self.dir.join(label.path()),
-            (lang::Root::Library, Some(library)) => library.0.path().join(label.path()),
-            (lang::Root::Library, None) => unreachable!(
-                "`{label}` is a build's directory of the standard library, which is written out \
-                 for any build that has one"
-            ),
-        };
-        let context = BuildContext {
-            dir: Some(dir(context)),
-            mounts: (mounts.iter())
-                .map(|(at, label)| (at.clone(), dir(label)))
-                .collect(),
-        };
-        Ok((context, library))
-    }
-
-    fn located(recipe: &Recipe) -> (&Label, Placed) {
-        let mounted = engine::mounted(&recipe.mounts, recipe.recipe.as_str());
-        let (dir, within) = mounted.unwrap_or((&recipe.context, recipe.recipe.as_str()));
-        let path = match dir.path() {
-            "" => within.to_owned(),
-            path => format!("{path}/{within}"),
-        };
-        let file = Placed {
-            root: dir.root(),
-            path,
-        };
-        (dir, file)
+        })
     }
 }
+
+const STANDARD_LIBRARY: &[(&str, &str)] = &[];
 
 impl Loader for Root {
     fn load(&mut self, label: &Label) -> Result<String, String> {
         match label.root() {
             lang::Root::Task => self.text(label.path()),
-            lang::Root::Library => {
-                let bytes = library_file(label.path());
-                let bytes = bytes.ok_or_else(|| not_in_library(label, Kind::File))?;
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|error| format!("`{label}` isn't UTF-8 ({error})"))
-            }
+            lang::Root::Library => STANDARD_LIBRARY
+                .iter()
+                .find(|(path, _)| *path == label.path())
+                .map(|(_, text)| (*text).to_owned())
+                .ok_or_else(|| not_in_library(label, Kind::File)),
         }
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct Placed {
-    root: lang::Root,
-    path: String,
-}
-
-impl fmt::Display for Placed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.root {
-            lang::Root::Task => self.path.fmt(f),
-            lang::Root::Library => write!(f, "@pumpkin//{}", self.path),
-        }
+fn task_directory(label: &Label) -> Result<&str, String> {
+    match label.root() {
+        lang::Root::Task => Ok(label.path()),
+        lang::Root::Library => Err(not_in_library(label, Kind::Directory)),
     }
 }
 
-fn library_file(path: &str) -> Option<&'static [u8]> {
-    let found = library::FILES.iter().find(|(file, _)| *file == path);
-    found.map(|(_, bytes)| *bytes)
-}
-
-fn library_dir(dir: &str) -> bool {
-    (library::FILES.iter()).any(|(path, _)| below_dir(path, dir))
-}
-
-fn below_dir(path: &str, dir: &str) -> bool {
-    (path.strip_prefix(dir)).is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn not_in_library(place: &impl fmt::Display, kind: Kind) -> String {
+fn not_in_library(label: &Label, kind: Kind) -> String {
     let noun = kind.noun();
-    format!("`{place}` names no {noun} of the standard library: name one that it holds")
-}
-
-/// Files of the standard library written out for a build, and removed when this is dropped.
-struct Library(TempDir);
-
-impl Library {
-    fn write(dirs: &[&str]) -> Result<Self, String> {
-        let dir = Workspace::find()?.scratch("pumpkin-library-")?;
-        let below = |path: &str| (dirs.iter()).any(|dir| below_dir(path, dir));
-        for (path, bytes) in library::FILES.iter().filter(|(path, _)| below(path)) {
-            let file = dir.path().join(path);
-            let written = (file.parent())
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&file, bytes));
-            written.map_err(|error| format!("{} can't be written: {error}", file.display()))?;
-        }
-        Ok(Self(dir))
-    }
+    format!(
+        "`{label}` names no {noun} of the standard library: use a `//` label for a {noun} in the task"
+    )
 }
 
 fn comments_only(text: &str) -> Result<(), String> {
@@ -447,10 +333,6 @@ pub(crate) fn check(
              source_map,
          }| {
             let lint = plan.lint(|label, text| {
-                // The standard library is checked with this `pumpkin`, and no task can change it.
-                if label.root() == lang::Root::Library {
-                    return Ok(Vec::new());
-                }
                 let linted = formatter.lint(text);
                 linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
             })?;
@@ -473,7 +355,7 @@ pub(crate) struct Task<'r> {
 }
 
 pub(crate) struct TaskImages<'r> {
-    root: &'r mut Root,
+    root: &'r Root,
     plan: Plan,
     sources: Sources,
 }
@@ -507,7 +389,7 @@ pub(crate) fn checked<T: Send>(
                 workflow,
                 source_map,
                 images: TaskImages {
-                    root: &mut root,
+                    root: &root,
                     plan,
                     sources,
                 },
