@@ -2556,6 +2556,45 @@ fail(int(X == ""))"#,
             1 | X = "{}-{}".format("ab", "cd")
               |     ^^^^^^^^^^^^^^^^^^^^^^^^^^"#]],
     );
+    // Each tuple element costs 80 bytes and each distinct dict entry costs 160.
+    // A key present in both operands costs just one entry in their union.
+    for (limit, expression) in [
+        (320, "((1,) + (2,))[1] == 2"),
+        (480, "({1: 0} | {1.0: 1})[1] == 1"),
+        (5, r#""{{{}}}é".format("a") == "{a}é""#),
+    ] {
+        let fixture = format!("X = {expression}\nfail(int(X))");
+        let accepted = shown(bytes(limit), &fixture);
+        assert!(accepted.contains("fail: 1"), "{accepted}");
+        let refused = shown(bytes(limit - 1), &fixture);
+        let message = format!("take more than {} bytes", limit - 1);
+        assert!(refused.contains(&message), "{refused}");
+    }
+    // The escaped brace already exceeds the budget before the missing field is read.
+    check_within(
+        bytes(2),
+        r#"X = "ab{{{missing}".format()"#,
+        &expect![[r#"
+        text.star:1:5: this evaluation's strings, lists, tuples and dicts take more than 2 bytes: make smaller values, as with fewer `+` of long ones
+            1 | X = "ab{{{missing}".format()
+              |     ^^^^^^^^^^^^^^^^^^^^^^^^"#]],
+    );
+}
+
+#[test]
+fn a_four_gib_replacement_is_refused() {
+    // The last replacement expands a 64 KiB string to 4 GiB.
+    let fixture = r#"A = "aaaaaaaaaaaaaaaa"
+B = A.replace("a", A)
+X = B.replace("a", B)
+Y = X.replace("a", X)"#;
+    let error = shown(Bounds::WORKFLOW, fixture);
+    assert!(
+        error.contains(
+            "text.star:4:5: this evaluation's strings, lists, tuples and dicts take more than"
+        ),
+        "{error}"
+    );
 }
 
 #[test]

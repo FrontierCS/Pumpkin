@@ -64,6 +64,18 @@ pub(crate) struct Keyword<'c> {
 }
 
 impl<'a> Call<'a> {
+    pub(super) fn fits_repeated(
+        &self,
+        base: usize,
+        count: usize,
+        item_bytes: usize,
+    ) -> Result<(), Fault> {
+        let bytes = count
+            .checked_mul(item_bytes)
+            .and_then(|n| base.checked_add(n));
+        self.budget.fits(bytes, self.at).map(drop)
+    }
+
     /// The call of `positional` and `keyword` arguments, then of the entries of `kwargs`, the
     /// dict that `**` passes, if any, and where the call writes it.
     ///

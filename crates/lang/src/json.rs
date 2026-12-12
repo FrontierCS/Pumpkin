@@ -21,6 +21,7 @@ use crate::builtins::{Call, origin};
 use crate::problem::{Fault, refusal};
 use crate::value::{
     Budget, Dict, Element, Entry, Key, Kind, Nested, Span, Text, Value, escape, float_text,
+    push_text,
 };
 
 /// The compact JSON text of `argument`'s value, whose dicts' keys are in sorted order, so that
@@ -39,10 +40,10 @@ pub(crate) fn encode(argument: &(Span, Value), budget: &Budget) -> Result<String
 
 fn write(text: &mut String, value: &Value, at: Span, budget: &Budget) -> Result<(), Fault> {
     match &value.kind {
-        Kind::None => push(text, "null", at, budget)?,
-        Kind::Bool(true) => push(text, "true", at, budget)?,
-        Kind::Bool(false) => push(text, "false", at, budget)?,
-        Kind::Int(int) => push(text, &format!("{int}"), at, budget)?,
+        Kind::None => push_text(text, "null", at, budget)?,
+        Kind::Bool(true) => push_text(text, "true", at, budget)?,
+        Kind::Bool(false) => push_text(text, "false", at, budget)?,
+        Kind::Int(int) => push_text(text, &format!("{int}"), at, budget)?,
         // A float as starlark-rust's `json.encode` writes it, through `serde_json`, but that NaN
         // and the infinities are refused, as Bazel's and starlark-go's refuse them, not `null`:
         // https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/java/net/starlark/java/lib/json/Json.java#L141-L146
@@ -55,18 +56,18 @@ fn write(text: &mut String, value: &Value, at: Span, budget: &Budget) -> Result<
                 );
                 return Err(origin(Fault::new(at, message), "the value", value));
             };
-            push(text, &format!("{number}"), at, budget)?;
+            push_text(text, &format!("{number}"), at, budget)?;
         }
         Kind::Str(string) => quote(text, string, at, budget)?,
         Kind::List(items) | Kind::Tuple(items) => {
-            push(text, "[", at, budget)?;
+            push_text(text, "[", at, budget)?;
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    push(text, ",", at, budget)?;
+                    push_text(text, ",", at, budget)?;
                 }
                 write(text, item, at, budget)?;
             }
-            push(text, "]", at, budget)?;
+            push_text(text, "]", at, budget)?;
         }
         Kind::Dict(dict) => {
             let mut entries = Vec::with_capacity(dict.len());
@@ -87,16 +88,16 @@ fn write(text: &mut String, value: &Value, at: Span, budget: &Budget) -> Result<
             }
             // A dict's keys are unique, so the sort's stability is moot.
             entries.sort_unstable_by_key(|&(key, _)| key);
-            push(text, "{", at, budget)?;
+            push_text(text, "{", at, budget)?;
             for (index, (key, value)) in entries.into_iter().enumerate() {
                 if index > 0 {
-                    push(text, ",", at, budget)?;
+                    push_text(text, ",", at, budget)?;
                 }
                 quote(text, key, at, budget)?;
-                push(text, ":", at, budget)?;
+                push_text(text, ":", at, budget)?;
                 write(text, value, at, budget)?;
             }
-            push(text, "}", at, budget)?;
+            push_text(text, "}", at, budget)?;
         }
         Kind::Function(_)
         | Kind::Builtin(_)
@@ -114,15 +115,6 @@ fn write(text: &mut String, value: &Value, at: Span, budget: &Budget) -> Result<
     Ok(())
 }
 
-// Values that share their elements can write a text far longer than they take, and the budget
-// counts the text only once it is a value, so each piece is asked of the budget before it is
-// written.
-fn push(text: &mut String, piece: &str, at: Span, budget: &Budget) -> Result<(), Fault> {
-    budget.fits(text.len() + piece.len(), at)?;
-    text.push_str(piece);
-    Ok(())
-}
-
 // As Bazel's `appendQuoted` escapes, and starlark-go's `encode`, which in a string that is not
 // all printable ASCII also escapes `<`, `>`, `&`, U+2028 and U+2029, as Go's `json.Marshal`
 // does; but for U+007F, which Bazel writes raw and starlark-go as `\x7f`, which is no JSON.
@@ -136,8 +128,11 @@ fn quote(text: &mut String, string: &str, at: Span, budget: &Budget) -> Result<(
         '\0'..='\u{1f}' | '\u{7f}' => 6,
         char => char.len_utf8(),
     };
-    let bytes = 2 + string.chars().map(escaped).sum::<usize>();
-    budget.fits(text.len() + bytes, at)?;
+    let bytes = string
+        .chars()
+        .map(escaped)
+        .try_fold(text.len() + 2, usize::checked_add);
+    budget.fits(bytes, at)?;
     text.push('"');
     for char in string.chars() {
         match char {
@@ -259,10 +254,10 @@ impl Decoder<'_> {
     }
 
     fn pend(&mut self, bytes: usize) -> Result<(), Fault> {
-        self.call
+        self.pending_bytes = self
+            .call
             .budget
-            .fits(self.pending_bytes + bytes, self.call.at)?;
-        self.pending_bytes += bytes;
+            .fits(self.pending_bytes.checked_add(bytes), self.call.at)?;
         Ok(())
     }
 

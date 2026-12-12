@@ -25,6 +25,7 @@
 
 mod call;
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
@@ -38,7 +39,7 @@ use crate::problem::{self, Fault, list, refusal};
 use crate::syntax::{Def, Name, is_name};
 use crate::value::{
     Budget, Builtin, Dict, Element, Entry, Key, Kind, Module, Nested, Number, Span, Text, Value,
-    escape, float_of, float_text, truncated,
+    escape, float_of, float_text, push_text, truncated,
 };
 use crate::{json, pumpkin};
 
@@ -384,11 +385,11 @@ pub(crate) fn origin(fault: Fault, what: &str, value: &Value) -> Fault {
 }
 
 // What `str` makes of the argument: a number as its literal, or a string itself.
-fn text(function: &str, argument: &(Span, Value)) -> Result<String, Fault> {
+fn text<'v>(function: &str, argument: &'v (Span, Value)) -> Result<Cow<'v, str>, Fault> {
     match &argument.1.kind {
-        Kind::Int(int) => Ok(format!("{int}")),
-        Kind::Float(float) => Ok(float_text(*float)),
-        Kind::Str(text) => Ok(String::from(&**text)),
+        Kind::Int(int) => Ok(Cow::Owned(format!("{int}"))),
+        Kind::Float(float) => Ok(Cow::Owned(float_text(*float))),
+        Kind::Str(text) => Ok(Cow::Borrowed(text)),
         Kind::None
         | Kind::Bool(_)
         | Kind::List(_)
@@ -771,6 +772,7 @@ fn join(name: &str, separator: &str, _: &(Span, Value), call: &Call<'_>) -> Resu
         | Kind::Hosted(_) => return Err(rejected(name, argument, "a list or a tuple of strings")),
     };
     let mut parts = Vec::with_capacity(items.len());
+    let mut bytes = separator.len().checked_mul(items.len().saturating_sub(1));
     for item in items.iter() {
         let Kind::Str(text) = &item.kind else {
             let message = format!(
@@ -779,10 +781,9 @@ fn join(name: &str, separator: &str, _: &(Span, Value), call: &Call<'_>) -> Resu
             );
             return Err(origin(Fault::new(*at, message), "the element", item));
         };
+        bytes = bytes.and_then(|n| n.checked_add(text.len()));
         parts.push(&**text);
     }
-    let separators = separator.len() * parts.len().saturating_sub(1);
-    let bytes = parts.iter().map(|part| part.len()).sum::<usize>() + separators;
     call.budget.fits(bytes, call.at)?;
     let joined = parts.join(separator);
     Ok(Kind::Str(Text::new(&joined, call.at, call.budget)?))
@@ -807,8 +808,7 @@ fn split(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<K
     }
     let separators = text.matches(separator_text).count();
     let texts = text.len() - separators * separator_text.len();
-    let elements = (separators + 1) * <Value as Element>::BYTES;
-    call.budget.fits(texts + elements, call.at)?;
+    call.fits_repeated(texts, separators + 1, Value::BYTES)?;
     let parts = text.split(separator_text).map(|part| {
         let kind = Kind::Str(Text::new(part, call.at, call.budget)?);
         Ok(Value {
@@ -863,8 +863,8 @@ fn replace(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result
     }
     let new_text = text_of(name, new)?;
     let replaced = text.matches(old_text).count();
-    let bytes = text.len() - replaced * old_text.len() + replaced * new_text.len();
-    call.budget.fits(bytes, call.at)?;
+    let kept = text.len() - replaced * old_text.len();
+    call.fits_repeated(kept, replaced, new_text.len())?;
     let text = text.replace(old_text, new_text);
     Ok(Kind::Str(Text::new(&text, call.at, call.budget)?))
 }
@@ -890,6 +890,7 @@ pub(crate) fn string(what: impl fmt::Display, at: Span, value: &Value) -> Result
 fn format_text(template: &str, receiver: &(Span, Value), call: &Call<'_>) -> Result<String, Fault> {
     let reject = |message: &str| unformatted(receiver, message);
     let mut text = String::new();
+    let mut push = |piece: &str| push_text(&mut text, piece, call.at, call.budget);
     let mut fields = Fields {
         receiver,
         call,
@@ -898,10 +899,10 @@ fn format_text(template: &str, receiver: &(Span, Value), call: &Call<'_>) -> Res
     };
     let mut rest = template;
     while let Some(brace) = rest.find(['{', '}']) {
-        text.push_str(&rest[..brace]);
+        push(&rest[..brace])?;
         let (marks, after) = (&rest[brace..], &rest[brace + 1..]);
         if marks.starts_with("{{") || marks.starts_with("}}") {
-            text.push_str(&marks[..1]);
+            push(&marks[..1])?;
             rest = &after[1..];
             continue;
         }
@@ -916,13 +917,10 @@ fn format_text(template: &str, receiver: &(Span, Value), call: &Call<'_>) -> Res
             return Err(reject(message));
         };
         let argument = fields.argument(&after[..close])?;
-        // The fields may repeat an argument, so the text may outgrow the template's.
-        let field = self::text("format", &argument)?;
-        call.budget.fits(text.len() + field.len(), call.at)?;
-        text.push_str(&field);
+        push(&self::text("format", &argument)?)?;
         rest = &after[close + 1..];
     }
-    text.push_str(rest);
+    push(rest)?;
     Ok(text)
 }
 
