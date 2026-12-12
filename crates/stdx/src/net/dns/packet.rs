@@ -122,7 +122,7 @@ impl Questions {
         if addresses.is_empty() {
             return Err(ErrorKind::NotFound.into());
         }
-        Ok(addresses)
+        Ok(super::interleave(addresses))
     }
 }
 

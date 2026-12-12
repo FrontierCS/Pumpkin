@@ -17,8 +17,15 @@ const V6: Ipv6Addr = Ipv6Addr::LOCALHOST;
 
 #[test]
 fn literals_and_hosts_need_no_nameserver() {
-    let resolver = Resolver::new("::1 alias Models.Example # ignore\n192.0.2.12 alias\n", &[]);
+    let resolver = Resolver::new(
+        "::1 alias Models.Example # ignore\n192.0.2.12 alias localhost\n",
+        &[],
+    );
     for (name, addresses) in [
+        (
+            "LocalHost.",
+            vec![(Ipv4Addr::LOCALHOST, 443).into(), (V6, 443).into()],
+        ),
         ("[::1]", vec![SocketAddr::from((V6, 443))]),
         ("192.0.2.12", vec![SocketAddr::from((V4, 443))]),
         ("alias", vec![(V6, 443).into(), (V4, 443).into()]),
@@ -246,4 +253,27 @@ fn negative_replies_end_the_lookup() {
     *a.rcode_mut() = RCODE::NameError;
     server.send(&a.build_bytes_vec().unwrap()).unwrap();
     assert_eq!(query.advance(NOW).unwrap_err().kind(), ErrorKind::NotFound);
+}
+
+#[test]
+fn a_long_address_list_cannot_hide_the_other_family() {
+    use std::fmt::Write as _;
+    let mut hosts = String::new();
+    for n in 1..=17 {
+        writeln!(hosts, "192.0.2.{n} mixed").unwrap();
+    }
+    hosts.push_str("2001:db8::1 mixed\n2001:db8::2 mixed\n");
+    let resolver = Resolver::new(&hosts, &[]);
+    let Lookup::Ready(addresses) = resolver.start("mixed", 443, NOW, BY).unwrap() else {
+        panic!("a hosts entry must be immediately available")
+    };
+    assert_eq!(addresses.len(), 19);
+    let expected: [SocketAddr; 4] = [
+        "192.0.2.1:443",
+        "[2001:db8::1]:443",
+        "192.0.2.2:443",
+        "[2001:db8::2]:443",
+    ]
+    .map(|s| s.parse().unwrap());
+    assert_eq!(addresses[..4], expected);
 }
