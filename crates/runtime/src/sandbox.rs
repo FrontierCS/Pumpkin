@@ -22,8 +22,8 @@ use decision::{JobId, LeaseId};
 use gateway::{Arrival, Session};
 use placement::{ByProvider, Placed};
 use provider::{
-    Create, Created, ImageRef, Listed, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef,
-    Sweep, Undeleted, UnixTime,
+    Create, Created, ImageRef, Meeting, Provider, Role, RunTag, SandboxId, SandboxdRef, Sweep,
+    Undeleted, UnixTime,
 };
 use schema::ir::{Command, GpuModel, Image, JsonPointer, Name};
 use schema::sandbox::tree::Limits;
@@ -740,8 +740,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             .filter(|made| !made.deleted)
             .map(|made| (made.on.clone(), made.id.clone()))
             .collect();
-        let (_, failed) = sweep(providers, &self.run, &remaining, record);
-        failed.map_or(Ok(()), Err)
+        sweep(providers, &self.run, &remaining, record).result
     }
 }
 
@@ -751,59 +750,73 @@ pub(super) struct Deleted {
     pub(super) id: SandboxId,
 }
 
-/// Deletes the sandboxes of `run` that each of `providers` lists, and those of `also` on it that
-/// it doesn't, then calls `after` with the provider's name, the ids deleted and the result of the
-/// delete, to record it, whichever it was. Nothing is deleted on a provider, nor `after` called,
-/// if there are none.
-///
-/// Returns the ids that each provider whose sweep succeeded listed, by its name, once every
-/// provider is swept, and why each list, delete or `after` that failed did, if one did.
+pub(super) struct SweepReport {
+    /// Only providers whose list, deletes and receipts all succeeded.
+    pub(super) listed: Vec<(Name, Vec<SandboxId>)>,
+    pub(super) ended: Vec<(Name, SandboxId)>,
+    pub(super) result: Result<(), String>,
+}
+
 pub(super) fn sweep<'p>(
     providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
     run: &RunTag,
-    also: &[(Name, SandboxId)],
+    known: &[(Name, SandboxId)],
     after: impl Fn(&Name, &[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
-) -> (Vec<(Name, Vec<SandboxId>)>, Option<String>) {
-    let (mut swept, mut failures) = (Vec::new(), Vec::new());
+) -> SweepReport {
+    let mut listed = Vec::new();
+    let mut ended = Vec::new();
+    let mut failures = Vec::new();
     for (name, provider) in providers {
-        // A sandbox that its provider lists no more may have ended and left what only its delete
-        // removes.
-        let held = also.iter().filter(|(on, _)| on == name);
-        let held: Vec<SandboxId> = held.map(|(_, id)| id.clone()).collect();
-        let recorded = |ids: &[SandboxId], deleted: &_| after(name, ids, deleted);
-        match sweep_one(name, provider, run, &held, recorded) {
-            Ok(ids) => swept.push((name.clone(), ids)),
+        let mut listing = provider
+            .list(run)
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect::<Vec<_>>()
+            })
+            .context(format_args!(
+                "listing the run's sandboxes on provider `{name}` failed"
+            ));
+        // Delete checks ownership independently, even when the provider cannot list.
+        let ids = listing.as_deref().unwrap_or_default();
+        let missing = known
+            .iter()
+            .filter_map(|(on, id)| (on == name && !ids.contains(id)).then_some(id));
+        let deleting: Vec<_> = ids.iter().chain(missing).cloned().collect();
+        if !deleting.is_empty() {
+            let deleted = provider.delete(run, &deleting);
+            // A v1 record with no outstanding IDs can be pruned. Keep the IDs until a list
+            // succeeds, even if that means asking for the same idempotent deletion again.
+            let recorded = if listing.is_ok() {
+                after(name, &deleting, &deleted)
+            } else {
+                Ok(())
+            };
+            let deleted = deleted.context(format_args!(
+                "deleting the sandboxes the run left on provider `{name}` failed"
+            ));
+            listing = super::failed_also(super::failed_also(listing, deleted), recorded);
+        }
+        match listing {
+            Ok(ids) => {
+                let unlisted = deleting.into_iter().skip(ids.len());
+                ended.extend(unlisted.map(|id| (name.clone(), id)));
+                listed.push((name.clone(), ids));
+            }
             Err(error) => failures.push(error),
         }
     }
-    let failed = (!failures.is_empty()).then(|| failures.join("; "));
-    (swept, failed)
-}
-
-fn sweep_one(
-    name: &Name,
-    provider: &dyn Sweep,
-    run: &RunTag,
-    also: &[SandboxId],
-    after: impl FnOnce(&[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
-) -> Result<Vec<SandboxId>, String> {
-    let listed = provider.list(run).context(format_args!(
-        "listing the run's sandboxes on provider `{name}` failed"
-    ))?;
-    let ids: Vec<SandboxId> = (listed.into_iter())
-        .map(|Listed { id, ended: _ }| id)
-        .collect();
-    let unlisted = also.iter().filter(|id| !ids.contains(id)).cloned();
-    let deleting: Vec<SandboxId> = ids.iter().cloned().chain(unlisted).collect();
-    if !deleting.is_empty() {
-        let deleted = provider.delete(run, &deleting);
-        let recorded = after(&deleting, &deleted);
-        let deleted = deleted.context(format_args!(
-            "deleting the sandboxes the run left on provider `{name}` failed"
-        ));
-        super::failed_also(deleted, recorded)?;
+    let result = if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    };
+    SweepReport {
+        listed,
+        ended,
+        result,
     }
-    Ok(ids)
 }
 
 /// Looks at whether a sandbox has ended, at most once per `between` by the run's clock, and keeps
