@@ -2668,18 +2668,24 @@ fn torn_down_past_the_hard_end() {
         its last record came once the hard end had passed"#]].assert_eq(&shown);
 }
 
-// Once it has started, the agent's sleep moves the clock past the hard end. Its model request then
-// comes at the tick's time, so the loop takes it after the tick that abandons the run.
+// Wait for the abandon decision, then hold its sync until the gateway queues the
+// request. Otherwise the driver can close the session before the request arrives.
 #[test]
 fn model_request_after_abandon() {
     let argv = [
         "ops",
         "await_log agent_started",
         "sleep 7",
+        "await_log abandon",
         "model m-large 7",
     ];
+    let slow = SlowSync {
+        record: Synced::Holding("log.jsonl", r#""kind":"abandon""#),
+        queued: 1,
+        at: Duration::from_secs(7),
+    };
     check(
-        &SimHost::new(),
+        &SimHost::new().slow_sync(slow),
         "model-request-after-abandon",
         &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
         &routed(short_workflow(&argv, 2)),
