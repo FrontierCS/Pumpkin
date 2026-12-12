@@ -53,6 +53,31 @@ pub enum Step<'a> {
     Complete,
 }
 
+// An invalid explicit port also yields None. Only a bare host can use the default.
+fn authority(uri: &http::Uri) -> bool {
+    let Some(a) = uri.authority() else {
+        return false;
+    };
+    let host = a.host();
+    if host.is_empty() || a.as_str().contains('@') {
+        return false;
+    }
+    if let Some(literal) = host.strip_prefix('[')
+        && literal
+            .strip_suffix(']')
+            .is_none_or(|ip| ip.parse::<std::net::Ipv6Addr>().is_err())
+    {
+        return false;
+    }
+    match a.as_str().strip_prefix(host) {
+        Some("") => true,
+        Some(suffix) => suffix.strip_prefix(':').is_some_and(|port| {
+            port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+        }),
+        None => false,
+    }
+}
+
 impl Exchange {
     /// Encodes a POST or a bodyless GET to an absolute URL. The exchange owns request framing.
     pub fn new(request: Request<Vec<u8>>) -> io::Result<Self> {
@@ -64,10 +89,7 @@ impl Exchange {
         };
         if parts.version != Version::HTTP_11
             || !matches!(parts.uri.scheme_str(), Some("http" | "https"))
-            || parts
-                .uri
-                .authority()
-                .is_none_or(|a| a.as_str().contains('@'))
+            || !authority(&parts.uri)
         {
             return Err(ErrorKind::InvalidInput.into());
         }

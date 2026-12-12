@@ -23,6 +23,17 @@ fn redirects_resolve_paths_without_rewriting_queries() {
     ] {
         assert_eq!(redirect(&base, location).unwrap(), expected);
     }
+    for target in [
+        "https://cdn.test:65536/file",
+        "https://cdn.test:+443/",
+        "https://[::1]x:443/",
+    ] {
+        assert!(redirect(&base, target).is_err());
+    }
+    assert_eq!(
+        redirect(&base, "//[::1]/file").unwrap(),
+        "https://[::1]/file"
+    );
     assert!(redirect(&base, "//user@cdn.test/path").is_err());
 }
 
