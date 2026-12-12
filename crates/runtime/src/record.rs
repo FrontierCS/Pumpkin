@@ -987,15 +987,9 @@ pub(super) fn provided(
     });
     // Names alone: the upstream's URL and key are the deployment's, and stay out of the record.
     let entry = |serving: &Serving| {
-        let Serving {
-            name,
-            api,
-            url: _,
-            key: _,
-            models,
-            headers: _,
-        } = serving;
-        let models = (models.iter())
+        let models = serving
+            .models
+            .iter()
             .map(|(model, upstream_name)| {
                 let mut served = json!({ "upstream_name": upstream_name });
                 if let Some(price) = prices.get(model) {
@@ -1004,7 +998,11 @@ pub(super) fn provided(
                 (model.to_string(), served)
             })
             .collect::<Map<_, _>>();
-        json!({ "api": api, "upstream": name, "models": models })
+        let mut entry = json!({ "api": serving.api, "upstream": serving.name, "models": models });
+        if serving.read_idle != route::ReadIdle::default() {
+            entry["idle_read_timeout_seconds"] = json!(serving.read_idle);
+        }
+        entry
     };
     let served = workflow.roles().filter_map(|(role, sandbox)| {
         let servings = routes.get(role);

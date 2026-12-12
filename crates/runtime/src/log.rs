@@ -211,6 +211,7 @@ impl<'h, H: Host> Log<'h, H> {
                 json!({ "kind": "forwarded" }),
             ),
             Answer::Cut {
+                reason,
                 model,
                 stream,
                 status,
@@ -222,7 +223,7 @@ impl<'h, H: Host> Log<'h, H> {
                 Some(*status),
                 request_id,
                 (usage, failed),
-                json!({ "kind": "cut" }),
+                json!({ "kind": "cut", "reason": reason }),
             ),
             Answer::Barred {
                 bar,
@@ -243,6 +244,7 @@ impl<'h, H: Host> Log<'h, H> {
                 (None, None, &None, (&None, &None), barred)
             }
             Answer::Refused {
+                cut,
                 model,
                 stream,
                 upstream_status,
@@ -250,7 +252,11 @@ impl<'h, H: Host> Log<'h, H> {
                 status,
                 message,
             } => {
-                let refused = json!({ "kind": "refused", "status": status, "message": message });
+                let mut refused =
+                    json!({ "kind": "refused", "status": status, "message": message });
+                if let Some(cut) = cut {
+                    refused["cut"] = json!(cut);
+                }
                 let asked = Some((model, stream));
                 (asked, *upstream_status, request_id, (&None, &None), refused)
             }

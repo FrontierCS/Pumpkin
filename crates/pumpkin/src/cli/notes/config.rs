@@ -259,6 +259,12 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
                 keys: &[],
             },
             Row {
+                literal: "idle_read_timeout_seconds",
+                about: "How long a read from the upstream may wait, in seconds. Defaults to 300. \
+                        The request deadline still applies.",
+                keys: &[],
+            },
+            Row {
                 literal: "models",
                 about: "The models it serves. Each has the `name` that a route allows and the \
                         `upstream_name` that the upstream takes for it. `usd_per_mtok` is \

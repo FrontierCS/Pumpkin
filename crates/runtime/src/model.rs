@@ -94,6 +94,7 @@ fn route(
             api: *api,
             url: serving.url.clone(),
             key: serving.key.clone(),
+            read_idle: serving.read_idle,
             models: taken.collect::<Result<_, String>>()?,
             headers: Headers {
                 request: request_headers.clone(),
@@ -111,7 +112,7 @@ impl Served {
             let route = Route::new(serving.api, serving.models.clone(), &serving.headers);
             (
                 route,
-                Upstream::new(serving.api, &serving.url, &serving.key),
+                Upstream::new(serving.api, &serving.url, &serving.key, serving.read_idle),
             )
         });
         let names = (servings.iter()).map(|serving| (serving.name.clone(), serving.api));
@@ -222,7 +223,7 @@ fn failure(answer: &Answer) -> Option<String> {
             0..=299 | 400 | 405..=407 | 409..=428 | 430..=499 => None,
             300..=399 | 401..=404 | 408 | 429 | 500..=u16::MAX => Some(status.to_string()),
         },
-        Answer::Cut { status, .. } => Some(format!("{status}, cut short")),
+        Answer::Cut { status, reason, .. } => Some(format!("{status}, cut short: {reason}")),
         Answer::Barred { .. } => None,
         Answer::Abandoned { .. } => {
             unreachable!(

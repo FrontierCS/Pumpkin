@@ -19,7 +19,8 @@ use std::{fs, thread};
 use expect_test::{Expect, expect};
 use gateway::{Arrival, IncomingModelRequest, Session};
 use route::{
-    Admission, Apart, Headers, Keep, Key, MAX_DROPPED_HEADERS, Route, Upstream, UpstreamUrl,
+    Admission, Apart, Headers, Keep, Key, MAX_DROPPED_HEADERS, ReadIdle, Route, Upstream,
+    UpstreamUrl,
 };
 use schema::frame;
 use schema::ir::{Api, HeaderName, ModelName};
@@ -115,6 +116,15 @@ fn check(cases: &[(&str, Request)], expect: &Expect) {
     check_apis(&entries, cases, expect);
 }
 
+fn upstream_path(api: Api) -> &'static str {
+    match api {
+        Api::Responses => "responses",
+        Api::Chat => "chat/completions",
+        Api::Messages => "messages",
+        Api::GenerateContent => "models",
+    }
+}
+
 /// Sends each case's request over a session, as a sandbox, through a route with an entry for each
 /// of `entries`, an API and the models it allows. As the session's owner, it checks against
 /// `expect` what the stand-in model provider received of each that the route admitted, or the
@@ -135,18 +145,14 @@ fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Ex
             let _ = receipts.send((line, headers, body));
         }
     });
-    let key = dir.join("key");
-    fs::write(&key, "sk-test-0123\n").unwrap();
+    let key_path = dir.join("key");
+    fs::write(&key_path, "sk-test-0123\n").unwrap();
+    let key = Key::read(&key_path).unwrap();
     let entry = |&(api, allowed): &(Api, &[&str])| {
-        let path = match api {
-            Api::Responses => "responses",
-            Api::Chat => "chat/completions",
-            Api::Messages => "messages",
-            Api::GenerateContent => "models",
-        };
+        let path = upstream_path(api);
         let url = UpstreamUrl::try_from(format!("http://{address}/v1/{path}")).unwrap();
         let route = Route::new(api, models(allowed), &listed(api));
-        (route, Upstream::new(api, &url, &Key::read(&key).unwrap()))
+        (route, Upstream::new(api, &url, &key, ReadIdle::default()))
     };
     let entries: Vec<(Route, Upstream)> = entries.iter().map(entry).collect();
     let (carried, connection) = test_support::carried_pair();

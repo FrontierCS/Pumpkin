@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::{fmt, fs};
 
-use gateway::{IncomingModelRequest, ModelRequest, ModelResponse};
+use gateway::IncomingModelRequest;
 use schema::frame;
 use schema::ir::{Api, ModelBudget, ModelName, Name};
 use serde_json::{Map, Value};
@@ -16,13 +16,18 @@ use stdx::time::{self, Clock};
 use ureq::http::header::{AUTHORIZATION, CONTENT_ENCODING};
 use ureq::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
+mod read;
+mod response;
+pub use read::{Cut, ReadIdle, ReadWait};
+pub use response::{BodyEnd, BodyStep, ResponseBody};
+
 use super::Keep;
 use super::closure::{Closed, Headers, Refusal, Route, Status, parsed, refusal};
-use super::usage::{Failure, Scan, Usage};
+use super::usage::{Failure, Usage};
 
 /// How long the upstream may take to resolve the provider's host name.
-// Resolving the name and connecting to it (`CONNECT_TIMEOUT`) are the waits that `IDLE_TIMEOUT`
-// doesn't bound, and the harness waits for a response's head without a bound of its own. A lookup
+// Resolving the name and connecting to it (`CONNECT_TIMEOUT`) are the waits that the read limit
+// does not bound, and the harness waits for a response's head without a bound of its own. A lookup
 // or a connection this slow has failed: its client hears so, and may try again, rather than wait
 // for whatever bound the host's resolver or kernel sets.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,16 +36,7 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// handshake included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long the upstream may keep the gateway waiting on any one read or write, for its
-/// response's head and within its body.
-// Within the body, the harness gives up on a stream that stays silent this long, and asks again,
-// so a live provider never keeps it waiting longer; waiting on past it, a request would hold one
-// of its sandbox's places in flight (`MAX_MODEL_REQUESTS_IN_FLIGHT`) for a client that has gone.
-// Before the head, the harness waits without a bound of its own, so this bound and the deadline end
-// that wait: the harness asks for a stream, whose head the provider sends before any of the
-// model's output, so a head this late is a stall as well. A provider that takes none of the
-// request for as long has stalled too. A long response that keeps coming is never cut by it.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How much of a 400's body the upstream reads before its client hears the head, of an API whose
 /// 400 may refuse the key.
@@ -69,6 +65,7 @@ pub struct Key(HeaderValue);
 pub struct Upstream {
     url: Uri,
     authorization: (HeaderName, HeaderValue),
+    read_idle: ReadIdle,
     // One for the upstream's every exchange, so that `shutdown` ends them all at once.
     agent: ureq::Agent,
     // Set before `shutdown` ends the exchanges in flight, so that one it ends before the head is
@@ -104,6 +101,7 @@ pub enum Answer {
     /// With the upstream's response, which had `status`, from `model`, as the route allows it,
     /// cut short: it broke off, was given up on, or the session stopped taking it.
     Cut {
+        reason: Cut,
         model: ModelName,
         stream: bool,
         status: u16,
@@ -121,6 +119,7 @@ pub enum Answer {
     /// With a refusal of the route's own, with `status` and `message`, in place of the
     /// upstream's response for `model` with the status `upstream_status`, if one came.
     Refused {
+        cut: Option<Cut>,
         model: ModelName,
         stream: bool,
         upstream_status: Option<u16>,
@@ -152,6 +151,7 @@ pub struct Serving {
     /// The upstream's endpoint for `api`.
     pub url: UpstreamUrl,
     pub key: Key,
+    pub read_idle: ReadIdle,
     /// The name that the upstream takes for each model it serves, by the name that a route
     /// allows.
     pub models: BTreeMap<ModelName, ModelName>,
@@ -167,6 +167,7 @@ impl fmt::Debug for Serving {
             api,
             url,
             key: _,
+            read_idle,
             models,
             headers,
         } = self;
@@ -174,6 +175,7 @@ impl fmt::Debug for Serving {
             .field("name", name)
             .field("api", api))
         .field("url", url)
+        .field("read_idle", read_idle)
         .field("models", models)
         .field("headers", headers)
         .finish_non_exhaustive()
@@ -253,8 +255,8 @@ impl Key {
 impl Upstream {
     /// The endpoint of `api` at `url`, which takes `key` in the header that `api` names, with
     /// connections of its own.
-    pub fn new(api: Api, url: &UpstreamUrl, key: &Key) -> Self {
-        let agent = ureq::Agent::config_builder()
+    pub fn new(api: Api, url: &UpstreamUrl, key: &Key, read_idle: ReadIdle) -> Self {
+        let config = ureq::Agent::config_builder()
             // The provider's own errors reach the client as the provider gave them.
             .http_status_as_error(false)
             // The route reaches one endpoint: a redirect reaches the client as it is.
@@ -268,10 +270,10 @@ impl Upstream {
             .accept_encoding("identity")
             .timeout_resolve(Some(RESOLVE_TIMEOUT))
             .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_per_read(Some(IDLE_TIMEOUT))
-            .timeout_per_write(Some(IDLE_TIMEOUT))
-            .build()
-            .into();
+            .timeout_per_read(Some(read_idle.duration()))
+            .timeout_per_write(Some(WRITE_TIMEOUT))
+            .build();
+        let agent = read::agent(config);
         let (UpstreamUrl(url), Key(key)) = (url, key);
         let mut authorization = match api {
             Api::Responses | Api::Chat => {
@@ -294,6 +296,7 @@ impl Upstream {
         Self {
             url: url.clone(),
             authorization,
+            read_idle,
             agent,
             shut_down: OnceLock::new(),
             refused: OnceLock::new(),
@@ -308,7 +311,7 @@ impl Upstream {
     /// the key or the request is refused, and else the response, cut short if it breaks off.
     /// It calls `forwarding` just before it sends the request. Fails if the head is too long for
     /// a frame or the deadline passes.
-    pub(crate) fn forward(
+    fn forward(
         &self,
         closed: &Closed<'_>,
         client: Client<'_, impl Clock>,
@@ -320,7 +323,7 @@ impl Upstream {
         let call = match self.url(closed) {
             Ok(url) => self.agent.post(url).config(),
             Err(refusal) => {
-                let answer = refusal.answered(closed, None, None);
+                let answer = refusal.answered(closed, None, None, None);
                 return refuse(refusal, answer, closed, client, answered);
             }
         };
@@ -343,25 +346,50 @@ impl Upstream {
         let (key_refused, mut body) = key_refusal(self.refuses_key, status, body.into_reader());
         if let Some(refusal) = self.refusal(status, key_refused, &head.headers) {
             let upstream = (status, request_id);
-            return replaced(refusal, upstream, closed, &mut body, client, answered);
+            return replaced(refusal, upstream, closed, &mut body, client, self, answered);
         }
         let headers = returned(&head.headers, closed);
+        let stream = closed.response(status, request_id, self.read_idle, client.by.1);
+        self.relay(client, headers, &mut body, stream, answered)
+    }
+
+    fn relay(
+        &self,
+        client: Client<'_, impl Clock>,
+        headers: Vec<(String, String)>,
+        body: &mut impl Read,
+        mut stream: ResponseBody,
+        answered: impl FnOnce(Answer),
+    ) -> io::Result<()> {
         let Client { request, by, keep } = client;
-        let mut client = match request.respond(status, headers, by) {
+        let lost = || {
+            let cut = Cut::preempted(by.0.now(), by.1, self.was_shut_down());
+            BodyEnd(Some(cut.unwrap_or(Cut::Downstream)))
+        };
+        let mut client = match request.respond(stream.status, headers, by) {
             Ok(client) => client,
             Err(error) => {
-                answered(told(closed, false, (status, request_id), (None, None)));
+                answered(stream.finish(lost()));
                 return Err(error);
             }
         };
-        let mut scan = closed.scan();
-        let relayed = relay(&mut body, &mut client, &mut scan, keep);
-        let whole = matches!(relayed, Relayed::Whole);
-        answered(told(closed, whole, (status, request_id), scan.finish()));
-        match relayed {
-            Relayed::Whole => client.end(),
-            Relayed::BrokeOff => client.cut(),
-            Relayed::Unsent(error) => Err(error),
+        let mut buffer = vec![0; frame::MAX_BODY_BYTES];
+        loop {
+            let result = body.read(&mut buffer).map(|n| &buffer[..n]);
+            match stream.received(|| by.0.now(), || self.was_shut_down(), result, keep) {
+                BodyStep::Wait => {}
+                BodyStep::Deliver(bytes) => {
+                    if let Err(error) = client.send(bytes) {
+                        answered(stream.finish(lost()));
+                        return Err(error);
+                    }
+                }
+                BodyStep::End(end) => {
+                    let cut = end.0.is_some();
+                    answered(stream.finish(end));
+                    return if cut { client.cut() } else { client.end() };
+                }
+            }
         }
     }
 
@@ -374,7 +402,8 @@ impl Upstream {
             (Refusal::ended(), Answer::Abandoned { model, stream })
         } else {
             let refusal = unanswered(error);
-            let answer = refusal.answered(closed, None, None);
+            let cause = Cut::read(error, self.read_idle);
+            let answer = refusal.answered(closed, None, None, Some(cause));
             (refusal, answer)
         }
     }
@@ -410,35 +439,25 @@ impl Upstream {
         }
     }
 
-    fn close<'r>(
-        &self,
-        route: &'r Route,
-        request: &ModelRequest,
-        body: Result<Map<String, Value>, Refusal>,
-    ) -> Result<Closed<'r>, (Bar, Refusal)> {
-        if self.was_shut_down() {
-            Err((Bar::Ended, Refusal::ended()))
-        } else if self.key_was_refused() {
-            Err((Bar::Ended, Refusal::key_refused()))
-        } else {
-            (route.close(request, body)).map_err(|refusal| (Bar::Rules, refusal))
-        }
-    }
-
     fn serve(
         &self,
         route: &Route,
         client: Client<'_, impl Clock>,
-        body: Result<Map<String, Value>, Refusal>,
+        body: Option<Result<Map<String, Value>, Refusal>>,
         admission: Admission<'_>,
         forwarding: impl FnOnce(),
         answered: impl FnOnce(Answer),
     ) {
-        let taken = match admission {
-            Admission::Ended => Err((Bar::Ended, Refusal::ended())),
-            Admission::Open => self.close(route, &client.request.request, body),
-            Admission::Spent { .. } if self.was_shut_down() => Err((Bar::Ended, Refusal::ended())),
-            Admission::Spent { budget } => Err((Bar::Budget, Refusal::spent(budget, route))),
+        let request = &client.request.request;
+        let taken = if self.was_shut_down() {
+            Err((Bar::Ended, Refusal::ended()))
+        } else if matches!(admission, Admission::Open) && self.key_was_refused() {
+            Err((Bar::Ended, Refusal::key_refused()))
+        } else {
+            match body {
+                Some(body) => admission.admit(route, || route.close(request, body)),
+                None => route.prepare(request, admission),
+            }
         };
         let _ = match taken {
             Ok(closed) => self.forward(&closed, client, forwarding, answered),
@@ -504,6 +523,20 @@ pub enum Admission<'b> {
     },
 }
 
+impl Admission<'_> {
+    pub(super) fn admit<T>(
+        self,
+        route: &Route,
+        open: impl FnOnce() -> Result<T, Refusal>,
+    ) -> Result<T, (Bar, Refusal)> {
+        match self {
+            Self::Ended => Err((Bar::Ended, Refusal::ended())),
+            Self::Spent { budget } => Err((Bar::Budget, Refusal::spent(budget, route))),
+            Self::Open => open().map_err(|refusal| (Bar::Rules, refusal)),
+        }
+    }
+}
+
 /// Answers `request` for its sandbox by `by`, a time on `clock`, through an entry of `entries`.
 ///
 /// Each is a route's entry and its upstream. The one whose endpoint the request names takes it,
@@ -549,10 +582,10 @@ pub fn serve<'b, C: Clock>(
         });
         return;
     };
-    let body = parsed(&request.body);
-    let index = if taking().nth(1).is_none() {
-        first
+    let (index, body) = if taking().nth(1).is_none() {
+        (first, None)
     } else {
+        let body = parsed(&request.body);
         let named = entries[first].0.named(request, body.as_ref().ok());
         let allows = |route: &Route| named.is_some_and(|named| route.allows(named).is_some());
         let Some((index, _)) = taking().find(|(_, (route, _))| allows(route)) else {
@@ -572,14 +605,14 @@ pub fn serve<'b, C: Clock>(
             });
             return;
         };
-        index
+        (index, Some(body))
     };
     let (route, upstream) = &entries[index];
     let answered = |answer| answered(Some(index), answer);
     upstream.serve(route, client, body, admission(index), forwarding, answered);
 }
 
-pub(crate) struct Client<'k, C> {
+struct Client<'k, C> {
     request: IncomingModelRequest,
     // The deadline, as a time on the clock.
     by: (&'k C, Duration),
@@ -638,20 +671,33 @@ fn replaced(
     closed: &Closed<'_>,
     body: &mut impl Read,
     client: Client<'_, impl Clock>,
+    upstream: &Upstream,
     answered: impl FnOnce(Answer),
 ) -> io::Result<()> {
     let Client { request, by, keep } = client;
     let mut buffer = vec![0; frame::MAX_BODY_BYTES];
-    let (mut opening, mut cut) = (Vec::new(), false);
-    // A body that breaks off, or is given up on, is kept as far as it came.
-    while let Ok(read @ 1..) = body.read(&mut buffer) {
-        keep.response(&buffer[..read]);
-        let room = MAX_REASON_BYTES - opening.len();
-        opening.extend_from_slice(&buffer[..read.min(room)]);
-        cut |= read > room;
-    }
-    let refusal = refusal(&reason(&opening, cut));
-    answered(refusal.answered(closed, Some(status), request_id));
+    let mut opening = Vec::new();
+    let mut truncated = false;
+    let cut = loop {
+        let read = body.read(&mut buffer);
+        if let Ok(n @ 1..) = read {
+            keep.response(&buffer[..n]);
+            let room = MAX_REASON_BYTES - opening.len();
+            opening.extend_from_slice(&buffer[..n.min(room)]);
+            truncated |= n > room;
+        }
+        if let Some(cut) = Cut::preempted(by.0.now(), by.1, upstream.was_shut_down()) {
+            break Some(cut);
+        }
+        match read {
+            Ok(0) => break None,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => break Some(Cut::read(&error.into(), upstream.read_idle)),
+        }
+    };
+    let refusal = refusal(&reason(&opening, truncated || cut.is_some()));
+    answered(refusal.answered(closed, Some(status), request_id, cut));
     refusal.answer(closed.route().api(), request, by)
 }
 
@@ -730,75 +776,6 @@ struct Broken(Option<io::Error>);
 impl Read for Broken {
     fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
         self.0.take().map_or(Ok(0), Err)
-    }
-}
-
-/// The answer that the upstream's response to `closed` gave, with its `status` and `request_id`
-/// and the usage and failure that it reported: `whole`, or cut short.
-fn told(
-    closed: &Closed<'_>,
-    whole: bool,
-    (status, request_id): (u16, Option<String>),
-    (usage, failed): (Option<Usage>, Option<Failure>),
-) -> Answer {
-    let (model, stream) = (closed.model().clone(), closed.stream());
-    if whole {
-        Answer::Forwarded {
-            model,
-            stream,
-            status,
-            request_id,
-            usage,
-            failed,
-        }
-    } else {
-        Answer::Cut {
-            model,
-            stream,
-            status,
-            request_id,
-            usage,
-            failed,
-        }
-    }
-}
-
-enum Relayed {
-    Whole,
-    /// Until it broke off, or was given up on.
-    BrokeOff,
-    /// Until sending it failed so: the deadline passed, or the session ended.
-    Unsent(io::Error),
-}
-
-/// Streams `body` to `client` as it arrives, showing it to `scan` and giving it to `keep`, and
-/// telling `keep` where its output begins, until it ends, without writing its end, and returns
-/// how it went.
-fn relay(
-    body: &mut impl Read,
-    client: &mut ModelResponse<impl Clock>,
-    scan: &mut Scan,
-    keep: &dyn Keep,
-) -> Relayed {
-    // A read fills at most one frame of the session.
-    let mut buffer = vec![0; frame::MAX_BODY_BYTES];
-    loop {
-        match body.read(&mut buffer) {
-            Ok(0) => return Relayed::Whole,
-            Ok(read) => {
-                let began = scan.feed(&buffer[..read]);
-                keep.response(&buffer[..read]);
-                // After the bytes, so that the first output is timed no earlier than they are.
-                if began {
-                    keep.first_output();
-                }
-                if let Err(error) = client.send(&buffer[..read]) {
-                    return Relayed::Unsent(error);
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return Relayed::BrokeOff,
-        }
     }
 }
 
