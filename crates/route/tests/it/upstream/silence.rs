@@ -19,6 +19,16 @@ fn a_quiet_response_wakes_on_route_shutdown() {
 }
 
 #[test]
+fn shutdown_while_reading_a_refusal() {
+    check(
+        &[case("cancel", Answer::Silent(At::Refusal, Until::Shutdown))],
+        &expect![[
+            r#"cancel: the stand-in got POST /v1/responses HTTP/1.1 [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] with the body as sent; the sandbox heard 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the model provider refused the request, with a 403 (forbidden…): send only requests that it allows","param":null,"type":"invalid_request_error"}}; told: Some(Refused { cut: Some(Cancelled), model: ModelName("m-large"), stream: true, upstream_status: Some(403), request_id: Some("req_1"), status: 400, message: "the model provider refused the request, with a 403 (forbidden…): send only requests that it allows" }); kept: request 552 bytes, response 9 bytes; key refused: false"#
+        ]],
+    );
+}
+
+#[test]
 fn silent_before_headers() {
     check(
         &[case("headers", Answer::Silent(At::Headers, Until::Timeout))],
@@ -63,7 +73,12 @@ fn a_cancelled_stream_keeps_usage_already_read() {
     let mut stream = closed.response(200, None, ReadIdle::default(), HUNG);
     let kept = Kept::default();
     let usage = PARTS[1].as_bytes();
-    let BodyStep::End(end) = stream.received(Duration::ZERO, true, Ok(usage), &kept) else {
+    let BodyStep::End(end) = stream.received(
+        || Duration::ZERO,
+        || !kept.response.borrow().is_empty(),
+        Ok(usage),
+        &kept,
+    ) else {
         panic!("the route delivered data after shutdown");
     };
     assert_eq!(kept.response.into_inner(), usage);
@@ -96,22 +111,29 @@ fn quiet_read_deadlines() {
         let gap = body.waiting(s(4));
         let now = s(arrival);
         let read = gap.check(now).map(|()| b"final".as_slice());
-        let end = match body.received(now, cancelled, read, &kept) {
+        let mut delivered = Vec::new();
+        let end = match body.received(|| now, || cancelled, read, &kept) {
             BodyStep::End(end) => end,
             BodyStep::Deliver(bytes) => {
-                assert_eq!(bytes, b"final");
-                let BodyStep::End(end) = body.received(now, cancelled, Ok(&[]), &kept) else {
+                delivered.extend_from_slice(bytes);
+                let BodyStep::End(end) = body.received(|| now, || cancelled, Ok(&[]), &kept) else {
                     panic!("an empty read should finish the response");
                 };
                 end
             }
             BodyStep::Wait => panic!("read made no progress"),
         };
-        let delivered = kept.response.into_inner();
+        assert_eq!(kept.response.into_inner(), delivered);
         (delivered, body.finish(end))
     };
-    assert_eq!(run(long, 1000, 305, false).0, b"final");
-    assert_eq!(run(default, 1000, 303, false).0, b"final");
+    for (idle, at) in [(long, 305), (default, 303)] {
+        let (bytes, answer) = run(idle, 1000, at, false);
+        assert_eq!(bytes, b"final");
+        assert!(
+            matches!(answer, Told::Forwarded { status: 200, .. }),
+            "{answer:?}"
+        );
+    }
     for (idle, deadline, arrival, cancelled, expected) in [
         (
             default,

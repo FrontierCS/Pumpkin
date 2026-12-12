@@ -69,6 +69,14 @@ pub enum Cut {
 }
 
 impl Cut {
+    pub(super) fn preempted(now: Duration, by: Duration, cancelled: bool) -> Option<Self> {
+        if cancelled {
+            Some(Self::Cancelled)
+        } else {
+            (now >= by).then_some(Self::Deadline)
+        }
+    }
+
     pub(super) fn read(error: &ureq::Error, idle: ReadIdle) -> Self {
         match error {
             ureq::Error::Timeout(ureq::Timeout::PerRead) => Self::IdleRead { seconds: idle.0 },

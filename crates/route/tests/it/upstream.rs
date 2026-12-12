@@ -345,15 +345,22 @@ fn serve_case(
 ) -> Vec<(Option<Told>, String)> {
     let by = hung();
     let incoming = next_model_request(arrivals);
-    let first = if matches!(case.answer, Some(Answer::Silent(_, Until::Shutdown))) {
+    let first = if case.answer == Some(Answer::Silent(At::Refusal, Until::Shutdown)) {
+        let kept = Kept {
+            shutdown: Some(&entry.1),
+            ..Kept::default()
+        };
+        serve_one(entry, incoming, Admission::Open, by, &kept)
+    } else if matches!(case.answer, Some(Answer::Silent(_, Until::Shutdown))) {
         thread::scope(|scope| {
-            let served = scope.spawn(move || serve_one(entry, incoming, Admission::Open, by));
+            let served = scope
+                .spawn(move || serve_one(entry, incoming, Admission::Open, by, &Kept::default()));
             held.recv_timeout(HUNG).unwrap();
             entry.1.shutdown();
             served.join().unwrap()
         })
     } else {
-        serve_one(entry, incoming, Admission::Open, by)
+        serve_one(entry, incoming, Admission::Open, by, &Kept::default())
     };
     if let Some(Answer::Silent(at, until)) = case.answer {
         let cut = match until {
@@ -374,7 +381,7 @@ fn serve_case(
     let mut served = vec![first];
     if let Some(admission) = case.then {
         let incoming = next_model_request(arrivals);
-        served.push(serve_one(entry, incoming, admission, by));
+        served.push(serve_one(entry, incoming, admission, by, &Kept::default()));
     }
     served
 }
@@ -384,8 +391,8 @@ fn serve_one(
     incoming: IncomingModelRequest,
     admission: Admission<'_>,
     by: Duration,
+    kept: &Kept<'_>,
 ) -> (Option<Told>, String) {
-    let kept = Kept::default();
     let mut told = None;
     let answered = |_, answer| told = Some((answer, kept.sizes()));
     route::serve(
@@ -393,7 +400,7 @@ fn serve_one(
         incoming,
         |_| admission,
         (&Machine, by),
-        &kept,
+        kept,
         || {},
         answered,
     );
@@ -402,14 +409,15 @@ fn serve_one(
 }
 
 #[derive(Default)]
-struct Kept {
+struct Kept<'a> {
+    shutdown: Option<&'a Upstream>,
     dropped_headers: Cell<bool>,
     request: RefCell<Vec<u8>>,
     response: RefCell<Vec<u8>>,
     first_output: Cell<Option<usize>>,
 }
 
-impl Kept {
+impl Kept<'_> {
     fn sizes(&self) -> String {
         let (request, response) = (self.request.borrow().len(), self.response.borrow().len());
         let mut sizes = format!("request {request} bytes, response {response} bytes");
@@ -420,7 +428,7 @@ impl Kept {
     }
 }
 
-impl Keep for Kept {
+impl Keep for Kept<'_> {
     fn dropped_headers(&self, _: &[String]) {
         assert!(self.request.borrow().is_empty(), "told after the request");
         assert!(!self.dropped_headers.replace(true), "told twice");
@@ -432,6 +440,9 @@ impl Keep for Kept {
 
     fn response(&self, bytes: &[u8]) {
         self.response.borrow_mut().extend_from_slice(bytes);
+        if let Some(upstream) = self.shutdown {
+            upstream.shutdown();
+        }
     }
 
     fn first_output(&self) {
@@ -593,7 +604,7 @@ fn serve(
                         heard_part.recv_timeout(HUNG).unwrap();
                     }
                 }
-                if until == Until::Shutdown {
+                if until == Until::Shutdown && at != At::Refusal {
                     holds.send(()).unwrap();
                 }
                 let _ = io::copy(&mut connection, &mut io::sink());

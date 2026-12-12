@@ -346,15 +346,7 @@ impl Upstream {
         let (key_refused, mut body) = key_refusal(self.refuses_key, status, body.into_reader());
         if let Some(refusal) = self.refusal(status, key_refused, &head.headers) {
             let upstream = (status, request_id);
-            return replaced(
-                refusal,
-                upstream,
-                closed,
-                &mut body,
-                client,
-                self.read_idle,
-                answered,
-            );
+            return replaced(refusal, upstream, closed, &mut body, client, self, answered);
         }
         let headers = returned(&head.headers, closed);
         let stream = closed.response(status, request_id, self.read_idle, client.by.1);
@@ -370,28 +362,25 @@ impl Upstream {
         answered: impl FnOnce(Answer),
     ) -> io::Result<()> {
         let Client { request, by, keep } = client;
-        let lost = |stream: &ResponseBody| {
-            stream
-                .preempted(by.0.now(), self.was_shut_down())
-                .unwrap_or(BodyEnd(Some(Cut::Downstream)))
+        let lost = || {
+            let cut = Cut::preempted(by.0.now(), by.1, self.was_shut_down());
+            BodyEnd(Some(cut.unwrap_or(Cut::Downstream)))
         };
         let mut client = match request.respond(stream.status, headers, by) {
             Ok(client) => client,
             Err(error) => {
-                let end = lost(&stream);
-                answered(stream.finish(end));
+                answered(stream.finish(lost()));
                 return Err(error);
             }
         };
         let mut buffer = vec![0; frame::MAX_BODY_BYTES];
         loop {
             let result = body.read(&mut buffer).map(|n| &buffer[..n]);
-            match stream.received(by.0.now(), self.was_shut_down(), result, keep) {
+            match stream.received(|| by.0.now(), || self.was_shut_down(), result, keep) {
                 BodyStep::Wait => {}
                 BodyStep::Deliver(bytes) => {
                     if let Err(error) = client.send(bytes) {
-                        let end = lost(&stream);
-                        answered(stream.finish(end));
+                        answered(stream.finish(lost()));
                         return Err(error);
                     }
                 }
@@ -682,7 +671,7 @@ fn replaced(
     closed: &Closed<'_>,
     body: &mut impl Read,
     client: Client<'_, impl Clock>,
-    idle: ReadIdle,
+    upstream: &Upstream,
     answered: impl FnOnce(Answer),
 ) -> io::Result<()> {
     let Client { request, by, keep } = client;
@@ -690,16 +679,21 @@ fn replaced(
     let mut opening = Vec::new();
     let mut truncated = false;
     let cut = loop {
-        match body.read(&mut buffer) {
+        let read = body.read(&mut buffer);
+        if let Ok(n @ 1..) = read {
+            keep.response(&buffer[..n]);
+            let room = MAX_REASON_BYTES - opening.len();
+            opening.extend_from_slice(&buffer[..n.min(room)]);
+            truncated |= n > room;
+        }
+        if let Some(cut) = Cut::preempted(by.0.now(), by.1, upstream.was_shut_down()) {
+            break Some(cut);
+        }
+        match read {
             Ok(0) => break None,
-            Ok(read) => {
-                keep.response(&buffer[..read]);
-                let room = MAX_REASON_BYTES - opening.len();
-                opening.extend_from_slice(&buffer[..read.min(room)]);
-                truncated |= read > room;
-            }
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => break Some(Cut::read(&error.into(), idle)),
+            Err(error) => break Some(Cut::read(&error.into(), upstream.read_idle)),
         }
     };
     let refusal = refusal(&reason(&opening, truncated || cut.is_some()));

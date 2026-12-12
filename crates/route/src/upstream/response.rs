@@ -58,21 +58,11 @@ impl ResponseBody {
         )
     }
 
-    pub(super) fn preempted(&self, now: Duration, cancelled: bool) -> Option<BodyEnd> {
-        if cancelled {
-            Some(BodyEnd(Some(Cut::Cancelled)))
-        } else if now >= self.by {
-            Some(BodyEnd(Some(Cut::Deadline)))
-        } else {
-            None
-        }
-    }
-
     /// Accepts decoded HTTP body bytes. An empty slice is the end of the HTTP body.
     pub fn received<'b>(
         &mut self,
-        now: Duration,
-        cancelled: bool,
+        now: impl FnOnce() -> Duration,
+        cancelled: impl FnOnce() -> bool,
         read: io::Result<&'b [u8]>,
         keep: &dyn Keep,
     ) -> BodyStep<'b> {
@@ -86,8 +76,8 @@ impl ResponseBody {
                 keep.first_output();
             }
         }
-        if let Some(end) = self.preempted(now, cancelled) {
-            return BodyStep::End(end);
+        if let Some(cut) = Cut::preempted(now(), self.by, cancelled()) {
+            return BodyStep::End(BodyEnd(Some(cut)));
         }
         match read {
             Ok([]) => BodyStep::End(BodyEnd(None)),
