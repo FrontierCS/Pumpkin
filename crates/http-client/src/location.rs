@@ -27,11 +27,7 @@ pub fn redirect(base: &Uri, location: &str) -> io::Result<Uri> {
         format!("{scheme}://{host}{prefix}{location}")
     };
     let uri: Uri = absolute.parse().map_err(|_| ErrorKind::InvalidData)?;
-    if uri.scheme().is_none()
-        || uri
-            .authority()
-            .is_none_or(|a| a.host().is_empty() || a.as_str().contains('@'))
-    {
+    if uri.scheme().is_none() || !crate::authority(&uri) {
         return Err(ErrorKind::InvalidData.into());
     }
     let path = uri.path();
