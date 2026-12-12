@@ -1720,3 +1720,143 @@ fn caller_arguments() {
             `--arg mode` is given, and `submit` takes no such argument: give only those that `ops` lists"#]],
     );
 }
+
+mod tree {
+    use std::cell::{Cell, RefCell};
+    use std::io::{self, ErrorKind, Write};
+
+    use schema::ir::Mode;
+    use schema::sandbox::tree::{Destination, Limits, Modes, Receiver};
+    use schema::sandbox::{Entry, RelativePath};
+
+    #[derive(Default)]
+    struct Sink {
+        entries: RefCell<Vec<(RelativePath, Mode, Modes)>>,
+        bytes: RefCell<Vec<u8>>,
+        fail_at: Cell<Option<usize>>,
+    }
+
+    impl<'a> Destination for &'a Sink {
+        type File = &'a Sink;
+
+        fn directory(&mut self, path: &RelativePath, mode: Mode, policy: Modes) -> io::Result<()> {
+            self.entries.borrow_mut().push((path.clone(), mode, policy));
+            Ok(())
+        }
+
+        fn file(
+            &mut self,
+            path: &RelativePath,
+            mode: Mode,
+            policy: Modes,
+        ) -> io::Result<Self::File> {
+            self.entries.borrow_mut().push((path.clone(), mode, policy));
+            Ok(*self)
+        }
+    }
+
+    impl Write for &Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut bytes = self.bytes.borrow_mut();
+            if self.fail_at.get() == Some(bytes.len()) {
+                self.fail_at.set(None);
+                return Err(ErrorKind::StorageFull.into());
+            }
+            bytes.extend(buf.first());
+            Ok(buf.len().min(1))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn file(size: u64) -> Entry {
+        Entry::File {
+            path: RelativePath::from_static("result"),
+            size,
+            mode: Mode::new(0o440),
+        }
+    }
+
+    #[test]
+    fn receives_short_writes_and_preserves_modes() {
+        let sink = Sink::default();
+        let mut tree = Receiver::new(
+            &sink,
+            Limits {
+                entries: 2,
+                bytes: 3,
+            },
+            Modes::Exact,
+        );
+        tree.entry(&file(3)).unwrap();
+        tree.data(b"ab").unwrap();
+        tree.data(b"c").unwrap();
+        let path = RelativePath::from_static("logs");
+        tree.entry(&Entry::Dir {
+            path: path.clone(),
+            mode: Mode::new(0o050),
+        })
+        .unwrap();
+        tree.finish().unwrap();
+        assert_eq!(*sink.bytes.borrow(), b"abc");
+        assert_eq!(
+            *sink.entries.borrow(),
+            [
+                (
+                    RelativePath::from_static("result"),
+                    Mode::new(0o440),
+                    Modes::Exact
+                ),
+                (path, Mode::new(0o750), Modes::Exact),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_partial_write_error_ends_the_transfer() {
+        let sink = Sink::default();
+        sink.fail_at.set(Some(1));
+        let mut tree = Receiver::new(&sink, Limits::NONE, Modes::Umasked);
+        tree.entry(&file(3)).unwrap();
+        let error = tree.data(b"abc").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+        assert!(error.to_string().contains("result"));
+        assert!(tree.data(b"abc").is_err());
+        assert!(tree.entry(&file(0)).is_err());
+        assert!(tree.finish().is_err());
+        assert_eq!(*sink.bytes.borrow(), b"a");
+        assert_eq!(sink.entries.borrow().len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_frames_before_writing() {
+        let sink = Sink::default();
+        let start = || Receiver::new(&sink, Limits::NONE, Modes::Exact);
+        let mut empty = start();
+        empty.entry(&file(0)).unwrap();
+        assert_eq!(empty.data(b"x").unwrap_err().kind(), ErrorKind::InvalidData);
+        assert!(empty.finish().is_err());
+
+        let mut short = start();
+        short.entry(&file(1)).unwrap();
+        assert_eq!(
+            short.entry(&file(0)).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert!(short.data(b"a").is_err());
+        assert!(short.finish().is_err());
+
+        let mut overflow = start();
+        overflow.entry(&file(1)).unwrap();
+        overflow.data(b"a").unwrap();
+        assert_eq!(
+            overflow.entry(&file(u64::MAX)).unwrap_err().kind(),
+            ErrorKind::FileTooLarge
+        );
+        assert!(overflow.finish().is_err());
+        assert_eq!(sink.entries.borrow().len(), 3);
+        assert_eq!(*sink.bytes.borrow(), b"a");
+    }
+}

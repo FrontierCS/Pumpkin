@@ -775,7 +775,7 @@ pub enum ToSandbox {
         dir: AbsolutePath,
         root: Root,
     },
-    /// An entry of the tree being put ([`tree::Writer::entry`]).
+    /// An entry of the tree being put ([`tree::Receiver::entry`]).
     Entry { stream: u32, entry: Entry },
     /// Bytes of the file being put, in the frame's body.
     Data { stream: u32 },
