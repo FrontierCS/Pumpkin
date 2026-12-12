@@ -13,6 +13,7 @@ use engine::{
     Registry, RegistryAddress, RegistryConfig, RegistryTarget, RegistryTargets, RepositoryName,
     Started, Tag, finish, sandboxd_tag,
 };
+use http_client::http::Request;
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
 use sha2::{Digest as _, Sha256};
@@ -203,6 +204,16 @@ fn spawn_mock_http(
     (addr, seen, handle)
 }
 
+fn shutdown(addr: &str) {
+    let request = Request::get(format!("http://{addr}/__shutdown"))
+        .body(Vec::new())
+        .unwrap();
+    let timeout = Duration::from_secs(2);
+    let response =
+        http_client::live::send(request, &tls::Client::web_pki(), timeout, timeout).unwrap();
+    assert!(response.status().is_success());
+}
+
 fn spawn_mock_server(
     routes: BTreeMap<String, MockResponse>,
 ) -> (String, RecordedRequests, thread::JoinHandle<()>) {
@@ -367,8 +378,8 @@ fn check_manifest_platform_validates_manifest_index_platform_and_blob_redirect()
         "{absent_err}"
     );
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
-    let _ = ureq::get(&format!("http://{blob_addr}/__shutdown")).call();
+    shutdown(&addr);
+    shutdown(&blob_addr);
     handle.join().unwrap();
     blob_handle.join().unwrap();
 }
@@ -545,7 +556,7 @@ fn multi_target_lookup_rejects_partial_hit_and_digest_mismatch() {
     assert!(matches!(started, Started::Found(b) if b.image() == &digest_a));
     assert!(!built_marker.exists(), "buildctl build must not be invoked");
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     handle.join().unwrap();
 }
 
@@ -593,7 +604,7 @@ fn registry_cache_tag_varies_by_platform() {
     assert_ne!(reqs[0].0, reqs[1].0);
     drop(reqs);
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     handle.join().unwrap();
 }
 
@@ -866,7 +877,7 @@ fn singleflight_flock_deduplicates_concurrent_builds() {
     assert!(lock_path.exists(), "lockfile must not be unlinked");
     assert!(File::open(&lock_path).unwrap().try_lock().is_ok());
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     server.join().unwrap();
 }
 
@@ -938,7 +949,7 @@ fn dropping_building_terminates_process_group_and_releases_lock() {
     );
     assert!(File::open(&lock_path).unwrap().try_lock().is_ok());
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     server.join().unwrap();
 }
 
@@ -976,7 +987,7 @@ fn prepared_build_digest_propagates_and_invalidates_across_dag() {
     // Changing ancestor A invalidates C's digest so C now misses.
     assert!(buildkit.probe_registry(&c2, &targets).unwrap().is_none());
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     server.join().unwrap();
 }
 
@@ -1066,7 +1077,7 @@ fn buildkit_file_drift_switches_lock_and_reprobes_new_digest() {
     let built = finish(&mut vec![((), building)]).1.unwrap();
     assert_eq!(built.tag(), format!("pumpkin/drift:{d2}"));
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     server.join().unwrap();
 }
 
@@ -1112,6 +1123,6 @@ fn buildkit_parent_tag_drift_recomputes_child_digest_before_locking() {
     assert_eq!(found_b.image(), &b2_img);
     assert_eq!(found_b.tag(), b2.tag());
 
-    let _ = ureq::get(&format!("http://{addr}/__shutdown")).call();
+    shutdown(&addr);
     server.join().unwrap();
 }
