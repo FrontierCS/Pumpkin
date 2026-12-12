@@ -47,8 +47,6 @@ enum At {
     Line(Level),
     /// The start of a small statement after a `;`, or on a block's header line.
     Small(Level),
-    /// After an assignment's target.
-    Target,
     /// Where an operand starts.
     Operand,
     /// After an operand.
@@ -128,19 +126,35 @@ impl Parser<'_> {
             return Ok(Simple::Pass(self.advance()));
         }
         let expr = self.expressions()?;
-        if self.at_punct(Punct::Colon) {
-            let message = refusal("an annotation of a variable", "drop the `:` and the type");
-            return Err(Fault::new(self.peek().span, message));
-        }
-        if let Some(message) = left_out(&self.peek().kind, At::Target) {
-            return Err(Fault::new(self.peek().span, message));
-        }
-        if !self.eat_punct(Punct::Eq) {
-            return Ok(Simple::Expr(expr));
-        }
-        let target = target(expr)?;
-        let value = self.expressions()?;
-        Ok(Simple::Assign { target, value })
+        let message = match self.peek().kind {
+            TokenKind::Punct(Punct::Eq) => {
+                self.advance();
+                let target = target(expr)?;
+                let value = self.expressions()?;
+                return Ok(Simple::Assign { target, value });
+            }
+            TokenKind::Punct(Punct::Colon) => {
+                refusal("an annotation of a variable", "drop the `:` and the type")
+            }
+            TokenKind::Punct(
+                punct @ (Punct::PlusEq
+                | Punct::MinusEq
+                | Punct::StarEq
+                | Punct::SlashEq
+                | Punct::SlashSlashEq
+                | Punct::PercentEq
+                | Punct::AmpEq
+                | Punct::PipeEq
+                | Punct::CaretEq
+                | Punct::LessLessEq
+                | Punct::GreaterGreaterEq),
+            ) => refusal(
+                format_args!("`{}`", punct.text()),
+                "bind the result with `=`",
+            ),
+            _ => return Ok(Simple::Expr(expr)),
+        };
+        Err(Fault::new(self.peek().span, message))
     }
 
     fn step(&mut self) -> Result<Step, Fault> {
@@ -624,7 +638,6 @@ impl Parser<'_> {
 // one: a refusal where Starlark's grammar takes the token and the subset leaves it out, or
 // Starlark's own error of a statement that stands elsewhere. Any other such token is only
 // unexpected, so that a file that is no Starlark is never told that it is only outside the subset.
-#[expect(clippy::too_many_lines, reason = "one table of the parser's places")]
 fn left_out(kind: &TokenKind, at: At) -> Option<String> {
     let message = match (kind, at) {
         (TokenKind::Indent, At::Line(Level::Top)) => String::from(
@@ -663,25 +676,6 @@ fn left_out(kind: &TokenKind, at: At) -> Option<String> {
             "`{}` stands only in a loop's body, and no loop holds it: filter a comprehension with \
              `if`",
             keyword.text()
-        ),
-        (
-            TokenKind::Punct(
-                punct @ (Punct::PlusEq
-                | Punct::MinusEq
-                | Punct::StarEq
-                | Punct::SlashEq
-                | Punct::SlashSlashEq
-                | Punct::PercentEq
-                | Punct::AmpEq
-                | Punct::PipeEq
-                | Punct::CaretEq
-                | Punct::LessLessEq
-                | Punct::GreaterGreaterEq),
-            ),
-            At::Target,
-        ) => refusal(
-            format_args!("`{}`", punct.text()),
-            "bind the result with `=`",
         ),
         (TokenKind::Punct(Punct::Plus), At::Operand) => {
             refusal("unary `+`", "write the number alone")
