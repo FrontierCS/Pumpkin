@@ -1,15 +1,16 @@
-//! Synchronous Unix-socket gRPC transport over [`crate::h2::H2Conn`].
+//! Synchronous gRPC transport over [`crate::h2::H2Conn`].
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 use prost::Message;
 use stdx::Deadline;
 
-use crate::h2::{H2Conn, H2Error, ReadProgress, StreamEvent};
+use crate::h2::{H2Conn, H2Error, ReadProgress, Stream, StreamEvent};
 use crate::hpack;
 
 // Matches containerd's default 16 MiB gRPC message size limit:
@@ -150,36 +151,36 @@ pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
     }
 }
 
-fn connect_conn(socket: &Path, deadline: Deadline) -> Result<H2Conn, GrpcError> {
-    let connect_deadline = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-    H2Conn::connect(socket, connect_deadline).map_err(|error| {
-        GrpcError::Transport(format!(
-            "connecting to containerd at {} failed: {error}",
-            socket.display()
-        ))
-    })
-}
-
 // Stack-local HTTP/2 session reused across sequential RPCs within one `Client` call so `Client`
 // stays lock-free with no cross-call reconnect state.
-pub(crate) struct Session<'a> {
-    conn: H2Conn,
+pub(crate) struct Session<'a, S = UnixStream> {
+    conn: H2Conn<S>,
     namespace: &'a str,
     lease: Option<String>,
 }
 
 impl<'a> Session<'a> {
+    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, String> {
+        let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
+        let open = || {
+            let stream = UnixStream::connect(socket).map_err(H2Error::Io)?;
+            stream.set_nonblocking(true).map_err(H2Error::Io)?;
+            Self::open(stream, namespace, by)
+        };
+        open().map_err(|error| {
+            format!(
+                "connecting to containerd at {} failed: {error}",
+                socket.display()
+            )
+        })
+    }
+
     pub(crate) fn connect(
         socket: &Path,
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let conn = connect_conn(socket, deadline)?;
-        Ok(Self {
-            conn,
-            namespace,
-            lease: None,
-        })
+        Self::dial(socket, namespace, deadline).map_err(GrpcError::Transport)
     }
 
     pub(crate) fn connect_initial(
@@ -187,16 +188,18 @@ impl<'a> Session<'a> {
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, String> {
-        let connect_deadline = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let conn = H2Conn::connect(socket, connect_deadline).map_err(|error| {
+        Self::dial(socket, namespace, deadline).map_err(|error| {
             format!(
-                "connecting to containerd at {} failed: {error}: check that containerd is running \
-                 and that this user can access its socket",
-                socket.display()
+                "{error}: check that containerd is running and that this user can access its socket"
             )
-        })?;
+        })
+    }
+}
+
+impl<'a, S: Stream> Session<'a, S> {
+    fn open(stream: S, namespace: &'a str, deadline: S::Deadline) -> Result<Self, H2Error> {
         Ok(Self {
-            conn,
+            conn: H2Conn::open(stream, deadline)?,
             namespace,
             lease: None,
         })
@@ -214,7 +217,7 @@ impl<'a> Session<'a> {
         &mut self,
         path: &str,
         payload: &Req,
-        deadline: Deadline,
+        deadline: S::Deadline,
     ) -> Result<Resp, GrpcError>
     where
         Req: Message,
@@ -262,7 +265,7 @@ impl<'a> Session<'a> {
         &mut self,
         path: &str,
         payload: &Req,
-        deadline: Deadline,
+        deadline: S::Deadline,
         max_bytes: usize,
     ) -> Result<Vec<Resp>, GrpcError>
     where
@@ -343,8 +346,8 @@ impl GrpcStream {
         path: &str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = connect_conn(socket, deadline)?;
-        let remaining = remaining_timeout(deadline)?;
+        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
+        let remaining = conn.remaining(deadline)?;
         let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
         let stream_id = conn.open_stream(&header_block, deadline)?;
         Ok(Self::new(conn, stream_id))
@@ -357,7 +360,7 @@ impl GrpcStream {
         payload: &Req,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        let mut conn = connect_conn(socket, deadline)?;
+        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
         let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
         Ok(Self::new(conn, stream_id))
     }
@@ -424,7 +427,7 @@ impl GrpcStream {
     }
 
     pub(crate) fn pump_readable(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
-        let _ = remaining_timeout(deadline)?;
+        self.conn.remaining(deadline)?;
         let progress = self.conn.try_fill_read_buf()?;
         let pump = self.drain_buffered(deadline)?;
         if progress == ReadProgress::Eof && pump.ended.is_none() {
@@ -436,29 +439,20 @@ impl GrpcStream {
     }
 }
 
-fn send_unary_request<Req: Message>(
-    conn: &mut H2Conn,
+fn send_unary_request<S: Stream, Req: Message>(
+    conn: &mut H2Conn<S>,
     path: &str,
     namespace: &str,
     lease: Option<&str>,
     payload: &Req,
-    deadline: Deadline,
+    deadline: S::Deadline,
 ) -> Result<u32, GrpcError> {
-    let remaining = remaining_timeout(deadline)?;
+    let remaining = conn.remaining(deadline)?;
     let header_block = hpack::encode_request_headers(path, namespace, lease, remaining);
     let framed = encode_grpc_message(payload)?;
     let stream_id = conn.open_stream(&header_block, deadline)?;
     conn.send_data(stream_id, &framed, true, deadline)?;
     Ok(stream_id)
-}
-
-fn remaining_timeout(deadline: Deadline) -> Result<Duration, GrpcError> {
-    deadline.remaining().ok_or_else(|| {
-        GrpcError::Status(GrpcStatus {
-            code: GrpcCode::DeadlineExceeded,
-            message: "request timed out".to_owned(),
-        })
-    })
 }
 
 // Length-Prefixed-Message framing (1-byte compression flag + 4-byte big-endian length):
