@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Duration;
 use std::vec::IntoIter;
@@ -84,10 +84,16 @@ impl Resolver {
             return Ok(Lookup::Ready(vec![SocketAddr::new(ip, port)]));
         }
         let host = host.strip_suffix('.').unwrap_or(host);
-        if let Some(ips) = self.hosts.get(&host.to_ascii_lowercase()) {
-            return Ok(Lookup::Ready(
-                ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect(),
-            ));
+        let key = host.to_ascii_lowercase();
+        if key == "localhost" || key.ends_with(".localhost") {
+            return Ok(Lookup::Ready(vec![
+                (Ipv4Addr::LOCALHOST, port).into(),
+                (Ipv6Addr::LOCALHOST, port).into(),
+            ]));
+        }
+        if let Some(ips) = self.hosts.get(&key) {
+            let addresses = ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
+            return Ok(Lookup::Ready(interleave(addresses)));
         }
         let questions = Box::new(Questions::new(host, port, linux::ids()?)?);
         let mut servers = self.servers.repeat(ROUNDS).into_iter();
@@ -100,6 +106,30 @@ impl Resolver {
             until: now.saturating_add(TIMEOUT).min(by),
         }))
     }
+}
+
+// A dialer may bound the number of attempts. Give both address families
+// a turn before trying a second address from either family.
+fn interleave(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let Some(first) = addresses.first() else {
+        return addresses;
+    };
+    let preferred = |address: &&SocketAddr| address.is_ipv4() == first.is_ipv4();
+    let primary = addresses.iter().filter(preferred);
+    let mut other = addresses
+        .iter()
+        .filter(|address| !preferred(address))
+        .peekable();
+    if other.peek().is_none() {
+        return addresses;
+    }
+    let mut ordered = Vec::with_capacity(addresses.len());
+    for address in primary {
+        ordered.push(*address);
+        ordered.extend(other.next().copied());
+    }
+    ordered.extend(other.copied());
+    ordered
 }
 
 fn configured(hosts: &str, servers: impl Iterator<Item = SocketAddr>) -> Resolver {
