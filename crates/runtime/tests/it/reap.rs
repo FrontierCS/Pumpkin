@@ -1,7 +1,6 @@
-//! [`Record::reap`] of records whose sandboxes the simulated provider no longer lists, as it has
-//! freed each once it ended.
+//! Reaping runs from their records and what the provider still holds.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 
 use expect_test::expect;
@@ -27,6 +26,15 @@ struct Noting {
     deletes: RefCell<Vec<String>>,
 }
 
+impl Noting {
+    fn new() -> Self {
+        Self {
+            sim: Sim::new(),
+            deletes: RefCell::default(),
+        }
+    }
+}
+
 impl Sweep for Noting {
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
         let named: Vec<&str> = ids.iter().map(SandboxId::as_str).collect();
@@ -37,6 +45,215 @@ impl Sweep for Noting {
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
         self.sim.list(run)
     }
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test that calls it"
+)]
+fn lost_run(runs: &TestDir, ids: &[&str]) -> Record {
+    let dir = runs.path().join(ENDED);
+    begin_record(&dir);
+    fs::write(dir.join("driver.pid"), "4242\n").unwrap();
+    fs::create_dir(dir.join("sockets")).unwrap();
+    for (index, id) in ids.iter().enumerate() {
+        let job = dir.join("jobs").join(index.to_string());
+        fs::create_dir_all(&job).unwrap();
+        let held = json!({"provider": PROVIDER, "id": id});
+        fs::write(job.join("sandbox.json"), held.to_string()).unwrap();
+    }
+    Record::open(&dir).unwrap()
+}
+
+#[test]
+fn a_malformed_sandbox_record_prevents_cleanup() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a", "b"]);
+    fs::write(record.dir().join("jobs/1/sandbox.json"), "{}").unwrap();
+    let name = Name::from_static(PROVIDER);
+    let provider = Noting::new();
+    let blocked = record.dir().join(".outcome.json.partial");
+    fs::create_dir(&blocked).unwrap();
+    let error = record.reap(&[(&name, &provider)]).unwrap_err();
+    assert!(
+        error.contains(".outcome.json.partial") && error.contains("names no provider and id"),
+        "{error}"
+    );
+    fs::remove_dir(blocked).unwrap();
+    let error = record.reap(&[(&name, &provider)]).unwrap_err();
+    assert!(error.contains("names no provider and id"), "{error}");
+    assert!(record.dir().join("outcome.json").is_file());
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert!(record.dir().join("sockets").is_dir());
+}
+
+#[test]
+fn a_malformed_provider_report_prevents_cleanup() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a"]);
+    let name = Name::from_static(PROVIDER);
+    let provider = Noting::new();
+    let report = record.dir().join("provider.json");
+    for invalid in [
+        json!({"providers": {PROVIDER: {}}}),
+        json!({"providers": {PROVIDER: [null]}}),
+        json!([{PROVIDER: {"report": null}}]),
+    ] {
+        fs::write(&report, invalid.to_string()).unwrap();
+        let error = record.reap(&[(&name, &provider)]).unwrap_err();
+        assert!(error.contains("provider.json"), "{error}");
+        assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    }
+    fs::remove_file(report).unwrap();
+    let error = record.reap(&[]).unwrap_err();
+    assert!(error.contains(PROVIDER), "{error}");
+    assert!(record.dir().join("sockets").is_dir());
+}
+
+#[test]
+fn an_unreached_provider_can_still_hold_an_unrecorded_sandbox() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &[]);
+    let reports = json!({"providers": {PROVIDER: {"report": null}}});
+    fs::write(record.dir().join("provider.json"), reports.to_string()).unwrap();
+    let result = record.reap(&[]).unwrap();
+    assert!(result.failed.is_none() && result.sockets.is_none());
+    assert!(record.dir().join("sockets").is_dir());
+}
+
+#[test]
+fn a_failed_outcome_write_still_records_deletions() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a"]);
+    let dir = record.dir();
+    let blocked = dir.join(".outcome.json.partial");
+    fs::create_dir(&blocked).unwrap();
+    let name = Name::from_static(PROVIDER);
+    let provider = Noting::new();
+    let reap = || record.reap(&[(&name, &provider)]);
+    let receipts = dir.join(".reaps.jsonl.partial");
+    fs::create_dir(&receipts).unwrap();
+    let error = reap().unwrap_err();
+    assert!(
+        error.contains(".outcome.json.partial") && error.contains(".reaps.jsonl.partial"),
+        "{error}"
+    );
+    assert_eq!(provider.deletes.take(), ["a"]);
+    assert!(!dir.join("reaps.jsonl").exists());
+    fs::remove_dir(receipts).unwrap();
+    assert!(reap().unwrap_err().contains(".outcome.json.partial"));
+    assert_eq!(provider.deletes.take(), ["a"]);
+    assert!(!dir.join("outcome.json").exists());
+    assert!(dir.join("sockets").is_dir());
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(dir.join("reaps.jsonl")).unwrap()).unwrap();
+    assert_eq!(receipt["id"], "a");
+    assert_eq!(receipt["reaped"], "removed");
+    fs::remove_dir(blocked).unwrap();
+    let retry = reap().unwrap();
+    assert!(retry.lost && retry.failed.is_none());
+    assert_eq!(retry.sockets, Some(dir.join("sockets")));
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert!(dir.join("outcome.json").is_file());
+}
+
+struct Inventory {
+    live: RefCell<Vec<SandboxId>>,
+    list_down: Cell<bool>,
+    blocked: Cell<Option<&'static str>>,
+}
+
+impl Sweep for Inventory {
+    fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
+        assert_eq!(run.as_str(), ENDED);
+        if self.list_down.get() {
+            return Err("list unavailable".into());
+        }
+        Ok(self
+            .live
+            .borrow()
+            .iter()
+            .map(|id| Listed {
+                id: id.clone(),
+                ended: false,
+            })
+            .collect())
+    }
+
+    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
+        assert_eq!(run.as_str(), ENDED);
+        let mut failures = Vec::new();
+        for id in ids {
+            if self.blocked.get() == Some(id.as_str()) {
+                failures.push((id.clone(), "delete unavailable".into()));
+            } else {
+                self.live.borrow_mut().retain(|held| held != id);
+            }
+        }
+        Undeleted::of(failures)
+    }
+}
+
+#[test]
+fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a", "b"]);
+    let dir = record.dir();
+    let name = Name::from_static(PROVIDER);
+    let reports = json!({"providers": {PROVIDER: {"report": null}}});
+    fs::write(dir.join("provider.json"), reports.to_string()).unwrap();
+    let outcome = dir.join("outcome.json");
+    fs::write(&outcome, r#"{"state":"finished"}"#).unwrap();
+    let copied = fs::metadata(&outcome).unwrap().modified().unwrap();
+    let [a, b, late] = ["a", "b", "late"].map(|id| SandboxId::from(id.to_owned()));
+    let provider = Inventory {
+        live: RefCell::new(vec![a, b.clone(), late.clone()]),
+        list_down: Cell::new(true),
+        blocked: Cell::new(Some("b")),
+    };
+    let reap = || record.reap(&[(&name, &provider)]);
+    let first = reap().unwrap();
+    assert_eq!(*provider.live.borrow(), [b, late.clone()]);
+    let failed = first.failed.unwrap();
+    assert!(
+        failed.contains("list unavailable") && failed.contains("delete unavailable"),
+        "{failed}"
+    );
+    assert!(first.sandboxes.is_empty() && first.ended.is_empty());
+    assert!(first.sockets.is_none() && dir.join("sockets").is_dir());
+    assert!(record.reap(&[]).unwrap().sockets.is_none());
+    assert!(dir.join("sockets").is_dir());
+    provider.blocked.set(None);
+    let second = reap().unwrap();
+    assert_eq!(*provider.live.borrow(), std::slice::from_ref(&late));
+    assert!(second.failed.unwrap().contains("list unavailable"));
+    assert!(second.sandboxes.is_empty() && second.ended.is_empty());
+    assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
+    assert!(!dir.join("reaps.jsonl").exists());
+    assert!(!record.ended_clean().unwrap());
+    assert!(Record::remove(dir, copied, |_| ()).unwrap().is_none());
+    assert!(record.reap(&[]).unwrap().sockets.is_none());
+    assert!(dir.join("sockets").is_dir());
+    provider.list_down.set(false);
+    let last = reap().unwrap();
+    assert!(last.failed.is_none());
+    assert_eq!(
+        last.ended
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(record.ended_clean().unwrap());
+    assert_eq!(last.sandboxes, [(name.clone(), vec![late])]);
+    assert!(provider.live.borrow().is_empty());
+    assert_eq!(last.sockets, Some(dir.join("sockets")));
+    let receipts = fs::read_to_string(dir.join("reaps.jsonl")).unwrap();
+    let ids: Vec<Value> = receipts
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
+        .collect();
+    assert_eq!(ids, ["late", "a", "b"]);
 }
 
 // A sandbox that its provider lists no more may have left what only its delete removes.
@@ -70,10 +287,7 @@ fn reaps_ended() {
         }
     }
     let name = Name::try_from(PROVIDER.to_owned()).unwrap();
-    let noting = Noting {
-        sim: Sim::new(),
-        deletes: RefCell::new(Vec::new()),
-    };
+    let noting = Noting::new();
     let mut lines = Vec::new();
     for reap in ["first", "second"] {
         for id in [ENDED, OLDER_ENDED] {

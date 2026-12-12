@@ -35,7 +35,7 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
 use placement::{ByProvider, Placed, Placement};
-use provider::{Provider, Ready, RunTag, SandboxId, Sweep, Undeleted, UnixTime};
+use provider::{Provider, Ready, RunTag, SandboxId, UnixTime};
 use route::Serving;
 use schema::ir::{self, Api, GpuModel, ModelName, Name, Sha256Digest};
 use schema::sandbox::{log_dir, out_dir};
@@ -46,22 +46,20 @@ use stdx::Context;
 use super::log::{self, LogFold, Place, Readout};
 use super::model::{KeptPart, KeptRequest};
 use super::read_error::{ReadError, failed, form, open_required, read_optional};
-use super::sandbox::sweep;
-use super::{Durable, Host, System, TokenPrices};
+use super::{Durable, Host, TokenPrices};
 
 mod ending;
 mod payload;
+mod reap;
 mod removal;
 mod used;
 mod writer;
 
 pub use ending::Ending;
-use ending::State;
 pub(super) use payload::reference;
+pub use reap::Reaped;
 pub use writer::{Writer, writer};
 use writer::{read_record_json, writer_of};
-
-const LOST: &str = "its driver ended without an outcome";
 
 // A build refuses a record of another version instead of misreading it. Until Pumpkin's first
 // release the form changes under this version, so an older record may lack what a newer one has.
@@ -293,31 +291,6 @@ pub struct Record {
     dir: PathBuf,
     args: Vec<String>,
     other_build: Option<String>,
-}
-
-/// [`Record::reap`] appends one line per confirmed sandbox deletion.
-///
-/// A line is `{"at_ns": t, "provider": p, "id": i, "reaped": "removed"}`: at `t` nanoseconds since
-/// the Unix epoch, a decimal string, as the run log gives times, the reap deleted sandbox `i` of
-/// provider `p`, as `p` listed it or the record held it undeleted.
-const REAPS: &str = "reaps.jsonl";
-
-/// What [`Record::reap`] deleted.
-#[derive(Debug)]
-pub struct Reaped {
-    /// The sandboxes that each provider it was given still listed, by the provider's name, now
-    /// deleted.
-    pub sandboxes: Vec<(Name, Vec<SandboxId>)>,
-    /// The sandboxes that the record held undeleted on a provider it was given, by the provider's
-    /// name, which that provider no longer listed, as they had ended, now deleted with what each
-    /// left there.
-    pub ended: Vec<(Name, SandboxId)>,
-    /// The directory of sockets removed, if there was one and every provider was swept.
-    pub sockets: Option<PathBuf>,
-    /// Whether the run had no outcome: the reap recorded it as failed.
-    pub lost: bool,
-    /// Why the sweep of each provider that failed did, if one did.
-    pub failed: Option<String>,
 }
 
 impl Record {
@@ -558,188 +531,6 @@ impl Record {
                 text.trim()
             )
         })
-    }
-
-    /// Waits for the run's driver, if one runs, to end, then deletes each sandbox of the run that
-    /// `providers`, by name, list or the record holds undeleted, removes its `sockets/` and records
-    /// a lost run as failed; each deletion is appended to `reaps.jsonl`. Every provider is swept
-    /// even if one fails, which [`Reaped::failed`] says, and `sockets/` then stays. Two reaps of a
-    /// record take turns. A provider left out deletes nothing, so a sandbox on it stays.
-    pub fn reap(&self, providers: &[(&Name, &dyn Sweep)]) -> Result<Reaped, String> {
-        let (pid, pid_path) = self.pid_file()?;
-        let run = RunTag::try_from(self.id.clone()).map_err(|error| {
-            format!(
-                "the record {} is named by no run tag ({error}): expected a record that \
-                 `pumpkin run` made",
-                self.dir.display()
-            )
-        })?;
-        pid.lock_shared().context(pid_path.display())?;
-        // A driver never takes the lock again once it has let go, so the run stays ended.
-        drop(pid);
-        // Reaps take turns by the directory's lock, which no driver takes, so that `driver.pid`'s
-        // lock stays the driver's alone, which `driver` reads as a live run.
-        let dir = File::open(&self.dir).context(self.dir.display())?;
-        dir.lock().context(self.dir.display())?;
-        let lost = State::read(&self.dir)?.is_none();
-        if lost {
-            // A reap is no run's, so it syncs on the machine.
-            write_json(
-                &System,
-                &self.dir,
-                "outcome.json",
-                &json!({ "state": "failed", "reason": LOST }),
-            )?;
-        }
-        let undeleted = Self::undeleted(&self.dir)?;
-        // The sandboxes' records keep what the run's deletes said; `reaps.jsonl`, the reap's.
-        let after =
-            |name: &Name, ids: &[SandboxId], deleted: &_| self.note_reaped(name, ids, deleted);
-        let (sandboxes, failed) = sweep(providers.iter().copied(), &run, &undeleted, after);
-        let ended: Vec<(Name, SandboxId)> = (undeleted.into_iter())
-            .filter(|(name, id)| {
-                let swept = sandboxes.iter().find(|(swept, _)| swept == name);
-                swept.is_some_and(|(_, ids)| !ids.contains(id))
-            })
-            .collect();
-        let sockets = sockets(&self.dir);
-        // Kept while a sandbox may still run, as one that a failed sweep left.
-        let sockets = match failed.is_none().then(|| fs::remove_dir_all(&sockets)) {
-            Some(Ok(())) => Some(sockets),
-            None => None,
-            Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
-            Some(Err(error)) => return Err(error).context(sockets.display()),
-        };
-        Ok(Reaped {
-            sandboxes,
-            ended,
-            sockets,
-            lost,
-            failed,
-        })
-    }
-
-    /// Whether the run's own end finished it, with every sandbox that the record holds deleted, so
-    /// that a reap would find of it only what a create that gave up made after the end's sweep,
-    /// which ends by the run's hard end ([`Creator::create`](provider::Creator::create)).
-    pub fn ended_clean(&self) -> Result<bool, String> {
-        let finished = match State::read(&self.dir)? {
-            Some(State::Finished) => true,
-            Some(State::Failed | State::Interrupted) | None => false,
-        };
-        Ok(finished && Self::undeleted(&self.dir)?.is_empty())
-    }
-
-    fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut dirs = Vec::new();
-        for of in ["agents", "shared", "jobs", "leases"] {
-            let path = root.join(of);
-            match fs::read_dir(&path) {
-                Ok(entries) => {
-                    for entry in entries {
-                        dirs.push(entry.context(path.display())?.path());
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context(path.display()),
-            }
-        }
-        dirs.sort();
-        Ok(dirs)
-    }
-
-    fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
-        let reaps = root.join(REAPS);
-        let reaped = read_optional(&reaps)?.unwrap_or_default();
-        let reaped = String::from_utf8(reaped).context(reaps.display())?;
-        let mut removed = Vec::new();
-        for line in reaped.lines() {
-            let line: Value = serde_json::from_str(line).context(reaps.display())?;
-            if line["reaped"] == "removed" {
-                let on = serde_json::from_value::<Name>(line["provider"].clone())
-                    .context(reaps.display())?;
-                let id = serde_json::from_value::<String>(line["id"].clone())
-                    .context(reaps.display())?;
-                removed.push((on, id));
-            }
-        }
-        let mut undeleted = Vec::new();
-        for dir in Self::sandbox_dirs(root)? {
-            let path = dir.join("sandbox.json");
-            let Some(bytes) = read_optional(&path)? else {
-                continue;
-            };
-            let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
-            let (Some(provider), Some(id)) = (sandbox["provider"].as_str(), sandbox["id"].as_str())
-            else {
-                return Err(format!(
-                    "{} names no provider and id: expected a sandbox that the run created",
-                    path.display()
-                ));
-            };
-            let provider = Name::try_from(provider.to_owned()).context(path.display())?;
-            if sandbox["delete"]["state"] == "deleted"
-                || removed
-                    .iter()
-                    .any(|(on, removed_id)| *on == provider && removed_id == id)
-            {
-                continue;
-            }
-            undeleted.push((provider, SandboxId::from(id.to_owned())));
-        }
-        Ok(undeleted)
-    }
-
-    fn note_reaped(
-        &self,
-        provider: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
-    ) -> Result<(), String> {
-        let at = log::nanos(UnixTime::of(SystemTime::now())?.since_epoch());
-        let lines = ids.iter().filter_map(|id| {
-            let failed = deleted.as_ref().is_err_and(|undeleted| undeleted.why(id).is_some());
-            let line =
-                json!({ "at_ns": at, "provider": provider, "id": id.as_str(), "reaped": "removed" });
-            (!failed).then(|| format!("{line}\n"))
-        });
-        let lines: String = lines.collect();
-        if lines.is_empty() {
-            return Ok(());
-        }
-        let mut text = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        text.extend_from_slice(lines.as_bytes());
-        // A reap is no run's, so it syncs on the machine.
-        replace(&System, &self.dir, REAPS, &text)
-    }
-
-    /// What each provider that the run's roles are placed on reported of its environment, by its
-    /// name: the `report` that `provider.json` holds of it, in the provider's own form; empty if
-    /// the run didn't get as far as writing `provider.json`.
-    pub fn provider_reports(&self) -> Result<BTreeMap<Name, Value>, String> {
-        let path = self.dir.join("provider.json");
-        let Some(bytes) = read_optional(&path)? else {
-            return Ok(BTreeMap::new());
-        };
-        let mut provided: Value = serde_json::from_slice(&bytes).context(path.display())?;
-        let refused = |what: &str| {
-            format!(
-                "{} {what}: expected what each of the run's providers declared, by its name",
-                path.display()
-            )
-        };
-        let Some(providers) = provided["providers"].as_object_mut() else {
-            return Err(refused("holds no `providers` object"));
-        };
-        let reports = (providers.iter_mut()).map(|(name, declared)| {
-            let report = declared.get_mut("report").map(Value::take);
-            let report =
-                report.ok_or_else(|| refused(&format!("holds no `report` of `{name}`")))?;
-            let name = Name::try_from(name.clone())
-                .map_err(|error| refused(&format!("names a provider `{name}`: {error}")))?;
-            Ok((name, report))
-        });
-        reports.collect()
     }
 
     /// Each role's model route as `provider.json` records it, by the role's name, each entry in the
