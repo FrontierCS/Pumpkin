@@ -23,7 +23,7 @@ pub fn asset_file(path: &str, digit: char) -> Value {
 pub fn holding(path: &str, files: Value) -> Value {
     let mut asset = json!({ "path": path });
     asset["files"] = files;
-    fixture_with("/roles/1/assets", json!([asset]))
+    fixture_with("/roles/1/assets", Value::Array(vec![asset]))
 }
 
 /// Adds a runner named `gpu` and gives the agent a grant to lease it.
