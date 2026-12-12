@@ -1,3 +1,5 @@
+//! A [`Transport`] lets one event loop drive TCP and TLS directly.
+//!
 //! TLS 1.3 below a session whose connection crosses the Internet: a [`Client`]'s end, which
 //! trusts a server only by its certificate, checked against the roots it trusts and the name it
 //! dialed, and a [`Server`]'s, which shows its certificate chain. A client may also run TLS within
@@ -30,6 +32,10 @@ use rustls::{
 };
 use stdx::Deadline;
 
+pub mod streams;
+mod transport;
+pub use transport::Transport;
+
 /// The most bytes the relay reads from the session's socket at once: a TLS record's most
 /// plaintext.
 const CHUNK_BYTES: usize = 16 * 1024;
@@ -47,7 +53,40 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client that trusts `roots` alone, such as Web PKI's, which `webpki-roots` ships.
+    /// A client for the Web, with public roots and rustls's default TLS versions.
+    pub fn web_pki() -> Self {
+        Self::web(RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        })
+    }
+
+    /// Trust only the usable DER certificates in a root bundle with rustls's
+    /// default TLS versions. Reject a bundle with no usable roots.
+    pub fn trusting_der(roots: impl IntoIterator<Item = Vec<u8>>) -> io::Result<Self> {
+        let mut store = RootCertStore::empty();
+        store.add_parsable_certificates(roots.into_iter().map(CertificateDer::from));
+        if store.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the certificate bundle contains no usable TLS roots",
+            ));
+        }
+        Ok(Self::web(store))
+    }
+
+    fn web(roots: RootCertStore) -> Self {
+        let Ok(builder) =
+            ClientConfig::builder_with_provider(provider()).with_safe_default_protocol_versions()
+        else {
+            unreachable!("ring supports rustls's default TLS versions")
+        };
+        let config = builder.with_root_certificates(roots).with_no_client_auth();
+        Self {
+            config: Arc::new(config),
+        }
+    }
+
+    /// A TLS 1.3 client that trusts `roots` alone, such as Web PKI's, which `webpki-roots` ships.
     pub fn trusting_roots(roots: &[TrustAnchor<'static>]) -> Self {
         let roots = RootCertStore {
             roots: roots.to_vec(),
@@ -55,7 +94,7 @@ impl Client {
         Self::with(roots)
     }
 
-    /// A client that trusts `root`, a certificate in DER, alone: one that can't be a root fails.
+    /// A TLS 1.3 client that trusts only the DER certificate `root`.
     pub fn trusting(root: &[u8]) -> io::Result<Self> {
         let mut roots = RootCertStore::empty();
         (roots.add(CertificateDer::from(root.to_vec()))).map_err(|error| tls(&error))?;
@@ -107,10 +146,13 @@ impl Client {
                 ),
             ));
         };
-        let connection =
-            ClientConnection::new(Arc::clone(&self.config), server).map_err(|error| tls(&error))?;
+        let connection = self.connection(server)?;
         let expected = format!("expected TLS 1.3 from `{name}`, with a certificate trusted for it");
         carry(Connection::Client(connection), wire, by, &expected)
+    }
+
+    fn connection(&self, server: ServerName<'static>) -> io::Result<ClientConnection> {
+        ClientConnection::new(Arc::clone(&self.config), server).map_err(|error| tls(&error))
     }
 }
 
