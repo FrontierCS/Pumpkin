@@ -1,10 +1,10 @@
 //! OCI manifest and image config verification (single-platform manifest + platform check).
 
+use http_client::http::{Response, Uri};
 use schema::ir::{Image, Sha256Digest};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
-use ureq::http::{Response, Uri};
 
 use super::oci::{MAX_MANIFEST_BYTES, OPERATION_TIMEOUT, Registry, Scheme, read_bounded};
 use super::{Host, ManifestRef, RegistryAddress, RepositoryName};
@@ -91,7 +91,7 @@ impl Registry {
 
     fn parse_single_manifest(
         &self,
-        response: Response<ureq::Body>,
+        response: Response<http_client::live::Body>,
         repository: &RepositoryName,
         image: &Image,
         qualified: &str,
@@ -258,19 +258,10 @@ fn resolve_redirect_url(
     allowed_scheme: Scheme,
     registry: &RegistryAddress,
 ) -> Result<String, String> {
-    let resolved = if location.starts_with('/') {
-        let current = Uri::try_from(current_url).map_err(|error| {
-            format!("invalid URL `{current_url}` while following redirect: {error}")
-        })?;
-        let scheme = current.scheme_str().unwrap_or(allowed_scheme.as_str());
-        let authority = current
-            .authority()
-            .map_or(registry.as_str(), ureq::http::uri::Authority::as_str);
-        format!("{scheme}://{authority}{location}")
-    } else {
-        location.to_owned()
-    };
-    let uri = Uri::try_from(resolved.as_str()).map_err(|error| {
+    let current = Uri::try_from(current_url).map_err(|error| {
+        format!("invalid URL `{current_url}` while following redirect: {error}")
+    })?;
+    let uri = http_client::redirect(&current, location).map_err(|error| {
         format!(
             "registry `{registry}` returned invalid redirect `{}`: {error}",
             location.escape_debug()
@@ -289,8 +280,8 @@ fn resolve_redirect_url(
         )
     })?;
     match uri.scheme_str() {
-        Some("https") => Ok(resolved),
-        Some("http") if allowed_scheme == Scheme::Http && host.is_loopback() => Ok(resolved),
+        Some("https") => Ok(uri.to_string()),
+        Some("http") if allowed_scheme == Scheme::Http && host.is_loopback() => Ok(uri.to_string()),
         _ => Err(format!(
             "registry `{registry}` returned a non-HTTPS blob redirect `{}`",
             location.escape_debug()

@@ -1,17 +1,20 @@
 //! OCI Distribution Spec client for repository checks and manifest digest lookups.
 
 use std::fmt::Write as _;
-use std::io::Read as _;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 use std::{env, fs, thread};
 
+use http_client::http::{HeaderValue, Request, Response, Uri};
+use http_client::live::{self, Body};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject as _;
 use schema::ir::{Image, Sha256Digest};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
-use ureq::http::{HeaderValue, Response, Uri};
-use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig};
+use tls::Client;
 
 use super::{
     CredentialHelper, Credentials, Host, Login, ManifestRef, RegistryAddress, RegistryConfig,
@@ -19,7 +22,6 @@ use super::{
 };
 use crate::MANIFEST_TYPES;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: usize = 4;
 const MAX_ERROR_BODY: u64 = 64 * 1024;
@@ -65,20 +67,27 @@ impl Scheme {
 #[derive(Clone, Debug)]
 pub struct Registry {
     config: RegistryConfig,
-    agent: ureq::Agent,
+    client: Client,
     scheme: Scheme,
 }
 
 impl Registry {
     /// Creates an HTTPS registry client using `SSL_CERT_FILE` or the host's root certificates.
     pub fn new(config: RegistryConfig) -> Result<Self, String> {
-        Ok(Self::with_roots(config, system_roots()?, Scheme::Https))
+        Ok(Self {
+            config,
+            client: system_roots()?,
+            scheme: Scheme::Https,
+        })
     }
 
     /// Creates an HTTPS registry client trusting only `root_der`.
-    pub fn trusting_root(config: RegistryConfig, root_der: &[u8]) -> Self {
-        let cert = Certificate::from_der(root_der).to_owned();
-        Self::with_roots(config, RootCerts::new_with_certs(&[cert]), Scheme::Https)
+    pub fn trusting_root(config: RegistryConfig, root_der: &[u8]) -> io::Result<Self> {
+        Ok(Self {
+            config,
+            client: Client::trusting_der([root_der.to_vec()])?,
+            scheme: Scheme::Https,
+        })
     }
 
     /// Creates a plain-HTTP registry client, allowed only for loopback addresses.
@@ -89,25 +98,11 @@ impl Registry {
                 config.address
             ));
         }
-        Ok(Self::with_roots(config, RootCerts::WebPki, Scheme::Http))
-    }
-
-    fn with_roots(config: RegistryConfig, roots: RootCerts, scheme: Scheme) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
-            .https_only(scheme == Scheme::Https)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .timeout_resolve(Some(CONNECT_TIMEOUT))
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .build()
-            .into();
-        Self {
+        Ok(Self {
             config,
-            agent,
-            scheme,
-        }
+            client: Client::web_pki(),
+            scheme: Scheme::Http,
+        })
     }
 
     pub fn address(&self) -> &RegistryAddress {
@@ -265,7 +260,7 @@ impl Registry {
         reference: impl std::fmt::Display,
         prefetched_login: Option<&Login>,
         by: Deadline,
-    ) -> Result<(Response<ureq::Body>, Option<String>), String> {
+    ) -> Result<(Response<Body>, Option<String>), String> {
         let url = format!(
             "{}://{}/v2/{repository}/manifests/{reference}",
             self.scheme.as_str(),
@@ -281,7 +276,7 @@ impl Registry {
         accept: &str,
         prefetched_login: Option<&Login>,
         by: Deadline,
-    ) -> Result<(Response<ureq::Body>, Option<String>), String> {
+    ) -> Result<(Response<Body>, Option<String>), String> {
         let target = format!("registry `{}`", self.config.address);
         let response = self.get_with_retry(url, accept, None, &target, by)?;
         if response.status().as_u16() != 401 {
@@ -396,7 +391,7 @@ impl Registry {
         authorization: Option<&str>,
         target: &str,
         by: Deadline,
-    ) -> Result<Response<ureq::Body>, String> {
+    ) -> Result<Response<Body>, String> {
         self.send_with_retry(Method::Get { authorization }, url, accept, target, by)
     }
 
@@ -407,7 +402,7 @@ impl Registry {
         accept: &str,
         target: &str,
         by: Deadline,
-    ) -> Result<Response<ureq::Body>, String> {
+    ) -> Result<Response<Body>, String> {
         let mut backoff = Duration::from_millis(200);
         for attempt in 1..=MAX_ATTEMPTS {
             let Some(remaining) = by.remaining() else {
@@ -447,31 +442,35 @@ impl Registry {
         url: &str,
         accept: &str,
         timeout: Duration,
-    ) -> Result<Response<ureq::Body>, ureq::Error> {
-        match method {
+    ) -> io::Result<Response<Body>> {
+        let request = match method {
             Method::Get { authorization } => {
-                let mut req = self
-                    .agent
-                    .get(url)
-                    .header("Accept", accept)
-                    .config()
-                    .timeout_global(Some(timeout))
-                    .build();
+                let mut get = Request::get(url).header("accept", accept);
                 if let Some(auth) = authorization {
-                    req = req.header("Authorization", auth);
+                    get = get.header("authorization", auth);
                 }
-                req.call()
+                get.body(Vec::new())
             }
-            Method::PostForm { body } => self
-                .agent
-                .post(url)
-                .header("Accept", accept)
-                .header("Content-Type", "application/x-www-form-urlencoded")
-                .config()
-                .timeout_global(Some(timeout))
-                .build()
-                .send(body),
+            Method::PostForm { body } => Request::post(url)
+                .header("accept", accept)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(body.as_bytes().to_vec()),
         }
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+        let uri = request.uri();
+        let local = self.scheme == Scheme::Http
+            && uri.scheme_str() == Some("http")
+            && uri
+                .host()
+                .and_then(Host::parse_uri_host)
+                .is_some_and(|host| host.is_loopback());
+        if !local && uri.scheme_str() != Some("https") {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "registry requests require HTTPS",
+            ));
+        }
+        live::send(request, &self.client, timeout, timeout)
     }
 }
 
@@ -482,7 +481,7 @@ enum Method<'a> {
 }
 
 pub(super) fn read_bounded(
-    response: Response<ureq::Body>,
+    response: Response<Body>,
     limit: u64,
     qualified: &str,
     registry: &RegistryAddress,
@@ -490,9 +489,7 @@ pub(super) fn read_bounded(
     let mut body = Vec::new();
     response
         .into_body()
-        .into_reader()
-        .take(limit + 1)
-        .read_to_end(&mut body)
+        .copy_to(&mut body, limit + 1)
         .map_err(|error| {
             format!("reading `{qualified}` from registry `{registry}` failed: {error}")
         })?;
@@ -504,13 +501,19 @@ pub(super) fn read_bounded(
     Ok(body)
 }
 
-fn is_transient(error: &ureq::Error) -> bool {
+fn is_transient(error: &io::Error) -> bool {
     matches!(
-        error,
-        ureq::Error::Io(_)
-            | ureq::Error::Timeout(_)
-            | ureq::Error::ConnectionFailed
-            | ureq::Error::HostNotFound
+        error.kind(),
+        ErrorKind::TimedOut
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::BrokenPipe
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::AddrNotAvailable
+            | ErrorKind::NotFound
     )
 }
 
@@ -779,13 +782,11 @@ struct TokenResponse {
     access_token: Option<String>,
 }
 
-fn parse_token_response(response: Response<ureq::Body>, realm: &str) -> Result<String, String> {
+fn parse_token_response(response: Response<Body>, realm: &str) -> Result<String, String> {
     let mut body = Vec::new();
     response
         .into_body()
-        .into_reader()
-        .take(MAX_ERROR_BODY)
-        .read_to_end(&mut body)
+        .copy_to(&mut body, MAX_ERROR_BODY)
         .map_err(|error| format!("reading token response from `{realm}` failed: {error}"))?;
     let parsed: TokenResponse = serde_json::from_slice(&body)
         .map_err(|error| format!("token endpoint `{realm}` did not return valid JSON: {error}"))?;
@@ -828,7 +829,7 @@ enum NotFound {
 }
 
 fn classify_not_found(
-    response: Response<ureq::Body>,
+    response: Response<Body>,
     registry: &RegistryAddress,
 ) -> Result<NotFound, String> {
     let has_oci_header = response
@@ -838,9 +839,7 @@ fn classify_not_found(
     let mut body = Vec::new();
     response
         .into_body()
-        .into_reader()
-        .take(MAX_ERROR_BODY)
-        .read_to_end(&mut body)
+        .copy_to(&mut body, MAX_ERROR_BODY)
         .map_err(|error| {
             format!("reading 404 response from registry `{registry}` failed: {error}")
         })?;
@@ -872,17 +871,14 @@ fn classify_not_found(
     }
 }
 
-fn parse_pem_bundle(bytes: &[u8]) -> Vec<Certificate<'static>> {
-    ureq::tls::parse_pem(bytes)
+fn parse_pem_bundle(bytes: &[u8]) -> Vec<Vec<u8>> {
+    CertificateDer::pem_slice_iter(bytes)
         .filter_map(Result::ok)
-        .filter_map(|item| match item {
-            PemItem::Certificate(cert) => Some(cert),
-            _ => None,
-        })
+        .map(|der| der.to_vec())
         .collect()
 }
 
-fn system_roots() -> Result<RootCerts, String> {
+fn system_roots() -> Result<Client, String> {
     if let Some(explicit) = env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(explicit);
         let bytes = fs::read(&path).map_err(|error| {
@@ -895,7 +891,7 @@ fn system_roots() -> Result<RootCerts, String> {
                 path.display()
             ));
         }
-        return Ok(RootCerts::from(certs));
+        return Client::trusting_der(certs).map_err(|error| error.to_string());
     }
     for path in SYSTEM_CA_BUNDLES {
         let Ok(bytes) = fs::read(path) else {
@@ -903,8 +899,8 @@ fn system_roots() -> Result<RootCerts, String> {
         };
         let certs = parse_pem_bundle(&bytes);
         if !certs.is_empty() {
-            return Ok(RootCerts::from(certs));
+            return Client::trusting_der(certs).map_err(|error| error.to_string());
         }
     }
-    Ok(RootCerts::WebPki)
+    Ok(Client::web_pki())
 }

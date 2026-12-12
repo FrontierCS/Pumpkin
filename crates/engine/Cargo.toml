@@ -19,11 +19,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-ureq.workspace = true
+http-client = { path = "../http-client", features = ["live"] }
+tls = { path = "../tls" }
+rustls.workspace = true
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
-tls = { path = "../tls" }
+ureq.workspace = true
 expect-test.workspace = true
 rcgen.workspace = true
 

@@ -275,6 +275,7 @@ dependencies = [
  "engine",
  "expect-test",
  "gateway",
+ "http-client",
  "placement",
  "provider",
  "recipe",
@@ -284,7 +285,7 @@ dependencies = [
  "sha2",
  "stdx",
  "test-support",
- "ureq",
+ "tls",
 ]
 
 [[package]]
@@ -414,8 +415,10 @@ dependencies = [
  "base64",
  "containerd",
  "expect-test",
+ "http-client",
  "rcgen",
  "recipe",
+ "rustls",
  "schema",
  "serde",
  "serde_json",
@@ -511,6 +514,8 @@ dependencies = [
 name = "http-client"
 version = "0.0.0"
 dependencies = [
+ "stdx",
+ "tls",
  "ureq-proto",
 ]
 
