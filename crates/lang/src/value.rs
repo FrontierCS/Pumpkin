@@ -101,17 +101,19 @@ impl Budget {
         }
     }
 
-    fn charge(&self, bytes: usize, at: Span) -> Result<(), Fault> {
-        self.fits(bytes, at)?;
+    fn charge(&self, size: Option<usize>, at: Span) -> Result<(), Fault> {
+        let bytes = self.fits(size, at)?;
         self.used.set(self.used.get() + bytes);
         Ok(())
     }
 
-    /// Checks that `bytes` more fit, and charges none. A caller about to build a large value
-    /// calls it first, so that the budget refuses before the allocation.
-    pub(crate) fn fits(&self, bytes: usize, at: Span) -> Result<(), Fault> {
-        if bytes <= self.max - self.used.get() {
-            return Ok(());
+    /// Checks the size before allocating, without charging it. Overflow in the size
+    /// calculation (`None`) exceeds any budget, including on a 32-bit worker.
+    pub(crate) fn fits(&self, size: Option<usize>, at: Span) -> Result<usize, Fault> {
+        if let Some(bytes) = size
+            && bytes <= self.max - self.used.get()
+        {
+            return Ok(bytes);
         }
         let message = format!(
             "this evaluation's strings, lists, tuples and dicts take more than {} bytes: make \
@@ -127,8 +129,13 @@ pub(crate) struct Text(Rc<str>);
 
 impl Text {
     pub(crate) fn new(text: &str, at: Span, budget: &Budget) -> Result<Self, Fault> {
-        budget.charge(text.len(), at)?;
+        budget.charge(Some(text.len()), at)?;
         Ok(Self(text.into()))
+    }
+
+    pub(crate) fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
+        budget.charge(self.len().checked_add(other.len()), at)?;
+        Ok(Self([&**self, &**other].concat().into()))
     }
 
     /// Shares the text of a literal in the syntax tree, which the file's size already bounds, so
@@ -136,6 +143,19 @@ impl Text {
     pub(crate) fn literal(text: &Rc<str>) -> Self {
         Self(Rc::clone(text))
     }
+}
+
+// Repeated fields and shared values can expand to much more text than they occupy.
+// Only the finished string is charged, so check each piece before writing it.
+pub(crate) fn push_text(
+    text: &mut String,
+    piece: &str,
+    at: Span,
+    budget: &Budget,
+) -> Result<(), Fault> {
+    budget.fits(text.len().checked_add(piece.len()), at)?;
+    text.push_str(piece);
+    Ok(())
 }
 
 impl Deref for Text {
@@ -164,7 +184,7 @@ pub(crate) trait Element {
 
 impl<T: Element> Nested<T> {
     pub(crate) fn new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
-        budget.charge(elements.len() * T::BYTES, at)?;
+        budget.charge(elements.len().checked_mul(T::BYTES), at)?;
         let depth = deeper(elements.iter().map(Element::depth), at)?;
         let elements = elements.into();
         Ok(Self { elements, depth })
@@ -185,8 +205,11 @@ fn deeper(depths: impl Iterator<Item = usize>, at: Span) -> Result<usize, Fault>
 
 impl<T: Clone + Element> Nested<T> {
     pub(crate) fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
-        let elements = self.elements.iter().chain(other.elements.iter());
-        Self::new(elements.cloned().collect(), at, budget)
+        let count = self.len().checked_add(other.len());
+        budget.charge(count.and_then(|n| n.checked_mul(T::BYTES)), at)?;
+        let elements = self.iter().chain(other.iter()).cloned().collect();
+        let depth = self.depth.max(other.depth);
+        Ok(Self { elements, depth })
     }
 }
 
@@ -247,8 +270,26 @@ pub(crate) struct Dict {
 impl Dict {
     /// A key that repeats keeps its first form and place, and its last value.
     pub(crate) fn new(entries: Vec<Entry>, at: Span, budget: &Budget) -> Result<Self, Fault> {
-        let (entries, index) = merged(entries);
-        let entries = Nested::new(entries, at, budget)?;
+        Self::merged(entries.len(), entries, at, budget)
+    }
+
+    fn merged(
+        capacity: usize,
+        entries: impl IntoIterator<Item = Entry>,
+        at: Span,
+        budget: &Budget,
+    ) -> Result<Self, Fault> {
+        let mut index: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut merged: Vec<Entry> = Vec::with_capacity(capacity);
+        for entry in entries {
+            if let Some(&place) = index.get(&entry.key) {
+                merged[place].value = entry.value;
+            } else {
+                index.insert(entry.key.clone(), merged.len());
+                merged.push(entry);
+            }
+        }
+        let entries = Nested::new(merged, at, budget)?;
         let index = Rc::new(index);
         Ok(Self { entries, index })
     }
@@ -260,23 +301,16 @@ impl Dict {
     /// The entries of `self`, then those of `other`, where a key in both keeps its place in
     /// `self` and its value in `other`.
     pub(crate) fn union(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
-        let entries = self.entries.iter().chain(other.entries.iter()).cloned();
-        Self::new(entries.collect(), at, budget)
+        let added = other
+            .index
+            .keys()
+            .filter(|key| !self.index.contains_key(*key))
+            .count();
+        let count = self.len() + added;
+        budget.fits(count.checked_mul(Entry::BYTES), at)?;
+        let entries = self.iter().chain(other.iter()).cloned();
+        Self::merged(count, entries, at, budget)
     }
-}
-
-fn merged(entries: Vec<Entry>) -> (Vec<Entry>, BTreeMap<Key, usize>) {
-    let mut index: BTreeMap<Key, usize> = BTreeMap::new();
-    let mut merged: Vec<Entry> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if let Some(&place) = index.get(&entry.key) {
-            merged[place].value = entry.value;
-        } else {
-            index.insert(entry.key.clone(), merged.len());
-            merged.push(entry);
-        }
-    }
-    (merged, index)
 }
 
 impl Deref for Dict {
@@ -373,7 +407,7 @@ impl Function {
         defaults: Vec<Option<Value>>,
         budget: &Budget,
     ) -> Result<Self, Fault> {
-        budget.charge(defaults.len() * Value::BYTES, def.name.span)?;
+        budget.charge(defaults.len().checked_mul(Value::BYTES), def.name.span)?;
         let depths = defaults.iter().flatten().map(Element::depth);
         let depth = deeper(depths, def.name.span)?;
         Ok(Self {

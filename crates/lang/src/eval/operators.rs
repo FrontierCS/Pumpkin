@@ -25,7 +25,7 @@ use core::cmp::Ordering;
 use crate::builtins::origin;
 use crate::problem::{Fault, refusal};
 use crate::syntax::{Arithmetic, Operator};
-use crate::value::{Budget, Entry, Key, Kind, Number, Span, Text, Value, floor, modulo};
+use crate::value::{Budget, Entry, Key, Kind, Number, Span, Value, floor, modulo};
 
 pub(super) fn binary(
     operator: Operator,
@@ -160,7 +160,7 @@ fn arithmetic(
     }
     let kind = match (operator, &operands.0.kind, &operands.1.kind) {
         (Arithmetic::Add, Kind::Str(left), Kind::Str(right)) => {
-            Kind::Str(Text::new(&[&**left, &**right].concat(), at, budget)?)
+            Kind::Str(left.concat(right, at, budget)?)
         }
         (Arithmetic::Add, Kind::List(left), Kind::List(right)) => {
             Kind::List(left.concat(right, at, budget)?)
