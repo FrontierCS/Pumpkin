@@ -193,9 +193,12 @@ pub(crate) fn end(
 }
 
 fn summarize(record: &Record) {
-    match progress::summary(record) {
-        Ok(Some(summary)) => say(summary),
-        Ok(None) => {}
+    match record.progress() {
+        Ok(readout) => {
+            if let Some(summary) = progress::summary_of(record, &readout).text {
+                say(summary);
+            }
+        }
         Err(error) => say(format_args!("the run's summary can't be read: {error}")),
     }
 }

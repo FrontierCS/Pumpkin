@@ -6,7 +6,7 @@ use std::iter;
 use std::time::Duration;
 
 use runtime::{
-    CallerName, Cost, Ending, ModelUse, Progress, Readout, Record, SandboxStart, StartPhase, Tokens,
+    CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, StartPhase, Tokens,
 };
 use schema::ir::{CompanionName, Container};
 use serde_json::{Value, json};
@@ -207,9 +207,9 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "lanes": lanes,
         "talk": held.talk.as_ref().map(Talk::json),
         "model": progress.as_ref().map(|progress| model_json(&progress.model)),
-        "cost": progress.as_ref().and_then(Progress::cost).as_ref().map(cost_json),
-        "driver": driver_json(record),
-        "summary": summary,
+        "cost": summary.cost,
+        "driver": summary.driver.as_ref().map(driver_json),
+        "summary": summary.text,
         "unread": unread,
         "end": held.fold.taken(),
         "log_epoch": held.log_epoch,
@@ -223,27 +223,15 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
     run
 }
 
-fn cost_json(cost: &Cost) -> Value {
-    json!({
-        "shown": progress::usd(cost.usd(), cost.partial()),
-        "said": progress::cost::line(cost),
-    })
-}
-
 /// What the run's driver used, in the words of the summary's `driver:` line. `shown` is the
-/// driver's CPU time, and `rows` each figure by its name, the job's after the driver's. It is
-/// `null` while the run is live, if its record keeps none, or if the record can't be read, which
-/// the summary says.
-fn driver_json(record: &Record) -> Value {
-    let Ok(Some(used)) = record.driver_use() else {
-        return Value::Null;
-    };
-    let (driver, job) = progress::driver::figures(&used);
+/// driver's CPU time, and `rows` each figure by its name, the job's after the driver's.
+fn driver_json(used: &DriverUse) -> Value {
+    let (driver, job) = progress::driver::figures(used);
     let job = (job.into_iter().flatten()).map(|(name, value)| (format!("job's {name}"), value));
     let rows: Vec<Value> = (driver.into_iter().chain(job))
         .map(|(name, value)| json!([name, value]))
         .collect();
-    json!({ "shown": progress::driver::cpu(&used), "rows": rows })
+    json!({ "shown": progress::driver::cpu(used), "rows": rows })
 }
 
 fn model_json(model: &ModelUse) -> Value {

@@ -349,6 +349,8 @@ pub struct Used {
     pub usd: Option<f64>,
     /// Whether `usd` leaves something out, as [`Cost::partial`] says it of a total.
     pub partial: bool,
+    /// The log may end on a whole line even after a write failed.
+    pub incomplete_log: bool,
 }
 
 /// The [`Used`] that a `usage` says, or why it isn't one.
@@ -414,6 +416,7 @@ pub(crate) fn used(usage: &Value) -> Result<Used, String> {
             reasoning,
         },
         usd,
+        incomplete_log,
         partial: incomplete_log
             || unplaced_sandbox
             || !unpriced_models.is_empty()
