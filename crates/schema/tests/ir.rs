@@ -469,6 +469,36 @@ fn incremental_hello_checks_the_version_before_the_body() {
 }
 
 #[test]
+fn a_partial_attestation_resumes_before_the_hello() {
+    use std::io::{self, Read};
+
+    struct Blocked;
+    impl Read for Blocked {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    let proof = Attestation::try_from(b"attested".to_vec()).unwrap();
+    let mut wire = Vec::new();
+    write_presentation(&mut wire, Presented::Attestation(&proof)).unwrap();
+    let end = wire.len();
+    let hello = framed(r#"{"version":6}"#, 0);
+    wire.extend_from_slice(&hello);
+    for split in 0..end {
+        let (prefix, mut rest) = wire.split_at(split);
+        let mut decoder = schema::sandbox::AttestationDecoder::default();
+        let paused = decoder.read(&mut prefix.chain(Blocked)).unwrap_err();
+        assert_eq!(paused.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            decoder.read(&mut rest).unwrap().unwrap().bytes(),
+            proof.bytes()
+        );
+        assert_eq!(rest, hello);
+    }
+}
+
+#[test]
 fn presentations_and_admissions() {
     use std::io::ErrorKind;
 
