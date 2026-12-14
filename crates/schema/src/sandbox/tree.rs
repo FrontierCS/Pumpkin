@@ -1,16 +1,16 @@
-//! Writing a tree that arrives over a session into a directory.
-//!
-//! A tree may come from a buggy sandbox. Parsing has already confined every path to the
-//! directory, so the writer checks how the parts fit: each entry's parent exists, file sizes
-//! match their data, and the tree stays within its [`Limits`]. Since no entry creates a missing
-//! parent, each creates at most one directory or file.
+//! Receive a tree over a sandbox session.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::mem;
 
-use super::{Entry, RelativePath};
+use super::{Entry, Mode, RelativePath, tree_mode};
+
+#[cfg(unix)]
+mod unix;
+
+/// Writes below an existing directory on the local filesystem.
+#[cfg(unix)]
+pub type Writer = Receiver<std::path::PathBuf>;
 
 /// The most a tree may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,156 +29,171 @@ impl Limits {
     };
 }
 
-/// How a [`Writer`] gives each entry its mode.
+/// How a destination applies permission bits to new entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modes {
-    /// Exactly, whatever the umask: in a sandbox, where the session's owner decides each mode.
+    /// Preserve the sandbox owner's requested permissions regardless of the umask.
     Exact,
-    /// Within the umask, as the kernel applies it to what a process creates: on the host, whose
-    /// umask keeps what it writes from other users.
+    /// Let the receiving host's umask narrow the permissions.
     Umasked,
 }
 
-/// Writes the parts of one tree, in the order they arrive, below a directory.
+/// Create each entry under an existing parent. Creating missing parents would let a sender
+/// exceed the entry limit with a single path.
+///
+/// The gateway treats `NotFound`, `NotADirectory` and `AlreadyExists` on creation as
+/// path conflicts in the incoming tree. Reserve `InvalidData` for malformed frames.
+pub trait Destination {
+    /// Writes must reach the destination without a final flush.
+    type File: Write;
+
+    /// Create a directory or leave an existing directory unchanged.
+    fn directory(&mut self, path: &RelativePath, mode: Mode, policy: Modes) -> io::Result<()>;
+
+    /// Create a writable file, failing if the path is taken.
+    fn file(&mut self, path: &RelativePath, mode: Mode, policy: Modes) -> io::Result<Self::File>;
+}
+
+/// Receives one tree. A malformed frame yields [`io::ErrorKind::InvalidData`] and exceeding
+/// a limit yields [`io::ErrorKind::FileTooLarge`]. Any error ends the transfer.
 #[derive(Debug)]
-pub struct Writer {
-    root: PathBuf,
+pub struct Receiver<D: Destination> {
+    destination: D,
     limits: Limits,
     modes: Modes,
     bytes: u64,
     entries: u64,
-    /// The file being written, its path, and the bytes still due for it.
-    file: Option<(File, RelativePath, u64)>,
+    next: Next<D::File>,
 }
 
-impl Writer {
-    /// A writer into `root`, which exists.
-    pub fn new(root: PathBuf, limits: Limits, modes: Modes) -> Self {
+#[derive(Debug)]
+enum Next<F> {
+    Entry,
+    Data {
+        file: F,
+        path: RelativePath,
+        due: u64,
+    },
+    Failed,
+}
+
+impl<D: Destination> Receiver<D> {
+    pub fn new(destination: D, limits: Limits, modes: Modes) -> Self {
         Self {
-            root,
+            destination,
             limits,
             modes,
             bytes: 0,
             entries: 0,
-            file: None,
+            next: Next::Entry,
         }
     }
 
-    /// Creates an entry below its parent, which must exist: a directory, unless it exists, or a
-    /// new file, whose bytes [`Writer::data`] then writes. It gets the entry's mode as [`Modes`]
-    /// says, but that a directory's owner, the receiving side's user, may always read, write and
-    /// search it, so that it can fill it and remove it. A directory that exists is kept as it is.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the previous file is incomplete, if a limit is passed, if the parent is
-    /// missing, or if a file already exists.
+    /// Starts an entry after the previous file's last byte.
     pub fn entry(&mut self, entry: &Entry) -> io::Result<()> {
-        self.check_file_complete()?;
-        self.entries += 1;
-        if self.entries > self.limits.entries {
+        self.take().complete()?;
+        if self.entries == self.limits.entries {
             return Err(over_limit(format!(
                 "the tree has more than {} entries",
                 self.limits.entries
             )));
         }
-        match entry {
+        self.entries += 1;
+        self.next = match entry {
             Entry::Dir { path, mode } => {
-                let target = self.root.join(path.as_str());
-                let mode = mode.bits() | 0o700;
-                let created = create_dir(&target, mode).map_err(|error| at(path, &error))?;
-                if created && self.modes == Modes::Exact {
-                    let mode = Permissions::from_mode(mode);
-                    fs::set_permissions(&target, mode).map_err(|error| at(path, &error))?;
-                }
-                Ok(())
+                // The receiver needs to fill the directory and remove it after a failed transfer.
+                let mode = tree_mode(mode.bits() | 0o700);
+                self.destination
+                    .directory(path, mode, self.modes)
+                    .map_err(|error| at(path, &error))?;
+                Next::Entry
             }
             Entry::File { path, size, mode } => {
-                self.bytes = self.bytes.saturating_add(*size);
-                if self.bytes > self.limits.bytes {
+                if *size > self.limits.bytes - self.bytes {
                     return Err(over_limit(format!(
                         "the tree's files hold more than {} bytes",
                         self.limits.bytes
                     )));
                 }
-                let target = self.root.join(path.as_str());
-                // The file stays open for writing, whatever its mode.
-                let file = (OpenOptions::new().write(true).create_new(true))
-                    .mode(mode.bits())
-                    .open(&target)
+                self.bytes += size;
+                let file = self
+                    .destination
+                    .file(path, *mode, self.modes)
                     .map_err(|error| at(path, &error))?;
-                if self.modes == Modes::Exact {
-                    (file.set_permissions(Permissions::from_mode(mode.bits())))
-                        .map_err(|error| at(path, &error))?;
+                if *size == 0 {
+                    Next::Entry
+                } else {
+                    Next::Data {
+                        file,
+                        path: path.clone(),
+                        due: *size,
+                    }
                 }
-                if *size > 0 {
-                    self.file = Some((file, path.clone(), *size));
-                }
-                Ok(())
             }
-        }
+        };
+        Ok(())
     }
 
-    /// Writes bytes of the current file.
-    ///
-    /// # Errors
-    ///
-    /// Fails if no file is due bytes, if there are none, or if they run past the file's size.
+    /// Writes a nonempty frame within the current file's declared size.
     pub fn data(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let next = self.take();
         if bytes.is_empty() {
             return Err(invalid(
                 "file data is empty: send at least one byte in each frame",
             ));
         }
-        let Some((file, path, due)) = &mut self.file else {
+        let Next::Data {
+            mut file,
+            path,
+            due,
+        } = next
+        else {
             return Err(invalid(
                 "file data arrived outside a file: send it after a file entry",
             ));
         };
         let len = bytes.len() as u64;
-        if len > *due {
+        if len > due {
             return Err(invalid(
                 "file data runs past the file's size: send exactly the size given",
             ));
         }
-        file.write_all(bytes).map_err(|error| at(path, &error))?;
-        *due -= len;
-        if *due == 0 {
-            self.file = None;
-        }
+        file.write_all(bytes).map_err(|error| at(&path, &error))?;
+        self.next = if len == due {
+            Next::Entry
+        } else {
+            Next::Data {
+                file,
+                path,
+                due: due - len,
+            }
+        };
         Ok(())
     }
 
-    /// Ends the tree; fails if the last file is incomplete.
+    /// Accepts the end only after every entry was written in full.
     pub fn finish(self) -> io::Result<()> {
-        self.check_file_complete()
+        self.next.complete()
     }
 
-    fn check_file_complete(&self) -> io::Result<()> {
-        match &self.file {
-            None => Ok(()),
-            Some((_, _, due)) => Err(invalid(format!(
+    // A failed write can leave an unknown prefix on disk. Only a successful frame may advance.
+    fn take(&mut self) -> Next<D::File> {
+        mem::replace(&mut self.next, Next::Failed)
+    }
+}
+
+impl<F> Next<F> {
+    fn complete(self) -> io::Result<()> {
+        match self {
+            Self::Entry => Ok(()),
+            Self::Data { due, .. } => Err(invalid(format!(
                 "a file ended {due} bytes short: send all of its bytes before the next part"
             ))),
+            Self::Failed => Err(invalid("the tree transfer has already failed")),
         }
     }
 }
 
-/// Creates the directory at `path`, whose parent exists, with `mode` within the umask, unless a
-/// directory is already there. Returns whether it created one.
-fn create_dir(path: &Path, mode: u32) -> io::Result<bool> {
-    match DirBuilder::new().mode(mode).create(path) {
-        Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists
-                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) =>
-        {
-            Ok(false)
-        }
-        created => created.map(|()| true),
-    }
-}
-
-/// An error about the entry at `path`, keeping its kind.
 fn at(path: &RelativePath, error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{path}: {error}"))
 }

@@ -17,11 +17,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, HelloReply, MAX_ATTESTATION_BYTES,
+    Admission, Attestation, Endpoint, ExitStatus, FromSandbox, HelloReply, MAX_ATTESTATION_BYTES,
     MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit,
     Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env,
-    command_stderr, command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation,
-    read_grant, read_hello, read_route, route, write_presentation,
+    command_stderr, command_stdin, command_stdout, hello_decoder, pumpkin_dir, pumpkin_subdirs,
+    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -383,6 +383,122 @@ fn lease_status_bound() {
             61951 bytes
             37333 bytes"#]],
     );
+}
+
+#[test]
+fn a_fragmented_frame_leaves_the_next_frame_intact() {
+    let data = FromSandbox::Data { stream: 7 };
+    let end = FromSandbox::End { stream: 7 };
+    let mut wire = frame::encode(&data, b"aaa").unwrap();
+    assert_eq!(wire, framed(r#"{"type":"data","stream":7}"#, 3));
+    let boundary = wire.len();
+    frame::write(&mut wire, &end, &[]).unwrap();
+    for split in 0..boundary {
+        let mut decoder = frame::Decoder::<FromSandbox>::default();
+        let (mut first, mut rest) = wire.split_at(split);
+        assert_eq!(decoder.push(&mut first).unwrap(), None);
+        assert_eq!(first, b"");
+        if split == 0 {
+            decoder.eof().unwrap();
+        } else {
+            let error = decoder.eof().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+            let blocking = frame::read::<FromSandbox>(&mut &wire[..split]).unwrap_err();
+            assert_eq!(blocking.kind(), error.kind());
+        }
+        assert_eq!(
+            decoder.push(&mut rest).unwrap(),
+            Some((data.clone(), b"aaa".to_vec()))
+        );
+        assert_eq!(rest, &wire[boundary..]);
+        decoder.eof().unwrap();
+        assert_eq!(
+            decoder.push(&mut rest).unwrap(),
+            Some((end.clone(), vec![]))
+        );
+        assert_eq!(rest, b"");
+        decoder.eof().unwrap();
+    }
+}
+
+#[test]
+fn a_bad_frame_stops_at_the_first_invalid_field() {
+    use std::io::ErrorKind;
+
+    let too_long = u32::try_from(frame::MAX_MESSAGE_BYTES + 1)
+        .unwrap()
+        .to_be_bytes();
+    for (wire, left) in [
+        (too_long.to_vec(), 0),
+        (framed("", 0), 4),
+        (framed("!", 3), 7),
+        (framed("false", 2), 6),
+        (framed("7", frame::MAX_BODY_BYTES + 1), 0),
+    ] {
+        let mut bytes = wire.as_slice();
+        let error = frame::Decoder::<u32>::default()
+            .push(&mut bytes)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(bytes.len(), left);
+        let mut bytes = wire.as_slice();
+        let expected = frame::read::<u32>(&mut bytes).unwrap_err();
+        assert_eq!(expected.to_string(), error.to_string());
+        assert_eq!(bytes.len(), left);
+    }
+}
+
+#[test]
+fn incremental_hello_checks_the_version_before_the_body() {
+    let too_long = u32::try_from(MAX_HELLO_BYTES + 1).unwrap().to_be_bytes();
+    for (wire, left) in [
+        (too_long.to_vec(), 0),
+        (framed(r#"{"version":0}"#, 1), 5),
+        (
+            frame::encode(&schema::sandbox::Hello { gpus: None }, b"x").unwrap(),
+            1,
+        ),
+    ] {
+        let mut decoder = hello_decoder();
+        let (mut first, mut bytes) = wire.split_at(3);
+        assert!(decoder.push(&mut first).unwrap().is_none());
+        assert_eq!(first, b"");
+        let error = decoder.push(&mut bytes).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(bytes.len(), left);
+        let expected = read_hello(&mut &*wire).unwrap_err();
+        assert_eq!(error.to_string(), expected.to_string());
+    }
+}
+
+#[test]
+fn a_partial_attestation_resumes_before_the_hello() {
+    use std::io::{self, Read};
+
+    struct Blocked;
+    impl Read for Blocked {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    let proof = Attestation::try_from(b"attested".to_vec()).unwrap();
+    let mut wire = Vec::new();
+    write_presentation(&mut wire, Presented::Attestation(&proof)).unwrap();
+    let end = wire.len();
+    let hello = frame::encode(&schema::sandbox::Hello { gpus: None }, &[]).unwrap();
+    wire.extend_from_slice(&hello);
+    for split in 0..end {
+        let (prefix, mut rest) = wire.split_at(split);
+        let mut decoder = schema::sandbox::AttestationDecoder::default();
+        let paused = decoder.read(&mut prefix.chain(Blocked)).unwrap_err();
+        assert_eq!(paused.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            decoder.read(&mut rest).unwrap().unwrap().bytes(),
+            proof.bytes()
+        );
+        assert_eq!(rest, hello);
+    }
 }
 
 #[test]
@@ -1719,4 +1835,144 @@ fn caller_arguments() {
             `--arg seed` is required, as `submit` gives it no default: give it as `--arg seed=<value>`
             `--arg mode` is given, and `submit` takes no such argument: give only those that `ops` lists"#]],
     );
+}
+
+mod tree {
+    use std::cell::{Cell, RefCell};
+    use std::io::{self, ErrorKind, Write};
+
+    use schema::ir::Mode;
+    use schema::sandbox::tree::{Destination, Limits, Modes, Receiver};
+    use schema::sandbox::{Entry, RelativePath};
+
+    #[derive(Default)]
+    struct Sink {
+        entries: RefCell<Vec<(RelativePath, Mode, Modes)>>,
+        bytes: RefCell<Vec<u8>>,
+        fail_at: Cell<Option<usize>>,
+    }
+
+    impl<'a> Destination for &'a Sink {
+        type File = &'a Sink;
+
+        fn directory(&mut self, path: &RelativePath, mode: Mode, policy: Modes) -> io::Result<()> {
+            self.entries.borrow_mut().push((path.clone(), mode, policy));
+            Ok(())
+        }
+
+        fn file(
+            &mut self,
+            path: &RelativePath,
+            mode: Mode,
+            policy: Modes,
+        ) -> io::Result<Self::File> {
+            self.entries.borrow_mut().push((path.clone(), mode, policy));
+            Ok(*self)
+        }
+    }
+
+    impl Write for &Sink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut bytes = self.bytes.borrow_mut();
+            if self.fail_at.get() == Some(bytes.len()) {
+                self.fail_at.set(None);
+                return Err(ErrorKind::StorageFull.into());
+            }
+            bytes.extend(buf.first());
+            Ok(buf.len().min(1))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn file(size: u64) -> Entry {
+        Entry::File {
+            path: RelativePath::from_static("result"),
+            size,
+            mode: Mode::new(0o440),
+        }
+    }
+
+    #[test]
+    fn receives_short_writes_and_preserves_modes() {
+        let sink = Sink::default();
+        let mut tree = Receiver::new(
+            &sink,
+            Limits {
+                entries: 2,
+                bytes: 3,
+            },
+            Modes::Exact,
+        );
+        tree.entry(&file(3)).unwrap();
+        tree.data(b"ab").unwrap();
+        tree.data(b"c").unwrap();
+        let path = RelativePath::from_static("logs");
+        tree.entry(&Entry::Dir {
+            path: path.clone(),
+            mode: Mode::new(0o050),
+        })
+        .unwrap();
+        tree.finish().unwrap();
+        assert_eq!(*sink.bytes.borrow(), b"abc");
+        assert_eq!(
+            *sink.entries.borrow(),
+            [
+                (
+                    RelativePath::from_static("result"),
+                    Mode::new(0o440),
+                    Modes::Exact
+                ),
+                (path, Mode::new(0o750), Modes::Exact),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_partial_write_error_ends_the_transfer() {
+        let sink = Sink::default();
+        sink.fail_at.set(Some(1));
+        let mut tree = Receiver::new(&sink, Limits::NONE, Modes::Umasked);
+        tree.entry(&file(3)).unwrap();
+        let error = tree.data(b"abc").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+        assert!(error.to_string().contains("result"));
+        assert!(tree.data(b"abc").is_err());
+        assert!(tree.entry(&file(0)).is_err());
+        assert!(tree.finish().is_err());
+        assert_eq!(*sink.bytes.borrow(), b"a");
+        assert_eq!(sink.entries.borrow().len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_frames_before_writing() {
+        let sink = Sink::default();
+        let start = || Receiver::new(&sink, Limits::NONE, Modes::Exact);
+        let mut empty = start();
+        empty.entry(&file(0)).unwrap();
+        assert_eq!(empty.data(b"x").unwrap_err().kind(), ErrorKind::InvalidData);
+        assert!(empty.finish().is_err());
+
+        let mut short = start();
+        short.entry(&file(1)).unwrap();
+        assert_eq!(
+            short.entry(&file(0)).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert!(short.data(b"a").is_err());
+        assert!(short.finish().is_err());
+
+        let mut overflow = start();
+        overflow.entry(&file(1)).unwrap();
+        overflow.data(b"a").unwrap();
+        assert_eq!(
+            overflow.entry(&file(u64::MAX)).unwrap_err().kind(),
+            ErrorKind::FileTooLarge
+        );
+        assert!(overflow.finish().is_err());
+        assert_eq!(sink.entries.borrow().len(), 3);
+        assert_eq!(*sink.bytes.borrow(), b"a");
+    }
 }
