@@ -144,7 +144,8 @@ impl Client {
         containers::remove_checked(&self.socket, &self.namespace, id, log_if_owned)
     }
 
-    /// Prepares the snapshot, creates the container and task, and starts init; rolls back on error.
+    /// Start one container with a temporary snapshot lease. Only an acknowledged
+    /// container creation authorizes rollback after a later failure.
     pub fn create_and_start(&self, config: &RunConfig) -> Result<(), String> {
         containers::create_and_start(&self.socket, &self.namespace, config)
     }

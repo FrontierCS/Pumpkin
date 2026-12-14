@@ -154,7 +154,7 @@ fn lease_created(reply: Reply, id: &str, labels: &Labels) -> Result<String, Stri
     Ok(lease_id)
 }
 
-fn delete_lease_call(id: &str) -> Call {
+pub(crate) fn delete_lease_call(id: &str) -> Call {
     Call::new(
         PATH_LEASES_DELETE,
         &DeleteLeaseRequest {

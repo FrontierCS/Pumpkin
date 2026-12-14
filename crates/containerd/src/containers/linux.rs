@@ -6,12 +6,11 @@ use std::{fs, io};
 use jiff::Timestamp;
 use stdx::{Context as _, Deadline};
 
+use super::create::{Create, Recovery, Step};
 use super::{
     ContainerSummary, KILL_WAIT_TIMEOUT, Labels, PATH_TASKS_WAIT, REMOVE_TIMEOUT, RunConfig,
-    TaskState, container_call, container_created, containers_call, delete_lease_call, drive,
-    file_stdio_uri, lease_call, lease_created, lease_deleted, list_owned_on, listed, prepare_call,
-    remove, remove_checked_on, snapshot_prepared, spec, start_call, task_call, task_created,
-    task_started,
+    TaskState, containers_call, delete_lease_call, drive, lease_deleted, list_owned_on, listed,
+    remove, remove_checked_on,
 };
 use crate::proto::WaitResponse;
 use crate::rpc;
@@ -55,60 +54,41 @@ pub(crate) fn create_and_start(
     namespace: &str,
     config: &RunConfig,
 ) -> Result<(), String> {
-    let log_uri = file_stdio_uri(&config.log_path);
-    let spec_json = spec(namespace, config, &config.labels)?;
+    let mut create = Create::new(namespace, config, None, Timestamp::now())?;
     let id = &config.id;
-
-    let deadline = Deadline::after(config.timeout);
-    let mut session = Session::connect(socket, namespace, deadline)
-        .map_err(|status| format_status(&format!("creating container `{id}`"), &status))?;
-
-    // Hold a GC lease across `Snapshots/Prepare` and `Containers/Create`, matching containerd's
-    // `Client.NewContainer`, so GC cannot reap the new active snapshot before the container record
-    // pins `snapshot_key`:
-    // https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/client/client.go#L340-L377
-    let unowned = Labels::new();
-    let lease = lease_call("", &unowned, Timestamp::now());
-    let lease_id = lease_created(session.send(lease, deadline), "", &unowned)?;
-    let prepare = prepare_call(id, config.parent_chain_id.clone(), unowned).leased(&lease_id);
-    let created = snapshot_prepared(session.send(prepare, deadline), id).and_then(|mounts| {
-        let call = container_call(config, spec_json, config.labels.clone()).leased(&lease_id);
-        container_created(session.send(call, deadline), id)?;
-        Ok(mounts)
-    });
-    let mounts = match created {
-        Ok(mounts) => {
-            // The container record now pins the snapshot. Reconnect on a transport
-            // error so a broken stream does not poison the task request.
-            session = match release_lease(socket, namespace, session, &lease_id, deadline) {
-                Ok(session) => session,
-                Err(status) => {
-                    let error = format_status(&format!("creating task `{id}`"), &status);
-                    return Err(rollback(socket, namespace, id, error));
+    let by = Deadline::after(config.timeout);
+    let mut session = Session::connect(socket, namespace, by)
+        .map_err(|why| format_status(&format!("creating container `{id}`"), &why))?;
+    loop {
+        match create.step() {
+            Step::Send(call) => create.replied(session.send(call, by)),
+            Step::Release(lease) => {
+                session =
+                    release_lease(socket, namespace, session, &lease, by).map_err(|error| {
+                        let message = format_status(&format!("creating task `{id}`"), &error);
+                        rollback(socket, namespace, id, message)
+                    })?;
+                create.released();
+            }
+            Step::Checkpoint(_) => unreachable!("a temporary lease has no journal"),
+            Step::Done(Ok(())) => return Ok(()),
+            Step::Done(Err(why)) => {
+                match create.recovery {
+                    Recovery::Lease(lease) => {
+                        let by = Deadline::after(LEASE_DELETE_TIMEOUT);
+                        let _ = release_lease(socket, namespace, session, &lease, by);
+                    }
+                    Recovery::Container => {
+                        drop(session);
+                        return Err(rollback(socket, namespace, id, why));
+                    }
+                    Recovery::Unclaimed => {}
+                    Recovery::Journal => unreachable!("the instance uses an anonymous lease"),
                 }
-            };
-            mounts
+                return Err(why);
+            }
         }
-        Err(error) => {
-            let _ = release_lease(
-                socket,
-                namespace,
-                session,
-                &lease_id,
-                Deadline::after(LEASE_DELETE_TIMEOUT),
-            );
-            // An unacknowledged create may have collided with another container's ID.
-            // Releasing the lease lets containerd collect an unreferenced snapshot.
-            return Err(error);
-        }
-    };
-
-    let task = task_call(id, mounts, log_uri);
-    let started = task_created(session.send(task, deadline), id)
-        .map_err(|why| format_status(&format!("creating task `{id}`"), &why))
-        .and_then(|()| task_started(session.send(start_call(id), deadline), id));
-    drop(session);
-    started.map_err(|error| rollback(socket, namespace, id, error))
+    }
 }
 
 fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String {

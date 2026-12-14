@@ -1643,6 +1643,7 @@ enum DeleteOutcome {
     NotFound,
     Unavailable,
     RstStream,
+    MissingMessage,
     DropSocket,
 }
 
@@ -1726,9 +1727,20 @@ fn serve_until_start(
     )
     .unwrap();
 
+    let mut task_conn = serve_lease_release(listener, c, lease_id, delete);
+    serve_create_task(&mut task_conn, container_id);
+    task_conn
+}
+
+fn serve_lease_release(
+    listener: &UnixListener,
+    mut c: UnixStream,
+    lease_id: &str,
+    delete: DeleteOutcome,
+) -> UnixStream {
     let del_lease = read_captured_unary(&mut c).unwrap();
     assert_lease_delete_req(&del_lease, lease_id);
-    let mut task_conn = match delete {
+    match delete {
         DeleteOutcome::Ok => {
             send_unary_ok(&mut c, del_lease.stream_id, &Empty {}).unwrap();
             c
@@ -1753,14 +1765,16 @@ fn serve_until_start(
             finish_conn(c);
             accept_retry_lease_delete(listener, lease_id)
         }
+        DeleteOutcome::MissingMessage => {
+            send_grpc_error(&mut c, del_lease.stream_id, 0, "");
+            finish_conn(c);
+            accept_retry_lease_delete(listener, lease_id)
+        }
         DeleteOutcome::DropSocket => {
             drop(c);
             accept_retry_lease_delete(listener, lease_id)
         }
-    };
-
-    serve_create_task(&mut task_conn, container_id);
-    task_conn
+    }
 }
 
 fn serve_start_failure(listener: &UnixListener) {
@@ -1913,6 +1927,11 @@ fn create_and_start_holds_gc_lease_across_prepare_and_create() {
         ("box-ok-del-err", "lease-44", DeleteOutcome::Unavailable),
         ("box-ok-del-rst", "lease-45", DeleteOutcome::RstStream),
         ("box-ok-del-drop", "lease-46", DeleteOutcome::DropSocket),
+        (
+            "box-ok-del-empty",
+            "lease-47",
+            DeleteOutcome::MissingMessage,
+        ),
     ];
     let server = thread::spawn(move || {
         serve_version_conn(&listener, "v2.0.0");

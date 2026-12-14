@@ -49,7 +49,7 @@ impl<S: Read + Write> Operation<S> {
         timestamp: Timestamp,
         by: Duration,
     ) -> Result<Self, String> {
-        let create = create::Create::new(namespace, config, owner_label, timestamp)?;
+        let create = create::Create::new(namespace, config, Some(owner_label), timestamp)?;
         Ok(Self::new(stream, namespace, Action::Create(create), by))
     }
 
@@ -121,6 +121,7 @@ impl<S: Read + Write> Operation<S> {
         let call = match &mut self.action {
             Action::Create(create) => match create.step() {
                 create::Step::Send(call) => call,
+                create::Step::Release(id) => containers::delete_lease_call(&id),
                 create::Step::Checkpoint(at) => return Step::Checkpoint(at),
                 create::Step::Done(result) => return Step::Done(result),
             },
