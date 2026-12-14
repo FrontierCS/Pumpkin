@@ -453,8 +453,11 @@ fn incremental_hello_checks_the_version_before_the_body() {
     let too_long = u32::try_from(MAX_HELLO_BYTES + 1).unwrap().to_be_bytes();
     for (wire, left) in [
         (too_long.to_vec(), 0),
-        (framed(r#"{"version":5}"#, 1), 5),
-        (framed(r#"{"version":6}"#, 1), 1),
+        (framed(r#"{"version":0}"#, 1), 5),
+        (
+            frame::encode(&schema::sandbox::Hello { gpus: None }, b"x").unwrap(),
+            1,
+        ),
     ] {
         let mut decoder = hello_decoder();
         let (mut first, mut bytes) = wire.split_at(3);
@@ -483,7 +486,7 @@ fn a_partial_attestation_resumes_before_the_hello() {
     let mut wire = Vec::new();
     write_presentation(&mut wire, Presented::Attestation(&proof)).unwrap();
     let end = wire.len();
-    let hello = framed(r#"{"version":6}"#, 0);
+    let hello = frame::encode(&schema::sandbox::Hello { gpus: None }, &[]).unwrap();
     wire.extend_from_slice(&hello);
     for split in 0..end {
         let (prefix, mut rest) = wire.split_at(split);
