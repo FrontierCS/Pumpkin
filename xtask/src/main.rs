@@ -25,6 +25,7 @@ mod doc_examples;
 mod flags;
 mod fmt;
 mod live;
+mod portability;
 mod release;
 mod repo;
 mod star;
@@ -51,6 +52,7 @@ fn try_main() -> Result<()> {
     match flags::Xtask::from_env_or_exit().subcommand {
         XtaskCmd::Fmt(args) => fmt::run(&repo, args.check),
         XtaskCmd::Ci(_) => ci::run(&repo),
+        XtaskCmd::Portability(args) => portability::run(args),
         XtaskCmd::Prose(mut args) => {
             args.more_files.insert(0, args.file);
             tidy::prose::check(&args.more_files)

@@ -405,7 +405,8 @@ fn buildctl_worker_json_parsing_and_platform_check() {
             "printf '%s\\n' \"$@\" > '{}'\n\
              printf '%s\\n' '[{{\"id\":\"w1\",\"platforms\":[\
              {{\"os\":\"linux\",\"architecture\":\"arm64\",\"variant\":\"v8\"}},\
-             {{\"os\":\"linux\",\"architecture\":\"arm64\"}}\
+             {{\"os\":\"linux\",\"architecture\":\"arm64\"}},\
+             {{\"os\":\"linux\",\"architecture\":\"custom.v1\"}}\
              ]}}]'",
             args_file.display()
         ),
@@ -433,7 +434,10 @@ fn buildctl_worker_json_parsing_and_platform_check() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("does not support `linux/amd64`"), "{err}");
-    assert!(err.contains("supported: linux/arm64"), "{err}");
+    assert!(
+        err.contains("supported: linux/arm64, linux/custom.v1"),
+        "{err}"
+    );
 
     for (output, needle) in [
         ("[]", "reports no workers"),

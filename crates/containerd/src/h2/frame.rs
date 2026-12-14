@@ -63,6 +63,7 @@ impl Flags {
     pub(super) const END_STREAM: Self = Self(0x01);
     pub(super) const ACK: Self = Self(0x01);
     pub(super) const END_HEADERS: Self = Self(0x04);
+    pub(super) const TRAILERS: Self = Self(Self::END_HEADERS.0 | Self::END_STREAM.0);
     const PADDED: u8 = 0x08;
     const PRIORITY: u8 = 0x20;
 

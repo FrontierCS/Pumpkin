@@ -1,4 +1,4 @@
-//! The helper's `create` and `fill`: what each is asked to make, and what it answers.
+//! Sandbox creation requests and replies.
 //!
 //! The request states what each container of the sandbox starts with. That is `sandboxd`'s
 //! argument vector, and the environment that holds what `sandboxd` alone is given. For `main`, it
@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use placement::CompanionLimit;
 use provider::{
-    CompanionDial, Create, Created, HeldAsset, ListenDials, Listened, Phase, RunTag, SandboxId,
-    SandboxdRef, UnixTime,
+    AssetRef, CompanionDial, Create, Created, HeldAsset, ImageRef, ListenDials, Listened, Phase,
+    SandboxId, SandboxdRef, UnixTime,
 };
-use schema::ir::{AssetFile, AssetFiles, AssetPath, User};
+use schema::ir::{AssetPath, User};
 use schema::sandbox::{
     Endpoint, LISTEN_PORT, Listening, Relayed, SANDBOXCTL_PATH, SANDBOXD_GRANT, SANDBOXD_PATH,
     SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY,
@@ -21,8 +21,6 @@ use schema::sandbox::{
 use schema::words::counted;
 use schema::workflow::{MemoryBytes, Resources};
 use serde::{Deserialize, Serialize};
-
-use crate::images::{ImageId, asset_image, imported};
 
 /// The port at which `main`'s `sandboxd` relays to the sandbox's companions, behind a tunnel of
 /// its own.
@@ -94,6 +92,64 @@ pub(crate) fn asset_held(path: &AssetPath) -> Result<(), String> {
     Ok(())
 }
 
+const ID_PREFIX: &str = "im-";
+
+/// The id of an image of Modal's: `im-`, then letters and digits.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct ImageId(String);
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+impl ImageId {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ImageId {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        let rest = id.strip_prefix(ID_PREFIX).unwrap_or_default();
+        if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "`{}` is no id of an image of Modal's: expected `{ID_PREFIX}`, then letters and \
+                 digits",
+                id.escape_debug()
+            ));
+        }
+        Ok(Self(id))
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+impl From<ImageId> for AssetRef {
+    fn from(id: ImageId) -> Self {
+        Self::from(id.0)
+    }
+}
+
+fn asset_image(asset: &AssetRef) -> Result<&str, String> {
+    match ImageId::try_from(asset.as_str().to_owned()) {
+        Ok(_) => Ok(asset.as_str()),
+        Err(_) => Err(format!(
+            "`{}` is no asset this provider published: publish one first",
+            asset.as_str()
+        )),
+    }
+}
+
+/// The id in Modal of `image`, as its reference holds it.
+fn imported(image: &ImageRef) -> Result<&str, String> {
+    match image.as_str().split_once('@') {
+        Some((imported, _)) => Ok(imported),
+        None => Err(format!(
+            "`{}` is no image this provider published: publish one first",
+            image.as_str()
+        )),
+    }
+}
+
 /// The published `sandboxd`, for the helper to put into an image. It is the file at `path` on
 /// this machine, and goes at each path of `at` in the image. The helper first checks that the
 /// file's SHA-256 is still `sha256`.
@@ -125,6 +181,7 @@ impl<'a> Sandboxd<'a> {
 #[derive(Serialize)]
 pub(crate) struct Request<'a> {
     run: &'a str,
+    name: &'a str,
     role: &'a str,
     image: &'a str,
     sandboxd: Sandboxd<'a>,
@@ -184,9 +241,7 @@ pub(crate) fn request<'a>(
 ) -> Result<Request<'a>, String> {
     let Create {
         run,
-        // Modal's names are unique in an App, which holds every run's sandboxes, and a run's
-        // names only in the run, so its sandboxes go unnamed.
-        name: _,
+        name,
         role,
         // Each sandbox has resources of its own, whichever instance of its role it is.
         instance: _,
@@ -233,6 +288,7 @@ pub(crate) fn request<'a>(
     } = role.resources;
     Ok(Request {
         run: run.as_str(),
+        name: name.as_str(),
         role: role.name.as_str(),
         image: imported(image)?,
         sandboxd: Sandboxd::published(sandboxd, at)?,
@@ -292,197 +348,19 @@ fn listening(by: UnixTime, user: User) -> Vec<String> {
     args.into()
 }
 
-// It bounds a fill's fetch of all of an asset's files. It is sized only to end the fetch of a
-// server that trickles, as the engine's `PUSH_TIMEOUT` ends a push that hangs. At 10 MiB a
-// second, it admits 70 GiB.
-pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
-
-// Each connect and each read of a fill's fetch may wait this long, the time that cargo lets a
-// download stall:
-// https://github.com/rust-lang/cargo/blob/ecb9851afd3095e988daaa35a48bc7f3cb748e04/src/cargo/util/network/http.rs#L202-L226
-const STALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-// It turns a snapshot that hangs into a failure, and nothing else sizes it. A snapshot's time grows
-// with its files, and the SDK's default of 55 s leaves large files little room:
-// https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/sandbox/_sandbox.py#L863-L870
-pub(crate) const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
-
-/// The CPU and memory of a fill's sandbox, with room for the fetches that `FETCH` runs at once,
-/// and their hashes. Its files go to the mounted image, so memory doesn't cap an asset's size.
-const FILL_CPU_MILLIS: u64 = 4000;
-const FILL_MEMORY_MIB: u64 = 4096;
-
-const FILL_DIR: &str = "/fill";
-
-const FILL_PYTHON: &str = "3.12";
-
-/// The program of a fill's fetch, which `python3` runs with the directory, the fetch's bound and
-/// each read's bound, in seconds. It takes the files as JSON on its standard input. It exits 0 once
-/// each file is in the directory with its size and SHA-256, and all beneath it is read-only.
-/// Otherwise it prints why the first file in the input's order failed, and exits 1.
-// It follows at most 40 redirects, as Bazel's downloader does, and only those to `https`:
-// https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/bazel/repository/downloader/HttpConnector.java#L56
-const FETCH: &str = r#"
-import hashlib, json, os, sys, time, urllib.error, urllib.request
-from concurrent.futures import ThreadPoolExecutor
-
-root, bound, stall = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-deadline = time.monotonic() + bound
-
-
-class HttpsOnly(urllib.request.HTTPRedirectHandler):
-    max_redirections = 40
-
-    def redirect_request(self, request, fp, code, msg, headers, url):
-        if not url.startswith("https://"):
-            raise urllib.error.URLError(f"a redirect leads to {url}, which isn't `https`")
-        return super().redirect_request(request, fp, code, msg, headers, url)
-
-
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), HttpsOnly())
-
-
-def fetch(file):
-    path, url, size, sha256 = file["path"], file["url"], file["size"], file["sha256"]
-    to = os.path.join(root, path)
-    os.makedirs(os.path.dirname(to), exist_ok=True)
-    digest, fetched, most = hashlib.sha256(), 0, size + 1
-    try:
-        with opener.open(url, timeout=stall) as response, open(to, "xb") as kept:
-            while fetched < most:
-                if time.monotonic() > deadline:
-                    return f"fetching `{path}` from {url} failed: the fetch took over {bound} s"
-                chunk = response.read1(min(1 << 20, most - fetched))
-                if not chunk:
-                    break
-                digest.update(chunk)
-                kept.write(chunk)
-                fetched += len(chunk)
-    except Exception as error:
-        return f"fetching `{path}` from {url} failed: {type(error).__name__}: {error}"
-    if fetched != size:
-        held = f"ends after {fetched} of its {size} bytes"
-        if fetched > size:
-            held = f"holds more than its {size} bytes"
-        return f"`{path}` from {url} {held}: give the size of the file that the URL serves"
-    if digest.hexdigest() != sha256:
-        return (
-            f"`{path}` from {url} has the SHA-256 sha256:{digest.hexdigest()}, not the pinned "
-            f"sha256:{sha256}: give the SHA-256 of the file that the URL serves"
-        )
-    os.chmod(to, 0o444)
-    return None
-
-
-files = json.load(sys.stdin)
-with ThreadPoolExecutor(8) as pool:
-    failed = [why for why in pool.map(fetch, files) if why is not None]
-if failed:
-    print(failed[0], file=sys.stderr)
-    sys.exit(1)
-dirs = set()
-for file in files:
-    parts = file["path"].split("/")[:-1]
-    dirs.update(os.path.join(root, *parts[:count]) for count in range(1, len(parts) + 1))
-for dir in sorted(dirs, key=len, reverse=True):
-    os.chmod(dir, 0o555)
-"#;
-
-/// What the helper's `fill` is asked: an image of an asset's `files`, made as `how` says, by a
-/// sandbox that carries the tag of `run`.
-#[derive(Serialize)]
-pub(crate) struct Fill<'a> {
-    #[serde(flatten)]
-    pub(crate) how: Filling,
-    run: &'a str,
-    files: Vec<Fetched<'a>>,
-}
-
-/// How a fill makes an image, whatever its files. Its sandbox runs `args`, on Modal's
-/// `debian_slim` with `python`, and has Internet access, `cpu_millis` and `memory_mib`. Modal ends
-/// it after `timeout_seconds`. It mounts an empty image at `at`, then runs `fetch` with the files
-/// as JSON on its standard input. Once that exits 0, the helper snapshots `at` within
-/// `snapshot_seconds`, as an image that expires after `ttl_seconds`, or never.
-#[derive(Serialize)]
-pub(crate) struct Filling {
-    args: [&'static str; 2],
-    python: &'static str,
-    cpu_millis: u64,
-    memory_mib: u64,
-    timeout_seconds: u64,
-    at: &'static str,
-    fetch: Vec<String>,
-    snapshot_seconds: u64,
-    ttl_seconds: Option<u64>,
-}
-
-/// A file of an asset, as a fill's fetch takes it: its `sha256` is the hexadecimal digits alone.
-#[derive(Serialize)]
-struct Fetched<'a> {
-    path: &'a str,
-    url: &'a str,
-    size: u64,
-    sha256: &'a str,
-}
-
-/// The helper's request for an image of `files`, for `run`, from a sandbox that Modal ends after
-/// `timeout`.
-pub(crate) fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles, timeout: Duration) -> Fill<'a> {
-    let files = (files.as_slice().iter()).map(|file| {
-        let AssetFile {
-            path,
-            url,
-            size,
-            sha256,
-        } = file;
-        Fetched {
-            path: path.as_str(),
-            url: url.as_str(),
-            size: *size,
-            sha256: sha256.hex(),
-        }
-    });
-    let fetch = [
-        "python3",
-        "-I",
-        "-c",
-        FETCH,
-        FILL_DIR,
-        &FETCH_TIMEOUT.as_secs().to_string(),
-        &STALL_TIMEOUT.as_secs().to_string(),
-    ];
-    let how = Filling {
-        // The sandbox waits while its fetch runs and its directory is snapshot, until it is ended.
-        args: ["sleep", "infinity"],
-        python: FILL_PYTHON,
-        cpu_millis: FILL_CPU_MILLIS,
-        memory_mib: FILL_MEMORY_MIB,
-        timeout_seconds: timeout.as_secs(),
-        at: FILL_DIR,
-        fetch: fetch.map(str::to_owned).into(),
-        snapshot_seconds: SNAPSHOT_TIMEOUT.as_secs(),
-        // So that the image lasts as long as the machine's record of it.
-        ttl_seconds: None,
-    };
-    Fill {
-        how,
-        run: run.as_str(),
-        files: files.collect(),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Filled {
-    pub(crate) id: ImageId,
-}
-
 /// What the helper's `create` answers: the sandbox's id, and the steps that the helper timed. Its
 /// `tunnels` are those to the request's ports, in their order.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Made {
-    id: String,
+    pub(crate) id: String,
+    // The owner needs the ID for cleanup even when the rest cannot be decoded.
+    #[serde(flatten)]
+    details: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Details {
     tunnels: Vec<Tunnel>,
     phases: Vec<Timed>,
 }
@@ -529,11 +407,11 @@ impl Made {
     /// Fails, naming the sandbox, if the answer isn't a tunnel for each port of that request, or a
     /// tunnel is no endpoint.
     pub(crate) fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
-        let Self {
-            id,
-            tunnels,
-            phases,
-        } = self;
+        let Self { id, details } = self;
+        let Details { tunnels, phases } =
+            serde_json::from_value(serde_json::Value::Object(details)).map_err(|why| {
+                format!("the Modal helper's `create` gave an invalid reply for sandbox {id}: {why}")
+            })?;
         let miscounted = |tunnels: Vec<Tunnel>| {
             format!(
                 "the Modal helper's `create` gave sandbox {id}'s tunnels as a list of {}: \

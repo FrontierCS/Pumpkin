@@ -15,7 +15,7 @@ use anstream::{AutoStream, ColorChoice};
 use clap::builder::StyledStr;
 use engine::{BuildKit, BuildKitConfig};
 use provider::UnixTime;
-use runtime::{ReadError, Record};
+use runtime::{ReadError, Record, task as bodies};
 use rustix::fs::Mode;
 use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
@@ -24,8 +24,6 @@ use stdx::terminal::{self, Text};
 use workspace::Workspace;
 
 use crate::cli::Exit;
-
-mod bodies;
 mod cli;
 mod config;
 mod controller;
@@ -227,10 +225,18 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     } = flags;
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
-        // A run that has ended is copied here, and is read here; any other is waited for there.
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
+            if matches!(
+                ending,
+                runtime::Ending::Returned { .. } | runtime::Ending::NoResult(_)
+            ) && !matches!(record.ended_clean(), Ok(true))
+            {
+                // Refresh a pending or damaged copy by full ID. The prefix may
+                // now match another job on the controller.
+                return controller::wait(&client, record.id(), printed);
+            }
             let args = controller::here(&record, None, Some(name))?;
             let at = next::At::Controller(name.clone());
             return end(&record, &ending, printed, &at, &args);
@@ -468,25 +474,20 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     let mut failed = Vec::new();
     for entry in &entries {
         match star::check(entry, &args, &formatter) {
-            Ok(Ok(star::Checked {
-                lint,
-                workflow,
-                source_map,
-            })) => {
+            Ok(Ok(star::Checked { lint, task })) => {
                 let mut passed = true;
                 if let Err(problems) = lint {
                     say(task_problems(entry, &problems));
                     passed = false;
                 }
                 if let Some((path, config)) = &settings {
-                    if let Err(error) = config.upstreams.models(&workflow) {
+                    if let Err(error) = config.upstreams.models(&task.workflow) {
                         say(format_args!("{entry}: {}: {error}", path.display()));
                         passed = false;
                     }
                     if let Some((execution, gateway)) = &config.local
                         && let Err(error) = run::check_placement(
-                            workflow,
-                            &source_map,
+                            task,
                             execution,
                             gateway,
                             Path::new(entry.path()),

@@ -26,8 +26,8 @@ use placement::Placed;
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp, TransferEnd};
-use schema::workflow::body::Effect;
 use schema::workflow::{AgentId, ContainerId, JobFunctionId, SessionId, TargetId, Workflow};
+use serde::{Deserialize, Serialize};
 
 mod call;
 mod jobs;
@@ -41,21 +41,65 @@ pub use result::CallResult;
 use work::AgentWork;
 
 /// The runtime's number for an op it took from a session, which the op's reply names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct OpId(pub u64);
 
 /// A call's job: a job function's, or the final call's. The core numbers jobs from 0, in the order
 /// it starts them, and callers ask about their jobs by these numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct JobId(pub u64);
 
 /// The core numbers leases from 0, in the order it opens them, whoever holds them, and callers
 /// ask about their leases by these numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct LeaseId(pub u64);
 
 /// Who made an op, whose grants it may use, and who holds the leases it opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub enum Caller {
     /// The agent whose sandbox issued the request.
     Agent(AgentId),
@@ -67,7 +111,7 @@ pub enum Caller {
 ///
 /// The core decides on its size and passes the reference on, never the bytes, so the bytes
 /// need be stored only once the core accepts the call that carries them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayloadRef {
     pub size: u64,
     pub digest: Sha256Digest,
@@ -75,25 +119,15 @@ pub struct PayloadRef {
 
 /// What an op asks, as its caller sent it: the gateway's `Op`, with the payload named by its
 /// digest.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
     /// See [`OpCall::Ops`](schema::sandbox::op::OpCall::Ops).
     Ops,
-    /// See [`OpCall::Call`](schema::sandbox::op::OpCall::Call): a call of any function but a now
-    /// function.
+    /// Calls a job function or a submission grant.
     Call {
         function: Name,
         payload: PayloadRef,
         arguments: BTreeMap<Name, String>,
-    },
-    /// A call of the now function named `function`, as [`OpCall::Call`] makes it, with what its
-    /// body's evaluation gave, or why it gave nothing.
-    ///
-    /// [`OpCall::Call`]: schema::sandbox::op::OpCall::Call
-    Now {
-        function: Name,
-        payload: PayloadRef,
-        evaluated: Result<Evaluated, Unevaluated>,
     },
     /// See [`OpCall::Status`](schema::sandbox::op::OpCall::Status).
     Status { job: u64 },
@@ -101,26 +135,8 @@ pub enum Request {
     Session { grant: Name, op: SessionOp },
 }
 
-/// What a now function's body gave: the effects it proposes, in order, and what it returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Evaluated {
-    pub effects: Vec<Effect>,
-    /// See [`CallResult::returned_by`].
-    pub returned: CallResult,
-}
-
-/// Why a now function's call gave no evaluation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unevaluated {
-    /// One of its caller's arguments didn't read, in the words its caller hears.
-    Unread(String),
-    /// Its body failed, for this reason, which the record keeps, and its caller hears a fixed
-    /// sentence of.
-    Failed(String),
-}
-
 /// What the runtime observed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// The work commands have been released. Their common deadline counts from this report,
     /// capped at the longest agent startup plus the work duration.
@@ -161,12 +177,11 @@ pub enum Event {
     CallTimedOut {
         job: JobId,
     },
-    /// A call's body returned, as [`CallResult::returned_by`] takes its return, and what its target
-    /// held has been collected. `model_requests_over_budget` is how many of the target's model
+    /// The host keeps the validated [`CallResult`] under `job` for status replies and the verdict.
+    /// `model_requests_over_budget` is how many of the target's model
     /// requests the route barred for a spent model budget, if any.
     CallReturned {
         job: JobId,
-        result: CallResult,
         model_requests_over_budget: Option<NonZeroU64>,
     },
     /// A call failed, or was stopped as [`Action::StopCall`] asked;
@@ -216,13 +231,13 @@ pub enum Event {
 }
 
 /// What the core asks the runtime to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     /// Starts the `work_phase` targets and agents. Releasing the agents' commands produces
     /// [`Event::WorkStarted`]. Each agent reports its own exit or failure.
     StartAgents,
     /// Answers op `op`.
-    Reply { op: OpId, reply: OpReply },
+    Reply { op: OpId, reply: OpReply<JobId> },
     /// Runs the final body on a fresh sandbox of its target with the agents' submissions.
     /// Its timeout and the runtime's reports are as for [`Action::StartCall`].
     StartFinalCall {
@@ -298,9 +313,9 @@ pub enum Action {
     TearDownAgent { agent: AgentId },
     /// Stop and delete the shared sandbox after all work calls have drained.
     TearDownShared { target: TargetId },
-    /// Ends the run with its outcome. After it, the core only refuses the ops that still
-    /// arrive.
-    Finish { outcome: Outcome },
+    /// The final result and the end of its leases determine the outcome. The
+    /// final target may still need deletion. Later ops are refused.
+    Finish { outcome: Outcome<JobId> },
     /// Ends the run without an outcome, since it was still going at its hard end ([`lasts`]),
     /// and stops whatever of it still runs. As after [`Action::Finish`], the core then only
     /// refuses the ops that still arrive.
@@ -309,7 +324,7 @@ pub enum Action {
 
 /// Which way a transfer copies a tree, and between which paths: the tree's root becomes `to`,
 /// which must not exist, unless a put is to `replace` it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
     /// From the holder's `tree` to the runner's `to`, whatever is there removed first if
     /// `replace`.
@@ -330,7 +345,7 @@ pub enum Direction {
 /// Of the deadline and the end of the grace after a finalize, the first to pass names the end,
 /// however late the runtime observed it, and the deadline if they pass together; the agent's
 /// exit or failure names it only if observed before then ([`Core::handle`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkEnd {
     /// The common work deadline passed, counted from the release of the commands
     /// ([`Event::WorkStarted`]).
@@ -345,14 +360,14 @@ pub enum WorkEnd {
 }
 
 /// A submission the agent made.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submission {
     pub payload: PayloadRef,
     /// Whether the agent marked it as its final one.
     pub finalized: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentOutcome {
     pub agent: AgentId,
     pub work_end: WorkEnd,
@@ -361,11 +376,16 @@ pub struct AgentOutcome {
     pub route_failure: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Outcome {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outcome<R = CallResult> {
     /// One entry for every agent, in declaration order.
     pub agents: Vec<AgentOutcome>,
-    pub result: Result<CallResult, Failure>,
+    pub result: Result<R, Failure>,
+}
+
+struct Deadlines {
+    work: Duration,
+    hard_end: Duration,
 }
 
 /// How long a run of `placed` may last from its start: its hard end, which [`Core::start`]
@@ -375,35 +395,30 @@ pub struct Outcome {
 /// finalize grace and one more such startup for collecting, plus the final target's startup and
 /// timeout.
 pub fn lasts(placed: &Placed) -> Duration {
+    deadlines(placed).hard_end
+}
+
+fn deadlines(placed: &Placed) -> Deadlines {
     let workflow = placed.workflow();
-    let final_call = workflow.final_call();
-    let startup = agent_startup(placed);
+    let startup = workflow
+        .agents()
+        .map(|agent| placed.startup(agent.id.role()))
+        .chain(workflow.work_targets().map(|id| placed.startup(id.role())))
+        .max()
+        .unwrap_or_default();
     let grace = workflow
         .agents()
         .map(|agent| agent.finalize_grace)
         .max()
         .unwrap_or_default();
-    startup
-        .saturating_add(workflow.work_deadline())
+    let final_call = workflow.final_call();
+    let work = startup.saturating_add(workflow.work_deadline());
+    let hard_end = work
         .saturating_add(grace)
         .saturating_add(startup)
         .saturating_add(final_call.timeout)
-        .saturating_add(placed.startup(final_call.target.role()))
-}
-
-fn agent_startup(placed: &Placed) -> Duration {
-    placed
-        .workflow()
-        .agents()
-        .map(|agent| placed.startup(agent.id.role()))
-        .chain(
-            placed
-                .workflow()
-                .work_targets()
-                .map(|id| placed.startup(id.role())),
-        )
-        .max()
-        .unwrap_or_default()
+        .saturating_add(placed.startup(final_call.target.role()));
+    Deadlines { work, hard_end }
 }
 
 /// A run's decision core.
@@ -427,6 +442,7 @@ pub struct Core<'w> {
     shared: BTreeMap<TargetId, Availability>,
     jobs: jobs::Jobs,
     leases: leases::Leases,
+    receipt: Option<LeaseId>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -448,12 +464,13 @@ impl<'w> Core<'w> {
     /// Starts the run at time 0 and returns its first actions. Its hard end is [`lasts`].
     pub fn start(placed: &'w Placed) -> (Self, Vec<Action>) {
         let workflow = placed.workflow();
+        let deadlines = deadlines(placed);
         let core = Self {
             workflow,
             now: Duration::ZERO,
-            hard_end: lasts(placed),
+            hard_end: deadlines.hard_end,
             phase: Phase::Work {
-                deadline: agent_startup(placed).saturating_add(workflow.work_deadline()),
+                deadline: deadlines.work,
             },
             agents: workflow
                 .agents()
@@ -465,6 +482,7 @@ impl<'w> Core<'w> {
                 .collect(),
             jobs: jobs::Jobs::default(),
             leases: leases::Leases::default(),
+            receipt: None,
         };
         (core, vec![Action::StartAgents])
     }
@@ -475,8 +493,7 @@ impl<'w> Core<'w> {
     /// The time acts before the event: an `at` that reaches the hard end, an agent's work end,
     /// or a lease's end abandons the run, ends that agent's work or closes the lease first.
     /// A report that a job's body has ended, or that the job has, closes the leases it holds.
-    #[expect(clippy::too_many_lines, reason = "one arm per event")]
-    pub fn handle(&mut self, at: Duration, event: Event) -> Vec<Action> {
+    pub fn handle(&mut self, at: Duration, event: &Event) -> Vec<Action> {
         self.now = self.now.max(at);
         let mut actions = Vec::new();
         if self.now >= self.hard_end {
@@ -484,123 +501,122 @@ impl<'w> Core<'w> {
         }
         self.end_due_work(&mut actions);
         self.expire_leases(&mut actions);
-        match event {
-            Event::WorkStarted => {
-                if let Phase::Work { deadline } = &mut self.phase {
-                    *deadline =
-                        (*deadline).min(self.now.saturating_add(self.workflow.work_deadline()));
-                }
-            }
-            Event::SharedFailed { target, .. } => {
-                if let Some(state @ Availability::Available) = self.shared.get_mut(&target) {
-                    *state = Availability::Failed;
-                    if let Some(job) = self.jobs.active_on(self.workflow, target) {
-                        actions.push(Action::StopCall { job });
-                    }
-                }
-            }
+        self.receipt = self.apply(at, event, &mut actions);
+        self.advance(&mut actions);
+        actions
+    }
+
+    fn apply(&mut self, at: Duration, event: &Event, actions: &mut Vec<Action>) -> Option<LeaseId> {
+        match *event {
+            Event::Tick => {}
+            Event::WorkStarted => self.start_work(),
+            Event::SharedFailed { target, .. } => self.fail_shared(target, actions),
             Event::SharedTornDown { target } => {
                 if self.shared.get(&target) == Some(&Availability::Stopping) {
                     self.shared.remove(&target);
                 }
             }
-            Event::AgentTornDown { agent } => {
-                if let Some(end) = self
-                    .agents
-                    .get_mut(&agent)
-                    .and_then(|work| work.ended.as_mut())
-                {
-                    end.torn_down = true;
-                }
-            }
-            // A tick only moves the clock, on which the checks above have acted.
-            Event::Tick => {}
+            Event::AgentTornDown { agent } => self.agent_torn_down(agent),
             Event::AgentExited { agent, status } => {
-                self.end_work(agent, WorkEnd::AgentExited(status), &mut actions);
+                self.end_work(agent, WorkEnd::AgentExited(status), actions);
             }
-            Event::AgentFailed { agent, reason } => {
-                self.end_work(agent, WorkEnd::AgentFailed(reason), &mut actions);
+            Event::AgentFailed { agent, ref reason } => {
+                self.end_work(agent, WorkEnd::AgentFailed(reason.clone()), actions);
             }
             Event::OpArrived {
                 op,
                 caller,
-                request,
-            } => self.op(op, caller, request, &mut actions),
-            Event::CallStarted { job } => {
-                self.on_job(job, |state| state.started(at), &mut actions);
-            }
+                ref request,
+            } => return self.op(op, caller, request, actions),
+            Event::CallStarted { job } => self.on_job(job, |state| state.started(at), actions),
             Event::CallTimedOut { job } => {
-                let ended = |state: &mut jobs::State| state.ended(at, jobs::End::TimedOut);
-                self.on_job(job, ended, &mut actions);
+                self.on_job(job, |state| state.ended(at, jobs::End::TimedOut), actions);
             }
             Event::CallFailed {
                 job,
-                reason,
-                model_requests_over_budget,
+                ref reason,
+                model_requests_over_budget: over,
             } => {
-                let outcome = Err(Failure::Error(reason));
-                let report = |state: &mut jobs::State| {
-                    state.report(at, outcome, model_requests_over_budget);
-                };
-                self.on_job(job, report, &mut actions);
+                let result = Err(Failure::Error(reason.clone()));
+                self.on_job(job, |state| state.report(at, result, over), actions);
             }
             Event::CallReturned {
                 job,
-                result,
-                model_requests_over_budget,
+                model_requests_over_budget: over,
             } => {
-                let report = |state: &mut jobs::State| {
-                    state.report(at, Ok(result), model_requests_over_budget);
-                };
-                self.on_job(job, report, &mut actions);
+                self.on_job(job, |state| state.report(at, Ok(()), over), actions);
             }
-            Event::CallTornDown { job } => self.on_job(job, jobs::State::torn_down, &mut actions),
-            Event::LeaseReady { lease } => self.on_lease(lease, |lease| lease.state.ready(at)),
+            Event::CallTornDown { job } => self.on_job(job, jobs::State::torn_down, actions),
+            Event::LeaseReady { lease } => {
+                return self.on_lease(lease, |held| held.state.ready(at));
+            }
             Event::CommandEnded {
                 lease,
                 command,
                 end,
-                stdout,
-                stderr,
-            } => self.on_lease(lease, |lease| {
-                lease.command_ended(command, (end, stdout, stderr), at);
-            }),
+                ref stdout,
+                ref stderr,
+            } => {
+                return self.on_lease(lease, |held| {
+                    held.command_ended(command, (end, stdout.clone(), stderr.clone()), at);
+                });
+            }
             Event::TransferEnded {
                 lease,
                 transfer,
-                end,
-            } => self.on_lease(lease, |lease| lease.transfer_ended(transfer, end, at)),
-            Event::LeaseEnded { lease } => {
-                self.on_lease(lease, |lease| lease.report(at, leases::End::Closed));
+                ref end,
+            } => {
+                return self.on_lease(lease, |held| held.transfer_ended(transfer, end.clone(), at));
             }
-            Event::LeaseFailed { lease, reason } => {
-                self.on_lease(lease, |lease| {
-                    lease.report(at, leases::End::Failed(reason));
-                });
+            Event::LeaseEnded { lease } => {
+                return self.on_lease(lease, |held| held.report(at, leases::End::Closed));
+            }
+            Event::LeaseFailed { lease, ref reason } => {
+                let end = leases::End::Failed(reason.clone());
+                self.on_lease(lease, |held| held.report(at, end));
             }
         }
-        self.advance(&mut actions);
-        actions
+        None
     }
 
-    /// When the core next acts without another event, as a time since the run started: at the
-    /// end of a lease ([`Core::handle`]) or an agent's work ([`Core::agent_due`]), whichever comes
-    /// first. The runtime sends [`Event::Tick`] once that time has come.
+    fn fail_shared(&mut self, target: TargetId, actions: &mut Vec<Action>) {
+        if let Some(state @ Availability::Available) = self.shared.get_mut(&target) {
+            *state = Availability::Failed;
+            if let Some(job) = self.jobs.active_on(self.workflow, target) {
+                actions.push(Action::StopCall { job });
+            }
+        }
+    }
+
+    /// When to send a tick if no earlier event arrives.
     pub fn tick_due(&self) -> Duration {
-        let phase = self
-            .agents
+        self.agents
             .keys()
-            .map(|id| self.agent_due(*id))
-            .min()
-            .unwrap_or(self.hard_end);
-        self.leases_due().map_or(phase, |lease| phase.min(lease))
+            .map(|agent| self.agent_due(*agent))
+            .chain(self.leases_due())
+            .fold(self.hard_end, Duration::min)
     }
 
-    /// Whether this agent locked its submission with `run.end_work()`.
+    /// A lock survives teardown, even if the agent submitted nothing.
     pub fn submission_locked(&self, agent: AgentId) -> bool {
         self.agents
             .get(&agent)
             .is_some_and(|work| work.grace_end.is_some())
+    }
+
+    /// The earlier of the work deadline and the agent's grace, or the hard
+    /// end once work has ended and the driver may still need to refuse an op.
+    pub fn agent_due(&self, agent: AgentId) -> Duration {
+        self.work_due(agent).map_or(self.hard_end, |(end, _)| end)
+    }
+
+    /// A route stays open through the agent's finalize grace. Checking it
+    /// leaves the clock alone because older events may still be queued.
+    pub fn model_requests_allowed(&self, caller: Caller, at: Duration) -> bool {
+        match caller {
+            Caller::Agent(agent) => self.work_due(agent).is_some_and(|(end, _)| at < end),
+            Caller::Job(_) => self.working(caller).is_ok_and(|job| at < job.end()),
+        }
     }
 
     /// The common work deadline, or the hard end after the work phase.
@@ -608,27 +624,6 @@ impl<'w> Core<'w> {
         match self.phase {
             Phase::Work { deadline } => deadline,
             Phase::Final { .. } | Phase::Finished | Phase::Abandoned => self.hard_end,
-        }
-    }
-
-    /// The earlier of this agent's grace and the common work deadline, or the hard end
-    /// once its work has ended.
-    pub fn agent_due(&self, agent: AgentId) -> Duration {
-        self.work_due(agent).map_or(self.hard_end, |(end, _)| end)
-    }
-
-    /// Whether `caller`'s model requests are allowed at `at`, a time since the run started: the
-    /// agent's until that agent's work ends, the grace after a finalize included
-    /// ([`finalize_grace_seconds`](schema::ir::AgentRuntime::finalize_grace_seconds)); a call's
-    /// from its body's start until it ends, is stopped, or its timeout passes, in whichever phase.
-    /// Once they aren't, the runtime refuses each that it takes, and ends those in flight.
-    pub fn model_requests_allowed(&self, caller: Caller, at: Duration) -> bool {
-        match caller {
-            // A harness asks its model after each command, the finalize's too, and fails its turn
-            // if refused; the locked submission keeps any answer off the result.
-            Caller::Agent(agent) => self.work_due(agent).is_some_and(|(end, _)| at < end),
-            // A call's route is open while it may make ops, which its timeout bounds.
-            Caller::Job(_) => self.working(caller).is_ok_and(|working| at < working.end()),
         }
     }
 

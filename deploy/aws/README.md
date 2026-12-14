@@ -11,7 +11,7 @@ Admit only members who trust one another. Every member's jobs run as the control
 - The controller, an `m7i.4xlarge` by default, is billed while it runs. It stops after about 30 minutes with no jobs or SSH sessions.
 - Its volumes are billed whether or not it runs.
 - A class without `usd_per_hour` is left out of the costs in `ls` and run summaries. To count a class's sandboxes, give it its price.
-- Not included: sandbox instances (each ended by its run's [hard end](../../docs/providers.md#how-long-a-sandbox-can-last)), ECR storage, AMI snapshots, and Modal.
+- Not included: sandbox instances, ECR storage, AMI snapshots, and Modal.
 
 ## Set up
 

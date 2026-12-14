@@ -26,8 +26,6 @@ pub enum Writer {
     This,
     /// Another build, shown as a [`Build`](super::Build) is.
     Other(String),
-    /// The record names no build.
-    Older,
 }
 
 /// Who made the record in `dir`, read without checking its `record_version`.
@@ -41,7 +39,6 @@ pub fn writer(dir: &Path) -> Result<Writer, ReadError> {
 
 pub(super) fn writer_of(path: &Path, record: &Value) -> Result<Writer, ReadError> {
     match &record["pumpkin"] {
-        Value::Null => Ok(Writer::Older),
         build if *build == BUILD.json() => Ok(Writer::This),
         build => shown(build).map(Writer::Other).ok_or_else(|| {
             ReadError::Form(format!(

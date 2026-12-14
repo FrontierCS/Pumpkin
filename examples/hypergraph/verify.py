@@ -4,7 +4,11 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sandboxes import deleted_sandboxes  # noqa: E402
 
 CORES = [3, 3, 3, 3, 2, 2, 1, 1, 1, 1, 1, 0]
 
@@ -50,22 +54,30 @@ def verify(record):
     if outcome["state"] != "finished":
         raise ValueError(f"run {outcome['state']}")
     usage = outcome["usage"]
-    sandboxes = [
-        record / "agents" / "agent",
-        *record.glob("jobs/*"),
-        *record.glob("leases/*"),
-    ]
-    if len(sandboxes) != sum(place["count"] for place in usage["sandboxes"]):
+    receipts = deleted_sandboxes(record)
+    if len(receipts) != sum(place["count"] for place in usage["sandboxes"]):
         raise ValueError("record is missing a sandbox")
-    for sandbox in sandboxes:
-        detail = json.loads((sandbox / "sandbox.json").read_bytes())
-        if detail.get("delete", {}).get("state") != "deleted":
-            raise ValueError(f"{sandbox.relative_to(record)} was not deleted")
-
+    deleted = {}
+    replied = False
     with (record / "log.jsonl").open() as log:
-        events = (line["event"] for line in map(json.loads, log) if "event" in line)
-        if not any(model_replied(event, caller) for event in events):
-            raise ValueError("no successful agent model response with output tokens")
+        for row in map(json.loads, log):
+            event = row.get("event")
+            if not event:
+                continue
+            replied |= model_replied(event, caller)
+            if event["kind"] == "sandbox_deleted":
+                name = event["sandbox"]
+                if name == caller:
+                    slot = "agents/agent"
+                else:
+                    kind, _, number = name.partition("-")
+                    folder = {"job": "jobs", "lease": "leases"}[kind]
+                    slot = f"{folder}/{number}"
+                deleted[slot] = (event["provider"], event["id"])
+    if deleted != receipts:
+        raise ValueError("sandbox deletion receipts disagree with the record")
+    if not replied:
+        raise ValueError("no successful agent model response with output tokens")
 
     (agent,) = outcome["agents"]
     if agent["role"] != "agent":

@@ -622,28 +622,57 @@ workflow(
     );
     check(
         r#"
+#- //bad/submission/task.star
+load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
+
+GRANTS = [{"name": "final", "submission": "send"}]
+workflow(
+    name = "neutral/submission",
+    roles = [AGENT | {"runtime": {"agent": AGENT["runtime"]["agent"] | {"grants": GRANTS}}}, FINAL_TARGET],
+    final = FINAL,
+    deadline_seconds = 3600,
+)
+"#,
+        &expect![[r#"
+            bad/submission/task.star:3:43: `send` is no kind of `submission`: expected one of `submit`, `save`, `finish`
+                3 | GRANTS = [{"name": "final", "submission": "send"}]
+                  |                                           ^^^^^^
+                the IR's /roles/0/runtime/agent/grants/0/submission"#]],
+    );
+    check(
+        r#"
 #- //bad/payload/task.star
 load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
-load("//lib/submit.star", "submit")
+load("//lib/verify.star", "verify")
 
 # Over the op payload limit, 64 MiB, which holds every payload.
 MAX_BYTES = 65 * MiB
 
 # Each part that takes it is refused, at the place it is made.
-GRANTS = [{"name": "final", "now": {"body": submit, "payload_max_bytes": MAX_BYTES}}]
+GRANTS = [{"name": "train", "job": {
+    "target": "trainer",
+    "body": verify,
+    "keywords": {"metrics": []},
+    "payload_max_bytes": MAX_BYTES,
+    "call_timeout_seconds": 60,
+}}]
 
 workflow(
     name = "neutral/payload",
-    roles = [AGENT | {"runtime": {"agent": AGENT["runtime"]["agent"] | {"grants": GRANTS}}}, FINAL_TARGET],
+    roles = [
+        AGENT | {"runtime": {"agent": AGENT["runtime"]["agent"] | {"grants": GRANTS}}},
+        FINAL_TARGET | {"name": "trainer"},
+        FINAL_TARGET,
+    ],
     final = FINAL | {"payload_max_bytes": MAX_BYTES},
     deadline_seconds = 3600,
 )
 "#,
         &expect![[r#"
-            bad/payload/task.star:5:13: `final`'s `payload_max_bytes` is 68157440, over the op payload limit of 67108864: give at most that
+            bad/payload/task.star:5:13: `train`'s `payload_max_bytes` is 68157440, over the op payload limit of 67108864: give at most that
                 5 | MAX_BYTES = 65 * MiB
                   |             ^^^^^^^^
-                the IR's /roles/0/runtime/agent/grants/0/now/payload_max_bytes
+                the IR's /roles/0/runtime/agent/grants/0/job/payload_max_bytes
             bad/payload/task.star:5:13: the final call's `payload_max_bytes` is 68157440, over the op payload limit of 67108864: give at most that
                 5 | MAX_BYTES = 65 * MiB
                   |             ^^^^^^^^
@@ -678,13 +707,13 @@ neutral_task(
 )
 "#,
         &expect![[r#"
-            lib/neutral.star:16:23: `+` can't take a string and an int: give it two numbers, two strings, two lists or two tuples
-                16 |     return [key + "=" + value for key, value in env.items()] + [
+            lib/neutral.star:14:23: `+` can't take a string and an int: give it two numbers, two strings, two lists or two tuples
+                14 |     return [key + "=" + value for key, value in env.items()] + [
                    |                       ^
-                the left operand, `"SEED="`, is made at lib/neutral.star:16:13
+                the left operand, `"SEED="`, is made at lib/neutral.star:14:13
                 the right operand, `7`, is made at bad/operand/task.star:7:20
-                in `_env()`, called at lib/neutral.star:28:63
-                in `_trainer()`, called at lib/neutral.star:111:13
+                in `_env()`, called at lib/neutral.star:26:63
+                in `_trainer()`, called at lib/neutral.star:109:13
                 in `neutral_task()`, called at bad/operand/task.star:3:1"#]],
     );
     check(
@@ -3455,7 +3484,7 @@ load("//lib.star", "X")
 def f(x: Strng):
     pass"#,
         &expect![[r#"
-            lib.star:1:10: `Strng` is no type: give `None`, `bool`, `int`, `float`, `str`, `list[…]`, `dict[…, …]`, `Target`, `Runner`, `Run` or `Payload`
+            lib.star:1:10: `Strng` is no type: give `None`, `bool`, `int`, `float`, `str`, `list[…]`, `dict[…, …]`, `Target`, `Runner` or `Payload`
                 1 | def f(x: Strng):
                   |          ^^^^^"#]],
     );
@@ -3628,19 +3657,7 @@ fn plans() {
                         },
                         {
                           "name": "final",
-                          "now": {
-                            "body": {
-                              "arguments": {
-                                "finalize": {
-                                  "default": false,
-                                  "type": "bool"
-                                }
-                              },
-                              "def": "submit",
-                              "file": "//lib/submit.star"
-                            },
-                            "payload_max_bytes": 65536
-                          }
+                          "submission": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md, then submit with \"sandboxctl\".\n"
@@ -3696,9 +3713,9 @@ fn plans() {
 {IMAGES}"
         ),
         &expect![[r#"
-            lib/images.star:10:12: `--arg deadline` is `"1h"`, which `int` can't read: give it decimal digits, after `-` or `+` or neither, from -2^63 to 2^63 - 1
-                10 | DEADLINE = arg("deadline", int, default = 5 * 3600)
-                   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            lib/images.star:8:12: `--arg deadline` is `"1h"`, which `int` can't read: give it decimal digits, after `-` or `+` or neither, from -2^63 to 2^63 - 1
+                8 | DEADLINE = arg("deadline", int, default = 5 * 3600)
+                  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 `--arg mdoel` is given, and no `arg()` call before this one declares it"#]],
     );
     check(
@@ -3708,9 +3725,9 @@ fn plans() {
 {IMAGES}"
         ),
         &expect![[r#"
-            lib/images.star:11:10: `--arg strict` is `"yes"`, which is no bool: give it `true` or `false`
-                11 | STRICT = arg("strict", bool, default = False)
-                   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"#]],
+            lib/images.star:9:10: `--arg strict` is `"yes"`, which is no bool: give it `true` or `false`
+                9 | STRICT = arg("strict", bool, default = False)
+                  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"#]],
     );
     check(
         &format!(
@@ -3756,41 +3773,41 @@ load("//lib/images.star", "images_task")
 images_task(agent = {"cpu_millis": 0, "memory_bytes": 8 * GiB})
 "#,
         &expect![[r#"
-            lib/images.star:56:13: the stand-in check refuses `tools/Dockerfile`
-                56 |     tools = image("tools/Dockerfile", args = BASE_ARGS)
+            lib/images.star:54:13: the stand-in check refuses `tools/Dockerfile`
+                54 |     tools = image("tools/Dockerfile", args = BASE_ARGS)
                    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:57:17: the stand-in check refuses `toolchain/Dockerfile`
-                57 |     toolchain = image("toolchain/Dockerfile", target = "Go")
+            lib/images.star:55:17: the stand-in check refuses `toolchain/Dockerfile`
+                55 |     toolchain = image("toolchain/Dockerfile", target = "Go")
                    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:59:19: the stand-in check refuses `agent/Dockerfile`, given build-tools, given toolchain
-                59 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED, contexts = built_on)
+            lib/images.star:57:19: the stand-in check refuses `agent/Dockerfile`, given build-tools, given toolchain
+                57 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED, contexts = built_on)
                    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:59:19: the stand-in check refuses the mount at `shared`
-                59 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED, contexts = built_on)
+            lib/images.star:57:19: the stand-in check refuses the mount at `shared`
+                57 |     agent_image = image("agent/Dockerfile", context = ".", mount = SHARED, contexts = built_on)
                    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:25:18: the stand-in check refuses `judge/Dockerfile`
-                25 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
+            lib/images.star:23:18: the stand-in check refuses `judge/Dockerfile`
+                23 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
                    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `_role()`, called at lib/images.star:63:9
+                in `_role()`, called at lib/images.star:61:9
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:25:18: the stand-in check refuses the mount at `shared`
-                25 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
+            lib/images.star:23:18: the stand-in check refuses the mount at `shared`
+                23 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
                    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `_role()`, called at lib/images.star:63:9
+                in `_role()`, called at lib/images.star:61:9
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:25:18: the stand-in check refuses `judge/Dockerfile`
-                25 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
+            lib/images.star:23:18: the stand-in check refuses `judge/Dockerfile`
+                23 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
                    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `_role()`, called at lib/images.star:64:9
+                in `_role()`, called at lib/images.star:62:9
                 in `images_task()`, called at bad/refused/task.star:5:1
-            lib/images.star:25:18: the stand-in check refuses the mount at `shared`
-                25 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
+            lib/images.star:23:18: the stand-in check refuses the mount at `shared`
+                23 |         "image": image("judge/Dockerfile", mount = SHARED, target = stage, args = BASE_ARGS),
                    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                in `_role()`, called at lib/images.star:64:9
+                in `_role()`, called at lib/images.star:62:9
                 in `images_task()`, called at bad/refused/task.star:5:1
             bad/refused/task.star:5:36: `cpu_millis` can't be `0`: expected a positive int
                 5 | images_task(agent = {"cpu_millis": 0, "memory_bytes": 8 * GiB})
@@ -3807,12 +3824,12 @@ load("//lib/images.star", "images_task")
 images_task(agent = {"cpu_millis": 4000, "memory_bytes": 8 * GiB})
 "#,
         &expect![[r#"
-            lib/images.star:56:13: building the image failed: the stand-in build fails `tools/Dockerfile`
-                56 |     tools = image("tools/Dockerfile", args = BASE_ARGS)
+            lib/images.star:54:13: building the image failed: the stand-in build fails `tools/Dockerfile`
+                54 |     tools = image("tools/Dockerfile", args = BASE_ARGS)
                    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/broken/task.star:5:1
-            lib/images.star:57:17: building the image failed: the stand-in build fails `toolchain/Dockerfile`
-                57 |     toolchain = image("toolchain/Dockerfile", target = "Go")
+            lib/images.star:55:17: building the image failed: the stand-in build fails `toolchain/Dockerfile`
+                55 |     toolchain = image("toolchain/Dockerfile", target = "Go")
                    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 in `images_task()`, called at bad/broken/task.star:5:1"#]],
     );
@@ -4846,19 +4863,7 @@ NAME = "one"
                       "grants": [
                         {
                           "name": "final",
-                          "now": {
-                            "body": {
-                              "arguments": {
-                                "finalize": {
-                                  "default": false,
-                                  "type": "bool"
-                                }
-                              },
-                              "def": "submit",
-                              "file": "//lib/submit.star"
-                            },
-                            "payload_max_bytes": 65536
-                          }
+                          "submission": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md.\n"

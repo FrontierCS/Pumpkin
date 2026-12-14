@@ -3,7 +3,7 @@
 //! [`schema::sandbox::op`] describes.
 //!
 //! It connects to `sandboxd` at the sandbox's [control socket](CONTROL_SOCKET), and carries
-//! each op over its own connection, as [`crate::ops`] describes.
+//! each op over its own connection.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 use std::{fs, io};
 
+use sandboxd::control::{self, Control};
 use schema::frame;
 use schema::ir::Name;
 use schema::sandbox::CONTROL_SOCKET;
@@ -25,8 +26,6 @@ mod call;
 mod session;
 mod wait;
 
-/// What a caller is told when the connection to `sandboxd` closes without an answer, as
-/// [`crate::ops`] says it may.
 const UNANSWERED: &str =
     "sandboxd closed the connection without an answer: expected one while its session lasts";
 
@@ -92,11 +91,12 @@ mod flags {
                 optional --container name: OsString
                 /// Waits up to this many seconds for a function's result. Retries an uncharged
                 /// busy call, then follows the admitted job by its number. Prints the terminal
-                /// status, or a now function's immediate reply. A timeout leaves an admitted job
+                /// status, or a submission receipt. A timeout leaves an admitted job
                 /// running. If the admission reply was lost, the call may have started.
                 optional --wait seconds: NonZeroU32
                 /// With a function's call, one of its caller's arguments, as `<name>=<value>`,
-                /// read as `ops` lists its type.
+                /// read as `ops` lists its type. For a submission in `submit` mode, use
+                /// `--arg finalize=true` to lock the submission and end work.
                 repeated --arg arg: OsString
             }
 
@@ -229,6 +229,7 @@ fn run(flags: flags::Sandboxctl) -> Result<OpReply, (u8, String)> {
         flags::SandboxctlCmd::Ops(_) | flags::SandboxctlCmd::Status(_) => None,
     };
     let (call, body) = parse(flags).map_err(|message| (1, message))?;
+    let call = Control::Op(call);
     if let Some(by) = wait {
         return wait::call(&call, &body, by);
     }
@@ -248,12 +249,12 @@ fn run(flags: flags::Sandboxctl) -> Result<OpReply, (u8, String)> {
 
 fn exchange(
     mut connection: impl io::Read + io::Write,
-    call: &OpCall,
+    call: &Control,
     body: &[u8],
 ) -> Result<Result<OpReply, String>, String> {
     frame::write(&mut connection, call, body).context("the op could not be sent to sandboxd")?;
-    match frame::read::<Result<OpReply, String>>(&mut connection) {
-        Ok(Some((answer, _))) => Ok(answer),
+    match control::read_reply(&mut connection) {
+        Ok(Some(answer)) => Ok(answer),
         Ok(None) => Err(UNANSWERED.to_owned()),
         Err(error) => Err(error).context("sandboxd's answer can't be read"),
     }

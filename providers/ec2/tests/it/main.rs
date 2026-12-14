@@ -18,6 +18,7 @@ use schema::sandbox::Attestation;
 mod envelope;
 #[path = "../../src/identity.rs"]
 mod identity;
+mod launch;
 
 // A key pair made for these tests alone, by `openssl req -x509 -newkey rsa:2048`: its private key,
 // in PKCS #8, and its certificate. It is of 2048 bits, the fewest that `ring` signs with, where
@@ -75,22 +76,26 @@ const REGION: &str = "us-west-1";
 const INSTANCE: &str = "i-0123456789abcdef0";
 const PRIVATE_IP: &str = "10.0.1.5";
 
+fn settings(memory_mib: u64) -> serde_json::Result<ec2::Settings> {
+    let raw = serde_json::json!({
+        "region": REGION,
+        "images": { "registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
+        "timer": {
+            "group": "pumpkin",
+            "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",
+        },
+        "classes": { "cpu": {
+            "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": memory_mib,
+        } },
+    });
+    serde_json::from_value(raw)
+}
+
 #[test]
 fn memory_mib_bound() {
     let most = u64::MAX >> 20;
     let classes = |memory_mib: u64| {
-        let raw = serde_json::json!({
-            "region": REGION,
-            "images": { "registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
-            "timer": {
-                "group": "pumpkin",
-                "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",
-            },
-            "classes": { "cpu": {
-                "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": memory_mib,
-            } },
-        });
-        let settings = serde_json::from_value::<ec2::Settings>(raw);
+        let settings = settings(memory_mib);
         let offered = settings.map(|settings| {
             let classes = settings.classes();
             classes[&schema::ir::Name::from_static("cpu")]

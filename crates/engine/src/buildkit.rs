@@ -121,6 +121,12 @@ pub struct RegistryTarget {
     pub repository: RepositoryName,
 }
 
+impl fmt::Display for RegistryTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.registry.address(), self.repository)
+    }
+}
+
 /// One or more deduplicated OCI registry targets sharing one transport scheme.
 #[derive(Clone, Debug)]
 pub struct RegistryTargets {
@@ -164,6 +170,14 @@ impl RegistryTargets {
         })
     }
 
+    pub(crate) fn lookup(&self, tag: &Tag) -> Result<Option<Image>, String> {
+        oci::build::lookup(tag.as_str(), self.iter(), |target| {
+            target
+                .registry
+                .manifest_digest(&target.repository, ManifestRef::Tag(tag))
+        })
+    }
+
     pub fn primary(&self) -> &RegistryTarget {
         &self.primary
     }
@@ -189,7 +203,7 @@ impl RegistryTargets {
 #[derive(Debug)]
 pub struct BuildKit {
     host: BuildKitHost,
-    platforms: Vec<Platform>,
+    platforms: Vec<String>,
     containerd_namespaces: Vec<String>,
     dir: PathBuf,
     staging: Staging,
@@ -218,16 +232,18 @@ impl BuildKit {
             "--format",
             "{{json .}}",
         ]);
-        let output = process::run(
+        let output = process::run_interruptible(
             &mut command,
             Run::new(Bound::Within(CALL_TIMEOUT), Echo::Silent).named("buildctl debug workers"),
+            &|| stdx::signal::caught().is_some(),
         )
         .map_err(|error| {
             format!(
                 "reaching BuildKit daemon at `{host}` failed: {}",
                 fix_reported(&error)
             )
-        })?;
+        })?
+        .ok_or_else(|| format!("reaching BuildKit daemon at `{host}` was interrupted"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let ParsedWorkers {
             platforms,
@@ -279,15 +295,10 @@ impl BuildKit {
     }
 
     fn check_platform_supported(&self, platform: &Platform) -> Result<(), String> {
-        if self.platforms.is_empty() || self.platforms.contains(platform) {
+        if self.platforms.is_empty() || self.platforms.contains(&platform.to_string()) {
             return Ok(());
         }
-        let supported = self
-            .platforms
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let supported = self.platforms.join(", ");
         Err(format!(
             "the BuildKit daemon at `{}` does not support `{platform}` (supported: {supported})",
             self.host,
@@ -370,10 +381,10 @@ impl BuildKit {
         if interrupted() {
             return Err(WaitError::Interrupted);
         }
-        let built = in_scratch(&self.dir, "sandboxd", |scratch| {
-            self.build_sandboxd_in(scratch, binaries, target, &tag)
-        });
-        built.map_err(WaitError::Failed)
+        in_scratch(&self.dir, "sandboxd", |scratch| {
+            self.build_sandboxd_in(scratch, binaries, target, &tag, interrupted)
+        })?
+        .ok_or(WaitError::Interrupted)
     }
 
     fn build_sandboxd_in(
@@ -382,7 +393,8 @@ impl BuildKit {
         binaries: &[(&str, &Path)],
         target: &RegistryTarget,
         tag: &Tag,
-    ) -> Result<String, String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Option<String>, String> {
         let targets = RegistryTargets::single(target.clone());
         let helpers = collect_target_helpers(&targets);
         // Named by tag so BuildKit's filesync cache never mistakes different binaries with
@@ -392,7 +404,7 @@ impl BuildKit {
         let docker_cfg = scratch.join("docker");
         write_docker_config(&docker_cfg, &helpers)?;
         let metadata = scratch.join("metadata.json");
-        let target_ref = format!("{}/{}:{tag}", target.registry.address(), target.repository);
+        let target_ref = format!("{target}:{tag}");
         let output_spec = registry_output_spec(&targets, tag);
         let time = format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs());
         let platform = format!("platform={}", Platform::sandboxd());
@@ -421,21 +433,24 @@ impl BuildKit {
                 metadata.as_os_str(),
             ],
         );
-        match process::run(
+        match process::run_interruptible(
             &mut command,
             Run::new(Bound::Within(PUSH_TIMEOUT), Echo::Silent).named("buildctl build"),
+            interrupted,
         ) {
-            Ok(_) => {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => {
                 let bytes = fs::read(&metadata).context(metadata.display())?;
-                let image = parse_metadata_digest(&bytes, &metadata)?;
-                Ok(target.registry.reference(&target.repository, &image))
+                let image = oci::build::parse_metadata_digest(&bytes, metadata.display())?;
+                Ok(Some(target.registry.reference(&target.repository, &image)))
             }
             Err(error) => {
-                if let Ok(Some(found)) = target
-                    .registry
-                    .manifest_digest(&target.repository, ManifestRef::Tag(tag))
+                if !interrupted()
+                    && let Ok(Some(found)) = target
+                        .registry
+                        .manifest_digest(&target.repository, ManifestRef::Tag(tag))
                 {
-                    return Ok(target.registry.reference(&target.repository, &found));
+                    return Ok(Some(target.registry.reference(&target.repository, &found)));
                 }
                 Err(format!(
                     "building and pushing sandboxd image `{target_ref}` failed: {}",
@@ -463,7 +478,7 @@ struct WorkerPlatform {
 }
 
 struct ParsedWorkers {
-    platforms: Vec<Platform>,
+    platforms: Vec<String>,
     containerd_namespaces: Vec<String>,
 }
 
@@ -495,9 +510,9 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, Str
             if platform.os.is_empty() || platform.architecture.is_empty() {
                 continue;
             }
-            let parsed = Platform::new(platform.os, platform.architecture);
-            if !platforms.contains(&parsed) {
-                platforms.push(parsed);
+            let advertised = format!("{}/{}", platform.os, platform.architecture);
+            if !platforms.contains(&advertised) {
+                platforms.push(advertised);
             }
         }
     }
@@ -505,91 +520,6 @@ fn parse_workers(stdout: &str, host: &BuildKitHost) -> Result<ParsedWorkers, Str
         platforms,
         containerd_namespaces,
     })
-}
-
-pub(crate) fn lookup_registry_targets(
-    targets: &RegistryTargets,
-    tag: &Tag,
-) -> Result<Option<Image>, String> {
-    let mut present: Vec<(&RegistryTarget, Image)> = Vec::new();
-    let mut missing: Vec<&RegistryTarget> = Vec::new();
-    for target in targets.iter() {
-        let Some(digest) = target
-            .registry
-            .manifest_digest(&target.repository, ManifestRef::Tag(tag))?
-        else {
-            missing.push(target);
-            continue;
-        };
-        if let Some((first_target, first_digest)) = present.first()
-            && *first_digest != digest
-        {
-            return Err(format!(
-                "targets `{}/{}:{tag}` ({first_digest}) and `{}/{}:{tag}` ({digest}) hold \
-                 different manifests for the same build inputs: re-tag or remove one so both \
-                 repositories agree",
-                first_target.registry.address(),
-                first_target.repository,
-                target.registry.address(),
-                target.repository,
-            ));
-        }
-        present.push((target, digest));
-    }
-    if present.is_empty() {
-        return Ok(None);
-    }
-    if !missing.is_empty() {
-        let held = present
-            .iter()
-            .map(|(target, digest)| {
-                format!(
-                    "`{}/{}:{tag}` ({digest})",
-                    target.registry.address(),
-                    target.repository,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let absent = missing
-            .iter()
-            .map(|target| {
-                format!(
-                    "`{}/{}:{tag}`",
-                    target.registry.address(),
-                    target.repository
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "tag `{tag}` is already present in {held} but missing from {absent}: copy that \
-             manifest to each missing repository or remove the existing tag before rebuilding"
-        ));
-    }
-    Ok(present.into_iter().next().map(|(_, digest)| digest))
-}
-
-#[derive(Deserialize)]
-struct MetadataFile {
-    #[serde(rename = "containerimage.digest")]
-    digest: Option<String>,
-}
-
-pub(crate) fn parse_metadata_digest(bytes: &[u8], path: &Path) -> Result<Image, String> {
-    let parsed: MetadataFile = serde_json::from_slice(bytes).map_err(|error| {
-        format!(
-            "the metadata `buildctl build` wrote to {} isn't valid JSON: {error}",
-            path.display()
-        )
-    })?;
-    let Some(digest) = parsed.digest else {
-        return Err(format!(
-            "the metadata `buildctl build` wrote to {} has no `containerimage.digest`",
-            path.display()
-        ));
-    };
-    Image::try_from(digest.trim().to_owned())
 }
 
 fn local_mount(name: &str, dir: &Path) -> OsString {
@@ -631,7 +561,7 @@ pub(crate) fn local_output_spec(name: &str) -> String {
 pub(crate) fn registry_output_spec(targets: &RegistryTargets, tag: &Tag) -> String {
     let names = targets
         .iter()
-        .map(|target| format!("{}/{}:{tag}", target.registry.address(), target.repository))
+        .map(|target| format!("{target}:{tag}"))
         .collect::<Vec<_>>()
         .join(",");
     let name_field = if targets.len() > 1 {

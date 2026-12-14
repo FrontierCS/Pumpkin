@@ -1,5 +1,4 @@
-//! Stand-ins for what `sandboxd` does for a companion behind its sandbox's relay. One is the
-//! relay, in the sandbox's `main`, and one the companion's TLS server.
+//! A stand-in for the companion relay in the sandbox's `main`.
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
@@ -8,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use schema::ir::CompanionName;
-use schema::sandbox::{TlsIdentity, read_route};
+use schema::sandbox::read_route;
 
 use crate::HUNG;
 
@@ -84,14 +83,4 @@ fn copied(mut from: &TcpStream, mut to: &TcpStream) -> Vec<u8> {
     }
     let _ = to.shutdown(Shutdown::Write);
     copied
-}
-
-/// The TLS server of a companion that was given `identity`.
-///
-/// It reads the identity as the companion's `sandboxd` is to: from the digits that the two
-/// variables of its environment hold.
-pub fn server(identity: &TlsIdentity) -> tls::Server {
-    let (certificate, key) = (identity.certificate_digits(), identity.key_digits());
-    let identity = TlsIdentity::from_digits(&certificate, &key).unwrap();
-    tls::Server::new(&[identity.certificate()], identity.key()).unwrap()
 }

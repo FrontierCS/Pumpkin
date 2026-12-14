@@ -18,7 +18,7 @@ PUBLIC = ("1.1.1.1", 443)
 NAME = "example.com"
 TIMEOUT_SECONDS = 5
 # Must match schema::sandbox::PROTOCOL_VERSION so the gateway reaches the attestation check.
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 
 
 def line(sandbox, check, ok, seen):

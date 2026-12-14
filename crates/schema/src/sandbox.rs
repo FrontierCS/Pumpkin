@@ -144,6 +144,7 @@ pub fn log_dir() -> RelativePath {
 // document. A return is held whole in a line of the run's log and in a reply or `outcome.json`.
 // 1 MiB holds a result that a body returns fields of with room to spare.
 pub const RESULT_MAX_BYTES: u64 = 1 << 20;
+const _: () = assert!(RESULT_MAX_BYTES == frame::MAX_BODY_BYTES as u64);
 
 /// How deep a body's return may nest lists, tuples and dicts, the returned dict included: a
 /// deeper one is no result.
@@ -221,8 +222,9 @@ pub fn model_url() -> String {
     format!("http://127.0.0.1:{MODEL_PORT}")
 }
 
+// Bump once for incompatible changes since the last tagged release.
 // Keep in sync with PROTOCOL_VERSION in examples/smoke/probe.py.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// The most bytes the message of a [`Hello`], or of a presentation, holds, at any version
 /// ([the protocol](crate::sandbox)).
@@ -269,14 +271,8 @@ pub fn write_presentation(writer: &mut impl Write, presented: Presented<'_>) -> 
     )
 }
 
-/// Reads an [`Attestation`] presentation, rejecting oversized headers/bodies from their lengths
-/// alone, or `None` on clean EOF before the frame.
-pub fn read_attestation(reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-    let read = presentation(MAX_ATTESTATION_BYTES).read_one(reader)?;
-    attestation(read)
-}
-
-/// A partial presentation. No read reaches into the hello following it.
+/// Rejects an oversized message or body from its length alone. No read reaches
+/// into the hello following the presentation.
 pub struct AttestationDecoder(frame::Decoder<Presentation>);
 
 impl Default for AttestationDecoder {
@@ -288,14 +284,12 @@ impl Default for AttestationDecoder {
 impl AttestationDecoder {
     /// Retry a `WouldBlock` error when readable. `None` is EOF before the first byte.
     pub fn read(&mut self, reader: &mut impl Read) -> io::Result<Option<Attestation>> {
-        attestation(self.0.available(reader)?)
+        self.0
+            .available(reader)?
+            .map(|(Presentation, bytes)| Attestation::try_from(bytes))
+            .transpose()
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
     }
-}
-
-fn attestation(read: Option<(Presentation, Vec<u8>)>) -> io::Result<Option<Attestation>> {
-    read.map(|(_, bytes)| Attestation::try_from(bytes))
-        .transpose()
-        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
 /// Reads a [`RegistrationGrant`] presentation, rejecting oversized headers/bodies from their
@@ -321,15 +315,18 @@ fn presentation(max_presented: usize) -> frame::Decoder<Presentation> {
 
 /// Reads an [`Admission`], or `None` on clean EOF before it.
 pub fn read_admission(reader: &mut impl Read) -> io::Result<Option<Admission>> {
-    read_answer(reader, "the answer to the presentation")
+    Ok(admission_decoder()
+        .read_one(reader)?
+        .map(|(answer, _)| answer))
 }
 
-fn read_answer<T: DeserializeOwned>(
-    reader: &mut impl Read,
-    name: &'static str,
-) -> io::Result<Option<T>> {
-    let decoder = frame::Decoder::named(frame::MAX_MESSAGE_BYTES, 0, [name, "an answer"]);
-    Ok(decoder.read_one(reader)?.map(|(answer, _)| answer))
+/// An admission has no body. Leave the following hello for the session.
+pub fn admission_decoder() -> frame::Decoder<Admission> {
+    answer("the answer to the presentation")
+}
+
+fn answer<T: DeserializeOwned>(name: &'static str) -> frame::Decoder<T> {
+    frame::Decoder::named(frame::MAX_MESSAGE_BYTES, 0, [name, "an answer"])
 }
 
 #[derive(Deserialize)]
@@ -407,7 +404,9 @@ pub enum Admission {
 /// It reads a message of at most [`frame::MAX_MESSAGE_BYTES`] and no body, and refuses a longer
 /// frame from its lengths alone.
 pub fn read_hello_reply(reader: &mut impl Read) -> io::Result<Option<HelloReply>> {
-    read_answer(reader, "the answer to the hello")
+    Ok(answer("the answer to the hello")
+        .read_one(reader)?
+        .map(|(reply, _)| reply))
 }
 
 /// First frame `sandboxd` sends to open a session.
@@ -788,6 +787,15 @@ pub enum HelloReply {
     Refused { message: String },
 }
 
+/// A completed job can use a whole frame body for its JSON result.
+pub fn encode_reply(op: u32, reply: OpReply) -> io::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    let reply = reply.try_map_return(|returned| {
+        serde_json::to_writer(&mut body, &returned).map(|()| op::ReturnedIn::Body)
+    })?;
+    frame::encode(&ToSandbox::OpReply { op, reply }, &body)
+}
+
 /// What the gateway sends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -821,7 +829,10 @@ pub enum ToSandbox {
     /// is sent as the tree of that one file, by its name.
     Collect { stream: u32, path: AbsolutePath },
     /// The answer to op `op`, which ends it.
-    OpReply { op: u32, reply: OpReply },
+    OpReply { op: u32, reply: op::WireReply },
+    /// A job admitted on this session has a terminal status. Only a status op
+    /// can release the result to a caller.
+    JobEnded { job: u64 },
     /// The status and headers of the response to model request `request`, sent once the request is
     /// whole. Its body follows in `ModelData` frames, then a `ModelEnd`.
     ModelResponse {

@@ -183,6 +183,29 @@ fn boot_without_runs() {
     );
 }
 
+#[test]
+fn boot_checks_the_record_version_before_the_writer() {
+    let scratch = Scratch::new();
+    install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
+    let dir = scratch
+        .0
+        .join("home/.pumpkin/runs/20261108-120210-0a00000e");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.json");
+    for (version, status) in [("pumpkin.record/v1", 0), ("pumpkin.record/v2", 1)] {
+        let header = json!({"record_version": version, "args": []}).to_string();
+        fs::write(&path, &header).unwrap();
+        let mut boot = scratch.program(controllers(&scratch), &["controller", "boot"]);
+        let output = boot.output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        if status == 1 {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("holds pumpkin null"));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), header);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+}
+
 // A run that the boot can't reap is to be reaped again by the command that reaches the controller
 // from a client, as `ls` there relays the end of the boot's log.
 #[test]
@@ -560,7 +583,7 @@ fn keys_on_standard_input() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
             pumpkin: run <id> goes to controller `alice`
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB
             pumpkin: run <id> is a job on controller `alice`, which builds it, then runs it
             pumpkin: to follow it: pumpkin wait --controller alice <id>
             pumpkin: to stop it: pumpkin cancel --controller alice <id>
@@ -916,11 +939,7 @@ fn target_refusals() {
     fs::rename(&marker, &above).unwrap();
     // The files the task loads where its labels now find them, so that the root is what is
     // refused.
-    for loaded in [
-        "lib/train.star",
-        "stand-in/submit.star",
-        "stand-in/final.star",
-    ] {
+    for loaded in ["lib/train.star", "stand-in/final.star"] {
         let text = fs::read_to_string(scratch.0.join("repo").join(loaded)).unwrap();
         scratch.write(loaded, &text);
     }
@@ -1161,13 +1180,13 @@ fn send_refused_partial() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             pumpkin: <scratch>/repo/stand-in/notes changed since it was hashed: send the task again
             the calls: serve
             the store holds it: false; its partial: false
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             the calls: serve"#]],
     );
 }
@@ -1194,9 +1213,9 @@ fn send_carries_on() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending 3.0 MiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending 3.0 MiB
             pumpkin: controller `alice` didn't answer: ended during the upload: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending 2.0 MiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending 2.0 MiB
             the calls: serve, serve
               stand-in/big.bin: 444, 1 link
               incoming/: none"#]],
@@ -1246,9 +1265,9 @@ fn cut_during_group_answers() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
             pumpkin: controller `alice` didn't answer: ended within the answer: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks 9 of the task's 15 files: sending 108 bytes
+            pumpkin: controller `alice` lacks 9 of the task's 14 files: sending 108 bytes
             pumpkin: controller `alice` didn't answer: ended within the upload's answer: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks 1 of the task's 15 files: sending 12 bytes
+            pumpkin: controller `alice` lacks 1 of the task's 14 files: sending 12 bytes
             the calls: serve, serve, serve"#]],
     );
 }
@@ -1398,7 +1417,7 @@ fn sends_from_a_repository_with_a_native_name() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB"#]],
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB"#]],
     );
 }
 
@@ -1485,8 +1504,8 @@ fn sends_what_the_task_reaches_whatever_git_ignores() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
-            sent: PUMPKIN.star lib/train.star stand-in/Dockerfile stand-in/final.star stand-in/made stand-in/submit.star stand-in/task.star"#]],
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            sent: PUMPKIN.star lib/train.star stand-in/Dockerfile stand-in/final.star stand-in/made stand-in/task.star"#]],
     );
 }
 
@@ -1512,12 +1531,12 @@ fn send_changed_file() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             pumpkin: <scratch>/repo/stand-in/notes changed since the task was hashed: send the task again
             the calls: serve
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             the calls: serve"#]],
     );
 }
@@ -1542,7 +1561,7 @@ fn send_evicted_file() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks 1 of the task's 7 files: sending 6 bytes
+            pumpkin: controller `alice` lacks 1 of the task's 6 files: sending 6 bytes
             the calls: serve"#]],
     );
 }
@@ -1556,8 +1575,9 @@ fn ended_job(scratch: &Scratch, id: &str, log: &str) {
     let args = ["stand-in/task.star"];
     scratch.write(
         &format!("{record}/record.json"),
-        &json!({ "record_version": "pumpkin.record/v1", "args": args }),
+        &json!({ "record_version": "pumpkin.record/v2", "pumpkin": super::this_build(), "args": args }),
     );
+    super::write_journal(&scratch.0.join(&record), []);
     scratch.write(&format!("{record}/driver.pid"), "4242\n");
     scratch.write(&format!("{record}/outcome.json"), &returned(1.0));
 }
@@ -1603,17 +1623,14 @@ fn cancel_copies_the_record_when_reaping_fails() {
     scratch.write(&format!("home/jobs/{id}/log"), "");
     scratch.write(&format!("home/jobs/{id}/member"), "alice\n");
     write_record(&scratch, &id, true, None);
-    scratch.write(&format!("runs/{id}/agents/agent/sandbox.json"), "{}");
+    scratch.write(&format!("runs/{id}/sandboxes.jsonl"), "");
     move_runs(&scratch, "home/.pumpkin/runs");
     let cancel = on_client(&scratch, &client, &["cancel", &id])
         .output()
         .unwrap();
     assert_eq!(cancel.status.code(), Some(1));
     let said = String::from_utf8_lossy(&cancel.stderr);
-    assert!(
-        said.contains("sandbox.json names no provider and id"),
-        "{said}"
-    );
+    assert!(said.contains("invalid ownership journal"), "{said}");
     let copy = scratch
         .0
         .join(format!("repo/.pumpkin/runs/alice/{id}/outcome.json"));
@@ -1629,24 +1646,22 @@ fn reap_by_writer() {
     let made = "home/.pumpkin/runs";
     let own = id_ago(0, "0e000001");
     let other = id_ago(0, "0e000002");
-    let old = id_ago(0, "0e000003");
     let lost = |id: &str, args, providers| {
         let record =
-            json!({"record_version":"pumpkin.record/v1","pumpkin":super::this_build(),"args":args});
+            json!({"record_version":"pumpkin.record/v2","pumpkin":super::this_build(),"args":args});
         scratch.write(&format!("{made}/{id}/record.json"), &record);
+        super::write_journal(&scratch.0.join(made).join(id), []);
         scratch.write(&format!("{made}/{id}/driver.pid"), "4242\n");
         let providers = json!({ "providers": providers });
         scratch.write(&format!("{made}/{id}/provider.json"), &providers);
     };
     lost(&own, json!([]), json!({}));
     let future = json!({"pumpkin":{"version":"1.2.3"},"record_version":"future"});
-    for (id, record) in [(&other, future), (&old, json!({"record_version":"old"}))] {
-        scratch.write(&format!("{made}/{id}/record.json"), &record);
-    }
+    scratch.write(&format!("{made}/{other}/record.json"), &future);
     // Its provider can't be reached, as the configuration that ran it is gone.
     let unreached = id_ago(0, "0e000004");
     let gone = scratch.0.join("gone.toml");
-    let aws = json!({ "aws": { "report": { "region": "us-west-1" } } });
+    let aws = json!({"aws":{"report":{"runtime":"ec2","region":"us-west-1","account":"123456789012","timer":{"group":"pumpkin"}}}});
     lost(&unreached, json!(["--config", gone]), aws);
     let mut lines = Vec::new();
     for _ in 0..2 {
@@ -1656,14 +1671,13 @@ fn reap_by_writer() {
         lines.push(report(invoked, &reaped, &scratch.0, false));
     }
     let outcome = |id: &str| scratch.0.join(format!("{made}/{id}/outcome.json"));
-    assert!(outcome(&own).is_file() && !outcome(&other).exists() && !outcome(&old).exists());
+    assert!(outcome(&own).is_file() && !outcome(&other).exists());
     check(
         &scratch,
         &lines.join("\n"),
         &[
             (&own, "<own>"),
             (&other, "<other>"),
-            (&old, "<old>"),
             (&unreached, "<unreached>"),
         ],
         &expect![[r#"
@@ -1672,7 +1686,6 @@ fn reap_by_writer() {
             pumpkin: run <own> was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
             pumpkin: run <unreached> was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
             pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: to reap again once it can be reached: pumpkin reap --controller alice
@@ -1682,7 +1695,6 @@ fn reap_by_writer() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
             exit status: Some(3)
             pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
-            pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
             pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: to reap again once it can be reached: pumpkin reap --controller alice"#]],
@@ -2027,7 +2039,7 @@ fn follow_copies_another_writers_record() {
             exit status: 1; copied the record: true
               pumpkin: <scratch>/repo/.pumpkin/runs/alice/<id>/record.json: EOF while parsing an object at line 1 column 1
             exit status: 1; copied the record: false
-              pumpkin: controller `alice` refused: <scratch>/home/.pumpkin/runs/<id>/record.json holds record_version "another form": expected "pumpkin.record/v1", which this `pumpkin` reads"#]],
+              pumpkin: controller `alice` refused: <scratch>/home/.pumpkin/runs/<id>/record.json holds record_version "another form": expected "pumpkin.record/v2", which this `pumpkin` reads"#]],
     );
 }
 
@@ -2443,6 +2455,123 @@ fn commands_share_a_recent_failed_repair() {
 }
 
 #[test]
+fn wait_refreshes_the_pending_copy_by_its_full_id() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0e000001");
+    ended_job(&scratch, &id, "");
+    let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    let outcome = record.join("outcome.json");
+    let mut pending = returned(1.0);
+    pending["cleanup"] = json!("pending");
+    fs::write(&outcome, format!("{pending:#}\n")).unwrap();
+    let args = ["wait", "--controller", "alice", "--outcome", "0e"];
+    let wait = || on_client(&scratch, &client, &args).output().unwrap();
+    let first = wait();
+    assert_eq!(first.status.code(), Some(1));
+    assert_eq!(first.stdout, fs::read(&outcome).unwrap());
+
+    let reaped = runtime::Record::open(&record).unwrap().reap(&[]).unwrap();
+    assert!(reaped.failed.is_none());
+    // The prefix still names one copy here, but it now names two jobs on the controller.
+    ended_job(&scratch, &id_ago(0, "0e000002"), "");
+    let refreshed = wait();
+    assert!(refreshed.status.success(), "{refreshed:?}");
+    assert_eq!(refreshed.stdout, fs::read(&outcome).unwrap());
+
+    let _ = calls(&scratch);
+    let cached = wait();
+    assert!(cached.status.success(), "{cached:?}");
+    assert_eq!(cached.stdout, refreshed.stdout);
+    assert_eq!(calls(&scratch), "the calls: none");
+}
+
+fn reap_sandbox(dir: &Path, id: &str) {
+    super::write_journal(dir, [("jobs/0".into(), super::created(id, None))]);
+    let aws = schema::ir::Name::from_static("aws");
+    let daemon = containerd::simulation::Daemon::new(std::num::NonZeroUsize::new(17).unwrap());
+    let provider = containerd_provider::Simulated::new(daemon);
+    let result = runtime::Record::open(dir)
+        .unwrap()
+        .reap(&[(&aws, &provider)])
+        .unwrap();
+    assert_eq!(result.failed, None);
+}
+
+#[test]
+fn wait_verifies_cleanup_and_repairs_a_stale_copy_with_matching_stamps() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0e000003");
+    ended_job(&scratch, &id, "");
+    let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    let copy = scratch.0.join(format!("repo/.pumpkin/runs/alice/{id}"));
+    let wait = || {
+        on_client(&scratch, &client, &["wait", "--outcome", &id])
+            .output()
+            .unwrap()
+    };
+    reap_sandbox(&record, "box");
+    fs::write(record.join(ownership::REDO), b"new").unwrap();
+    assert!(wait().status.success());
+
+    fs::remove_file(copy.join("reaps.jsonl")).unwrap();
+    reap_sandbox(&copy, "bad");
+    super::write_journal(&copy, [("jobs/0".into(), super::created("old", None))]);
+    fs::write(copy.join(ownership::REDO), b"old").unwrap();
+    fs::write(copy.join("outcome.json"), returned(2.0).to_string()).unwrap();
+    let files = [
+        ownership::FILE,
+        ownership::REDO,
+        "reaps.jsonl",
+        "outcome.json",
+    ];
+    for path in files {
+        let source = record.join(path);
+        let local = copy.join(path);
+        assert_eq!(
+            fs::metadata(&source).unwrap().len(),
+            fs::metadata(&local).unwrap().len()
+        );
+        for file in [source, local] {
+            File::open(file)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH)
+                .unwrap();
+        }
+    }
+    let repaired = wait();
+    assert!(repaired.status.success(), "{repaired:?}");
+    for path in files {
+        assert_eq!(
+            fs::read(copy.join(path)).unwrap(),
+            fs::read(record.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+
+    fs::remove_file(copy.join(ownership::FILE)).unwrap();
+    assert!(wait().status.success());
+    assert!(copy.join(ownership::FILE).is_file());
+
+    for dir in [&copy, &record] {
+        fs::write(dir.join(ownership::FILE), b"").unwrap();
+    }
+    let damaged = wait();
+    assert_eq!(damaged.status.code(), Some(1), "{damaged:?}");
+    assert_eq!(
+        damaged.stdout,
+        fs::read(record.join("outcome.json")).unwrap()
+    );
+    assert!(String::from_utf8_lossy(&damaged.stderr).contains(ownership::FILE));
+    fs::remove_file(record.join(ownership::FILE)).unwrap();
+    let missing = wait();
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert_eq!(missing.stdout, b"");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains(ownership::FILE));
+}
+
+#[test]
 fn wait_names_its_run_there() {
     let scratch = Scratch::new();
     let client = set_up_client(&scratch);
@@ -2572,10 +2701,10 @@ fn members_share_uploads() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB
             $ HOME=<scratch>/client-bob PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` holds all 6 of the task's files
+            pumpkin: controller `alice` holds all 5 of the task's files
             the calls: serve
             the job's member: "bob\n""#]],
     );
@@ -3189,26 +3318,24 @@ fn record_copy() {
             wait: exit status: 1
               pumpkin: controller `alice` copying run <id>: <scratch>/home/.pumpkin/runs/<id>/jobs/0/secret: Permission denied (os error 13): the copy keeps the files that came whole. Once the controller can read the record, copy it again
               the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: driver.pid, jobs/0/out, log.jsonl, model/a\nb, model/a b, model/marked, outcome.json
+              written: driver.pid, jobs/0/out, log.jsonl, model/a\nb, model/a b, model/marked, outcome.json, sandboxes.jsonl, sandboxes.next
               noted as copied: false
             whole:
             wait: exit status: 0
               the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: jobs/0/secret, record.json
+              written: jobs/0/secret, outcome.json, record.json, sandboxes.jsonl, sandboxes.next
               noted as copied: true
               model/marked: 755
               jobs: 0, 2
             unchanged:
             cancel: exit status: 0
-              pumpkin: stopped job <id> on controller `alice`; copied its record to <scratch>/repo/.pumpkin/runs/alice/<id>: read it with the pumpkin that made it
               the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: 
+              written: outcome.json, sandboxes.jsonl, sandboxes.next
               noted as copied: true
             changed:
             cancel: exit status: 0
-              pumpkin: stopped job <id> on controller `alice`; copied its record to <scratch>/repo/.pumpkin/runs/alice/<id>: read it with the pumpkin that made it
               the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: log.jsonl, model/added
+              written: log.jsonl, model/added, outcome.json, sandboxes.jsonl, sandboxes.next
               noted as copied: true
             only here: jobs/0/out
             cut, then refused:
@@ -3219,9 +3346,8 @@ fn record_copy() {
             cut:
             cancel: exit status: 0
               pumpkin: controller `alice` didn't answer: ended within the answer: copying run <id>'s record again now, attempt 2 of 7
-              pumpkin: stopped job <id> on controller `alice`; copied its record to <scratch>/repo/.pumpkin/runs/alice/<id>: read it with the pumpkin that made it
               the calls: serve=.pumpkin/<this build>/bin/pumpkin, serve=.pumpkin/<this build>/bin/pumpkin
-              written: model/big-2, model/big-3
+              written: model/big-2, model/big-3, outcome.json, sandboxes.jsonl, sandboxes.next
             the copy (but `jobs/0/out`) is the record's:
               driver.pid 644
               jobs/0/secret 600
@@ -3235,6 +3361,8 @@ fn record_copy() {
               model/marked 755
               outcome.json 644
               record.json 644
+              sandboxes.jsonl 644
+              sandboxes.next 644
             runs: .<id>.a1-2c3, .<id>.a1B2c3d, .<id>.locked, <id>"#]],
     );
 }

@@ -9,12 +9,18 @@ publish.workspace = true
 test = false
 doctest = false
 
+[features]
+default = ["live"]
+live = ["dep:http-client", "dep:stdx", "dep:tls"]
+
 [dependencies]
-http-client = { path = "../http-client", features = ["live"] }
-stdx = { path = "../stdx" }
-tls = { path = "../tls" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+http-client = { path = "../http-client", features = ["live"], optional = true }
+stdx = { path = "../stdx", optional = true }
+tls = { path = "../tls", optional = true }
 
 [lints]
 workspace = true

@@ -6,7 +6,7 @@
 //! image's problems, from its check or its build, are at the call that declares it, with the calls
 //! it is in.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -176,7 +176,8 @@ pub trait Resolver<T = ()> {
         target: &T,
     ) -> Result<Option<Self::Built>, String>;
 
-    /// Starts ready missed images and returns at least one ended image while any run.
+    /// Starts ready images and returns the completed ones. An empty batch yields
+    /// to the caller of [`Resolution::step`] until more work can finish.
     fn step(
         &mut self,
         ready: Vec<ReadyBuild<'_, Self::Prepared, Self::Built, T>>,
@@ -348,11 +349,15 @@ impl Plan {
         jobs: NonZeroUsize,
         resolver: &mut R,
     ) -> Result<Workflow, Problems> {
-        let targeted = match self.with_targets(|_, _| Ok::<(), core::convert::Infallible>(()))? {
-            Ok(targeted) => targeted,
+        self.local()?.resolve(jobs, resolver)
+    }
+
+    /// Assigns all reachable images to the same local builder.
+    pub fn local(self) -> Result<TargetedPlan<()>, Problems> {
+        match self.with_targets(|_, _| Ok::<(), core::convert::Infallible>(()))? {
+            Ok(targeted) => Ok(targeted),
             Err(never) => match never {},
-        };
-        targeted.resolve(jobs, resolver)
+        }
     }
 
     fn workflow_with_refs(
@@ -395,20 +400,28 @@ impl<T> TargetedPlan<T> {
         jobs: NonZeroUsize,
         resolver: &mut R,
     ) -> Result<Workflow, Problems> {
+        let Some(workflow) = self.schedule(jobs, resolver)?.step(resolver) else {
+            unreachable!("a synchronous resolver must return a completion while builds run")
+        };
+        workflow
+    }
+
+    /// Prepares inputs and probes caches once. Advance the missed builds with
+    /// [`Resolution::step`] whenever the resolver can make progress.
+    pub fn schedule<R: Resolver<T>>(
+        self,
+        jobs: NonZeroUsize,
+        resolver: &mut R,
+    ) -> Result<Resolution<T, R::Prepared, R::Built>, Problems> {
         let prepared = self.prepare_reachable(resolver)?;
-        let Probed {
-            mut done,
-            mut need_build,
-        } = self.probe_top_down(prepared, resolver)?;
-        self.build_needed(jobs, &mut need_build, &mut done, resolver)?;
-        let images: Vec<Option<ir::Image>> = done
-            .iter()
-            .map(|built| built.as_ref().map(|b| b.as_ref().clone()))
-            .collect();
-        match self.plan.workflow_with_refs(&images) {
-            Ok((workflow, _, _)) => Ok(workflow),
-            Err(problems) => Err(Problems::new(self.plan.sources, problems)),
-        }
+        let probed = self.probe_top_down(prepared, resolver)?;
+        Ok(Resolution {
+            plan: self,
+            jobs,
+            probed,
+            running: BTreeSet::new(),
+            failed: Vec::new(),
+        })
     }
 
     fn prepare_reachable<R: Resolver<T>>(
@@ -443,14 +456,14 @@ impl<T> TargetedPlan<T> {
         }
     }
 
-    fn probe_top_down<'t, R: Resolver<T>>(
-        &'t self,
+    fn probe_top_down<R: Resolver<T>>(
+        &self,
         mut prepared: Vec<Option<R::Prepared>>,
         resolver: &mut R,
-    ) -> Result<Probed<'t, T, R::Prepared, R::Built>, Problems> {
+    ) -> Result<Probed<R::Prepared, R::Built>, Problems> {
         let count = self.plan.images.len();
         let mut done: Vec<Option<R::Built>> = (0..count).map(|_| None).collect();
-        let mut need_build: Vec<Option<(&'t T, R::Prepared)>> = (0..count).map(|_| None).collect();
+        let mut need_build: Vec<Option<R::Prepared>> = (0..count).map(|_| None).collect();
         let mut failed: Vec<(usize, String)> = Vec::new();
         let mut queue: VecDeque<usize> = (0..count).filter(|&i| self.roots[i]).collect();
         while let Some(index) = queue.pop_front() {
@@ -461,7 +474,7 @@ impl<T> TargetedPlan<T> {
             match resolver.probe(index, &prep, target) {
                 Ok(Some(built)) => done[index] = Some(built),
                 Ok(None) => {
-                    need_build[index] = Some((target, prep));
+                    need_build[index] = Some(prep);
                     for &dep in self.plan.images[index].image.contexts.values() {
                         if prepared[dep.0].is_some() {
                             queue.push_back(dep.0);
@@ -473,72 +486,6 @@ impl<T> TargetedPlan<T> {
         }
         if failed.is_empty() {
             Ok(Probed { done, need_build })
-        } else {
-            Err(self.build_problems(failed))
-        }
-    }
-
-    // Builds every image in `need_build` through `resolver.step`, which receives ready images and
-    // returns ended ones by index, at least one while any run. After a failure no new build
-    // starts.
-    fn build_needed<'t, R: Resolver<T>>(
-        &'t self,
-        jobs: NonZeroUsize,
-        need_build: &mut [Option<(&'t T, R::Prepared)>],
-        done: &mut [Option<R::Built>],
-        resolver: &mut R,
-    ) -> Result<(), Problems> {
-        let count = self.plan.images.len();
-        let mut started = alloc::vec![false; count];
-        let mut running = 0_usize;
-        let mut failed: Vec<(usize, String)> = Vec::new();
-        loop {
-            let mut ready = Vec::new();
-            for (index, (Declaration { image, .. }, pending)) in self
-                .plan
-                .images
-                .iter()
-                .zip(need_build.iter_mut())
-                .enumerate()
-            {
-                if !failed.is_empty() || running + ready.len() == jobs.get() {
-                    break;
-                }
-                if (image.contexts.values()).all(|base| done[base.0].is_some())
-                    && let Some((target, prep)) = pending.take()
-                {
-                    started[index] = true;
-                    ready.push(ReadyBuild {
-                        index,
-                        prepared: prep,
-                        declared: declared(image, done),
-                        target,
-                    });
-                }
-            }
-            if ready.is_empty() && running == 0 {
-                break;
-            }
-            running += ready.len();
-            let ended = resolver.step(ready);
-            assert!(
-                !ended.is_empty(),
-                "a build step gave no build while some ran"
-            );
-            for (index, result) in ended {
-                assert!(
-                    started[index] && done[index].is_none() && running > 0,
-                    "a build step gave image {index}, which it wasn't given, or gave it again"
-                );
-                running -= 1;
-                match result {
-                    Ok(image) => done[index] = Some(image),
-                    Err(why) => failed.push((index, why)),
-                }
-            }
-        }
-        if failed.is_empty() {
-            Ok(())
         } else {
             Err(self.build_problems(failed))
         }
@@ -558,9 +505,93 @@ impl<T> TargetedPlan<T> {
     }
 }
 
-struct Probed<'t, T, P, B> {
+struct Probed<P, B> {
     done: Vec<Option<B>>,
-    need_build: Vec<Option<(&'t T, P)>>,
+    need_build: Vec<Option<P>>,
+}
+
+/// The builds still needed by a workflow. Waiting for a digest lock occupies a
+/// driver slot, just like a running build.
+pub struct Resolution<T, P, B> {
+    plan: TargetedPlan<T>,
+    jobs: NonZeroUsize,
+    probed: Probed<P, B>,
+    running: BTreeSet<usize>,
+    failed: Vec<(usize, String)>,
+}
+
+impl<T, P, B: AsRef<ir::Image>> Resolution<T, P, B> {
+    /// Returns `None` when the resolver must wait. After the first failure,
+    /// drain the outstanding builds without admitting new ones.
+    ///
+    /// # Panics
+    ///
+    /// The resolver reports an image it wasn't given or reports it twice.
+    pub fn step(
+        &mut self,
+        resolver: &mut impl Resolver<T, Prepared = P, Built = B>,
+    ) -> Option<Result<Workflow, Problems>> {
+        let Probed { done, need_build } = &mut self.probed;
+        loop {
+            let mut ready = Vec::new();
+            for (index, (Declaration { image, .. }, pending)) in self
+                .plan
+                .plan
+                .images
+                .iter()
+                .zip(need_build.iter_mut())
+                .enumerate()
+            {
+                if !self.failed.is_empty() || self.running.len() == self.jobs.get() {
+                    break;
+                }
+                if image.contexts.values().all(|base| done[base.0].is_some())
+                    && let Some(prepared) = pending.take()
+                    && let Some(target) = &self.plan.targets[index]
+                {
+                    self.running.insert(index);
+                    ready.push(ReadyBuild {
+                        index,
+                        prepared,
+                        declared: declared(image, done),
+                        target,
+                    });
+                }
+            }
+            if self.running.is_empty() {
+                break;
+            }
+            let ended = resolver.step(ready);
+            if ended.is_empty() {
+                return None;
+            }
+            for (index, result) in ended {
+                assert!(
+                    self.running.remove(&index),
+                    "a build step gave image {index}, which it wasn't given, or gave it again"
+                );
+                match result {
+                    Ok(image) => done[index] = Some(image),
+                    Err(why) => self.failed.push((index, why)),
+                }
+            }
+        }
+        if !self.failed.is_empty() {
+            return Some(Err(self
+                .plan
+                .build_problems(core::mem::take(&mut self.failed))));
+        }
+        let images: Vec<_> = done
+            .iter()
+            .map(|built| built.as_ref().map(|b| b.as_ref().clone()))
+            .collect();
+        let plan = &self.plan.plan;
+        Some(
+            plan.workflow_with_refs(&images)
+                .map(|(workflow, _, _)| workflow)
+                .map_err(|problems| Problems::new(plan.sources.clone(), problems)),
+        )
+    }
 }
 
 fn classify_image_use(workflow: &Workflow, pointer: &ir::JsonPointer) -> ImageUse {

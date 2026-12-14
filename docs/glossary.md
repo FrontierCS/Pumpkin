@@ -20,7 +20,7 @@ Read-only files, such as model weights, mounted in each [sandbox](#sandbox) of a
 
 ### Body
 
-A [task](#task) function that a [call](#call) runs with a handle to its [target](#target) or the caller's state ([bodies](workflows.md#bodies)).
+A [task](#task) function that a [call](#call) runs with a handle to its [target](#target) ([bodies](workflows.md#bodies)).
 
 ### Budget
 
@@ -84,11 +84,11 @@ The part of the [driver](#driver) that holds its end of each [sandbox](#sandbox)
 
 ### Grant
 
-A role's permission to call a function by a name: a [job function](#job-function), a [now function](#now-function), or a [session](#session)'s lease functions, such as `<name>.open`.
+A role's permission to call a [job function](#job-function), make a [submission](#submission), or use a [session](#session)'s lease functions, such as `<name>.open`.
 
 ### Hard end
 
-The latest time any sandbox of a [run](#run) may exist, counted from its start. The core abandons the run then ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
+When the core abandons an unfinished [run](#run) ([sandbox lifetimes](providers.md#how-long-a-sandbox-can-last)).
 
 ### Harness
 
@@ -166,10 +166,6 @@ A request from a [sandbox](#sandbox) to an AI model. The [model route](#model-ro
 
 A [role](#role)'s list of the model APIs its code may use, each with the models it allows and any [budget](#budget). Also **route**.
 
-### Now function
-
-A [grant](#grant)'s function whose [body](#body) answers at once, with no sandbox. It may set the caller's [submission](#submission) or end its work.
-
 ### Op
 
 A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl` command. The [decision core](#decision-core) answers each. **Not** operation.
@@ -184,7 +180,7 @@ The account of how a [run](#run) ended, in `outcome.json`. For a finished run it
 
 ### Payload
 
-The bytes a caller passes to a [job function](#job-function) or [now function](#now-function), which its [body](#body) receives as a `Payload`.
+The bytes a caller sends with a [job function](#job-function) call or saves as a [submission](#submission). A [body](#body) receives them as a `Payload`.
 
 ### Placing
 
@@ -244,7 +240,7 @@ In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and 
 
 ### Submission
 
-The bytes an [agent](#agent)'s [now function](#now-function) last set with `run.set_submission`. The [final call](#final-call) receives them.
+The last payload an [agent](#agent) saved through a [submission grant](workflows.md#submissions). The [final call](#final-call) receives it.
 
 ### Sweep
 

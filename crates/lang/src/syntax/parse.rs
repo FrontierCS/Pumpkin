@@ -321,7 +321,7 @@ impl Parser<'_> {
                 else {
                     let message = format!(
                         "`{text}` is no type: give `None`, `bool`, `int`, `float`, `str`, `list[…]`, \
-                         `dict[…, …]`, `Target`, `Runner`, `Run` or `Payload`"
+                         `dict[…, …]`, `Target`, `Runner` or `Payload`"
                     );
                     return Err(Fault::new(name.span, message));
                 };

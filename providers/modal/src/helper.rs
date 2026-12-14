@@ -6,21 +6,24 @@
 //! standard output, `{"ok": …}` or `{"error": "…"}`, which is what Modal reported. Each call is
 //! killed if it hasn't ended by the deadline its caller gives.
 
-use std::fs;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use provider::command::{self, Cause, Command, Job, Output, Pending, Step};
+use provider::{RunTag, SandboxId};
+use schema::ir::Name;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
+#[cfg(all(target_os = "linux", feature = "live"))]
 use stdx::{Context as _, Deadline};
 
-use crate::create::{self, Sandboxd};
+use crate::create;
 
 // `HOME` is where Modal's own configuration lies, and `PATH` where `uv` is. No variable of Modal's
 // or of `uv`'s, such as `MODAL_TOKEN_ID` or `UV_INDEX`, steers the helper to another workspace or
 // to other packages.
-const CALL_ENVIRONMENT: Environment = Environment::Only(&["HOME", "PATH"]);
+const CALL_ENVIRONMENT: &[&str] = &["HOME", "PATH"];
 
 // A call that `uv` runs from its cache starts in about a second, and Modal answers it at once;
 // `uv` may first download the lock's packages and an interpreter, which takes seconds more, and
@@ -28,14 +31,7 @@ const CALL_ENVIRONMENT: Environment = Environment::Only(&["HOME", "PATH"]);
 // https://github.com/modal-labs/modal-client/blob/dbb24aba92e2c6c4fa8a123234813cfa48e09b0b/py/modal/_utils/grpc_utils.py#L427-L428
 pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(2);
 
-// Modal pulls the images and builds them within the call, with a role that it assumes through
-// STS's `AssumeRoleWithWebIdentity`. It asks for no `DurationSeconds`, so the credentials last
-// STS's default of 3600 s, whatever the role allows:
-// https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithWebIdentity.html
-// A copy that outlasts them fails. So an import that hasn't ended by then never will. Modal goes
-// on with a build whose call was killed, and a later import of the same image waits for that
-// build.
-pub(crate) const IMPORT_TIMEOUT: Duration = Duration::from_secs(3600);
+pub(super) const ID_PREFIX: &str = "sb-";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 // The name of a profile in Modal's configuration file, which Modal refuses if the file lacks it.
@@ -49,9 +45,8 @@ impl TryFrom<PathBuf> for ConfigFile {
     type Error = String;
 
     fn try_from(path: PathBuf) -> Result<Self, Self::Error> {
-        // Modal's SDK reads it from wherever the helper runs, so a relative path would name
-        // another file there.
-        if !path.is_absolute() {
+        // The helper runs on Linux even when a different host simulates the driver.
+        if !path.as_os_str().as_encoded_bytes().starts_with(b"/") {
             return Err(format!(
                 "`{}` is not an absolute path: name Modal's configuration file by one",
                 path.display()
@@ -66,21 +61,27 @@ impl TryFrom<PathBuf> for ConfigFile {
 #[serde(tag = "call", rename_all = "snake_case")]
 pub(crate) enum Request<'a> {
     /// Reaches the workspace that the profile names.
+    #[cfg(all(target_os = "linux", feature = "live"))]
     Ready,
     /// Imports the image at each of `references`, a reference by digest, using the named Modal
     /// secret when given. With `sandboxd`, it builds that into each. Answers their ids, in the
     /// order of `references`.
+    #[cfg(all(target_os = "linux", feature = "live"))]
     Import {
         references: Vec<&'a str>,
         secret: Option<&'a str>,
-        sandboxd: Option<Sandboxd<'a>>,
+        sandboxd: Option<create::Sandboxd<'a>>,
     },
     /// Creates a sandbox, and answers its id, its tunnels and the phases of the create that it
     /// timed.
-    Create(create::Request<'a>),
+    Create(&'a create::Request<'a>),
+    /// IDs matching both tags used at launch. The name is only unique within the run.
+    Locate { run: &'a str, name: &'a str },
     /// Fills an image with an asset's files, and answers its id.
-    Fill(create::Fill<'a>),
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    Fill(&'a crate::assets::Fill<'a>),
     /// Whether Modal holds the image whose id is `image`: false once it is deleted.
+    #[cfg(all(target_os = "linux", feature = "live"))]
     Held { image: &'a str },
     /// The sandboxes of `run` that haven't finished, each with whether it has ended.
     List { run: &'a str },
@@ -123,70 +124,234 @@ impl Helper {
         }
     }
 
-    /// Makes `request` and returns the helper's answer, a `T`, or kills the helper if it hasn't
-    /// ended by `by`.
-    pub(crate) fn call<T: DeserializeOwned>(
-        &self,
-        request: &Request<'_>,
-        by: Deadline,
-    ) -> Result<T, String> {
-        self.call_expecting(request, by, "expected Modal to answer by then")
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(crate) fn prepare(&self) -> Result<(), String> {
+        // Python's tempfile silently falls back to another directory if TMPDIR is missing.
+        let temp = self.dir.join("tmp");
+        std::fs::create_dir_all(&temp).context(temp.display())
     }
 
-    /// Makes `request` as [`call`](Self::call) does, and says `expected` of a helper that it
-    /// killed at `by`.
-    pub(crate) fn call_expecting<T: DeserializeOwned>(
+    fn command(&self, input: Vec<u8>, by: Duration) -> Command {
+        let mut env = vec![
+            ("UV_CACHE_DIR".into(), self.dir.join("uv").into_os_string()),
+            (
+                "UV_PYTHON_INSTALL_DIR".into(),
+                self.dir.join("python").into_os_string(),
+            ),
+            ("TMPDIR".into(), self.dir.join("tmp").into_os_string()),
+            ("MODAL_PROFILE".into(), self.profile.0.clone().into()),
+        ];
+        if let Some(ConfigFile(config)) = &self.config {
+            env.push(("MODAL_CONFIG_PATH".into(), config.into()));
+        }
+        let mut arguments = ["run", "--frozen", "--quiet", "--no-config", "--script"]
+            .map(OsString::from)
+            .to_vec();
+        arguments.push(self.script.clone().into_os_string());
+        Command {
+            program: "uv",
+            arguments,
+            retain_env: CALL_ENVIRONMENT,
+            env,
+            input: Some(input),
+            by,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(crate) fn call<T: DeserializeOwned>(
         &self,
         request: &Request<'_>,
         by: Deadline,
         expected: &str,
     ) -> Result<T, String> {
-        // A request derives its `Serialize`, of strings, numbers, and lists of them. Its one map
-        // has strings as its keys (`create::Start`).
-        let Ok(input) = serde_json::to_value(request) else {
-            unreachable!("a request holds nothing that serde_json fails to write")
-        };
-        let call = input["call"].as_str().unwrap_or_default();
-        // Python's `tempfile` takes another directory, such as `/tmp`, for one that is missing.
-        let temp = self.dir.join("tmp");
-        fs::create_dir_all(&temp).context(temp.display())?;
-        let mut uv = stdx::process::command("uv", CALL_ENVIRONMENT);
-        uv.env("UV_CACHE_DIR", self.dir.join("uv"))
-            .env("UV_PYTHON_INSTALL_DIR", self.dir.join("python"))
-            .env("TMPDIR", temp);
-        uv.env("MODAL_PROFILE", &self.profile.0);
-        if let Some(ConfigFile(config)) = &self.config {
-            uv.env("MODAL_CONFIG_PATH", config);
+        let input = request.encode();
+        let command = self.command(input, by.remaining().unwrap_or_default());
+        answer(
+            request.name(),
+            command::execute(&command, Duration::ZERO),
+            expected,
+        )
+    }
+
+    pub(crate) fn pending<T: DeserializeOwned, U: 'static>(
+        &self,
+        request: &Request<'_>,
+        by: Limit,
+        finish: impl FnOnce(Result<T, String>) -> Completed<U> + 'static,
+    ) -> Pending<'_, U> {
+        let call = request.name();
+        Box::new(Call::Send {
+            helper: self,
+            input: request.encode(),
+            by,
+            finish: Box::new(move |output| finish(answer(call, output, EXPECTED))),
+        })
+    }
+
+    pub(super) fn locating(
+        &self,
+        run: &RunTag,
+        name: &Name,
+    ) -> Pending<'_, Result<SandboxId, String>> {
+        Box::new(Locate {
+            helper: self,
+            run: run.clone(),
+            name: name.clone(),
+            by: None,
+        })
+    }
+}
+
+impl Request<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Ready => "ready",
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Import { .. } => "import",
+            Self::Create(_) => "create",
+            Self::Locate { .. } => "locate",
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Fill(_) => "fill",
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Held { .. } => "held",
+            Self::List { .. } => "list",
+            Self::Delete { .. } => "delete",
+            Self::Console { .. } => "console",
         }
-        // Runs the lock file beside the script as it is, and reads no `uv` configuration.
-        uv.args(["run", "--frozen", "--quiet", "--no-config", "--script"]);
-        uv.arg(&self.script);
-        let input = input.to_string();
-        let how = Run::new(Bound::By(by), Echo::Silent).input(input.as_bytes());
-        let output = stdx::process::run(&mut uv, how).map_err(|failure| {
-            let failed = match failure {
-                Failure::Unended { started: true, .. } => {
-                    format!("{}: {expected}", failure.unadvised())
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let Ok(input) = serde_json::to_vec(self) else {
+            unreachable!("helper requests hold JSON values and all map keys are strings")
+        };
+        input
+    }
+}
+
+struct Locate<'h> {
+    helper: &'h Helper,
+    run: RunTag,
+    name: Name,
+    by: Option<Duration>,
+}
+
+impl Job<Result<SandboxId, String>> for Locate<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<SandboxId, String>> {
+        let by = *self
+            .by
+            .get_or_insert_with(|| now.saturating_add(Duration::from_secs(30)));
+        let run = self.run.as_str();
+        let name = self.name.as_str();
+        if now >= by {
+            return Step::Done(Err(format!(
+                "Modal has not confirmed sandbox `{name}` for run `{run}`"
+            )));
+        }
+        let request = Request::Locate { run, name };
+        let Some(output) = output else {
+            return Step::Run(self.helper.command(request.encode(), by));
+        };
+        let ids = match answer::<Vec<String>>(request.name(), output, EXPECTED) {
+            Ok(ids) => ids,
+            Err(why) => return Step::Done(Err(why)),
+        };
+        // The launch can become visible after a negative lookup.
+        match ids.as_slice() {
+            [] => Step::Sleep(by.min(now.saturating_add(Duration::from_secs(2)))),
+            [id] if id.starts_with(ID_PREFIX) && id != ID_PREFIX => {
+                Step::Done(Ok(SandboxId::from(id.clone())))
+            }
+            [_] => Step::Done(Err("Modal returned an invalid sandbox ID".into())),
+            _ => Step::Done(Err(format!(
+                "Modal lists multiple sandboxes named `{name}` for run `{run}`"
+            ))),
+        }
+    }
+}
+
+pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
+
+fn answer<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Result<T, String> {
+    let bytes = output.map_err(|failure| {
+        let failed = match failure.cause {
+            Cause::TimedOut => format!("{}: {expected}", failure.message),
+            Cause::Expired | Cause::Unstarted | Cause::Unwatched | Cause::Exited { .. } => {
+                failure.message
+            }
+        };
+        format!("the Modal helper's `{call}`: {failed}")
+    })?;
+    match serde_json::from_slice::<Answer<T>>(&bytes) {
+        Ok(Answer::Ok(answer)) => Ok(answer),
+        Ok(Answer::Error(reported)) => Err(format!(
+            "Modal refused the helper's `{call}`: {}: fix what Modal reports",
+            reported.trim_end_matches('.')
+        )),
+        Err(error) => Err(format!(
+            "the Modal helper's `{call}` printed what isn't its answer: {error}: expected \
+             `{{\"ok\": …}}`, of the form the call returns, or `{{\"error\": \"…\"}}`"
+        )),
+    }
+}
+
+pub(crate) enum Limit {
+    By(Duration),
+    Within(Duration),
+}
+
+pub(crate) enum Completed<T> {
+    Claim(SandboxId, T),
+    Done(T),
+}
+
+type Finish<T> = Box<dyn FnOnce(Output) -> Completed<T>>;
+
+enum Call<'h, T> {
+    Send {
+        helper: &'h Helper,
+        input: Vec<u8>,
+        by: Limit,
+        finish: Finish<T>,
+    },
+    Await(Finish<T>),
+    Return(T),
+    Finished,
+}
+
+pub(crate) fn ready<T: 'static>(result: T) -> Pending<'static, T> {
+    Box::new(Call::Return(result))
+}
+
+impl<T> Job<T> for Call<'_, T> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<T> {
+        match (std::mem::replace(self, Self::Finished), output) {
+            (
+                Self::Send {
+                    helper,
+                    input,
+                    by,
+                    finish,
+                },
+                None,
+            ) => {
+                let by = match by {
+                    Limit::By(by) => by,
+                    Limit::Within(timeout) => now.saturating_add(timeout),
+                };
+                *self = Self::Await(finish);
+                Step::Run(helper.command(input, by))
+            }
+            (Self::Await(finish), Some(output)) => match finish(output) {
+                Completed::Claim(id, result) => {
+                    *self = Self::Return(result);
+                    Step::Claim(command::Allocation::Known(id))
                 }
-                // Only the caller, which chose the deadline, can say what to do.
-                Failure::Unended { started: false, .. } => failure.unadvised(),
-                Failure::Unstarted { .. } | Failure::Unwatched { .. } | Failure::Exited { .. } => {
-                    failure.to_string()
-                }
-            };
-            format!("the Modal helper's `{call}`: {failed}")
-        })?;
-        match serde_json::from_slice::<Answer<T>>(&output.stdout) {
-            Ok(Answer::Ok(answer)) => Ok(answer),
-            // Modal's messages may end with a period, which the error's own punctuation follows.
-            Ok(Answer::Error(reported)) => Err(format!(
-                "Modal refused the helper's `{call}`: {}: fix what Modal reports",
-                reported.trim_end_matches('.')
-            )),
-            Err(error) => Err(format!(
-                "the Modal helper's `{call}` printed what isn't its answer: {error}: expected \
-                 `{{\"ok\": …}}`, of the form the call returns, or `{{\"error\": \"…\"}}`"
-            )),
+                Completed::Done(result) => Step::Done(result),
+            },
+            (Self::Return(result), None) => Step::Done(result),
+            _ => unreachable!("only a pending Modal command takes one response"),
         }
     }
 }

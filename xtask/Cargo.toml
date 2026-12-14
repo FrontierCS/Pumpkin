@@ -11,6 +11,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+ownership = { path = "../crates/ownership" }
 guide = { path = "../crates/guide" }
 install = { path = "../crates/install" }
 serde_json.workspace = true

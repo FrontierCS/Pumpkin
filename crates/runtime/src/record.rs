@@ -1,986 +1,134 @@
-//! A run's files live in a directory named for its ID.
-//!
-//! - `record.json`, written first: `record_version`, which a reader refuses if it isn't its own;
-//!   `args`, the words that started the run; and, if it names the build that made it, `pumpkin`,
-//!   `{"version", "commit"}`, with the commit `{"hash", "date"}` or null.
-//! - `driver.pid`, locked while the driver lives and holding its process ID; `driver.log`, the
-//!   driver's standard output and error since the run started.
-//! - `ir.json`, the workflow's IR; `sources/`, the text of each file that its evaluation read;
-//!   `provider.json`, written before the log: `providers`, each with its `report` and `classes`
-//!   (`startup_seconds`, and `usd_per_hour` if priced); `roles`, each with its `provider` and
-//!   `class`; and `routes`, if it keeps them, each role's entries (`api`, `upstream` and `models`,
-//!   each with its `upstream_name` and `usd_per_mtok` if priced).
-//! - `log.jsonl`, the run log (`log`); `payloads/<digest>`, the payload of each op the core
-//!   accepted, by the SHA-256 of its bytes; `model/`, each model exchange (`model`).
-//! - `agents/<role>/`, `shared/<role>/`, `jobs/<n>/` and `leases/<n>/`, each with its
-//!   `sandbox.json`: `provider`, `id`, `gpus` once known, and `delete.state`, `deleted` or
-//!   `failed`, once tried; its `out/`, `log/` and a body's `got/` as far as collected.
-//! - `outcome.json`, the run's end: `state` is `finished`, with what `log::outcome_json` gives,
-//!   `failed`, with a `reason`, or `interrupted`, with a `signal`. Unlike a reap's of a lost run,
-//!   the driver's adds `usage`, if the run began its log, and `driver`, what the driver used.
-//! - `reaps.jsonl`, a line for each sandbox a reap deleted; `sockets/`, where private sandboxes
-//!   meet the gateway, which a reap removes.
-
-use std::collections::BTreeMap;
-use std::fmt;
-use std::fs::{self, DirBuilder, File, TryLockError};
-use std::io::{self, Read, Write};
-use std::ops::Range;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
-use decision::PayloadRef;
-use jiff::Timestamp;
-use jiff::civil::DateTime;
-use jiff::tz::Offset;
-use placement::{ByProvider, Placed, Placement};
-use provider::{Provider, Ready, RunTag, SandboxId, UnixTime};
-use route::Serving;
-use schema::ir::{self, Api, GpuModel, ModelName, Name, Sha256Digest};
-use schema::sandbox::{log_dir, out_dir};
-use schema::workflow::{ByRole, Class, Workflow};
-use serde_json::{Map, Value, json};
-use stdx::Context;
+use decision::{Outcome, PayloadRef};
+use schema::workflow::Workflow;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use stdx::Context as _;
 
-use super::log::{self, LogFold, Place, Readout};
-use super::model::{KeptPart, KeptRequest};
-use super::read_error::{ReadError, failed, form, open_required, read_optional};
-use super::{Durable, Host, TokenPrices};
+use crate::log;
 
-mod ending;
+pub(super) mod claim;
+#[cfg(all(target_os = "linux", feature = "live"))]
+mod disk;
 mod payload;
-mod reap;
-mod removal;
-mod used;
-mod writer;
+pub(crate) mod reaps;
+pub(crate) mod replace;
 
-pub use ending::Ending;
-pub(super) use payload::reference;
-pub use reap::Reaped;
-pub use writer::{Writer, writer};
-use writer::{read_record_json, writer_of};
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub use disk::*;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(super) use payload::PayloadRead;
+pub(super) use payload::{read as read_payload, reference};
 
-// A build refuses a record of another version instead of misreading it. Until Pumpkin's first
-// release the form changes under this version, so an older record may lack what a newer one has.
-const RECORD_VERSION: &str = "pumpkin.record/v1";
-
-/// This build of Pumpkin, which `pumpkin --version` prints, and each record names.
-pub const BUILD: Build = Build {
-    version: env!("CARGO_PKG_VERSION"),
-    commit: commit(env!("PUMPKIN_COMMIT_HASH"), env!("PUMPKIN_COMMIT_DATE")),
-};
-
-/// A build of Pumpkin: its version, and the commit it was built from if it was made in a git
-/// checkout of Pumpkin's repository.
-///
-/// It is shown as its version alone, `0.0.0`, or with the commit's first 9 hexadecimal digits and
-/// its date, `0.0.0 (0f3a2b1c9 2026-11-08)`.
-#[derive(Clone, Copy, Debug)]
-pub struct Build {
-    version: &'static str,
-    commit: Option<Commit>,
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Cleanup {
+    #[default]
+    Complete,
+    Pending,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Commit {
-    hash: &'static str,
-    date: &'static str,
+/// Reaping and pruning must work even for a build whose verdict we cannot read.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum State {
+    Finished {
+        #[serde(default)]
+        cleanup: Cleanup,
+    },
+    Failed,
+    Interrupted,
 }
 
-const fn commit(hash: &'static str, date: &'static str) -> Option<Commit> {
-    // A constant that fails this fails to compile.
-    assert!(
-        hash.is_empty() == date.is_empty(),
-        "the build script sets the commit's hash and date on every build, each empty if and only \
-         if it found no commit"
-    );
-    if hash.is_empty() {
-        None
-    } else {
-        Some(Commit { hash, date })
-    }
-}
-
-impl Build {
-    /// The hash of the commit it was built from, if there was one.
-    #[must_use]
-    pub fn commit_hash(self) -> Option<&'static str> {
-        self.commit.map(|commit| commit.hash)
+impl State {
+    pub(crate) fn parse(path: &Path, value: &Value) -> Result<Self, String> {
+        Self::deserialize(value)
+            .map_err(|error| format!("{} doesn't read: {error}", path.display()))
     }
 
-    fn json(self) -> Value {
-        let Self { version, commit } = self;
-        let commit = commit.map(|Commit { hash, date }| json!({ "hash": hash, "date": date }));
-        json!({ "version": version, "commit": commit })
-    }
-}
-
-impl fmt::Display for Build {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { version, commit } = self;
-        let commit = commit.map(|Commit { hash, date }| (hash, date));
-        write_build(f, version, commit)
-    }
-}
-
-fn write_build(
-    f: &mut impl fmt::Write,
-    version: &str,
-    commit: Option<(&str, &str)>,
-) -> fmt::Result {
-    match commit {
-        Some((hash, date)) => write!(f, "{version} ({hash:.9} {date})"),
-        None => f.write_str(version),
-    }
-}
-
-/// The lock on a record's `driver.pid`, an exclusive `flock` held until it is dropped, by the
-/// process that drives the run.
-///
-/// Only the holder writes the record, and drops the lock after its last write, `outcome.json`: so a
-/// record with one has ended, one whose lock is held is live, and one whose lock is free without
-/// one is lost, which only [`Record::reap`] writes then. The lock goes with the process, however it
-/// ends, and child processes don't inherit it, as `File`s are close-on-exec.
-#[derive(Debug)]
-pub(super) struct Lock {
-    _file: File,
-}
-
-/// A new run id: the UTC time `now` as `YYYYMMDD-HHMMSS`, then `-` and eight random lowercase
-/// hexadecimal digits, so that ids sort by when they were made.
-///
-/// Fails if `now` is before the Unix epoch or the system's randomness can't be read.
-pub fn new_id(now: SystemTime) -> Result<RunTag, String> {
-    UnixTime::of(now)?;
-    let stamp = Timestamp::try_from(now).context("the clock reads past what ids can name")?;
-    let mut random = [0; 4];
-    File::open("/dev/urandom")
-        .and_then(|mut urandom| urandom.read_exact(&mut random))
-        .context("reading /dev/urandom for the run's id failed")?;
-    let id = format!(
-        "{}-{:08x}",
-        stamp.strftime(STAMP),
-        u32::from_be_bytes(random)
-    );
-    match RunTag::try_from(id.clone()) {
-        Ok(tag) => Ok(tag),
-        Err(error) => unreachable!(
-            "run {id}'s id is no run tag, though it is a UTC time's digits and `-`, then \
-             lowercase hexadecimal digits, all of which a run tag allows, and starts with a \
-             digit: {error}"
-        ),
-    }
-}
-
-/// The time in an id's first 15 characters.
-const STAMP: &str = "%Y%m%d-%H%M%S";
-
-/// When `id` was made, since the Unix epoch, to the second, as [`new_id`] wrote it into the id;
-/// `None` if `id` isn't of its form.
-pub fn minted(id: &str) -> Option<Duration> {
-    let stamp = id.get(..15)?;
-    let at = DateTime::strptime(STAMP, stamp).ok()?;
-    // `strptime` reads more than `new_id` writes (a sign, fewer digits, a leap second): only a
-    // time that writes back as the same characters is one `new_id` wrote.
-    (at.strftime(STAMP).to_string() == stamp).then_some(())?;
-    let seconds = Offset::UTC.to_timestamp(at).ok()?.as_second();
-    Some(Duration::from_secs(u64::try_from(seconds).ok()?))
-}
-
-/// The one of `names`, the ids of runs, that `run` names: a prefix of an id or of its random
-/// digits. Fails, saying so in terms of `among`, where the names are, if none matches or several
-/// do.
-pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str, String> {
-    if run.is_empty() {
-        return Err("the run is empty: name an id, a prefix of one, or a record's path".into());
-    }
-    let found = names.iter().filter(|name| {
-        let random = name
-            .rsplit_once('-')
-            .map_or(name.as_str(), |(_, random)| random);
-        name.starts_with(run) || random.starts_with(run)
-    });
-    let found: Vec<&String> = found.collect();
-    let [id] = found.as_slice() else {
-        return Err(if found.is_empty() {
-            format!(
-                "no run {among} matches `{run}`: name an id, a unique prefix of an id or of its \
-                 random digits, or a record's path"
-            )
-        } else {
-            let count = found.len();
-            let listed: Vec<&str> = found.iter().map(|name| name.as_str()).collect();
-            let listed = listed.join("\n  ");
-            format!("`{run}` matches {count} runs: name one by more of its id\n  {listed}")
-        });
-    };
-    Ok(id)
-}
-
-/// Makes the record directory of run `id` in `runs`, creating `runs` if need be, with its
-/// `record.json` and its locked `driver.pid`, syncing on `host` each directory that gains an entry;
-/// returns its path, in the canonical path of `runs`.
-///
-/// It is made as `.<id>.partial`, renamed to `<id>` once locked, so that no reader of `runs` sees
-/// it before its lock. Fails, before it makes anything, if another user could rename an entry on
-/// the path to `runs`.
-pub(super) fn create(
-    host: &impl Host,
-    runs: &Path,
-    id: &str,
-    args: &[String],
-) -> Result<(PathBuf, Lock), String> {
-    create_dirs(host, runs)?;
-    // Only the checked path is used from here on: a symlink on `runs` as given may sit in a
-    // directory another user may write, who could repoint it once the check is done.
-    let runs = &checked(runs)?;
-    let partial = runs.join(format!(".{id}.partial"));
-    (DirBuilder::new().mode(DIR_MODE))
-        .create(&partial)
-        .context(partial.display())?;
-    let dir = runs.join(id);
-    match fill(host, &partial, &dir, runs, args) {
-        Ok(lock) => Ok((dir, lock)),
-        // What was made in `partial` is no record, and nothing else would remove it.
-        Err(error) => match fs::remove_dir_all(&partial) {
-            Ok(()) => Err(error),
-            Err(removing) if removing.kind() == io::ErrorKind::NotFound => Err(error),
-            Err(removing) => Err(format!(
-                "{error}; {} is left: {removing}",
-                partial.display()
-            )),
-        },
-    }
-}
-
-fn fill(
-    host: &impl Host,
-    partial: &Path,
-    dir: &Path,
-    runs: &Path,
-    args: &[String],
-) -> Result<Lock, String> {
-    write_json(
-        host,
-        partial,
-        "record.json",
-        &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD.json(), "args": args }),
-    )?;
-    let log = partial.join("driver.log");
-    File::create(&log).context(log.display())?;
-    let pid_path = partial.join("driver.pid");
-    let mut pid = File::create(&pid_path).context(pid_path.display())?;
-    pid.lock().context(pid_path.display())?;
-    writeln!(pid, "{}", std::process::id())
-        .and_then(|()| host.sync(&pid, Durable::All))
-        .context(pid_path.display())?;
-    sync_dir(host, partial)?;
-    // Last, so that a record that exists is whole and its `driver.pid` locked. A record directory
-    // is never empty, so the rename fails rather than replace one that an id collision names.
-    fs::rename(partial, dir).context(dir.display())?;
-    sync_dir(host, runs)?;
-    Ok(Lock { _file: pid })
-}
-
-/// A run's record on disk, which only [`Record::reap`] writes and [`Record::remove`] removes. Its
-/// methods read the files as they are, which change while the run lives.
-#[derive(Debug)]
-pub struct Record {
-    id: String,
-    dir: PathBuf,
-    args: Vec<String>,
-    other_build: Option<String>,
-}
-
-impl Record {
-    /// Opens the record in `dir`, whose name is the run's id. Fails if `dir` holds no
-    /// `record.json`, or one that isn't this build's `record_version`, which is a
-    /// [`ReadError::Form`].
-    pub fn open(dir: &Path) -> Result<Self, ReadError> {
-        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
-            return Err(ReadError::Failed(format!(
-                "`{}` names no directory: expected the directory of a run's record",
-                dir.display()
-            )));
-        };
-        let path = dir.join("record.json");
-        let record = read_record_json(dir, &path)?;
-        if record["record_version"] != RECORD_VERSION {
-            return Err(ReadError::Form(format!(
-                "{} holds record_version {}: expected \"{RECORD_VERSION}\", which this \
-                 `pumpkin` reads",
-                path.display(),
-                record["record_version"]
-            )));
-        }
-        let args = serde_json::from_value(record["args"].clone()).map_err(|_| {
-            ReadError::Form(format!(
-                "{} holds args {}: expected an array of strings, the words that started the run",
-                path.display(),
-                record["args"]
-            ))
-        })?;
-        let other_build = match writer_of(&path, &record)? {
-            Writer::Other(build) => Some(build),
-            Writer::This | Writer::Older => None,
-        };
-        let absolute = std::path::absolute(dir).map_err(|error| {
-            ReadError::Failed(format!(
-                "the record {} can't be made absolute ({error}): name it by its absolute path",
-                dir.display()
-            ))
-        })?;
-        Ok(Self {
-            id: id.to_owned(),
-            dir: absolute,
-            args,
-            other_build,
-        })
-    }
-
-    /// Opens the record in `runs` that `run` names, as [`named`] reads it.
-    pub fn find(runs: &Path, run: &str) -> Result<Self, String> {
-        let names = names(runs)?;
-        let id = named(&names, run, &format!("in {}", runs.display()))?;
-        Ok(Self::open(&runs.join(id))?)
-    }
-
-    /// Opens each record in `runs`, by its id; a directory that holds no `record.json` is
-    /// skipped, and one that doesn't open is an error in its place.
-    pub fn all(runs: &Path) -> Result<BTreeMap<String, Result<Self, ReadError>>, String> {
-        let mut records = BTreeMap::new();
-        for name in names(runs)? {
-            let dir = runs.join(&name);
-            let has = dir.join("record.json").try_exists();
-            let record = match has.map_err(failed(dir.display())) {
-                Ok(false) => continue,
-                Ok(true) => Self::open(&dir),
-                Err(error) => Err(error),
-            };
-            records.insert(name, record);
-        }
-        Ok(records)
-    }
-
-    /// The names of the directories in `runs` that may hold a record, in order of id, oldest
-    /// first. Leaves out each name that starts with `.`, a record in the making or being removed,
-    /// or with no digit, as an id of [`new_id`]'s does.
-    pub fn names(runs: &Path) -> Result<Vec<String>, String> {
-        names(runs)
-    }
-
-    /// The run's id, which is the name of its directory.
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// The record's directory, absolute.
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// The arguments of the `pumpkin run` that started the run, flags first and then the task's
-    /// entry, which a command that runs it again takes.
-    pub fn args(&self) -> &[String] {
-        &self.args
-    }
-
-    /// The name of the workflow, or `None` if `ir.json` isn't written.
-    pub fn task(&self) -> Result<Option<String>, ReadError> {
-        let path = self.dir.join("ir.json");
-        let Some(bytes) = read_optional(&path)? else {
-            return Ok(None);
-        };
-        let ir: Value = serde_json::from_slice(&bytes).map_err(form(path.display()))?;
-        match ir["name"].as_str() {
-            Some(name) => Ok(Some(name.to_owned())),
-            None => Err(ReadError::Form(format!(
-                "{} holds no name: expected a workflow's IR",
-                path.display()
-            ))),
-        }
-    }
-
-    /// The workflow's IR, or `None` if `ir.json` isn't written.
-    pub fn ir(&self) -> Result<Option<ir::Workflow>, ReadError> {
-        log::ir_in(&self.dir)
-    }
-
-    /// Where each role is placed, by the role's name, or `None` if `provider.json` isn't written.
-    pub fn places(&self) -> Result<Option<BTreeMap<String, Place>>, ReadError> {
-        let path = self.dir.join("provider.json");
-        let Some(bytes) = read_optional(&path)? else {
-            return Ok(None);
-        };
-        let provided: Value = serde_json::from_slice(&bytes).map_err(form(path.display()))?;
-        Ok(Some(log::places(&provided)))
-    }
-
-    /// The lines of the run log within `bytes`, each without its newline and with the byte it
-    /// starts at; the range begins and ends at lines' ends, as
-    /// [`TakenLine::byte`](crate::TakenLine::byte) gives them. Fails if the log can't be read, or
-    /// ends before `bytes.end`.
-    pub fn log_lines(&self, bytes: Range<u64>) -> Result<Vec<(u64, Vec<u8>)>, String> {
-        log::lines(&self.dir, bytes)
-    }
-
-    /// What the whole run log says now.
-    pub fn progress(&self) -> Result<Readout, ReadError> {
-        log::progress(&self.dir)
-    }
-
-    /// A fold of the run log, which has taken nothing yet.
-    pub fn fold(&self) -> LogFold {
-        LogFold::new(&self.dir)
-    }
-
-    /// Model request `number`'s body, rebuilt from the items that the record keeps, as it went
-    /// upstream or, if the route refused it, as its client sent it. Fails if the log names no such
-    /// request, an item is missing, or the rebuilt body's SHA-256 isn't the one that the log holds.
-    pub fn model_request(&self, number: u64) -> Result<Vec<u8>, String> {
-        super::model::rebuilt_request(&self.dir, number)
-    }
-
-    /// Model request `number`'s body as the record keeps it: apart, as `kept`, the `kept.request`
-    /// of the log's `model_answered` line for it, says, or else whole.
-    pub fn kept_request(&self, number: u64, kept: &Value) -> Result<KeptRequest, String> {
-        let Value::Object(kept) = kept else {
-            return Err(format!(
-                "the run log's `kept.request` is {kept}: expected an object"
-            ));
-        };
-        if let Some(parts) = super::model::kept_parts(&self.dir, number, kept)? {
-            return Ok(parts);
-        }
-        let path = super::model::kept_file(&self.dir, number, "request")?;
-        let bytes = fs::read(&path).context(path.display())?;
-        let Ok(Value::Object(fields)) = serde_json::from_slice(&bytes) else {
-            return Err(format!("{}: the body is no JSON object", path.display()));
-        };
-        let fields = fields.into_iter();
-        Ok(KeptRequest {
-            conversation: None,
-            fields: fields
-                .map(|(field, value)| (field, KeptPart::Sent(value)))
-                .collect(),
-        })
-    }
-
-    /// The bytes of model request `number`'s response as the record keeps it; while it is in
-    /// flight, as far as it has come. Fails if the file can't be read, or is a symbolic link.
-    pub fn model_response(&self, number: u64) -> Result<Vec<u8>, String> {
-        super::model::kept_response(&self.dir, number)
-    }
-
-    /// The JSON text of the kept item whose SHA-256 is `digest`.
-    pub fn kept_item(&self, digest: &Sha256Digest) -> Result<Vec<u8>, String> {
-        super::model::kept_item(&self.dir, digest)
-    }
-
-    /// The build of Pumpkin that made the record, shown as a [`Build`] is, if it isn't [`BUILD`];
-    /// `None` for a record of this build, or one that names no build.
-    pub fn other_build(&self) -> Option<&str> {
-        self.other_build.as_deref()
-    }
-
-    /// Waits until the run has ended, or been lost, and returns how: at once if its `outcome.json`
-    /// is there. Calls `following` first if the run is live, which is to say that the wait is a
-    /// long one.
-    pub fn wait(&self, following: impl FnOnce()) -> Result<Ending, String> {
-        if let Some(ending) = self.ending()? {
-            return Ok(ending);
-        }
-        following();
-        let (pid, pid_path) = self.pid_file()?;
-        pid.lock_shared().context(pid_path.display())?;
-        // The lock is free: the driver wrote its `outcome.json`, if it did, before it let go.
-        Ok(ending::read(&self.dir)?.unwrap_or(Ending::Lost))
-    }
-
-    /// How the run ended, or was lost, as [`wait`](Self::wait) finds it; `None` while the run is
-    /// live. Does not wait.
-    pub fn ending(&self) -> Result<Option<Ending>, ReadError> {
-        let (pid, pid_path) = self.pid_file()?;
-        // An `outcome.json` is the record's last write, so it decides before the lock does.
-        if let Some(ending) = ending::read(&self.dir)? {
-            return Ok(Some(ending));
-        }
-        match pid.try_lock_shared() {
-            Ok(()) => Ok(Some(ending::read(&self.dir)?.unwrap_or(Ending::Lost))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(failed(pid_path.display())(error)),
-        }
-    }
-
-    /// The process ID of the run's driver, or `None` if it has let go of its lock.
-    pub fn driver(&self) -> Result<Option<u32>, String> {
-        let (pid, path) = self.pid_file()?;
-        match pid.try_lock_shared() {
-            Ok(()) => return Ok(None),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(error)) => return Err(error).context(path.display()),
-        }
-        let text = fs::read_to_string(&path).context(path.display())?;
-        let read = text.trim().parse();
-        read.map(Some).map_err(|error| {
-            format!(
-                "{} holds `{}`, which is no process ID ({error}): expected the one its driver \
-                 wrote",
-                path.display(),
-                text.trim()
-            )
-        })
-    }
-
-    /// Each role's model route as `provider.json` records it, by the role's name, each entry in the
-    /// route's order; a role that the table leaves out has no route. `None` if the record's build
-    /// kept no routes, which says nothing of which roles have one.
-    pub fn routes(&self) -> Result<Option<BTreeMap<String, Vec<RouteEntry>>>, ReadError> {
-        #[derive(serde::Deserialize)]
-        struct Provided {
-            routes: Option<BTreeMap<String, Vec<Entry>>>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Entry {
-            api: Api,
-            upstream: String,
-            models: BTreeMap<String, Model>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Model {
-            upstream_name: String,
-        }
-        let path = self.dir.join("provider.json");
-        let bytes = fs::read(&path).map_err(failed(path.display()))?;
-        let Provided { routes } = serde_json::from_slice(&bytes).map_err(form(path.display()))?;
-        let entry = |entry: Entry| {
-            let Entry {
-                api,
-                upstream,
-                models,
-            } = entry;
-            let models = models.into_iter();
-            let models = models.map(|(model, Model { upstream_name })| (model, upstream_name));
-            RouteEntry {
-                api,
-                upstream,
-                models: models.collect(),
+    pub(crate) fn pending(&self) -> bool {
+        matches!(
+            self,
+            Self::Finished {
+                cleanup: Cleanup::Pending
             }
-        };
-        Ok(routes.map(|routes| {
-            let routes = routes.into_iter();
-            let routes = routes.map(|(role, entries)| (role, entries.into_iter().map(entry)));
-            routes
-                .map(|(role, entries)| (role, entries.collect()))
-                .collect()
-        }))
-    }
-
-    fn pid_file(&self) -> Result<(File, PathBuf), ReadError> {
-        let path = self.dir.join("driver.pid");
-        let pid = open_required(&path)?;
-        Ok((pid, path))
-    }
-}
-
-/// A route entry as `provider.json` has it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RouteEntry {
-    /// The API that the entry serves.
-    pub api: Api,
-    /// The deployment's name of the upstream that serves it.
-    pub upstream: String,
-    /// The name that the upstream takes for each model the entry allows, by the name the route
-    /// allows.
-    pub models: BTreeMap<String, String>,
-}
-
-fn names(runs: &Path) -> Result<Vec<String>, String> {
-    let entries = fs::read_dir(runs).map_err(|error| {
-        format!(
-            "{}: {error}: expected the directory that runs are recorded in, as `--runs` names it",
-            runs.display()
         )
-    })?;
-    let mut names = Vec::new();
-    for entry in entries {
-        let entry = entry.context(runs.display())?;
-        let is_dir = entry.file_type().context(runs.display())?.is_dir();
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if is_dir && name.starts_with(|c: char| c.is_ascii_digit()) {
-            names.push(name);
+    }
+}
+
+pub(crate) fn lost() -> Value {
+    json!({"state":"failed","reason":"its driver ended without an outcome"})
+}
+
+pub(crate) fn publication(workflow: &Workflow, result: &Outcome) -> Result<Vec<u8>, String> {
+    let mut value = log::outcome_json(workflow, Ok(result));
+    value["cleanup"] = json!(Cleanup::Pending);
+    let mut bytes = serde_json::to_vec_pretty(&value).context("encoding the verdict")?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// A published verdict is immutable. Only accounting and cleanup status
+/// can change when the driver finishes.
+pub(crate) fn final_report(
+    path: &Path,
+    published: Option<Value>,
+    mut recorded: Value,
+) -> Result<Value, String> {
+    let Some(mut published) = published else {
+        return Ok(recorded);
+    };
+    if !State::parse(path, &published)?.pending() {
+        return Err(format!(
+            "{} already holds the run's final report",
+            path.display()
+        ));
+    }
+    let error = match State::parse(path, &recorded)? {
+        State::Finished { .. } => {
+            if published["verdict"] != recorded["verdict"]
+                || published["agents"] != recorded["agents"]
+            {
+                return Err(format!(
+                    "{} holds a different published verdict",
+                    path.display()
+                ));
+            }
+            None
+        }
+        State::Failed => Some(recorded["reason"].take()),
+        State::Interrupted => Some(recorded["signal"].take()),
+    };
+    completion(&mut published, error)?;
+    for field in ["usage", "driver"] {
+        if let Some(value) = recorded.get_mut(field) {
+            published[field] = value.take();
         }
     }
-    names.sort();
-    Ok(names)
+    Ok(published)
 }
 
-pub(super) fn sockets(dir: &Path) -> PathBuf {
-    dir.join("sockets")
-}
-
-// Never group/world-writable (umask only clears bits), so other users cannot swap sockets below.
-const DIR_MODE: u32 = 0o755;
-
-fn create_dirs(host: &impl Host, dir: &Path) -> Result<(), String> {
-    let missing: Vec<&Path> = (dir.ancestors())
-        .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
-        .collect();
-    (DirBuilder::new().recursive(true).mode(DIR_MODE))
-        .create(dir)
-        .context(dir.display())?;
-    for made in missing.into_iter().rev() {
-        // The parent of a relative path's first component is the empty path: the current directory.
-        let parent = made
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        sync_dir(host, parent.unwrap_or(Path::new(".")))?;
+pub(crate) fn completion(value: &mut Value, error: Option<Value>) -> Result<(), String> {
+    let fields = value.as_object_mut().ok_or("expected an outcome object")?;
+    if let Some(why) = error {
+        fields.insert("cleanup_error".into(), why);
+    } else {
+        fields.remove("cleanup");
     }
     Ok(())
 }
 
-/// `runs` made canonical, if no directory on its path, from the root down, can be written by a user
-/// other than this process's, or root, or by a group of more than that user, unless it is sticky,
-/// as `/tmp` is: else another user could rename the record, or a directory above it, and put one of
-/// their own in its place. Fails naming the first that can, and how to close it.
-fn checked(runs: &Path) -> Result<PathBuf, String> {
-    let user = effective_uid()?;
-    let canonical = fs::canonicalize(runs).context(runs.display())?;
-    let ancestors: Vec<&Path> = canonical.ancestors().collect();
-    // Read only once a directory writable by its group is met, and then once.
-    let mut private = None;
-    for dir in ancestors.into_iter().rev() {
-        let metadata = fs::metadata(dir).context(dir.display())?;
-        let (owner, mode) = (metadata.uid(), metadata.mode());
-        if owner != user && owner != 0 {
-            return Err(format!(
-                "`{}` is owned by uid {owner}: expected a directory owned by this process's user, \
-                 uid {user}, or by root",
-                dir.display()
-            ));
-        }
-        if mode & 0o1000 != 0 {
-            continue;
-        }
-        let shared = mode & 0o020 != 0 && {
-            let private = match private {
-                Some(private) => private,
-                None => *private.insert(private_group(user)?),
-            };
-            private != Some(metadata.gid())
-        };
-        let (writers, chmod) = match (shared, mode & 0o002 != 0) {
-            (false, false) => continue,
-            (true, false) => ("its group", "g-w"),
-            (false, true) => ("others", "o-w"),
-            (true, true) => ("its group and others", "g-w,o-w"),
-        };
-        return Err(format!(
-            "`{dir}` is writable by {writers}: expected a directory that only its owner, or a \
-             group that holds only this process's user, may write, or a sticky one, as \
-             `chmod {chmod} {dir}` makes it",
-            dir = dir.display()
-        ));
-    }
-    Ok(canonical)
-}
-
-const STATUS: &str = "/proc/self/status";
-
-fn effective_uid() -> Result<u32, String> {
-    let status = fs::read_to_string(STATUS).context(STATUS)?;
-    (status.lines())
-        .find_map(|line| line.strip_prefix("Uid:"))
-        .and_then(|uids| uids.split_whitespace().nth(1)?.parse().ok())
-        .ok_or_else(|| {
-            format!(
-                "{STATUS} gives no effective uid: expected a line `Uid: <real> <effective> \
-                 <saved> <filesystem>`, as Linux writes it"
-            )
-        })
-}
-
-const PASSWD: &str = "/etc/passwd";
-
-const GROUP: &str = "/etc/group";
-
-/// The primary group of `user`, if no one else is in it, so that it is as private as the user. A
-/// user or a group that `/etc/passwd` and `/etc/group` don't list, as one that only a network
-/// database holds, has none, and a member that only such a database adds goes unseen.
-fn private_group(user: u32) -> Result<Option<u32>, String> {
-    let passwd = fs::read_to_string(PASSWD).context(PASSWD)?;
-    let group = fs::read_to_string(GROUP).context(GROUP)?;
-    let users: Vec<(&str, u32, Option<u32>)> = entries(&passwd)
-        .map(|(name, uid, mut rest)| (name, uid, rest.next().and_then(|gid| gid.parse().ok())))
-        .collect();
-    let Some(&(name, _, Some(gid))) = users.iter().find(|&&(_, uid, _)| uid == user) else {
-        return Ok(None);
-    };
-    let others = (users.iter()).any(|&(_, uid, primary)| uid != user && primary == Some(gid));
-    let groups: Vec<&str> = entries(&group)
-        .filter(|&(_, id, _)| id == gid)
-        .map(|(_, _, mut rest)| rest.next().unwrap_or(""))
-        .collect();
-    let alone = !groups.is_empty()
-        && (groups.iter().flat_map(|members| members.split(',')))
-            .all(|member| member.is_empty() || member == name);
-    Ok((alone && !others).then_some(gid))
-}
-
-fn entries(file: &str) -> impl Iterator<Item = (&str, u32, std::str::Split<'_, char>)> {
-    file.lines().filter_map(|line| {
-        let mut fields = line.split(':');
-        let name = fields.next()?;
-        let id = fields.nth(1)?.parse().ok()?;
-        Some((name, id, fields))
-    })
-}
-
-/// The content of `provider.json`: what each provider declared (`report`, `classes`), each role's
-/// place, and each role's route, with the prices that the machine's configuration gave.
-pub(super) fn provided(
-    placed: &Placed,
-    providers: &ByProvider<&dyn Provider>,
-    routes: &ByRole<Vec<Serving>>,
-    prices: &BTreeMap<ModelName, TokenPrices>,
-) -> Value {
-    let declared = (providers.iter())
-        .map(|(name, provider)| {
-            let Ready { report, classes } = provider.ready();
-            let classes = (classes.iter()).map(|(name, class)| {
-                let Class {
-                    offers: _,
-                    startup_seconds,
-                    usd_per_hour,
-                } = class;
-                let mut class = json!({ "startup_seconds": startup_seconds });
-                if let Some(price) = usd_per_hour {
-                    class["usd_per_hour"] = json!(price);
-                }
-                (name.to_string(), class)
-            });
-            let declared = json!({ "report": report, "classes": classes.collect::<Map<_, _>>() });
-            (name.to_string(), declared)
-        })
-        .collect::<Map<_, _>>();
-    let workflow = placed.workflow();
-    let roles = workflow.roles().map(|(role, sandbox)| {
-        let Placement {
-            provider,
-            class,
-            startup: _,
-        } = placed.placement(role);
-        let at = json!({ "provider": provider, "class": class });
-        (sandbox.name.to_string(), at)
-    });
-    // Names alone: the upstream's URL and key are the deployment's, and stay out of the record.
-    let entry = |serving: &Serving| {
-        let models = serving
-            .models
-            .iter()
-            .map(|(model, upstream_name)| {
-                let mut served = json!({ "upstream_name": upstream_name });
-                if let Some(price) = prices.get(model) {
-                    served["usd_per_mtok"] = json!(price);
-                }
-                (model.to_string(), served)
-            })
-            .collect::<Map<_, _>>();
-        let mut entry = json!({ "api": serving.api, "upstream": serving.name, "models": models });
-        if serving.read_idle != route::ReadIdle::default() {
-            entry["idle_read_timeout_seconds"] = json!(serving.read_idle);
-        }
-        entry
-    };
-    let served = workflow.roles().filter_map(|(role, sandbox)| {
-        let servings = routes.get(role);
-        let entries: Vec<Value> = servings.iter().map(entry).collect();
-        (!entries.is_empty()).then(|| (sandbox.name.to_string(), Value::Array(entries)))
-    });
-    json!({
-        "providers": declared,
-        "roles": roles.collect::<Map<_, _>>(),
-        "routes": served.collect::<Map<_, _>>(),
-    })
-}
-
-/// The workflow's IR as a run's `ir.json` holds it: the IR's one encoding as text.
-pub fn ir_json(workflow: &Workflow) -> String {
-    // Not through a `Value`, which sorts an object's keys, so that the text keeps the IR's order.
-    let Ok(ir) = serde_json::to_string_pretty(workflow.ir()) else {
-        unreachable!("the IR's maps are keyed by strings, which JSON can hold");
-    };
-    format!("{ir}\n")
-}
-
-pub(super) fn write_json(
-    host: &impl Host,
-    dir: &Path,
-    name: &str,
-    value: &Value,
-) -> Result<(), String> {
-    replace(host, dir, name, format!("{value:#}\n").as_bytes())
-}
-
-pub(super) fn write_ir(host: &impl Host, dir: &Path, workflow: &Workflow) -> Result<(), String> {
-    replace(host, dir, "ir.json", ir_json(workflow).as_bytes())
-}
-
-/// Writes `dir`'s `sandbox.json`, `dir` made if need be: the sandbox's provider and id, its GPUs if
-/// known, and how its latest delete went, if one was tried.
-pub(super) fn write_sandbox(
-    host: &impl Host,
-    dir: &Path,
-    provider: &Name,
-    id: &SandboxId,
-    gpus: Option<&[GpuModel]>,
-    deleted: Option<Result<(), &str>>,
-) -> Result<(), String> {
-    let mut sandbox = json!({ "provider": provider, "id": id.as_str() });
-    if let Some(gpus) = gpus {
-        sandbox["gpus"] = json!(gpus);
-    }
-    if let Some(deleted) = deleted {
-        sandbox["delete"] = match deleted {
-            Ok(()) => json!({ "state": "deleted" }),
-            Err(_) => json!({ "state": "failed" }),
-        };
-    }
-    fs::create_dir_all(dir).context(dir.display())?;
-    write_json(host, dir, "sandbox.json", &sandbox)
-}
-
-/// Makes `dir/name` hold `bytes`, as it is or as it was, whenever the machine fails: written and
-/// synced aside, then renamed over it, then the directory synced.
-fn replace(host: &impl Host, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    let temporary = dir.join(format!(".{name}.partial"));
-    let path = dir.join(name);
-    let written = File::create(&temporary).and_then(|mut file| {
-        file.write_all(bytes)?;
-        host.sync(&file, Durable::All)
-    });
-    let renamed = (written.context(temporary.display()))
-        .and_then(|()| fs::rename(&temporary, &path).context(path.display()));
-    if let Err(error) = renamed {
-        // A temporary file that wasn't renamed holds nothing the record needs.
-        return match fs::remove_file(&temporary) {
-            Ok(()) => Err(error),
-            Err(removing) if removing.kind() == io::ErrorKind::NotFound => Err(error),
-            Err(removing) => Err(format!(
-                "{error}; {} is left: {removing}",
-                temporary.display()
-            )),
-        };
-    }
-    sync_dir(host, dir)
-}
-
-/// The record's `payloads/`, where each accepted payload is kept under the digest of its bytes.
-pub(super) struct Payloads<'h, H> {
-    dir: PathBuf,
-    host: &'h H,
-}
-
-impl<'h, H: Host> Payloads<'h, H> {
-    pub(super) fn create(host: &'h H, record: &Path) -> Result<Self, String> {
-        let dir = record.join("payloads");
-        fs::create_dir(&dir).context(dir.display())?;
-        sync_dir(host, record)?;
-        Ok(Self { dir, host })
-    }
-
-    /// Keeps `bytes`, whose reference is `payload`, unless a payload of that digest is kept
-    /// already: a file has a digest's name only once it holds all of its bytes.
-    pub(super) fn store(&self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
-        let path = self.path(&payload.digest);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                replace(self.host, &self.dir, payload.digest.hex(), bytes)
-            }
-            Err(error) => Err(error).context(path.display()),
-        }
-    }
-
-    pub(super) fn stored(&self, payload: &PayloadRef) -> Stored {
-        Stored {
-            path: self.path(&payload.digest),
-            reference: payload.clone(),
-        }
-    }
-
-    fn path(&self, digest: &Sha256Digest) -> PathBuf {
-        self.dir.join(digest.hex())
-    }
-}
-
 pub(super) struct Stored {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     pub(super) reference: PayloadRef,
 }
 
 impl Stored {
-    /// The payload's bytes. Fails if the file's size or digest isn't the reference's.
-    pub(super) fn read(&self) -> Result<Vec<u8>, String> {
-        let bytes = fs::read(&self.path).context(self.path.display())?;
-        let read = reference(&bytes);
-        if read != self.reference {
-            let (PayloadRef { size, digest }, expected) = (read, &self.reference);
-            return Err(format!(
-                "{} holds {size} bytes of digest {}: expected the payload's {} bytes of digest {}",
-                self.path.display(),
-                digest.as_str(),
-                expected.size,
-                expected.digest.as_str()
-            ));
-        }
-        Ok(bytes)
-    }
-}
-
-/// What `dir`, where a sandbox's `out` and `log` were collected, holds of each, for the run log:
-/// `out, 0 files of 0 bytes; log, 2 files of 481 bytes`.
-pub(super) fn collected(dir: &Path) -> String {
-    let parts = [out_dir(), log_dir()].map(|part| match tree_size(&dir.join(part.as_str())) {
-        Ok(TreeSize { files, bytes }) => {
-            let noun = if files == 1 { "file" } else { "files" };
-            format!("{part}, {files} {noun} of {bytes} bytes")
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => format!("{part}, nothing"),
-        Err(error) => format!("{part}, which can't be read: {error}"),
-    });
-    parts.join("; ")
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct TreeSize {
-    files: u64,
-    bytes: u64,
-}
-
-fn tree_size(dir: &Path) -> io::Result<TreeSize> {
-    let mut size = TreeSize::default();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            let below = tree_size(&entry.path())?;
-            size.files += below.files;
-            size.bytes += below.bytes;
-        } else {
-            size.files += 1;
-            size.bytes += metadata.len();
+    pub(super) fn in_dir(dir: &Path, reference: PayloadRef) -> Self {
+        Self {
+            path: dir.join(reference.digest.hex()),
+            reference,
         }
     }
-    Ok(size)
-}
-
-/// Syncs `dir` on `host`, so that the entries made in it, or renamed into it, last.
-pub(super) fn sync_dir(host: &impl Host, dir: &Path) -> Result<(), String> {
-    File::open(dir)
-        .and_then(|dir| host.sync(&dir, Durable::All))
-        .context(dir.display())
 }

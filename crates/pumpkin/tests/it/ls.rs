@@ -101,8 +101,9 @@ fn lists() {
 fn lists_other_builds_unread() {
     let scratch = Scratch::new();
     let made = |id: &str, build: Value| {
-        let record = json!({ "record_version": "pumpkin.record/v1", "pumpkin": build, "args": [] });
+        let record = json!({ "record_version": "pumpkin.record/v2", "pumpkin": build, "args": [] });
         scratch.write(&format!("runs/{id}/record.json"), &record);
+        super::write_journal(&scratch.0.join("runs").join(id), []);
         scratch.write(&format!("runs/{id}/driver.pid"), "4242\n");
     };
     let other =
@@ -123,12 +124,6 @@ fn lists_other_builds_unread() {
     scratch.write(
         "runs/20261107-120200-3d0c0002/record.json",
         &json!({ "record_version": "pumpkin.record/v9", "pumpkin": other, "args": [] }),
-    );
-    // An older record that doesn't read: it names no build.
-    made("20261107-120300-4e1d0003", Value::Null);
-    scratch.write(
-        "runs/20261107-120300-4e1d0003/outcome.json",
-        &json!({ "state": "judged" }),
     );
     let ls = || {
         Step::Ran(ran(
@@ -155,26 +150,24 @@ fn lists_other_builds_unread() {
             exit status: Some(0)
             printed:
               ended
-                20261107-120300-4e1d0003  -  unread         -  -  made by an older pumpkin
                 20261107-120200-3d0c0002  -  unread         -  -  made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08)
                 20261107-120100-2c9b0001  -  unread         -  -  made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08)
                 20261107-120000-1b8a6389  -  finished       -  -  score=7 +1
               +n counts the values of a result left out: to see them: pumpkin wait --outcome --runs <scratch>/runs <run>
 
-              4 runs: 1 finished, 3 unread
+              3 runs: 1 finished, 2 unread
             $ pumpkin ls --runs runs
             exit status: Some(1)
             pumpkin: <scratch>/runs/20261107-120400-5f2e0004/outcome.json: Permission denied (os error 13)
             pumpkin: 1 run can't be listed, as said above
             printed:
               ended
-                20261107-120300-4e1d0003  -  unread         -  -  made by an older pumpkin
                 20261107-120200-3d0c0002  -  unread         -  -  made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08)
                 20261107-120100-2c9b0001  -  unread         -  -  made by pumpkin 9.9.9 (0f3a2b1c9 2026-11-08)
                 20261107-120000-1b8a6389  -  finished       -  -  score=7 +1
               +n counts the values of a result left out: to see them: pumpkin wait --outcome --runs <scratch>/runs <run>
 
-              4 runs: 1 finished, 3 unread"#]],
+              3 runs: 1 finished, 2 unread"#]],
     );
 }
 
@@ -208,8 +201,9 @@ fn lists_the_last_day() {
     // Another build's run that this build can't read, which ended over a day ago too.
     let unread = "20261106-130000-2c9b0004";
     let other = json!({ "version": "9.9.9", "commit": null });
-    let record = json!({ "record_version": "pumpkin.record/v1", "pumpkin": other, "args": [] });
+    let record = json!({ "record_version": "pumpkin.record/v2", "pumpkin": other, "args": [] });
     scratch.write(&format!("runs/{unread}/record.json"), &record);
+    super::write_journal(&scratch.0.join("runs").join(unread), []);
     scratch.write(&format!("runs/{unread}/driver.pid"), "4242\n");
     scratch.write(
         &format!("runs/{unread}/outcome.json"),

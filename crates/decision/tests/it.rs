@@ -6,8 +6,8 @@
 //! Each line gives milliseconds since the start and an event:
 //!
 //! - `work_started`, `agent_exited <code>`, `agent_failed <reason>`;
-//! - `ops`, `call <function> <bytes> [<name>=<value>]…`, `now <function> <bytes> <effect>…|failed|
-//!   unread` and `status <job>`, each an op from the agent, its payload named by its number;
+//! - `ops`, `call <grant> <bytes> [<name>=<value>]…` and `status <job>`, each an op from the
+//!   agent, its payload named by its number;
 //! - `<session>.open [<seconds>]`, `.run <lease> <seconds>|- <argv>...`, `.put <lease> <tree> <to>
 //!   [replace]`, `.get <lease> <from> <to>`, `.status <lease>` and `.close <lease>`, each an op
 //!   from the agent, `-` for a command without a timeout;
@@ -36,16 +36,15 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use decision::{
-    Action, CallResult, Caller, Core, Direction, Evaluated, Event, JobId, LeaseId, OpId, Outcome,
-    PayloadRef, Request, Submission, Unevaluated,
+    Action, CallResult, Caller, Core, Direction, Event, JobId, LeaseId, OpId, Outcome, PayloadRef,
+    Request, Submission,
 };
 use expect_test::{Expect, expect};
 use schema::ir::{
     self, AbsolutePath, ArgumentValue, Argv, Container, CpuModel, Name, Sha256Digest,
 };
 use schema::sandbox::op::{CommandEnd, OpReply, REASON_BYTES, SessionOp, TransferEnd};
-use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
-use schema::workflow::body::Effect;
+use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
 use schema::workflow::{Class, ContainerId, Offers, Workflow};
 use serde_json::{Value, json};
 use test_support::workflow;
@@ -56,9 +55,7 @@ const STARTUP: Duration = Duration::from_secs(10);
 /// How long a sandbox may take to start in class `slow`.
 const SLOW_STARTUP: Duration = Duration::from_secs(30);
 
-/// Runs `script` on [`workflow`] with `edit` applied, and compares what the core did
-/// with `expect`.
-fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
+fn placed(edit: impl FnOnce(&mut Value)) -> placement::Placed {
     let mut ir = workflow();
     edit(&mut ir);
     let ir: ir::Workflow = serde_json::from_value(ir).unwrap();
@@ -69,13 +66,24 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
         placement::Offer::declared,
     )
     .unwrap();
-    let mut run = Run {
-        workflow: placed.workflow(),
-        ops: 0,
-        caller: Caller::Agent(placed.workflow().agents().next().unwrap().id),
-        tick_due: None,
-        transcript: String::new(),
-    };
+    placed
+}
+
+fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned + std::fmt::Debug + Eq>(
+    value: &T,
+) -> T {
+    let bytes = serde_json::to_vec(value).unwrap();
+    let decoded = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value, &decoded);
+    decoded
+}
+
+/// Runs `script` on [`workflow`] with `edit` applied, and compares what the core did
+/// with `expect`.
+fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
+    let placed = placed(edit);
+    let mut run = Run::new(placed.workflow());
+    let mut holders = BTreeMap::new();
     let (mut core, actions) = Core::start(&placed);
     run.note("start", &actions, core.tick_due());
     for line in script
@@ -108,18 +116,29 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
                 };
                 writeln!(
                     run.transcript,
-                    "{line}\n  submission locked: {}",
-                    core.submission_locked(agent)
+                    "{line}\n  submission locked: {}, agent due at {}, phase due at {}",
+                    core.submission_locked(agent),
+                    core.agent_due(agent).as_millis(),
+                    core.phase_due().as_millis()
                 )
                 .unwrap();
             }
             event => {
-                let event = run.event(event);
+                let (at, event) = round_trip(&(at, run.event(event)));
                 let asked = match &event {
                     Event::OpArrived { op, .. } => Some(*op),
                     _ => None,
                 };
-                let actions = core.handle(at, event);
+                let reported = match &event {
+                    Event::LeaseReady { lease }
+                    | Event::CommandEnded { lease, .. }
+                    | Event::TransferEnded { lease, .. }
+                    | Event::LeaseEnded { lease } => Some(*lease),
+                    _ => None,
+                };
+                let actions = core.handle(at, &event);
+                round_trip(&actions);
+                assert_receipt(&mut holders, reported, &mut core, &actions);
                 assert_replies(line, asked, &actions);
                 assert_lives(line, &actions);
                 run.note(line, &actions, core.tick_due());
@@ -127,6 +146,45 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
         }
     }
     expect.assert_eq(&run.transcript);
+}
+
+fn assert_receipt(
+    holders: &mut BTreeMap<LeaseId, Caller>,
+    mut expected: Option<LeaseId>,
+    core: &mut Core<'_>,
+    actions: &[Action],
+) {
+    for action in actions {
+        match action {
+            Action::StartLease { lease, holder, .. } => {
+                assert!(holders.insert(*lease, *holder).is_none());
+            }
+            Action::Reply {
+                reply: OpReply::Lease(reply),
+                ..
+            } => {
+                expected = Some(LeaseId(reply.lease));
+            }
+            _ => {}
+        }
+    }
+    for (&lease, &holder) in holders.iter() {
+        let other = JobId(u64::MAX);
+        assert!(core.take_receipt(other, lease).is_none());
+        let Caller::Job(job) = holder else { continue };
+        assert!(core.take_receipt(job, LeaseId(u64::MAX)).is_none());
+        let receipt = core.take_receipt(job, lease);
+        let available = expected == Some(lease);
+        assert_eq!(
+            receipt.is_some(),
+            available,
+            "{expected:?}, {holder:?}, {lease:?}"
+        );
+        if let Some(receipt) = receipt {
+            assert_eq!(receipt.lease, lease.0);
+            assert!(core.take_receipt(job, lease).is_none());
+        }
+    }
 }
 
 fn assert_replies(line: &str, asked: Option<OpId>, actions: &[Action]) {
@@ -197,6 +255,7 @@ fn offered() -> BTreeMap<Name, BTreeMap<Name, Class>> {
 struct Run<'w> {
     workflow: &'w Workflow,
     ops: u64,
+    results: BTreeMap<JobId, CallResult>,
     /// Who makes the line's op: the agent, unless the line names a job's call.
     caller: Caller,
     /// When the core last said it next wants a tick, once it has.
@@ -205,7 +264,7 @@ struct Run<'w> {
 }
 
 /// A job function's call's event, as the script's `words` give it.
-fn call_event(words: &[&str]) -> Event {
+fn call_event(words: &[&str], results: &mut BTreeMap<JobId, CallResult>) -> Event {
     let job = JobId(words[1].parse().unwrap());
     let rest = words.get(2).copied().unwrap_or_default();
     let (model_requests_over_budget, rest) = match rest.strip_prefix('+') {
@@ -229,9 +288,9 @@ fn call_event(words: &[&str]) -> Event {
                 })
                 .collect();
             let result = CallResult::returned_by(returned).unwrap();
+            assert!(results.insert(job, result).is_none());
             Event::CallReturned {
                 job,
-                result,
                 model_requests_over_budget,
             }
         }
@@ -244,7 +303,18 @@ fn call_event(words: &[&str]) -> Event {
     }
 }
 
-impl Run<'_> {
+impl<'w> Run<'w> {
+    fn new(workflow: &'w Workflow) -> Self {
+        Self {
+            workflow,
+            ops: 0,
+            results: BTreeMap::new(),
+            caller: Caller::Agent(workflow.agents().next().unwrap().id),
+            tick_due: None,
+            transcript: String::new(),
+        }
+    }
+
     fn named_caller(&self, name: &str) -> Caller {
         if let Ok(number) = name.parse() {
             Caller::Job(JobId(number))
@@ -305,9 +375,14 @@ impl Run<'_> {
             },
             "ops" => self.op(Request::Ops),
             "call" => {
-                let words: Vec<&str> = words[1..].iter().flat_map(|w| w.split(' ')).collect();
-                let (function, payload) = self.call(&words[..2]);
-                let arguments = (words[2..].iter())
+                let function = Name::try_from(words[1].to_owned()).unwrap();
+                let mut rest = words[2].split(' ');
+                let payload = PayloadRef {
+                    size: rest.next().unwrap().parse().unwrap(),
+                    digest: Sha256Digest::try_from(format!("sha256:{:064x}", self.ops + 1))
+                        .unwrap(),
+                };
+                let arguments = rest
                     .map(|word| {
                         let (name, text) = word.split_once('=').unwrap();
                         (Name::try_from(name.to_owned()).unwrap(), text.to_owned())
@@ -319,52 +394,14 @@ impl Run<'_> {
                     arguments,
                 })
             }
-            "now" => self.now(&words[1..]),
             "status" => self.op(Request::Status {
                 job: words[1].parse().unwrap(),
             }),
-            kind if kind.starts_with("call_") => call_event(&words),
+            kind if kind.starts_with("call_") => call_event(&words, &mut self.results),
             kind if kind.starts_with("lease_") || kind.ends_with("_ended") => lease_event(&words),
             "tick" => Event::Tick,
             other => panic!("no event is named `{other}`"),
         }
-    }
-
-    /// The function and payload of a call: `<function> <bytes>`. The payload is named by the
-    /// number the op will have.
-    fn call(&self, words: &[&str]) -> (Name, PayloadRef) {
-        let words: Vec<&str> = words.iter().flat_map(|w| w.split(' ')).collect();
-        let payload = PayloadRef {
-            size: words[1].parse().unwrap(),
-            digest: Sha256Digest::try_from(format!("sha256:{:064x}", self.ops + 1)).unwrap(),
-        };
-        let grant = Name::try_from(words[0].to_owned()).unwrap();
-        (grant, payload)
-    }
-
-    fn now(&mut self, words: &[&str]) -> Event {
-        let words: Vec<&str> = words.iter().flat_map(|w| w.split(' ')).collect();
-        let (function, payload) = self.call(&words[..2]);
-        let effects = words[2..].iter().map(|word| match *word {
-            "set_submission" => Ok(Effect::SetSubmission),
-            "end_work" => Ok(Effect::EndWork),
-            "failed" => Err(Unevaluated::Failed("the body failed".to_owned())),
-            "unread" => Err(Unevaluated::Unread(
-                "`--arg finalize` didn't read".to_owned(),
-            )),
-            other => panic!("no effect {other}"),
-        });
-        let effects: Result<Vec<Effect>, Unevaluated> = effects.collect();
-        let evaluated = effects.map(|effects| Evaluated {
-            effects,
-            returned: CallResult::returned_by(vec![(Name::from_static("state"), "done".into())])
-                .unwrap(),
-        });
-        self.op(Request::Now {
-            function,
-            payload,
-            evaluated,
-        })
     }
 
     fn op(&mut self, request: Request) -> Event {
@@ -405,10 +442,18 @@ impl Run<'_> {
                     | OpReply::Status(_)
                     | OpReply::Lease(_)
                     | OpReply::LeaseStatus(_)),
-            } => format!(
-                "reply to op {op}: {}",
-                serde_json::to_string(reply).unwrap()
-            ),
+            } => {
+                let reply = reply
+                    .clone()
+                    .try_map_return(|job| {
+                        self.results.get(&job).map(CallResult::returned).ok_or(job)
+                    })
+                    .unwrap();
+                format!(
+                    "reply to op {op}: {}",
+                    serde_json::to_string(&reply).unwrap()
+                )
+            }
             Action::Reply {
                 op: OpId(op),
                 reply: OpReply::Refused { message, busy },
@@ -507,7 +552,10 @@ impl Run<'_> {
                 format!("tear down {}", self.workflow.sandbox(agent.role()).name)
             }
             Action::Finish { outcome } => {
-                format!("finish: {}", outcome_text(outcome, self.workflow))
+                format!(
+                    "finish: {}",
+                    outcome_text(outcome, self.workflow, &self.results)
+                )
             }
             Action::Abandon => "abandon the run at its hard end".to_owned(),
         }
@@ -666,7 +714,11 @@ fn payload_name(payload: &PayloadRef) -> String {
     format!("op {op}'s payload of {} bytes", payload.size)
 }
 
-fn outcome_text(outcome: &Outcome, workflow: &Workflow) -> String {
+fn outcome_text(
+    outcome: &Outcome<JobId>,
+    workflow: &Workflow,
+    results: &BTreeMap<JobId, CallResult>,
+) -> String {
     let agents = outcome
         .agents
         .iter()
@@ -681,8 +733,8 @@ fn outcome_text(outcome: &Outcome, workflow: &Workflow) -> String {
         .collect::<Vec<_>>()
         .join("\n  ");
     let result = match &outcome.result {
-        Ok(result) => {
-            let values = result
+        Ok(job) => {
+            let values = results[job]
                 .values()
                 .iter()
                 .map(|(name, value)| format!("{name}={value}"))
@@ -717,8 +769,8 @@ fn whole_run() {
         9600 call_returned 0 raw_score=0 metrics={"solved":0}
         9600 call_torn_down 0
         10000 status 0
-        11000 now submit 10240 set_submission
-        12000 now submit 10240 set_submission end_work
+        11000 call submit 10240
+        12000 call submit 10240 finalize=true
         12100 agent_exited 0
         12100 agent_torn_down
         13500 call_started 1
@@ -732,7 +784,7 @@ fn whole_run() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             2000 call train 10240
               reply to op 2: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 2's payload of 10240 bytes, with a timeout of 12000s
@@ -745,10 +797,10 @@ fn whole_run() {
             9600 call_torn_down 0
             10000 status 0
               reply to op 5: {"kind":"status","job":0,"state":"completed","returned":{"metrics":{"solved":0},"raw_score":0},"remaining":{"calls":99,"seconds":11992}}
-            11000 now submit 10240 set_submission
-              reply to op 6: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17989}
-            12000 now submit 10240 set_submission end_work
-              reply to op 7: {"kind":"call","returned":{"state":"done"},"remaining_seconds":60}
+            11000 call submit 10240
+              reply to op 6: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17989}
+            12000 call submit 10240 finalize=true
+              reply to op 7: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 72000)
             12100 agent_exited 0
               tear down agent
@@ -757,15 +809,15 @@ fn whole_run() {
               start call 1 of final on agent=op 7's payload of 10240 bytes, with a timeout of 120s
             13500 call_started 1
             20100 call_returned 1 score=0 metrics={"solved":0}
-            20100 call_torn_down 1
               finish: agent: AgentExited(Code(0)), finalized op 7's payload of 10240 bytes
               final returned [score=0 metrics={"solved":0}]
+            20100 call_torn_down 1
         "#]],
     );
 }
 
-// A call's caller hears its result, and is charged its time, as its end is reported; its function
-// stays busy, and the final call and the run's finish wait, until its sandbox is torn down.
+// A work call keeps its function busy through teardown. The final result
+// can be published as soon as the last lease ends.
 #[test]
 fn result_before_teardown() {
     check(
@@ -781,7 +833,7 @@ fn result_before_teardown() {
         30100 call train 10
         30200 call_started 1
         30300 call_returned 1 raw_score=2
-        30400 now submit 10 set_submission end_work
+        30400 call submit 10 finalize=true
         30500 agent_exited 0
         30500 agent_torn_down
         31000 call_torn_down 1
@@ -810,8 +862,8 @@ fn result_before_teardown() {
               start call 1 of train on op 4's payload of 10 bytes, with a timeout of 11999.5s
             30200 call_started 1
             30300 call_returned 1 raw_score=2
-            30400 now submit 10 set_submission end_work
-              reply to op 5: {"kind":"call","returned":{"state":"done"},"remaining_seconds":60}
+            30400 call submit 10 finalize=true
+              reply to op 5: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 90400)
             30500 agent_exited 0
               tear down agent
@@ -821,9 +873,9 @@ fn result_before_teardown() {
               start call 2 of final on agent=op 5's payload of 10 bytes, with a timeout of 120s
             31500 call_started 2
             32000 call_returned 2 score=2
-            60000 call_torn_down 2
               finish: agent: AgentExited(Code(0)), finalized op 5's payload of 10 bytes
               final returned [score=2]
+            60000 call_torn_down 2
         "#]],
     );
 }
@@ -840,7 +892,7 @@ fn quotas() {
         0 work_started
         1000 call train 4194305
         1000 call nothing 10
-        1000 now submit 4194305 set_submission
+        1000 call submit 4194305
         1000 call train 10
         2000 call_started 0
         6100 call_returned 0 +1 raw_score=null failure={"code":"wrong_answer"}
@@ -853,7 +905,7 @@ fn quotas() {
         13700 call_torn_down 1
         14000 status 1
         14100 call train 10
-        14200 now submit 0 set_submission
+        14200 call submit 0
         "#,
         &expect![[r#"
             start
@@ -865,7 +917,7 @@ fn quotas() {
               refuse op 1: the payload is 4194305 bytes, over `train`'s limit of 4194304: send a smaller one
             1000 call nothing 10
               refuse op 2: you hold no grant named `nothing`: call one that `ops` lists
-            1000 now submit 4194305 set_submission
+            1000 call submit 4194305
               refuse op 3: the payload is 4194305 bytes, over `submit`'s limit of 4194304: send a smaller one
             1000 call train 10
               reply to op 4: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":10}}
@@ -886,8 +938,8 @@ fn quotas() {
               reply to op 7: {"kind":"status","job":1,"state":"errored","failure":{"code":"call_timeout","message":"the call ran past its timeout"},"model_requests_over_budget":2,"remaining":{"calls":98,"seconds":0}}
             14100 call train 10
               refuse op 8: `train` has no call time left of the 10 s it allows: make no more calls to it
-            14200 now submit 0 set_submission
-              reply to op 9: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17985}
+            14200 call submit 0
+              reply to op 9: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17985}
         "#]],
     );
 }
@@ -936,7 +988,7 @@ fn job_functions() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"job","name":"check","payload_max_bytes":20,"calls":2,"cumulative_seconds":null,"call_timeout_seconds":60,"arguments":{"mode":{"type":"str","default":"fast"},"n":{"type":"int"}}},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"job","name":"check","payload_max_bytes":20,"calls":2,"cumulative_seconds":null,"call_timeout_seconds":60,"arguments":{"mode":{"type":"str","default":"fast"},"n":{"type":"int"}}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             1050 call check 10
               refuse op 2: `--arg n` is required, as `check` gives it no default: give it as `--arg n=<value>`
             1060 call check 10 n=x
@@ -1028,7 +1080,7 @@ fn deadline() {
         |ir| ir["deadline_seconds"] = json!(60),
         r#"
         0 work_started
-        50000 now submit 10 set_submission
+        50000 call submit 10
         55000 call train 10
         55500 call_started 0
         59999 tick
@@ -1051,8 +1103,8 @@ fn deadline() {
               (tick due at 70000)
             0 work_started
               (tick due at 60000)
-            50000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":10}
+            50000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":10}
             55000 call train 10
               reply to op 2: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 2's payload of 10 bytes, with a timeout of 5s
@@ -1076,16 +1128,16 @@ fn deadline() {
             60500 call_started 1
             180500 call_timed_out 1
             180600 call_returned 1 score=7
-            180600 call_torn_down 1
               finish: agent: Deadline, stored op 1's payload of 10 bytes
               final failed: Timeout
+            180600 call_torn_down 1
         "#]],
     );
     check(
         |ir| ir["deadline_seconds"] = json!(60),
         r"
         0 work_started
-        50000 now submit 10 set_submission
+        50000 call submit 10
         59999 call train 10
         60000 call_failed 0 the target's sandbox didn't start
         60000 call_torn_down 0
@@ -1097,8 +1149,8 @@ fn deadline() {
               (tick due at 70000)
             0 work_started
               (tick due at 60000)
-            50000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":10}
+            50000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":10}
             59999 call train 10
               reply to op 2: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 2's payload of 10 bytes, with a timeout of 1ms
@@ -1133,7 +1185,7 @@ fn deadline_from_work_start() {
             8000 work_started
               (tick due at 68000)
             8000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":60,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":60,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             9000 work_started
             67999 tick
             68000 tick
@@ -1157,7 +1209,7 @@ fn deadline_from_work_start() {
               (tick due at 70000)
             12000 work_started
             12000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":58,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":58,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             70000 tick
               tear down agent
               (tick due at 270000)
@@ -1192,7 +1244,7 @@ fn hard_end_covers_the_run() {
         |ir| ir["deadline_seconds"] = json!(60),
         r#"
         10000 work_started
-        69999 now submit 10 set_submission
+        69999 call submit 10
         70000 tick
         140000 agent_torn_down
         150000 call_started 0
@@ -1204,8 +1256,8 @@ fn hard_end_covers_the_run() {
               start agents
               (tick due at 70000)
             10000 work_started
-            69999 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":0}
+            69999 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":0}
             70000 tick
               tear down agent
               (tick due at 270000)
@@ -1213,9 +1265,9 @@ fn hard_end_covers_the_run() {
               start call 0 of final on agent=op 1's payload of 10 bytes, with a timeout of 120s
             150000 call_started 0
             269999 call_returned 0 score=7
-            269999 call_torn_down 0
               finish: agent: Deadline, stored op 1's payload of 10 bytes
               final returned [score=7]
+            269999 call_torn_down 0
         "#]],
     );
 }
@@ -1228,7 +1280,7 @@ fn agent_ends() {
         0 work_started
         1000 call train 10
         1500 call_started 0
-        3100 now submit 10 set_submission
+        3100 call submit 10
         3200 agent_exited 0
         3200 agent_torn_down
         3400 call_returned 0 raw_score=1
@@ -1248,8 +1300,8 @@ fn agent_ends() {
               reply to op 1: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 1's payload of 10 bytes, with a timeout of 12000s
             1500 call_started 0
-            3100 now submit 10 set_submission
-              reply to op 2: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17996}
+            3100 call submit 10
+              reply to op 2: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17996}
             3200 agent_exited 0
               stop call 0
               tear down agent
@@ -1261,9 +1313,9 @@ fn agent_ends() {
             3500 call_started 1
             4000 call_failed 0 its report came again
             5100 call_returned 1 score="high"
-            5100 call_torn_down 1
               finish: agent: AgentExited(Code(0)), stored op 2's payload of 10 bytes
               final returned [score="high"]
+            5100 call_torn_down 1
         "#]],
     );
     check(
@@ -1316,7 +1368,7 @@ fn hard_end() {
         deadline,
         r"
         0 work_started
-        1000 now submit 10 set_submission end_work
+        1000 call submit 10 finalize=true
         270000 tick
         ",
         &expect![[r#"
@@ -1325,8 +1377,8 @@ fn hard_end() {
               (tick due at 70000)
             0 work_started
               (tick due at 60000)
-            1000 now submit 10 set_submission end_work
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":59}
+            1000 call submit 10 finalize=true
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":59}
             270000 tick
               abandon the run at its hard end
               (tick due at 270000)
@@ -1404,7 +1456,7 @@ fn hard_end_after_work() {
         },
         r#"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         2000 agent_exited 0
         2000 agent_torn_down
         2500 call_started 0
@@ -1419,8 +1471,8 @@ fn hard_end_after_work() {
               (tick due at 70000)
             0 work_started
               (tick due at 60000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":59}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":59}
             2000 agent_exited 0
               tear down agent
               (tick due at 240000)
@@ -1461,9 +1513,9 @@ fn hard_end_bounds() {
             1000 agent_torn_down
               start call 0 of final on agent=missing, with a timeout of 120s
             1500 call_returned 0
-            1500 call_torn_down 0
               finish: agent: AgentExited(Code(0)), missing
               final returned []
+            1500 call_torn_down 0
             270000 tick
         "#]],
     );
@@ -1471,7 +1523,7 @@ fn hard_end_bounds() {
         |ir| ir["deadline_seconds"] = json!(5),
         r"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         5000 tick
         5000 agent_torn_down
         214999 tick
@@ -1483,8 +1535,8 @@ fn hard_end_bounds() {
               (tick due at 15000)
             0 work_started
               (tick due at 5000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":4}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":4}
             5000 tick
               tear down agent
               (tick due at 215000)
@@ -1499,7 +1551,7 @@ fn hard_end_bounds() {
         |ir| ir["deadline_seconds"] = json!(u64::MAX),
         r"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         2000 agent_exited 0
         2000 agent_torn_down
         ",
@@ -1509,8 +1561,8 @@ fn hard_end_bounds() {
               (tick due at 18446744073709551615999.999999)
             0 work_started
               (tick due at 18446744073709551615000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":18446744073709551614}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":18446744073709551614}
             2000 agent_exited 0
               tear down agent
               (tick due at 18446744073709551615999.999999)
@@ -1530,7 +1582,7 @@ fn hard_end_startups() {
         },
         r"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         5000 tick
         5000 agent_torn_down
         254999 tick
@@ -1542,8 +1594,8 @@ fn hard_end_startups() {
               (tick due at 35000)
             0 work_started
               (tick due at 5000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":4}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":4}
             5000 tick
               tear down agent
               (tick due at 255000)
@@ -1562,7 +1614,7 @@ fn hard_end_startups() {
         },
         r"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         60000 tick
         60000 agent_torn_down
         289999 tick
@@ -1574,8 +1626,8 @@ fn hard_end_startups() {
               (tick due at 70000)
             0 work_started
               (tick due at 60000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":59}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":59}
             60000 tick
               tear down agent
               (tick due at 290000)
@@ -1599,7 +1651,7 @@ fn exact_scores() {
         2100 call_returned 0 raw_score=22.833062975103598
         2100 call_torn_down 0
         2200 status 0
-        3000 now submit 10 set_submission end_work
+        3000 call submit 10 finalize=true
         3100 agent_exited 0
         3100 agent_torn_down
         3500 call_started 1
@@ -1620,8 +1672,8 @@ fn exact_scores() {
             2100 call_torn_down 0
             2200 status 0
               reply to op 2: {"kind":"status","job":0,"state":"completed","returned":{"raw_score":22.833062975103598},"remaining":{"calls":99,"seconds":11999}}
-            3000 now submit 10 set_submission end_work
-              reply to op 3: {"kind":"call","returned":{"state":"done"},"remaining_seconds":60}
+            3000 call submit 10 finalize=true
+              reply to op 3: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 63000)
             3100 agent_exited 0
               tear down agent
@@ -1630,9 +1682,9 @@ fn exact_scores() {
               start call 1 of final on agent=op 3's payload of 10 bytes, with a timeout of 120s
             3500 call_started 1
             4100 call_returned 1 score=22.830584316865718
-            4100 call_torn_down 1
               finish: agent: AgentExited(Code(0)), finalized op 3's payload of 10 bytes
               final returned [score=22.830584316865718]
+            4100 call_torn_down 1
         "#]],
     );
 }
@@ -1668,18 +1720,46 @@ fn a_duplicate_field_cannot_hide_an_oversized_result() {
 }
 
 #[test]
-fn now_calls() {
+fn return_depth_includes_the_dict() {
+    let mut value = Value::Null;
+    for _ in 1..RESULT_MAX_DEPTH {
+        value = Value::Array(vec![value]);
+    }
+    let name = Name::from_static("metrics");
+    let valid = CallResult::returned_by(vec![(name.clone(), value.clone())]).unwrap();
+    assert_eq!(valid.values()[0].1, value);
+    let too_deep = CallResult::returned_by(vec![(name, Value::Array(vec![value]))]).unwrap_err();
+    expect!["the body's return nests lists, tuples and dicts more than 120 deep, its dict included: nest them at most that deep"].assert_eq(&too_deep);
+}
+
+fn submission_grants(ir: &mut Value) {
+    ir["final"]["payload_max_bytes"] = 10.into();
+    ir["roles"][0]["runtime"]["agent"]["grants"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"name":"select", "submission":"save"}),
+            json!({"name":"done", "submission":"finish"}),
+        ]);
+}
+
+#[test]
+fn refusals_preserve_the_last_submission() {
     check(
-        |ir| ir["final"]["payload_max_bytes"] = 10.into(),
+        submission_grants,
         r"
         0 work_started
-        1100 now submit 11 set_submission
-        1200 now submit 10 failed
-        1300 now submit 10 unread
-        1400 now submit 10 set_submission end_work set_submission
-        1500 now submit 10
+        1000 call submit 4 finalize=false
+        1100 call select 10
+        1200 call submit 11 finalize=true
+        1300 call submit 0 finalize=yes
+        1400 call submit 1 finalize=true role=peer
+        1500 call select 0 finalize=true
+        1510 call select 11
+        1520 call done 1
+        1530 call done 0 finalize=false
         1600 locked
-        1700 now submit 0 end_work
+        1700 call done 0
         1700 locked
         1800 ops
         1810 agent_exited 0
@@ -1694,36 +1774,81 @@ fn now_calls() {
               (tick due at 18010000)
             0 work_started
               (tick due at 18000000)
-            1100 now submit 11 set_submission
-              refuse op 1: the payload is 11 bytes, over the final call's limit of 10: send a smaller one
-            1200 now submit 10 failed
-              refuse op 2: the call's body failed: the run's record says why
-            1300 now submit 10 unread
-              refuse op 3: `--arg finalize` didn't read
-            1400 now submit 10 set_submission end_work set_submission
-              refuse op 4: `run.end_work()` ended the work, and the call has more effects after it: end the work last
-            1500 now submit 10
-              reply to op 5: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17998}
+            1000 call submit 4 finalize=false
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17999}
+            1100 call select 10
+              reply to op 2: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17998}
+            1200 call submit 11 finalize=true
+              refuse op 3: the payload is 11 bytes, over `submit`'s limit of 10: send a smaller one
+            1300 call submit 0 finalize=yes
+              refuse op 4: `--arg finalize` is `"yes"`, which is no bool: give it `true` or `false`
+            1400 call submit 1 finalize=true role=peer
+              refuse op 5: `--arg role` is given, and `submit` takes no such argument: give only those that `ops` lists
+            1500 call select 0 finalize=true
+              refuse op 6: `--arg finalize` is given, and `select` takes no such argument: give only those that `ops` lists
+            1510 call select 11
+              refuse op 7: the payload is 11 bytes, over `select`'s limit of 10: send a smaller one
+            1520 call done 1
+              refuse op 8: `done` takes no payload: omit the file
+            1530 call done 0 finalize=false
+              refuse op 9: `--arg finalize` is given, and `done` takes no such argument: give only those that `ops` lists
             1600 locked
-              submission locked: false
-            1700 now submit 0 end_work
-              reply to op 6: {"kind":"call","returned":{"state":"done"},"remaining_seconds":60}
+              submission locked: false, agent due at 18000000, phase due at 18000000
+            1700 call done 0
+              reply to op 10: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 61700)
             1700 locked
-              submission locked: true
+              submission locked: true, agent due at 61700, phase due at 18000000
             1800 ops
-              refuse op 7: your work has ended: make no more ops
+              refuse op 11: your work has ended: make no more ops
             1810 agent_exited 0
               tear down agent
               (tick due at 18210000)
             1810 locked
-              submission locked: true
+              submission locked: true, agent due at 18210000, phase due at 18000000
+            1820 agent_torn_down
+              start call 0 of final on agent=op 2's payload of 10 bytes, with a timeout of 120s
+            1850 call_returned 0
+              finish: agent: AgentExited(Code(0)), finalized op 2's payload of 10 bytes
+              final returned []
+            1850 call_torn_down 0
+        "#]],
+    );
+}
+
+#[test]
+fn finish_without_a_submission() {
+    check(
+        submission_grants,
+        r"
+        0 work_started
+        1700 call done 0
+        1700 locked
+        1810 agent_exited 0
+        1820 agent_torn_down
+        1850 call_returned 0
+        1850 call_torn_down 0
+        ",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1700 call done 0
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
+              (tick due at 61700)
+            1700 locked
+              submission locked: true, agent due at 61700, phase due at 18000000
+            1810 agent_exited 0
+              tear down agent
+              (tick due at 18210000)
             1820 agent_torn_down
               start call 0 of final on agent=missing, with a timeout of 120s
             1850 call_returned 0
-            1850 call_torn_down 0
               finish: agent: AgentExited(Code(0)), missing
               final returned []
+            1850 call_torn_down 0
         "#]],
     );
 }
@@ -1740,10 +1865,10 @@ fn finalize_lock() {
         0 work_started
         1000 call train 10
         1500 call_started 0
-        2000 now submit 10 set_submission end_work
+        2000 call submit 10 finalize=true
         2100 ops
         2200 status 0
-        2300 now submit 10 set_submission
+        2300 call submit 10
         61999 tick
         61999 model
         62000 model
@@ -1762,14 +1887,14 @@ fn finalize_lock() {
               reply to op 1: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 1's payload of 10 bytes, with a timeout of 12000s
             1500 call_started 0
-            2000 now submit 10 set_submission end_work
-              reply to op 2: {"kind":"call","returned":{"state":"done"},"remaining_seconds":60}
+            2000 call submit 10 finalize=true
+              reply to op 2: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 62000)
             2100 ops
               refuse op 3: your work has ended: make no more ops
             2200 status 0
               refuse op 4: your work has ended: make no more ops
-            2300 now submit 10 set_submission
+            2300 call submit 10
               refuse op 5: your work has ended: make no more ops
             61999 tick
             61999 model
@@ -1790,7 +1915,7 @@ fn finalize_lock() {
         |ir| ir["roles"][0]["runtime"]["agent"]["finalize_grace_seconds"] = json!(0),
         r"
         0 work_started
-        2000 now submit 10 set_submission end_work
+        2000 call submit 10 finalize=true
         2000 agent_torn_down
         2000 model
         2100 ops
@@ -1801,8 +1926,8 @@ fn finalize_lock() {
               (tick due at 18010000)
             0 work_started
               (tick due at 18000000)
-            2000 now submit 10 set_submission end_work
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":0}
+            2000 call submit 10 finalize=true
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":0}
               tear down agent
               (tick due at 18150000)
             2000 agent_torn_down
@@ -1825,7 +1950,7 @@ fn finalize_near_deadline() {
         |ir| ir["deadline_seconds"] = json!(30),
         r"
         0 work_started
-        10000 now submit 10 set_submission end_work
+        10000 call submit 10 finalize=true
         29999 model
         30000 model
         ",
@@ -1835,8 +1960,8 @@ fn finalize_near_deadline() {
               (tick due at 40000)
             0 work_started
               (tick due at 30000)
-            10000 now submit 10 set_submission end_work
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":20}
+            10000 call submit 10 finalize=true
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":20}
             29999 model
               model requests allowed
             30000 model
@@ -1851,7 +1976,7 @@ fn finalize_near_deadline() {
         grace,
         r#"
         0 work_started
-        19950 now submit 10 set_submission end_work
+        19950 call submit 10 finalize=true
         30100 tick
         30100 agent_torn_down
         30150 ops
@@ -1865,8 +1990,8 @@ fn finalize_near_deadline() {
               (tick due at 40000)
             0 work_started
               (tick due at 30000)
-            19950 now submit 10 set_submission end_work
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":10}
+            19950 call submit 10 finalize=true
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":10}
               (tick due at 29950)
             30100 tick
               tear down agent
@@ -1877,16 +2002,16 @@ fn finalize_near_deadline() {
               refuse op 2: your work has ended: make no more ops
             30200 call_started 0
             30400 call_returned 0 score=1
-            30400 call_torn_down 0
               finish: agent: Finalized, finalized op 1's payload of 10 bytes
               final returned [score=1]
+            30400 call_torn_down 0
         "#]],
     );
     check(
         grace,
         r"
         0 work_started
-        20000 now submit 10 set_submission end_work
+        20000 call submit 10 finalize=true
         30000 tick
         30000 agent_torn_down
         30000 ops
@@ -1897,8 +2022,8 @@ fn finalize_near_deadline() {
               (tick due at 40000)
             0 work_started
               (tick due at 30000)
-            20000 now submit 10 set_submission end_work
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":10}
+            20000 call submit 10 finalize=true
+              reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":10}
             30000 tick
               tear down agent
               (tick due at 190000)
@@ -1989,7 +2114,7 @@ fn leases() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             2000 gpu.open
               reply to op 2: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
               open lease 0 of gpu, as instance 0, started by 18000000
@@ -2156,7 +2281,7 @@ fn lease_quotas() {
             1800 train.open
               refuse op 8: `train` is a job function, not a session: call it instead
             1900 submit.open
-              refuse op 9: `submit` is a now function, not a session: call it instead
+              refuse op 9: `submit` is a submission grant, not a session: call it instead
             2000 nothing.open
               refuse op 10: you hold no grant named `nothing`: call one that `ops` lists
             3000 gpu.close 0
@@ -2348,7 +2473,7 @@ fn leases_end_with_work() {
         1100 gpu.open
         2000 lease_ready 0
         3000 gpu.run 0 - train
-        4000 now submit 10 set_submission
+        4000 call submit 10
         5000 agent_exited 0
         5000 agent_torn_down
         6000 lease_ended 1
@@ -2373,8 +2498,8 @@ fn leases_end_with_work() {
             3000 gpu.run 0 - train
               reply to op 3: {"kind":"lease","lease":0,"remaining":{"instances":0,"instance_seconds":899,"cumulative_seconds":1199,"commands":2}}
               run command 0 of lease 0, ["train"], with a timeout of None
-            4000 now submit 10 set_submission
-              reply to op 4: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17996}
+            4000 call submit 10
+              reply to op 4: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17996}
             5000 agent_exited 0
               close lease 0
               close lease 1
@@ -2786,12 +2911,12 @@ fn lease_slots() {
             4200 gpu.open
               refuse op 6: `gpu` has 2 leases open, as many as it allows at once, 1 of them `closing`, which holds its instance until its runner is gone: open another once `gpu.status` says one has ended
             4300 ops
-              reply to op 7: {"kind":"ops","role":"agent","remaining_seconds":17995,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 7: {"kind":"ops","role":"agent","remaining_seconds":17995,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             5000 lease_ended 0
             5100 gpu.status 0
               reply to op 8: {"kind":"lease_status","lease":0,"state":"closed","elapsed_seconds":4,"busy_seconds":1,"idle_seconds":1,"failure":null,"last":{"kind":"command","command":0,"end":null,"stdout":"","stderr":""},"remaining":{"instances":1,"instance_seconds":0,"cumulative_seconds":1198,"commands":2}}
             5200 ops
-              reply to op 9: {"kind":"ops","role":"agent","remaining_seconds":17994,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"now","name":"submit","payload_max_bytes":4194304,"arguments":{"finalize":{"type":"bool","default":false}}}]}
+              reply to op 9: {"kind":"ops","role":"agent","remaining_seconds":17994,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             5300 gpu.open
               reply to op 10: {"kind":"lease","lease":2,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}}
               open lease 2 of gpu, as instance 0, started by 18000000
@@ -2854,7 +2979,7 @@ fn call_model_routes() {
         14100 call_torn_down 1
         14200 call train 10
         15000 call_started 2
-        15100 now submit 10 set_submission
+        15100 call submit 10
         15200 agent_exited 0
         15200 agent_torn_down
         15200 @2 model
@@ -2907,8 +3032,8 @@ fn call_model_routes() {
               reply to op 3: {"kind":"call","job":2,"remaining":{"calls":97,"seconds":11988}}
               start call 2 of train on op 3's payload of 10 bytes, with a timeout of 10s
             15000 call_started 2
-            15100 now submit 10 set_submission
-              reply to op 4: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17984}
+            15100 call submit 10
+              reply to op 4: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17984}
             15200 agent_exited 0
               stop call 2
               tear down agent
@@ -2946,7 +3071,7 @@ fn target_leases() {
         2200 @0 box.open
         2300 @0 gpu.open
         2400 @0 status 0
-        2500 @0 now submit 10 set_submission
+        2500 @0 call submit 10
         2600 @0 call train 10
         2700 gpu.status 0
         2800 gpu.open
@@ -2984,7 +3109,7 @@ fn target_leases() {
               refuse op 5: you hold no grant named `gpu`: call one that `ops` lists
             2400 @0 status 0
               refuse op 6: you have no job 0: ask about a job that one of your calls returned
-            2500 @0 now submit 10 set_submission
+            2500 @0 call submit 10
               refuse op 7: you hold no grant named `submit`: call one that `ops` lists
             2600 @0 call train 10
               refuse op 8: you hold no grant named `train`: call one that `ops` lists
@@ -3058,7 +3183,7 @@ fn call_leases() {
         9000 call_started 2
         9100 @2 box.open
         9200 lease_ready 2
-        9250 now submit 10 set_submission
+        9250 call submit 10
         9300 agent_exited 0
         9300 agent_torn_down
         9400 call_failed 2 the call was stopped
@@ -3133,8 +3258,8 @@ fn call_leases() {
               open lease 2 of box for job 2, as instance 0, started by 59000
             9200 lease_ready 2
               (tick due at 109200)
-            9250 now submit 10 set_submission
-              reply to op 17: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17990}
+            9250 call submit 10
+              reply to op 17: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17990}
             9300 agent_exited 0
               stop call 2
               close lease 2
@@ -3155,7 +3280,7 @@ fn final_call_leases() {
         holders_leasing,
         r#"
         0 work_started
-        1000 now submit 10 set_submission
+        1000 call submit 10
         2000 agent_exited 0
         2000 agent_torn_down
         3000 call_started 0
@@ -3177,8 +3302,8 @@ fn final_call_leases() {
               (tick due at 18010000)
             0 work_started
               (tick due at 18000000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":17999}
+            1000 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":17999}
             2000 agent_exited 0
               tear down agent
               (tick due at 18210000)
@@ -3284,7 +3409,7 @@ fn abandoned_final_call_leases() {
         },
         r"
         10000 work_started
-        10500 now submit 10 set_submission
+        10500 call submit 10
         10999 agent_exited 0
         10999 agent_torn_down
         30999 call_started 0
@@ -3304,8 +3429,8 @@ fn abandoned_final_call_leases() {
               start agents
               (tick due at 11000)
             10000 work_started
-            10500 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":0}
+            10500 call submit 10
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":0}
             10999 agent_exited 0
               tear down agent
               (tick due at 151000)
@@ -3360,9 +3485,10 @@ fn agents_work_until_their_own_end() {
         220 @zoe gpu.open
         225 @bob status 0
         226 @bob gpu.close 2
-        230 @zoe now submit 12 set_submission end_work
-        235 @zoe now submit 15 set_submission
+        230 @zoe call submit 12 finalize=true
+        235 @zoe call submit 15
         300 @zoe model
+        3229 @0 model
         3230 @0 model
         3230 @1 model
         3230 tick
@@ -3370,7 +3496,7 @@ fn agents_work_until_their_own_end() {
         3250 @bob model
         3260 @bob status 1
         3200 @zoe agent_exited 0
-        3300 @bob now submit 0 set_submission
+        3300 @bob call submit 0
         3400 @bob agent_exited 0
         3500 @bob agent_torn_down
         3600 call_failed 0 stopped
@@ -3411,12 +3537,14 @@ fn agents_work_until_their_own_end() {
               refuse op 6: you have no job 0: ask about a job that one of your calls returned
             226 @bob gpu.close 2
               refuse op 7: you have no lease 2: name one that `gpu.open` returned
-            230 @zoe now submit 12 set_submission end_work
-              reply to op 8: {"kind":"call","returned":{"state":"done"},"remaining_seconds":3}
+            230 @zoe call submit 12 finalize=true
+              reply to op 8: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":3}
               (tick due at 3230)
-            235 @zoe now submit 15 set_submission
+            235 @zoe call submit 15
               refuse op 9: your work has ended: make no more ops
             300 @zoe model
+              model requests allowed
+            3229 @0 model
               model requests allowed
             3230 @0 model
               model requests refused
@@ -3435,8 +3563,8 @@ fn agents_work_until_their_own_end() {
             3260 @bob status 1
               reply to op 10: {"kind":"status","job":1,"state":"running","remaining":{"calls":99,"seconds":12000}}
             3200 @zoe agent_exited 0
-            3300 @bob now submit 0 set_submission
-              reply to op 11: {"kind":"call","returned":{"state":"done"},"remaining_seconds":16}
+            3300 @bob call submit 0
+              reply to op 11: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":16}
             3400 @bob agent_exited 0
               stop call 1
               close lease 1
@@ -3453,10 +3581,10 @@ fn agents_work_until_their_own_end() {
             3800 @zoe agent_torn_down
               start call 2 of final on zoe=op 8's payload of 12 bytes, bob=op 11's payload of 0 bytes, with a timeout of 120s
             3900 call_returned 2 score=1
-            3900 call_torn_down 2
               finish: zoe: Finalized, finalized op 8's payload of 12 bytes
               bob: AgentExited(Code(0)), stored op 11's payload of 0 bytes
               final returned [score=1]
+            3900 call_torn_down 2
         "#]],
     );
 }
@@ -3466,16 +3594,17 @@ fn common_deadline_wins_a_tie() {
     check(
         |ir| {
             two_agents(ir);
+            submission_grants(ir);
             let bob = ir["roles"].as_array_mut().unwrap().last_mut().unwrap();
             bob["needs"]["cpu_model"] = json!("slow");
         },
         r#"
         35000 work_started
-        46000 @zoe now submit 2 set_submission
-        47000 @zoe now submit 0 end_work
+        46000 @zoe call submit 2
+        47000 @zoe call done 0
         49999 @bob model
         50000 @zoe agent_exited 0
-        49999 @bob now submit 1 set_submission
+        49999 @bob call submit 1
         50100 @zoe agent_torn_down
         50200 @bob agent_torn_down
         50500 call_failed 0 judge failed
@@ -3486,26 +3615,26 @@ fn common_deadline_wins_a_tie() {
               start agents
               (tick due at 50000)
             35000 work_started
-            46000 @zoe now submit 2 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":4}
-            47000 @zoe now submit 0 end_work
-              reply to op 2: {"kind":"call","returned":{"state":"done"},"remaining_seconds":3}
+            46000 @zoe call submit 2
+              reply to op 1: {"kind":"call","returned":{"state":"stored"},"remaining_seconds":4}
+            47000 @zoe call done 0
+              reply to op 2: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":3}
             49999 @bob model
               model requests allowed
             50000 @zoe agent_exited 0
               tear down zoe
               tear down bob
               (tick due at 220000)
-            49999 @bob now submit 1 set_submission
+            49999 @bob call submit 1
               refuse op 3: your work has ended: make no more ops
             50100 @zoe agent_torn_down
             50200 @bob agent_torn_down
               start call 0 of final on zoe=op 1's payload of 2 bytes, bob=missing, with a timeout of 120s
             50500 call_failed 0 judge failed
-            50500 call_torn_down 0
               finish: zoe: Deadline, finalized op 1's payload of 2 bytes
               bob: Deadline, missing
               final failed: Error("judge failed")
+            50500 call_torn_down 0
         "#]],
     );
 }
@@ -3540,10 +3669,10 @@ fn agents_without_submissions_are_judged() {
             200 @zoe agent_torn_down
               start call 0 of final on zoe=missing, bob=missing, with a timeout of 120s
             250 call_returned 0 score=null
-            250 call_torn_down 0
               finish: zoe: AgentExited(Code(0)), missing
               bob: AgentFailed("could not start"), missing
               final returned [score=null]
+            250 call_torn_down 0
         "#]],
     );
 }
@@ -3635,10 +3764,10 @@ fn shared_calls_serialize_across_grants_and_drain_before_judging() {
             340 shared_torn_down board
               start call 2 of final on zoe=missing, bob=missing, with a timeout of 120s
             350 call_returned 2 score=0
-            350 call_torn_down 2
               finish: zoe: AgentExited(Code(0)), missing
               bob: AgentExited(Code(0)), missing
               final returned [score=0]
+            350 call_torn_down 2
         "#]],
     );
 }

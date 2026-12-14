@@ -1,0 +1,15 @@
+[package]
+name = "ownership"
+version.workspace = true
+edition.workspace = true
+description = "The sandbox ownership journal used by the driver and record readers"
+publish.workspace = true
+
+[dependencies]
+schema = { path = "../schema" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

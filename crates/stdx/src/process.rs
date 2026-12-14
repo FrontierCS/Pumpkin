@@ -1,8 +1,8 @@
 //! The process control `std` lacks.
 //!
-//! A child gets only what of this process's environment its caller states ([`command`]). It
-//! either runs to its end within the bound that its caller states ([`run`]), or runs on its own,
-//! followed by its caller ([`spawn`]).
+//! [`command`] gives the child only the environment its caller states. A bounded run can
+//! wait for its child ([`run`]) or let the caller's event loop drive it ([`Running`]).
+//! [`spawn`] leaves the child's lifetime to its caller.
 
 use std::time::Duration;
 
@@ -13,11 +13,13 @@ mod run;
 mod watch;
 
 pub use children::{
-    kill_group, spawn, spawn_group, terminate_group, terminate_groups, try_wait_any, wait_any,
+    exit_descriptor, kill_group, spawn, spawn_group, terminate_group, terminate_groups,
+    try_wait_any, wait_any,
 };
 pub use command::{Environment, command, shown};
 pub use failure::Failure;
-pub use run::{Bound, Echo, Run, Runs, Stream, printed, run};
+pub use run::{Bound, Echo, Run, Running, Runs, Source, Stream, printed, run, run_interruptible};
+pub use watch::Channel;
 
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 

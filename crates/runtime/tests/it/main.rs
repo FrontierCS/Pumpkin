@@ -1,11 +1,16 @@
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
+use std::fs;
+use std::path::Path;
 
-mod body;
-mod conformance;
-mod execute;
-mod host;
-mod meets;
+mod cloud;
 mod price;
 mod reap;
-mod run;
-mod sim;
+
+fn begin_record(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    ownership::initialize(fs::File::create_new(dir.join(ownership::FILE))?)?;
+    fs::File::create_new(dir.join(ownership::REDO))?;
+    fs::write(
+        dir.join("record.json"),
+        r#"{"record_version":"pumpkin.record/v2","pumpkin":{"version":"test"},"args":[]}"#,
+    )
+}

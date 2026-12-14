@@ -21,14 +21,16 @@ import math
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 
 # The App that holds the images Pumpkin imports, which Modal builds once for each definition, and
 # every run's sandboxes. Nothing stops it: an App that holds no sandbox costs nothing.
 APP = "pumpkin-images"
 
-# The tags of a sandbox: its run's tag, by which its run's list finds it, and its role's name.
+# A launch name is unique within its run, while Modal's sandbox names span the App.
 RUN_TAG = "pumpkin-run"
 ROLE_TAG = "pumpkin-role"
+NAME_TAG = "pumpkin-name"
 
 # How many images an import builds at once, and how many sidecars a create makes at once. Each
 # waits on Modal on a thread of its own. The builds share the SDK's one HTTP/2 connection, a stream
@@ -69,6 +71,7 @@ def main() -> None:
         "fill": fill,
         "held": held,
         "create": create,
+        "locate": locate,
         "list": listed,
         "delete": delete,
         "console": console,
@@ -215,7 +218,7 @@ def create(modal, request: dict) -> dict:
         sandbox = modal.Sandbox.create(
             *request["args"],
             app=app,
-            tags={RUN_TAG: run, ROLE_TAG: request["role"]},
+            tags={RUN_TAG: run, ROLE_TAG: request["role"], NAME_TAG: request["name"]},
             image=image,
             env=request["env"],
             timeout=timeout,
@@ -337,16 +340,22 @@ def ids(modal, app, run: str) -> list[str]:
     return [box.object_id for box in modal.Sandbox.list(app_id=app.app_id, tags={RUN_TAG: run})]
 
 
-def listed(modal, request: dict) -> list[dict]:
-    """The run's sandboxes that Modal lists, which are those that haven't finished: it frees a
-    finished one itself."""
-    run = request["run"]
+def matching(modal, tags: dict):
     try:
         app = modal.App.lookup(APP)
     except modal.exception.NotFoundError:
         # A create or an import makes Pumpkin's App, so before one there are no sandboxes.
         return []
-    sandboxes = modal.Sandbox.list(app_id=app.app_id, tags={RUN_TAG: run})
+    return modal.Sandbox.list(app_id=app.app_id, tags=tags)
+
+
+def locate(modal, request: dict) -> list[str]:
+    tags = {RUN_TAG: request["run"], NAME_TAG: request["name"]}
+    return [box.object_id for box in islice(matching(modal, tags), 2)]
+
+
+def listed(modal, request: dict) -> list[dict]:
+    sandboxes = matching(modal, {RUN_TAG: request["run"]})
     return [{"id": box.object_id, "ended": box.returncode is not None} for box in sandboxes]
 
 

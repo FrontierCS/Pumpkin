@@ -11,11 +11,10 @@ doctest = false
 
 [dependencies]
 gateway = { path = "../gateway" }
+http-client = { path = "../http-client", default-features = false }
 schema = { path = "../schema" }
-stdx = { path = "../stdx" }
 serde.workspace = true
 serde_json.workspace = true
-ureq.workspace = true
 
 [dev-dependencies]
 test-support = { path = "../test-support" }

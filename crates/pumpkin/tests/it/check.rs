@@ -100,7 +100,7 @@ def bench_task(
                             "cumulative_seconds": train_seconds,
                             "call_timeout_seconds": TRAIN_TIMEOUT,
                         }},
-                        {"name": "final", "now": {"body": submit, "payload_max_bytes": MiB}},
+                        {"name": "final", "submission": "submit"},
                     ],
                 }},
             },
@@ -145,12 +145,6 @@ def train(target: Target, payload: Payload, *, metrics: list[str]):
     target.run(["/opt/judge/run"])
     found = json.decode(target.get("/pumpkin/out/result.json"))
     return {"score": found["score"]} | {name: found["metrics"][name] for name in metrics}
-
-def submit(run: Run, payload: Payload, finalize: bool = False):
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-    return {}
 
 def final_call(target: Target, submissions):
     """Judges the submission in its target, and shows its score."""
@@ -505,29 +499,29 @@ def _helper():
             tasks/bench/task.star:3:41: this name is loaded, but never used: drop it from the `load`
                 3 | load("//lib/bench.star", "bench_task", "sometimes")
                   |                                         ^^^^^^^^^
-            lib/bench.star:145:1: this function returns a value on some paths, but not on others: return one on every path, or on none
-                145 | def sometimes(x):
+            lib/bench.star:139:1: this function returns a value on some paths, but not on others: return one on every path, or on none
+                139 | def sometimes(x):
                     | ^^^^^^^^^^^^^^^^^
-            lib/bench.star:151:5: this docstring's `Args:` doesn't name the function's parameters: give each a line, and no other name
-                151 |     """`calls`, as a binding that a path may leave unbound."""
+            lib/bench.star:145:5: this docstring's `Args:` doesn't name the function's parameters: give each a line, and no other name
+                145 |     """`calls`, as a binding that a path may leave unbound."""
                     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            lib/bench.star:151:5: this docstring doesn't say what the function returns: say it under `Returns:`
-                151 |     """`calls`, as a binding that a path may leave unbound."""
+            lib/bench.star:145:5: this docstring doesn't say what the function returns: say it under `Returns:`
+                145 |     """`calls`, as a binding that a path may leave unbound."""
                     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            lib/bench.star:152:5: this is bound, but never used: use it, or drop it
-                152 |     unused = calls
+            lib/bench.star:146:5: this is bound, but never used: use it, or drop it
+                146 |     unused = calls
                     |     ^^^^^^
-            lib/bench.star:153:5: this expression's value is never used: use it, or drop the statement
-                153 |     calls == 100
+            lib/bench.star:147:5: this expression's value is never used: use it, or drop the statement
+                147 |     calls == 100
                     |     ^^^^^^^^^^^^
-            lib/bench.star:156:12: this name may be unbound here, as a path to this use doesn't bind it: bind it on every path to this use
-                156 |     return bound
+            lib/bench.star:150:12: this name may be unbound here, as a path to this use doesn't bind it: bind it on every path to this use
+                150 |     return bound
                     |            ^^^^^
-            lib/bench.star:157:5: this statement is never reached, as one before it ends its block: drop it, or move it before that one
-                157 |     fail("never")
+            lib/bench.star:151:5: this statement is never reached, as one before it ends its block: drop it, or move it before that one
+                151 |     fail("never")
                     |     ^^^^^^^^^^^^^
-            lib/bench.star:159:1: this is bound, but never used: use it, or drop it
-                159 | def _helper():
+            lib/bench.star:153:1: this is bound, but never used: use it, or drop it
+                153 | def _helper():
                     | ^^^^^^^^^^^^^^
             pumpkin: tasks/bench/task.star: the task has 9 problems
             pumpkin: to check it again: pumpkin check --arg model=model-a <scratch>/tasks/bench/task.star"#]],
@@ -986,16 +980,10 @@ def verify(target: Target, payload: Payload, *, metric: str = "score"):
     reason = "most of it is the library's and the snapshot's text"
 )]
 fn bodies() {
-    // The `def` line of `LIBRARY`'s now function's body.
-    const SUBMIT: &str = "def submit(run: Run, payload: Payload, finalize: bool = False):";
     // The `def` line of `LIBRARY`'s final call's body.
     const FINAL: &str = "def final_call(target: Target, submissions):";
     let scratch = Scratch::new();
-    // A task below `dir` whose library gives the agent a job function, `check`, whose body is
-    // `body`, a value of `verify`, the text of `lib/verify.star`, on a target of the judges' image,
-    // and a now function, `final`, whose body's `def` line is `submit`, and a final call whose
-    // body's `def` line is `final_call`.
-    let write = |dir: &str, verify: &str, body: &str, (submit, final_call): (&str, &str)| {
+    let write = |dir: &str, verify: &str, body: &str, final_call: &str| {
         write_repository(&scratch, dir);
         let target = r#"{
             "name": "checker",
@@ -1011,7 +999,7 @@ fn bodies() {
                         "payload_max_bytes": submission_bytes,
                         "call_timeout_seconds": TRAIN_TIMEOUT,
                     }}}},
-                    {{"name": "final", "now": {{"body": submit, "payload_max_bytes": MiB}}}},"#
+                    {{"name": "final", "submission": "submit"}},"#
         );
         let library = LIBRARY
             .replace(
@@ -1019,32 +1007,21 @@ fn bodies() {
                 "load(\"//harness/codex/codex.star\", \"codex\")\n\
                  load(\"//lib/verify.star\", \"verify\")\n",
             )
-            .replace(
-                r#"{"name": "final", "now": {"body": submit, "payload_max_bytes": MiB}},"#,
-                &function,
-            )
+            .replace(r#"{"name": "final", "submission": "submit"},"#, &function)
             .replace("] + judges,", &format!("] + judges + [{target}],"))
-            .replace(SUBMIT, submit)
             .replace(FINAL, final_call);
         scratch.write(&format!("{dir}lib/bench.star"), &library);
         scratch.write(&format!("{dir}lib/verify.star"), verify);
     };
-    write("", VERIFY, "verify", (SUBMIT, FINAL));
-    write(
-        "one/",
-        "def verify(target):\n    pass\n",
-        "verify",
-        (SUBMIT, FINAL),
-    );
-    write("int/", VERIFY, "3", (SUBMIT, FINAL));
-    let submit = "def submit(run: Run, payload: Payload, finalize: float = 0.0):";
-    write("now/", VERIFY, "verify", (submit, FINAL));
-    let final_call = "def final_call(target: Run, submissions):";
-    write("final/", VERIFY, "verify", (SUBMIT, final_call));
+    write("", VERIFY, "verify", FINAL);
+    write("one/", "def verify(target):\n    pass\n", "verify", FINAL);
+    write("int/", VERIFY, "3", FINAL);
+    let final_call = "def final_call(target: Payload, submissions):";
+    write("final/", VERIFY, "verify", final_call);
     let final_call = "def final_call(target: Target, submissions, level: int = 1):";
-    write("after/", VERIFY, "verify", (SUBMIT, final_call));
+    write("after/", VERIFY, "verify", final_call);
     let final_call = "def final_call(target: Target, submissions, *, mode: str, extra = 0):";
-    write("keywords/", VERIFY, "verify", (SUBMIT, final_call));
+    write("keywords/", VERIFY, "verify", final_call);
     let bench = scratch.0.join("keywords/lib/bench.star");
     let library = fs::read_to_string(&bench).unwrap().replace(
         r#""body": final_call,"#,
@@ -1061,7 +1038,6 @@ fn bodies() {
             pumpkin(""),
             pumpkin("one/"),
             pumpkin("int/"),
-            pumpkin("now/"),
             pumpkin("final/"),
             pumpkin("after/"),
             pumpkin("keywords/"),
@@ -1086,36 +1062,47 @@ fn bodies() {
                 the IR's /roles/0/runtime/agent/grants/1/job/body
             pumpkin: int/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/int/tasks/bench/task.star
-            $ pumpkin check now/tasks/bench/task.star --arg=model=m
-            exit status: Some(1)
-            lib/bench.star:146:40: `submit`'s `finalize` follows the payload, so its caller gives it: annotate it `str`, `int` or `bool`
-                146 | def submit(run: Run, payload: Payload, finalize: float = 0.0):
-                    |                                        ^^^^^^^^
-            pumpkin: now/tasks/bench/task.star: the task has 1 problem
-            pumpkin: to check it again: pumpkin check --arg model=m <scratch>/now/tasks/bench/task.star
             $ pumpkin check final/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:152:16: `final_call`'s first parameter is a `Run`, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
-                152 | def final_call(target: Run, submissions):
+            lib/bench.star:146:16: `final_call`'s first parameter is the payload, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
+                146 | def final_call(target: Payload, submissions):
                     |                ^^^^^^
             pumpkin: final/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/final/tasks/bench/task.star
             $ pumpkin check after/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:152:45: `final_call`'s `level` follows the submissions, and the final call has no caller to give it: remove it
-                152 | def final_call(target: Target, submissions, level: int = 1):
+            lib/bench.star:146:45: `final_call`'s `level` follows the submissions, and the final call has no caller to give it: remove it
+                146 | def final_call(target: Target, submissions, level: int = 1):
                     |                                             ^^^^^
             pumpkin: after/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/after/tasks/bench/task.star
             $ pumpkin check keywords/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:152:5: the final call's `keywords` gives `level`, which is no keyword-only parameter of `final_call`: remove it
-                152 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
+            lib/bench.star:146:5: the final call's `keywords` gives `level`, which is no keyword-only parameter of `final_call`: remove it
+                146 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
                     |     ^^^^^^^^^^
-            lib/bench.star:152:48: the final call's keyword `mode` can't be `3`: `final_call` takes a string
-                152 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
+            lib/bench.star:146:48: the final call's keyword `mode` can't be `3`: `final_call` takes a string
+                146 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
                     |                                                ^^^^
             pumpkin: keywords/tasks/bench/task.star: the task has 2 problems
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/keywords/tasks/bench/task.star"#]],
+    );
+}
+
+#[test]
+fn a_body_must_fit_before_the_build_starts() {
+    use lang::Args;
+    use schema::workflow::Workflow;
+
+    let mut ir = test_support::workflow();
+    // Escaping each control character uses six bytes in the worker message.
+    let bytes = worker::MESSAGE_BYTES / 6;
+    ir["final"]["keywords"] = serde_json::json!({"data": "\u{1}".repeat(bytes)});
+    let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
+    let args = Args::parse([]).unwrap();
+    let error = worker::check(&workflow, &args).unwrap_err();
+    assert!(
+        error.contains("final_call") && error.contains("byte limit"),
+        "{error}"
     );
 }

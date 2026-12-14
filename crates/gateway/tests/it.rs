@@ -1,588 +1,445 @@
 #![expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "a test helper fails the test that calls it"
 )]
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::os::unix::net::UnixStream;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
 
-use gateway::{Arrival, Put, Session};
+use gateway::Complete;
+use gateway::channel::{Channel, Notice};
 use schema::frame;
-use schema::ir::{AbsolutePath, GpuModel};
-use schema::sandbox::op::OpReply;
-use schema::sandbox::tree::Limits;
+use schema::ir::{AbsolutePath, Argv, Env, Name};
+use schema::sandbox::op::{JobState, OpCall, OpReply, Remaining, StatusReply};
 use schema::sandbox::{
-    Hello, HelloReply, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
-    OpPayloadLimit, PROTOCOL_VERSION, RelativePath, ToSandbox, file_mode,
+    ExitStatus, FromSandbox, Hello, HelloReply, Launch, OpPayloadLimit, PROTOCOL_VERSION, Root,
+    ToSandbox,
 };
-use serde_json::{Value, json};
-use stdx::time::{Clock, Machine};
-use test_support::{HUNG, TestDir, carried_pair, hung};
+use serde_json::json;
 
-fn open_pair(
-    ops: Option<OpPayloadLimit>,
-    models: bool,
-) -> (Session<Machine>, Receiver<Arrival>, UnixStream) {
-    let (carried, mut peer) = carried_pair();
-    let (tx, rx) = mpsc::channel();
-    frame::write(&mut peer, &Hello { gpus: None }, &[]).unwrap();
-    let session = Session::open(
-        carried,
-        (&Machine, hung()),
-        ops,
-        models,
-        tx,
-        |a| a,
-        || false,
-    )
-    .unwrap();
-    let (reply, _) = frame::read::<HelloReply>(&mut peer).unwrap().unwrap();
-    assert_eq!(reply, HelloReply::Accepted);
-    (session, rx, peer)
-}
-
-fn next_arrival(rx: &Receiver<Arrival>) -> Arrival {
-    rx.recv_timeout(HUNG).unwrap()
-}
-
-fn wait_ended(rx: &Receiver<Arrival>) -> String {
-    loop {
-        if let Arrival::Ended { reason } = next_arrival(rx) {
-            return reason;
-        }
+#[test]
+fn channel_refuses_invalid_hellos_before_closing() {
+    let other = json!({ "version": PROTOCOL_VERSION + 1 });
+    for raw in [
+        frame::encode(&other, &[]).unwrap(),
+        frame::encode(&Hello { gpus: None }, b"unexpected").unwrap(),
+    ] {
+        let mut channel = Channel::new(0);
+        let (prefix, rest) = raw.split_at(3);
+        assert!(channel.receive(&mut &prefix[..]).unwrap().is_none());
+        let Some(Notice::RefusedHello { frame, reason }) = channel.receive(&mut &rest[..]).unwrap()
+        else {
+            panic!("expected the gateway to refuse the hello");
+        };
+        let HelloReply::Refused { message } =
+            schema::sandbox::read_hello_reply(&mut frame.as_slice())
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("the peer must receive the reason");
+        };
+        assert_eq!(
+            reason,
+            format!("the gateway refused the session: {message}")
+        );
+        assert!(channel.freeze().is_err());
     }
 }
 
-fn open_raw(
-    by: Duration,
-    stopped: bool,
-    send: impl FnOnce(&mut UnixStream),
-) -> (std::io::Result<Session<Machine>>, UnixStream) {
-    let (carried, mut peer) = carried_pair();
-    send(&mut peer);
-    let (tx, _rx) = mpsc::channel();
-    let res = Session::open(carried, (&Machine, by), None, false, tx, |a| a, || stopped);
-    (res, peer)
+fn greeted(mut channel: Channel) -> Channel {
+    let hello = frame::encode(&Hello { gpus: None }, &[]).unwrap();
+    assert!(matches!(
+        channel.receive(&mut &hello[..]),
+        Ok(Some(Notice::Hello(_)))
+    ));
+    channel
+}
+
+fn launch() -> Launch {
+    Launch {
+        argv: Argv::try_from(vec!["agent".into()]).unwrap(),
+        env: Env::default(),
+        cwd: AbsolutePath::root(),
+        stdin: None,
+        stdout: AbsolutePath::from_static("/stdout"),
+        stderr: AbsolutePath::from_static("/stderr"),
+    }
+}
+
+fn launching(channel: Channel) -> Channel {
+    let mut channel = greeted(channel);
+    channel.start(launch(), Some(OpPayloadLimit::NONE)).unwrap();
+    channel
 }
 
 #[test]
-fn hellos() {
-    let gpu = GpuModel::try_from("NVIDIA H100".to_owned()).unwrap();
-    let (res, mut peer) = open_raw(hung(), false, |p| {
-        let hello = Hello {
-            gpus: Some(vec![gpu.clone()]),
-        };
-        frame::write(p, &hello, &[]).unwrap();
-    });
-    let session = res.unwrap();
-    assert_eq!(session.gpus(), Some(&[gpu][..]));
-    assert_eq!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Accepted
-    );
-    drop(session);
+fn staged_files_use_the_same_frames_and_must_have_their_declared_bytes() {
+    use std::io::Read as _;
 
-    let (res, mut peer) = open_raw(hung(), false, |p| {
-        frame::write(p, &json!({ "version": PROTOCOL_VERSION + 1 }), &[]).unwrap();
-    });
-    assert_eq!(res.unwrap_err().kind(), ErrorKind::InvalidData);
-    assert!(matches!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Refused { .. }
-    ));
-
-    let (carried, peer) = carried_pair();
-    drop(peer);
-    let (tx, _rx) = mpsc::channel();
+    let mut channel = greeted(Channel::new(0));
+    channel.put(AbsolutePath::root(), Root::New).unwrap();
+    let mut bytes = vec![42; frame::MAX_BODY_BYTES];
+    bytes.extend_from_slice(b"last");
+    let mut file = bytes.as_slice().take(bytes.len() as u64);
+    for chunk in bytes.chunks(frame::MAX_BODY_BYTES) {
+        assert_eq!(
+            channel.data_from(&mut file).unwrap(),
+            channel.data(chunk).unwrap()
+        );
+    }
+    assert_eq!(file.limit(), 0);
+    let mut short = b"abc".as_slice().take(4);
     assert_eq!(
-        Session::open(
-            carried,
-            (&Machine, hung()),
-            None,
-            false,
-            tx,
-            |a| a,
-            || false
-        )
-        .unwrap_err()
-        .kind(),
+        channel.data_from(&mut short).unwrap_err().kind(),
         ErrorKind::UnexpectedEof
     );
+}
 
-    let (res, _peer) = open_raw(Machine.now(), false, |_| {});
-    assert_eq!(res.unwrap_err().kind(), ErrorKind::TimedOut);
-
-    // Stopped cancels even when a valid hello is already buffered, writing no reply.
-    let (res, mut peer) = open_raw(hung(), true, |p| {
-        frame::write(p, &Hello { gpus: None }, &[]).unwrap();
-    });
-    assert_eq!(res.unwrap_err().kind(), ErrorKind::Other);
-    peer.set_read_timeout(Some(HUNG)).unwrap();
+#[test]
+fn a_cancelled_tree_cannot_answer_a_later_request() {
+    let mut channel = greeted(Channel::new(0));
+    channel.collect(AbsolutePath::root()).unwrap();
+    assert!(channel.cancel_tree().unwrap().is_none());
+    channel.put(AbsolutePath::root(), Root::New).unwrap();
+    let end = channel.cancel_tree().unwrap().unwrap();
+    assert_eq!(
+        frame::read::<ToSandbox>(&mut end.as_slice())
+            .unwrap()
+            .unwrap(),
+        (ToSandbox::End { stream: 2 }, vec![])
+    );
+    channel.put(AbsolutePath::root(), Root::Replaced).unwrap();
+    channel.end().unwrap();
+    assert!(channel.cancel_tree().unwrap().is_none());
+    channel.freeze().unwrap();
+    assert!(channel.cancel_tree().is_err());
+    assert!(receive(&mut channel, &FromSandbox::Data { stream: 1 }, b"late").is_none());
+    for late in [
+        FromSandbox::End { stream: 1 },
+        FromSandbox::Failed {
+            stream: 2,
+            message: "cut short".into(),
+        },
+        FromSandbox::Done { stream: 3 },
+    ] {
+        assert!(receive(&mut channel, &late, &[]).is_none());
+    }
     assert!(matches!(
-        frame::read::<HelloReply>(&mut peer),
-        Ok(None) | Err(_)
+        receive(&mut channel, &FromSandbox::Done { stream: 4 }, &[]),
+        Some(Notice::Done)
     ));
 }
 
-type RawFrame = (Value, Vec<u8>);
-
-fn collect_case(frames: Vec<RawFrame>, limits: Limits) -> (std::io::Result<()>, Vec<String>) {
-    let dir = TestDir::new();
-    let dest = dir.path().join("out");
-    let (mut session, _rx, mut peer) = open_pair(None, false);
-    let responder = thread::spawn(move || {
-        let (ToSandbox::Collect { stream, .. }, _) =
-            frame::read::<ToSandbox>(&mut peer).unwrap().unwrap()
-        else {
-            panic!("expected Collect");
-        };
-        for (mut msg, body) in frames {
-            msg["stream"] = json!(stream);
-            if frame::write(&mut peer, &msg, &body).is_err() {
-                break;
-            }
-        }
-        // Hold peer open until the gateway finishes or aborts the session.
-        let _ = frame::read::<ToSandbox>(&mut peer);
-    });
-    let path = AbsolutePath::try_from("/pumpkin/out".to_owned()).unwrap();
-    let result = session.collect(&path, &dest, limits, hung());
-    drop(session);
-    responder.join().unwrap();
-    let files = if dest.exists() {
-        test_support::files(&dest)
-    } else {
-        Vec::new()
-    };
-    (result, files)
-}
-
 #[test]
-fn trees_and_protocol() {
-    let limits = Limits {
-        bytes: 8,
-        entries: 3,
-    };
-    let dir_e = |p: &str| {
-        (
-            json!({ "type": "entry", "entry": { "kind": "dir", "path": p, "mode": "0755" } }),
-            vec![],
-        )
-    };
-    let file_e = |p: &str, sz: u64| {
-        (
-            json!({ "type": "entry", "entry": { "kind": "file", "path": p, "size": sz, "mode": "0644" } }),
-            vec![],
-        )
-    };
-    let data_f = |b: &[u8]| (json!({ "type": "data" }), b.to_vec());
-    let end_f = || (json!({ "type": "end" }), vec![]);
-
-    // Happy-path tree collect.
-    let (res, files) = collect_case(
-        vec![dir_e("a"), file_e("a/b", 2), data_f(b"hi"), end_f()],
-        limits,
-    );
-    assert!(res.is_ok());
-    assert_eq!(files, vec!["a/b"]);
-
-    // Security & malformed-tree rejections abort the session.
-    let bad_trees = vec![
-        vec![file_e("../escape", 1), data_f(b"x"), end_f()],
-        vec![file_e("/etc/x", 0)],
-        vec![(
-            json!({ "type": "entry", "entry": { "kind": "link", "path": "a" } }),
-            vec![],
-        )],
-        vec![(
-            json!({ "type": "entry", "entry": { "kind": "file", "path": "f", "size": 0, "mode": "04755" } }),
-            vec![],
-        )],
-        vec![dir_e("a/b")],
-        vec![file_e("a", 0), dir_e("a/b")],
-        vec![data_f(b"x")],
-        vec![file_e("f", 1), data_f(b"too long")],
-        vec![file_e("f", 1), data_f(b""), data_f(b"x"), end_f()],
-        vec![file_e("f", 2), end_f()],
-        vec![dir_e("a"), (json!({ "type": "done" }), vec![])],
-    ];
-    for frames in bad_trees {
-        let (res, _) = collect_case(frames, limits);
-        assert_eq!(res.unwrap_err().kind(), ErrorKind::ConnectionAborted);
-    }
-
-    // Byte & entry limits return FileTooLarge without killing the session.
-    let (res, _) = collect_case(vec![file_e("big", 9)], limits);
-    assert_eq!(res.unwrap_err().kind(), ErrorKind::FileTooLarge);
-    let (res, _) = collect_case(vec![dir_e("a"), dir_e("b"), dir_e("c"), dir_e("d")], limits);
-    assert_eq!(res.unwrap_err().kind(), ErrorKind::FileTooLarge);
-
-    // Out-of-turn frame and unknown stream ID abort the session.
-    for bad in [
-        json!({ "type": "end", "stream": 1 }),
-        json!({ "type": "done", "stream": 99 }),
-        json!({ "type": "done", "stream": 0 }),
-    ] {
-        let (mut session, rx, mut peer) = open_pair(None, false);
-        let t = thread::spawn(move || {
-            let _ = frame::read::<ToSandbox>(&mut peer);
-            let _ = frame::write(&mut peer, &bad, &[]);
-        });
+fn a_killed_command_and_its_acknowledgement_can_finish_in_either_order() {
+    for exit_first in [true, false] {
+        let mut channel = launching(Channel::new(0));
+        assert!(channel.kill().is_err());
+        assert!(matches!(
+            receive(&mut channel, &FromSandbox::Done { stream: 1 }, &[]),
+            Some(Notice::Done)
+        ));
+        let kill = channel.kill().unwrap();
         assert_eq!(
-            session.freeze(hung()).unwrap_err().kind(),
-            ErrorKind::ConnectionAborted
-        );
-        let _ = wait_ended(&rx);
-        drop(session);
-        t.join().unwrap();
-    }
-}
-
-#[test]
-fn ops() {
-    let limit = OpPayloadLimit::try_from(4).unwrap();
-    let call = |op: u32, size: u64| json!({ "type": "op", "op": op, "call": { "kind": "call", "grant": "train", "arguments": {} }, "size": size });
-
-    // Over-limit payload is refused after draining, then a valid op and a too-long reply recover.
-    let (mut session, rx, mut peer) = open_pair(Some(limit), false);
-    frame::write(&mut peer, &call(1, 5), &[]).unwrap();
-    frame::write(&mut peer, &json!({ "type": "op_data", "op": 1 }), b"abcde").unwrap();
-    let Arrival::Refused(refused) = next_arrival(&rx) else {
-        panic!("expected Refused");
-    };
-    session.refuse(refused, hung()).unwrap();
-    let (ToSandbox::OpReply { op: 1, .. }, _) = frame::read(&mut peer).unwrap().unwrap() else {
-        panic!("expected op 1 reply");
-    };
-
-    frame::write(&mut peer, &call(2, 4), &[]).unwrap();
-    frame::write(&mut peer, &json!({ "type": "op_data", "op": 2 }), b"abcd").unwrap();
-    let Arrival::Op(incoming) = next_arrival(&rx) else {
-        panic!("expected Op");
-    };
-    let huge = "x".repeat(schema::frame::MAX_MESSAGE_BYTES + 1);
-    assert_eq!(
-        session
-            .reply(incoming, OpReply::refused(huge), hung())
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidInput
-    );
-    // Gateway automatically sent a short refusal and kept the session alive.
-    let (ToSandbox::OpReply { op: 2, .. }, _) = frame::read(&mut peer).unwrap().unwrap() else {
-        panic!("expected op 2 refusal");
-    };
-    drop(peer);
-    let _ = wait_ended(&rx);
-    drop(session);
-
-    // Protocol-breaking op sequences abort the session (including passive ops=None).
-    let bad_ops: Vec<(Option<OpPayloadLimit>, Vec<RawFrame>)> = vec![
-        (None, vec![(call(1, 0), vec![])]),
-        (
-            Some(limit),
-            vec![(json!({ "type": "op_data", "op": 1 }), b"x".to_vec())],
-        ),
-        (
-            Some(limit),
-            vec![(call(1, MAX_OP_PAYLOAD_BYTES + 1), vec![])],
-        ),
-        (
-            Some(limit),
-            vec![(
-                json!({ "type": "op", "op": 1, "call": { "kind": "status", "job": 1 }, "size": 2 }),
-                vec![],
-            )],
-        ),
-        (
-            Some(limit),
-            vec![
-                (call(1, 2), vec![]),
-                (json!({ "type": "op_data", "op": 1 }), b"abc".to_vec()),
-            ],
-        ),
-        (
-            Some(limit),
-            vec![(call(1, 0), vec![]), (call(2, 0), vec![])],
-        ),
-    ];
-    for (opt, frames) in bad_ops {
-        assert_protocol_abort(opt, false, frames);
-    }
-}
-
-fn assert_protocol_abort(ops: Option<OpPayloadLimit>, models: bool, frames: Vec<RawFrame>) {
-    let (session, rx, mut peer) = open_pair(ops, models);
-    for (msg, body) in frames {
-        if frame::write(&mut peer, &msg, &body).is_err() {
-            break;
-        }
-    }
-    assert!(wait_ended(&rx).contains("broke the protocol"));
-    drop(session);
-}
-
-#[test]
-fn model_requests() {
-    let req = |id: u32, size: u64| json!({ "type": "model_request", "request": id, "method": "POST", "path": "/", "headers": [["content-type", "application/json"]], "size": size });
-
-    // Full flight of 7 released allows an 8th request.
-    let (session, rx, mut peer) = open_pair(None, true);
-    for id in 0..u32::try_from(MAX_MODEL_REQUESTS_IN_FLIGHT).unwrap() {
-        frame::write(&mut peer, &req(id, 2), &[]).unwrap();
-        frame::write(
-            &mut peer,
-            &json!({ "type": "model_data", "request": id }),
-            b"{}",
-        )
-        .unwrap();
-    }
-    let mut responses = Vec::new();
-    for _ in 0..MAX_MODEL_REQUESTS_IN_FLIGHT {
-        let Arrival::ModelRequest(incoming) = next_arrival(&rx) else {
-            panic!("expected ModelRequest");
-        };
-        assert_eq!(incoming.request.body, b"{}");
-        let mut resp = incoming.respond(200, vec![], (&Machine, hung())).unwrap();
-        resp.send(b"ok").unwrap();
-        responses.push(resp);
-    }
-    for resp in responses {
-        resp.end().unwrap();
-    }
-    frame::write(&mut peer, &req(99, 0), &[]).unwrap();
-    let Arrival::ModelRequest(extra) = next_arrival(&rx) else {
-        panic!("expected 8th ModelRequest");
-    };
-    extra
-        .respond(200, vec![], (&Machine, hung()))
-        .unwrap()
-        .cut()
-        .unwrap();
-    drop(peer);
-    let _ = wait_ended(&rx);
-    drop(session);
-
-    let (session, rx, mut peer) = open_pair(None, true);
-    frame::write(&mut peer, &req(1, 0), &[]).unwrap();
-    let Arrival::ModelRequest(incoming) = next_arrival(&rx) else {
-        panic!("expected ModelRequest");
-    };
-    assert_eq!(
-        incoming
-            .respond(200, vec![], (&Machine, Duration::ZERO))
-            .unwrap_err()
-            .kind(),
-        ErrorKind::TimedOut
-    );
-    drop(session);
-}
-
-#[test]
-fn model_rejections() {
-    let req = |id: u32, size: u64| json!({ "type": "model_request", "request": id, "method": "POST", "path": "/", "headers": [["content-type", "application/json"]], "size": size });
-    let over_flight: Vec<RawFrame> = (0..=u32::try_from(MAX_MODEL_REQUESTS_IN_FLIGHT).unwrap())
-        .map(|id| (req(id, 0), vec![]))
-        .collect();
-    let mut bad_header = req(1, 0);
-    bad_header["headers"] = json!([["X-Upper", "v"]]);
-    for (models, frames) in [
-        (false, vec![(req(1, 0), vec![])]),
-        (true, vec![(req(1, 1), vec![]), (req(1, 1), vec![])]),
-        (
-            true,
-            vec![(json!({ "type": "model_data", "request": 1 }), b"x".to_vec())],
-        ),
-        (true, vec![(bad_header, vec![])]),
-        (true, vec![(req(1, MAX_MODEL_REQUEST_BYTES + 1), vec![])]),
-        (
-            true,
-            vec![
-                (req(1, 2), vec![]),
-                (
-                    json!({ "type": "model_data", "request": 1 }),
-                    b"abc".to_vec(),
-                ),
-            ],
-        ),
-        (true, over_flight),
-    ] {
-        assert_protocol_abort(None, models, frames);
-    }
-}
-
-#[derive(Clone, Debug)]
-struct FakeClock {
-    now: Arc<AtomicU64>,
-    step: Duration,
-    look: Option<Duration>,
-}
-
-impl FakeClock {
-    fn new(look: Option<Duration>) -> Self {
-        Self {
-            now: Arc::new(AtomicU64::new(0)),
-            step: Duration::ZERO,
-            look,
-        }
-    }
-
-    fn stepping(step: Duration, look: Option<Duration>) -> Self {
-        Self {
-            now: Arc::new(AtomicU64::new(0)),
-            step,
-            look,
-        }
-    }
-
-    fn advance(&self, delta: Duration) {
-        self.now
-            .fetch_add(u64::try_from(delta.as_nanos()).unwrap(), Ordering::Release);
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        let nanos = if self.step.is_zero() {
-            self.now.load(Ordering::Acquire)
-        } else {
-            self.now.fetch_add(
-                u64::try_from(self.step.as_nanos()).unwrap(),
-                Ordering::AcqRel,
+            frame::read::<ToSandbox>(&mut kill.as_slice())
+                .unwrap()
+                .unwrap(),
+            (
+                ToSandbox::Kill {
+                    stream: 2,
+                    command: 1
+                },
+                vec![]
             )
-        };
-        Duration::from_nanos(nanos)
+        );
+        for exit in [exit_first, !exit_first] {
+            assert!(channel.start(launch(), None).is_err());
+            let reply = if exit {
+                FromSandbox::Exited {
+                    stream: 1,
+                    status: ExitStatus::Signal(9),
+                }
+            } else {
+                FromSandbox::Done { stream: 2 }
+            };
+            assert!(matches!(
+                (exit, receive(&mut channel, &reply, &[])),
+                (true, Some(Notice::Exited(ExitStatus::Signal(9)))) | (false, Some(Notice::Done))
+            ));
+        }
+        assert!(channel.kill().is_err());
+        channel.start(launch(), None).unwrap();
     }
-
-    fn realtime(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH + self.now()
-    }
-
-    fn look(&self) -> Option<Duration> {
-        self.look
-    }
-}
-
-fn open_with_clock(
-    clock: &FakeClock,
-    ops: Option<OpPayloadLimit>,
-) -> (Session<FakeClock>, Receiver<Arrival>, UnixStream) {
-    let (carried, mut peer) = carried_pair();
-    let (tx, rx) = mpsc::channel();
-    frame::write(&mut peer, &Hello { gpus: None }, &[]).unwrap();
-    let session = Session::open(
-        carried,
-        (clock, Duration::from_secs(60)),
-        ops,
-        false,
-        tx,
-        |a| a,
-        || false,
-    )
-    .unwrap();
-    assert_eq!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Accepted
-    );
-    (session, rx, peer)
 }
 
 #[test]
-fn hello_and_write_deadlines() {
-    // `read_hello` bounds each poll by `left`, not `look.min(POLL)`, when `left` is shorter.
-    let (carried, _peer) = carried_pair();
-    let (tx, _rx) = mpsc::channel();
-    let stepping = FakeClock::stepping(Duration::from_micros(10), Some(HUNG));
-    let started = Instant::now();
-    let err = Session::open(
-        carried,
-        (&stepping, Duration::from_micros(200)),
-        None,
-        false,
-        tx,
-        |a| a,
-        || false,
-    )
-    .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::TimedOut);
-    assert!(started.elapsed() < Duration::from_millis(100));
-
-    // Stalled large `put` times out in non-mutating `Until::write` and ends the session.
-    let (mut session, rx, _peer) = open_pair(None, false);
-    let payload = vec![b'x'; 4 << 20];
-    let dir = AbsolutePath::try_from("/in".to_owned()).unwrap();
-    let file = RelativePath::try_from("big".to_owned()).unwrap();
-    let err = session
-        .put(
-            &dir,
-            [Put::File(file, file_mode(), &payload)],
-            Machine.now() + Duration::from_millis(30),
-        )
-        .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::TimedOut);
-    assert!(err.to_string().contains("didn't take what was sent"));
-    assert!(wait_ended(&rx).contains("didn't take what was sent"));
-    assert_eq!(
-        session.freeze(hung()).unwrap_err().kind(),
-        ErrorKind::ConnectionAborted
-    );
-    drop(session);
-}
-
-#[test]
-fn deadlines() {
-    // `freeze` expires promptly once `FakeClock` advances to its deadline.
-    let clock = FakeClock::new(Some(Duration::from_millis(5)));
-    let (mut session, rx, mut peer) = open_with_clock(&clock, None);
-    let peer_clock = clock.clone();
-    let responder = thread::spawn(move || {
-        let (ToSandbox::Freeze { .. }, _) = frame::read::<ToSandbox>(&mut peer).unwrap().unwrap()
-        else {
-            panic!("expected Freeze");
-        };
-        peer_clock.advance(Duration::from_secs(30));
-        let _ = frame::read::<ToSandbox>(&mut peer);
-    });
-    let err = session.freeze(Duration::from_secs(30)).unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::TimedOut);
-    assert!(wait_ended(&rx).contains("didn't answer"));
-    assert_eq!(
-        session.freeze(Duration::from_secs(60)).unwrap_err().kind(),
-        ErrorKind::ConnectionAborted
-    );
-    drop(session);
-    responder.join().unwrap();
-
-    // Op reply past its `FakeClock` deadline fails without sending a frame.
-    let clock = FakeClock::new(Some(Duration::from_millis(5)));
-    let (mut session, rx, mut peer) = open_with_clock(&clock, Some(OpPayloadLimit::NONE));
-    frame::write(
-        &mut peer,
-        &json!({ "type": "op", "op": 1, "call": { "kind": "call", "grant": "train", "arguments": {} }, "size": 0 }),
+fn a_call_cannot_open_during_setup_even_if_its_body_will_arrive_later() {
+    let call = OpCall::Call {
+        grant: Name::from_static("submit"),
+        arguments: BTreeMap::new(),
+    };
+    let request = frame::encode(
+        &FromSandbox::Op {
+            op: 0,
+            call,
+            size: 1,
+        },
         &[],
     )
     .unwrap();
-    let Arrival::Op(incoming) = next_arrival(&rx) else {
-        panic!("expected Op");
+    let mut channel = greeted(Channel::new(0));
+    assert!(channel.receive(&mut request.as_slice()).is_err());
+}
+
+#[test]
+fn an_oversized_status_reports_why_the_wire_answer_is_a_refusal() {
+    let mut channel = launching(Channel::new(0));
+    let op = FromSandbox::Op {
+        op: 9,
+        call: OpCall::Status { job: 4 },
+        size: 0,
     };
-    clock.advance(Duration::from_secs(10));
-    let err = session
-        .reply(
-            incoming,
-            OpReply::refused("late".to_owned()),
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::TimedOut);
+    let request = frame::encode(&op, &[]).unwrap();
+    let Some(Notice::Op(Complete::Op(incoming))) =
+        channel.receive(&mut request.as_slice()).unwrap()
+    else {
+        panic!("expected a status request before the start confirmation");
+    };
+    let one_over = frame::MAX_BODY_BYTES - r#"{"text":""}"#.len() + 1;
+    let reply = OpReply::Status(StatusReply {
+        job: 4,
+        state: JobState::Completed {
+            returned: [("text".into(), json!("x".repeat(one_over)))]
+                .into_iter()
+                .collect(),
+            model_requests_over_budget: None,
+        },
+        remaining: Remaining {
+            calls: None,
+            seconds: None,
+        },
+    });
+    let answer = channel.reply(incoming, reply).unwrap();
+    let error = answer.too_long.unwrap();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    let (wire, _) = frame::read::<ToSandbox>(&mut answer.frame.as_slice())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        wire,
+        ToSandbox::OpReply {
+            op: 9,
+            reply: OpReply::refused(format!("the reply was too long to send: {error}"))
+        }
+    );
+    channel.reply_sent();
     assert!(matches!(
-        frame::read::<ToSandbox>(&mut peer),
-        Ok(None) | Err(_)
+        channel.receive(&mut request.as_slice()),
+        Ok(Some(Notice::Op(_)))
     ));
-    drop(session);
+}
+
+#[test]
+fn an_op_stays_in_flight_until_its_reply_is_written() {
+    let op = FromSandbox::Op {
+        op: 7,
+        call: OpCall::Ops,
+        size: 0,
+    };
+    let request = frame::encode(&op, &[]).unwrap();
+    for sent in [false, true] {
+        let mut channel = launching(Channel::new(0));
+        let Some(Notice::Op(Complete::Op(incoming))) = channel.receive(&mut &request[..]).unwrap()
+        else {
+            panic!("expected an op");
+        };
+        let reply = OpReply::refused("unavailable".to_owned());
+        let answer = channel.reply(incoming, reply).unwrap();
+        assert!(answer.too_long.is_none());
+        let encoded = answer.frame;
+        if sent {
+            assert!(matches!(
+                frame::read(&mut &encoded[..]),
+                Ok(Some((ToSandbox::OpReply { op: 7, .. }, _)))
+            ));
+            channel.reply_sent();
+        }
+        let next = channel.receive(&mut &request[..]);
+        if sent {
+            assert!(matches!(next, Ok(Some(Notice::Op(Complete::Op(_))))));
+        } else {
+            assert!(next.is_err());
+        }
+    }
+}
+
+fn model_request(request: u32, size: u64) -> FromSandbox {
+    FromSandbox::ModelRequest {
+        request,
+        method: "POST".into(),
+        path: "/responses".into(),
+        headers: vec![("content-type".into(), "application/json".into())],
+        size,
+    }
+}
+
+fn receive(channel: &mut Channel, message: &FromSandbox, body: &[u8]) -> Option<Notice> {
+    let frame = frame::encode(message, body).unwrap();
+    channel.receive(&mut frame.as_slice()).unwrap()
+}
+
+#[test]
+fn model_requests_interleave_with_ops_during_launch() {
+    let mut channel = launching(Channel::with_models(0));
+    let data = FromSandbox::ModelData { request: 7 };
+    assert!(receive(&mut channel, &model_request(7, 2), &[]).is_none());
+    assert!(receive(&mut channel, &data, b"{").is_none());
+    assert!(receive(&mut channel, &model_request(8, 3), &[]).is_none());
+    assert!(receive(&mut channel, &data, &[]).is_none());
+    assert!(channel.model_response(7, 200, vec![]).is_err());
+    assert!(channel.model_end(7, true).is_err());
+    let op = FromSandbox::Op {
+        op: 7,
+        call: OpCall::Ops,
+        size: 0,
+    };
+    assert!(matches!(
+        receive(&mut channel, &op, &[]),
+        Some(Notice::Op(_))
+    ));
+    let Some(Notice::Model { number: 8, request }) =
+        receive(&mut channel, &FromSandbox::ModelData { request: 8 }, b"abc")
+    else {
+        panic!("expected the second request to finish first");
+    };
+    assert_eq!(request.body, b"abc");
+    let headers = vec![("retry-after".into(), "3".into())];
+    let wire = |frame: Vec<u8>| {
+        frame::read::<ToSandbox>(&mut frame.as_slice())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        wire(channel.model_response(8, 429, headers.clone()).unwrap()),
+        (
+            ToSandbox::ModelResponse {
+                request: 8,
+                status: 429,
+                headers
+            },
+            vec![]
+        )
+    );
+    assert!(matches!(
+        receive(&mut channel, &FromSandbox::Done { stream: 1 }, &[]),
+        Some(Notice::Done)
+    ));
+    let Some(Notice::Model { number: 7, request }) = receive(&mut channel, &data, b"}") else {
+        panic!("expected the whole request");
+    };
+    assert_eq!(
+        request,
+        gateway::ModelRequest {
+            method: "POST".into(),
+            path: "/responses".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: b"{}".to_vec(),
+        }
+    );
+    channel.model_response(7, 200, vec![]).unwrap();
+    assert_eq!(
+        wire(channel.model_data(8, b"retry").unwrap()),
+        (ToSandbox::ModelData { request: 8 }, b"retry".to_vec())
+    );
+    for (request, cut) in [(7, true), (8, false)] {
+        assert_eq!(
+            wire(channel.model_end(request, cut).unwrap()),
+            (ToSandbox::ModelEnd { request, cut }, vec![])
+        );
+        channel.model_end_sent(request).unwrap();
+    }
+}
+
+#[test]
+fn full_model_slots_still_leave_room_for_control() {
+    let mut channel = launching(Channel::with_models(0));
+    let limit = u32::try_from(schema::sandbox::MAX_MODEL_REQUESTS_IN_FLIGHT).unwrap();
+    for number in 0..limit {
+        assert!(receive(&mut channel, &model_request(number, 1), &[]).is_none());
+    }
+    let op = FromSandbox::Op {
+        op: 1,
+        call: OpCall::Ops,
+        size: 0,
+    };
+    assert!(matches!(
+        receive(&mut channel, &op, &[]),
+        Some(Notice::Op(_))
+    ));
+    let extra = frame::encode(&model_request(limit, 0), &[]).unwrap();
+    assert!(channel.receive(&mut extra.as_slice()).is_err());
+}
+
+#[test]
+fn model_numbers_stay_in_flight_until_the_end_is_written() {
+    for sent in [false, true] {
+        let mut channel = greeted(Channel::with_models(0));
+        let request = frame::encode(&model_request(4, 0), &[]).unwrap();
+        assert!(matches!(
+            channel.receive(&mut request.as_slice()),
+            Ok(Some(Notice::Model { number: 4, request })) if request.body.is_empty()
+        ));
+        assert!(channel.model_data(4, b"early").is_err());
+        assert!(channel.model_end(4, false).is_err());
+        assert!(channel.model_end_sent(4).is_err());
+        for status in [0, 199, 1000] {
+            assert!(channel.model_response(4, status, vec![]).is_err());
+        }
+        channel.model_response(4, 999, vec![]).unwrap();
+        assert!(channel.model_response(4, 200, vec![]).is_err());
+        assert!(
+            channel
+                .model_data(4, &vec![0; frame::MAX_BODY_BYTES + 1])
+                .is_err()
+        );
+        channel.model_end(4, false).unwrap();
+        assert!(channel.model_data(4, b"late").is_err());
+        assert!(channel.model_end(4, true).is_err());
+        if sent {
+            channel.model_end_sent(4).unwrap();
+            assert!(channel.model_end_sent(4).is_err());
+        }
+        let reused = channel.receive(&mut request.as_slice());
+        if sent {
+            assert!(matches!(reused, Ok(Some(Notice::Model { number: 4, .. }))));
+        } else {
+            assert!(reused.is_err());
+        }
+    }
+}
+
+#[test]
+fn oversized_response_headers_can_still_be_cut() {
+    let mut channel = greeted(Channel::with_models(0));
+    assert!(receive(&mut channel, &model_request(1, 0), &[]).is_some());
+    let headers = vec![("x-long".into(), "x".repeat(frame::MAX_MESSAGE_BYTES))];
+    assert_eq!(
+        channel.model_response(1, 200, headers).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert!(channel.model_data(1, b"orphan").is_err());
+    let end = channel.model_end(1, true).unwrap();
+    assert_eq!(
+        frame::read::<ToSandbox>(&mut end.as_slice())
+            .unwrap()
+            .unwrap(),
+        (
+            ToSandbox::ModelEnd {
+                request: 1,
+                cut: true
+            },
+            vec![]
+        )
+    );
+    channel.model_end_sent(1).unwrap();
 }

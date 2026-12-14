@@ -173,14 +173,15 @@ pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
         unreachable!("a fold that has taken nothing never starts over");
     };
     let LogFold {
-        dir,
+        dir: _,
+        ownership,
         roles,
         reading,
         unread,
         file: _,
         taken: _,
     } = fold;
-    readout(&dir, roles.as_ref(), reading, unread)
+    Ok(readout(&ownership, roles.as_ref(), reading, unread))
 }
 
 /// A run's log, as far as it was read, kept to be read on as the run appends to it.
@@ -193,6 +194,7 @@ pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
 /// self.epoch != log.meta.epoch`, a log's epoch here being its file's device and inode:
 /// <https://github.com/meta/sapling/blob/8a502b24d6777264898ad36acad97209e9ab1978/eden/scm/lib/indexedlog/src/log/fold.rs#L158-L216>.
 pub struct LogFold {
+    ownership: ownership::Follow,
     dir: PathBuf,
     roles: Option<Roles>,
     reading: Reading,
@@ -256,6 +258,7 @@ impl LogFold {
     pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
+            ownership: ownership::Follow::default(),
             roles: None,
             reading: Reading::default(),
             unread: Vec::new(),
@@ -327,11 +330,12 @@ impl LogFold {
             &mut self.unread,
             |taken, line| {
                 if let Some(line) = line {
-                    reading.take(&line, roles);
+                    reading.take(line, roles);
                 }
                 each(taken);
             },
         )?;
+        crate::record::claim::follow(&self.dir, &mut self.ownership)?;
         Ok(started_over)
     }
 
@@ -340,12 +344,10 @@ impl LogFold {
         self.taken.size
     }
 
-    /// What the lines taken say, as reading the whole log would, with what the record says now of
-    /// each sandbox that they name. Fails if a sandbox's `sandbox.json` can't be read, or isn't
-    /// JSON.
-    pub fn readout(&self) -> Result<Readout, ReadError> {
+    /// Report the latest verified state from both logs.
+    pub fn readout(&self) -> Readout {
         readout(
-            &self.dir,
+            &self.ownership,
             self.roles.as_ref(),
             self.reading.clone(),
             self.unread.clone(),

@@ -211,6 +211,8 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
 
     let mounts = build_mounts(sandboxd, resolv_conf, hosts_file, ops);
     let mut command = vec![SANDBOXD_PATH.to_owned(), gateway.to_string()];
+    // The containerd seccomp profile excludes io_uring.
+    command.push("--epoll".to_owned());
     if ops {
         command.push("--ops".to_owned());
     }

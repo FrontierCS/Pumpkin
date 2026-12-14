@@ -1,0 +1,417 @@
+//! The same create and delete operations run on a real service socket or
+//! a simulated connection. Only the host knows how to wait for each one.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+use placement::Placed;
+use provider::operation::{Action, Input, Pending, Source, Time};
+use provider::{Checkpoint, Create, Created, RunTag, SandboxId};
+use schema::sandbox::SocketDial;
+use schema::workflow::RoleId;
+use stdx::reactor::Interest;
+
+use super::cleanup::{Reply, Request};
+use super::{Ready, Which};
+use crate::record::claim::Claim;
+use crate::sandbox::{Plan, Plans};
+
+pub(super) struct Provision<'p> {
+    pub plans: Plans<'p>,
+    pub active: BTreeMap<u64, Job<'p>>,
+    pub waiting: BTreeMap<u64, Watch>,
+    pub failed: BTreeMap<u64, String>,
+    between: Duration,
+}
+
+pub(super) struct Live {
+    pub which: Which,
+    pub sandbox: SandboxId,
+}
+
+pub(super) struct Watch {
+    pub by: Duration,
+    due: Duration,
+    failed: Option<String>,
+}
+
+impl Watch {
+    pub(super) fn reason(self, error: &io::Error) -> String {
+        match self.failed {
+            Some(failed) if error.kind() == io::ErrorKind::TimedOut => {
+                format!("{error}; the last list of its provider failed: {failed}")
+            }
+            _ => error.to_string(),
+        }
+    }
+}
+
+pub(super) struct Start {
+    pub which: Which,
+    pub began: Duration,
+    pub by: Duration,
+    pub claim: Option<Claim>,
+    recorded: Result<(), String>,
+}
+
+impl Start {
+    pub(super) fn new(which: Which, began: Duration, by: Duration) -> Self {
+        Self {
+            which,
+            began,
+            by,
+            claim: None,
+            recorded: Ok(()),
+        }
+    }
+
+    pub(super) fn checkpoint(
+        &mut self,
+        at: Checkpoint<'_>,
+        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if matches!(at, Checkpoint::Allocated(_)) {
+            if self.claim.is_some() {
+                return Err("duplicate provider creation claim".into());
+            }
+            // After dispatch an error must not skip the provider's shutdown timer.
+            self.recorded = write(self.which, &mut self.claim, at);
+            return Ok(());
+        }
+        write(self.which, &mut self.claim, at)
+    }
+
+    pub(super) fn finish<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        crate::failed_also(result, std::mem::replace(&mut self.recorded, Ok(())))
+    }
+}
+
+pub(super) struct Job<'p> {
+    pub wait: Option<(Interest, Duration)>,
+    pub cancelled: bool,
+    work: Work<'p>,
+}
+
+enum Work<'p> {
+    Create(Pending<'p, Created>, Start),
+    Console(Pending<'p, provider::Console>),
+    Inspect(Pending<'p, bool>),
+    Inventory(Pending<'p, Vec<SandboxId>>),
+    Locate(Pending<'p, SandboxId>),
+    Confirm(Pending<'p, ()>),
+    Reclaim(Pending<'p, ()>),
+    Delete(Pending<'p, ()>, Which, SandboxId),
+}
+
+pub(super) enum ResultOf {
+    Create(Result<Created, String>),
+    Ended(Result<bool, String>),
+    Console(Result<provider::Console, String>),
+    Cleanup(Reply),
+    Delete(Which, SandboxId, Result<(), String>),
+}
+
+impl<'p> Provision<'p> {
+    pub(super) fn new(plans: Plans<'p>, placed: &Placed) -> Self {
+        let between = placed
+            .workflow()
+            .roles()
+            .fold(Duration::from_secs(15), |interval, (role, _)| {
+                interval.min(placed.startup(role) / 40)
+            });
+        Self {
+            plans,
+            active: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            between,
+        }
+    }
+
+    pub(super) fn watch(&mut self, id: u64, by: Duration, now: Duration) {
+        super::register(
+            &mut self.waiting,
+            id,
+            Watch {
+                by,
+                due: now.saturating_add(self.between),
+                failed: None,
+            },
+        );
+    }
+
+    pub(super) fn next_look(&self, eligible: impl Fn(u64) -> bool) -> Option<(u64, Duration)> {
+        self.waiting
+            .iter()
+            .filter(|(id, _)| !self.active.contains_key(id) && eligible(**id))
+            .map(|(&id, watch)| (id, watch.due))
+            .min_by_key(|(_, due)| *due)
+    }
+
+    // Admission or cancellation can win while the provider is checking.
+    pub(super) fn looked(
+        &mut self,
+        id: u64,
+        now: Duration,
+        ended: Result<bool, String>,
+    ) -> Option<String> {
+        let watch = self.waiting.get_mut(&id)?;
+        if now >= watch.by {
+            return None;
+        }
+        if matches!(ended, Ok(true)) {
+            self.waiting.remove(&id);
+            return Some("it ended before it met the gateway: expected its `sandboxd` to run until it connects".into());
+        }
+        watch.failed = ended.err();
+        watch.due = now.saturating_add(self.between);
+        None
+    }
+
+    pub(super) fn stopped(&mut self, id: u64, now: Duration) -> Option<String> {
+        let watch = self.waiting.remove(&id)?;
+        Some(if now >= watch.by {
+            watch.reason(&io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the sandbox did not connect by its startup deadline",
+            ))
+        } else {
+            "the sandbox was stopped during admission".into()
+        })
+    }
+
+    pub(super) fn release(&mut self, id: u64, live: &Live, reason: String) -> Option<Ready> {
+        let failed = matches!(live.which, Which::Agent(_) | Which::Shared(_)).then(|| {
+            Ready::ReleaseFailedStart(id, format!("sandbox {}: {reason}", live.sandbox.as_str()))
+        });
+        self.failed.insert(id, reason);
+        failed
+    }
+
+    pub(super) fn reported(
+        &mut self,
+        id: u64,
+        sandbox: &SandboxId,
+        console: Result<provider::Console, String>,
+    ) -> Result<(), String> {
+        let reason = self
+            .failed
+            .get_mut(&id)
+            .ok_or("unexpected startup console")?;
+        *reason = crate::sandbox::startup_error(sandbox, reason, console);
+        Ok(())
+    }
+
+    pub(super) fn removed(&mut self, id: u64, result: Result<(), String>) -> Result<Ready, String> {
+        let Some(reason) = self.failed.remove(&id) else {
+            return Ok(Ready::Deleted(id, result));
+        };
+        result.map_err(|error| format!("{reason}; {error}"))?;
+        Ok(Ready::StartFailed(id, reason))
+    }
+
+    pub(super) fn create(
+        &mut self,
+        id: u64,
+        which: Which,
+        request: &Create,
+        dial: impl FnOnce() -> SocketDial,
+        time: Time,
+    ) -> Result<(), String> {
+        let began = time.now;
+        let by = time.by;
+        let pending = match &self.plans[&which.role()] {
+            Plan::Local(plan) => plan.create(request, dial(), time)?,
+            Plan::Remote(plan) => plan.launch(which, request, time)?,
+        };
+        self.insert(id, Work::Create(pending, Start::new(which, began, by)))
+    }
+
+    pub(super) fn cleanup(
+        &mut self,
+        id: u64,
+        role: RoleId,
+        run: &RunTag,
+        now: Duration,
+        request: Request<'_>,
+    ) -> Result<(), String> {
+        let plan = self.plans[&role].operations();
+        let work = match request {
+            Request::List => Work::Inventory(plan.inventory(run, now)?),
+            Request::Locate(name) => Work::Locate(plan.locate(run, name)?),
+            Request::Confirm(claim) => {
+                let token = claim.operation().ok_or("missing claim evidence")?;
+                Work::Confirm(plan.confirm(run, &claim.id, token, now)?)
+            }
+            Request::Delete(id) => Work::Reclaim(plan.delete(run, id, now)?),
+        };
+        self.insert(id, work)
+    }
+
+    pub(super) fn console(
+        &mut self,
+        id: u64,
+        live: &Live,
+        run: &RunTag,
+        now: Duration,
+    ) -> Result<(), String> {
+        let pending =
+            self.plans[&live.which.role()]
+                .operations()
+                .console(run, &live.sandbox, now)?;
+        self.insert(id, Work::Console(pending))
+    }
+
+    pub(super) fn inspect(&mut self, id: u64, live: &Live, time: Time) -> Result<(), String> {
+        let now = time.now;
+        match self.plans[&live.which.role()]
+            .operations()
+            .ended(&live.sandbox, time)
+        {
+            Ok(pending) => self.insert(id, Work::Inspect(pending)),
+            Err(error) => {
+                self.looked(id, now, Err(error));
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn delete(
+        &mut self,
+        id: u64,
+        which: Which,
+        run: &RunTag,
+        sandbox: SandboxId,
+        began: Duration,
+    ) -> Result<(), String> {
+        let pending = self.plans[&which.role()]
+            .operations()
+            .delete(run, &sandbox, began)?;
+        self.insert(id, Work::Delete(pending, which, sandbox))
+    }
+
+    fn insert(&mut self, id: u64, work: Work<'p>) -> Result<(), String> {
+        let std::collections::btree_map::Entry::Vacant(slot) = self.active.entry(id) else {
+            return Err("the sandbox already has a pending provider operation".into());
+        };
+        slot.insert(Job {
+            work,
+            cancelled: false,
+            wait: None,
+        });
+        Ok(())
+    }
+}
+
+impl Job<'_> {
+    pub(super) fn source(&self) -> &Source {
+        match &self.work {
+            Work::Create(pending, _) => &pending.source,
+            Work::Console(pending) => &pending.source,
+            Work::Inspect(pending) => &pending.source,
+            Work::Inventory(pending) => &pending.source,
+            Work::Locate(pending) => &pending.source,
+            Work::Confirm(pending) | Work::Reclaim(pending) | Work::Delete(pending, ..) => {
+                &pending.source
+            }
+        }
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.cancelled = true;
+        if let Some((_, by)) = &mut self.wait {
+            *by = Duration::ZERO;
+        }
+    }
+
+    pub(super) fn inspecting(&self) -> bool {
+        matches!(self.work, Work::Inspect(_))
+    }
+
+    pub(super) fn creating(&self) -> bool {
+        matches!(self.work, Work::Create(..))
+    }
+
+    pub(super) fn start(&self) -> Option<&Start> {
+        if let Work::Create(_, start) = &self.work {
+            Some(start)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn into_start(self) -> Option<Start> {
+        if let Work::Create(_, start) = self.work {
+            Some(start)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn deleting(&self) -> bool {
+        matches!(
+            self.work,
+            Work::Delete(..)
+                | Work::Confirm(_)
+                | Work::Reclaim(_)
+                | Work::Inventory(_)
+                | Work::Locate(_)
+        )
+    }
+
+    pub(super) fn step(
+        &mut self,
+        now: Duration,
+        checkpoint: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
+    ) -> Option<ResultOf> {
+        self.wait = None;
+        let input = if self.cancelled {
+            Input::Cancel(now)
+        } else {
+            Input::Advance(now)
+        };
+        let step = match &mut self.work {
+            Work::Create(pending, start) => match pending.operation.step(input) {
+                Action::Checkpoint(at) => {
+                    let why = start.checkpoint(at, checkpoint).err()?;
+                    return Some(ResultOf::Create(Err(pending
+                        .operation
+                        .checkpoint_failed(why))));
+                }
+                action => action.map(|result| ResultOf::Create(start.finish(result))),
+            },
+            Work::Console(pending) => pending.operation.step(input).map(ResultOf::Console),
+            Work::Inspect(pending) => pending.operation.step(input).map(ResultOf::Ended),
+            Work::Inventory(pending) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Cleanup(Reply::Listed(r))),
+            Work::Locate(pending) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Cleanup(Reply::Located(r))),
+            Work::Confirm(pending) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Cleanup(Reply::Checked(r))),
+            Work::Reclaim(pending) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Cleanup(Reply::Deleted(r))),
+            Work::Delete(pending, which, id) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Delete(*which, id.clone(), r)),
+        };
+        match step {
+            Action::Done(result) => Some(result),
+            Action::Again => None,
+            Action::Wait(interest, by) => {
+                self.wait = Some((interest, by));
+                None
+            }
+            Action::Checkpoint(_) => unreachable!("only creation checkpoints ownership"),
+        }
+    }
+}

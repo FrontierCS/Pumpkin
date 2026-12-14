@@ -104,16 +104,11 @@ impl<'r> Budget<'r> {
     /// Adds what the tokens that `answer`, through an entry for `api`, reported cost to the
     /// budget of the entry, if it has one.
     pub(crate) fn add(&mut self, api: Api, answer: &Answer) {
-        let (Answer::Forwarded {
+        let Answer::Forwarded {
             model,
             usage: Some(usage),
             ..
-        }
-        | Answer::Cut {
-            model,
-            usage: Some(usage),
-            ..
-        }) = answer
+        } = answer
         else {
             return;
         };

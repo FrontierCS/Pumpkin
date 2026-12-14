@@ -1,0 +1,481 @@
+use std::path::Path;
+use std::time::Duration;
+
+use runtime::{Observation, SimulationFault, Stopped};
+use schema::ir::{Name, Role};
+use schema::workflow::Workflow;
+use serde::Serialize;
+
+use super::{Batch, Case, Checked, WorkEnd, Workload, registry, task};
+
+mod ec2;
+mod modal;
+
+fn role<'w>(workflow: &'w Workflow, name: &str) -> &'w Role {
+    workflow
+        .ir()
+        .roles
+        .iter()
+        .find(|role| role.name.as_str() == name)
+        .unwrap()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Fault {
+    Clean,
+    Registry(registry::Fault),
+    Pull,
+    LostLaunch,
+    LateLaunch,
+    LostDelete,
+    RejectIdentity,
+    MissingTunnel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Visibility {
+    Immediate,
+    DelayedLaunch,
+    DelayedDelete,
+    HiddenList,
+    MissOnce,
+    NextSweep,
+    ListedOnly,
+}
+
+#[derive(Default, Clone, Copy, Serialize)]
+struct Lookup {
+    lists: u64,
+    attempts: u64,
+    missed: u64,
+    last: Duration,
+}
+
+impl Lookup {
+    fn hide_list(&mut self, visibility: Visibility) -> bool {
+        self.lists += 1;
+        self.lists == 1
+            && matches!(
+                visibility,
+                Visibility::HiddenList | Visibility::MissOnce | Visibility::NextSweep
+            )
+    }
+
+    fn hide_name(&mut self, visibility: Visibility, now: Duration) -> bool {
+        assert!(self.lists > 0, "locate must follow the run listing");
+        assert!(now > self.last);
+        self.last = now;
+        self.attempts += 1;
+        let hidden = match visibility {
+            Visibility::MissOnce => self.attempts == 1,
+            Visibility::NextSweep | Visibility::ListedOnly => self.lists == 1,
+            _ => false,
+        };
+        self.missed += u64::from(hidden);
+        hidden
+    }
+
+    fn check(self, case: Cloud) {
+        if !case.lost_launch() {
+            return;
+        }
+        assert_eq!(
+            self.attempts - self.missed,
+            1,
+            "expected a positive launch lookup before deletion"
+        );
+        match case.visibility {
+            Visibility::NextSweep | Visibility::ListedOnly => {
+                assert!(self.lists > 1 && self.missed > 1);
+            }
+            Visibility::MissOnce => assert_eq!(self.missed, 1),
+            _ => assert_eq!(self.missed, 0),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Allocation {
+    name: Name,
+    role: Name,
+    id: String,
+}
+
+#[derive(Default, Serialize)]
+struct Stats {
+    launches: Vec<Allocation>,
+    deleted: u64,
+    live: u64,
+    commands: u64,
+    injected: bool,
+    lookup: Lookup,
+}
+
+impl Stats {
+    fn check_claims(&self, report: &runtime::Simulation, agents: usize) {
+        let dispatched = report.trace.iter().filter_map(|(_, event)| match event {
+            Observation::Dispatch(name) => Some(name),
+            _ => None,
+        });
+        assert!(dispatched.eq(self.launches.iter().map(|launch| &launch.name)));
+        // The peers assign IDs in dispatch order, which can differ from slot order.
+        let inventory = super::record::inventory(report);
+        for launch in &self.launches[..agents] {
+            let index = task::ROLES
+                .iter()
+                .position(|role| *role == launch.role.as_str())
+                .unwrap();
+            assert_eq!(launch.name.as_str(), format!("agent-{index}"));
+            let slot = format!("agents/{}", launch.role);
+            let receipt = &inventory.slots[&slot];
+            let (provider, id) = super::record::assigned(receipt);
+            assert_eq!(provider.as_str(), "sim");
+            assert_eq!(id, launch.id);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+enum Service {
+    Ec2,
+    Modal,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cloud {
+    service: Service,
+    fault: Fault,
+    visibility: Visibility,
+}
+
+impl Cloud {
+    pub(super) fn recovery(draw: u8) -> Option<Self> {
+        let service = match draw % 3 {
+            0 => return None,
+            1 => Service::Ec2,
+            _ => Service::Modal,
+        };
+        Some(Self {
+            service,
+            fault: Fault::Clean,
+            visibility: Visibility::Immediate,
+        })
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self.service {
+            Service::Ec2 => "Ec2",
+            Service::Modal => "Modal",
+        }
+    }
+
+    pub(super) fn draw(draw: u8, network: u8, work: Workload, simple: bool) -> Option<Self> {
+        use Fault::{Clean, LateLaunch, LostDelete, LostLaunch, MissingTunnel, RejectIdentity};
+        use Service::{Ec2, Modal};
+        use Visibility::{
+            DelayedDelete, DelayedLaunch, HiddenList, Immediate, MissOnce, NextSweep,
+        };
+
+        let first = simple && work.agents == 1;
+        let service = if draw & 1 == 0 { Ec2 } else { Modal };
+        let (service, fault, visibility) = match draw {
+            0..=7 if first => {
+                let fault = match network % 3 {
+                    0 => registry::Fault::Manifest,
+                    1 => registry::Fault::Config,
+                    _ => registry::Fault::Missing,
+                };
+                (service, Fault::Registry(fault), Immediate)
+            }
+            8..=11 if first && work.deadline > 10 => (Ec2, Fault::Pull, Immediate),
+            0..=47 => (service, Clean, Immediate),
+            48..=79 if work.deadline > 10 => (Ec2, Clean, DelayedLaunch),
+            80..=127 if first && work.deadline > 60 => {
+                let lost = if network & 4 == 0 {
+                    LateLaunch
+                } else {
+                    LostLaunch
+                };
+                let visibility = match network & 3 {
+                    0 => Immediate,
+                    1 => MissOnce,
+                    2 => HiddenList,
+                    _ if network & 64 != 0 => Visibility::ListedOnly,
+                    _ => NextSweep,
+                };
+                (service, lost, visibility)
+            }
+            128..=175 if simple => {
+                let visibility = match service {
+                    Ec2 if work.deadline > 10 && network < 64 => DelayedLaunch,
+                    Ec2 if work.deadline > 10 && network < 128 => DelayedDelete,
+                    _ => Immediate,
+                };
+                (service, LostDelete, visibility)
+            }
+            176..=223 if first => (service, RejectIdentity, Immediate),
+            224..=255 if first => (Modal, MissingTunnel, Immediate),
+            _ => return None,
+        };
+        Some(Self {
+            service,
+            fault,
+            visibility,
+        })
+    }
+
+    pub(super) fn offer(self) -> task::Offer {
+        let (classes, policy) = match self.service {
+            Service::Ec2 => (ec2::settings().classes(), ::ec2::POLICY),
+            Service::Modal => (modal::settings().classes(), ::modal::POLICY),
+        };
+        task::Offer {
+            classes,
+            policy,
+            capacity: None,
+        }
+    }
+
+    pub(super) fn registry_failure(self) -> bool {
+        matches!(self.fault, Fault::Registry(_))
+    }
+
+    pub(super) fn lost_launch(self) -> bool {
+        matches!(self.fault, Fault::LostLaunch | Fault::LateLaunch)
+    }
+
+    pub(super) fn companions(self) -> bool {
+        matches!(self.service, Service::Modal)
+    }
+
+    pub(super) fn run(
+        self,
+        case: &Case,
+        task: &task::Task,
+        bodies: &dyn runtime::Bodies,
+        batch: &mut Batch,
+    ) -> Checked {
+        let interrupted = match case.fault {
+            Some(SimulationFault::CrashAfterDispatch(count)) => count,
+            Some(
+                SimulationFault::CrashAfterCheckpoint | SimulationFault::CrashAfterTornAllocation,
+            ) => 1,
+            _ => 0,
+        };
+        let (report, stats) = match self.service {
+            Service::Ec2 => {
+                let aws = ec2::Aws::new(self, task);
+                (case.simulate(task, bodies, &aws), aws.check(interrupted))
+            }
+            Service::Modal => {
+                let modal = modal::Modal::new(self, task);
+                (case.simulate(task, bodies, &modal), modal.check())
+            }
+        };
+        let label = format!("{:?}({:?},{:?})", self.service, self.fault, self.visibility);
+        batch.record("cloud", (self.service, self.fault, self.visibility, &stats));
+        *batch.faults.entry(label).or_default() += 1;
+        *batch
+            .reached
+            .entry(format!("{:?}", self.service))
+            .or_default() += stats.commands;
+        if let Fault::Registry(fault) = self.fault {
+            assert!(stats.injected);
+            assert_eq!(stats.commands, 0);
+            assert!(stats.launches.is_empty());
+            assert!(
+                matches!(&report.outcome, Err(Stopped::Failed(why)) if why.contains(fault.expected())),
+                "{:?}",
+                report.outcome
+            );
+            assert!(report.trace.is_empty() && report.events.is_empty());
+            assert!(report.sandboxes.is_empty() && report.live.is_empty());
+            assert!(!report.files.contains_key(Path::new("log.jsonl")));
+            return Checked {
+                report,
+                failed: None,
+                injected: true,
+            };
+        }
+        self.check(&report, &stats, interrupted, case);
+        let failed = self.failed(&report, case, batch);
+        Checked {
+            report,
+            failed,
+            injected: stats.injected || self.visibility != Visibility::Immediate,
+        }
+    }
+
+    fn check_lookup(self, report: &runtime::Simulation, stats: &Stats, case: &Case) {
+        if let Some(SimulationFault::CrashAfterDispatch(count)) = case.fault {
+            let queued = report
+                .trace
+                .iter()
+                .filter(|(_, event)| matches!(event, Observation::Create { .. }))
+                .count();
+            assert_eq!(queued, case.workload.agents);
+            assert_eq!(stats.lookup.attempts, count as u64);
+            assert!(!report.trace.iter().any(|(_, event)| matches!(
+                event,
+                Observation::Checkpoint(_) | Observation::Accept(_)
+            )));
+        } else if case.fault == Some(SimulationFault::CrashAfterFailedRepair) {
+            assert_eq!(stats.lookup.attempts, 1);
+            let id = &stats.launches[0].id;
+            let pending = format!("sandbox {id} is still pending on sim");
+            assert!(matches!(&report.outcome, Err(Stopped::Failed(why)) if why.contains(&pending)));
+            assert_eq!(report.deleted, [0]);
+        } else if !self.lost_launch() {
+            assert_eq!(stats.lookup.attempts, 0, "unexpected launch lookup");
+        }
+        stats.lookup.check(self);
+    }
+
+    fn check(self, report: &runtime::Simulation, stats: &Stats, interrupted: usize, case: &Case) {
+        self.check_lookup(report, stats, case);
+        if !case.assigned() {
+            assert!(!report.trace.iter().any(|(_, event)| matches!(
+                event,
+                Observation::Accept(0)
+                    | Observation::Read(0, _)
+                    | Observation::Write(0, _)
+                    | Observation::Deleted(0)
+            )));
+        }
+        assert_eq!(stats.injected, self.fault != Fault::Clean);
+        assert_eq!(report.cleanup_error, None);
+        assert!(report.live.is_empty());
+        assert_eq!(stats.live, 0);
+        assert_eq!(stats.launches.len() as u64, stats.deleted);
+        let judge = case.fault != Some(SimulationFault::FailWithdrawalSync)
+            && self.fault != Fault::LostDelete
+            && !matches!(
+                self.visibility,
+                Visibility::NextSweep | Visibility::ListedOnly
+            )
+            && interrupted == 0
+            && !matches!(
+                case.fault,
+                Some(SimulationFault::CrashAfterReply | SimulationFault::CrashAfterFailedRepair)
+            );
+        let agents = match case.fault {
+            Some(SimulationFault::FailSpawn | SimulationFault::FailWithdrawalSync) => {
+                assert!(
+                    !super::record::inventory(report)
+                        .slots
+                        .contains_key("agents/solver")
+                );
+                if judge {
+                    assert_eq!(stats.launches[0].role.as_str(), "final_judge");
+                }
+                0
+            }
+            _ if interrupted != 0 => interrupted,
+            _ => case.workload.agents,
+        };
+        assert_eq!(
+            stats.launches.len(),
+            agents + case.runners + usize::from(judge)
+        );
+        stats.check_claims(report, agents);
+        assert_eq!(
+            report
+                .events
+                .iter()
+                .filter(|(_, event, _)| matches!(event, decision::Event::CallStarted { .. }))
+                .count(),
+            usize::from(judge)
+        );
+        let published = judge && case.fault != Some(SimulationFault::LoseLinkedVerdict);
+        assert_eq!(report.outcome.is_ok(), published, "{:?}", report.outcome);
+    }
+
+    fn failed(self, report: &runtime::Simulation, case: &Case, batch: &mut Batch) -> Option<usize> {
+        if matches!(
+            self.visibility,
+            Visibility::NextSweep | Visibility::ListedOnly
+        ) {
+            assert!(matches!(report.outcome, Err(Stopped::Failed(_))));
+            assert!(!report.trace.iter().any(|(_, event)| matches!(
+                event,
+                Observation::Create { id: 1, .. } | Observation::Published
+            )));
+            return None;
+        }
+        if case.fault == Some(SimulationFault::FailWithdrawalSync) {
+            assert!(
+                matches!(&report.outcome, Err(Stopped::Failed(why)) if why.contains("failed to sync the withdrawal"))
+            );
+            return None;
+        }
+        let failure = match self.fault {
+            Fault::Registry(_) => unreachable!("a rejected image stops setup before any launch"),
+            Fault::Pull => {
+                assert!(
+                    report
+                        .trace
+                        .iter()
+                        .any(|(_, item)| *item == Observation::Inspect(0))
+                );
+                let log = &report.files[Path::new("log.jsonl")];
+                assert!(
+                    std::str::from_utf8(log)
+                        .unwrap()
+                        .contains("image pull failed")
+                );
+                Some("ended before it met the gateway")
+            }
+            Fault::LateLaunch => Some("deadline"),
+            Fault::LostLaunch | Fault::RejectIdentity | Fault::MissingTunnel => {
+                Some(match (self.service, self.fault) {
+                    (Service::Ec2, Fault::RejectIdentity) => "identity document",
+                    (Service::Modal, Fault::RejectIdentity) => "registration grant",
+                    (_, Fault::MissingTunnel) => "tunnels",
+                    _ => "lost",
+                })
+            }
+            Fault::Clean if case.fault == Some(SimulationFault::FailSpawn) => Some("spawn"),
+            Fault::Clean if case.fault == Some(SimulationFault::FailAllocationWrite) => {
+                Some("recording the allocated sandbox failed")
+            }
+            Fault::LostDelete => {
+                assert!(
+                    matches!(&report.outcome, Err(Stopped::Failed(why)) if why.contains("lost"))
+                );
+                batch.cleanup_failed += 1;
+                None
+            }
+            Fault::Clean => None,
+        };
+        failure.map(|expected| {
+            self.check_failure(report, expected, case.assigned());
+            *batch.faulted_agents.entry(0).or_default() += 1;
+            0
+        })
+    }
+
+    fn check_failure(self, report: &runtime::Simulation, expected: &str, assigned: bool) {
+        let agent = &report.outcome.as_ref().unwrap().agents[0];
+        assert!(
+            matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains(expected)),
+            "{agent:?}"
+        );
+        let mut actions = report.trace.iter().filter_map(|(_, event)| match event {
+            Observation::Accept(0)
+            | Observation::Console(0)
+            | Observation::Delete(0)
+            | Observation::Deleted(0) => Some(event),
+            _ => None,
+        });
+        if assigned {
+            if matches!(self.fault, Fault::RejectIdentity | Fault::Pull)
+                || matches!(self.service, Service::Modal)
+            {
+                assert_eq!(actions.next(), Some(&Observation::Console(0)));
+                assert_eq!(actions.next(), Some(&Observation::Delete(0)));
+            }
+            assert_eq!(actions.next(), Some(&Observation::Deleted(0)));
+        }
+        assert_eq!(actions.next(), None);
+    }
+}

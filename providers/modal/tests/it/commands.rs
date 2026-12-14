@@ -1,0 +1,199 @@
+use std::num::{NonZeroU32, NonZeroU64};
+use std::path::Path;
+use std::time::Duration;
+
+use modal::{Commands, Settings};
+use provider::command::{Cause, Failure, Pending, Service, Step};
+use provider::operation::Time;
+use provider::{Create, ListenDials, Listened, Role, RunTag, SandboxId, UnixTime};
+use schema::ir::{Name, User};
+use schema::sandbox::{LISTEN_PORT, Listening, RegistrationGrant, SANDBOXD_GRANT};
+use schema::workflow::{MemoryBytes, Resources};
+use serde_json::{Value, json};
+
+const NOW: Duration = Duration::from_secs(20);
+const BY: Duration = Duration::from_secs(30);
+
+fn commands() -> Commands {
+    let settings: Settings = serde_json::from_value(json!({
+        "profile":"sample", "config":"/settings/modal.toml", "dials_from":"192.0.2.8",
+        "images":{"registry":"registry","repository":"pumpkin/roles"},
+        "classes":{"cpu":{"cpu_millis":1000,"memory_bytes":1_073_741_824,"startup_seconds":10}}
+    }))
+    .unwrap();
+    settings.commands(Path::new("/tools/helper.py"), Path::new("/cache"))
+}
+
+fn run() -> RunTag {
+    RunTag::try_from("run-1".to_owned()).unwrap()
+}
+
+fn start(commands: &Commands) -> Pending<'_, Result<Listened, String>> {
+    let time = Time {
+        machine: Duration::from_secs(9),
+        now: NOW,
+        by: BY + Duration::from_secs(1),
+        unix: UnixTime::after_epoch(Duration::from_secs(1000)),
+    };
+    let create = Create {
+        run: run(),
+        name: Name::from_static("agent-0"),
+        role: Role {
+            name: Name::from_static("agent"),
+            user: User {
+                uid: NonZeroU32::MIN,
+                gid: NonZeroU32::MIN,
+            },
+            resources: Resources {
+                cpu_millis: NonZeroU64::new(1000).unwrap(),
+                memory_bytes: MemoryBytes::try_from(NonZeroU64::new(1 << 30).unwrap()).unwrap(),
+            },
+            instances: NonZeroU32::MIN,
+            companions: 0,
+        },
+        instance: 0,
+        class: Name::from_static("cpu"),
+        image: format!("im-a@sha256:{}", "1".repeat(64)).into(),
+        sandboxd: format!("/bin/sandboxd@sha256:{}", "2".repeat(64)).into(),
+        assets: vec![],
+        ops: true,
+        model: false,
+        hard_end: time.unix.saturating_add(Duration::from_secs(120)),
+        by: time.unix.saturating_add(BY.checked_sub(NOW).unwrap()),
+    };
+    let dials = ListenDials {
+        main: Listening {
+            grant: RegistrationGrant::from([0xab; 16]),
+        },
+        companions: vec![],
+    };
+    commands.start(&create, dials, time).unwrap()
+}
+
+fn request<T>(job: &mut Pending<'_, T>, by: Duration) -> Value {
+    let Step::Run(command) = job.step(NOW, None) else {
+        panic!("expected a helper invocation")
+    };
+    assert_eq!(command.by, by);
+    assert_eq!(command.program, "uv");
+    assert_eq!(
+        command.arguments,
+        [
+            "run",
+            "--frozen",
+            "--quiet",
+            "--no-config",
+            "--script",
+            "/tools/helper.py"
+        ]
+    );
+    assert_eq!(command.retain_env, ["HOME", "PATH"]);
+    assert!(
+        command
+            .env
+            .contains(&("MODAL_PROFILE".into(), "sample".into()))
+    );
+    assert!(
+        command
+            .env
+            .contains(&("MODAL_CONFIG_PATH".into(), "/settings/modal.toml".into()))
+    );
+    serde_json::from_slice(&command.input.unwrap()).unwrap()
+}
+
+#[test]
+fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
+    let commands = commands();
+    for port in [443, 0, 65_536] {
+        let mut job = start(&commands);
+        let sent = request(&mut job, BY);
+        assert_eq!(sent["call"], "create");
+        assert_eq!(sent["run"], "run-1");
+        assert_eq!(sent["source"], "192.0.2.8/32");
+        assert_eq!(sent["ports"], json!([LISTEN_PORT]));
+        assert_eq!(sent["hard_end"], 1120);
+        assert_eq!(sent["env"][SANDBOXD_GRANT], "ab".repeat(16));
+        let reply = json!({"ok":{
+            "id":"sb-1", "tunnels":[{"host":"example.org","port":port}],
+            "phases":[{"name":"lookup","began_ns":9_010_000_000_u64,"took_ns":500}]
+        }});
+        let step = job.step(NOW, Some(Ok(serde_json::to_vec(&reply).unwrap())));
+        assert!(matches!(
+            step,
+            Step::Claim(provider::command::Allocation::Known(id)) if id.as_str() == "sb-1"
+        ));
+        let Step::Done(result) = job.step(NOW, None) else {
+            panic!("expected a completed create")
+        };
+        if port == 443 {
+            let made = result.unwrap();
+            assert_eq!(made.created.id.as_str(), "sb-1");
+            assert_eq!(u32::from(made.main.port()), port);
+            assert_eq!(made.created.phases[0].began, Duration::from_millis(10));
+            assert_eq!(made.created.phases[0].took, Duration::from_nanos(500));
+        } else {
+            assert!(result.unwrap_err().contains("sandbox sb-1"));
+        }
+    }
+}
+
+#[test]
+fn a_lost_create_reply_leaves_cleanup_to_the_run_tag() {
+    let commands = commands();
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    let timeout = Failure {
+        cause: Cause::TimedOut,
+        message: "the helper timed out".into(),
+    };
+    let Step::Done(Err(why)) = job.step(BY, Some(Err(timeout))) else {
+        panic!("expected an uncertain create")
+    };
+    assert!(why.contains("the helper timed out: expected Modal to answer by then"));
+    assert!(why.contains("the run's list finds"));
+    let mut list = commands.operations().list(&run());
+    assert_eq!(
+        request(&mut list, NOW + Duration::from_mins(2)),
+        json!({"call":"list","run":"run-1"})
+    );
+    let reply = br#"{"ok":[{"id":"sb-1","ended":false}]}"#.to_vec();
+    let Step::Done(Ok(listed)) = list.step(BY, Some(Ok(reply))) else {
+        panic!("expected listed sandboxes")
+    };
+    assert_eq!(listed[0].id.as_str(), "sb-1");
+    assert!(!listed[0].ended);
+}
+
+#[test]
+fn delete_and_console_are_scoped_to_the_run() {
+    let commands = commands();
+    let ids = ["gone", "sb-a", "sb-b"].map(|id| SandboxId::from(id.to_owned()));
+    let mut delete = commands.operations().delete(&run(), &ids);
+    assert_eq!(
+        request(&mut delete, NOW + Duration::from_mins(10)),
+        json!({"call":"delete","run":"run-1","ids":["sb-a","sb-b"]})
+    );
+    let reply = br#"{"ok":{"failed":{"sb-b":"not ours"}}}"#.to_vec();
+    let Step::Done(Err(failed)) = delete.step(BY, Some(Ok(reply))) else {
+        panic!("expected partial failure")
+    };
+    assert_eq!(failed.why(&ids[0]), None);
+    assert_eq!(failed.why(&ids[1]), None);
+    assert!(failed.why(&ids[2]).unwrap().contains("not ours"));
+    assert!(matches!(
+        commands
+            .operations()
+            .delete(&run(), &ids[..1])
+            .step(NOW, None),
+        Step::Done(Ok(()))
+    ));
+    let mut console = commands.operations().console(&run(), &ids[1]);
+    assert_eq!(
+        request(&mut console, NOW + Duration::from_mins(2)),
+        json!({"call":"console","run":"run-1","id":"sb-a"})
+    );
+    let reply = br#"{"error":"sandbox sb-a belongs to a different run."}"#.to_vec();
+    assert!(
+        matches!(console.step(BY, Some(Ok(reply))), Step::Done(Err(why)) if why.contains("belongs to a different run: fix what Modal reports"))
+    );
+}

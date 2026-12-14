@@ -1,0 +1,438 @@
+//! Run both Linux command adapters with concurrent launches. The child process
+//! reads its own recovery record before the provider can return an ID.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test helper fails the test that calls it"
+)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, io};
+
+use carrier::attested::Listener;
+use carrier::tunnel::Dialer;
+use provider::command::{
+    Allocation, Cause, Command, Job, Operations, Output, Pending, Service, Step,
+};
+use provider::operation::Time;
+use provider::{
+    Assets, CompanionImages, Console, Create, ImageRef, Listed, Meeting, Provider, PublishError,
+    Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Undeleted,
+};
+use runtime::{DriverUse, Durable, Host, ModelRoutes, Record, Recorded, Run, System, task};
+use schema::ir::{Image, Name};
+use schema::workflow::{Class, Offers, Workflow};
+use serde_json::{Value, json};
+use test_support::{TestDir, edge, unrouted};
+
+#[derive(Clone, Copy)]
+enum Attempt {
+    Assigned,
+    Lost,
+    MissingProgram,
+    Expired,
+    WriteFailure,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Hidden,
+    Visible,
+    FailWithdrawal,
+}
+
+const RUN: &str = "20261213-120000-00000001";
+
+struct Cloud {
+    ready: Ready,
+    record: PathBuf,
+    attempts: BTreeMap<Name, Attempt>,
+    scenario: Scenario,
+    deleted: RefCell<BTreeSet<String>>,
+    judge: Cell<bool>,
+    sync_failed: Cell<bool>,
+    expiring: Cell<bool>,
+    completed: RefCell<BTreeSet<Name>>,
+}
+
+impl Host for Cloud {
+    type Clock = <System as Host>::Clock;
+
+    fn start(&self) -> Self::Clock {
+        System.start()
+    }
+
+    fn sync(&self, file: &fs::File, durable: Durable) -> io::Result<()> {
+        let path = self.record.join(ownership::FILE);
+        if let Ok(meta) = fs::metadata(&path)
+            && file.metadata()?.ino() == meta.ino()
+        {
+            let snapshot = ownership::Snapshot::read(RUN, fs::File::open(&path)?)?;
+            if self.scenario == Scenario::FailWithdrawal
+                && self
+                    .expiring
+                    .replace(snapshot.slots.contains_key("agents/expired"))
+                && !self.expiring.get()
+            {
+                return Err(io::Error::other("failed to sync the withdrawal"));
+            }
+            if snapshot.slots.contains_key("agents/blocked") && !self.sync_failed.get() {
+                assert!(!self.sync_failed.replace(true));
+                return Err(io::Error::other("failed to sync the launch"));
+            }
+        }
+        System.sync(file, durable)
+    }
+}
+
+impl Provider for Cloud {
+    fn ready(&self) -> &Ready {
+        &self.ready
+    }
+
+    fn reserve(&self, _: &RunTag, _: &[Vec<Role>]) -> Result<Reservation, String> {
+        Ok(Reservation::new(()))
+    }
+
+    fn publish_image(&self, image: &Image, _: &dyn Fn() -> bool) -> Result<ImageRef, PublishError> {
+        Ok(image.as_str().to_owned().into())
+    }
+
+    fn publish_sandboxd(
+        &self,
+        _: &Path,
+        _: &dyn Fn() -> bool,
+    ) -> Result<SandboxdRef, PublishError> {
+        Ok("/bin/sandboxd".to_owned().into())
+    }
+
+    fn assets(&self) -> Option<&dyn Assets> {
+        None
+    }
+
+    fn meeting(&self) -> Meeting<'_> {
+        if self.scenario == Scenario::Visible {
+            Meeting::Listen {
+                service: self,
+                companions: self,
+            }
+        } else {
+            Meeting::Private(self)
+        }
+    }
+}
+
+impl CompanionImages for Cloud {
+    fn publish_companion_images(
+        &self,
+        _: &[Image],
+        _: &SandboxdRef,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<ImageRef>, PublishError> {
+        panic!("the test has no companions")
+    }
+}
+
+impl<D, C> Service<D, C> for Cloud {
+    fn operations(&self) -> &dyn Operations {
+        self
+    }
+
+    fn start(
+        &self,
+        create: &Create,
+        _: D,
+        time: Time,
+    ) -> Result<Pending<'_, Result<C, String>>, String> {
+        let role = &create.role.name;
+        if role == &Name::from_static("final_judge") {
+            assert!(!self.judge.replace(true));
+            assert_eq!(*self.deleted.borrow(), expected());
+            return Err("stop at judge startup".into());
+        }
+        let attempt = self.attempts[role];
+        let mut command = Command {
+            program: "/usr/bin/grep",
+            arguments: vec![
+                "--fixed-strings".into(),
+                "--max-count=1".into(),
+                format!("\"launch\":\"{}\"", create.name).into(),
+                self.record.join(ownership::FILE).into_os_string(),
+            ],
+            retain_env: &[],
+            env: vec![],
+            input: None,
+            by: time.by,
+        };
+        match attempt {
+            Attempt::MissingProgram => command.program = "/dev/null/not-a-program",
+            Attempt::Expired => command.by = Duration::ZERO,
+            Attempt::WriteFailure => {
+                command.program = "/usr/bin/touch";
+                command.arguments = vec![self.record.join("dispatched").into_os_string()];
+            }
+            Attempt::Assigned | Attempt::Lost => {}
+        }
+        Ok(Box::new(Launch {
+            command: Some(command),
+            name: create.name.clone(),
+            slot: format!("agents/{role}"),
+            completed: &self.completed,
+            attempt,
+        }))
+    }
+}
+
+struct Launch<'a> {
+    slot: String,
+    completed: &'a RefCell<BTreeSet<Name>>,
+    command: Option<Command>,
+    name: Name,
+    attempt: Attempt,
+}
+
+impl<C> Job<Result<C, String>> for Launch<'_> {
+    fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<C, String>> {
+        if let Some(command) = self.command.take() {
+            return Step::Run(command);
+        }
+        if output.is_some() {
+            assert!(self.completed.borrow_mut().insert(self.name.clone()));
+        }
+        match (self.attempt, output) {
+            (Attempt::Expired, Some(Err(error))) => assert!(matches!(error.cause, Cause::Expired)),
+            (Attempt::MissingProgram, Some(Err(error))) => {
+                assert!(matches!(error.cause, Cause::Unstarted));
+            }
+            (kind @ (Attempt::Assigned | Attempt::Lost), Some(Ok(bytes))) => {
+                let row: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(row[1]["slot"], self.slot);
+                assert_eq!(row[1]["receipt"], intent(&self.name));
+                if matches!(kind, Attempt::Assigned) {
+                    return Step::Claim(Allocation::Known(format!("id-{}", self.name).into()));
+                }
+            }
+            (Attempt::Assigned, None) => {}
+            _ => panic!("unexpected command outcome"),
+        }
+        Step::Done(Err("startup failed".into()))
+    }
+}
+
+fn intent(name: &Name) -> Value {
+    json!({"state":"launch","provider":"cloud","launch":name})
+}
+
+fn expected() -> BTreeSet<String> {
+    BTreeSet::from([
+        "id-agent-0".into(),
+        "id-agent-1".into(),
+        "id-agent-2".into(),
+    ])
+}
+
+struct Done<T>(Option<T>);
+
+impl<T> Job<T> for Done<T> {
+    fn step(&mut self, _: Duration, _: Option<Output>) -> Step<T> {
+        Step::Done(self.0.take().unwrap())
+    }
+}
+
+impl Operations for Cloud {
+    fn locate(&self, _: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
+        assert_eq!(name, &Name::from_static("agent-2"));
+        let result = (self.scenario == Scenario::Visible)
+            .then(|| format!("id-{name}").into())
+            .ok_or("still hidden".into());
+        Box::new(Done(Some(result)))
+    }
+
+    fn list(&self, _: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
+        Box::new(Done(Some(Ok(vec![]))))
+    }
+
+    fn console(&self, _: &RunTag, _: &SandboxId) -> Pending<'_, Result<Console, String>> {
+        Box::new(Done(Some(Err("no console".into()))))
+    }
+
+    fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
+        for id in ids {
+            assert!(self.deleted.borrow_mut().insert(id.as_str().to_owned()));
+        }
+        Box::new(Done(Some(Ok(()))))
+    }
+}
+
+fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
+    let mut ir = unrouted();
+    let roles = ir["roles"].as_array_mut().unwrap();
+    let mut agent = roles.remove(0);
+    let mut attempts = BTreeMap::new();
+    for (index, (role, attempt)) in [
+        ("first", Attempt::Assigned),
+        ("second", Attempt::Assigned),
+        ("lost", Attempt::Lost),
+        ("expired", Attempt::Expired),
+        ("missing", Attempt::MissingProgram),
+        ("blocked", Attempt::WriteFailure),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        agent["name"] = json!(role);
+        roles.insert(index, agent.clone());
+        attempts.insert(Name::from_static(role), attempt);
+    }
+    let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
+    let class = Class {
+        offers: Offers {
+            cpu_millis: 8000.try_into().unwrap(),
+            memory_bytes: (1_u64 << 35).try_into().unwrap(),
+            gpu: None,
+            cpu_features: BTreeSet::new(),
+            cpu_model: None,
+            companions: false,
+            assets: false,
+        },
+        startup_seconds: 30.try_into().unwrap(),
+        usd_per_hour: None,
+    };
+    let cloud = Cloud {
+        record,
+        ready: Ready {
+            classes: BTreeMap::from([(Name::from_static("test"), class)]),
+            report: Value::Null,
+        },
+        scenario,
+        attempts,
+        deleted: RefCell::default(),
+        judge: Cell::new(false),
+        sync_failed: Cell::new(false),
+        expiring: Cell::new(false),
+        completed: RefCell::default(),
+    };
+    (cloud, workflow)
+}
+
+fn exercise(scenario: Scenario) {
+    let runs = TestDir::new();
+    let id = RunTag::try_from(RUN.to_owned()).unwrap();
+    let (cloud, workflow) = prepare(runs.path().join(id.as_str()), scenario);
+    let prices = BTreeMap::new();
+    let models = ModelRoutes {
+        servings: &workflow.by_role(|_| Ok::<_, ()>(vec![])).unwrap(),
+        budgets: runtime::budgets(&workflow, &prices).unwrap(),
+    };
+    let offered = BTreeMap::from([(Name::from_static("cloud"), &cloud as &dyn Provider)]);
+    let (placed, providers) = placement::place(workflow, offered, |p| {
+        placement::Offer::declared(&p.ready().classes)
+    })
+    .unwrap();
+    let sources = task::Sources::default();
+    let recorded = Recorded {
+        args: &[],
+        prices: &prices,
+        sources: sources.texts(),
+    };
+    let run = Run::prepare(&cloud, placed, providers, runs.path(), id, models, recorded).unwrap();
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+        .try_into()
+        .unwrap();
+    let result = run.execute(
+        Path::new("/bin/sandboxd"),
+        Some(Listener::bind(&address).unwrap()),
+        &Dialer::new(edge::client()),
+        &task::Bodies::new(&sources, &lang::Args::parse([]).unwrap()).unwrap(),
+        || Ok(()),
+        || DriverUse {
+            cpu: None,
+            children_cpu: None,
+            peak_memory_bytes: None,
+            job: None,
+        },
+    );
+    assert_eq!(
+        cloud.judge.get(),
+        scenario == Scenario::Visible,
+        "{result:?}"
+    );
+    match scenario {
+        Scenario::Visible => assert_eq!(
+            result.unwrap().result,
+            Err(decision::Failure::Error("stop at judge startup".into()))
+        ),
+        Scenario::FailWithdrawal => {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("failed to sync the withdrawal"), "{error}");
+        }
+        Scenario::Hidden => {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("still hidden"), "{error}");
+        }
+    }
+    check_records(cloud);
+}
+
+fn check_records(mut cloud: Cloud) {
+    assert!(cloud.sync_failed.get());
+    assert_eq!(cloud.completed.borrow().len(), 5);
+    assert!(!cloud.record.join("dispatched").exists());
+    let mut deleted = expected();
+    if cloud.scenario != Scenario::Visible {
+        deleted.remove("id-agent-2");
+    }
+    assert_eq!(*cloud.deleted.borrow(), deleted);
+    let file = fs::File::open(cloud.record.join(ownership::FILE)).unwrap();
+    let slots = ownership::Snapshot::read(RUN, file).unwrap().slots;
+    assert_eq!(slots.len(), 3);
+    for (index, role) in ["first", "second", "lost"].into_iter().enumerate() {
+        let id = format!("id-agent-{index}");
+        let expected = if deleted.contains(&id) {
+            json!({"state":"created","provider":"cloud","id":id,"delete":{"state":"deleted"}})
+        } else {
+            intent(&Name::from_static("agent-2"))
+        };
+        assert_eq!(
+            serde_json::to_value(&slots[&format!("agents/{role}")]).unwrap(),
+            expected
+        );
+    }
+    if cloud.scenario != Scenario::Visible {
+        let record = Record::open(&cloud.record).unwrap();
+        cloud.scenario = Scenario::Visible;
+        let service = provider::command::reaper(cloud);
+        let provider = Name::from_static("cloud");
+        let reap = || record.reap(&[(&provider, &service)]).unwrap();
+        let released = reap();
+        assert_eq!(released.failed, None);
+        assert_eq!(
+            released.ended,
+            [(provider.clone(), SandboxId::from("id-agent-2".to_owned()))]
+        );
+        let repeated = reap();
+        assert_eq!(repeated.failed, None);
+        assert_eq!(repeated.ended, Vec::new());
+    }
+}
+
+#[test]
+fn an_empty_listing_cannot_clear_an_uncertain_private_launch() {
+    exercise(Scenario::Hidden);
+}
+
+#[test]
+fn a_resolved_listening_launch_permits_one_judge_after_deletion() {
+    exercise(Scenario::Visible);
+}
+
+#[test]
+fn a_failed_withdrawal_sync_does_not_trigger_lookup_of_an_unsent_launch() {
+    exercise(Scenario::FailWithdrawal);
+}

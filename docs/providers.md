@@ -2,13 +2,13 @@
 
 A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are containerd, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+The driver runs on the operator's machine or a controller. BuildKit exports local images to containerd and remote images to an OCI registry. The driver uses the run tag and each sandbox's own name or ID to recover after a lost reply.
 
-| Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
-| ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
-| Containerd | a local containerd container    | loopback only              | no   | yes    | no         | when the driver exits       |
-| EC2        | a container on its own instance | the gateway only           | no   | no     | no         | by the hard end             |
-| Modal      | a Modal sandbox                 | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
+| Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | Protection if the driver dies      |
+| ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | ---------------------------------- |
+| Containerd | a local containerd container    | loopback only              | no   | yes    | no         | session closure                    |
+| EC2        | a container on its own instance | the gateway only           | no   | no     | no         | shutdown and scheduled termination |
+| Modal      | a Modal sandbox                 | its own containers and DNS | yes  | yes    | yes        | sandbox timeout                    |
 
 ## Placing a run
 
@@ -28,21 +28,25 @@ The containerd provider runs confined containers on local `containerd` (`[contai
 
 It must be the only provider in the configuration, paired with `[buildkit]` and `[containerd]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
 
-Each run reserves whole cores until it ends; if too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
+Each container dials a Unix socket that the driver exposes to that sandbox alone. Each run reserves whole cores until it ends. If too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
 
 ## The EC2 provider
 
 Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
 
-The instance firewall lets the container reach only the gateway, not the instance or its metadata. The gateway admits each sandbox once, by its instance's AWS-signed identity, so user data holds no secret. Pumpkin carries AWS's signing certificate for each region it supports. It refuses any other and says how a Pumpkin developer adds one.
+The firewall lets the container reach only the gateway. The gateway checks the AWS-signed identity document against the instance, account, region and peer address. Pumpkin carries a signing certificate for each supported region.
+
+If the launch reply is lost, Pumpkin looks up the client token derived from the run tag and sandbox name. It checks the run tag on the returned instance and never repeats the launch to find its ID. A missing instance can still appear later. Pumpkin removes a shutdown schedule only after EC2 confirms termination. If EC2 has stopped listing an old instance, a reap may no longer be able to confirm that it ended.
 
 ## The Modal provider
 
-Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
+Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel and presents a registration grant. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
+
+If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags.
 
 A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
 
-Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. Give such a sandbox room to spare: one sized just to fit its companions can miss its class's `startup_seconds` deadline for [meeting the gateway](glossary.md#meeting). See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
+Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. The driver reaches each through a relay in `main`, with a separate TLS connection and registration grant. Every container must connect before the lease's startup deadline. Allow enough CPU and memory for them all to start. See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
 
 Each container has its own files, processes, address, and loopback. Containers reach one another by name, `main` or a companion's `name`, and a service sees every caller at one address. So start each service with a secret before agent code runs, bind it to `0.0.0.0`, and poll until it answers. Leave port 7434 free for `sandboxd`, and 7435 in `main` of a runner with companions.
 
@@ -50,14 +54,15 @@ The containers share sandbox memory, so exhausting it can end one companion or t
 
 ## How long a sandbox can last
 
-A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes may exist, so it bounds what they cost. Counted from the run's start, after its images are published, it is the sum of:
+The run clock starts after image and asset publication. To calculate the [hard end](glossary.md#hard-end), add the following durations.
 
-- twice the longest `startup_seconds` among the classes of its agents and work targets;
-- the workflow's `deadline_seconds`;
-- the longest `finalize_grace_seconds` among its agents;
-- the final call's `timeout_seconds` and its class's `startup_seconds`.
+- Twice the longest `startup_seconds` among agents and work targets, for startup and teardown.
+- The workflow's `deadline_seconds` and the longest agent `finalize_grace_seconds`.
+- The final call's `timeout_seconds` and its class's `startup_seconds`.
 
-EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The containerd provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
+The driver abandons an unfinished run at the hard end. Cleanup can take longer. Containerd sets no timer. A connected container loses its session when the driver exits. An EC2 instance is configured to power off at its deadline. The driver requests a backup termination schedule once it has the instance ID. A crash can precede that request. Modal sets a sandbox timeout from the time left.
+
+The driver starts the final call only after it confirms release of the work sandboxes. If a launch reply was lost, an empty list alone cannot establish that nothing started. When the driver cannot confirm cleanup, the run stops. Retry cleanup with `pumpkin reap`.
 
 ## The controller
 
@@ -83,7 +88,7 @@ With each job, the client sends these credentials and settings, and nothing else
 
 The controller writes them to the job's directory under `/run/user/<uid>/pumpkin/`, which is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same Modal file, which the controller keeps in memory for that request only.
 
-An AWS controller relies on BuildKit's garbage collection to manage its build cache; a containerd controller prunes unused local containerd images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, once every sandbox named in its v1 record has a confirmed deletion.
+An AWS controller relies on BuildKit's garbage collection to manage its build cache; a containerd controller prunes unused local containerd images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, once every sandbox named in its record has a confirmed deletion.
 
 ### Following controller runs
 
@@ -93,4 +98,4 @@ Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `-
 
 `view` starts a stopped EC2 controller. While the controller is unreachable, the page says so, keeps retrying, and offers a "Start it" button for a stopped EC2 controller.
 
-At boot, each Pumpkin build on the controller reaps its own lost runs and appends its output to `~/boot.log`. These reaps lack the clients' Modal configuration files, so they cannot delete a lost run's Modal sandboxes. Run `pumpkin reap` from a client to delete them, or let Modal end them at the run's hard end.
+At boot, each Pumpkin build on the controller reaps its own lost runs and appends its output to `~/boot.log`. These reaps lack the clients' Modal configuration files, so they cannot delete a lost run's Modal sandboxes. Run `pumpkin reap` from a client to delete them.

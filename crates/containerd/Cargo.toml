@@ -9,15 +9,21 @@ publish.workspace = true
 test = false
 doctest = false
 
+[features]
+default = ["live"]
+live = ["stdx/live", "dep:rustix", "dep:sha2"]
+
 [dependencies]
 schema = { path = "../schema" }
-stdx = { path = "../stdx" }
+stdx = { path = "../stdx", default-features = false }
 jiff.workspace = true
 prost.workspace = true
-rustix = { workspace = true, features = ["event", "process"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event"], optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 stdx = { path = "../stdx" }

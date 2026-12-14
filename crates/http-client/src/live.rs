@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use stdx::reactor::{Interest, Poll};
-use stdx::time::{Clock as _, Machine};
+use stdx::time::{Clock as _, Machine, SIGNAL_CHECK};
 use tls::Client;
 use tls::streams::{Destination, Dns, Streams};
 
@@ -93,7 +93,7 @@ impl Socket {
             let delay = self
                 .streams
                 .prepare(&mut self.poll, now, until.saturating_sub(now))?;
-            let mut events = self.poll.wait(delay)?;
+            let mut events = self.poll.wait(delay.min(SIGNAL_CHECK))?;
             let now = Self::check(until)?;
             let mut ready = self.streams.advance(&mut self.poll, now, &mut events)?;
             if let Some(done) = ready.remove(&0) {

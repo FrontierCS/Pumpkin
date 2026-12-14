@@ -1,0 +1,500 @@
+//! Faults and independent resource accounting at the simulated daemon.
+
+use std::collections::BTreeSet;
+use std::num::{NonZeroU32, NonZeroUsize};
+
+use containerd::simulation::{Daemon, Fault, Inventory, Rpc};
+use containerd_provider::Simulated;
+use provider::{RunTag, Sweep};
+use runtime::{Observation, Simulation, SimulationFault, Stopped};
+
+use super::{Batch, Case};
+
+fn assert_clean(inventory: &Inventory) {
+    assert!(inventory.containers.is_empty());
+    assert!(inventory.snapshots.is_empty());
+    assert!(inventory.tasks.is_empty());
+    assert!(inventory.logs.is_empty());
+    assert!(inventory.leases.is_empty());
+    assert!(inventory.pins.is_empty());
+}
+
+fn check_leases(state: &Inventory, runners: usize) {
+    for lease in 0..runners {
+        let live = state.live_at_lease[&format!("simulation.lease-{lease}")];
+        assert!(live > 0, "the judge must still hold its sandbox");
+        assert_eq!(live, state.live_at_lease["simulation.lease-0"]);
+    }
+}
+
+const JUDGE: &str = "simulation.job-0";
+const START: [Rpc; 7] = [
+    Rpc::CreateLease,
+    Rpc::Prepare,
+    Rpc::CreateContainer,
+    Rpc::DeleteLease,
+    Rpc::CreateTask,
+    Rpc::UpdateContainer,
+    Rpc::StartTask,
+];
+const DELETE: [Rpc; 11] = [
+    Rpc::GetContainer,
+    Rpc::GetTask,
+    Rpc::KillTask,
+    Rpc::WaitTask,
+    Rpc::DeleteTask,
+    Rpc::ListLeases,
+    Rpc::Stat,
+    Rpc::RemoveSnapshot,
+    Rpc::DeleteContainer,
+    Rpc::ListSnapshots,
+    Rpc::ListContainers,
+];
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Scenario {
+    Clean,
+    FailedStart(Fault),
+    FinalDelete,
+    Stop(Fault, Cleanup),
+}
+
+enum Stop {
+    Setup,
+    BeforeDispatch,
+    Work,
+    Judge,
+}
+
+impl Stop {
+    fn at(fault: Option<SimulationFault>) -> Option<Self> {
+        use SimulationFault::{
+            Append, CrashAfterCheckpoint, CrashAfterReply, InterruptAppend, InterruptModel,
+            InterruptTransfer, LoseLinkedVerdict, Publish, Sync,
+        };
+        match fault? {
+            SimulationFault::InterruptAsset => Some(Self::Setup),
+            CrashAfterCheckpoint => Some(Self::BeforeDispatch),
+            Append | InterruptAppend | InterruptModel | Sync | CrashAfterReply => Some(Self::Work),
+            Publish | LoseLinkedVerdict | InterruptTransfer => Some(Self::Judge),
+            _ => None,
+        }
+    }
+
+    fn check(self, state: &Inventory, started: usize) {
+        if matches!(self, Self::Setup) {
+            assert!(state.reached.is_empty());
+            assert!(state.live_at_lease.is_empty());
+            assert!(state.lifecycle.is_empty());
+            return;
+        }
+        if matches!(self, Self::BeforeDispatch) {
+            assert!(!state.reached.contains_key(&Rpc::CreateLease));
+            assert_eq!(state.reached[&Rpc::ListLeases], 2);
+            return;
+        }
+        let judge = matches!(self, Self::Judge);
+        assert_eq!(state.live_at_lease.contains_key(JUDGE), judge);
+        let count = started as u64 + u64::from(judge);
+        assert_eq!(state.reached[&Rpc::CreateLease], count);
+        assert_eq!(state.reached[&Rpc::DeleteContainer], count);
+    }
+}
+
+impl Scenario {
+    pub(super) fn draw(draw: u8) -> Self {
+        use Fault::{After, Before};
+        use Rpc::{CreateContainer, CreateLease, CreateTask};
+        let cut = |rpc| {
+            if draw & 4 == 0 {
+                Before(rpc)
+            } else {
+                After(rpc)
+            }
+        };
+        match draw {
+            0..=55 => {
+                let fault = cut(START[usize::from(draw / 8)]);
+                match fault {
+                    Before(CreateLease) => Self::Stop(fault, Cleanup::MissingLease),
+                    Before(CreateContainer) => Self::Stop(fault, Cleanup::MissingContainer),
+                    Before(CreateTask) => Self::Stop(fault, Cleanup::PendingTask),
+                    _ => Self::FailedStart(fault),
+                }
+            }
+            56..=143 => Self::Stop(cut(DELETE[usize::from((draw - 56) / 8)]), Cleanup::Retry),
+            144..=147 => Self::FailedStart(Fault::RejectTask),
+            148..=151 => Self::Stop(Fault::DelayedContainer, Cleanup::LateContainer),
+            152..=159 => {
+                let invisible = NonZeroU32::new(u32::from(draw - 144)).unwrap();
+                Self::Stop(Fault::DelayedTask { invisible }, Cleanup::PendingTask)
+            }
+            160..=171 => Self::FinalDelete,
+            _ => Self::Clean,
+        }
+    }
+
+    pub(super) fn assigned(self) -> bool {
+        matches!(self, Self::FailedStart(Fault::ExitAfterStart))
+    }
+
+    pub(super) fn delayed(&mut self, draw: u8) -> Option<SimulationFault> {
+        if !matches!(self, Self::Clean) {
+            return None;
+        }
+        let delay = match draw {
+            128..=143 => std::time::Duration::from_secs(2),
+            144..=159 => {
+                *self = Self::FailedStart(Fault::ExitAfterStart);
+                return None;
+            }
+            160..=175 => {
+                *self = Self::FailedStart(Fault::Before(Rpc::ListContainers));
+                std::time::Duration::MAX
+            }
+            _ => return None,
+        };
+        Some(SimulationFault::DelayAdmission(delay))
+    }
+
+    pub(super) fn model(self, before_judge_delete: usize, chunk: NonZeroUsize) -> Simulated {
+        let daemon = Daemon::new(chunk);
+        daemon.fault.set(self.fault());
+        if matches!(self, Self::FinalDelete) {
+            daemon.skip.set(before_judge_delete as u64);
+        }
+        Simulated::new(daemon)
+    }
+
+    pub(super) fn check(
+        self,
+        model: &Simulated,
+        case: &Case,
+        report: &Simulation,
+        batch: &mut Batch,
+    ) -> Option<usize> {
+        let agents = case.workload.agents;
+        let runners = case.runners;
+        let injected = case.fault;
+        assert_eq!(model.daemon.fault.get(), None, "fault never reached");
+        assert_eq!(model.daemon.skip.get(), 0);
+        let state = model.daemon.inventory();
+        check_leases(&state, runners);
+        let failed = self.hit(&state, agents);
+        if let Some(index) = failed {
+            if self.assigned() {
+                let slot = index as u64;
+                let reached = |expected| report.trace.iter().any(|(_, event)| *event == expected);
+                assert!(reached(Observation::Inspect(slot)));
+                assert!(reached(Observation::Console(slot)));
+                assert!(!reached(Observation::Accept(slot)));
+            }
+            *batch.faulted_agents.entry(index).or_default() += 1;
+        }
+        if let Self::Stop(fault, expected) = self {
+            assert!(!state.live_at_lease.contains_key(JUDGE));
+            assert_eq!(state.reached[&Rpc::CreateLease], agents as u64);
+            drop(state);
+            assert!(matches!(report.outcome, Err(Stopped::Failed(_))));
+            expected.check(model, fault, case, report, batch);
+        } else if let Some(phase) = Stop::at(injected) {
+            assert_clean(&state);
+            assert!(report.outcome.is_err());
+            phase.check(&state, agents + runners);
+        } else {
+            let judge = case.judge();
+            self.resources(
+                &state,
+                agents + runners + usize::from(case.shared()) + 1,
+                judge.job,
+            );
+            assert!(report.outcome.is_ok());
+            if matches!(self, Self::FinalDelete) {
+                assert!(matches!(report.cleanup_error, Some(Stopped::Failed(_))));
+                batch.final_delete_failed += 1;
+            } else {
+                assert_eq!(report.cleanup_error, None);
+            }
+        }
+        self.record(&model.daemon.inventory(), batch);
+        failed
+    }
+
+    fn record(self, state: &Inventory, batch: &mut Batch) {
+        let label = match self {
+            Self::FinalDelete => "FinalDelete".to_owned(),
+            Self::Clean => "none".to_owned(),
+            Self::FailedStart(fault) | Self::Stop(fault, _) => format!("{fault:?}"),
+        };
+        *batch.faults.entry(label).or_default() += 1;
+        batch.record(
+            "containerd",
+            (
+                self.fault(),
+                &state.reached,
+                &state.faulted_id,
+                &state.lost_replies,
+                &state.live_at_lease,
+                &state.published_late,
+            ),
+        );
+        for (rpc, count) in &state.reached {
+            *batch.reached.entry(format!("{rpc:?}")).or_default() += count;
+        }
+    }
+
+    fn resources(self, inventory: &Inventory, sandboxes: usize, job: u64) {
+        use Fault::{After, Before};
+        assert_clean(inventory);
+        assert_eq!(inventory.live_at_lease[&format!("simulation.job-{job}")], 0);
+        let fault = self.fault();
+        let mut remaining = sandboxes as u64;
+        for rpc in START {
+            // The same release and label RPCs also run during reconciliation.
+            if !matches!(rpc, Rpc::DeleteLease | Rpc::UpdateContainer) {
+                assert_eq!(inventory.reached[&rpc], remaining, "{rpc:?}");
+            }
+            remaining -= u64::from(
+                fault == Some(Before(rpc))
+                    || (rpc == Rpc::CreateTask && fault == Some(Fault::RejectTask)),
+            );
+            match rpc {
+                Rpc::CreateContainer => {
+                    let retry = u64::from(matches!(self, Self::FinalDelete));
+                    assert_eq!(inventory.reached[&Rpc::DeleteContainer], remaining + retry);
+                    assert_eq!(inventory.reached[&Rpc::DeleteTask], remaining + retry);
+                }
+                Rpc::StartTask => {
+                    remaining -= u64::from(fault == Some(Fault::ExitAfterStart));
+                    assert_eq!(inventory.reached[&Rpc::KillTask], remaining);
+                    assert_eq!(inventory.reached[&Rpc::WaitTask], remaining);
+                }
+                _ => {}
+            }
+            remaining -= u64::from(fault == Some(After(rpc)));
+        }
+    }
+
+    fn fault(self) -> Option<Fault> {
+        match self {
+            Self::Clean => None,
+            Self::FinalDelete => Some(Fault::Before(Rpc::DeleteContainer)),
+            Self::FailedStart(fault) | Self::Stop(fault, _) => Some(fault),
+        }
+    }
+
+    fn hit(self, state: &Inventory, agents: usize) -> Option<usize> {
+        let lost = match self.fault() {
+            Some(Fault::After(rpc)) => Some(rpc),
+            Some(Fault::DelayedContainer) => Some(Rpc::CreateContainer),
+            Some(Fault::DelayedTask { .. }) => Some(Rpc::CreateTask),
+            Some(Fault::RejectTask | Fault::ExitAfterStart | Fault::Before(_)) | None => None,
+        };
+        assert_eq!(state.lost_replies, lost.as_slice());
+        if matches!(self, Self::FinalDelete) {
+            assert_eq!(state.faulted_id.as_deref(), Some(JUDGE));
+            return None;
+        }
+        let id = state.faulted_id.as_ref();
+        match self.fault() {
+            None
+            | Some(
+                Fault::Before(Rpc::ListLeases | Rpc::ListContainers | Rpc::ListSnapshots)
+                | Fault::After(Rpc::ListLeases | Rpc::ListContainers | Rpc::ListSnapshots),
+            ) => {
+                assert!(id.is_none());
+                None
+            }
+            _ => Some(
+                (0..agents)
+                    .position(|i| *id.unwrap() == format!("simulation.agent-{i}"))
+                    .unwrap(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cleanup {
+    Retry,
+    MissingLease,
+    MissingContainer,
+    LateContainer,
+    PendingTask,
+}
+
+impl Cleanup {
+    fn check(
+        self,
+        model: &Simulated,
+        fault: Fault,
+        case: &Case,
+        report: &Simulation,
+        batch: &mut Batch,
+    ) {
+        let agents = case.workload.agents as u64;
+        let state = model.daemon.inventory();
+        let count = |rpc| state.reached.get(&rpc).copied().unwrap_or(0);
+        let created = agents - u64::from(self != Self::Retry);
+        let started = created - cancelled_before_start(&state, fault, case, report);
+        assert_eq!(count(Rpc::StartTask), started);
+        let killed = started + u64::from(fault == Fault::Before(Rpc::KillTask));
+        assert_eq!(count(Rpc::KillTask), killed);
+        // A sweep repeats Tasks/Delete if the container outlived the first
+        // removal attempt. A late container never got as far as Tasks/Create.
+        let repeat = matches!(
+            fault,
+            Fault::Before(
+                Rpc::DeleteContainer
+                    | Rpc::DeleteTask
+                    | Rpc::ListLeases
+                    | Rpc::Stat
+                    | Rpc::RemoveSnapshot
+            ) | Fault::After(Rpc::DeleteTask | Rpc::ListLeases | Rpc::Stat | Rpc::RemoveSnapshot)
+                | Fault::DelayedContainer
+        );
+        assert_eq!(
+            count(Rpc::DeleteTask),
+            created + u64::from(repeat),
+            "{fault:?}"
+        );
+        match self {
+            Self::Retry => {
+                assert_clean(&state);
+                for rpc in [Rpc::DeleteContainer, Rpc::RemoveSnapshot] {
+                    assert_eq!(count(rpc), agents + u64::from(fault == Fault::Before(rpc)));
+                }
+                batch.cleanup_failed += 1;
+            }
+            Self::MissingLease => {
+                assert_clean(&state);
+                assert_eq!(count(Rpc::Prepare), started);
+            }
+            Self::MissingContainer => {
+                let id = state.faulted_id.as_ref().unwrap();
+                assert!(
+                    state.tasks.is_empty() && state.containers.is_empty() && state.logs.is_empty()
+                );
+                assert_eq!(state.snapshots.len(), 1);
+                assert!(state.snapshots.contains_key(id));
+                assert_eq!(state.leases.len(), 1);
+                assert!(state.leases.contains_key(id));
+                assert_eq!(state.pins.len(), 1);
+                assert_eq!(state.pins[id], BTreeSet::from([id.clone()]));
+                batch.retained += 1;
+            }
+            Self::LateContainer => {
+                assert_clean(&state);
+                assert_eq!(state.published_late, state.faulted_id.as_slice());
+                assert_eq!(count(Rpc::DeleteContainer), agents);
+                batch.delayed_container += 1;
+            }
+            Self::PendingTask => {
+                drop(state);
+                if let Fault::DelayedTask { invisible } = fault {
+                    retained(model, Some(invisible));
+                    batch.retried_deletions += 1;
+                } else {
+                    retained(model, None);
+                    batch.retained += 1;
+                }
+            }
+        }
+    }
+}
+
+// A failed setup can trigger deletion while the other creates are still in flight.
+// Even a cancelled create needs a kill if its Start reached the daemon.
+fn cancelled_before_start(
+    state: &Inventory,
+    fault: Fault,
+    case: &Case,
+    report: &Simulation,
+) -> u64 {
+    use Rpc::{
+        CreateTask, DeleteContainer, DeleteTask, GetContainer, KillTask, RemoveSnapshot, StartTask,
+        WaitTask,
+    };
+    if !matches!(
+        fault,
+        Fault::Before(GetContainer) | Fault::After(GetContainer)
+    ) {
+        return 0;
+    }
+    let last = case.workload.agents as u64 - 1;
+    let observed = |wanted| {
+        report
+            .trace
+            .iter()
+            .find_map(|(at, event)| (*event == wanted).then_some(*at))
+    };
+    let mut unstarted = 0;
+    for id in 0..=last {
+        let cancelled = observed(Observation::CancelCreate(id));
+        if let Some(at) = cancelled {
+            assert!(case.workload.missing_workspace);
+            assert_eq!(state.faulted_id, Some(format!("simulation.agent-{last}")));
+            assert!(observed(Observation::Delete(last)).is_some_and(|when| when < at));
+            assert_eq!(observed(Observation::Accept(id)), None);
+        }
+        let operations = &state.lifecycle[&format!("simulation.agent-{id}")];
+        let actual: Vec<_> = operations.iter().map(|(_, call)| *call).collect();
+        if actual == [CreateTask, DeleteTask, RemoveSnapshot, DeleteContainer] {
+            let at = cancelled.unwrap();
+            assert!(operations[0].0 <= at && at < operations[1].0);
+            unstarted += 1;
+        } else {
+            assert_eq!(
+                actual,
+                [
+                    CreateTask,
+                    StartTask,
+                    KillTask,
+                    WaitTask,
+                    DeleteTask,
+                    RemoveSnapshot,
+                    DeleteContainer
+                ],
+                "agent {id}"
+            );
+            if let Some(at) = cancelled {
+                assert!(operations[1].0 <= at && at < operations[2].0);
+            }
+        }
+    }
+    unstarted
+}
+
+fn retained(model: &Simulated, invisible: Option<NonZeroU32>) {
+    let run = RunTag::try_from("simulation".to_owned()).unwrap();
+    let listed = model.list(&run).unwrap();
+    assert_eq!(listed.len(), 1);
+    let id = &listed[0];
+    let check_held = || {
+        let state = model.daemon.inventory();
+        assert_eq!(state.faulted_id.as_deref(), Some(id.as_str()));
+        assert_eq!(state.containers.len(), 1);
+        assert!(state.containers.contains_key(id.as_str()));
+        assert_eq!(state.snapshots.len(), 1);
+        assert!(state.snapshots.contains_key(id.as_str()));
+        assert!(state.leases.is_empty() && state.pins.is_empty());
+        assert_eq!(state.tasks.contains_key(id.as_str()), invisible.is_some());
+        assert_eq!(state.tasks.len(), usize::from(invisible.is_some()));
+        assert_eq!(state.logs.len(), state.tasks.len());
+    };
+    check_held();
+    for _ in 0..=invisible.map_or(0, NonZeroU32::get) {
+        if model.delete(&run, std::slice::from_ref(id)).is_ok() {
+            let state = model.daemon.inventory();
+            // Every removed task needed a positive lookup, in addition to the hidden ones.
+            assert_eq!(
+                state.reached[&Rpc::GetTask],
+                u64::from(invisible.unwrap().get()) + state.reached[&Rpc::DeleteTask]
+            );
+            assert_clean(&state);
+            return;
+        }
+        check_held();
+    }
+    assert!(invisible.is_none(), "cleanup never found the hidden task");
+}

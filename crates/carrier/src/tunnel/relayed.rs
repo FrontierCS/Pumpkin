@@ -1,6 +1,6 @@
 //! The meeting of a companion that listens behind its sandbox's relay ([`Relayed`]).
 
-use std::io::{self, Write as _};
+use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rcgen::{
@@ -8,9 +8,7 @@ use rcgen::{
     KeyUsagePurpose, SanType,
 };
 use schema::ir::CompanionName;
-use schema::sandbox::{Endpoint, Relayed, TlsIdentity, route};
-use stdx::Deadline;
-use stdx::net::Until;
+use schema::sandbox::{Endpoint, Relayed, TlsIdentity};
 
 use super::{DialError, Dialer, Unreached, random_grant};
 use crate::context;
@@ -44,8 +42,8 @@ impl Dialer {
 // What reaches one companion within a connection to its sandbox's relay.
 #[derive(Debug)]
 pub(super) struct Within {
-    companion: CompanionName,
-    client: tls::Client,
+    pub(super) companion: CompanionName,
+    pub(super) client: tls::Client,
 }
 
 impl Within {
@@ -75,27 +73,16 @@ impl Within {
         format!("companion `{companion}` through its sandbox's relay at {relay}")
     }
 
-    // Names the companion on `outer`, a connection to the relay at `relay`, and runs the
-    // companion's TLS within it, by `by`.
-    pub(super) fn connect(
-        &self,
-        outer: tls::Stream,
-        relay: &Endpoint,
-        by: Deadline,
-    ) -> Result<tls::Stream, DialError> {
-        let Self { companion, client } = self;
-        // The route alone goes to the relay as it is. A deadline that has passed sends nothing.
-        let route = route(companion);
-        let sent = Until::new(&outer, by).write_all(route.as_bytes());
-        let within = sent.and_then(|()| client.connect_within(outer, companion.as_str(), by));
-        within.map_err(|error| match error.kind() {
+    pub(super) fn failed(&self, relay: &Endpoint, error: &io::Error) -> DialError {
+        let companion = &self.companion;
+        match error.kind() {
             // TLS's own failures, a certificate that the issued key didn't sign among them:
             // another dial would meet the same.
             io::ErrorKind::InvalidData => {
                 let what = format_args!(
                     "the gateway can't trust companion `{companion}` behind the relay at {relay}"
                 );
-                DialError::Never(context(what, &error))
+                DialError::Never(context(what, error))
             }
             // How a connection that has ended fails a read, or a write once its end is known.
             // Which comes first is a race, so the message names neither. A later dial may find
@@ -111,9 +98,9 @@ impl Within {
             )),
             _ => {
                 let what = format_args!("companion `{companion}` behind the relay at {relay}");
-                DialError::Again(context(what, &error))
+                DialError::Again(context(what, error))
             }
-        })
+        }
     }
 }
 

@@ -62,14 +62,18 @@ impl Ring {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("poll request IDs exhausted"))?;
         self.last = tag;
-        self.watches.insert(id, Watch { tag, interest });
-        self.requests.insert(tag, id);
+        if let Some(old) = self.watches.insert(id, Watch { tag, interest }) {
+            self.retire(id, old.tag);
+        }
+        let previous = self.requests.insert(tag, id);
+        assert!(previous.is_none());
         Ok(())
     }
 
     pub(super) fn remove(&mut self, id: u64) -> io::Result<()> {
         let tag = self.watches[&id].tag;
         self.cancel(tag)?;
+        self.retire(id, tag);
         self.watches.remove(&id);
         Ok(())
     }
@@ -79,8 +83,12 @@ impl Ring {
             let entry = opcode::PollRemove::new(tag).build().user_data(REMOVAL);
             submit(&mut self.queue, [entry])?;
         }
-        self.requests.remove(&tag);
         Ok(())
+    }
+
+    fn retire(&mut self, id: u64, tag: u64) {
+        let removed = self.requests.remove(&tag);
+        assert_eq!(removed, Some(id));
     }
 
     pub(super) fn wait(
@@ -88,11 +96,14 @@ impl Ring {
         sources: &BTreeMap<u64, impl AsFd>,
         timeout: Duration,
     ) -> io::Result<Vec<u64>> {
+        assert_eq!(self.watches.len(), self.requests.len());
         let batch = self.queue.submission().capacity();
         if self.queue.completion().len() < batch {
             let pending = self.requests.range((Excluded(self.submitted), Unbounded));
             let entries = pending.take(batch).map(|(&tag, &id)| {
-                let flags = match self.watches[&id].interest {
+                let watch = &self.watches[&id];
+                assert_eq!(watch.tag, tag);
+                let flags = match watch.interest {
                     Interest::Read => PollFlags::IN,
                     Interest::Write => PollFlags::OUT,
                     Interest::Both => PollFlags::IN | PollFlags::OUT,
@@ -109,7 +120,12 @@ impl Ring {
             .requests
             .last_key_value()
             .is_some_and(|(&tag, _)| tag > self.submitted);
-        if !more && self.queue.completion().is_empty() {
+        // A zero wait only collects posted completions. Flush any overflow that
+        // the kernel held back when the completion queue filled.
+        if !more
+            && self.queue.completion().is_empty()
+            && (!timeout.is_zero() || self.queue.submission().cq_overflow())
+        {
             let timeout = types::Timespec::from(timeout.min(Duration::from_secs(i64::MAX as u64)));
             let args = types::SubmitArgs::new().timespec(&timeout);
             if let Err(error) = self.queue.submitter().submit_with_args(1, &args)
@@ -121,6 +137,8 @@ impl Ring {
                 return Err(error);
             }
         }
+        // A failed batch still has to allow shutdown to remove every watch.
+        // Retire tags only when replacing them after the whole batch succeeds.
         let mut ready = Vec::new();
         for event in self.queue.completion().take(batch) {
             let tag = event.user_data();
@@ -134,7 +152,8 @@ impl Ring {
                 {
                     return Err(io::Error::from_raw_os_error(-result));
                 }
-            } else if let Some(id) = self.requests.remove(&tag) {
+            } else if let Some(&id) = self.requests.get(&tag) {
+                assert_eq!(self.watches[&id].tag, tag);
                 if result < 0 {
                     return Err(io::Error::from_raw_os_error(-result));
                 }

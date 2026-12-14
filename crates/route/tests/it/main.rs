@@ -1,6 +1,5 @@
-//! The model route's closure, against a fake sandbox that sends model requests over a real
-//! session, one at a time. The test is the session's owner: it closes each request, and shows
-//! what would go upstream, or the refusal that the sandbox heard.
+//! Exercise the API closure rules through the request bytes and refusals
+//! produced by the streaming route.
 
 #![expect(
     clippy::unwrap_used,
@@ -8,31 +7,25 @@
     reason = "a test helper fails the test that calls it"
 )]
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
-use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::{fs, thread};
+use std::time::Duration;
 
 use expect_test::{Expect, expect};
-use gateway::{Arrival, IncomingModelRequest, Session};
+use gateway::ModelRequest;
+use route::stream::{Action, Transfer};
 use route::{
     Admission, Apart, Headers, Keep, Key, MAX_DROPPED_HEADERS, ReadIdle, Route, Upstream,
     UpstreamUrl,
 };
-use schema::frame;
 use schema::ir::{Api, HeaderName, ModelName};
-use schema::sandbox::{FromSandbox, Hello, HelloReply, ToSandbox};
 use serde_json::{Value, json};
-use stdx::time::Machine;
 use test_support::http::read_request;
-use test_support::{HUNG, TestDir, hung};
 
 mod kept;
 mod read;
-mod upstream;
+mod stream;
+
+const KEY: &str = "sk-test-0123\n";
 
 /// A request as its client sends it: method, path, headers and body.
 type Request = (&'static str, String, Vec<(String, String)>, Vec<u8>);
@@ -125,94 +118,69 @@ fn upstream_path(api: Api) -> &'static str {
     }
 }
 
-/// Sends each case's request over a session, as a sandbox, through a route with an entry for each
-/// of `entries`, an API and the models it allows. As the session's owner, it checks against
-/// `expect` what the stand-in model provider received of each that the route admitted, or the
-/// refusal that the sandbox heard.
 fn check_apis(entries: &[(Api, &[&str])], cases: &[(&str, Request)], expect: &Expect) {
-    let scratch = TestDir::new();
-    let dir = scratch.path();
-    let stand_in = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = stand_in.local_addr().unwrap().to_string();
-    let (receipts, received) = mpsc::channel();
-    thread::spawn(move || {
-        for connection in stand_in.incoming() {
-            let mut connection = connection.unwrap();
-            let (line, headers, body) = read_request(&mut BufReader::new(&connection));
-            let answer = "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n";
-            connection.write_all(answer.as_bytes()).unwrap();
-            // The owner may have finished.
-            let _ = receipts.send((line, headers, body));
-        }
-    });
-    let key_path = dir.join("key");
-    fs::write(&key_path, "sk-test-0123\n").unwrap();
-    let key = Key::read(&key_path).unwrap();
+    let key = Key::try_from(KEY.as_bytes()).unwrap();
     let entry = |&(api, allowed): &(Api, &[&str])| {
         let path = upstream_path(api);
-        let url = UpstreamUrl::try_from(format!("http://{address}/v1/{path}")).unwrap();
+        let url = UpstreamUrl::try_from(format!("https://provider.example/v1/{path}")).unwrap();
         let route = Route::new(api, models(allowed), &listed(api));
         (route, Upstream::new(api, &url, &key, ReadIdle::default()))
     };
-    let entries: Vec<(Route, Upstream)> = entries.iter().map(entry).collect();
-    let (carried, connection) = test_support::carried_pair();
-    let requests: Vec<Request> = cases.iter().map(|(_, request)| request.clone()).collect();
-    let sandbox = thread::spawn(move || fake_sandbox(connection, requests, None, None));
-    let (sender, arrivals) = mpsc::channel();
-    let by = (&Machine, hung());
-    let accepted = Session::open(carried, by, None, true, sender, |a| a, || false);
-    let session = accepted.unwrap();
+    let entries: Vec<_> = entries.iter().map(entry).collect();
     let mut first = None;
-    let sent: Vec<Option<String>> = cases
-        .iter()
-        .map(|(_, (_, _, _, sent))| {
-            let incoming = next_model_request(&arrivals);
-            let mut forwarded = false;
-            let by = (&Machine, hung());
-            let answered = |_, _| {};
-            let dropped = Dropped::default();
-            route::serve(
-                &entries,
-                incoming,
-                |_| Admission::Open,
-                by,
-                &dropped,
-                || forwarded = true,
-                answered,
-            );
-            forwarded.then(|| {
-                let (line, headers, body) = received.recv_timeout(HUNG).unwrap();
-                let dropped = dropped.0.take();
-                let head = received_head(&line, headers);
-                let (head, body) = shown_received(head, &body, sent, &mut first);
+    let mut lines = Vec::new();
+    for (name, (method, path, headers, body)) in cases {
+        let request = ModelRequest {
+            method: (*method).to_owned(),
+            path: path.clone(),
+            headers: headers.clone(),
+            body: body.clone(),
+        };
+        let mut kept = Kept::default();
+        let start = Transfer::start(
+            &entries,
+            request,
+            |_| Admission::Open,
+            Duration::MAX,
+            &mut kept,
+        );
+        let outcome = match start {
+            Ok(mut transfer) => {
+                let wire = upload(&mut transfer, &mut kept);
+                let (line, mut headers, sent) = read_request(&mut wire.as_slice());
+                assert_eq!(sent, kept.request);
+                headers.sort();
+                let head = format!("{line} with {headers:?}");
+                let (head, body) = shown_received(head, &sent, body, &mut first);
+                let dropped = kept.dropped_headers.take().unwrap();
                 format!("went upstream, as {head} and {body}, leaving {dropped:?}")
-            })
-        })
-        .collect();
-    let heard = sandbox.join().unwrap();
-    let lines: Vec<String> = cases
-        .iter()
-        .zip(sent.into_iter().zip(heard))
-        .map(|((name, _), (sent, heard))| format!("{name}: {}", sent.unwrap_or(heard)))
-        .collect();
-    expect.assert_eq(&lines.join("\n").replace(&address, "<stand-in>"));
-    drop(session);
-}
-
-/// The request line and the headers that the stand-in received, as a snapshot shows them, with
-/// `ureq`'s version masked, which a dependency's update moves.
-fn received_head(line: &str, mut headers: Vec<(String, String)>) -> String {
-    for (_, value) in &mut headers {
-        if value.starts_with("ureq/") {
-            "ureq/<version>".clone_into(value);
-        }
+            }
+            Err(rejected) => {
+                assert_eq!(kept.request, *body);
+                assert_eq!(rejected.body, kept.response);
+                let status = rejected.head.status;
+                let headers = rejected.head.headers;
+                let body = String::from_utf8(rejected.body).unwrap();
+                format!("{status} {headers:?} {body}")
+            }
+        };
+        lines.push(format!("{name}: {outcome}"));
     }
-    format!("{line} with {headers:?}")
+    expect.assert_eq(&lines.join("\n"));
 }
 
-/// The head and the body of a request that the stand-in received, as a snapshot shows them: the
-/// head in full the first time, `first` keeping it, and after that "the same head" if it is, and
-/// the body as "the body as sent" if it is `sent`.
+fn upload(transfer: &mut Transfer<'_>, kept: &mut Kept) -> Vec<u8> {
+    let now = Duration::ZERO;
+    let mut wire = Vec::new();
+    while let Action::Write(bytes) = transfer.step(now, kept) {
+        let n = bytes.len();
+        wire.extend_from_slice(bytes);
+        transfer.written(now, n);
+    }
+    assert!(matches!(transfer.step(now, kept), Action::Read(_)));
+    wire
+}
+
 fn shown_received(
     head: String,
     body: &[u8],
@@ -234,95 +202,32 @@ fn shown_received(
     (head, body)
 }
 
-/// Keeps of an exchange only the names of the headers that the route left behind.
 #[derive(Default)]
-struct Dropped(RefCell<Vec<String>>);
-
-impl Keep for Dropped {
-    fn dropped_headers(&self, names: &[String]) {
-        *self.0.borrow_mut() = names.to_vec();
-    }
-
-    fn request(&self, _: &[u8], _: Option<Apart>) {}
-
-    fn response(&self, _: &[u8]) {}
-
-    fn first_output(&self) {}
+struct Kept {
+    dropped_headers: Option<Vec<String>>,
+    request: Vec<u8>,
+    response: Vec<u8>,
+    first_output: Option<usize>,
 }
 
-/// The next of `arrivals`, which must be a model request that arrives within [`HUNG`].
-fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
-    match arrivals.recv_timeout(HUNG) {
-        Ok(Arrival::ModelRequest(incoming)) => incoming,
-        arrived => panic!("a model request was to arrive, not {arrived:?}"),
+impl Keep for Kept {
+    fn dropped_headers(&mut self, names: Vec<String>) {
+        assert!(self.request.is_empty(), "told after the request");
+        assert!(self.dropped_headers.replace(names).is_none(), "told twice");
     }
-}
 
-/// Opens a session on `connection` with a hello, then sends each request in turn, waiting for its
-/// response's end before the next, and returns what it heard back for each: the status, the
-/// headers, the body, and whether it was cut short. It tells `parts`, if any, of each part of a
-/// body as it hears it, and hangs up as it hears the first of request `hangs_up`'s, if any.
-fn fake_sandbox(
-    mut connection: UnixStream,
-    requests: Vec<Request>,
-    parts: Option<&Sender<()>>,
-    hangs_up: Option<u32>,
-) -> Vec<String> {
-    frame::write(&mut connection, &Hello { gpus: None }, &[]).unwrap();
-    let (reply, _) = frame::read::<HelloReply>(&mut connection).unwrap().unwrap();
-    assert_eq!(reply, HelloReply::Accepted, "the answer to the hello");
-    let mut heard = Vec::new();
-    for (request, (method, path, headers, body)) in (0..).zip(requests) {
-        let open = FromSandbox::ModelRequest {
-            request,
-            method: method.to_owned(),
-            path,
-            headers,
-            size: body.len().try_into().unwrap(),
-        };
-        frame::write(&mut connection, &open, &[]).unwrap();
-        for chunk in body.chunks(frame::MAX_BODY_BYTES) {
-            let data = FromSandbox::ModelData { request };
-            frame::write(&mut connection, &data, chunk).unwrap();
-        }
-        let mut response = String::new();
-        loop {
-            match frame::read::<ToSandbox>(&mut connection).unwrap().unwrap() {
-                (
-                    ToSandbox::ModelResponse {
-                        status, headers, ..
-                    },
-                    _,
-                ) => response = format!("{status} {headers:?} "),
-                (ToSandbox::ModelData { .. }, bytes) => {
-                    response.push_str(&String::from_utf8(bytes).unwrap());
-                    if hangs_up == Some(request) {
-                        // Closed before `parts` hears of the part, so that the next one finds the
-                        // session ended.
-                        drop(connection);
-                        if let Some(parts) = parts {
-                            let _ = parts.send(());
-                        }
-                        heard.push(format!("{response}, then hung up"));
-                        return heard;
-                    }
-                    if let Some(parts) = parts {
-                        // Whoever listens may have gone.
-                        let _ = parts.send(());
-                    }
-                }
-                (ToSandbox::ModelEnd { cut, .. }, _) => {
-                    if cut {
-                        response.push_str(", cut short");
-                    }
-                    break;
-                }
-                (other, _) => panic!("the sandbox heard {other:?}"),
-            }
-        }
-        heard.push(response);
+    fn request(&mut self, body: &[u8], _: Option<Apart>) {
+        self.request.extend_from_slice(body);
     }
-    heard
+
+    fn response(&mut self, bytes: &[u8]) {
+        self.response.extend_from_slice(bytes);
+    }
+
+    fn first_output(&mut self) {
+        let kept = self.response.len();
+        assert!(self.first_output.replace(kept).is_none(), "told twice");
+    }
 }
 
 /// The request headers of the harness the runs use, with ones that must stay behind.
@@ -722,8 +627,8 @@ fn closure() {
             ("another method", at("GET", "/responses")),
         ],
         &expect![[r#"
-            the harness's: went upstream, as POST /v1/responses HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "552"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "text/event-stream"), ("originator", "codex_exec"), ("user-agent", "codex_exec/0.167.0"), ("session-id", "s-1"), ("thread-id", "t-1"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-window-id", "w-1"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-openai-internal-codex-responses-lite", "true"), ("authorization", "Bearer sk-test-0123")] and the body as sent, leaving ["x-client-request-id", "x-codex-routing-hint"]
-            stored, then not: went upstream, as POST /v1/responses HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "44"), ("user-agent", "ureq/<version>"), ("accept", "*/*"), ("host", "<stand-in>"), ("authorization", "Bearer sk-test-0123")] and the body {"input":[],"model":"m-small","store":false}, leaving []
+            the harness's: went upstream, as POST /v1/responses HTTP/1.1 with [("accept", "text/event-stream"), ("accept-encoding", "identity"), ("authorization", "Bearer sk-test-0123"), ("connection", "close"), ("content-length", "552"), ("content-type", "application/json"), ("host", "provider.example"), ("originator", "codex_exec"), ("session-id", "s-1"), ("thread-id", "t-1"), ("user-agent", "codex_exec/0.167.0"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-codex-turn-metadata", "{\"turn_id\":\"u-1\"}"), ("x-codex-window-id", "w-1"), ("x-openai-internal-codex-responses-lite", "true")] and the body as sent, leaving ["x-client-request-id", "x-codex-routing-hint"]
+            stored, then not: went upstream, as POST /v1/responses HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("authorization", "Bearer sk-test-0123"), ("connection", "close"), ("content-length", "44"), ("host", "provider.example"), ("user-agent", "pumpkin")] and the body {"input":[],"model":"m-small","store":false}, leaving []
             not JSON: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the body is not a JSON object (EOF while parsing an object at line 1 column 1): send one","param":null,"type":"invalid_request_error"}}
             no store: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"`store` is not false: set it to false, since the route keeps nothing on the provider's side","param":null,"type":"invalid_request_error"}}
             stored: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"`store` is not false: set it to false, since the route keeps nothing on the provider's side","param":null,"type":"invalid_request_error"}}
@@ -792,8 +697,8 @@ fn chat_closure() {
             }),
         ],
         &expect![[r#"
-            the client's: went upstream, as POST /v1/chat/completions HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "355"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("user-agent", "OpenAI/Python 1.99.0"), ("authorization", "Bearer sk-test-0123")] and the body as sent, leaving ["x-stainless-lang"]
-            not stored: went upstream, as POST /v1/chat/completions HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "369"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("user-agent", "OpenAI/Python 1.99.0"), ("authorization", "Bearer sk-test-0123")] and the body as sent, leaving ["x-stainless-lang"]
+            the client's: went upstream, as POST /v1/chat/completions HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("authorization", "Bearer sk-test-0123"), ("connection", "close"), ("content-length", "355"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "OpenAI/Python 1.99.0")] and the body as sent, leaving ["x-stainless-lang"]
+            not stored: went upstream, as POST /v1/chat/completions HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("authorization", "Bearer sk-test-0123"), ("connection", "close"), ("content-length", "369"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "OpenAI/Python 1.99.0")] and the body as sent, leaving ["x-stainless-lang"]
             stored: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"`store` is not false: leave it out, or set it to false, since the route keeps nothing on the provider's side","param":null,"type":"invalid_request_error"}}
             not JSON: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"the body is not a JSON object (EOF while parsing an object at line 1 column 1): send one","param":null,"type":"invalid_request_error"}}
             web search: 400 [("content-type", "application/json")] {"error":{"code":null,"message":"`web_search_options` has the provider search the web, which the route refuses: leave it out","param":null,"type":"invalid_request_error"}}
@@ -900,13 +805,13 @@ fn messages_closure() {
             ("tokens counted", to("/v1/messages/count_tokens")),
         ],
         &expect![[r#"
-            the client's: went upstream, as POST /v1/messages HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
-            a tool chosen: went upstream, as POST /v1/messages HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "827"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
-            no container: went upstream, as POST /v1/messages HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "830"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
+            the client's: went upstream, as POST /v1/messages HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("anthropic-version", "2023-06-01"), ("connection", "close"), ("content-length", "813"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-api-key", "sk-test-0123"), ("x-app", "cli")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
+            a tool chosen: went upstream, as POST /v1/messages HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("anthropic-version", "2023-06-01"), ("connection", "close"), ("content-length", "827"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-api-key", "sk-test-0123"), ("x-app", "cli")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
+            no container: went upstream, as POST /v1/messages HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("anthropic-version", "2023-06-01"), ("connection", "close"), ("content-length", "830"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-api-key", "sk-test-0123"), ("x-app", "cli")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
             a container: 400 [("content-type", "application/json")] {"error":{"message":"`container` names a container kept on the provider's side, which the route refuses: leave it out, and run code through a custom tool","type":"invalid_request_error"},"type":"error"}
             a new thread: 400 [("content-type", "application/json")] {"error":{"message":"`thread` refers to state kept on the provider's side, which the route refuses: send the whole context instead","type":"invalid_request_error"},"type":"error"}
             MCP servers: 400 [("content-type", "application/json")] {"error":{"message":"`mcp_servers` has the provider call MCP servers, which the route refuses: leave it out, and declare their tools as custom tools","type":"invalid_request_error"},"type":"error"}
-            the beta namespace: went upstream, as POST /v1/messages?beta=true HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "813"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "application/json"), ("anthropic-version", "2023-06-01"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-app", "cli"), ("x-api-key", "sk-test-0123")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
+            the beta namespace: went upstream, as POST /v1/messages?beta=true HTTP/1.1 with [("accept", "application/json"), ("accept-encoding", "identity"), ("anthropic-beta", "interleaved-thinking-2025-05-14"), ("anthropic-version", "2023-06-01"), ("connection", "close"), ("content-length", "813"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "claude-cli/2.1.311 (external, cli)"), ("x-api-key", "sk-test-0123"), ("x-app", "cli")] and the body as sent, leaving ["x-claude-code-session-id", "x-stainless-lang"]
             another query: 404 [("content-type", "application/json")] {"error":{"message":"`/v1/messages?beta=false` is not served: send POST /v1/messages","type":"not_found_error"},"type":"error"}
             fallback models: 400 [("content-type", "application/json")] {"error":{"message":"`fallbacks` has the provider answer with another model when the one named declines, which the route refuses: leave it out, and name a model the route allows","type":"invalid_request_error"},"type":"error"}
             web search: 400 [("content-type", "application/json")] {"error":{"message":"the tool `web_search_20250305` is one the provider defines or runs, which the route refuses: declare custom tools only, of no `type` or `custom`","type":"invalid_request_error"},"type":"error"}
@@ -1011,10 +916,10 @@ fn generate_content_closure() {
             ),
         ],
         &expect![[r#"
-            the client's: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
-            no stream: went upstream, as POST /v1/models/m-large:generateContent HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
-            the other entry's model: went upstream, as POST /v1/models/small-v1:generateContent HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
-            a model named with a slash and a colon: went upstream, as POST /v1/models/vendor/m:free:generateContent HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "746"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
+            the client's: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "746"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
+            no stream: went upstream, as POST /v1/models/m-large:generateContent HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "746"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
+            the other entry's model: went upstream, as POST /v1/models/small-v1:generateContent HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "746"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
+            a model named with a slash and a colon: went upstream, as POST /v1/models/vendor/m:free:generateContent HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "746"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
             a model no entry allows: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the request names `m-huge`, which the route doesn't allow: name `m-large` or `m-small` or `vendor/m:free`","status":"INVALID_ARGUMENT"}}
             a stream of no events: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"`/v1beta/models/m-large:streamGenerateContent` is not a method of the endpoint: send POST /v1beta/models/<model>:generateContent or POST /v1beta/models/<model>:streamGenerateContent?alt=sse","status":"INVALID_ARGUMENT"}}
             another query: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"`/v1beta/models/m-large:generateContent?key=its-own` is not a method of the endpoint: send POST /v1beta/models/<model>:generateContent or POST /v1beta/models/<model>:streamGenerateContent?alt=sse","status":"INVALID_ARGUMENT"}}
@@ -1025,9 +930,9 @@ fn generate_content_closure() {
             cached content, as the protocol buffer names it: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"`cached_content` refers to state kept on the provider's side, which the route refuses: send the whole context instead","status":"INVALID_ARGUMENT"}}
             the provider's search: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the tool `googleSearch` is one the provider defines or runs, which the route refuses: declare functions only, in `functionDeclarations`","status":"INVALID_ARGUMENT"}}
             code that the provider runs: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"the tool `code_execution` is one the provider defines or runs, which the route refuses: declare functions only, in `functionDeclarations`","status":"INVALID_ARGUMENT"}}
-            functions, as the protocol buffer names them: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "747"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
+            functions, as the protocol buffer names them: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "747"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]
             a file by URI: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"`fileUri` names a file that the provider would fetch, which the route refuses: send the content inline, as `inlineData`","status":"INVALID_ARGUMENT"}}
             a file by URI in a function's response: 400 [("content-type", "application/json")] {"error":{"code":400,"message":"`file_uri` names a file that the provider would fetch, which the route refuses: send the content inline, as `inlineData`","status":"INVALID_ARGUMENT"}}
-            a function's parameter named as a file: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept-encoding", "identity"), ("content-length", "776"), ("user-agent", "ureq/<version>"), ("host", "<stand-in>"), ("content-type", "application/json"), ("accept", "*/*"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]"#]],
+            a function's parameter named as a file: went upstream, as POST /v1/models/m-large:streamGenerateContent?alt=sse HTTP/1.1 with [("accept", "*/*"), ("accept-encoding", "identity"), ("connection", "close"), ("content-length", "776"), ("content-type", "application/json"), ("host", "provider.example"), ("user-agent", "pumpkin"), ("x-goog-api-key", "sk-test-0123")] and the body as sent, leaving ["user-agent", "x-goog-api-client"]"#]],
     );
 }

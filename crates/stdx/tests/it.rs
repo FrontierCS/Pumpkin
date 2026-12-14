@@ -26,6 +26,8 @@ use stdx::terminal::{Relay, Text};
 #[cfg(target_os = "linux")]
 #[path = "it/dns.rs"]
 mod dns;
+#[path = "it/running.rs"]
+mod running;
 
 /// How long a stand-in that hangs first runs before its bound, which [`check`] doubles until the
 /// stand-in has started its process by then.

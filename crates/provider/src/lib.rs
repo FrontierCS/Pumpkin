@@ -7,29 +7,61 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use schema::ir::{AssetFiles, AssetPath, Image};
-use schema::sandbox::{Attestation, PrivateDial, SocketDial};
+use schema::sandbox::{Attestation, PrivateDial};
 pub use values::{
     AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef, Listed,
     ListenDials, Listened, Phase, PublishedAsset, Ready, Role, RunTag, SandboxId, SandboxdRef,
     Undeleted, UnixTime,
 };
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 mod assets;
+pub mod command;
+pub mod operation;
+pub mod simulation;
 mod values;
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub use assets::lock_asset;
 /// A publish returns [`PublishError::Interrupted`] when its caller asks to stop while it waits
 /// for an engine slot or an asset lock.
 pub use stdx::WaitError as PublishError;
+
+/// The driver and every simulated provider must advance the same virtual clock.
+pub trait Simulated {
+    fn backend(&self) -> simulation::Backend<'_>;
+    fn clock(&self) -> stdx::time::Virtual;
+
+    fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
+        Ok(Reservation::new(()))
+    }
+}
 
 /// What a sweep of a run's sandboxes needs of a provider: to list and delete them.
 ///
 /// An instance may implement it alone, reached for a sweep without being fit to run on; its
 /// calls are bounded, and rest only on what the platform holds, as [`Provider`]'s are.
 pub trait Sweep {
+    /// Find a dispatched launch whose reply was lost. An empty listing cannot
+    /// rule out a sandbox that has yet to become visible.
+    fn locate(&self, _run: &RunTag, _name: &schema::ir::Name) -> Result<SandboxId, String> {
+        Err("this provider cannot locate a launch by name".into())
+    }
+
+    /// Establish whether the operation recorded before dispatch took effect.
+    /// A negative lookup cannot release a request that might still complete.
+    fn confirm(
+        &self,
+        _run: &RunTag,
+        _id: &SandboxId,
+        _operation: &serde_json::Value,
+    ) -> Result<(), String> {
+        Err("this provider cannot resolve the pending create".into())
+    }
+
     /// Deletes the sandboxes of `run` that `ids` name, running or not, and returns once each has
-    /// ended and been freed: nothing runs in it, and the platform no longer holds it. An id of
-    /// no sandbox, as of one deleted already, counts as deleted.
+    /// ended and been freed: nothing runs in it, and the platform no longer holds it. Absence only
+    /// counts if the provider can rule out a late or temporarily hidden sandbox.
     ///
     /// An id of another run's sandbox, or of one whose run the provider can't tell, is refused and
     /// left untouched; a sandbox whose delete fails may still run. Each id is tried on its own:
@@ -37,23 +69,17 @@ pub trait Sweep {
     /// deleted all the same.
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted>;
 
-    /// Lists the sandboxes tagged with `run`, whatever created them, each with whether it has ended
-    /// ([`Listed::ended`]): every one, from when its create returns, or, for one that a create made
-    /// after giving up ([`create`](Creator::create)), from when the platform holds it, until it is
-    /// deleted. It may leave out only one that has ended and that the provider has freed itself, as
-    /// a delete would.
-    fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String>;
+    /// Lists the IDs of all sandboxes tagged with `run` until deletion, including
+    /// resources that appeared after a create timed out. A provider may omit only
+    /// sandboxes it has already stopped and freed.
+    fn list(&self, run: &RunTag) -> Result<Vec<SandboxId>, String>;
 }
 
-/// A provider that a run has connected to, and the one way the run acts on it.
+/// A connected provider supplies sandbox operations through [`Self::meeting`].
 ///
-/// It publishes what sandboxes run, and creates, lists, reads and deletes sandboxes; a sandbox's
-/// session doesn't pass through it. Each call returns within a bound: a [create](Creator::create)
-/// by the deadline it is given, any other by one the provider's doc states. No call's outcome rests
-/// on anything an earlier call left in the instance, only on what it is given and what the
-/// platform holds: so another instance, connected to the same platform, may make any call in its
-/// place, and a sandbox outlives the instance that created it.
-pub trait Provider: Sweep + Send + Sync {
+/// Sandboxes can outlive this connection, so a fresh connection must be
+/// able to sweep the run.
+pub trait Provider {
     /// What the provider declared when the run connected to it.
     fn ready(&self) -> &Ready;
 
@@ -90,33 +116,31 @@ pub trait Provider: Sweep + Send + Sync {
         interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError>;
 
-    /// How its sandboxes meet the gateway, with the create that takes what each is given to.
     fn meeting(&self) -> Meeting<'_>;
 
     /// What publishes the assets that its sandboxes hold, if they hold any.
     fn assets(&self) -> Option<&dyn Assets>;
-
-    /// Reads what sandbox `id` of `run` has printed, its [`Console`]. Fails if `id` isn't one of
-    /// `run`'s sandboxes, such as another run's.
-    fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String>;
 }
 
-/// How a provider's sandboxes meet the gateway, each way with the create of a sandbox that takes
-/// what that way gives it ([`Provider::meeting`]).
+/// The sandbox operations and credentials for each way of reaching the gateway.
+/// Each create has one [deadline](Create::by) and must enforce the sandbox's
+/// [hard end](Create::hard_end) even if the driver dies.
+#[derive(Clone, Copy)]
 pub enum Meeting<'p> {
     /// On the gateway's host, each dialing a socket of its own.
-    Local(&'p dyn Creator<SocketDial>),
+    Local(&'p dyn operation::Prepare),
     /// On a private network that the gateway's host is on, each dialing a TCP address the host
     /// has there, and presenting an attestation that the check its create gives admits.
-    Private(&'p dyn Creator<PrivateDial, (Created, Admits)>),
+    Private(&'p dyn command::Service<PrivateDial, (Created, Admits)>),
     /// Across the Internet, each container listening. The gateway dials `main` at an endpoint that
     /// its create gives, and each companion through the sandbox's relay.
-    Listen(&'p dyn Listens),
+    Listen {
+        service: &'p dyn command::Service<ListenDials, Listened>,
+        companions: &'p dyn CompanionImages,
+    },
 }
 
-/// A provider whose sandboxes listen ([`Meeting::Listen`]): their create, and what publishes the
-/// images of the companions that they hold.
-pub trait Listens: Creator<ListenDials, Listened> {
+pub trait CompanionImages {
     /// Publishes `images`, each a companion's, so that this provider's sandboxes can run each
     /// beside `main`, under `sandboxd` as it published it. Returns one reference for each image,
     /// in the order of `images`, for a create to name ([`CompanionDial::image`]).
@@ -130,7 +154,7 @@ pub trait Listens: Creator<ListenDials, Listened> {
 
 /// What a provider whose sandboxes hold assets ([`Create::assets`]) gives from
 /// [`Provider::assets`].
-pub trait Assets: Sync {
+pub trait Assets {
     /// Fails if this provider's sandboxes can't hold an asset at `path`, saying why and where they
     /// could hold it. It reserves nothing.
     fn holds(&self, path: &AssetPath) -> Result<(), String>;
@@ -154,37 +178,27 @@ pub trait Assets: Sync {
 ///
 /// Must be fast and deterministic. Refusal messages are sent to the peer, so omit secrets and
 /// details not already in the attestation.
-pub type Admits = Box<dyn Fn(&Attestation, IpAddr) -> Result<(), String> + Send>;
+pub type Admits = Box<dyn Fn(&Attestation, IpAddr) -> Result<(), String>>;
 
-/// The create of a provider's sandboxes that are given `D` to meet the gateway by, which returns
-/// `C`.
-pub trait Creator<D, C = Created>: Sync {
-    /// Creates the sandbox that `create` describes, given `dial`, once per [name](Create::name),
-    /// and starts its `sandboxd`, by [`create.by`](Create::by). Should the run's driver die before
-    /// deleting it, it ends by [`create.hard_end`](Create::hard_end), or with the driver if later:
-    /// one on the driver's machine with its `sandboxd`, one elsewhere by itself.
-    ///
-    /// # Errors
-    ///
-    /// Fails if it can't be created or started by `create.by`, deleting what it made or saying
-    /// what is left; [`list`](Sweep::list) finds what it can't name once the platform holds it.
-    fn create(&self, create: &Create, dial: D) -> Result<C, String>;
+/// The last resource a create may have allocated. Withdraw the checkpoint
+/// only when no operation could have reached the provider.
+pub enum Checkpoint<'a> {
+    Pending(&'a SandboxId, serde_json::Value),
+    Withdrawn,
+    /// An ID assigned after dispatch must survive even a failed record write.
+    Allocated(command::Allocation),
 }
 
 /// What a provider holds for a run ([`Provider::reserve`]), until it is dropped.
-pub struct Reservation(
-    // Whatever the provider holds it by, such as a locked file.
-    #[expect(
-        dead_code,
-        reason = "the reservation is held by owning it, and released by dropping it"
-    )]
-    Box<dyn Send + Sync>,
-);
+pub struct Reservation {
+    _held: Box<dyn std::any::Any>,
+}
 
 impl Reservation {
-    /// A reservation that holds `held`, which releases what it holds when dropped.
-    pub fn new(held: impl Send + Sync + 'static) -> Self {
-        Self(Box::new(held))
+    pub fn new(held: impl std::any::Any) -> Self {
+        Self {
+            _held: Box::new(held),
+        }
     }
 }
 

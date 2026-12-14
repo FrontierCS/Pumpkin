@@ -8,13 +8,13 @@ Sentences that give a reason state their section's boundaries. Keep them true, o
 
 Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives what they submit and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
 
-A run takes five steps.
+One driver owns each run on the operator's machine or a controller.
 
-1. Pumpkin evaluates the task's Starlark to its images and a workflow IR, which declares roles, grants, model routes, the work deadline, and the final call.
-2. One driver process runs the workflow, on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images into local containerd (`[containerd]`) or an OCI registry (`ec2`, `modal`), and providers create a sandbox per role instance.
-3. In each container, `sandboxd` meets the driver's gateway by dialing it or by being dialed. It holds a session that carries files, commands, ops, and model requests.
-4. The decision core turns each event into actions, which the runtime carries out and records. The model route forwards the model requests it admits.
-5. Once all agents' work has ended, the final call runs on its own target and returns the result. The runtime deletes the sandboxes and writes the outcome.
+1. The driver evaluates the task, checks its bodies, places each role and verifies capacity for roles that run together.
+2. It builds the required images, reserves capacity and opens the record. It publishes images and assets before starting the run clock.
+3. Before dispatching a launch, the driver records how to find the sandbox. The gateway authenticates each connection before it carries work.
+4. The decision core turns timed events into actions. The driver records each decision before performing its actions.
+5. The driver confirms work cleanup before starting the final call. It publishes the verdict before releasing the final sandbox.
 
 ![The driver reaches sandboxes through its gateway and model providers through the model route.](figures/run-machines.svg)
 
@@ -26,11 +26,11 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 ### `crates/stdx`
 
-`stdx` extends the standard library and depends on no other Pumpkin crate, so any crate can use it. A child process gets only the environment its caller states, and `process::run` ends it at its caller's bound. Clippy bans the alternatives, so no child inherits a secret or outlives its wait by accident.
+`stdx` provides clocks, deadlines, process control and readiness polling. Callers choose a child's environment and time limit. A caller can drive `process::Running` from its own event loop.
 
 ### `crates/schema`
 
-`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `workflow::body` defines the target operations that a job or final body calls and the effects that a now body proposes. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `workflow::body` defines the target operations that a job or final body calls. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
 
 ### `crates/placement`
 
@@ -38,47 +38,75 @@ A `Placed` workflow assigns each role to a provider and class. Providers supply 
 
 ### `crates/decision`
 
-`Core`, in `lib.rs`, takes each `Event` with the run's elapsed time and returns `Action`s. It does no I/O and reads no clock or randomness, so the same timed events always give the same actions.
+The driver owns a native Rust `Core` that borrows the placed workflow. Between polls the driver passes it at most one `Event` with its observation time. The core returns actions without doing I/O, reading a clock or executing a task body. The driver records each decision before delivering its actions or resuming a job with a lease receipt.
 
-Only the core authorizes ops, so every grant is checked in one place. `ops.rs` lists the checks. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted, so nothing from work runs during the final call.
+The driver checks model routes without advancing the core's clock past older events that may still be queued. Only a job holding the lease can take an event's receipt, once, before the next event. Job results stay in the driver, which checks the job and its owner before supplying a result for a status reply or the final verdict.
+
+A decision runs to completion before the driver polls again. It shares the driver's memory and has no instruction budget. A panic in the core stops the driver.
+
+Only the core authorizes ops. It applies submission grants in the same turn that checks the payload and arguments, so saving and locking a file together is atomic. `ops.rs` lists the checks. The core requests the final call after teardown of the agents, work calls, leases and work targets. It issues `Action::Finish` as soon as the final call and its leases end.
 
 ### `crates/lang`, `crates/recipe`
 
-`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `pumpkin` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` depends on `lang`, so the runtime, core, and providers never see the language. Its loader resolves `//` labels from the task root and `@pumpkin//` labels from a separate, currently empty catalog. `recipe` checks Dockerfiles for unpinned fetches.
+`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. `recipe` checks Dockerfiles for unpinned fetches. Task repositories supply their own harnesses. Pumpkin reserves `@pumpkin//` for the standard library.
+
+### `crates/worker`
+
+Pumpkin builds the Starlark interpreter for WebAssembly and embeds it in the driver. Each job and final call gets a fresh instance. The instance can ask for a captured source file or a typed target operation. The driver keeps the sandbox handle and checks the deadline and cancellation between slices, so an interrupted body needs no shutdown code. The worker receives payload slot numbers. The host keeps the actual bytes.
+
+Wasmi meters each body across all its target requests. A slice can grow to accommodate one indivisible instruction. The host checks the workflow before the run, copies inputs and decodes replies outside the meter.
 
 ### `crates/gateway`, `crates/carrier`, `crates/tls`, `crates/sandboxd`
 
-A gateway `Session` delivers each op, model request, and exit as an `Arrival`. `sandboxd` serves the other end, and `tls` carries sessions across the Internet. A session ends on any protocol violation. The two ends share only `schema`, `stdx`, and `carrier` (which wraps `tls`), so they agree on the protocol and on how each carrier meets, and nothing else.
+Each container runs `sandboxd`. The driver authenticates its connection through a local socket, a private listener or a TLS tunnel. For a companion, it sends the route to the relay, then authenticates the companion over a second TLS connection inside the first. Only then does it send the companion's grant.
 
-A carrier binds a connection to one sandbox before its session opens. Each module of `carrier` holds both ends of one carrier, so a change to how sandboxes meet the gateway stays in one place. The gateway takes the connection a carrier gives and knows no carrier or provider, so every provider's sandboxes get the same sessions.
+The driver keeps a `gateway::channel::Channel` per connection. It feeds the channel incoming bytes and writes the frames it produces. The channel tracks outstanding commands and transfers. A runner and its companions have separate channels and one lease.
+
+Inside the sandbox, `sandboxd::driver::Session` schedules the gateway, local HTTP and control sockets, and child exits. Linux supplies readiness through `stdx`. The simulator supplies it from scripted sockets and the driver's virtual clock. Both run the same turns and keep partially written frames until the socket accepts the last byte.
+
+The daemon tries io_uring at startup and falls back to epoll if setup fails. Containerd and EC2 pass `--epoll` to skip ring setup because their seccomp profile excludes it. This choice is independent of the driver's.
 
 ### `crates/route`
 
-`serve` matches endpoint and model against the role's model route, and the matching `Upstream` forwards the request. The route stays closed, so a request reaches only the models its workflow allows. It refuses provider-side state, hosted tools, and URL fetches. It forwards only its API's headers and those its entry lists. The runtime supplies entries and budget decisions, so the route knows no run.
+`route::stream::Transfer` checks the role's grants and builds the request to the model provider. The driver supplies time and network events, controls backpressure and records usage. An idle limit bounds a gap in a response. The run deadline still bounds the entire exchange.
 
-### `crates/provider`, `crates/containerd`, `crates/engine`, `crates/aws`
+### `crates/provider`, `crates/containerd`, `crates/engine`, `crates/oci`, `crates/aws`, `crates/http-client`
 
-A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sweep` touches only sandboxes with the given `RunTag`, so runs sharing a provider never reach each other's sandboxes. A provider call depends only on its arguments and what the platform holds, never on an earlier call, so a new process can reap a run from its record.
+Providers describe the calls their platforms need. The driver owns the sockets, subprocesses, deadlines and record. For cloud launches, the portable driver records the launch name before the first command. Only a command that expired before dispatch or failed to start can withdraw that intent. A lost reply leaves the name for cleanup to resolve. Linux and simulation follow the same rules. The same cloud commands serve a running driver and a later reap.
 
-No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
+`containerd` implements the gRPC protocol and builds OCI specs. `engine` drives BuildKit and registries. `oci` checks the manifest and config digests and the image platform. `http-client` handles HTTP exchanges for setup. The AWS calls declare their IAM requirements so `pumpkin-admin policy` can list them.
 
 ### `providers/containerd`, `providers/ec2`, `providers/modal`
 
-Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`.
+Containerd reserves whole cores and protects snapshots with leases. EC2 launches one instance per sandbox in the deployment's [envelope](glossary.md#envelope). `ec2-boot` restricts its network and runs the container through containerd. Modal uses `pumpkin-modal.py` to call the Modal SDK.
+
+### `crates/ownership`
+
+The driver, simulator and cleanup tools use one journal format. Live readers follow its verified prefix. Recovery and pruning check the entire journal before treating a sandbox as released.
 
 ### `crates/runtime`
 
-`Run::prepare` starts the record, and `Run::execute` in `lib.rs` drives the core on one thread. The core orders a run's end up to `Action::Finish`. The runtime then stops what remains, sweeps the providers, and writes `outcome.json`. Every sandbox starts through `Sandboxes::start`, and cleanup deletes whatever the providers still list of the run. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the `Host` clock, so a simulated host decides every time-dependent outcome.
+`task::load` captures the Starlark sources that bodies will use. `Task::place` fixes role assignments. `build::Driver` schedules dependencies under a job limit. Builds with the same input digest share a lock. After taking it, a waiting build checks the cache again so it can reuse the published image. Only the image digests change when builds finish.
+
+`Run::prepare` reserves resources and opens the record. In `execution`, one `Owner` advances worker slices, sessions, transfers, model requests and provider operations. Workers yield requests and hold no sandbox handles. The owner can discard a worker and still close its sessions and release its resources.
+
+The portable loop asks its host for time and completions. Linux polls sockets and child processes together, so a stalled provider need not stop another session. Where available, `io_uring` also handles payload reads and log writes. Setup and record operations can still wait on the filesystem.
+
+Cleanup combines each provider's inventory with recorded launches and IDs. An unresolved launch, a failed list or a failed deletion blocks judging. The driver and `Record::reap` share the release decisions. Recovery can finish cleanup without executing a body again.
+
+### `crates/simulator`
+
+The simulator uses the same task loader, placement and build scheduler. `runtime::simulate` runs the WebAssembly workers and execution loop with a virtual clock and scripted peers. Each seed checks the resulting actions, records and provider resources.
 
 ### `crates/pumpkin`, `crates/install`, `crates/members`, `crates/retention`
 
-In `pumpkin`, `run.rs` and `driver.rs` start a local run and its driver, and `config.rs` reads the machine's configuration. `star.rs` evaluates a task with `lang`, and `bodies.rs` implements `runtime::Bodies`. `link.rs` is the protocol between a client and its controller. `controller` is the client's end, `serve` the controller's, and `job` runs jobs. `view` and `ls` read records only through the runtime's readers, so they agree on a run.
+In `pumpkin`, `run.rs` and `driver.rs` start a local run. `config.rs` reads the machine's configuration. `star.rs` supplies the task files and builder to the runtime. `reaping.rs` checks provider identity against the record before cleanup. `link.rs` defines the controller protocol, `controller` is the client, `serve` handles requests, and `job` runs jobs.
 
 `install` lays out an install's files, `members` parses the members list, and `retention` decides what a controller prunes. None does I/O, so their tests pin each rule on values. Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 
 ### `crates/guide`, `crates/test-support`, `xtask`, `dist`, `deploy`, `examples`
 
-`guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources. `xtask` and the tests of `lang` and `pumpkin` use it. Only tests depend on `test-support`, which holds shared test code such as the `Provider` conformance suite. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
+`guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources. `xtask` and the tests of `lang` and `pumpkin` use it. `test-support` holds the `Provider` conformance suite and shared test fixtures. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
 
 The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.md) deployments make a controller on EC2 or in a privileged container. An AWS controller builds directly to ECR with BuildKit; a containerd controller builds and runs on its inner BuildKit and containerd daemons.
 
@@ -98,11 +126,11 @@ Pumpkin puts no secret in a child's arguments, which other processes can read. T
 
 ### Deadlines and spending bounds
 
-`lasts` sets the hard end, when the core abandons an unfinished run. If the driver dies, containerd sandboxes end with their sessions, and EC2 and Modal end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
+`decision::lasts` sets the hard end for unfinished work and judging. Cleanup can continue afterward. Provider timeouts and shutdown mechanisms limit what a lost driver can leave running. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
 
 ### The run record
 
-`log.jsonl` grows by whole lines of events, core actions, and sandbox activity. `ir.json`, `sources/`, and `provider.json` are written before it and never again, so a live reader follows only appended lines. Only the driver that holds `driver.pid`'s lock writes the record. Afterward only `Record::reap` writes it, marking a lost run failed, and only `Record::remove` removes it. `ls`, `wait`, and `view` read only the record, so a run looks the same whichever provider ran it.
+A live reader follows complete lines in `log.jsonl`. The driver holds the lock on `driver.pid`. It publishes a verdict in `outcome.json` with cleanup pending. Once published, the agent results and verdict are immutable. A reap marks a lost run failed or clears pending cleanup after successful release. Pruning leaves records with outstanding cleanup in place.
 
 ### Determinism and pinning
 

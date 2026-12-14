@@ -1,45 +1,36 @@
-//! The model route: what the host does with the model requests that a role with a route makes
-//! over its sandbox's session, each a [`ModelRequest`](gateway::ModelRequest).
+//! The model route checks each request against the workflow's API, model and header rules.
+//! It rejects requests for provider-side state, hosted tools and external URLs.
 //!
-//! A sandbox's only way out is its session, so the route is the agent's only way to a model. The
-//! route is to stay *closed*: a request reaches the models its workflow allows and nothing else
-//! of the model provider's, neither the state it keeps nor the tools it runs nor the URLs it
-//! fetches, so that a response carries nothing but what its own request sent.
-//!
-//! [`serve`] is the way in: the [`Route`] of an entry admits a request by the rules of its API,
-//! which the `closure` module holds, or the client hears why it is refused.
-//!
-//! [`read`] reads an exchange as it was kept, whatever its API.
+//! [`stream::Transfer`] accepts one [`ModelRequest`](gateway::ModelRequest) and tells its
+//! caller when to send or receive bytes. [`read`] interprets recorded exchanges.
 
 mod closure;
 pub mod read;
 mod upstream;
 mod usage;
-
-pub use closure::{Closed, Headers, MAX_DROPPED_HEADERS, Refusal, Route};
+pub use closure::{Headers, MAX_DROPPED_HEADERS, Route};
 pub use upstream::{
-    Admission, Answer, Bar, BodyEnd, BodyStep, Cut, Key, ReadIdle, ReadWait, ResponseBody, Serving,
-    Upstream, UpstreamUrl, serve,
+    Admission, Answer, Bar, Cut, Key, ReadIdle, Serving, Upstream, UpstreamUrl, stream,
 };
 
-/// Where [`serve`] keeps a model exchange as it passes, for the run's record.
+/// Records an exchange as [`stream::Transfer`] processes it.
 pub trait Keep {
     /// The names of the request headers that the route left behind as the request went
     /// upstream, those of them that an entry could list ([`Headers`]): sorted, each once, and at
     /// most [`MAX_DROPPED_HEADERS`]. Called once, before [`Keep::request`], for a request that
     /// goes upstream.
-    fn dropped_headers(&self, names: &[String]);
+    fn dropped_headers(&mut self, names: Vec<String>);
     /// The request's body as it went upstream, with the fields of its API that a record may keep
     /// apart, if it is one the route read; or, if it never went upstream, as its client sent it.
-    fn request(&self, body: &[u8], apart: Option<Apart>);
+    fn request(&mut self, body: &[u8], apart: Option<Apart>);
     /// The next bytes of the answer's body: the upstream's, as each part arrives, even where the
     /// route answers its client with a refusal in its place, or, if none came, the refusal.
-    fn response(&self, bytes: &[u8]);
+    fn response(&mut self, bytes: &[u8]);
     /// The upstream's stream has just begun the model's output: of the bytes given
     /// [`Keep::response`] so far, the last hold the end of the line of the stream's first event
     /// that its API counts as output, such as a delta of its text. Called once at most, and
     /// never for a body that is no stream.
-    fn first_output(&self);
+    fn first_output(&mut self);
 }
 pub use usage::{Failure, Usage};
 

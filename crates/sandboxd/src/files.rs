@@ -1,104 +1,28 @@
-//! Moving trees between the gateway and the sandbox.
-//!
-//! A tree being put is written as its parts arrive, so [`Puts`] holds each tree in progress,
-//! by its stream. A tree being collected is listed whole before anything is sent, so a tree
-//! that can't be sent, such as one holding a link, fails before its first entry. Files are
-//! expected not to change while they are sent, as after the sandbox is frozen.
+//! Collect a whole listing before sending the first entry, so a link or other
+//! unsupported node fails the request before any data goes out. The files
+//! must stay unchanged during collection, as after the sandbox is frozen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use schema::frame::MAX_BODY_BYTES;
-use schema::ir::AbsolutePath;
-use schema::sandbox::tree::{self, Limits, Modes};
+use sandboxd::driver::{Collected, Frames};
+use schema::frame;
 use schema::sandbox::{Entry, FromSandbox, RelativePath, Root, tree_mode};
 use stdx::Context;
 
-use crate::session::Sender;
 use crate::sys;
 
-#[derive(Default)]
-pub(crate) struct Puts {
-    /// The tree being put on each stream: `None` once it has failed, until its end arrives.
-    trees: BTreeMap<u32, Option<tree::Writer>>,
-}
-
-impl Puts {
-    pub(crate) fn begin(
-        &mut self,
-        sender: &Sender,
-        stream: u32,
-        dir: &AbsolutePath,
-        root: Root,
-    ) -> io::Result<()> {
-        if self.trees.contains_key(&stream) {
-            return Err(protocol_error(stream, "is already putting a tree"));
-        }
-        let path = Path::new(dir.as_str());
-        let created = match root {
-            Root::Kept => fs::create_dir_all(path),
-            Root::New => create_new(path),
-            Root::Replaced => remove(path).and_then(|()| create_new(path)),
-        };
-        match created.context(dir) {
-            Ok(()) => {
-                let tree = tree::Writer::new(dir.as_str().into(), Limits::NONE, Modes::Exact);
-                self.trees.insert(stream, Some(tree));
-                Ok(())
-            }
-            Err(message) => {
-                self.trees.insert(stream, None);
-                sender.reply(stream, Err(message))
-            }
-        }
-    }
-
-    pub(crate) fn entry(&mut self, sender: &Sender, stream: u32, entry: &Entry) -> io::Result<()> {
-        self.write(sender, stream, |tree| tree.entry(entry))
-    }
-
-    pub(crate) fn data(&mut self, sender: &Sender, stream: u32, bytes: &[u8]) -> io::Result<()> {
-        self.write(sender, stream, |tree| tree.data(bytes))
-    }
-
-    /// Writes a part of the tree being put on `stream`, unless an earlier part failed.
-    fn write(
-        &mut self,
-        sender: &Sender,
-        stream: u32,
-        part: impl FnOnce(&mut tree::Writer) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let Some(slot) = self.trees.get_mut(&stream) else {
-            return Err(protocol_error(stream, "is putting no tree"));
-        };
-        let Some(tree) = slot else {
-            return Ok(());
-        };
-        match part(tree) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                *slot = None;
-                sender.reply(stream, Err(error.to_string()))
-            }
-        }
-    }
-
-    /// Finishes the tree being put on `stream` and replies with the outcome, unless an earlier
-    /// part failed, which has been replied to already.
-    pub(crate) fn end(&mut self, sender: &Sender, stream: u32) -> io::Result<()> {
-        match self.trees.remove(&stream) {
-            None => Err(protocol_error(stream, "is putting no tree")),
-            Some(None) => Ok(()),
-            Some(Some(tree)) => {
-                let outcome = tree.finish().map_err(|error| error.to_string());
-                sender.reply(stream, outcome)
-            }
-        }
-    }
+pub(crate) fn open_tree(path: &Path, root: Root) -> io::Result<PathBuf> {
+    match root {
+        Root::Kept => fs::create_dir_all(path),
+        Root::New => create_new(path),
+        Root::Replaced => remove(path).and_then(|()| create_new(path)),
+    }?;
+    Ok(path.to_owned())
 }
 
 /// Creates the directory `path` below its parents, which it creates if need be, failing if it
@@ -121,36 +45,76 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-fn protocol_error(stream: u32, what: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("the gateway broke the protocol: stream {stream} {what}"),
-    )
+pub(crate) fn collect(stream: u32, dir: &Path) -> Result<Frames, String> {
+    let mut entries = VecDeque::new();
+    let phase = match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.is_file() => {
+            entries.push_back(one_file(dir, &metadata)?);
+            Phase::Entry
+        }
+        _ => Phase::Listing(vec![Directory::new(dir, None)?]),
+    };
+    let mut transfer = Transfer {
+        stream,
+        entries,
+        phase,
+    };
+    Ok(Box::new(std::iter::from_fn(move || {
+        transfer.step().transpose()
+    })))
 }
 
-pub(crate) fn collect(sender: &Sender, stream: u32, dir: &Path) -> io::Result<()> {
-    let mut entries = Vec::new();
-    let listed = match fs::symlink_metadata(dir) {
-        Ok(metadata) if metadata.is_file() => one_file(dir, &metadata).map(|one| entries.push(one)),
-        _ => list(dir, None, &mut entries),
-    };
-    if let Err(message) = listed {
-        return sender.reply(stream, Err(message));
-    }
-    let mut buffer = vec![0; MAX_BODY_BYTES];
-    for (path, entry) in entries {
-        let size = match &entry {
-            Entry::Dir { .. } => None,
-            Entry::File { size, .. } => Some(*size),
-        };
-        sender.send(&FromSandbox::Entry { stream, entry }, &[])?;
-        if let Some(size) = size
-            && let Err(message) = send_file(sender, stream, &path, size, &mut buffer)?
-        {
-            return sender.reply(stream, Err(message));
+struct Transfer {
+    stream: u32,
+    entries: VecDeque<(PathBuf, Entry)>,
+    phase: Phase,
+}
+
+enum Phase {
+    Listing(Vec<Directory>),
+    Entry,
+    Data(PathBuf, io::Take<File>),
+}
+
+impl Transfer {
+    fn step(&mut self) -> Result<Option<Collected>, String> {
+        let stream = self.stream;
+        match &mut self.phase {
+            Phase::Listing(stack) => {
+                list(stack, &mut self.entries)?;
+                if !stack.is_empty() {
+                    return Ok(Some(Collected::Listing));
+                }
+            }
+            Phase::Data(path, file) if file.limit() != 0 => {
+                return frame::encode_chunk(&FromSandbox::Data { stream }, file)
+                    .map(|bytes| Some(Collected::Frame(bytes)))
+                    .map_err(|why| match why.kind() {
+                        io::ErrorKind::UnexpectedEof => changed(path),
+                        _ => format!("{}: {why}", path.display()),
+                    });
+            }
+            Phase::Data(path, file) => {
+                // A read beyond the advertised size detects growth during transfer.
+                file.set_limit(1);
+                if file.read(&mut [0]).context(path.display())? != 0 {
+                    return Err(changed(path));
+                }
+            }
+            Phase::Entry => {}
         }
+        self.phase = Phase::Entry;
+        let Some((path, entry)) = self.entries.pop_front() else {
+            return Ok(None);
+        };
+        if let Entry::File { size, .. } = &entry {
+            let file = open(&path, *size)?;
+            self.phase = Phase::Data(path, file.take(*size));
+        }
+        frame::encode(&FromSandbox::Entry { stream, entry }, &[])
+            .map(|bytes| Some(Collected::Frame(bytes)))
+            .map_err(|why| why.to_string())
     }
-    sender.send(&FromSandbox::End { stream }, &[])
 }
 
 /// The regular file at `path`, as the one entry of a tree, by its name.
@@ -170,86 +134,85 @@ fn one_file(path: &Path, metadata: &fs::Metadata) -> Result<(PathBuf, Entry), St
     Ok((path.to_owned(), entry))
 }
 
-/// Lists the entries below `root`, or below `root/dir`, depth first and sorted by name, each
-/// with its path on this machine.
-fn list(
-    root: &Path,
-    dir: Option<&RelativePath>,
-    entries: &mut Vec<(PathBuf, Entry)>,
-) -> Result<(), String> {
-    let full_dir = dir.map_or_else(|| root.to_owned(), |dir| root.join(dir.as_str()));
-    let mut names: Vec<OsString> = fs::read_dir(&full_dir)
-        .and_then(|read| read.map(|entry| Ok(entry?.file_name())).collect())
-        .context(full_dir.display())?;
-    names.sort_unstable();
-    for name in names {
+struct Directory {
+    full: PathBuf,
+    relative: Option<RelativePath>,
+    names: BTreeSet<OsString>,
+    reader: Option<fs::ReadDir>,
+}
+
+impl Directory {
+    fn new(full: &Path, relative: Option<RelativePath>) -> Result<Self, String> {
+        Ok(Self {
+            full: full.to_owned(),
+            relative,
+            names: BTreeSet::new(),
+            reader: Some(fs::read_dir(full).context(full.display())?),
+        })
+    }
+
+    fn child(&self, name: OsString) -> Result<RelativePath, String> {
         let name = name.into_string().map_err(|name| {
             format!(
                 "`{}` in {} is not UTF-8: collect only UTF-8 names",
                 name.display(),
-                full_dir.display()
+                self.full.display()
             )
         })?;
-        let path = RelativePath::try_from(match dir {
+        RelativePath::try_from(match &self.relative {
             Some(dir) => format!("{dir}/{name}"),
             None => name,
-        })?;
-        let full_path = root.join(path.as_str());
-        let metadata = fs::symlink_metadata(&full_path).context(full_path.display())?;
+        })
+    }
+}
+
+// Count both discovery and inspection so neither a wide directory nor
+// a deep tree can hold the session for the entire walk.
+const LIST_BATCH: usize = 64;
+
+fn list(
+    stack: &mut Vec<Directory>,
+    entries: &mut VecDeque<(PathBuf, Entry)>,
+) -> Result<(), String> {
+    for _ in 0..LIST_BATCH {
+        let Some(dir) = stack.last_mut() else { break };
+        // Close each directory before descending. Sorting as names arrive
+        // avoids a whole-directory sort at the end of a batch.
+        if let Some(reader) = &mut dir.reader {
+            if let Some(item) = reader.next() {
+                dir.names
+                    .insert(item.context(dir.full.display())?.file_name());
+            } else {
+                dir.reader = None;
+            }
+            continue;
+        }
+        let Some(name) = dir.names.pop_first() else {
+            stack.pop();
+            continue;
+        };
+        let full = dir.full.join(&name);
+        let path = dir.child(name)?;
+        let metadata = fs::symlink_metadata(&full).context(full.display())?;
         let mode = tree_mode(metadata.permissions().mode());
-        if metadata.is_dir() {
-            let entry = Entry::Dir {
-                path: path.clone(),
-                mode,
-            };
-            entries.push((full_path, entry));
-            list(root, Some(&path), entries)?;
+        let entry = if metadata.is_dir() {
+            stack.push(Directory::new(&full, Some(path.clone()))?);
+            Entry::Dir { path, mode }
         } else if metadata.is_file() {
-            let size = metadata.len();
-            entries.push((full_path, Entry::File { path, size, mode }));
+            Entry::File {
+                path,
+                size: metadata.len(),
+                mode,
+            }
         } else {
             return Err(format!(
                 "{} is neither a directory nor a regular file: collect only those",
-                full_path.display()
+                full.display()
             ));
-        }
+        };
+        entries.push_back((full, entry));
     }
     Ok(())
-}
-
-/// Sends the `size` bytes of the file at `path`, reading them through `buffer`, which holds a
-/// frame's body. The outer error is the session's, the inner one the file's.
-fn send_file(
-    sender: &Sender,
-    stream: u32,
-    path: &Path,
-    size: u64,
-    buffer: &mut [u8],
-) -> io::Result<Result<(), String>> {
-    let file = match open(path, size) {
-        Ok(file) => file,
-        Err(message) => return Ok(Err(message)),
-    };
-    let mut file = file.take(size.saturating_add(1));
-    let mut sent = 0;
-    loop {
-        let read = match file.read(buffer) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Ok(Err(error).context(path.display())),
-        };
-        sent += read as u64;
-        if sent > size {
-            break;
-        }
-        sender.send(&FromSandbox::Data { stream }, &buffer[..read])?;
-    }
-    if sent == size {
-        Ok(Ok(()))
-    } else {
-        Ok(Err(changed(path)))
-    }
 }
 
 /// Opens the file at `path` to send it, which must still be the regular file of `size` bytes
@@ -268,4 +231,50 @@ fn changed(path: &Path) -> String {
         "{} changed while it was collected: freeze the sandbox first",
         path.display()
     )
+}
+
+#[test]
+fn a_wide_tree_yields_before_any_entry_is_sent() -> Result<(), String> {
+    let root = test_support::TestDir::new();
+    let tree = root.path();
+    fs::create_dir(tree.join("a")).unwrap();
+    fs::write(tree.join("a/z"), []).unwrap();
+    let mut expected = vec!["a".to_owned(), "a/z".to_owned()];
+    for n in 0..=LIST_BATCH {
+        let name = format!("b{n:04}");
+        fs::write(tree.join(&name), []).unwrap();
+        expected.push(name);
+    }
+    let mut frames = collect(7, tree)?;
+    assert!(matches!(frames.next(), Some(Ok(Collected::Listing))));
+    let mut paths = Vec::new();
+    for part in frames {
+        let Collected::Frame(bytes) = part? else {
+            assert_eq!(paths.len(), 0);
+            continue;
+        };
+        let Some((FromSandbox::Entry { stream: 7, entry }, body)) =
+            frame::read(&mut bytes.as_slice()).unwrap()
+        else {
+            panic!("expected one entry")
+        };
+        assert_eq!(body, b"");
+        let (Entry::Dir { path, .. } | Entry::File { path, .. }) = entry;
+        paths.push(path.to_string());
+    }
+    assert_eq!(paths, expected);
+    std::os::unix::fs::symlink("a", tree.join("z")).unwrap();
+    let mut frames = collect(8, tree)?;
+    assert!(matches!(frames.next(), Some(Ok(Collected::Listing))));
+    for part in frames {
+        match part {
+            Ok(Collected::Listing) => {}
+            Ok(Collected::Frame(_)) => panic!("sent a frame before checking the entire tree"),
+            Err(why) => {
+                assert!(why.contains(&tree.join("z").display().to_string()), "{why}");
+                return Ok(());
+            }
+        }
+    }
+    panic!("the symlink must fail the collection")
 }

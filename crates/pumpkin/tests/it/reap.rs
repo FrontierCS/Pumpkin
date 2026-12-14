@@ -164,6 +164,76 @@ fn reaps() {
     );
 }
 
+#[test]
+fn a_provider_name_alone_cannot_authorize_cleanup() {
+    let scratch = Scratch::new();
+    scratch.write("ec2.toml", &format!("{BUILDKIT}\n{EC2}"));
+    let modal = r#"[registries.files]
+address = "registry.example"
+[providers.aws.modal]
+profile = "sim"
+dials_from = "192.0.2.1"
+images = {registry = "files", repository = "pumpkin/roles"}
+classes = { box = {cpu_millis = 1000, memory_bytes = 1073741824, startup_seconds = 10} }
+"#;
+    scratch.write("modal.toml", &format!("{BUILDKIT}\n{modal}"));
+    let mut pending = returned(1.0);
+    pending["cleanup"] = json!("pending");
+    let aws = json!({"runtime":"ec2","region":"us-west-1","account":"123456789012","timer":{"group":"pumpkin"}});
+    let modal = json!({"runtime":"modal","workspace":"original"});
+    let changed = json!({
+        "runtime":"ec2", "region":"us-west-2", "account":"123456789012",
+        "timer":{"group":"pumpkin"}
+    });
+    let ambiguous = json!({"profile":"sim","account":"123456789012"});
+    let cases = [
+        (TURN, "ec2.toml", modal, "sb-123", "different kind"),
+        (LOST, "ec2.toml", changed, "i-01234567", "EC2 region"),
+        (BARE, "modal.toml", aws, "i-01234567", "different kind"),
+        (
+            FINISHED,
+            "modal.toml",
+            ambiguous,
+            "sb-123",
+            "does not identify",
+        ),
+    ];
+    for (id, config, report, sandbox, _) in &cases {
+        write_record(&scratch, id, true, Some(pending.clone()));
+        let record = json!({"record_version":"pumpkin.record/v2","pumpkin":super::this_build(),"args":["--config",scratch.0.join(config)]});
+        scratch.write(&format!("runs/{id}/record.json"), &record);
+        scratch.write(
+            &format!("runs/{id}/provider.json"),
+            &json!({"providers":{"aws":{"report":report}}}),
+        );
+        super::write_journal(
+            &scratch.0.join("runs").join(id),
+            [("jobs/0".into(), super::created(sandbox, None))],
+        );
+    }
+    let output = scratch
+        .pumpkin(&["reap", "--runs", "runs"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{said}");
+    for (id, _, _, _, why) in cases {
+        assert!(
+            said.lines()
+                .any(|line| line.contains(id) && line.contains(why)),
+            "{said}"
+        );
+        let root = scratch.0.join(format!("runs/{id}"));
+        assert!(!root.join("reaps.jsonl").exists());
+        let bytes = fs::read(root.join("outcome.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            pending
+        );
+    }
+}
+
 /// A lost run on `aws`, which left a sandbox there, and which `cancel` is asked to reap.
 const CANCELLED: &str = "20261108-120800-0a000009";
 
@@ -202,13 +272,18 @@ fn reaps_providers() {
             "--config".to_owned(),
             config.display().to_string(),
         ];
-        let record = json!({ "record_version": "pumpkin.record/v1", "args": args });
+        let record = json!({ "record_version": "pumpkin.record/v2", "pumpkin": super::this_build(), "args": args });
         scratch.write(&format!("runs/{id}/record.json"), &record);
-        let provided = json!({ "providers": { "aws": { "report": { "region": "us-west-1" } } } });
+        let provided = json!({ "providers": { "aws": { "report": {
+            "runtime":"ec2","region":"us-west-1","account": "123456789012", "timer": {"group":"pumpkin"}
+        } } } });
         scratch.write(&format!("runs/{id}/provider.json"), &provided);
     }
-    let sandbox = json!({ "provider": "aws", "id": "i-00000000000000039", "report": {} });
-    scratch.write(&format!("runs/{CANCELLED}/jobs/0/sandbox.json"), &sandbox);
+    let sandbox = super::created("i-00000000000000039", None);
+    super::write_journal(
+        &scratch.0.join("runs").join(CANCELLED),
+        [("jobs/0".into(), sandbox)],
+    );
     let command = |args: &[&str]| {
         let mut command = scratch.pumpkin(args);
         command.args(["--runs", "runs"]).env("PATH", &path);

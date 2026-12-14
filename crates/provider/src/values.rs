@@ -85,12 +85,11 @@ pub struct Create {
     /// Whether the sandbox's `sandboxd` serves the model endpoint, at
     /// [`MODEL_PORT`](schema::sandbox::MODEL_PORT).
     pub model: bool,
-    /// The sandbox's hard end, by this host's clock: when what it holds is to be collected, at
-    /// most the run's hard end. It bounds how long the sandbox runs should the run's driver die
-    /// ([`Creator::create`](crate::Creator::create)).
+    /// The sandbox's hard end by this host's clock, at most the run's hard end.
+    /// It bounds how long the sandbox runs should the run's driver die.
     pub hard_end: UnixTime,
-    /// When the run stops waiting for the sandbox to start, by this host's clock, at most the
-    /// hard end: the create's deadline ([`Creator::create`](crate::Creator::create)).
+    /// When the run stops waiting for the sandbox to start, by this host's clock,
+    /// at most the hard end.
     pub by: UnixTime,
 }
 
@@ -129,7 +128,7 @@ impl UnixTime {
 
 /// A role as a provider sees it: its name, which the provider labels its sandboxes with, its
 /// user, which every process in them runs as, and its resources.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Role {
     pub name: Name,
     pub user: User,
@@ -275,14 +274,13 @@ pub struct Listened {
 
 /// A step of a create, timed by the provider's own monotonic clock.
 ///
-/// It lies within the create: it begins no earlier than [`Creator::create`](crate::Creator::create)
-/// was called, and ends no later than it returned. A create's phases may overlap, and may leave
+/// It starts and ends within the create call. A create's phases may overlap, and may leave
 /// gaps between them and at either end.
 #[derive(Debug)]
 pub struct Phase {
     /// What the step did, in the provider's words, such as `lookup`.
     pub name: String,
-    /// When the step began, since [`Creator::create`](crate::Creator::create) was called.
+    /// When the step began, measured from the start of the create call.
     pub began: Duration,
     /// How long the step took, from its start to its end.
     pub took: Duration,

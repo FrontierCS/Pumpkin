@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
-use std::{env, fs, thread};
+use std::{env, fs};
 
 use http_client::http::{HeaderValue, Request, Response, Uri};
 use http_client::live::{self, Body};
@@ -13,7 +13,7 @@ use rustls::pki_types::pem::PemObject as _;
 use schema::ir::{Image, Sha256Digest};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use stdx::Deadline;
+use stdx::{Context as _, Deadline};
 use tls::Client;
 
 use super::{
@@ -425,12 +425,8 @@ impl Registry {
                     }
                 }
             }
-            let Some(left) = by.remaining() else {
-                return Err(format!(
-                    "contacting {target} timed out after {OPERATION_TIMEOUT:?}"
-                ));
-            };
-            thread::sleep(backoff.min(left));
+            stdx::time::wait_until(by.earlier(Deadline::after(backoff)))
+                .context(format_args!("contacting {target} failed"))?;
             backoff *= 2;
         }
         unreachable!("retry loop returns on MAX_ATTEMPTS")

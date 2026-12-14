@@ -25,7 +25,6 @@ mod final_call;
 mod grant;
 mod job;
 mod label;
-mod now;
 mod session;
 pub(crate) mod values;
 
@@ -33,10 +32,9 @@ pub use argument::{Argument, ArgumentType, ArgumentValue};
 pub use asset::{Asset, AssetFile, AssetFiles};
 pub use container::{CompanionName, Container};
 pub use final_call::{Final, FinalBody};
-pub use grant::{Body, Function, Grant};
+pub use grant::{Body, Function, Grant, Submission};
 pub use job::JobFunction;
 pub use label::{Label, Root};
-pub use now::NowFunction;
 pub use session::{NamedSession, Session};
 pub use values::{
     AbsolutePath, Argv, AssetPath, CpuFlag, CpuModel, Env, EnvVar, GpuModel, HeaderName, HttpsUrl,

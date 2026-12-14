@@ -1,7 +1,7 @@
 // The lanes of a run's sandboxes over its time, and the inspector of one lane.
 
 import { card, cardRows, clock, count, fill, h, plural, span as lasted, utc } from "./h.js";
-import { containerGroups, laneRole } from "./talk.js";
+import { containerGroups } from "./talk.js";
 import { laneMark } from "./failure.js";
 
 /**
@@ -57,7 +57,7 @@ export function drawLanes(node, data, jobs, view, picked, change, pick, pickFail
   const sandboxes = data.lanes.filter((lane) => !lane.service);
   const companionsOf = (/** @type {Lane} */ lane) => companions(lane, data);
   const labels = sandboxes.map((lane) => {
-    const role = laneRole(lane, data);
+    const role = lane.role;
     const name = lane.lane + (role && role !== lane.lane ? " · " + role : "");
     const placed = data.talk && data.talk.roles.find((r) => r.name === role);
     return { name, place: (placed && placed.place) || lane.sandbox.place };
@@ -108,7 +108,7 @@ export function drawLanes(node, data, jobs, view, picked, change, pick, pickFail
       for (const answered of caller.answered || []) parts.push(h("div", { class: "tick" + (failed.has(answered) ? " failed" : ""), style: { left: at(answered) } }));
     }
     parts.push(...marksOn(lane.lane));
-    const role = laneRole(lane, data);
+    const role = lane.role;
     const { name, place } = labels[index];
     const title = lane.lane + (role ? " of role " + role : "") + (lane.of ? ", " + calls(lane.of) : "") + (lane.grant ? ", grant " + lane.grant : "") + ", on " + lane.sandbox.place;
     const lit = view.lit;
@@ -205,7 +205,7 @@ function phaseSaid(phase) {
 // The companions that each sandbox of `lane`'s role holds, as the IR declares them.
 /** @param {Lane} lane @param {Run} data */
 function companions(lane, data) {
-  const role = laneRole(lane, data);
+  const role = lane.role;
   return data.talk?.roles.find((r) => r.name === role)?.companions;
 }
 

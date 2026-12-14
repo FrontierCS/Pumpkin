@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use containerd::proto::{
     AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Container, ContainerRuntime,
@@ -12,14 +13,15 @@ use containerd::proto::{
 };
 use containerd::{
     BindMount, CPU_PERIOD_MICROS, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode,
-    PUMPKIN_TMPFS_BYTES, RUNTIME, SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in,
-    check_seccomp_in, file_stdio_uri,
+    PUMPKIN_TMPFS_BYTES, RUNTIME, RunConfig, SNAPSHOTTER, build_oci_spec_json, file_stdio_uri,
+    format_grpc_timeout,
 };
 use prost::Message as _;
 use schema::ir::{AbsolutePath, Argv};
 use serde_json::Value;
-use test_support::TestDir;
 
+mod simulation;
+#[cfg(all(target_os = "linux", feature = "live"))]
 mod transport;
 
 fn sample_confinement(network: NetworkMode) -> Confinement {
@@ -63,8 +65,43 @@ fn sample_spec(network: NetworkMode) -> ContainerSpec {
     }
 }
 
+fn owned(labels: &BTreeMap<String, String>) -> Result<Option<PathBuf>, String> {
+    if labels
+        .get("pumpkin.run")
+        .is_some_and(|value| value == "ours")
+    {
+        Ok(None)
+    } else {
+        Err("different owner".into())
+    }
+}
+
+fn sample_run_config(id: &str) -> RunConfig {
+    RunConfig {
+        id: id.to_owned(),
+        image: "example.invalid/app:v1".to_owned(),
+        parent_chain_id: "sha256:parent".to_owned(),
+        labels: BTreeMap::new(),
+        spec: sample_spec(NetworkMode::None),
+        log_path: AbsolutePath::from_static("/tmp/sandbox.log"),
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[test]
+fn grpc_timeout_formats_within_eight_digits_and_unit() {
+    assert_eq!(format_grpc_timeout(Duration::from_micros(500)), "500u");
+    assert_eq!(format_grpc_timeout(Duration::ZERO), "1u");
+    assert_eq!(format_grpc_timeout(Duration::from_millis(1_500)), "1500m");
+    assert_eq!(format_grpc_timeout(Duration::from_hours(48)), "172800S");
+    assert_eq!(format_grpc_timeout(Duration::MAX), "99999999H");
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
 #[test]
 fn chain_id_matches_oci_spec_vectors() {
+    use containerd::chain_id;
+
     assert_eq!(chain_id::<&str>(&[]), "");
 
     let layer_a = "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b";
@@ -429,18 +466,18 @@ fn protobuf_wire_tags_for_leases() {
         lease_req
     );
 
-    // CreateLeaseResponse decodes Lease.id even when server includes created_at (tag 2) and labels.
     let raw_lease_resp: &[u8] = &[
-        0x0a, 0x0f, // field 1 (Lease), len 15
+        0x0a, 0x11, // field 1 (Lease), len 17
         0x0a, 0x03, b'l', b'-', b'1', // Lease.id (tag 1) = "l-1"
         0x12, 0x02, 0x08, 0x01, // Lease.created_at (tag 2, skipped)
-        0x1a, 0x04, 0x0a, 0x00, 0x12, 0x00, // Lease.labels (tag 3, skipped)
+        0x1a, 0x06, 0x0a, 0x01, b'k', 0x12, 0x01, b'v', // Lease.labels
     ];
     assert_eq!(
         CreateLeaseResponse::decode(raw_lease_resp).unwrap(),
         CreateLeaseResponse {
             lease: Some(Lease {
                 id: "l-1".to_owned(),
+                labels: lease_req.labels,
             }),
         }
     );
@@ -566,8 +603,14 @@ fn protobuf_wire_tags_for_auth_and_containers() {
     );
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 #[test]
 fn cgroup_v2_preflight_checks_controllers_and_swap() {
+    use std::fs;
+
+    use containerd::check_cgroup_v2_in;
+    use test_support::TestDir;
+
     let dir = TestDir::new();
     let root = dir.path();
 
@@ -595,8 +638,11 @@ fn cgroup_v2_preflight_checks_controllers_and_swap() {
     assert!(check_cgroup_v2_in(root, "0::/\n", true).is_ok());
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 #[test]
 fn seccomp_preflight_checks_proc_status() {
+    use containerd::check_seccomp_in;
+
     assert!(check_seccomp_in("Name:\tpumpkin\nSeccomp:\t0\n").is_ok());
     assert!(check_seccomp_in("Name:\tpumpkin\nSeccomp:\t2\n").is_ok());
     let missing = check_seccomp_in("Name:\tpumpkin\nPid:\t1\n").unwrap_err();

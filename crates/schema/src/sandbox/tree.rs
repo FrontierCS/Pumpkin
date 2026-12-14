@@ -41,8 +41,8 @@ pub enum Modes {
 /// Create each entry under an existing parent. Creating missing parents would let a sender
 /// exceed the entry limit with a single path.
 ///
-/// The gateway treats `NotFound`, `NotADirectory` and `AlreadyExists` on creation as
-/// path conflicts in the incoming tree. Reserve `InvalidData` for malformed frames.
+/// Report path conflicts as `NotFound`, `NotADirectory` or `AlreadyExists`.
+/// Reserve `InvalidData` for malformed frames.
 pub trait Destination {
     /// Writes must reach the destination without a final flush.
     type File: Write;

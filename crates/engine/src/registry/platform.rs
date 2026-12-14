@@ -1,14 +1,12 @@
 //! OCI manifest and image config verification (single-platform manifest + platform check).
 
-use http_client::http::{Response, Uri};
-use schema::ir::{Image, Sha256Digest};
-use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
+use http_client::http::Uri;
+use schema::ir::Image;
 use stdx::Deadline;
 
 use super::oci::{MAX_MANIFEST_BYTES, OPERATION_TIMEOUT, Registry, Scheme, read_bounded};
 use super::{Host, ManifestRef, RegistryAddress, RepositoryName};
-use crate::{MANIFEST_TYPES, Platform};
+use crate::Platform;
 
 const MAX_BLOB_REDIRECTS: usize = 5;
 
@@ -23,42 +21,17 @@ impl Registry {
         runs: &str,
     ) -> Result<(), String> {
         let by = Deadline::after(OPERATION_TIMEOUT);
-        let qualified = ManifestRef::Digest(image).qualified(repository);
-        let (config_digest, auth_header) = self.fetch_config_digest(repository, image, by)?;
-        let config_bytes =
-            self.fetch_blob(repository, &config_digest, auth_header.as_deref(), by)?;
-        let actual_config_digest =
-            Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&config_bytes)));
-        if actual_config_digest.as_str() != config_digest.as_str() {
-            return Err(format!(
-                "config blob `{}/{repository}@{config_digest}` hashed to {}, not {config_digest}",
-                self.address(),
-                actual_config_digest.as_str()
-            ));
-        }
-        let config: ImageConfig = serde_json::from_slice(&config_bytes).map_err(|error| {
-            format!(
-                "config blob `{config_digest}` of `{qualified}` in registry `{}` is not valid \
-                 image config JSON: {error}",
-                self.address()
-            )
-        })?;
-        let actual = Platform::new(config.os, config.architecture);
-        if actual != *platform {
-            return Err(format!(
-                "{image} is an image for {actual}, but {runs} {platform}: name an image for \
-                 {platform}"
-            ));
-        }
-        Ok(())
+        let (config, auth) = self.fetch_manifest(repository, image, by)?;
+        let bytes = self.fetch_blob(repository, config.digest(), auth.as_deref(), by)?;
+        config.check(&bytes, platform, runs)
     }
 
-    fn fetch_config_digest(
-        &self,
-        repository: &RepositoryName,
-        image: &Image,
+    fn fetch_manifest<'a>(
+        &'a self,
+        repository: &'a RepositoryName,
+        image: &'a Image,
         by: Deadline,
-    ) -> Result<(Image, Option<String>), String> {
+    ) -> Result<(oci::Config<'a>, Option<String>), String> {
         let qualified = ManifestRef::Digest(image).qualified(repository);
         let (response, auth_header) = self.get_manifest(repository, image, None, by)?;
         match response.status().as_u16() {
@@ -85,19 +58,8 @@ impl Registry {
                 ));
             }
         }
-        let config_digest = self.parse_single_manifest(response, repository, image, &qualified)?;
-        Ok((config_digest, auth_header))
-    }
-
-    fn parse_single_manifest(
-        &self,
-        response: Response<http_client::live::Body>,
-        repository: &RepositoryName,
-        image: &Image,
-        qualified: &str,
-    ) -> Result<Image, String> {
         if let Some(header) = response.headers().get("docker-content-digest") {
-            let found = self.parse_digest_header(header, qualified)?;
+            let found = self.parse_digest_header(header, &qualified)?;
             if found != *image {
                 return Err(format!(
                     "`{}/{repository}@{image}` resolved to {found}, not {image}",
@@ -110,50 +72,15 @@ impl Registry {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .map(|v| v.split(';').next().unwrap_or(v).trim().to_owned());
-        let body = read_bounded(response, MAX_MANIFEST_BYTES, qualified, self.address())?;
-        let actual_digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&body)));
-        if actual_digest.as_str() != image.as_str() {
-            return Err(format!(
-                "`{}/{repository}@{image}` body hashed to {}, not {image}",
-                self.address(),
-                actual_digest.as_str()
-            ));
-        }
-        if let Some(media_type) = header_type.as_deref()
-            && !MANIFEST_TYPES.contains(&media_type)
-        {
-            return Err(not_single_manifest(image, media_type));
-        }
-        let manifest: OciManifest = serde_json::from_slice(&body).map_err(|error| {
-            format!(
-                "manifest `{qualified}` from registry `{}` is not valid JSON: {error}",
-                self.address()
-            )
-        })?;
-        if let Some(media_type) = manifest.media_type.as_deref()
-            && !MANIFEST_TYPES.contains(&media_type)
-        {
-            return Err(not_single_manifest(image, media_type));
-        }
-        if manifest.manifests.is_some() {
-            return Err(not_single_manifest(
-                image,
-                "application/vnd.oci.image.index.v1+json",
-            ));
-        }
-        let config_digest_raw = manifest.config.map(|c| c.digest).ok_or_else(|| {
-            format!(
-                "manifest `{qualified}` from registry `{}` has no `config.digest`",
-                self.address()
-            )
-        })?;
-        Image::try_from(config_digest_raw.clone()).map_err(|error| {
-            format!(
-                "manifest `{qualified}` from registry `{}` has invalid config digest \
-                 `{config_digest_raw}`: {error}",
-                self.address()
-            )
-        })
+        let body = read_bounded(response, MAX_MANIFEST_BYTES, &qualified, self.address())?;
+        let config = oci::manifest(
+            self.address().as_str(),
+            repository.as_str(),
+            image,
+            header_type.as_deref(),
+            &body,
+        )?;
+        Ok((config, auth_header))
     }
 
     fn fetch_blob(
@@ -223,33 +150,6 @@ impl Registry {
             self.address()
         ))
     }
-}
-
-#[derive(Deserialize)]
-struct OciManifest {
-    #[serde(rename = "mediaType")]
-    media_type: Option<String>,
-    manifests: Option<serde_json::Value>,
-    config: Option<OciDescriptor>,
-}
-
-#[derive(Deserialize)]
-struct OciDescriptor {
-    digest: String,
-}
-
-#[derive(Deserialize)]
-struct ImageConfig {
-    os: String,
-    architecture: String,
-}
-
-fn not_single_manifest(image: &Image, media_type: &str) -> String {
-    format!(
-        "{image} names an `{media_type}`, not an image's manifest: name an image built for one \
-         platform with no attestation, as by `buildctl build --opt attest:provenance=false`, whose ID is its \
-         manifest's digest"
-    )
 }
 
 fn resolve_redirect_url(

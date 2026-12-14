@@ -3,6 +3,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "a test helper fails the test that calls it"
 )]
 
@@ -13,14 +14,11 @@ use provider::ImageRef;
 use schema::ir::{AssetPath, Image};
 use schema::workflow::{MemoryBytes, Resources};
 
-#[path = "../../src/create.rs"]
-#[expect(dead_code, reason = "the tests call only the module's checks")]
-mod create;
 #[path = "../../src/images.rs"]
-#[expect(dead_code, reason = "the tests read no image's id")]
 mod images;
 
 use images::Batch;
+mod commands;
 
 fn check(lines: impl IntoIterator<Item = String>, expect: &Expect) {
     let lines: Vec<String> = lines.into_iter().collect();

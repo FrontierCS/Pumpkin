@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use provider::RunTag;
-use runtime::{ReadError, Record, Writer};
+use runtime::{Record, Writer};
 use rustix::event::PollFlags;
 use schema::frame;
 use stdx::Context as _;
@@ -85,16 +85,8 @@ fn ran(
         return frame::write(output, &Followed::Unstarted, &[]).context(written);
     }
     let writer = runtime::writer(dir);
-    let record = match &writer {
-        Ok(Writer::This) => Some(Record::open(dir)?),
-        Ok(Writer::Older) => match Record::open(dir) {
-            Ok(record) => Some(record),
-            Err(ReadError::Form(_)) => None,
-            Err(error) => return Err(error.into()),
-        },
-        Ok(Writer::Other(_)) | Err(_) => None,
-    };
-    if let Some(record) = record {
+    if matches!(writer, Ok(Writer::This)) {
+        let record = Record::open(dir)?;
         let live = record.ending()?.is_none();
         if live {
             let first = format!("following run {id}: ending this command does not stop it");
@@ -125,7 +117,7 @@ fn ran(
     }
     let writer = match writer {
         Ok(Writer::Other(build)) => Some(build),
-        Ok(Writer::This | Writer::Older) | Err(_) => None,
+        Ok(Writer::This) | Err(_) => None,
     };
     frame::write(output, &Followed::Ran { writer }, &[]).context(written)
 }

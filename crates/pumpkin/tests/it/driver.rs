@@ -1,17 +1,22 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use containerd_provider::Reached;
 use expect_test::expect;
 use provider::{RunTag, Sweep as _};
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use schema::ir::Sha256Digest;
+use schema::sandbox::SANDBOXCTL_PATH;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use test_support::{containerd_namespace, containerd_socket, sandboxd};
 
 use super::{
     BUILDKIT, Scratch, Step, check, containers, local_machine, poll, ran, record, signal,
-    with_room, workflow,
+    through_shell, with_room, workflow,
 };
 
 struct Cleanup<'a> {
@@ -30,13 +35,12 @@ impl Drop for Cleanup<'_> {
                 continue;
             };
             if let Some(driver) = live_driver(&entry.path()) {
-                let _ = signal("KILL", driver);
+                let _ = pidfd_send_signal(driver, Signal::KILL);
             }
             let Ok(tag) = RunTag::try_from(id) else {
                 continue;
             };
-            if let Ok(listed) = self.containers.list(&tag) {
-                let ids: Vec<_> = listed.into_iter().map(|listed| listed.id).collect();
+            if let Ok(ids) = self.containers.list(&tag) {
                 let _ = self.containers.delete(&tag, &ids);
             }
         }
@@ -46,15 +50,19 @@ impl Drop for Cleanup<'_> {
 fn unlocked(dir: &Path) {
     // A driver's main thread shows as ended, a zombie, while another thread may still be exiting,
     // holding the descriptors and so the lock.
-    poll(|| Some(()).filter(|()| live_driver(dir).is_none()));
+    let file = File::open(dir.join("driver.pid")).unwrap();
+    poll(|| file.try_lock_shared().ok());
 }
 
-fn live_driver(dir: &Path) -> Option<i64> {
-    let pid = File::open(dir.join("driver.pid")).ok()?;
-    // A live driver holds an exclusive lock on its pid file; a stale file is unlocked.
-    let held = matches!(pid.try_lock_shared(), Err(TryLockError::WouldBlock));
-    let text = fs::read_to_string(dir.join("driver.pid")).ok()?;
-    text.trim().parse().ok().filter(|_| held)
+fn live_driver(dir: &Path) -> Option<OwnedFd> {
+    let mut file = File::open(dir.join("driver.pid")).ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    let pid = Pid::from_raw(text.trim().parse().ok()?)?;
+    let handle = pidfd_open(pid, PidfdFlags::empty()).ok()?;
+    // The driver holds this lock from before publication until exit. Check it
+    // after opening the pidfd so PID reuse cannot redirect the signal.
+    matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)).then_some(handle)
 }
 
 // An emulator such as Rosetta, as Lima registers it, gives the driver the executable's path as its
@@ -74,6 +82,43 @@ fn known_by_its_command() {
             exit status: Some(1)
             pumpkin: `run` ended before its driver asked to end with it"#]],
     );
+}
+
+#[test]
+fn evaluation_observes_the_driver_stack_limit() {
+    let scratch = Scratch::new();
+    scratch.write("PUMPKIN.star", "");
+    scratch.write_sandboxd("sandboxd");
+    scratch.write("pumpkin.toml", &local_machine());
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lang/tests/fixtures");
+    for file in ["bad/stack/task.star", "bad/stack/lib.star", "lib/deep.star"] {
+        scratch.write(file, &fs::read_to_string(fixtures.join(file)).unwrap());
+    }
+    let command = scratch.pumpkin(&[
+        "run",
+        "bad/stack/task.star",
+        "--config",
+        "pumpkin.toml",
+        "--runs",
+        "runs",
+        "--sandboxd",
+        "sandboxd",
+    ]);
+    let evaluate = |limit| {
+        let output = through_shell(&command, limit).output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        stderr
+    };
+    let raised = evaluate("ulimit -S -s 2048");
+    assert!(raised.contains("in `deepest()`"), "{raised}");
+    let refused = evaluate("ulimit -s 2048");
+    assert!(refused.contains("hard stack limit"), "{refused}");
+    assert!(
+        refused.contains(&lang::STACK_BYTES.to_string()),
+        "{refused}"
+    );
+    assert!(!scratch.0.join("runs").exists());
 }
 
 #[test]
@@ -102,7 +147,7 @@ fn signaled_on_containerd() {
     let log = || fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
     poll(|| Some(()).filter(|()| log().contains(r#""kind":"agent_started""#)));
     let driver = live_driver(&record).unwrap();
-    assert!(signal("TERM", driver), "the driver is gone");
+    pidfd_send_signal(driver, Signal::TERM).unwrap();
     // So that `wait` finds the run ended, rather than follow it while the driver ends.
     unlocked(&record);
     let wait = ran(
@@ -148,6 +193,121 @@ fn signaled_on_containerd() {
             containers left: 0
             socket directory left: false"#]],
     );
+}
+
+#[test]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
+fn killed_driver_is_reaped_on_containerd() {
+    let scratch = Scratch::new();
+    let socket = containerd_socket();
+    let namespace = containerd_namespace();
+    let containers = containers(&socket, &namespace);
+    let client = containerd::Client::connect(&socket, &namespace).unwrap();
+    let _cleanup = Cleanup {
+        containers: &containers,
+        runs: scratch.0.join("runs"),
+    };
+    // The train call proves the agent received the submission receipt. The
+    // fixture's slow job keeps both sandboxes alive until the driver is killed.
+    let script = format!(
+        "printf saved > candidate && {SANDBOXCTL_PATH} call submit candidate --arg finalize=false && \
+         printf slow > input && exec {SANDBOXCTL_PATH} call train input --wait 300"
+    );
+    scratch.write_task("crash", &workflow("", &["sh", "-c", &script]));
+    scratch.write("pumpkin.toml", &local_machine());
+    let mut run = scratch.pumpkin(&["run", "crash/task.star", "--sandboxd"]);
+    run.arg(sandboxd())
+        .args(["--runs", "runs", "--config", "pumpkin.toml"]);
+    let output = with_room(&mut run);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    let (id, dir) = record(&stderr).unwrap();
+    let record = runtime::Record::open(&scratch.0.join(dir)).unwrap();
+    let tag = RunTag::try_from(id.to_owned()).unwrap();
+    let sha: [u8; 32] = Sha256::digest(b"saved").into();
+    let digest = Sha256Digest::from(sha);
+    poll(|| {
+        let progress = record.progress().unwrap().progress?;
+        progress
+            .calls
+            .iter()
+            .find(|call| call.of == runtime::CallOf::Function("train".into()))?
+            .sandbox
+            .started
+    });
+    assert_eq!(record.payload(&digest).unwrap(), b"saved");
+    let ids = [format!("{id}.agent-0"), format!("{id}.job-0")];
+    for key in &ids {
+        let task = client.task_status(key).unwrap().unwrap();
+        assert_eq!(task, containerd::TaskState::Running);
+    }
+    let driver = live_driver(record.dir()).unwrap();
+    pidfd_send_signal(driver, Signal::KILL).unwrap();
+    unlocked(record.dir());
+    assert_eq!(record.ending().unwrap(), Some(runtime::Ending::Lost));
+    assert!(record.dir().join("sockets").is_dir());
+    assert_eq!(containers.list(&tag).unwrap().len(), 2);
+    let reap = || {
+        let output = scratch
+            .pumpkin(&["reap", "--runs", "runs"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_recovered(&record, &digest, &client, &ids);
+        assert_eq!(containers.list(&tag).unwrap(), []);
+        fs::read_to_string(record.dir().join("reaps.jsonl")).unwrap()
+    };
+    let first = reap();
+    let mut removed: Vec<_> = first
+        .lines()
+        .map(|line| {
+            let receipt: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(receipt["reaped"], "removed");
+            receipt["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    removed.sort();
+    assert_eq!(removed, ids);
+    assert_eq!(reap(), first);
+}
+
+fn assert_recovered(
+    record: &runtime::Record,
+    digest: &Sha256Digest,
+    client: &containerd::Client,
+    ids: &[String],
+) {
+    let bytes = fs::read(record.dir().join("outcome.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        serde_json::json!({"state": "failed", "reason": "its driver ended without an outcome"})
+    );
+    assert_eq!(record.payload(digest).unwrap(), b"saved");
+    assert!(!record.dir().join("sockets").try_exists().unwrap());
+    for key in ids {
+        assert_eq!(client.task_status(key).unwrap(), None);
+        assert_eq!(client.list_containers(&format!("id=={key:?}")).unwrap(), []);
+    }
+    // Check the resource names independently of the provider's label filters.
+    for args in [
+        &[
+            "snapshots",
+            "--snapshotter",
+            containerd::SNAPSHOTTER,
+            "list",
+        ][..],
+        &["leases", "list", "--quiet"],
+    ] {
+        let output = test_support::ctr().args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        for line in String::from_utf8(output.stdout).unwrap().lines() {
+            let name = line.split_whitespace().next();
+            assert!(
+                !ids.iter().any(|id| Some(id.as_str()) == name),
+                "{args:?} still lists {line}"
+            );
+        }
+    }
 }
 
 const BUILD_CANCEL_TASK: &str = r#"

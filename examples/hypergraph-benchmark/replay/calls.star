@@ -1,9 +1,4 @@
-"""Start the replay and return the official timing results."""
-
-def start(run: Run, payload: Payload):
-    run.set_submission(payload)
-    run.end_work()
-    return {"state": "accepted"}
+"""Run the replay and return the official timing results."""
 
 def replay(target: Target, _submissions):
     target.run(["python3", "/opt/team/replay.py"])

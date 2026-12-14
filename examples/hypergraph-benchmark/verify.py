@@ -13,9 +13,12 @@ from pathlib import Path
 
 # So that importing the judge's module writes no bytecode into the judge image's context.
 sys.dont_write_bytecode = True
-from judge.receipts import check_receipt, check_timing  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+from sandboxes import deleted_sandboxes  # noqa: E402
+from judge.receipts import check_receipt, check_timing  # noqa: E402
+
 SELECTOR = ROOT / "judge/eval.json"
 ROLES = ["alice", "bob", "carol", "dan", "eve"]
 
@@ -120,6 +123,7 @@ def check_run(path):
     )
     responses, counts = collections.Counter(), collections.Counter()
     sessions = {role: set() for role in ROLES}
+    receipts = deleted_sandboxes(path)
     sandbox_ids = set()
     disk = {}
     for r in ir["roles"]:
@@ -146,6 +150,13 @@ def check_run(path):
                 and grants[g]["job"]["calls"] == limit
                 for g, limit in (("post", 50), ("send", 50), ("read", 100))
             )
+            and (
+                (
+                    grants["select"].get("submission") == "save"
+                    and grants["finish"].get("submission") == "finish"
+                )
+                or ("now" in grants["select"] and "now" in grants["finish"])
+            )
             and grants["train"]["job"]["target"] == "train_judge",
             "role grants",
         )
@@ -153,8 +164,7 @@ def check_run(path):
             "available_bytes"
         ]
         require(disk[role] >= 2 * 1024**3, "native workspace capacity")
-        receipt = read(path / "agents" / role / "sandbox.json")
-        sandbox_ids.add((receipt["provider"], receipt["id"]))
+        sandbox_ids.add(receipts[f"agents/{role}"])
     require(len(sandbox_ids) == 5, "five private sandboxes")
     trained, board_calls, jobs, posts, peer_reads = set(), {}, {}, {}, set()
     agents = {
@@ -169,12 +179,17 @@ def check_run(path):
         event = line.get("event", {})
         actions = line.get("actions", [])
         request = event["request"] if event.get("kind") == "op_arrived" else {}
-        effects = request.get("evaluated", {}).get("effects", [])
         if (
-            request.get("kind") == "now"
-            and "set_submission" in effects
+            request.get("grant") == "select"
+            and (
+                request.get("kind") == "call"
+                or "set_submission" in request.get("evaluated", {}).get("effects", [])
+            )
             and any(
-                a["kind"] == "reply" and a["reply"]["kind"] == "call" for a in actions
+                a["kind"] == "reply"
+                and a["reply"]["kind"] == "call"
+                and a["reply"].get("returned") == {"state": "stored"}
+                for a in actions
             )
         ):
             saved[agents[event["caller"]]] = request["payload"]
@@ -276,16 +291,9 @@ def check_run(path):
     require(final_calls == [expected], "role-keyed inputs to the single final call")
     require(
         all(saved[e["role"]] == e["selection"] for e in expected),
-        "accepted set_submission effects",
+        "accepted selections",
     )
-    receipts = [read(r) for r in path.rglob("sandbox.json")]
-    deleted = len(
-        {
-            (r["provider"], r["id"])
-            for r in receipts
-            if r.get("delete", {}).get("state") == "deleted"
-        }
-    )
+    deleted = len(set(receipts.values()))
     require(
         deleted == sum(b["count"] for b in outcome["usage"]["sandboxes"]),
         "all sandbox deletion receipts",

@@ -2,22 +2,23 @@
 //! symbolic links. Keep the paths a controller needs to reproduce the task.
 //! Only the standard library catalog can supply a `@pumpkin//` source.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io, iter};
 
-use engine::BuildContext;
-use lang::{Args, Label, Loader, Plan, Problems, Recipe, SourceMap};
+use engine::{BuildContext, Platform, PreparedBuild};
+use lang::{Args, Declared, Label, Loader, Problems, Recipe};
 use recipe::Given;
-use schema::ir::Image;
+use rustix::process::{Resource, getrlimit, setrlimit};
 use schema::workflow::Workflow;
+use stdx::Context as _;
 
 mod build;
 
-pub(crate) use build::BuildMode;
+pub(crate) use build::{BuildMode, build};
 
-use crate::bodies::{self, Keeping, Sources};
+use crate::bodies;
 use crate::style::Formatter;
 
 /// The file at a task's root, where its `//` labels start.
@@ -52,7 +53,7 @@ impl fmt::Display for Entry {
     }
 }
 
-struct Root {
+pub(crate) struct Root {
     dir: PathBuf,
     reached: BTreeSet<String>,
 }
@@ -227,6 +228,28 @@ impl Root {
         problems
     }
 
+    fn prepare(
+        &self,
+        declared: &Declared<'_, PreparedBuild>,
+        platform: Option<&Platform>,
+    ) -> Result<PreparedBuild, String> {
+        let Declared {
+            recipe,
+            ref contexts,
+        } = *declared;
+        let context = self.build_context(recipe)?;
+        let given = Given {
+            target: recipe.target.clone(),
+            args: recipe.args.clone(),
+            contexts: contexts
+                .iter()
+                .map(|(name, parent)| ((*name).to_owned(), parent.tag()))
+                .collect(),
+        };
+        let file = engine::Recipe::File(recipe.recipe.clone());
+        PreparedBuild::prepare(&context, &file, &given, &recipe.repository, platform)
+    }
+
     fn build_context(&self, recipe: &Recipe) -> Result<BuildContext, String> {
         let dir = |label: &Label| task_directory(label).map(|path| self.dir.join(path));
         let mounts = recipe
@@ -294,27 +317,19 @@ pub(crate) struct Reach {
 
 /// Collects the paths a controller needs to reproduce the task's workspace.
 pub(crate) fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, String> {
-    checked(
-        entry,
-        args,
-        |Task {
-             images: TaskImages { root, .. },
-             workflow,
-             ..
-         }| {
-            Ok(Ok(Reach {
-                root: root.dir.clone(),
-                paths: root.reached.clone(),
-                workflow,
-            }))
-        },
-    )
+    Ok(entry.checked(args)?.map(|task| {
+        let root = task.files;
+        Reach {
+            root: root.dir,
+            paths: root.reached,
+            workflow: task.workflow,
+        }
+    }))
 }
 
 pub(crate) struct Checked {
     pub(crate) lint: Result<(), Problems>,
-    pub(crate) workflow: Workflow,
-    pub(crate) source_map: SourceMap,
+    pub(crate) task: Task,
 }
 
 /// Returns the workflow even when lint finds problems so the caller can also report
@@ -324,84 +339,45 @@ pub(crate) fn check(
     args: &Args,
     formatter: &Formatter,
 ) -> Result<Result<Checked, Problems>, String> {
-    checked(
-        entry,
-        args,
-        |Task {
-             images: TaskImages { plan, .. },
-             workflow,
-             source_map,
-         }| {
-            let lint = plan.lint(|label, text| {
-                let linted = formatter.lint(text);
-                linted.map_err(|error| format!("linting `{}` failed: {error}", label.path()))
-            })?;
-            Ok(Ok(Checked {
-                lint,
-                workflow,
-                source_map,
-            }))
-        },
-    )
+    let task = match entry.checked(args)? {
+        Ok(task) => task,
+        Err(problems) => return Ok(Err(problems)),
+    };
+    let lint = task.plan.lint(|label, text| {
+        formatter
+            .lint(text)
+            .map_err(|error| format!("linting `{}` failed: {error}", label.path()))
+    })?;
+    Ok(Ok(Checked { lint, task }))
 }
 
-/// An engine tag for each image the task built or found in the cache.
-pub(crate) type Tags = BTreeMap<Image, String>;
+pub(crate) type Task = bodies::Task<Root>;
+pub(crate) type Assigned = bodies::Task<Root, placement::Placed>;
 
-pub(crate) struct Task<'r> {
-    pub(crate) workflow: Workflow,
-    pub(crate) source_map: SourceMap,
-    pub(crate) images: TaskImages<'r>,
+impl Entry {
+    pub(crate) fn checked(&self, args: &Args) -> Result<Result<Task, Problems>, String> {
+        let (root, label) = Root::find(self)?;
+        evaluation_stack()?;
+        bodies::load(root, &label, args, Root::recipe)
+    }
 }
 
-pub(crate) struct TaskImages<'r> {
-    root: &'r Root,
-    plan: Plan,
-    sources: Sources,
-}
-
-/// Evaluates and checks the task of `entry` with `args`, then gives it to `then`.
-///
-/// The outer error is a failure outside the task, such as a file that can't be read; the inner is
-/// the task's own problems, which `then` never sees.
-pub(crate) fn checked<T: Send>(
-    entry: &Entry,
-    args: &Args,
-    then: impl FnOnce(Task<'_>) -> Result<Result<T, Problems>, String> + Send,
-) -> Result<Result<T, Problems>, String> {
-    let (mut root, label) = Root::find(entry)?;
-    // The plan stays on the thread it was evaluated on, as what it holds can't be sent to
-    // another, so `then` runs there too.
-    evaluating(|| {
-        let mut keeping = Keeping::new(&mut root);
-        let plan = match lang::evaluate(&label, &mut keeping, args, lang::Bounds::WORKFLOW) {
-            Ok(plan) => plan,
-            Err(problems) => return Ok(Err(problems)),
-        };
-        let sources = keeping.kept();
-        let (workflow, source_map) =
-            match plan.check(|recipe, contexts| root.recipe(recipe, contexts)) {
-                Ok(checked) => checked,
-                Err(problems) => return Ok(Err(problems)),
-            };
-        match bodies::check(&workflow, sources, args) {
-            Ok(sources) => then(Task {
-                workflow,
-                source_map,
-                images: TaskImages {
-                    root: &root,
-                    plan,
-                    sources,
-                },
-            }),
-            Err(problems) => Ok(Err(problems)),
-        }
-    })?
-}
-
-fn evaluating<T: Send>(evaluate: impl FnOnce() -> T + Send) -> Result<T, String> {
-    // A thread of its own for its stack alone: the main thread's is as large as the process's
-    // limit makes it, which may be less.
-    stdx::on_stack("evaluation", lang::STACK_BYTES, evaluate)
-        .map_err(|error| format!("a thread to evaluate the task on can't be started: {error}"))
+// All entry points evaluate on the main thread, whose stack Linux grows up to this limit.
+fn evaluation_stack() -> Result<(), String> {
+    const NEEDED: u64 = lang::STACK_BYTES as u64;
+    let mut limit = getrlimit(Resource::Stack);
+    if let Some(hard) = limit.maximum
+        && hard < NEEDED
+    {
+        return Err(format!(
+            "raise the hard stack limit from {hard} to at least {NEEDED} bytes to evaluate tasks"
+        ));
+    }
+    if limit.current.is_some_and(|soft| soft < NEEDED) {
+        limit.current = Some(NEEDED);
+        setrlimit(Resource::Stack, limit).context(format_args!(
+            "raising the stack limit to {NEEDED} bytes for task evaluation failed"
+        ))?;
+    }
+    Ok(())
 }

@@ -9,29 +9,40 @@ publish.workspace = true
 test = false
 doctest = false
 
+[features]
+default = ["live"]
+live = ["stdx/live", "provider/live", "dep:carrier", "dep:rustix", "dep:tls", "dep:io-uring", "dep:stdx"]
+
 [dependencies]
-carrier = { path = "../carrier" }
+ownership = { path = "../ownership" }
+lang = { path = "../lang" }
 decision = { path = "../decision" }
 gateway = { path = "../gateway" }
 placement = { path = "../placement" }
-provider = { path = "../provider" }
+provider = { path = "../provider", default-features = false }
 route = { path = "../route" }
-rustix = { workspace = true, features = ["process"] }
+sandboxd = { path = "../sandboxd", default-features = false }
+worker = { path = "../worker" }
 schema = { path = "../schema" }
-stdx = { path = "../stdx" }
+stdx = { path = "../stdx", default-features = false }
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ureq-proto.workspace = true
 
-[build-dependencies]
-stdx = { path = "../stdx" }
+[target.'cfg(target_os = "linux")'.dependencies]
+carrier = { path = "../carrier", optional = true }
+rustix = { workspace = true, features = ["event", "fs", "process"], optional = true }
+tls = { path = "../tls", optional = true }
+io-uring = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+stdx = { path = "../stdx", optional = true }
 
 [dev-dependencies]
 test-support = { path = "../test-support" }
-tls = { path = "../tls" }
 expect-test.workspace = true
-rustix = { workspace = true, features = ["fs"] }
 
 [lints]
 workspace = true

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::ir::{
-    AbsolutePath, Asset, Command, Companion, CpuFlag, CpuModel, Dir, Env, File, Gpu, Image,
+    self, AbsolutePath, Asset, Command, Companion, CpuFlag, CpuModel, Dir, Env, File, Gpu, Image,
     JsonPointer, ModelRoute, Name, TargetLifetime, User, WorkflowName,
 };
 use crate::sandbox::OpPayloadLimit;
@@ -33,7 +33,6 @@ pub struct Workflow {
     runners: BTreeMap<RoleId, Runner>,
     job_functions: Vec<JobFunction>,
     sessions: Vec<Session>,
-    now_functions: Vec<NowFunction>,
     final_call: Final,
     capacity: Capacity,
 }
@@ -154,21 +153,37 @@ impl Workflow {
         &self.sessions[id.0]
     }
 
-    /// Each agent's now functions, in the IR's order.
-    pub fn now_functions(&self) -> impl Iterator<Item = (NowFunctionId, &NowFunction)> {
-        (self.now_functions.iter().enumerate()).map(|(index, now)| (NowFunctionId(index), now))
+    fn agent_grants(&self, role: RoleId) -> &[ir::Grant] {
+        match &self.ir.roles[role.0].runtime {
+            ir::Runtime::Agent(agent) => &agent.grants,
+            ir::Runtime::Target(_) | ir::Runtime::Runner(_) => &[],
+        }
     }
 
-    pub fn now_functions_of(
-        &self,
-        role: RoleId,
-    ) -> impl Iterator<Item = (NowFunctionId, &NowFunction)> {
-        self.now_functions()
-            .filter(move |(_, function)| function.holder.role() == role)
+    pub fn submissions_of(&self, role: RoleId) -> impl Iterator<Item = SubmissionGrant<'_>> {
+        self.agent_grants(role)
+            .iter()
+            .filter_map(|grant| match grant.function {
+                ir::Function::Submission(mode) => Some(SubmissionGrant {
+                    name: &grant.name,
+                    help: &grant.help,
+                    mode,
+                }),
+                ir::Function::Job(_) | ir::Function::Session(_) => None,
+            })
     }
 
-    pub fn now_function(&self, id: NowFunctionId) -> &NowFunction {
-        &self.now_functions[id.0]
+    /// The gateway bounds the whole session before the core checks each grant's own limit.
+    pub fn op_payload_limit(&self, agent: AgentId) -> OpPayloadLimit {
+        self.agent_grants(agent.role())
+            .iter()
+            .map(|grant| match &grant.function {
+                ir::Function::Job(job) => OpPayloadLimit(job.payload_max_bytes.get()),
+                ir::Function::Submission(mode) => self.final_call.submission_limit(*mode),
+                ir::Function::Session(_) => OpPayloadLimit::NONE,
+            })
+            .max()
+            .unwrap_or(OpPayloadLimit::NONE)
     }
 
     /// The call that receives the submissions and returns the run's result.
@@ -249,7 +264,18 @@ pub struct Offers {
 }
 
 /// A role of any kind, by its place among the IR's roles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct RoleId(usize);
 
 impl RoleId {
@@ -259,7 +285,18 @@ impl RoleId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct AgentId(RoleId);
 
 impl AgentId {
@@ -268,7 +305,18 @@ impl AgentId {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct TargetId(RoleId);
 
 impl TargetId {
@@ -302,14 +350,33 @@ impl<T> ByRole<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct SessionId(usize);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct JobFunctionId(usize);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct NowFunctionId(usize);
 
 /// What a job runs: a call of one of the agent's job functions, or the workflow's [`Final`] call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -418,7 +485,7 @@ impl Sandbox {
     }
 }
 
-/// The agent role; see [`ir::AgentRuntime`](crate::ir::AgentRuntime), whose rules its `dirs`
+/// The agent role; see [`ir::AgentRuntime`], whose rules its `dirs`
 /// and `files` keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
@@ -435,7 +502,7 @@ pub struct Agent {
     pub model: Option<ModelRoute>,
 }
 
-/// A target role; see [`ir::TargetRuntime`](crate::ir::TargetRuntime).
+/// A target role; see [`ir::TargetRuntime`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub lifetime: TargetLifetime,
@@ -445,7 +512,7 @@ pub struct Target {
     pub model: Option<ModelRoute>,
 }
 
-/// A runner role; see [`ir::RunnerRuntime`](crate::ir::RunnerRuntime).
+/// A runner role; see [`ir::RunnerRuntime`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runner {
     pub cwd: AbsolutePath,
@@ -472,7 +539,7 @@ impl Runner {
 // A typed index into what its runner declares, as rust-analyzer's `la_arena::Idx` is into its
 // arena:
 // https://github.com/rust-lang/rust-analyzer/blob/b74e96f509baf0be70281c55f14cb18fefbc6b22/lib/la-arena/src/lib.rs#L44-L48
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompanionId(usize);
 
 impl CompanionId {
@@ -484,13 +551,13 @@ impl CompanionId {
 
 /// One of the containers of a runner's sandboxes, which an op names by its
 /// [`Container`](crate::ir::Container): `main`, or one of the runner's companions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ContainerId {
     Main,
     Companion(CompanionId),
 }
 
-/// A job function of the agent's; see [`ir::JobFunction`](crate::ir::JobFunction).
+/// A job function of the agent's; see [`ir::JobFunction`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobFunction {
     pub help: String,
@@ -501,7 +568,7 @@ pub struct JobFunction {
     pub body: crate::ir::Body,
     pub keywords: serde_json::Map<String, serde_json::Value>,
     /// At most [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES), as parsing checks.
-    pub(crate) payload_max_bytes: NonZeroU64,
+    payload_max_bytes: NonZeroU64,
     pub calls: Option<NonZeroU64>,
     pub cumulative_seconds: Option<NonZeroU64>,
     pub call_timeout_seconds: NonZeroU64,
@@ -524,14 +591,9 @@ impl JobFunction {
     pub fn payload_max_bytes(&self) -> NonZeroU64 {
         self.payload_max_bytes
     }
-
-    /// The op payload limit of a session whose payloads the function takes.
-    pub fn payload_limit(&self) -> OpPayloadLimit {
-        OpPayloadLimit(self.payload_max_bytes.get())
-    }
 }
 
-/// A session; see [`ir::Session`](crate::ir::Session).
+/// A session; see [`ir::Session`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub help: String,
@@ -577,24 +639,13 @@ impl Session {
     }
 }
 
-/// One of the agent's now functions; see [`ir::NowFunction`](crate::ir::NowFunction).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NowFunction {
-    pub help: String,
-    pub holder: AgentId,
-    pub name: Name,
-    pub body: crate::ir::Body,
-    pub payload_max_bytes: NonZeroU64,
+pub struct SubmissionGrant<'a> {
+    pub name: &'a Name,
+    pub help: &'a str,
+    pub mode: ir::Submission,
 }
 
-impl NowFunction {
-    /// The op payload limit of a session whose payloads the function takes.
-    pub fn payload_limit(&self) -> OpPayloadLimit {
-        OpPayloadLimit(self.payload_max_bytes.get())
-    }
-}
-
-/// The parsed [`ir::Final`](crate::ir::Final): a body on a target that no job function names,
+/// The parsed [`ir::Final`]: a body on a target that no job function names,
 /// whose `payload_max_bytes` caps every submission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Final {
@@ -602,12 +653,21 @@ pub struct Final {
     pub body: crate::ir::FinalBody,
     pub keywords: serde_json::Map<String, serde_json::Value>,
     /// At most [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES), as parsing checks.
-    pub(crate) payload_max_bytes: NonZeroU64,
+    payload_max_bytes: NonZeroU64,
     /// See [`ir::Final::timeout_seconds`](crate::ir::Final::timeout_seconds).
     pub timeout: Duration,
 }
 
 impl Final {
+    fn submission_limit(&self, mode: ir::Submission) -> OpPayloadLimit {
+        match mode {
+            ir::Submission::Submit | ir::Submission::Save => {
+                OpPayloadLimit(self.payload_max_bytes.get())
+            }
+            ir::Submission::Finish => OpPayloadLimit::NONE,
+        }
+    }
+
     /// See [`ir::Final::payload_max_bytes`](crate::ir::Final::payload_max_bytes).
     pub fn payload_max_bytes(&self) -> NonZeroU64 {
         self.payload_max_bytes

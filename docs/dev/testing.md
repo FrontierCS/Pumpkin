@@ -4,6 +4,49 @@ This guide is for anyone adding or changing a test. Run a crate's tests with `ca
 
 Test behavior a caller relies on through its public interface. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
+## Replaying a simulated workflow
+
+From the repository root, run a range of consecutive seeds or replay one seed in a fresh process.
+
+```sh
+cargo run --release --locked --package simulator -- --seed 0 --count 10
+cargo run --release --locked --package simulator -- --seed 7 --count 1
+```
+
+Each seed evaluates and places a task. The Hello and FrontierCS profiles use sizes and deadlines from recorded runs. Two build plans compete for a virtual builder's cache and locks. One resulting workflow runs through the production execution loop and WebAssembly workers. A Starlark final call scores scripted submissions.
+
+Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
+
+The simulator runs the provider protocols against an in-memory containerd daemon or scripted EC2 and Modal command replies. Sandbox peers, model responses and storage are simulated. The CLI and controller are outside the simulation. Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service behavior.
+
+Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to replay. To compare `trace_sha256`, rerun the entire range given by that line's `seed` and `count` at the same revision. The digest covers the workflow IR, builds, I/O, decisions, provider observations and durable results.
+
+`stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts submissions selected in judged runs.
+
+### Moving a provider to command jobs
+
+Follow Modal in `providers/modal/src/sandboxes.rs` and `helper.rs`. Move the launch into `command::Service::start`. Yield the create command with the original deadline, then yield `Step::Claim(Allocation::Known(id))` as soon as Modal assigns an ID. Even a bad tunnel leaves a sandbox to delete. Implement `command::Operations::locate` using the run and launch name so cleanup can recover a lost reply. Leave intent writes and withdrawal to Pumpkin.
+
+Simulation is optional. To exercise the same job with a scripted helper, supply a peer like `crates/simulator/src/cloud/modal.rs`. Replay seed 371 to see a crash after two of three launches. For a local socket provider, keep `create` in `operation::Plan` and move the other methods to `operation::Operations` as in `providers/containerd/src/plan.rs`.
+
+## Checking simulator portability
+
+`cargo xtask portability` checks the portable libraries with their default features off and checks the simulator separately. It also checks the native simulator's normal and build dependencies for live backends. Install the Rust standard libraries for the default targets before the first check.
+
+```sh
+rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu aarch64-apple-darwin
+cargo xtask portability
+```
+
+Use `--core` for just the library checks. Pass `--target <triple>` once per target to replace the default list.
+
+On x86-64 Linux, `--replay` also runs release builds of the simulator for 64-bit and 32-bit Linux in separate processes. It compares the JSON output for seeds 0 through 1023 byte for byte. This needs a linker with 32-bit C startup files and libraries, and a host that can run 32-bit binaries. If the default linker cannot target i686, set `CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER` to a suitable compiler driver.
+
+```sh
+rustup target add x86_64-unknown-linux-gnu i686-unknown-linux-gnu
+cargo xtask portability --replay
+```
+
 ## Snapshots
 
 Make a snapshot show the behavior the test pins, so a diff shows the change it caught. Mask incidental values such as timestamps and temporary paths. `cargo xtask update snapshots --package <crate> [filter]` rewrites each snapshot that differs. Inspect the diff afterward. A snapshot takes one of three forms:
@@ -22,10 +65,10 @@ cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_
 
 ## Examples in documentation
 
-In [examples/submit.star](../../examples/submit.star), `# section:submit` and `# endsection:submit` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
+In [examples/hello/count.star](../../examples/hello/count.star), `# section:count` and `# endsection:count` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
 
 ````markdown
-<!-- include: examples/submit.star#submit -->
+<!-- include: examples/hello/count.star#count -->
 
 ```python
 

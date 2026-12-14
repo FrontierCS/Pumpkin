@@ -10,7 +10,6 @@ use stdx::Context as _;
 
 use crate::PublishError;
 
-// Check as often as the runtime checks for signals while waiting on its inbox.
 const POLL: Duration = Duration::from_millis(50);
 
 /// Locks an asset's file for the life of the returned descriptor. Leaves the lock file in place

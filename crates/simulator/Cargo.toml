@@ -1,0 +1,42 @@
+[package]
+name = "simulator"
+version.workspace = true
+description = "Seeded execution histories for the Pumpkin driver"
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "simulator"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+ownership = { path = "../ownership" }
+base64.workspace = true
+ec2 = { path = "../../providers/ec2", default-features = false, features = ["simulation"] }
+ec2-boot = { path = "../../providers/ec2/boot", default-features = false }
+oci = { path = "../oci" }
+modal = { path = "../../providers/modal", default-features = false }
+containerd = { path = "../containerd", default-features = false }
+containerd-provider = { path = "../../providers/containerd", default-features = false }
+decision = { path = "../decision" }
+gateway = { path = "../gateway" }
+lang = { path = "../lang" }
+placement = { path = "../placement" }
+provider = { path = "../provider", default-features = false }
+recipe = { path = "../recipe" }
+route = { path = "../route" }
+runtime = { path = "../runtime", default-features = false }
+schema = { path = "../schema" }
+stdx = { path = "../stdx", default-features = false }
+worker = { path = "../worker" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+test-support = { path = "../test-support" }
+
+[lints]
+workspace = true

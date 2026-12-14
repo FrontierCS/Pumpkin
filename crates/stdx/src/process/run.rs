@@ -6,15 +6,20 @@
 //! back each as it ends, so that the caller can start what depends on it while the rest run on.
 
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::rc::Rc;
 use std::time::Duration;
 
-use super::Failure;
+use super::children::{exit_descriptor, kill};
 use super::command::{name, shown};
-use super::watch::{Group, Waited, Watched, wait_one};
+use super::watch::{Channel, Group, Pipes, Waited, Watched, wait_one};
+use super::{Failure, MAX_PAUSE};
 use crate::Deadline;
+use crate::reactor::Interest;
 use crate::terminal::{self, Text};
 
 // Every run states its bound, as each of TigerBeetle's `exec` and `exec_options` runs within a
@@ -132,10 +137,39 @@ impl<'a> Run<'a> {
 ///
 /// Panics if `how`'s bound is never reached, as one past what the clock can hold is.
 pub fn run(command: &mut Command, how: Run<'_>) -> Result<Output, Failure> {
+    let Some(output) = run_one(command, how, &|| false)? else {
+        unreachable!("a run without a cancellation request cannot be cancelled")
+    };
+    Ok(output)
+}
+
+/// Like [`run`], checking `interrupted` before spawning and between polls.
+/// Cancellation returns `Ok(None)` once the child has been stopped and reaped.
+/// A failure to stop it is still an error.
+pub fn run_interruptible(
+    command: &mut Command,
+    how: Run<'_>,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Output>, Failure> {
+    if interrupted() {
+        return Ok(None);
+    }
+    run_one(command, how, interrupted)
+}
+
+fn run_one(
+    command: &mut Command,
+    how: Run<'_>,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Output>, Failure> {
     let mut running = [start(command, how, how.input.unwrap_or_default())?];
-    let (_, waited) = wait_one(&mut running);
+    let (_, waited) = wait_one(&mut running, interrupted);
     let [(report, child)] = running;
-    report.finish(child, waited)
+    let cancelled = matches!(waited, Ok(Waited::Cancelled));
+    match child.finish(waited) {
+        Ok(None) if cancelled => Ok(None),
+        output => report.result(output).map(Some),
+    }
 }
 
 /// Concurrent bounded commands, each identified by its caller's tag.
@@ -184,13 +218,206 @@ impl<T> Iterator for Runs<T> {
         if self.active.is_empty() {
             return None;
         }
-        let (done, waited) = wait_one(&mut self.active);
+        let (done, waited) = wait_one(&mut self.active, &|| false);
         let (Completion { tag, report }, child) = self.active.swap_remove(done);
         let in_time = waited.map(|waited| match child.by.remaining() {
             Some(_) => waited,
             None => Waited::Bound,
         });
-        Some((tag, report.finish(child, in_time)))
+        Some((tag, report.result(child.finish(in_time))))
+    }
+}
+
+/// A captured command in its own process group, driven by its caller's event loop.
+///
+/// Call [`Self::step`] after starting and after each wakeup. Once cancelled, continue
+/// stepping until the child has been reaped. Dropping it can kill the group but cannot
+/// guarantee a reap without waiting.
+#[must_use]
+pub struct Running {
+    child: Child,
+    pipes: Pipes<Vec<u8>, Rc<File>>,
+    phase: Phase,
+    exit: Exit,
+}
+
+enum Phase {
+    Active {
+        report: Report,
+        by: Duration,
+    },
+    Reaping {
+        report: Report,
+        result: io::Result<Waited>,
+    },
+    Failed(Failure),
+    Done,
+}
+
+enum Exit {
+    Descriptor(Rc<OwnedFd>),
+    Retry(Duration),
+}
+
+pub struct Source {
+    pub channel: Channel,
+    pub fd: Rc<dyn AsFd>,
+    pub interest: Interest,
+}
+
+impl Running {
+    /// Starts a silent command. `now` and `by` are readings of the same monotonic clock.
+    pub fn start(
+        command: &mut Command,
+        input: Option<Vec<u8>>,
+        now: Duration,
+        by: Duration,
+    ) -> Result<Self, Failure> {
+        let name = name(command);
+        let bound = Bound::Within(by.saturating_sub(now));
+        if now >= by {
+            return Err(Failure::Unended {
+                name,
+                bound,
+                started: false,
+            });
+        }
+        let mut how = Run::new(bound, Echo::Silent);
+        how.input = input.as_deref();
+        let Spawned { mut child, report } = spawn(command, how, name, Group::Own)?;
+        let exit = match exit_descriptor(&child) {
+            Ok(fd) => Exit::Descriptor(Rc::new(fd)),
+            Err(_) => Exit::Retry(now),
+        };
+        let pipes = Pipes::new(&mut child, input.unwrap_or_default());
+        let mut running = Self {
+            child,
+            pipes,
+            phase: Phase::Active { report, by },
+            exit,
+        };
+        if let Err(error) = running.pipes.nonblocking() {
+            running.stop(Err(error));
+        }
+        Ok(running)
+    }
+
+    /// Register the live channels and retire missing ones before waiting. A
+    /// registration retaining the input pipe prevents the child seeing EOF.
+    pub fn sources(&self) -> impl Iterator<Item = Source> + '_ {
+        // A leader can exit while a descendant holds its pipes. Its process
+        // descriptor would then keep every wait ready until those pipes close.
+        let exit = match &self.exit {
+            Exit::Descriptor(fd) if self.awaiting_exit() => Some(Source {
+                channel: Channel::Exit,
+                fd: fd.clone(),
+                interest: Interest::Read,
+            }),
+            _ => None,
+        };
+        self.pipes
+            .open()
+            .map(|(channel, pipe)| Source {
+                channel,
+                fd: pipe.clone(),
+                interest: channel.interest(),
+            })
+            .chain(exit)
+    }
+
+    /// Wake at this absolute time even if no channel is ready. If the kernel
+    /// could not provide a process descriptor, this also schedules exit checks.
+    pub fn deadline(&self) -> Option<Duration> {
+        let bound = match self.phase {
+            Phase::Active { by, .. } => Some(by),
+            Phase::Reaping { .. } => None,
+            Phase::Failed(_) => return Some(Duration::ZERO),
+            Phase::Done => return None,
+        };
+        if let Exit::Retry(at) = self.exit
+            && self.awaiting_exit()
+        {
+            Some(bound.map_or(at, |by| at.min(by)))
+        } else {
+            bound
+        }
+    }
+
+    fn awaiting_exit(&self) -> bool {
+        matches!(self.phase, Phase::Active { .. } | Phase::Reaping { .. })
+            && self.pipes.open().next().is_none()
+    }
+
+    /// Request a group kill now. A failure to stop the command takes priority
+    /// over the interruption in the resulting [`Failure::Unwatched`].
+    pub fn cancel(&mut self) {
+        self.stop(Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "command cancelled",
+        )));
+    }
+
+    /// Pump the pipes once and return the result when the child has been reaped
+    /// or the system prevents stopping or reaping it.
+    pub fn step(&mut self, now: Duration) -> Option<Result<Output, Failure>> {
+        if let Exit::Retry(at) = &mut self.exit {
+            *at = now.saturating_add(MAX_PAUSE);
+        }
+        if let Phase::Active { by, .. } = self.phase {
+            let result = if now >= by {
+                Ok(Waited::Bound)
+            } else {
+                match self.pipes.advance(&self.child) {
+                    Ok(false) => return None,
+                    Ok(true) => Ok(Waited::Ended),
+                    Err(error) => Err(error),
+                }
+            };
+            self.stop(result);
+        }
+        match std::mem::replace(&mut self.phase, Phase::Done) {
+            Phase::Reaping { report, result } => {
+                let status = match self.child.try_wait() {
+                    Ok(Some(status)) => Ok(status),
+                    Err(error) if error.kind() != io::ErrorKind::Interrupted => Err(error),
+                    _ => {
+                        self.phase = Phase::Reaping { report, result };
+                        return None;
+                    }
+                };
+                Some(report.result(self.pipes.output(status, result)))
+            }
+            Phase::Failed(error) => Some(Err(error)),
+            Phase::Done => None,
+            Phase::Active { .. } => unreachable!("an active command returned or stopped"),
+        }
+    }
+
+    fn stop(&mut self, result: io::Result<Waited>) {
+        self.phase = match std::mem::replace(&mut self.phase, Phase::Done) {
+            Phase::Active { report, .. } => {
+                let exited = matches!(result, Ok(Waited::Ended));
+                let sent = kill(&mut self.child, exited);
+                self.pipes.close();
+                match sent {
+                    Ok(()) => Phase::Reaping { report, result },
+                    Err(error) => Phase::Failed(Failure::Unwatched {
+                        name: report.name,
+                        error,
+                    }),
+                }
+            }
+            other => other,
+        };
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if matches!(self.phase, Phase::Active { .. } | Phase::Reaping { .. }) {
+            self.cancel();
+            let _ = self.child.try_wait();
+        }
     }
 }
 
@@ -206,17 +433,13 @@ struct Report {
 }
 
 impl Report {
-    fn finish(
-        self,
-        child: Watched<impl AsRef<[u8]>>,
-        waited: io::Result<Waited>,
-    ) -> Result<Output, Failure> {
+    fn result(self, result: io::Result<Option<Output>>) -> Result<Output, Failure> {
         let Self {
             name,
             bound,
             stderr,
         } = self;
-        match child.finish(waited) {
+        match result {
             Ok(Some(output)) if output.status.success() => Ok(output),
             Ok(Some(output)) => Err(Failure::Exited {
                 name,
@@ -238,16 +461,8 @@ fn start<I: AsRef<[u8]>>(
     how: Run<'_>,
     feed: I,
 ) -> Result<(Report, Watched<I>), Failure> {
-    let Run {
-        bound,
-        echo,
-        input,
-        stdout,
-        stderr,
-        foreground,
-        name: named,
-    } = how;
-    let name = named.map_or_else(|| name(command), str::to_owned);
+    let bound = how.bound;
+    let name = how.name.map_or_else(|| name(command), str::to_owned);
     let unstarted = |name| Failure::Unended {
         name,
         bound,
@@ -264,6 +479,43 @@ fn start<I: AsRef<[u8]>>(
         "the bound of a run of `{name}` is past what the clock can hold, so it is never reached: \
          expected one that is, as a run that is to outlive any bound starts by `spawn`"
     );
+    let group = if how.foreground
+        || matches!(how.stdout, Stream::Inherited)
+        || matches!(how.stderr, Stream::Inherited)
+    {
+        Group::Callers
+    } else {
+        Group::Own
+    };
+    let Spawned { child, report } = spawn(command, how, name, group)?;
+    match Watched::new(child, group, by, feed) {
+        Ok(child) => Ok((report, child)),
+        Err(error) => Err(Failure::Unwatched {
+            name: report.name,
+            error,
+        }),
+    }
+}
+
+struct Spawned {
+    report: Report,
+    child: Child,
+}
+
+fn spawn(
+    command: &mut Command,
+    how: Run<'_>,
+    name: String,
+    group: Group,
+) -> Result<Spawned, Failure> {
+    let Run {
+        bound,
+        echo,
+        input,
+        stdout,
+        stderr,
+        ..
+    } = how;
     if let Echo::Line = echo
         && let Err(error) = echoed(command)
     {
@@ -279,32 +531,24 @@ fn start<I: AsRef<[u8]>>(
         .stdin(stdin)
         .stdout(stdio(stdout))
         .stderr(stdio(stderr));
-    let inherited = matches!(stdout, Stream::Inherited) || matches!(stderr, Stream::Inherited);
-    let group = if foreground || inherited {
-        // This process's group by its ID, as a `Command` keeps a group that an earlier run set.
-        command.process_group(rustix::process::getpgrp().as_raw_nonzero().get());
-        Group::Callers
-    } else {
-        // A group of its own, so that its kill reaches what the command started too.
-        command.process_group(0);
-        Group::Own
-    };
+    // A reused command keeps any process group set by a previous run.
+    command.process_group(match group {
+        Group::Callers => rustix::process::getpgrp().as_raw_nonzero().get(),
+        Group::Own => 0,
+    });
     #[expect(clippy::disallowed_methods, reason = "the child is watched to its end")]
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Err(Failure::unstarted(command, name, error)),
     };
-    match Watched::new(child, group, by, feed) {
-        Ok(child) => Ok((
-            Report {
-                name,
-                bound,
-                stderr,
-            },
-            child,
-        )),
-        Err(error) => Err(Failure::Unwatched { name, error }),
-    }
+    Ok(Spawned {
+        report: Report {
+            name,
+            bound,
+            stderr,
+        },
+        child,
+    })
 }
 
 fn echoed(command: &Command) -> io::Result<()> {

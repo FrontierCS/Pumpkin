@@ -81,7 +81,7 @@ fn encode_literal_indexed_name(out: &mut Vec<u8>, name_index: usize, value: &str
     encode_plain_string(out, value);
 }
 
-fn encode_literal_new_name(out: &mut Vec<u8>, name: &str, value: &str) {
+pub(crate) fn encode_literal_new_name(out: &mut Vec<u8>, name: &str, value: &str) {
     out.push(0x00);
     encode_plain_string(out, name);
     encode_plain_string(out, value);

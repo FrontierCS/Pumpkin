@@ -20,6 +20,8 @@ A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another dir
 | each lease's runner output                                                     | `leases/<n>/log/`, `leases/<n>/out/`              |
 | each payload, including each submission, by its SHA-256                        | `payloads/<digest>`                               |
 | each model request and response                                                | `model/`                                          |
+| the launch, assigned ID or deletion of a sandbox                               | `sandboxes.jsonl`                                 |
+| the last staged ownership update                                               | `sandboxes.next`                                  |
 | the sandboxes a reap deleted                                                   | `reaps.jsonl`                                     |
 
 From a record directory, these `jq` queries select sandbox startup and asset publication events:
@@ -30,13 +32,31 @@ jq --compact-output 'select(.event.kind == "container_met")' log.jsonl
 jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 ```
 
-The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
+The driver locks `driver.pid` and records ownership in `sandboxes.jsonl`. A cloud launch first records its name, then its assigned ID. Containerd records which operation could still create a resource. A missing reply or an empty listing alone cannot prove that a sandbox is gone.
+
+Each nonblank line pairs a checksum with an update. For each `slot`, the last `receipt` replaces earlier ones. A null receipt withdraws a request known never to have started. A pending receipt carries the operation the provider must confirm, even when its value is null. For a created sandbox, `delete.state` records the result of a deletion attempt. The journal checksum covers the run ID, byte offset and padded update.
+
+A reap records confirmed removals in `reaps.jsonl`. Each removal checksum covers the run ID, provider, sandbox ID and removal time. A removal receipt clears only a created sandbox.
+
+Keep the directory name, journal and `sandboxes.next` intact. A reap can repair an interrupted append from the synced update in `sandboxes.next` only if it can verify the entire reconstructed journal. Use a matching Pumpkin build for recovery. This build reads `pumpkin.record/v2` only.
+
+On a controller that also runs older Pumpkin builds, resolve pending cleanup promptly. Once more than 14 days have passed since the run's owner last copied the record, an older job can prune the controller's copy even if the new journal still lists an unresolved launch.
+
+To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `provider.json`. For cloud providers it also reads the configuration at the run's `--config` path or the default location. If the provider kind or identity check fails, restore the original settings and credentials before retrying.
+
+- Containerd uses the recorded socket and namespace. Keep the original daemon at that address.
+- EC2 checks the AWS account, region and scheduler group.
+- Modal compares workspace names. A renamed workspace will fail this check.
 
 ## Reading the outcome
 
 A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role, the reason its work ended, and its submission. A submission gives the submitted payload's digest and byte size, and whether the agent finalized it. A role that submitted nothing has a JSON `null` submission. An empty submission has a size of zero.
 
 The `verdict` records the final call. If its `kind` is `returned`, the result holds the values in the order the final body returned them. If it is `no_result`, `failure` records a timeout or an error and its reason. A failed run instead records `state: "failed"` and a reason, and an interrupted run records `state: "interrupted"` and the signal.
+
+The driver publishes `outcome.json` with `cleanup` set to `pending` before it deletes the final sandbox. It can then add usage, driver measurements and a cleanup error. It cannot change the verdict or agent results. While the driver holds the lock, `pumpkin wait` keeps following a pending result. If cleanup is still pending when the driver exits, `wait` reports the verdict and exits with status 1.
+
+If the driver exits without an outcome, a reap marks the run failed before cleanup, even if the log contains the final call's return. A successful reap clears pending cleanup and preserves any `cleanup_error` from the driver. It never reruns the workflow.
 
 `pumpkin wait --outcome` prints the whole outcome. After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
 
@@ -71,9 +91,9 @@ The `verdict` records the final call. If its `kind` is `returned`, the result ho
 
 `usage` lists sandbox counts and lifetimes by provider and class, and model request and token counts. Run duration and sandbox lifetimes are strings in nanoseconds. A work target's sandbox counts once across all its calls. If a sweep deletes a sandbox whose role is unknown, `usage.unplaced_sandbox` marks the cost as partial. That sandbox counts toward no class's count, time, or price.
 
-If a log write fails, the run stops and still attempts cleanup. Check each `sandbox.json` for its deletion status. When `usage.incomplete_log` is true, the totals cover only the events Pumpkin could record and read.
+If a log write fails, the run stops and still attempts cleanup. When `usage.incomplete_log` is true, the totals cover only the events Pumpkin could record and read.
 
-`driver` reports the driver's CPU time, the CPU time of children it waited for, and its peak resident memory in bytes. A controller job adds `job`: its systemd unit, and the unit's cgroup CPU time, peak memory, and peak task count. CPU times are nanoseconds encoded as strings. A measurement the driver could not read is `null`. The `pumpkin wait` summary gives the same figures on its `driver:` line. An outcome that a reap wrote for a lost run has neither `usage` nor `driver`.
+`driver` reports the driver's CPU time, the CPU time of children it waited for, and its peak resident memory in bytes. For a controller run, `job` gives the systemd unit and its cgroup CPU time, peak memory and peak task count. CPU times are nanoseconds encoded as strings. A measurement the driver could not read is `null`. The `pumpkin wait` summary gives the same figures on its `driver:` line. An outcome written by a reap for a lost run has neither `usage` nor `driver`. These fields may also be absent if the driver stopped just after publishing the verdict.
 
 The log names each agent caller by its role index (`agent-<n>`), and numbers jobs and leases across the run. Each call keeps its command output and the files its body got under `jobs/<n>/`, even on a work target. The `start_final_call` action lists, by role, the submission that the final call receives for each agent.
 

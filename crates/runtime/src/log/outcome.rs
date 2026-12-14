@@ -6,9 +6,8 @@ use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::workflow::Workflow;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::logged::Shown;
+use super::Shown;
 use crate::{Signal, Stopped};
 
 /// How a run ended: it finished, or it stopped without an outcome, as [`Stopped`] says.
@@ -70,8 +69,9 @@ pub(crate) struct Returned {
     values: Vec<Shown>,
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 impl Returned {
-    pub(crate) fn values(self) -> Vec<(Name, Value)> {
+    pub(crate) fn values(self) -> Vec<(Name, serde_json::Value)> {
         let values = self.values.into_iter();
         values.map(|shown| (shown.name, shown.value)).collect()
     }
@@ -85,33 +85,38 @@ pub(crate) enum Failure {
 }
 
 impl Ended {
-    pub(super) fn of(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Self {
+    pub(super) fn of(workflow: &Workflow, ended: Result<&Outcome, &Stopped>) -> Self {
         match ended {
-            Ok(Outcome { agents, result }) => {
-                let agents = agents
-                    .iter()
-                    .map(|outcome| AgentEnding {
-                        role: workflow.sandbox(outcome.agent.role()).name.clone(),
-                        work_end: (&outcome.work_end).into(),
-                        submission: outcome.submission.as_ref().map(Into::into),
-                        route_failure: outcome.route_failure.clone(),
-                    })
-                    .collect();
-                let verdict = match result {
-                    Ok(result) => Verdict::Returned {
-                        result: result.into(),
-                    },
-                    Err(failure) => Verdict::NoResult {
-                        failure: failure.into(),
-                    },
-                };
-                Self::Finished(Finished { agents, verdict })
-            }
+            Ok(outcome) => Self::Finished(Finished::of(workflow, outcome)),
             Err(Stopped::Failed(reason)) => Self::Failed {
                 reason: reason.clone(),
             },
             Err(Stopped::Interrupted(signal)) => Self::Interrupted { signal: *signal },
         }
+    }
+}
+
+impl Finished {
+    fn of(workflow: &Workflow, outcome: &Outcome) -> Self {
+        let agents = outcome
+            .agents
+            .iter()
+            .map(|agent| AgentEnding {
+                role: workflow.sandbox(agent.agent.role()).name.clone(),
+                work_end: (&agent.work_end).into(),
+                submission: agent.submission.as_ref().map(Into::into),
+                route_failure: agent.route_failure.clone(),
+            })
+            .collect();
+        let verdict = match &outcome.result {
+            Ok(result) => Verdict::Returned {
+                result: result.into(),
+            },
+            Err(failure) => Verdict::NoResult {
+                failure: failure.into(),
+            },
+        };
+        Self { agents, verdict }
     }
 }
 

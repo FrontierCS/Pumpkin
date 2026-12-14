@@ -22,17 +22,14 @@ pub(crate) enum Printed {
 }
 
 impl Printed {
-    /// Prints what `self` asks for of the run whose record is `dir`, which fails if that is an
-    /// `outcome.json` the record lacks.
-    pub(crate) fn print(self, dir: &Path) -> Result<(), String> {
-        match self {
-            Self::Outcome => {
-                let recorded = dir.join("outcome.json");
-                let printed = fs::read(&recorded).context(recorded.display())?;
-                print(&printed).context("printing the outcome failed")
-            }
-            Self::Nothing => Ok(()),
+    /// A reap can replace the report. Decide the exit status from the same bytes we print.
+    pub(crate) fn print(self, dir: &Path) -> Result<Option<String>, String> {
+        let recorded = dir.join("outcome.json");
+        let bytes = fs::read(&recorded).context(recorded.display())?;
+        if matches!(self, Self::Outcome) {
+            print(&bytes).context("printing the outcome failed")?;
         }
+        Record::pending_cleanup(&bytes).context(recorded.display())
     }
 }
 
@@ -125,11 +122,10 @@ pub(crate) fn milestones(
         if let Some(started_over) = started_over {
             tell_reader(&format_args!("run {}: {started_over}", record.id()))?;
         }
-        // A readout reads each sandbox's `sandbox.json`, and so costs what the run has done so far:
-        // it comes once a second, as a milestone said within is timely, and at the end.
+        // A readout copies the progress so far. Limit it to once a second and at the end.
         if ending.is_some() || read_out.is_none_or(|at| at.elapsed() >= LAST_FOLLOW_POLL) {
             read_out = Some(Instant::now());
-            let runtime::Readout { progress, unread } = log.readout()?;
+            let runtime::Readout { progress, unread } = log.readout();
             if !said_unread && let Some(unread) = progress::unread(&unread) {
                 tell_reader(&format_args!("run {}: {unread}", record.id()))?;
                 said_unread = true;
@@ -159,8 +155,8 @@ pub(crate) fn following(record: &Record, command: &str) {
 
 /// Prints what `printed` asks for, then says how the run ended, with the commands to run next,
 /// and gives the exit status: success if the run finished with a result, [`Exit::Partial`] if it
-/// finished without one, and failure if it failed, was interrupted or was lost. `args` are those
-/// that run it again.
+/// finished without one, and failure if it failed, was interrupted, was lost or still needs
+/// cleanup. `args` are those that run it again.
 pub(crate) fn end(
     record: &Record,
     ending: &Ending,
@@ -185,10 +181,23 @@ pub(crate) fn end(
             return Ok(Exit::Failure);
         }
     };
-    printed.print(record.dir())?;
+    let pending = printed.print(record.dir())?;
     summarize(record);
     say(closing(id, &how, record.dir()));
     again(record, args);
+    let pending = match pending {
+        None if matches!(ending, Ending::Returned { .. } | Ending::NoResult(_))
+            && !record.ended_clean()? =>
+        {
+            Some("the record still shows outstanding sandboxes".to_owned())
+        }
+        reason => reason,
+    };
+    if let Some(reason) = pending {
+        say(format_args!("run {id} cleanup is pending ({reason})"));
+        advise("retry cleanup", &next::reap(at));
+        return Ok(Exit::Failure);
+    }
     Ok(exit)
 }
 

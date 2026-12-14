@@ -6,50 +6,47 @@
 //! file that the exchange never wrote isn't there. A body that the route read is kept with its
 //! conversation's items and its whole fields, such as a list of tools, each replaced by the digest
 //! of its JSON text, which `model/items/<digest>` holds once for every request that sent it. The
-//! run log's `model_answered` line says what an exchange kept ([`Exchange::kept`]), so that the
+//! run log's `model_answered` line says what an exchange kept, so that the
 //! body can be rebuilt and checked against the digest of what went upstream.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
-use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use gateway::IncomingModelRequest;
-use route::{Admission, Answer, Apart, Headers, Keep, Route, Serving, Upstream};
-use schema::ir::{Api, ApiRoute, ModelRoute, Name, Sha256Digest};
-use schema::workflow::{ByRole, Sandbox, Workflow};
-use serde_json::{Map, Value, json};
+use decision::{AgentOutcome, Caller, Outcome, WorkEnd};
+use route::{Answer, Apart, Cut, Headers, Keep, Route, Serving, Upstream};
+use schema::ir::{ApiRoute, ModelRoute, Name, Sha256Digest};
+use schema::workflow::{AgentId, ByRole, Sandbox, Workflow};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use stdx::{Context as _, unpoisoned};
 
-use crate::Clock;
+#[cfg(all(target_os = "linux", feature = "live"))]
+mod disk;
+mod files;
+#[cfg(all(target_os = "linux", feature = "live"))]
+mod read;
 
-/// A role's route as served: each entry of it with the upstream that it reaches.
-pub(super) struct Served {
-    entries: Vec<(Route, Upstream)>,
-    names: Vec<(Name, Api)>,
-    failing: Mutex<Option<Failing>>,
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(crate) use disk::{Pending, Written, polled};
+pub(crate) use files::Memory;
+use files::Storage;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub use read::*;
+
+#[derive(Default)]
+enum Failing {
+    #[default]
+    Clear,
+    Since {
+        first: u64,
+        last: u64,
+        name: Name,
+        how: String,
+    },
 }
 
-#[derive(Debug)]
-struct Failing {
-    since: u64,
-    last: (u64, Name, String),
-}
-
-impl fmt::Debug for Served {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The upstreams show nothing, as they hold the keys.
-        (f.debug_struct("Served").field("names", &self.names)).finish_non_exhaustive()
-    }
-}
-
-/// The servings of each role's route, with the models that the role's route allows, or why a role's
-/// route can't be served: no upstream serves an entry's API, or serves a model that it allows.
 pub(super) fn routes(
     workflow: &Workflow,
     servings: &ByRole<Vec<Serving>>,
@@ -105,109 +102,161 @@ fn route(
     route.as_slice().iter().enumerate().map(served).collect()
 }
 
-impl Served {
-    /// `None` if `servings` is empty.
-    pub(super) fn new(servings: &[Serving]) -> Option<Self> {
-        let entries = servings.iter().map(|serving| {
+pub(crate) fn entries(servings: &[Serving]) -> Vec<(Route, Upstream)> {
+    servings
+        .iter()
+        .map(|serving| {
             let route = Route::new(serving.api, serving.models.clone(), &serving.headers);
             (
                 route,
                 Upstream::new(serving.api, &serving.url, &serving.key, serving.read_idle),
             )
-        });
-        let names = (servings.iter()).map(|serving| (serving.name.clone(), serving.api));
-        (!servings.is_empty()).then(|| Self {
-            entries: entries.collect(),
-            names: names.collect(),
-            failing: Mutex::new(None),
         })
-    }
+        .collect()
+}
 
-    /// Serves one model request, number `number`, with its `exchange` keeping it, as `admission` of
-    /// the index of the entry that takes it admits it: `forwarding` is called once if the request
-    /// goes upstream, and `answered` once, with the name and API of the entry that took it, if one
-    /// did, and the answer. It gives up at `by`, a time on the exchange's clock.
-    pub(super) fn serve<'b>(
-        &self,
-        (number, exchange): (u64, &Exchange<impl Clock>),
-        incoming: IncomingModelRequest,
-        admission: impl FnOnce(usize) -> Admission<'b>,
-        by: Duration,
-        forwarding: impl FnOnce(),
-        answered: impl FnOnce(Option<&(Name, Api)>, Answer),
+#[derive(Default)]
+pub(crate) struct Failures {
+    keys: BTreeMap<(Caller, usize), Refusal>,
+    last: BTreeMap<AgentId, Failing>,
+}
+
+enum Refusal {
+    AfterLock,
+    BeforeLock { owner: Option<AgentId>, name: Name },
+}
+
+impl Failures {
+    pub(crate) fn refuse(
+        &mut self,
+        caller: Caller,
+        owner: Option<AgentId>,
+        entry: usize,
+        name: &Name,
+        locked: bool,
     ) {
-        let answered = |entry: Option<usize>, answer| {
-            let taken = entry.map(|entry| &self.names[entry]);
-            if let Some((name, _)) = taken {
-                self.bear(number, name, &answer);
+        self.keys.entry((caller, entry)).or_insert_with(|| {
+            if locked {
+                Refusal::AfterLock
+            } else {
+                Refusal::BeforeLock {
+                    owner,
+                    name: name.clone(),
+                }
             }
-            answered(taken, answer);
-        };
-        let entries = &self.entries;
-        let by = (&exchange.clock, by);
-        route::serve(
-            entries, incoming, admission, by, exchange, forwarding, answered,
-        );
+        });
     }
 
-    /// Notes, if the route is open, how upstream `name` answered request `number` in what the
-    /// provider is failing the sandbox in: a failure extends it, a barred answer leaves it, and any
-    /// other answer ends it.
-    fn bear(&self, number: u64, name: &Name, answer: &Answer) {
-        if self.ended() || matches!(answer, Answer::Barred { .. }) {
+    pub(crate) fn refused(&self, caller: Caller, entry: usize) -> bool {
+        self.keys.contains_key(&(caller, entry))
+    }
+
+    pub(crate) fn answered(&mut self, caller: Caller, number: u64, name: &Name, answer: &Answer) {
+        if let Caller::Agent(agent) = caller {
+            self.last
+                .entry(agent)
+                .or_default()
+                .answered(number, name, answer);
+        }
+    }
+
+    pub(crate) fn lock(&mut self, agent: AgentId) {
+        self.last.remove(&agent);
+    }
+
+    pub(crate) fn apply(&self, outcome: &mut Outcome) -> Result<(), String> {
+        for (&(caller, _), refused) in &self.keys {
+            if let Refusal::BeforeLock { owner, name } = refused {
+                apply_key(Some(outcome), caller, *owner, name)?;
+            }
+        }
+        for agent in &mut outcome.agents {
+            if let Some(last) = self.last.get(&agent.agent) {
+                last.apply(agent);
+            }
+        }
+        Ok(())
+    }
+}
+
+// Work calls belong to their agent. A refusal on the final call fails the run.
+pub(super) fn apply_key(
+    outcome: Option<&mut Outcome>,
+    caller: Caller,
+    owner: Option<AgentId>,
+    name: &Name,
+) -> Result<(), String> {
+    let (owner, route) = match caller {
+        Caller::Agent(agent) => (Some(agent), "the agent's".to_owned()),
+        Caller::Job(job) => (owner, format!("job {}'s", job.0)),
+    };
+    let reason = format!(
+        "the upstream `{name}` refused its key, which ended {route} model route: give \
+         it a key that it takes, and run again"
+    );
+    if let Some(agent) = outcome.and_then(|outcome| {
+        outcome
+            .agents
+            .iter_mut()
+            .find(|agent| Some(agent.agent) == owner)
+    }) {
+        agent.route_failure.get_or_insert(reason);
+        Ok(())
+    } else {
+        Err(reason)
+    }
+}
+
+impl Failing {
+    fn answered(&mut self, number: u64, name: &Name, answer: &Answer) {
+        if matches!(
+            answer,
+            Answer::Barred { .. }
+                | Answer::Abandoned { .. }
+                | Answer::Forwarded {
+                    cut: Some(Cut::Cancelled),
+                    ..
+                }
+                | Answer::Refused {
+                    cut: Some(Cut::Cancelled),
+                    ..
+                }
+        ) {
             return;
         }
-        let mut failing = unpoisoned(self.failing.lock());
-        *failing = match failure(answer) {
+        *self = match failure(answer) {
             Some(how) => {
-                let since = failing.as_ref().map_or(number, |failing| failing.since);
-                Some(Failing {
-                    since,
-                    last: (number, name.clone(), how),
-                })
+                let first = match self {
+                    Self::Clear => number,
+                    Self::Since { first, .. } => *first,
+                };
+                Self::Since {
+                    first,
+                    last: number,
+                    name: name.clone(),
+                    how,
+                }
             }
-            None => None,
+            None => Self::Clear,
         };
     }
 
-    pub(super) fn key_refused_by(&self) -> Option<&Name> {
-        let refused = self
-            .entries
-            .iter()
-            .position(|(_, upstream)| upstream.key_was_refused());
-        refused.map(|entry| &self.names[entry].0)
-    }
-
-    /// Fails with the upstream's reason if the last request it answered while this route was
-    /// open failed.
-    pub(super) fn failed_last(&self) -> Result<(), String> {
-        let failing = unpoisoned(self.failing.lock());
-        let failed = failing.as_ref();
-        let Some(Failing { since, last }) = failed else {
-            return Ok(());
-        };
-        let (number, name, how) = last;
-        Err(format!(
-            "the upstream `{name}` failed the agent's last model request, {number} ({how}; \
-             failing since request {since}), and the agent exited: a deployment fault, not the \
-             agent's result; run it again"
-        ))
-    }
-
-    /// Ends the route's every exchange in flight and every later one, unless it has ended.
-    pub(super) fn end(&self) {
-        if self.ended() {
-            return;
+    fn apply(&self, agent: &mut AgentOutcome) {
+        if let Self::Since {
+            first,
+            last,
+            name,
+            how,
+        } = self
+            && agent.route_failure.is_none()
+            && matches!(agent.work_end, WorkEnd::AgentExited(_))
+        {
+            agent.route_failure = Some(format!(
+                "the upstream `{name}` failed the agent's last model request, {last} ({how}; \
+                 failing since request {first}), and the agent exited: a deployment fault, not the \
+                 agent's result; run it again"
+            ));
         }
-        for (_, upstream) in &self.entries {
-            upstream.shutdown();
-        }
-    }
-
-    fn ended(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|(_, upstream)| upstream.was_shut_down())
     }
 }
 
@@ -219,17 +268,18 @@ fn failure(answer: &Answer) -> Option<String> {
     // (`model_not_found`) is the deployment's fault, as are authentication, rate and server errors;
     // the other 4xx are the request's.
     match answer {
-        Answer::Forwarded { status, .. } => match status {
+        Answer::Forwarded {
+            status, cut: None, ..
+        } => match status {
             0..=299 | 400 | 405..=407 | 409..=428 | 430..=499 => None,
             300..=399 | 401..=404 | 408 | 429 | 500..=u16::MAX => Some(status.to_string()),
         },
-        Answer::Cut { status, reason, .. } => Some(format!("{status}, cut short: {reason}")),
-        Answer::Barred { .. } => None,
-        Answer::Abandoned { .. } => {
-            unreachable!(
-                "a request is abandoned only once the route has ended, and `bear` reads no answer then"
-            )
-        }
+        Answer::Forwarded {
+            status,
+            cut: Some(reason),
+            ..
+        } => Some(format!("{status}, cut short: {reason}")),
+        Answer::Barred { .. } | Answer::Abandoned { .. } => None,
         Answer::Refused {
             upstream_status: Some(status @ (401 | 403)),
             ..
@@ -246,19 +296,34 @@ fn failure(answer: &Answer) -> Option<String> {
     }
 }
 
-/// The files of one model request that the route keeps as the exchange passes ([`Keep`]), on the
-/// thread that serves it.
-pub(super) struct Exchange<C> {
-    clock: C,
-    first: Cell<Option<(Duration, Option<Duration>)>>,
-    dir: PathBuf,
+pub(crate) trait Captured: Keep {
+    fn kept(&self) -> Value;
+    fn timed(&self) -> Option<(Duration, Option<Duration>)>;
+    fn finish(self: Box<Self>) -> Option<String>;
+}
+
+pub(crate) fn simulated(
+    files: Rc<RefCell<Memory>>,
     number: u64,
-    request: Part,
-    response: Part,
-    body: RefCell<Option<Body>>,
-    dropped_headers: RefCell<Vec<String>>,
-    items: RefCell<Vec<File>>,
-    failed: RefCell<Option<String>>,
+    clock: stdx::time::Virtual,
+) -> Box<dyn Captured> {
+    let storage = files::Simulated {
+        clock,
+        files,
+        items: 0,
+    };
+    Box::new(Recording::open(storage, number))
+}
+
+struct Recording<S: Storage> {
+    storage: S,
+    first: Option<(Duration, Option<Duration>)>,
+    number: u64,
+    request: Part<S::File>,
+    response: Part<S::File>,
+    body: Option<Body>,
+    dropped_headers: Vec<String>,
+    failed: Option<String>,
 }
 
 struct Body {
@@ -283,46 +348,107 @@ fn sha256(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
 }
 
-struct Part {
+struct Part<F> {
     name: &'static str,
-    file: RefCell<Option<File>>,
-    bytes: Cell<u64>,
+    file: Option<F>,
+    bytes: u64,
 }
 
-impl<C: Clock> Exchange<C> {
-    pub(super) fn new(record: &Path, number: u64, clock: C) -> Self {
+impl<F> Part<F> {
+    fn append(
+        &mut self,
+        storage: &impl Storage<File = F>,
+        number: u64,
+        bytes: &[u8],
+        failed: &mut Option<String>,
+    ) {
+        if bytes.is_empty() || failed.is_some() {
+            return;
+        }
+        let written = match &mut self.file {
+            Some(file) => storage.append(file, bytes),
+            None => storage
+                .create(&file_name(number, self.name))
+                .and_then(|made| storage.append(self.file.insert(made), bytes)),
+        };
+        match written {
+            Ok(()) => self.bytes += bytes.len() as u64,
+            Err(error) => *failed = Some(format!("{} {error}", self.name)),
+        }
+    }
+}
+
+impl<S: Storage> Recording<S> {
+    fn open(storage: S, number: u64) -> Self {
         let part = |name| Part {
             name,
-            file: RefCell::new(None),
-            bytes: Cell::new(0),
+            file: None,
+            bytes: 0,
         };
         Self {
-            clock,
-            first: Cell::new(None),
-            dir: record.join("model"),
+            storage,
+            first: None,
             number,
             request: part("request"),
             response: part("response"),
-            body: RefCell::new(None),
-            dropped_headers: RefCell::new(Vec::new()),
-            items: RefCell::new(Vec::new()),
-            failed: RefCell::new(None),
+            body: None,
+            dropped_headers: Vec::new(),
+            failed: None,
         }
     }
 
+    /// `body` with its conversation's items and its whole fields replaced by their digests, once
+    /// each is kept in `model/items`. `None` if `body` is no JSON object or an item couldn't be
+    /// kept, and the body is kept as it is.
+    fn kept_apart(&mut self, body: &[u8], apart: Apart) -> Option<(Vec<u8>, Body)> {
+        let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
+            return None;
+        };
+        self.storage.prepare_items().ok()?;
+        let items = match fields.get_mut(apart.conversation) {
+            Some(Value::Array(items)) => {
+                for item in items.iter_mut() {
+                    *item = self.kept_item(item)?;
+                }
+                Some((apart.conversation, items.len()))
+            }
+            _ => None,
+        };
+        let mut whole = Vec::new();
+        for &field in apart.whole {
+            if let Some(value) = fields.get_mut(field) {
+                *value = self.kept_item(value)?;
+                whole.push(field);
+            }
+        }
+        let rest = Value::Object(fields).to_string().into_bytes();
+        Some((rest, Body::of(body, items, whole)))
+    }
+
+    fn kept_item(&mut self, value: &Value) -> Option<Value> {
+        // The body went upstream as `serde_json` writes it, so each item is written alike, and the
+        // body rebuilt from the items' text is the body that went.
+        let text = value.to_string();
+        let digest = sha256(text.as_bytes());
+        self.storage.item(self.number, digest.hex(), text).ok()?;
+        Some(Value::String(digest.as_str().to_owned()))
+    }
+}
+
+impl<S: Storage> Captured for Recording<S> {
     /// The `kept` of the exchange's `model_answered` line: `request` and `response`, each present
     /// if the exchange wrote the file and holding its `bytes`. A request that the route read has
     /// also its `body_bytes` and `body_sha256`, those of the whole body as it went upstream;
     /// `items`, the conversation's `field` and `count`; `whole`, the fields kept whole, in their
     /// API's order; and `dropped_headers`.
-    pub(super) fn kept(&self) -> Value {
+    fn kept(&self) -> Value {
         let mut kept = json!({});
         for part in [&self.request, &self.response] {
-            if part.file.borrow().is_some() {
-                kept[part.name] = json!({ "bytes": part.bytes.get() });
+            if part.file.is_some() {
+                kept[part.name] = json!({ "bytes": part.bytes });
             }
         }
-        if let (Some(body), Some(request)) = (&*self.body.borrow(), kept.get_mut("request")) {
+        if let (Some(body), Some(request)) = (&self.body, kept.get_mut("request")) {
             let Body {
                 bytes,
                 sha256,
@@ -337,9 +463,8 @@ impl<C: Clock> Exchange<C> {
             if !whole.is_empty() {
                 request["whole"] = json!(whole);
             }
-            let dropped = self.dropped_headers.borrow();
-            if !dropped.is_empty() {
-                request["dropped_headers"] = json!(*dropped);
+            if !self.dropped_headers.is_empty() {
+                request["dropped_headers"] = json!(self.dropped_headers);
             }
         }
         kept
@@ -347,286 +472,53 @@ impl<C: Clock> Exchange<C> {
 
     /// When the response's first byte arrived, and its first token of output if that began; `None`
     /// if no byte did. Both are times since the run started.
-    pub(super) fn timed(&self) -> Option<(Duration, Option<Duration>)> {
-        self.first.get()
+    fn timed(&self) -> Option<(Duration, Option<Duration>)> {
+        self.first
     }
 
-    /// Syncs the files, and returns what failed of keeping the exchange, if anything. Once a write
-    /// has failed, the exchange keeps nothing more.
-    pub(super) fn finish(self) -> Option<String> {
+    /// The polled driver syncs these files with the next log batch and reports
+    /// any sync failures separately from the write failure returned here.
+    fn finish(self: Box<Self>) -> Option<String> {
         let parts = [self.request, self.response].into_iter();
-        let files = parts.filter_map(|part| part.file.into_inner());
-        let synced = (files.chain(self.items.into_inner())).try_for_each(|file| file.sync_data());
-        let failed = self.failed.into_inner();
-        failed.or_else(|| {
-            synced
-                .err()
-                .map(|error| format!("syncing it failed: {error}"))
-        })
+        let files = parts.filter_map(|part| part.file);
+        self.storage.queue_sync(files);
+        self.failed
     }
-
-    fn add(&self, part: &Part, bytes: &[u8]) {
-        if bytes.is_empty() || self.failed.borrow().is_some() {
-            return;
-        }
-        let mut file = part.file.borrow_mut();
-        let written = match &mut *file {
-            Some(file) => file.write_all(bytes),
-            None => fs::create_dir_all(&self.dir)
-                .and_then(|()| File::create_new(self.dir.join(file_name(self.number, part.name))))
-                .and_then(|made| file.insert(made).write_all(bytes)),
-        };
-        match written {
-            Ok(()) => part.bytes.set(part.bytes.get() + bytes.len() as u64),
-            Err(error) => *self.failed.borrow_mut() = Some(format!("{} {error}", part.name)),
-        }
-    }
-
-    /// `body` with its conversation's items and its whole fields replaced by their digests, once
-    /// each is kept in `model/items`. `None` if `body` is no JSON object or an item couldn't be
-    /// kept, and the body is kept as it is.
-    fn kept_apart(&self, body: &[u8], apart: Apart) -> Option<(Vec<u8>, Body)> {
-        let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
-            return None;
-        };
-        let dir = self.dir.join("items");
-        fs::create_dir_all(&dir).ok()?;
-        let items = match fields.get_mut(apart.conversation) {
-            Some(Value::Array(items)) => {
-                for item in items.iter_mut() {
-                    *item = self.kept_item(&dir, item)?;
-                }
-                Some((apart.conversation, items.len()))
-            }
-            _ => None,
-        };
-        let mut whole = Vec::new();
-        for &field in apart.whole {
-            if let Some(value) = fields.get_mut(field) {
-                *value = self.kept_item(&dir, value)?;
-                whole.push(field);
-            }
-        }
-        let rest = Value::Object(fields).to_string().into_bytes();
-        Some((rest, Body::of(body, items, whole)))
-    }
-
-    fn kept_item(&self, dir: &Path, value: &Value) -> Option<Value> {
-        // The body went upstream as `serde_json` writes it, so each item is written alike, and the
-        // body rebuilt from the items' text is the body that went.
-        let text = value.to_string();
-        let digest = sha256(text.as_bytes());
-        let path = dir.join(digest.hex());
-        if !path.try_exists().ok()? {
-            // Kept once: by an earlier request, or by another caller's at the same time. It is
-            // written under this exchange's own name, then linked to its digest's, which no later
-            // link replaces, so no other request sees its name before all of it is written, as git
-            // moves an object into place:
-            // https://github.com/git/git/blob/fb255012acbcbe81189cb8014da0280b09c66ecc/object-file.c#L382-L457
-            let partial = dir.join(format!(".{}.partial", self.number));
-            let mut file = File::create_new(&partial).ok()?;
-            let linked =
-                (file.write_all(text.as_bytes())).and_then(|()| fs::hard_link(&partial, &path));
-            let removed = fs::remove_file(&partial);
-            match linked {
-                Ok(()) => self.items.borrow_mut().push(file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(_) => return None,
-            }
-            removed.ok()?;
-        }
-        Some(Value::String(digest.as_str().to_owned()))
-    }
-}
-
-pub(super) fn rebuilt_request(record: &Path, number: u64) -> Result<Vec<u8>, String> {
-    let kept = crate::log::kept_request(record, number)?;
-    let body = rebuilt_body(record, number, &kept)?;
-    if let Some(sent) = kept.get("body_sha256") {
-        let rebuilt = sha256(&body);
-        if sent.as_str() != Some(rebuilt.hex()) {
-            let sent = sent
-                .as_str()
-                .map_or_else(|| sent.to_string(), str::to_owned);
-            return Err(format!(
-                "model request {number}: the record's items don't give back the body it sent: \
-                 the rebuilt body's SHA-256 is {}, where the run log names {sent}",
-                rebuilt.hex()
-            ));
-        }
-    }
-    Ok(body)
-}
-
-fn rebuilt_body(record: &Path, number: u64, kept: &Map<String, Value>) -> Result<Vec<u8>, String> {
-    let Some(parts) = kept_parts(record, number, kept)? else {
-        let path = kept_file(record, number, "request")?;
-        return fs::read(&path).context(path.display());
-    };
-    let resolved = |part: KeptPart| match part {
-        KeptPart::Sent(value) => Ok(value),
-        KeptPart::Kept(digest) => {
-            let text = kept_item(record, &digest)?;
-            let path = record.join("model/items").join(digest.hex());
-            serde_json::from_slice(&text).map_err(|error| format!("{}: {error}", path.display()))
-        }
-    };
-    let KeptRequest {
-        conversation,
-        fields,
-    } = parts;
-    let mut body = Map::new();
-    if let Some((field, items)) = conversation {
-        let items = items.into_iter().map(resolved).collect::<Result<_, _>>()?;
-        body.insert(field, Value::Array(items));
-    }
-    for (field, part) in fields {
-        body.insert(field, resolved(part)?);
-    }
-    Ok(Value::Object(body).to_string().into_bytes())
-}
-
-/// A request body kept with its parts apart, as the record has it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct KeptRequest {
-    /// The field that holds the conversation, and its items in order; `None` if the body was kept
-    /// without splitting it.
-    pub conversation: Option<(String, Vec<KeptPart>)>,
-    /// The other fields, in the order they are kept.
-    pub fields: Vec<(String, KeptPart)>,
-}
-
-/// A part of a kept request.
-#[derive(Debug, Clone, PartialEq)]
-pub enum KeptPart {
-    /// Held in `model/items` under this digest.
-    Kept(Sha256Digest),
-    /// Kept in the request file as it was sent.
-    Sent(Value),
 }
 
 fn file_name(number: u64, part: &str) -> String {
     format!("{number}.{part}")
 }
 
-pub(super) fn kept_file(record: &Path, number: u64, part: &str) -> Result<PathBuf, String> {
-    linked(record.join("model").join(file_name(number, part)))
-}
-
-fn linked(path: PathBuf) -> Result<PathBuf, String> {
-    // A link could lead a reader out of the record.
-    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!(
-            "`{}` is a symbolic link: expected a file of the record's own",
-            path.display()
-        ));
-    }
-    Ok(path)
-}
-
-pub(super) fn kept_response(record: &Path, number: u64) -> Result<Vec<u8>, String> {
-    let path = kept_file(record, number, "response")?;
-    fs::read(&path).context(path.display())
-}
-
-/// Request `number`'s kept parts, as the log's `kept.request`, `kept`, says them; `None` if it says
-/// the body was kept whole.
-pub(super) fn kept_parts(
-    record: &Path,
-    number: u64,
-    kept: &Map<String, Value>,
-) -> Result<Option<KeptRequest>, String> {
-    // A record names the fields it kept apart, so a field that a client sent as a digest's text
-    // stays as it was sent.
-    let items = kept.get("items").and_then(|items| items["field"].as_str());
-    let whole = kept.get("whole").and_then(Value::as_array);
-    let whole: Vec<&str> = (whole.into_iter().flatten())
-        .filter_map(Value::as_str)
-        .collect();
-    if items.is_none() && whole.is_empty() {
-        return Ok(None);
-    }
-    let path = kept_file(record, number, "request")?;
-    let bytes = fs::read(&path).context(path.display())?;
-    let unkept = |what: &str| {
-        format!(
-            "{}: {what}: expected a body kept with its parts apart",
-            path.display()
-        )
-    };
-    let Ok(Value::Object(fields)) = serde_json::from_slice(&bytes) else {
-        return Err(unkept("not a JSON object"));
-    };
-    let digest = |value: Value| match value {
-        Value::String(digest) => Sha256Digest::try_from(digest).ok(),
-        _ => None,
-    };
-    let mut request = KeptRequest {
-        conversation: None,
-        fields: Vec::new(),
-    };
-    for (field, value) in fields {
-        if items == Some(field.as_str()) {
-            let Value::Array(values) = value else {
-                return Err(unkept(&format!("no array `{field}`")));
-            };
-            let parts = (values.into_iter())
-                .map(|value| digest(value).map(KeptPart::Kept))
-                .collect::<Option<_>>()
-                .ok_or_else(|| unkept("an item that is no digest"))?;
-            request.conversation = Some((field, parts));
-        } else if whole.contains(&field.as_str()) {
-            let part = digest(value).ok_or_else(|| unkept(&format!("`{field}` is no digest")))?;
-            request.fields.push((field, KeptPart::Kept(part)));
-        } else {
-            request.fields.push((field, KeptPart::Sent(value)));
-        }
-    }
-    if let Some(field) = items
-        && request.conversation.is_none()
-    {
-        return Err(unkept(&format!("no array `{field}`")));
-    }
-    if let Some(field) =
-        (whole.iter()).find(|&&field| !request.fields.iter().any(|(name, _)| name == field))
-    {
-        return Err(unkept(&format!("no field `{field}`")));
-    }
-    Ok(Some(request))
-}
-
-pub(super) fn kept_item(record: &Path, digest: &Sha256Digest) -> Result<Vec<u8>, String> {
-    let path = record.join("model/items").join(digest.hex());
-    fs::read(&path).context(path.display())
-}
-
-impl<C: Clock> Keep for Exchange<C> {
-    fn dropped_headers(&self, names: &[String]) {
-        *self.dropped_headers.borrow_mut() = names.to_vec();
+impl<S: Storage> Keep for Recording<S> {
+    fn dropped_headers(&mut self, names: Vec<String>) {
+        self.dropped_headers = names;
     }
 
-    fn request(&self, body: &[u8], apart: Option<Apart>) {
+    fn request(&mut self, body: &[u8], apart: Option<Apart>) {
         let unsplit = || (Cow::Borrowed(body), Body::of(body, None, Vec::new()));
         let (kept, read) = (apart.and_then(|apart| self.kept_apart(body, apart)))
             .map_or_else(unsplit, |(rest, read)| (Cow::Owned(rest), read));
-        *self.body.borrow_mut() = Some(read);
-        self.add(&self.request, &kept);
+        self.body = Some(read);
+        self.request
+            .append(&self.storage, self.number, &kept, &mut self.failed);
     }
 
-    fn response(&self, bytes: &[u8]) {
-        if !bytes.is_empty() && self.first.get().is_none() {
-            self.first.set(Some((self.clock.now(), None)));
+    fn response(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() && self.first.is_none() {
+            self.first = Some((self.storage.now(), None));
         }
-        self.add(&self.response, bytes);
+        self.response
+            .append(&self.storage, self.number, bytes, &mut self.failed);
     }
 
-    fn first_output(&self) {
-        let Some((first_byte, None)) = self.first.get() else {
+    fn first_output(&mut self) {
+        let Some((first_byte, None)) = self.first else {
             unreachable!(
                 "the route told the stream's output began before any of its bytes, or twice, \
                  though it tells it once at most, after the bytes that hold it (`Keep`)"
             )
         };
-        self.first.set(Some((first_byte, Some(self.clock.now()))));
+        self.first = Some((first_byte, Some(self.storage.now())));
     }
 }

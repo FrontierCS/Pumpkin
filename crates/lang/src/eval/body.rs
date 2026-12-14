@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use schema::ir::{self, AbsolutePath, Argv};
-use schema::workflow::body::{Effect, Target, check_return};
+use schema::workflow::body::{Target, check_return};
 use serde::{Serialize, Serializer};
 
 use super::call::{Caller, refusal_inside};
@@ -43,23 +43,15 @@ pub struct Body<'b> {
     pub keywords: &'b serde_json::Map<String, serde_json::Value>,
 }
 
-/// The kind of function that a body is, which decides the handle it takes first.
+/// A job receives a payload. The final call receives submissions keyed by agent role.
 #[derive(Clone, Copy)]
 pub enum BodyKind {
-    /// A job's body, which drives the call's target through its `Target`.
     Job,
-    /// A now function's body, which proposes effects on the run's state through its `Run`.
-    Now,
-    /// The final call's body, which drives its target through its `Target`, and which no caller
-    /// gives an argument after the submissions.
     Final,
 }
 
-/// The host of a call, which the body's handle reaches: a job's target, the run's state, or the
-/// final call's target.
 pub enum Host<'h> {
     Job(&'h mut dyn Target),
-    Now(&'h mut Vec<Effect>),
     /// Each agent in declaration order and the slot of its submitted payload, if any.
     Final(&'h mut dyn Target, &'h [(ir::Name, Option<usize>)]),
 }
@@ -68,52 +60,28 @@ impl Host<'_> {
     pub(crate) fn kind(&self) -> BodyKind {
         match self {
             Self::Job(_) => BodyKind::Job,
-            Self::Now(_) => BodyKind::Now,
             Self::Final(..) => BodyKind::Final,
         }
     }
 }
 
-/// A body read against its kind: the kind, its function, and the grant's keywords, each a value
-/// that fits the keyword-only parameter it names.
 pub(crate) struct Read {
-    kind: BodyKind,
     function: Rc<Function>,
     keywords: Vec<(Name, Value)>,
 }
 
 impl BodyKind {
-    // How a message names a body of this kind.
     fn words(self) -> &'static str {
         match self {
             Self::Job => "a job's body",
-            Self::Now => "a now function's body",
             Self::Final => "the final call's body",
         }
     }
 
-    // What gives a body of this kind its keywords, as a message names it.
     fn keywords_from(self) -> &'static str {
         match self {
-            Self::Job | Self::Now => "the grant's",
+            Self::Job => "the grant's",
             Self::Final => "the final call's",
-        }
-    }
-
-    // The refusal of `def`'s keyword-only parameter `keyword`, which has no default and which the
-    // call doesn't give.
-    fn ungiven(self, def: &str, keyword: &str) -> String {
-        match self {
-            Self::Job | Self::Final => format!(
-                "`{def}` takes the keyword `{keyword}`, which {} `keywords` does not give: give \
-                 it, or a default",
-                self.keywords_from()
-            ),
-            Self::Now => format!(
-                "`{def}` takes the keyword `{keyword}`, and a now function has no `keywords` to \
-                 give it: give it a default, or make it a positional parameter after the \
-                 payload, for its caller to give"
-            ),
         }
     }
 
@@ -124,24 +92,13 @@ impl BodyKind {
             Self::Final => Some(format!(
                 "`{name}` takes the submissions by role: leave `{param}` unannotated"
             )),
-            Self::Job | Self::Now if *annotation != Type::Hosted(Hosted::Payload(())) => {
-                Some(format!(
-                    "`{name}`'s second parameter is {}, and {} takes the payload second: annotate \
-                     `{param}` `Payload`",
-                    annotation.describe(),
-                    self.words(),
-                ))
-            }
-            Self::Job | Self::Now => None,
-        }
-    }
-
-    // The handle that a body of this kind takes first, how an annotation writes its type, and the
-    // name that a message gives its parameter.
-    fn handle(self) -> (Hosted<usize, u64>, &'static str, &'static str) {
-        match self {
-            Self::Job | Self::Final => (Hosted::Target, "Target", "target"),
-            Self::Now => (Hosted::Run, "Run", "run"),
+            Self::Job if *annotation != Type::Hosted(Hosted::Payload(())) => Some(format!(
+                "`{name}`'s second parameter is {}, and {} takes the payload second: annotate \
+                 `{param}` `Payload`",
+                annotation.describe(),
+                self.words(),
+            )),
+            Self::Job => None,
         }
     }
 }
@@ -167,6 +124,13 @@ fn submission_dict(
 }
 
 impl<L: Loader> Evaluation<'_, '_, L> {
+    pub(super) fn target(&mut self) -> &mut dyn Target {
+        let Purpose::Call(Host::Job(target) | Host::Final(target, _)) = &mut self.purpose else {
+            unreachable!("only a job or final body receives a target")
+        };
+        *target
+    }
+
     /// The body that `body` names, once its file and the files it loads have run, read against
     /// `kind`, as [`crate::check`] has it.
     pub(crate) fn body(&mut self, body: &Body<'_>, kind: BodyKind) -> Result<Read, Vec<Problem>> {
@@ -177,13 +141,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         let keywords = self.keywords(&function, body.keywords, kind);
         let mut faults = parameters(&function, kind);
         match keywords {
-            Ok(keywords) if faults.is_empty() => {
-                return Ok(Read {
-                    kind,
-                    function,
-                    keywords,
-                });
-            }
+            Ok(keywords) if faults.is_empty() => return Ok(Read { function, keywords }),
             Ok(_) => {}
             Err(more) => faults.extend(more),
         }
@@ -197,7 +155,6 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         read: &Read,
         arguments: &BTreeMap<ir::Name, ir::ArgumentValue>,
     ) -> Result<Vec<(ir::Name, serde_json::Value)>, Fault> {
-        let (handle, _, _) = read.kind.handle();
         let at = read.function.def.name.span;
         let input = match &self.purpose {
             Purpose::Call(Host::Final(_, submissions)) => {
@@ -205,7 +162,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             }
             _ => value::Kind::Hosted(Hosted::Payload(0)),
         };
-        let positional = [value::Kind::Hosted(handle), input]
+        let positional = [value::Kind::Hosted(Hosted::Target), input]
             .into_iter()
             .map(|kind| (at, Value { kind, span: at }))
             .collect();
@@ -333,7 +290,11 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             .skip(def.positional);
         for (param, default) in keyword_only.clone() {
             if default.is_none() && !given.contains_key(&param.name.text) {
-                let message = kind.ungiven(name, &param.name.text);
+                let message = format!(
+                    "`{name}` takes the keyword `{}`, which {from} `keywords` does not give: give \
+                     it, or a default",
+                    param.name.text
+                );
                 faults.push(Fault::new(param.name.span, message));
             }
         }
@@ -484,17 +445,16 @@ fn caller_arguments<'d>(
 fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
     let def = &*function.def;
     let name = &def.name.text;
-    let (handle, written, handle_name) = kind.handle();
     let words = kind.words();
     let (input, parameter) = match kind {
-        BodyKind::Job | BodyKind::Now => ("payload", "payload: Payload"),
+        BodyKind::Job => ("payload", "payload: Payload"),
         BodyKind::Final => ("submissions", "submissions"),
     };
     let positional = &def.params[..def.positional];
     let [first, second, caller @ ..] = positional else {
         let message = format!(
-            "`{name}` takes {}, and {words} takes its `{written}` and the {input} first: write \
-             `def {name}({handle_name}: {written}, {parameter}, …)`",
+            "`{name}` takes {}, and {words} takes its `Target` and the {input} first: write \
+             `def {name}(target: Target, {parameter}, …)`",
             count(positional.len(), "positional parameter"),
         );
         return Vec::from([Fault::new(def.name.span, message)]);
@@ -503,7 +463,7 @@ fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
     for param in [first, second] {
         if let Some(default) = &param.default {
             let message = format!(
-                "`{name}`'s `{}` has a default, and {words} is always given its `{written}` and \
+                "`{name}`'s `{}` has a default, and {words} is always given its `Target` and \
                  the {input}: drop the default",
                 param.name.text
             );
@@ -511,11 +471,11 @@ fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
         }
     }
     if let Some(annotation) = &first.annotation
-        && *annotation != Type::Hosted(handle.ty())
+        && *annotation != Type::Hosted(Hosted::Target)
     {
         let message = format!(
-            "`{name}`'s first parameter is {}, and {words} takes its `{written}`: write `def \
-             {name}({}: {written}, …)`",
+            "`{name}`'s first parameter is {}, and {words} takes its `Target`: write `def \
+             {name}({}: Target, …)`",
             annotation.describe(),
             first.name.text,
         );
@@ -549,7 +509,6 @@ pub(crate) enum Method {
     WithRunner,
     Runner(super::runner::RunnerMethod),
     Target(fn(&mut dyn Target, &Name, &Call<'_>) -> Result<value::Kind, Fault>),
-    Run(Effect),
 }
 
 impl<P, R> Hosted<P, R> {
@@ -568,13 +527,7 @@ impl<P, R> Hosted<P, R> {
                 ("put", Method::Runner(super::runner::RunnerMethod::Put)),
                 ("run", Method::Runner(super::runner::RunnerMethod::Run)),
             ]),
-            Self::Run => Ok(&[
-                ("end_work", Method::Run(Effect::EndWork)),
-                ("set_submission", Method::Run(Effect::SetSubmission)),
-            ]),
-            Self::Payload(_) => {
-                Err("pass it to `target.put`, `target.capture` as stdin, or `run.set_submission`")
-            }
+            Self::Payload(_) => Err("pass it to `target.put` or to `target.capture` as stdin"),
         }
     }
 }
@@ -596,35 +549,7 @@ impl Method {
                 };
                 return evaluation.runner_method(lease, method, name, call);
             }
-            Self::Target(method) => {
-                let Purpose::Call(Host::Job(target) | Host::Final(target, _)) =
-                    &mut evaluation.purpose
-                else {
-                    unreachable!(
-                        "a `Target`'s method is called outside a call of a job's or the final \
-                         call's body, though only such a call makes a `Target`, and the value it \
-                         is in lives no longer than its evaluation"
-                    )
-                };
-                method(&mut **target, name, call)
-            }
-            Self::Run(effect) => {
-                let Purpose::Call(Host::Now(effects)) = &mut evaluation.purpose else {
-                    unreachable!(
-                        "a `Run`'s method is called outside a call of a now function's body, \
-                         though only that call makes a `Run`, and the value it is in lives no \
-                         longer than its evaluation"
-                    )
-                };
-                match effect {
-                    Effect::EndWork => {
-                        positional::<0>(&name.text, Takes::exactly(0), call)?;
-                    }
-                    Effect::SetSubmission => check_submission_payload(name, call)?,
-                }
-                effects.push(effect);
-                Ok(value::Kind::None)
-            }
+            Self::Target(method) => method(evaluation.target(), name, call),
         }?;
         Ok(Value {
             kind,
@@ -722,22 +647,6 @@ fn get(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value::K
         .get(&path)
         .map_err(|message| Fault::new(call.at, message))?;
     Ok(value::Kind::Str(Text::new(&text, call.at, call.budget)?))
-}
-
-fn check_submission_payload(name: &Name, call: &Call<'_>) -> Result<(), Fault> {
-    let [payload] = positional::<1>(&name.text, Takes::exactly(1), call)?;
-    if !matches!(payload.1.kind, value::Kind::Hosted(Hosted::Payload(_))) {
-        let message = format!(
-            "`set_submission` can't use {}: give it the payload",
-            payload.1.kind.describe()
-        );
-        return Err(origin(
-            Fault::new(payload.0, message),
-            "the argument",
-            &payload.1,
-        ));
-    }
-    Ok(())
 }
 
 // The absolute path that `argument`, `what`, gives.

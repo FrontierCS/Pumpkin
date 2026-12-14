@@ -7,11 +7,10 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use schema::ir;
-use schema::workflow::body::Target;
 
-use super::body::{Host, absolute, command_argv};
+use super::Evaluation;
+use super::body::{absolute, command_argv};
 use super::call::Caller;
-use super::{Evaluation, Purpose};
 use crate::builtins::{Call, origin, place, string};
 use crate::problem::Fault;
 use crate::syntax::Name;
@@ -26,13 +25,6 @@ pub(crate) enum RunnerMethod {
 }
 
 impl<L: Loader> Evaluation<'_, '_, L> {
-    fn runner_target(&mut self) -> &mut dyn Target {
-        let Purpose::Call(Host::Job(target) | Host::Final(target, _)) = &mut self.purpose else {
-            unreachable!("only a job or final body receives a Target on which to open a runner")
-        };
-        *target
-    }
-
     pub(super) fn with_runner(&mut self, call: &Call<'_>, depth: usize) -> Result<Value, Fault> {
         let at = call.at;
         let [grant, callback, arguments @ ..] = call.positional.as_slice() else {
@@ -56,7 +48,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             ));
         };
         let lease = self
-            .runner_target()
+            .target()
             .runner_open(&grant)
             .map_err(|why| Fault::new(at, why))?;
         self.runners.insert(lease, grant.clone());
@@ -70,7 +62,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         let callback = Call::of(at, positional, Vec::new(), call.budget);
         let returned = self.function(function, &callback, Caller::Expression { depth });
         self.runners.remove(&lease);
-        match (returned, self.runner_target().runner_close(&grant, lease)) {
+        match (returned, self.target().runner_close(&grant, lease)) {
             (returned, Ok(())) => returned,
             (Ok(_), Err(why)) => Err(Fault::new(at, why)),
             (Err(fault), Err(why)) => {
@@ -98,7 +90,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let ([from, to], container) = copy(name, ["from", "to"], call)?;
                 let from = absolute("the runner's source path", &from)?;
                 let to = absolute("the target's destination directory", &to)?;
-                self.runner_target()
+                self.target()
                     .runner_get(&grant, lease, container, from, to)
                     .map_err(|why| Fault::new(at, why))?;
             }
@@ -106,7 +98,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let ([tree, to], container) = copy(name, ["tree", "to"], call)?;
                 let tree = absolute("the target's source directory", &tree)?;
                 let to = absolute("the runner's destination directory", &to)?;
-                self.runner_target()
+                self.target()
                     .runner_put(&grant, lease, container, tree, to)
                     .map_err(|why| Fault::new(at, why))?;
             }
@@ -120,7 +112,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let timeout_seconds = given[1].as_ref().map(seconds).transpose()?;
                 let container = container(given[2].as_ref())?;
                 let output = self
-                    .runner_target()
+                    .target()
                     .runner_run(&grant, lease, container, argv, timeout_seconds)
                     .map_err(|why| Fault::new(at, why))?;
                 return json::value_of(&serde_json::json!(output), at, call.budget);

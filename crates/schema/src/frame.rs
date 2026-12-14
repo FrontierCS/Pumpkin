@@ -25,14 +25,35 @@ pub fn write(writer: &mut impl Write, message: &impl Serialize, body: &[u8]) -> 
 
 /// The bytes of one frame, for a writer that may need several turns to send it.
 pub fn encode(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
+    let mut frame = header(message, body.len())?;
+    frame.extend_from_slice(body);
+    Ok(frame)
+}
+
+/// Read one frame's worth of a file directly into its encoded body. The
+/// reader's limit is the exact number of bytes left in the declared file.
+pub fn encode_chunk(
+    message: &impl Serialize,
+    file: &mut io::Take<impl Read>,
+) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(file.limit())
+        .unwrap_or(usize::MAX)
+        .min(MAX_BODY_BYTES);
+    let mut frame = header(message, len)?;
+    let start = frame.len();
+    frame.resize(start + len, 0);
+    file.read_exact(&mut frame[start..])?;
+    Ok(frame)
+}
+
+fn header(message: &impl Serialize, size: usize) -> io::Result<Vec<u8>> {
     let message = serde_json::to_vec(message).map_err(io::Error::other)?;
     let message_len = encode_len(message.len(), MAX_MESSAGE_BYTES, "message")?;
-    let body_len = encode_len(body.len(), MAX_BODY_BYTES, "body")?;
-    let mut frame = Vec::with_capacity(8 + message.len() + body.len());
+    let body_len = encode_len(size, MAX_BODY_BYTES, "body")?;
+    let mut frame = Vec::with_capacity(8 + message.len() + size);
     frame.extend_from_slice(&message_len);
     frame.extend_from_slice(&message);
     frame.extend_from_slice(&body_len);
-    frame.extend_from_slice(body);
     Ok(frame)
 }
 
@@ -105,7 +126,9 @@ impl<T: DeserializeOwned> Decoder<T> {
         self.fill(input, Input::Fragment)
     }
 
-    pub(crate) fn available(&mut self, reader: &mut impl Read) -> io::Result<Option<(T, Vec<u8>)>> {
+    /// Decode one frame from a nonblocking reader. A partial frame stays in
+    /// the decoder across `WouldBlock`. Only EOF between frames returns `None`.
+    pub fn available(&mut self, reader: &mut impl Read) -> io::Result<Option<(T, Vec<u8>)>> {
         self.fill(reader, Input::Available)
     }
 

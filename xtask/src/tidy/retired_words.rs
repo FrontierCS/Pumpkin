@@ -12,6 +12,6 @@ pub(crate) const RULES: &[Retired] = &[
     Retired {
         word: "sidecar",
         replacement: "companion",
-        exceptions: &["providers/modal/"],
+        exceptions: &["providers/modal/", "crates/simulator/src/cloud/modal.rs"],
     },
 ];

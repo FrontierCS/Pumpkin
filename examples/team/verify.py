@@ -4,7 +4,11 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sandboxes import deleted_sandboxes  # noqa: E402
 
 
 def read(path):
@@ -344,11 +348,9 @@ def verify(record, omit):
         raise ValueError(
             "expected separate deletion events for both agents, the board, the final job and every runner"
         )
+    receipts = deleted_sandboxes(record)
     for label, path in paths.items():
-        receipt = read(record / path / "sandbox.json")
-        if (receipt["provider"], receipt["id"]) != deleted[label] or receipt.get(
-            "delete", {}
-        ).get("state") != "deleted":
+        if receipts[path] != deleted[label]:
             raise ValueError(
                 f"unexpected physical sandbox deletion receipt for {label}"
             )

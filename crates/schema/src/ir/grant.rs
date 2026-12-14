@@ -7,7 +7,7 @@ use std::fmt;
 use serde::de::{self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, VariantAccess};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Argument, JobFunction, Label, Name, NowFunction, Session};
+use super::{Argument, JobFunction, Label, Name, Session};
 
 /// A function that the role holding it calls by `name` while it works, or, for a session, the
 /// session's functions, each called by `name` and its own.
@@ -29,8 +29,19 @@ pub struct Grant {
 pub enum Function {
     Job(JobFunction),
     Session(Session),
-    /// A body with no sandbox, on the run's state, answered in the call's reply.
-    Now(NowFunction),
+    Submission(Submission),
+}
+
+/// How the grant changes the calling agent's submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Submission {
+    /// Replace the submission and, with `--arg finalize=true`, lock it in the same call.
+    Submit,
+    /// Replace the submission without locking it.
+    Save,
+    /// End work with the last submission, even if there is none. Takes no payload.
+    Finish,
 }
 
 /// A `def` of a file of the workflow's, which a host calls by its file and name.

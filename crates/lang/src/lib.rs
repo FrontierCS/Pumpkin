@@ -45,7 +45,7 @@ use alloc::vec::Vec;
 
 pub use eval::body::{Body, BodyKind, Host};
 pub use ir::SourceMap;
-pub use plan::{Declared, ImageUse, Plan, ReadyBuild, Recipe, Resolver, TargetedPlan};
+pub use plan::{Declared, ImageUse, Plan, ReadyBuild, Recipe, Resolution, Resolver, TargetedPlan};
 pub use problem::{Finding, Problems};
 pub use schema::ir::{Label, Root};
 
@@ -177,7 +177,7 @@ pub trait Loader {
 
 /// The `--arg`s given to an evaluation, each the text of a value that an `arg()` call reads, by
 /// its name.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Args(BTreeMap<String, String>);
 
 impl Args {

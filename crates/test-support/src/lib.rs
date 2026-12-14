@@ -7,19 +7,13 @@
     reason = "a test helper fails the test that calls it"
 )]
 
+use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
-use std::{fs, io};
 
-use carrier::socket::Sockets;
-use carrier::{Carried, Pending, Wait};
-use gateway::{Arrival, Session};
-use schema::ir::Name;
-use schema::sandbox::{OpPayloadLimit, SOCKET_NAME, command_stdout, log_dir};
+use schema::sandbox::{command_stdout, log_dir};
 use serde_json::Value;
 use stdx::process::Environment;
 use stdx::time::{Clock as _, Machine};
@@ -28,6 +22,7 @@ pub mod asset;
 pub mod edge;
 pub mod http;
 pub mod relayed;
+pub mod sandbox;
 pub mod suite;
 mod test_dir;
 pub mod workflows;
@@ -59,60 +54,6 @@ pub const HUNG: Duration = Duration::from_secs(60);
 /// A request's deadline, [`HUNG`] from now, as a time on [`Machine`].
 pub fn hung() -> Duration {
     Machine.now() + HUNG
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SessionOptions {
-    pub ops: Option<OpPayloadLimit>,
-    pub models: bool,
-}
-
-/// Connects `meeting` and opens its session on [`Machine`] with no cancellation.
-pub fn open(
-    meeting: Pending,
-    by: Duration,
-    options: SessionOptions,
-) -> io::Result<(Session<Machine>, Receiver<Arrival>)> {
-    let left = || stdx::time::left(&Machine, by);
-    let unstopped = || false;
-    let wait = Wait {
-        left: &left,
-        stopped: &unstopped,
-    };
-    let carried = meeting.connect(wait)?;
-    let (sender, arrivals) = mpsc::channel();
-    let session = Session::open(
-        carried,
-        (&Machine, by),
-        options.ops,
-        options.models,
-        sender,
-        |a| a,
-        || false,
-    )?;
-    Ok((session, arrivals))
-}
-
-/// Returns a connected gateway [`Carried`] and peer [`UnixStream`].
-pub fn carried_pair() -> (Carried, UnixStream) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = test_dir::checkout_root().join(format!("p-{}-{seq}", std::process::id()));
-    let sockets = Sockets::create(dir).unwrap();
-    let name = Name::try_from("peer".to_owned()).unwrap();
-    let (dial, pending) = sockets.issue(&name).unwrap();
-    let peer = UnixStream::connect(dial.dir.join(SOCKET_NAME)).unwrap();
-    let left = || Some(HUNG);
-    let unstopped = || false;
-    let carried = pending
-        .connect(Wait {
-            left: &left,
-            stopped: &unstopped,
-        })
-        .unwrap();
-    (carried, peer)
 }
 
 /// The files and empty directories below `dir`, by their paths from it, sorted, each executable
@@ -150,10 +91,6 @@ pub const CTL: &str = r#"
 /// A small public image, pinned by the digest of its index, that the tests' images build on.
 pub const BUSYBOX: &str =
     "busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e";
-
-/// The `linux/amd64` single-platform OCI manifest inside [`BUSYBOX`], fully qualified for `ctr`
-/// and `containerd::Client`.
-pub const BUSYBOX_IMAGE: &str = "docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4";
 
 /// Containerd Unix socket path used by live tests (`PUMPKIN_CONTAINERD_SOCKET` or default).
 pub fn containerd_socket() -> PathBuf {
@@ -221,92 +158,43 @@ pub fn standard_outputs(record: &Path) -> Vec<String> {
         lines.extend(stdout.lines().map(str::to_owned));
         true
     };
-    let agent = command_stdout();
-    let agent = Path::new(agent.as_str());
-    for (whose, dir, kind) in sandbox_dirs(record) {
-        let dir = record.join(dir);
-        match kind {
-            Sandbox::Agent => {
-                shown(whose, dir.join(agent));
-            }
-            // A call's body runs each of its commands with its output in `log/<c>`, its `c`th,
-            // under the names the agent's command's has in `log`.
-            Sandbox::Job => {
-                let name = agent.file_name().unwrap();
-                let commands = dir.join(log_dir().as_str());
-                for command in 0.. {
-                    let stdout = commands.join(command.to_string()).join(name);
-                    if !shown(format!("{whose} command {command}'s"), stdout) {
-                        break;
-                    }
-                }
-            }
-            Sandbox::Lease => {}
-        }
-    }
-    lines
-}
-
-/// The kind of sandbox that a directory of a run's record is of.
-#[derive(Clone, Copy)]
-enum Sandbox {
-    Agent,
-    Job,
-    Lease,
-}
-
-/// What `record`, a run's record, keeps of each sandbox, the agent's, each call's, each lease's.
-///
-/// Its `sandbox.json`, on one line, after whose it is.
-///
-/// # Panics
-///
-/// Panics if a job's directory isn't named by its number, or a `sandbox.json` can't be read as
-/// JSON.
-pub fn sandboxes(record: &Path) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (whose, dir, _) in sandbox_dirs(record) {
-        let sandbox = fs::read(record.join(&dir).join("sandbox.json"));
-        match sandbox {
-            Ok(sandbox) => {
-                let sandbox: Value = serde_json::from_slice(&sandbox).unwrap();
-                lines.push(format!("{whose} sandbox, {dir}/sandbox.json: {sandbox}"));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => panic!("{dir}/sandbox.json can't be read: {error}"),
-        }
-    }
-    lines
-}
-
-/// Who each sandbox's directory in `record`, a run's record, is of, and the directory, below
-/// `record`: the agent's, then each job's, then each lease's, each in the order of their numbers.
-fn sandbox_dirs(record: &Path) -> impl Iterator<Item = (String, String, Sandbox)> {
-    let numbered = |kind: &'static str, whose: &'static str, sandbox: Sandbox| {
-        let entries = fs::read_dir(record.join(kind)).into_iter().flatten();
-        let number = |entry: fs::DirEntry| entry.file_name().into_string().unwrap().parse();
-        let mut numbers: Vec<u64> = entries
-            .map(|entry| number(entry.unwrap()).unwrap())
-            .collect();
-        numbers.sort_unstable();
-        let dir = move |n| (format!("{whose} {n}'s"), format!("{kind}/{n}"), sandbox);
-        numbers.into_iter().map(dir)
-    };
+    let stdout = command_stdout();
+    let agent = Path::new(stdout.as_str());
     let mut agents: Vec<_> = fs::read_dir(record.join("agents"))
         .into_iter()
         .flatten()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     agents.sort_unstable();
-    agents
+    for role in agents {
+        shown(
+            format!("agent `{role}`'s"),
+            record.join("agents").join(role).join(agent),
+        );
+    }
+    let mut jobs: Vec<u64> = fs::read_dir(record.join("jobs"))
         .into_iter()
-        .map(|role| {
-            (
-                format!("agent `{role}`'s"),
-                format!("agents/{role}"),
-                Sandbox::Agent,
-            )
+        .flatten()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .into_string()
+                .unwrap()
+                .parse()
+                .unwrap()
         })
-        .chain(numbered("jobs", "job", Sandbox::Job))
-        .chain(numbered("leases", "lease", Sandbox::Lease))
+        .collect();
+    jobs.sort_unstable();
+    let name = agent.file_name().unwrap();
+    for job in jobs {
+        let commands = record.join(format!("jobs/{job}")).join(log_dir().as_str());
+        for command in 0.. {
+            let stdout = commands.join(command.to_string()).join(name);
+            if !shown(format!("job {job}'s command {command}'s"), stdout) {
+                break;
+            }
+        }
+    }
+    lines
 }

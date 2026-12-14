@@ -5,13 +5,14 @@
 // beside its `exec`:
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L587-L612
 
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 use std::{io, thread};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
+use rustix::process::{Pid, PidfdFlags, Signal, WaitId, WaitIdOptions, pidfd_open};
 
 use super::command::name;
 use super::{FIRST_PAUSE, Failure, MAX_PAUSE};
@@ -77,12 +78,26 @@ pub fn wait_any(children: &mut [&mut Child]) -> (usize, io::Result<ExitStatus>) 
     }
 }
 
-/// Kills every process in the group that `child`, unreaped, leads, and reaps `child`, giving how
-/// it exited.
-pub(super) fn kill(child: &mut Child) -> io::Result<ExitStatus> {
-    // `Child::id` casts the child's pid_t to the u32 it returns, which `cast_signed` undoes.
-    kill_group(child.id().cast_signed())?;
-    child.wait()
+/// The descriptor becomes readable on exit. Open it before reaping the child,
+/// while its PID cannot be reused.
+pub fn exit_descriptor(child: &Child) -> io::Result<OwnedFd> {
+    Ok(pidfd_open(Pid::from_child(child), PidfdFlags::empty())?)
+}
+
+/// Signal only while the unreaped leader pins the process group ID.
+pub(super) fn kill(child: &mut Child, exited: bool) -> io::Result<()> {
+    let pid = Pid::from_child(child);
+    if !exited && let Err(error) = waitid_exited_nowait(pid) {
+        // A host can deny waitid but still allow try_wait. Only a live
+        // child is safe to signal after try_wait, which reaps an exited one.
+        if Errno::from_io_error(&error) == Some(Errno::CHILD) || child.try_wait()?.is_some() {
+            return Err(error);
+        }
+    }
+    kill_group(pid.as_raw_nonzero().get()).inspect_err(|_| {
+        // Collect an exited child but never block if the signal failed.
+        let _ = child.try_wait();
+    })
 }
 
 /// Terminates the process group led by `child`, which must not have been reaped yet.
@@ -173,7 +188,7 @@ pub fn terminate_groups(
         .collect()
 }
 
-fn waitid_exited_nowait(pid: Pid) -> io::Result<bool> {
+pub(super) fn waitid_exited_nowait(pid: Pid) -> io::Result<bool> {
     loop {
         match rustix::process::waitid(
             WaitId::Pid(pid),

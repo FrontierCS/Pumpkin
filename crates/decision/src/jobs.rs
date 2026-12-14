@@ -28,11 +28,12 @@ use core::time::Duration;
 
 use schema::sandbox::op::{self, FailureCode};
 use schema::workflow::{JobOf, TargetId, Workflow};
+use serde::{Deserialize, Serialize};
 
-use super::{CallResult, JobId};
+use super::JobId;
 
 /// Why a job gave no result.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     /// Its body ran past its timeout. A timed-out call returns no result.
     Timeout,
@@ -40,17 +41,16 @@ pub enum Failure {
     Error(String),
 }
 
-/// What the caller of a function whose body failed hears: a fixed sentence, as the record says
-/// why.
-pub(crate) const BODY_FAILED: &str = "the call's body failed: the run's record says why";
-
 impl Failure {
     /// The failure as the caller of a job function hears of it in a status reply: a fixed
     /// sentence, as the record says why.
     pub(super) fn reply(&self) -> op::Failure {
         let (code, message) = match self {
             Self::Timeout => (FailureCode::CallTimeout, "the call ran past its timeout"),
-            Self::Error(_) => (FailureCode::CallError, BODY_FAILED),
+            Self::Error(_) => (
+                FailureCode::CallError,
+                "the call's body failed: the run's record says why",
+            ),
         };
         op::Failure {
             code,
@@ -61,7 +61,9 @@ impl Failure {
 
 /// The run's jobs, each numbered by its index, in the order they were added.
 #[derive(Debug, Default)]
-pub(super) struct Jobs(Vec<Job>);
+pub(super) struct Jobs {
+    all: Vec<Job>,
+}
 
 #[derive(Debug)]
 pub(super) struct Job {
@@ -84,7 +86,7 @@ pub(super) enum State {
     /// sandbox is gone too.
     Ended {
         used: Duration,
-        outcome: Result<CallResult, Failure>,
+        outcome: Result<(), Failure>,
         charged: bool,
         model_requests_over_budget: Option<NonZeroU64>,
         torn_down: bool,
@@ -132,7 +134,7 @@ impl State {
     pub(super) fn report(
         &mut self,
         at: Duration,
-        outcome: Result<CallResult, Failure>,
+        outcome: Result<(), Failure>,
         model_requests_over_budget: Option<NonZeroU64>,
     ) {
         let charged = !matches!((&*self, &outcome), (Self::Queued, Err(_)));
@@ -169,23 +171,23 @@ impl State {
 
 impl Jobs {
     pub(super) fn add(&mut self, call: JobOf, timeout: Duration) -> JobId {
-        let job = JobId(self.0.len() as u64);
-        self.0.push(Job {
+        let index = self.all.len();
+        self.all.push(Job {
             call,
             timeout,
             state: State::Queued,
         });
-        job
+        JobId(index as u64)
     }
 
     pub(super) fn of(&self, call: JobOf) -> impl Iterator<Item = JobId> {
-        let jobs = self.0.iter().enumerate();
+        let jobs = self.all.iter().enumerate();
         jobs.filter(move |(_, job)| job.call == call)
             .map(|(index, _)| JobId(index as u64))
     }
 
     pub(super) fn active_on(&self, workflow: &Workflow, target: TargetId) -> Option<JobId> {
-        let index = self.0.iter().position(|job| {
+        let index = self.all.iter().position(|job| {
             matches!(job.call, JobOf::Function(id) if workflow.job_function(id).target == target)
                 && !matches!(job.state, State::Ended { .. })
         })?;
@@ -193,11 +195,11 @@ impl Jobs {
     }
 
     pub(super) fn get(&self, job: JobId) -> Option<&Job> {
-        self.0.get(usize::try_from(job.0).ok()?)
+        self.all.get(usize::try_from(job.0).ok()?)
     }
 
     pub(super) fn state_mut(&mut self, job: JobId) -> Option<&mut State> {
-        Some(&mut self.0.get_mut(usize::try_from(job.0).ok()?)?.state)
+        Some(&mut self.all.get_mut(usize::try_from(job.0).ok()?)?.state)
     }
 
     /// Stops each job that `owns` selects and that is queued or running at `now`, and returns
@@ -209,7 +211,7 @@ impl Jobs {
     ) -> Vec<JobId> {
         let mut stopped = Vec::new();
         for (index, job) in self
-            .0
+            .all
             .iter_mut()
             .enumerate()
             .filter(|(_, job)| owns(job.call))
@@ -226,7 +228,7 @@ impl Jobs {
     }
 
     pub(super) fn all_torn_down(&self) -> bool {
-        self.0.iter().all(|job| {
+        self.all.iter().all(|job| {
             matches!(
                 job.state,
                 State::Ended {
@@ -239,7 +241,7 @@ impl Jobs {
 
     pub(super) fn usage(&self, call: JobOf) -> Usage {
         let mut usage = Usage::default();
-        for job in (self.0.iter()).filter(|job| job.call == call) {
+        for job in (self.all.iter()).filter(|job| job.call == call) {
             let charged = !matches!(job.state, State::Ended { charged: false, .. });
             usage.calls += u64::from(charged);
             match job.state {

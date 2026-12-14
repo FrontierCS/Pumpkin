@@ -4,17 +4,17 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 use std::{env, thread};
 
 use recipe::Given;
 use schema::ir::Image;
+use stdx::slots::{Claim, claim};
 use stdx::{Context as _, WaitError};
 
 use super::{
     BuildKit, RegistryTargets, collect_helpers, local_image_name, local_output_spec,
-    lookup_registry_targets, registry_output_spec,
+    registry_output_spec,
 };
 use crate::Platform;
 use crate::build::{
@@ -32,7 +32,7 @@ const MAX_DRIFT_RETRIES: usize = 3;
 
 #[derive(Clone, Debug)]
 enum ExportTarget {
-    Containerd(Arc<containerd::Client>),
+    Containerd(containerd::Client),
     Registry(RegistryTargets),
 }
 
@@ -82,7 +82,7 @@ impl BuildKit {
     ) -> Result<Option<Built>, String> {
         let platform = require_platform(prepared)?;
         self.check_platform_supported(platform)?;
-        let Some(found) = lookup_registry_targets(targets, prepared.digest())? else {
+        let Some(found) = targets.lookup(prepared.digest())? else {
             return Ok(None);
         };
         Ok(Some(Built::in_registry(
@@ -100,7 +100,7 @@ impl BuildKit {
         recipe: &Recipe,
         given: &Given<&Built>,
         logical_repository: &str,
-        containerd: Arc<containerd::Client>,
+        containerd: containerd::Client,
         platform: &Platform,
     ) -> Result<Started, String> {
         self.check_platform_supported(platform)?;
@@ -192,7 +192,7 @@ impl BuildKit {
         &self,
         prepared: PreparedBuild,
         contexts: BTreeMap<String, Built>,
-        containerd: Arc<containerd::Client>,
+        containerd: containerd::Client,
         hold: &mut dyn Hold,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<TryStarted, WaitError> {
@@ -264,12 +264,17 @@ impl BuildKit {
         interrupted: &dyn Fn() -> bool,
     ) -> Result<TryStarted, WaitError> {
         for attempt in 0..=MAX_DRIFT_RETRIES {
-            if !stdx::slots::try_lock(&pending.lock_file, &pending.lock_path, interrupted)? {
-                return Ok(TryStarted::Contended(Box::new(pending)));
-            }
-            if let Some(built) = probe_pending_target(&pending, hold).map_err(WaitError::Failed)? {
-                return Ok(TryStarted::Found(built));
-            }
+            pending = match claim(
+                pending,
+                |request| {
+                    stdx::slots::try_lock(&request.lock_file, &request.lock_path, interrupted)
+                },
+                |request| probe_pending_target(request, hold),
+            )? {
+                Claim::Waiting(request) => return Ok(TryStarted::Contended(Box::new(request))),
+                Claim::Cached(built) => return Ok(TryStarted::Found(built)),
+                Claim::Held(request) => request,
+            };
             let scratch = Scratch::make(&self.dir, &self.staging).map_err(WaitError::Failed)?;
             let staged = {
                 let given = pending.prepared.given_built(&pending.contexts);
@@ -429,7 +434,7 @@ fn probe_pending_target(
             lookup_containerd(containerd, &name, pending.prepared.tag())
         }
         ExportTarget::Registry(targets) => {
-            let Some(found) = lookup_registry_targets(targets, pending.prepared.digest())? else {
+            let Some(found) = targets.lookup(pending.prepared.digest())? else {
                 return Ok(None);
             };
             Ok(Some(Built::in_registry(

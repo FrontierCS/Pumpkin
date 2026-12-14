@@ -11,29 +11,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
-use std::path::{Path, PathBuf};
 
-use aws::{Bound, Cli, Region, RoleArn};
-use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
-use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
+use aws::{Region, RoleArn};
 use identity::Documents;
-use provider::{
-    Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
-    PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
-};
-use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
-use schema::sandbox::PrivateDial;
+use schema::ir::{self, CpuFlag, CpuModel, Name};
 use schema::workflow::{Class, Offers, UsdPerHour};
 use serde::Deserialize;
-use serde_json::json;
 
-use crate::iam::CALLS;
-
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod envelope;
 pub mod iam;
 mod identity;
 mod launch;
+#[cfg(all(target_os = "linux", feature = "live"))]
+mod linux;
 mod user_data;
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub use linux::{Ec2, Images};
 
 // Default startup budget: launch + boot + containerd/pulls + container start + sandboxd dial.
 const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
@@ -56,16 +51,9 @@ const MIB: NonZeroU64 = NonZeroU64::new(1 << 20).unwrap();
 pub struct Settings {
     region: Region,
     classes: BTreeMap<Name, InstanceClass>,
+    #[cfg(all(target_os = "linux", feature = "live"))]
     images: Images,
     timer: Timer,
-}
-
-/// Registry name and repositories holding role and `sandboxd` images.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Images {
-    pub registry: Name,
-    pub roles: RepositoryName,
-    pub sandboxd: RepositoryName,
 }
 
 pub const POLICY: placement::Policy = placement::Policy {
@@ -77,10 +65,6 @@ pub const POLICY: placement::Policy = placement::Policy {
 };
 
 impl Settings {
-    pub fn images(&self) -> &Images {
-        &self.images
-    }
-
     /// Classes offered by this envelope.
     pub fn classes(&self) -> BTreeMap<Name, Class> {
         let classes = (self.classes.iter()).map(|(name, class)| {
@@ -221,158 +205,49 @@ impl TryFrom<String> for TemplateId {
     }
 }
 
-/// Connected EC2 sandbox provider with bounded AWS, registry, and BuildKit calls.
+/// The sandbox commands for a configured envelope and the account identified by STS.
 #[derive(Debug)]
-pub struct Ec2<'e> {
+pub struct Instances {
     reached: Reached,
-    buildkit: &'e BuildKit,
     classes: BTreeMap<Name, InstanceClass>,
-    registry: Registry,
-    images: Images,
     timer_role: RoleArn,
-    ready: Ready,
     documents: Documents,
-    dir: PathBuf,
+    credential_helper: Option<String>,
 }
 
-impl<'e> Ec2<'e> {
-    /// Verifies AWS credentials and both image repositories and returns a ready provider.
-    pub fn connect(
-        settings: &Settings,
-        registry: Registry,
-        buildkit: &'e BuildKit,
-        dir: &Path,
-    ) -> Result<Self, String> {
-        let Settings {
-            region,
-            classes,
-            images,
-            timer,
-        } = settings;
-        let cli = Cli::connect(region.clone())?;
-        let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Call)?;
-        let documents = Documents::of_region(region.as_str(), account.clone())?;
-        registry.check_repository(&images.roles)?;
-        registry.check_repository(&images.sandboxd)?;
-        let Timer { group, role_arn } = timer.clone();
-        let report = json!({
-            "account": account,
-            "caller": arn,
-            "repositories": {
-                "roles": format!("{}/{}", registry.address(), images.roles),
-                "sandboxd": format!("{}/{}", registry.address(), images.sandboxd),
-            },
-            "timer": { "group": group.0, "role_arn": role_arn },
-        });
-        Ok(Self {
-            reached: Reached { cli, group },
-            buildkit,
-            classes: classes.clone(),
-            registry,
-            images: images.clone(),
-            timer_role: role_arn,
-            ready: Ready {
-                report,
-                classes: settings.classes(),
-            },
+impl Settings {
+    #[cfg(any(
+        feature = "simulation",
+        not(all(target_os = "linux", feature = "live"))
+    ))]
+    pub fn simulated(&self, account: String, verify: fn(&[u8], &[u8]) -> bool) -> Instances {
+        self.commands(
+            Documents::new(self.region.as_str().to_owned(), account, verify),
+            None,
+        )
+    }
+
+    fn commands(&self, documents: Documents, credential_helper: Option<String>) -> Instances {
+        Instances {
+            reached: self.reached(),
+            classes: self.classes.clone(),
+            timer_role: self.timer.role_arn.clone(),
             documents,
-            dir: dir.to_owned(),
-        })
-    }
-}
-
-impl Ec2<'_> {
-    /// Connects to AWS in `settings.region` solely for sweeping a run's instances.
-    pub fn reach(settings: &Settings) -> Result<Reached, String> {
-        let cli = Cli::connect(settings.region.clone())?;
-        let Identity { .. } = cli.json(&CALLS.identity, &[], Bound::Call)?;
-        let group = settings.timer.group.clone();
-        Ok(Reached { cli, group })
-    }
-}
-
-impl Sweep for Ec2<'_> {
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        self.reached.delete(run, ids)
-    }
-
-    fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
-        self.reached.list(run)
-    }
-}
-
-/// EC2 handle reached solely to list and delete a run's instances ([`Ec2::reach`]).
-#[derive(Debug)]
-pub struct Reached {
-    cli: Cli,
-    group: GroupName,
-}
-
-impl Provider for Ec2<'_> {
-    fn ready(&self) -> &Ready {
-        &self.ready
-    }
-
-    fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
-        Ok(Reservation::new(()))
-    }
-
-    fn publish_image(
-        &self,
-        image: &Image,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<ImageRef, PublishError> {
-        if interrupted() {
-            return Err(PublishError::Interrupted);
+            credential_helper,
         }
-        let runs = "the envelope's instances run";
-        self.registry
-            .check_manifest_platform(&self.images.roles, image, &Platform::sandboxd(), runs)
-            .map_err(PublishError::Failed)?;
-        Ok(ImageRef::from(
-            self.registry.reference(&self.images.roles, image),
-        ))
     }
 
-    fn publish_sandboxd(
-        &self,
-        path: &Path,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<SandboxdRef, PublishError> {
-        let boot = path.with_file_name("ec2-boot");
-        let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
-        let target = RegistryTarget {
-            registry: self.registry.clone(),
-            repository: self.images.sandboxd.clone(),
-        };
-        let reference = self
-            .buildkit
-            .publish_sandboxd(&binaries, &target, interrupted)?;
-        Ok(SandboxdRef::from(reference))
-    }
-
-    fn meeting(&self) -> Meeting<'_> {
-        Meeting::Private(self)
-    }
-
-    fn assets(&self) -> Option<&dyn Assets> {
-        None
-    }
-
-    fn console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        self.read_console(run, id)
+    fn reached(&self) -> Reached {
+        Reached {
+            region: self.region.clone(),
+            group: self.timer.group.clone(),
+        }
     }
 }
 
-impl Creator<PrivateDial, (Created, Admits)> for Ec2<'_> {
-    fn create(&self, create: &Create, dial: PrivateDial) -> Result<(Created, Admits), String> {
-        self.create_instance(create, dial.gateway)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Identity {
-    account: String,
-    arn: String,
+/// EC2 region and scheduler group used when sweeping a run's instances.
+#[derive(Debug)]
+struct Reached {
+    region: Region,
+    group: GroupName,
 }

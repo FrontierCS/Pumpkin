@@ -18,11 +18,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, HelloReply, MAX_ATTESTATION_BYTES,
-    MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit,
-    Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env,
-    command_stderr, command_stdin, command_stdout, hello_decoder, pumpkin_dir, pumpkin_subdirs,
-    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
+    Admission, Attestation, AttestationDecoder, Endpoint, ExitStatus, HelloReply,
+    MAX_ATTESTATION_BYTES, MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES,
+    MAX_TRANSFER_BYTES, OpPayloadLimit, Presented, RegistrationGrant, RelativePath, TlsIdentity,
+    ToSandbox, command_env, command_stderr, command_stdin, command_stdout, hello_decoder,
+    pumpkin_dir, pumpkin_subdirs, read_grant, read_hello, read_route, route, write_presentation,
 };
 use schema::workflow::{UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -209,6 +209,8 @@ fn prices() {
 fn op_replies() {
     check(
         [
+            Reply(r#"{"kind":"call","returned":{"state":"stored"},"remaining_seconds":42}"#),
+            Reply(r#"{"kind":"call","returned":{"state":"accepted"},"remaining_seconds":0}"#),
             Reply(
                 r#"{"kind":"status","job":1,"state":"queued","remaining":{"calls":99,"seconds":null}}"#,
             ),
@@ -241,6 +243,8 @@ fn op_replies() {
             ),
         ],
         &expect![[r#"
+            Call(Submission(SubmissionReply { returned: Stored, remaining_seconds: 42 }))
+            Call(Submission(SubmissionReply { returned: Accepted, remaining_seconds: 0 }))
             Status(StatusReply { job: 1, state: Queued, remaining: Remaining { calls: Some(99), seconds: None } })
             Status(StatusReply { job: 1, state: Running, remaining: Remaining { calls: Some(99), seconds: Some(12000) } })
             Status(StatusReply { job: 1, state: Completed { returned: Returned({"metrics": Object {"solved": Number(3)}, "raw_score": Number(3)}), model_requests_over_budget: None }, remaining: Remaining { calls: Some(99), seconds: Some(11993) } })
@@ -445,7 +449,7 @@ fn a_partial_attestation_resumes_before_the_hello() {
     wire.extend_from_slice(&hello);
     for split in 0..end {
         let (prefix, mut rest) = wire.split_at(split);
-        let mut decoder = schema::sandbox::AttestationDecoder::default();
+        let mut decoder = AttestationDecoder::default();
         let paused = decoder.read(&mut prefix.chain(Blocked)).unwrap_err();
         assert_eq!(paused.kind(), ErrorKind::WouldBlock);
         assert_eq!(decoder.read(&mut rest).unwrap().unwrap().bytes(), b"aaa");
@@ -492,6 +496,13 @@ fn a_write_error_or_byte_overflow_ends_the_tree_transfer() {
 
     let mut tree = Receiver::new(OneFile(&mut output), Limits::NONE, Modes::Exact);
     tree.entry(&file(1)).unwrap();
+    let error = tree.entry(&file(0)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(tree.finish().is_err());
+    assert_eq!(&output, b"a");
+
+    let mut tree = Receiver::new(OneFile(&mut output), Limits::NONE, Modes::Exact);
+    tree.entry(&file(1)).unwrap();
     tree.data(b"b").unwrap();
     let error = tree.entry(&file(u64::MAX)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::FileTooLarge);
@@ -501,13 +512,11 @@ fn a_write_error_or_byte_overflow_ends_the_tree_transfer() {
 
 #[test]
 fn presentations_and_admissions() {
+    let decode = |mut wire: &[u8]| AttestationDecoder::default().read(&mut wire);
     let att = Attestation::try_from(b"attested".to_vec()).unwrap();
     let mut written = Vec::new();
     write_presentation(&mut written, Presented::Attestation(&att)).unwrap();
-    assert_eq!(
-        read_attestation(&mut &*written).unwrap().unwrap().bytes(),
-        b"attested"
-    );
+    assert_eq!(decode(&written).unwrap().unwrap().bytes(), b"attested");
 
     let grant = RegistrationGrant::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap();
     let mut grant_wire = Vec::new();
@@ -515,14 +524,14 @@ fn presentations_and_admissions() {
     assert_eq!(read_grant(&mut &*grant_wire).unwrap(), Some(grant.clone()));
 
     assert!(
-        read_grant(&mut &*framed(r#"{"version":5}"#, 16))
+        read_grant(&mut &*framed(r#"{"version":6}"#, 16))
             .unwrap()
             .is_some()
     );
     for bad in [
-        framed(r#"{"version":5}"#, 0),
-        framed(r#"{"version":5}"#, 17),
-        framed(r#"{"version":5,"gpus":[]}"#, 16),
+        framed(r#"{"version":6}"#, 0),
+        framed(r#"{"version":6}"#, 17),
+        framed(r#"{"version":6,"gpus":[]}"#, 16),
         framed(r#"{"type":"admitted"}"#, 16),
     ] {
         assert_eq!(
@@ -532,7 +541,7 @@ fn presentations_and_admissions() {
     }
 
     assert_eq!(
-        read_attestation(&mut &*framed(r#"{"version":5}"#, MAX_ATTESTATION_BYTES))
+        decode(&framed(r#"{"version":6}"#, MAX_ATTESTATION_BYTES))
             .unwrap()
             .unwrap()
             .bytes()
@@ -540,16 +549,12 @@ fn presentations_and_admissions() {
         MAX_ATTESTATION_BYTES
     );
     for bad in [
-        framed(r#"{"version":5}"#, 0),
-        framed(r#"{"version":5}"#, MAX_ATTESTATION_BYTES + 1),
+        framed(r#"{"version":6}"#, 0),
+        framed(r#"{"version":6}"#, MAX_ATTESTATION_BYTES + 1),
     ] {
-        assert_eq!(
-            read_attestation(&mut &*bad).unwrap_err().kind(),
-            ErrorKind::InvalidData
-        );
+        assert_eq!(decode(&bad).unwrap_err().kind(), ErrorKind::InvalidData);
     }
-    let v4_err =
-        read_attestation(&mut &*framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1)).unwrap_err();
+    let v4_err = decode(&framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1)).unwrap_err();
     assert_eq!(v4_err.kind(), ErrorKind::InvalidData);
     assert!(v4_err.to_string().contains("protocol 4"));
 
@@ -574,6 +579,24 @@ fn presentations_and_admissions() {
 }
 
 #[test]
+fn stale_sandboxd_is_refused_before_any_ops() {
+    let stale = |bytes| framed(r#"{"version":5}"#, bytes);
+    for error in [
+        read_grant(&mut &*stale(16)).unwrap_err(),
+        AttestationDecoder::default()
+            .read(&mut &*stale(1))
+            .unwrap_err(),
+        read_hello(&mut &*stale(0)).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error.to_string().contains("protocol 5: expected 6"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn hellos_and_bounds() {
     assert_eq!(
         serde_json::from_str::<HelloReply>(r#"{"type":"accepted","future":true}"#).unwrap(),
@@ -585,25 +608,25 @@ fn hellos_and_bounds() {
     ));
 
     assert!(
-        read_hello(&mut &*framed(r#"{"version":5}"#, 0))
+        read_hello(&mut &*framed(r#"{"version":6}"#, 0))
             .unwrap()
             .unwrap()
             .gpus
             .is_none()
     );
-    let gpus = read_hello(&mut &*framed(r#"{"version":5,"gpus":["NVIDIA H100"]}"#, 0))
+    let gpus = read_hello(&mut &*framed(r#"{"version":6,"gpus":["NVIDIA H100"]}"#, 0))
         .unwrap()
         .unwrap()
         .gpus
         .unwrap();
     assert_eq!(gpus.len(), 1);
     for bad in [
-        framed(r#"{"version":5,"gpus":["bad\u0000"]}"#, 0),
+        framed(r#"{"version":6,"gpus":["bad\u0000"]}"#, 0),
         framed(
-            r#"{"version":5,"grant":"00112233445566778899aabbccddeeff"}"#,
+            r#"{"version":6,"grant":"00112233445566778899aabbccddeeff"}"#,
             0,
         ),
-        framed(r#"{"version":5}"#, 1),
+        framed(r#"{"version":6}"#, 1),
         framed("not json", 0),
         framed(&"a".repeat(MAX_HELLO_BYTES + 1), 0),
     ] {
@@ -763,9 +786,9 @@ impl Case for Parsed {
                     (job.name.as_str(), job.calls.map(std::num::NonZeroU64::get))
                 })
                 .collect();
-            let now: Vec<_> = workflow
-                .now_functions_of(role)
-                .map(|(_, now)| now.name.as_str())
+            let submissions: Vec<_> = workflow
+                .submissions_of(role)
+                .map(|grant| grant.name.as_str())
                 .collect();
             let sessions: Vec<_> = workflow
                 .sessions()
@@ -779,7 +802,7 @@ impl Case for Parsed {
                 .map(|entry| entry.api)
                 .collect();
             lines.push(format!(
-                "{}: jobs {jobs:?}, now {now:?}, sessions {sessions:?}, route {apis:?}",
+                "{}: jobs {jobs:?}, submissions {submissions:?}, sessions {sessions:?}, route {apis:?}",
                 name(role)
             ));
         }
@@ -869,9 +892,9 @@ fn grant_help() {
         Command limit: 32 (each transfer counts as one).
         Total lease time limit: 1200 seconds.
 
-        sandboxctl call submit [FILE] [--arg finalize=BOOL] [--wait SECONDS]
-        Default for finalize: false.
-        Payload limit: 4194304 bytes. Returns immediately.
+        sandboxctl call submit [FILE] [--arg finalize=true]
+        Save or replace your submission. Set finalize=true to lock it and end work.
+        Payload limit: 4194304 bytes.
 
         FILE is a regular file containing the payload. Omit FILE for an empty payload.
         Use --wait SECONDS to wait for the job. A completed job has a returned field. Without --wait, follow the job number with sandboxctl status JOB.
@@ -937,6 +960,79 @@ fn session_containers() {
 }
 
 #[test]
+fn submission_grants() {
+    let mut ir = agents();
+    ir["final"]["payload_max_bytes"] = json!(17);
+    let finish = json!({"name":"done","submission":"finish"});
+    let peer = ir["roles"].as_array_mut().unwrap().last_mut().unwrap();
+    peer["runtime"]["agent"]["grants"] = json!([finish]);
+    let grants = &mut ir["roles"][0]["runtime"]["agent"]["grants"];
+    grants.as_array_mut().unwrap().extend([
+        json!({"name":"select","submission":"save","help":"Give an archive."}),
+        finish,
+    ]);
+    let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
+    let mut agents = workflow.agents();
+    let first = agents.next().unwrap().id;
+    let peer = agents.next().unwrap().id;
+    assert_eq!(workflow.op_payload_limit(first).bytes(), 4 << 20);
+    assert_eq!(workflow.op_payload_limit(peer), OpPayloadLimit::NONE);
+    let ops = workflow.ops(peer.role(), 12, |_, _| {
+        unreachable!("the peer holds no session")
+    });
+    assert_eq!(
+        json!(ops.grants),
+        json!([
+            {"kind":"submission","name":"done","mode":"finish","payload_max_bytes":0}
+        ])
+    );
+    expect![[r#"
+        Sandbox commands for role alpha
+        Work time upper bound: 12 seconds. Run `sandboxctl ops` for current limits.
+
+        sandboxctl call done
+        Lock your last submission and end work.
+    "#]]
+    .assert_eq(&ops.guide());
+    let ops = workflow.ops(first.role(), 12, |_, _| LeaseRemaining {
+        instances: 2,
+        instance_seconds: 900,
+        cumulative_seconds: None,
+        commands: None,
+    });
+    let submission: Vec<_> = ops
+        .grants
+        .iter()
+        .filter_map(|grant| match grant {
+            op::Grant::Submission(grant) => Some(json!(grant)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        submission,
+        [
+            json!({"name":"submit","mode":"submit","payload_max_bytes":17}),
+            json!({"name":"select","mode":"save","help":"Give an archive.","payload_max_bytes":17}),
+            json!({"name":"done","mode":"finish","payload_max_bytes":0}),
+        ]
+    );
+    assert!(ops.guide().contains("sandboxctl call select [FILE]\nGive an archive.\nSave or replace your submission.\nPayload limit: 17 bytes."));
+}
+
+#[test]
+fn a_save_grant_accepts_the_final_calls_full_payload() {
+    let mut ir = workflow();
+    ir["roles"][0]["runtime"]["agent"]["grants"][1]["submission"] = json!("save");
+    ir["final"]["payload_max_bytes"] = json!(MAX_OP_PAYLOAD_BYTES);
+    let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
+    let agent = workflow.agents().next().unwrap();
+    assert_eq!(
+        workflow.op_payload_limit(agent.id).bytes(),
+        MAX_OP_PAYLOAD_BYTES
+    );
+}
+
+#[test]
 fn ops_frame_bound() {
     // JSON writes each NUL as `\u0000`, 6 bytes, so this many fill a frame's message by themselves.
     let ir = fixture_with(
@@ -946,7 +1042,7 @@ fn ops_frame_bound() {
     check(
         [ir],
         &expect![[r#"
-            error: the role's ops reply cannot be sent: the message is 65968 bytes: a frame's message holds at most 65536: shorten its public grant interface
+            error: the role's ops reply cannot be sent: the message is 65934 bytes: a frame's message holds at most 65536: shorten its public grant interface
               --> roles[0]"#]],
     );
 }
@@ -962,17 +1058,17 @@ fn parsed() {
         ],
         &expect![[r#"
             work 18000s
-            agent: jobs [("train", Some(100))], now ["submit"], sessions [], route [Responses]
+            agent: jobs [("train", Some(100))], submissions ["submit"], sessions [], route [Responses]
             final on final_judge with {}
             work 18000s
-            agent: jobs [("train", Some(100))], now ["submit"], sessions [], route [Responses]
+            agent: jobs [("train", Some(100))], submissions ["submit"], sessions [], route [Responses]
             final on final_judge with {"mode":"final"}
             work 18000s
-            agent: jobs [("train", Some(100))], now ["submit"], sessions ["gpu"], route [Responses]
+            agent: jobs [("train", Some(100))], submissions ["submit"], sessions ["gpu"], route [Responses]
             final on final_judge with {}
             work 18000s
-            agent: jobs [("train", Some(100))], now ["submit"], sessions ["gpu"], route [Responses]
-            alpha: jobs [("train", Some(1))], now ["submit"], sessions ["gpu"], route []
+            agent: jobs [("train", Some(100))], submissions ["submit"], sessions ["gpu"], route [Responses]
+            alpha: jobs [("train", Some(1))], submissions ["submit"], sessions ["gpu"], route []
             final on final_judge with {}"#]],
     );
 }
@@ -1428,7 +1524,13 @@ fn grant_forms() {
     };
     check(
         [
-            with(|grant| grant["now"] = json!({})),
+            with(|grant| grant["submission"] = json!("save")),
+            with(|grant| *grant = json!({"name":"select","submission":"edit"})),
+            with(|grant| {
+                *grant = json!({"name":"submit","now":{
+                    "body":{"file":"//task.star","def":"submit"}, "payload_max_bytes":4096
+                }});
+            }),
             with(|grant| *grant = json!({ "name": "train" })),
             with(|grant| {
                 grant.as_object_mut().unwrap().remove("name");
@@ -1436,18 +1538,13 @@ fn grant_forms() {
             fixture_with("/final/body/arguments", json!({ "level": { "int": {} } })),
         ],
         &expect![[r#"
-            `now` follows `job`, the function's kind: give a grant its `name` and one function
+            `submission` follows `job`, the function's kind: give a grant its `name` and one function
+            unknown variant `edit`, expected one of `submit`, `save`, `finish`
+            unknown variant `now`, expected one of `job`, `session`, `submission`
             the grant gives no function: give one, under its kind's key
             missing field `name`
             unknown field `arguments`, expected `file` or `def`"#]],
     );
-}
-
-// A now function named `name`, of a body in the entry file.
-fn now(name: &str) -> Value {
-    json!({ "name": name, "now": {
-        "body": { "file": "//task.star", "def": "submit" }, "payload_max_bytes": 4096,
-    } })
 }
 
 #[test]
@@ -1766,8 +1863,7 @@ fn broken_roles() {
     ir["roles"][2]["runtime"]["target"]["egress"] =
         ir["roles"][0]["runtime"]["agent"]["egress"].clone();
     let grants = &mut ir["roles"][0]["runtime"]["agent"]["grants"];
-    let mut submit = now("resubmit");
-    submit["now"]["payload_max_bytes"] = json!(MAX_OP_PAYLOAD_BYTES + 1);
+    let submit = json!({"name":"retrain","submission":"save"});
     let mut retrain = grants[0].clone();
     retrain["name"] = json!("retrain");
     grants.as_array_mut().unwrap().extend([submit, retrain]);
@@ -1777,8 +1873,8 @@ fn broken_roles() {
     check(
         [ir, none],
         &expect![[r#"
-            error: `resubmit`'s `payload_max_bytes` is 67108865, over the op payload limit of 67108864: give at most that
-              --> roles[0].runtime.agent.grants[2].now.payload_max_bytes
+            error: `retrain` also names /roles/0/runtime/agent/grants/2: give each a unique name
+              --> roles[0].runtime.agent.grants[3].name
             error: `trainer` is the target of job functions `train` and `retrain`: name each target from one function
               --> roles[0].runtime.agent.grants[3].job.target
             error: `trainer` is the final call's target and `train`'s: give the final call a role no job names

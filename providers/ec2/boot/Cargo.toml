@@ -13,11 +13,16 @@ doctest = false
 name = "ec2-boot"
 path = "src/main.rs"
 test = false
+required-features = ["live"]
+
+[features]
+default = ["live"]
+live = ["dep:containerd", "dep:stdx"]
 
 [dependencies]
-containerd = { path = "../../../crates/containerd" }
+containerd = { path = "../../../crates/containerd", optional = true }
 schema = { path = "../../../crates/schema" }
-stdx = { path = "../../../crates/stdx" }
+stdx = { path = "../../../crates/stdx", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

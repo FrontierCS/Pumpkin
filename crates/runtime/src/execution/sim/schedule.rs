@@ -1,0 +1,76 @@
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Schedule {
+    pub seed: u64,
+    pub fault: Option<SimulationFault>,
+    pub reap: Option<ReapCrash>,
+}
+
+/// Stop the reaper after the provider has released the sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum ReapCrash {
+    BeforeReceipt,
+    AfterReceipt,
+}
+
+/// One fault, applied once at the first matching protocol boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum SimulationFault {
+    InterruptAsset,
+    /// Delay the first socket connection after the provider returns its sandbox.
+    DelayAdmission(Duration),
+    /// Send the submission immediately after the hello, before the command starts.
+    EarlySubmission,
+    IncompatibleHello,
+    /// Deliver Start's confirmation only after receiving the first op reply.
+    DelayedLaunch,
+    TruncateSubmission,
+    StallSubmission,
+    /// Exchange two stored submissions before the first load, keeping their references.
+    SwapPayload,
+    /// Stop gateway writes after the first model head.
+    PauseGateway(Duration),
+    /// Pause the first local reader to receive a head. With two scripted
+    /// responses, start the second request and an inspector if the first
+    /// request pauses before it needs a retry.
+    PauseModel(Duration),
+    /// Exit as soon as the agent has received the first model data.
+    ExitDuringModel,
+    /// Send data for an already completed request while the response is streaming.
+    ExtraModelData,
+    /// Time out establishing the first upstream connection.
+    ConnectTimeout,
+    /// Write all but the last byte of the batch carrying the submission receipt.
+    Append,
+    /// Fail the data sync of the submission receipt after writing the whole batch.
+    Sync,
+    Publish,
+    CrashAfterReply,
+    LoseLinkedVerdict,
+    CrashAfterVerdict,
+    /// Short-write the first assigned ID, then let the repair succeed.
+    FailAllocationWrite,
+    /// Reject the ID and its repair, then crash after the live cleanup attempt.
+    CrashAfterFailedRepair,
+    /// Tear both writes of a staged ID, then stop before the provider resumes.
+    CrashAfterTornAllocation,
+    /// Stop after persisting the first ownership claim.
+    CrashAfterCheckpoint,
+    /// Stop after dispatching the nth launch, before delivering its reply.
+    CrashAfterDispatch(usize),
+    /// Fail to start the first launch command.
+    FailSpawn,
+    /// Fail to sync the removal of an unstarted launch's record.
+    FailWithdrawalSync,
+    /// Interrupt the owner on the first poll after this observation.
+    InterruptAfter(Duration),
+    /// Interrupt with a submitted receipt still waiting for its append.
+    InterruptAppend,
+    /// Interrupt when the agent receives the first model data.
+    InterruptModel,
+    /// Interrupt when a runner starts sending a tree to the lease holder.
+    InterruptTransfer,
+    /// Advance to the hard end on the first poll after this observation.
+    HardEndAfter(Duration),
+}

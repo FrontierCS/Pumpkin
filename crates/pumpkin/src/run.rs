@@ -7,7 +7,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use carrier::attested::{GatewayAddress, Listener};
@@ -22,7 +21,7 @@ use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
-use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
+use schema::workflow::{ByRole, Class, ParseErrors};
 use stdx::Context;
 
 use crate::bodies::{Bodies, Sources};
@@ -188,6 +187,7 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
         servings: &servings,
         budgets,
     };
+    let bodies = Bodies::new(&sources, &run.args.0)?;
     let prepared = Run::prepare(&System, placed, on, Path::new(&runs), id, models, kept)?;
     let (id, dir) = (prepared.id().to_owned(), prepared.dir().to_owned());
     begun(&id, &dir, &names, reader);
@@ -196,10 +196,9 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     // then close that ending, which a controller's client says from its copy instead.
     // Binds nothing, so every run has one, whether or not a role's sandboxes listen.
     let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
-    let bodies = Bodies::new(&sources, &run.args.0);
     let executed = prepared.execute(
         sandboxd.path(),
-        private.as_ref(),
+        private,
         &dialer,
         &bodies,
         || driver::announce(&dir),
@@ -292,10 +291,11 @@ fn build_local<'e>(
             config,
         },
     };
-    star::checked(&run.entry, &run.args.0, |task| {
-        build(id, task, config, &offered, buildkit, reader)
-    })?
-    .map_err(|problems| task_problems(&run.entry, &problems))
+    let built = match run.entry.checked(&run.args.0)? {
+        Ok(task) => build(id, task, config, &offered, buildkit, reader)?,
+        Err(problems) => Err(problems),
+    };
+    built.map_err(|problems| task_problems(&run.entry, &problems))
 }
 
 fn connect_remote<'e>(
@@ -304,13 +304,12 @@ fn connect_remote<'e>(
 ) -> Result<(Connected<'e>, RegistryTarget), String> {
     match remote {
         config::RemoteKind::Ec2 { settings, registry } => {
-            let workspace = Workspace::find()?;
             let registry = Registry::new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
                 repository: settings.images().roles.clone(),
             };
-            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace.ec2())?;
+            let ec2 = Ec2::connect(settings, registry, buildkit)?;
             Ok((Connected::Ec2(ec2), target))
         }
         config::RemoteKind::Modal { settings, registry } => {
@@ -328,43 +327,32 @@ fn connect_remote<'e>(
 
 fn build_containerd_images(
     id: &RunTag,
-    images: star::TaskImages<'_>,
-    placed: Placed,
+    task: star::Assigned,
     buildkit: &BuildKit,
-    containerd: Arc<containerd::Client>,
+    containerd: containerd::Client,
     reader: Reader,
 ) -> Result<Result<(Placed, Sources), lang::Problems>, String> {
-    match reader {
-        Reader::Follower => {
-            let mut hold = job::LocalHold::start(id)?;
-            match images.build(
-                placed,
-                star::BuildMode::Local {
-                    buildkit,
-                    containerd,
-                    hold: &mut hold,
-                },
-            )? {
-                Ok((placed, sources, tags)) => {
-                    hold.hold_images(tags.keys())?;
-                    Ok(Ok((placed, sources)))
-                }
-                Err(problems) => Ok(Err(problems)),
+    let mut hold = match reader {
+        Reader::Follower => Some(job::LocalHold::start(id)?),
+        Reader::Operator => None,
+    };
+    let mut no_hold = ();
+    let mode = star::BuildMode::Local {
+        buildkit,
+        containerd,
+        hold: match &mut hold {
+            Some(hold) => hold,
+            None => &mut no_hold,
+        },
+    };
+    match star::build(task, mode)? {
+        Ok(built) => {
+            if let Some(hold) = hold {
+                hold.hold_images(built.images.iter())?;
             }
+            Ok(Ok((built.placed, built.sources)))
         }
-        Reader::Operator => {
-            let mut no_hold = ();
-            Ok(images
-                .build(
-                    placed,
-                    star::BuildMode::Local {
-                        buildkit,
-                        containerd,
-                        hold: &mut no_hold,
-                    },
-                )?
-                .map(|(placed, sources, _)| (placed, sources)))
-        }
+        Err(problems) => Ok(Err(problems)),
     }
 }
 
@@ -382,7 +370,7 @@ struct LocalExecution {
 
 fn prepare_local<'e>(
     id: &RunTag,
-    task: star::Task<'_>,
+    task: star::Task,
     local: LocalExecution,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
@@ -398,30 +386,28 @@ fn prepare_local<'e>(
         .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
     buildkit.check_containerd_worker(&cd_config.namespace)?;
-    let client = Arc::new(
-        containerd::Client::connect(&cd_config.socket, &cd_config.namespace)
-            .context(format_args!("reaching provider `{provider}` failed"))?,
-    );
+    let client = containerd::Client::connect(&cd_config.socket, &cd_config.namespace)
+        .context(format_args!("reaching provider `{provider}` failed"))?;
     let workspace = Workspace::find()?;
     let assets = AssetCache::new(&workspace.assets());
-    let local = Containerd::connect(Arc::clone(&client), assets, workspace.containerd_logs())
+    let local = Containerd::connect(client.clone(), assets, workspace.containerd_logs())
         .context(format_args!("reaching provider `{provider}` failed"))?;
-    let (placed, placed_on) = placement::place(
-        task.workflow,
-        BTreeMap::from([(provider, Connected::Containerd(local))]),
-        |c| placement::Offer {
-            classes: &c.provider().ready().classes,
-            policy: containerd_provider::HOST.policy,
-        },
-    )
-    .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
-    check_fits(&placed, &placed_on, &task.source_map, offered)?;
-    let built = build_containerd_images(id, task.images, placed, buildkit, client, reader)?;
+    let (task, placed_on) = task
+        .place(
+            BTreeMap::from([(provider, Connected::Containerd(local))]),
+            |c| placement::Offer {
+                classes: &c.provider().ready().classes,
+                policy: containerd_provider::HOST.policy,
+            },
+        )
+        .map_err(|why| misplaced(why.errors, &why.source_map, offered))?;
+    check_fits(&task.workflow, &placed_on, &task.source_map, offered)?;
+    let built = build_containerd_images(id, task, buildkit, client, reader)?;
     Ok((placed_on, None, built))
 }
 
 fn prepare_remote<'e>(
-    task: star::Task<'_>,
+    task: star::Task,
     bk_config: engine::BuildKitConfig,
     providers: &config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
@@ -429,8 +415,7 @@ fn prepare_remote<'e>(
     buildkit_slot: &'e mut Option<BuildKit>,
     reader: Reader,
 ) -> Result<BuiltExecution<'e>, String> {
-    let (placed, selected, private) =
-        select_remote(task.workflow, &task.source_map, providers, gateway, offered)?;
+    let (task, selected, private) = select_remote(task, providers, gateway, offered)?;
     let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
     let (placed_on, targets) = selected
         .try_map(|name, remote| {
@@ -438,24 +423,22 @@ fn prepare_remote<'e>(
                 .context(format_args!("reaching provider `{name}` failed"))
         })?
         .unzip();
-    check_fits(&placed, &placed_on, &task.source_map, offered)?;
-    let built = task
-        .images
-        .build(
-            placed,
-            star::BuildMode::Remote {
-                buildkit,
-                provider_targets: &targets,
-            },
-        )?
-        .map(|(placed, sources, _)| (placed, sources));
+    check_fits(&task.workflow, &placed_on, &task.source_map, offered)?;
+    let built = star::build(
+        task,
+        star::BuildMode::Remote {
+            buildkit,
+            provider_targets: &targets,
+        },
+    )?
+    .map(|built| (built.placed, built.sources));
     Ok((placed_on, private, built))
 }
 
 /// Reject tasks that cannot fit before connecting a builder or building images.
 fn build<'e>(
     id: &RunTag,
-    task: star::Task<'_>,
+    task: star::Task,
     config: &Path,
     offered: &Offered<'_>,
     buildkit: &'e mut Option<BuildKit>,
@@ -528,14 +511,13 @@ struct Declaration<'a> {
 }
 
 fn select_remote<'a>(
-    workflow: Workflow,
-    source_map: &SourceMap,
+    task: star::Task,
     providers: &'a config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
     offered: &Offered<'_>,
 ) -> Result<
     (
-        Placed,
+        star::Assigned,
         ByProvider<&'a config::RemoteKind>,
         Option<GatewayAddress>,
     ),
@@ -556,11 +538,12 @@ fn select_remote<'a>(
             },
         );
     }
-    let (placed, selected) = placement::place(workflow, declarations, |d| placement::Offer {
-        classes: &d.classes,
-        policy: d.policy,
-    })
-    .map_err(|errors| misplaced(errors, source_map, offered))?;
+    let (task, selected) = task
+        .place(declarations, |d| placement::Offer {
+            classes: &d.classes,
+            policy: d.policy,
+        })
+        .map_err(|why| misplaced(why.errors, &why.source_map, offered))?;
     let selected = selected.map(|d| d.remote);
     let private: Vec<_> = selected
         .iter()
@@ -579,12 +562,11 @@ fn select_remote<'a>(
              machine's that they dial", offered.source(), private.join(", ")
         ))?)
     };
-    Ok((placed, selected, address))
+    Ok((task, selected, address))
 }
 
 pub(crate) fn check_placement(
-    workflow: Workflow,
-    source_map: &SourceMap,
+    task: star::Task,
     execution: &config::Execution,
     gateway: &config::Gateway,
     entry: &Path,
@@ -593,10 +575,10 @@ pub(crate) fn check_placement(
     let offered = Offered::Here { entry, config };
     match execution {
         config::Execution::Local { provider, .. } => containerd_provider::HOST
-            .check(&workflow, provider)
-            .map_err(|errors| misplaced(errors, source_map, &offered)),
+            .check(&task.workflow, provider)
+            .map_err(|errors| misplaced(errors, &task.source_map, &offered)),
         config::Execution::Remote { providers, .. } => {
-            select_remote(workflow, source_map, providers, gateway, &offered).map(drop)
+            select_remote(task, providers, gateway, &offered).map(drop)
         }
     }
 }

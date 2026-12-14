@@ -2,30 +2,27 @@
 
 A task is written in a subset of [Starlark](https://github.com/bazelbuild/starlark/blob/master/spec.md), a Python-like language, with optional type annotations. Its entry file declares the [workflow](workflows.md), and the files it loads define [bodies](glossary.md#body), the functions that calls run. This page is for task authors. It says how those files are written and evaluated.
 
-[`submit.star`](../examples/submit.star) defines the body of a [now function](glossary.md#now-function), which an agent calls to set its submission.
+In [Hello](../examples/hello/task.star), the agent calls `count` to run this job on its own target. The target counts the lines and bytes in the agent's file.
 
-<!-- include: examples/submit.star#submit -->
+<!-- include: examples/hello/count.star#count -->
 
 <!-- prettier-ignore -->
 ```python
-"""The agent's submissions."""
+"""The body of the agent's job function `count`."""
 
-def submit(run: Run, payload: Payload, finalize: bool = False) -> dict[str, str]:
-    """Sets the calling agent's submission, replacing its previous payload.
+def count(target: Target, payload: Payload) -> dict[str, int]:
+    """Counts the payload's lines and bytes with `wc`, in a fresh sandbox of the counter.
 
     Args:
-      run: the run's state.
-      payload: the agent's submission.
-      finalize: whether the call also locks the submission and ends the agent's work.
+      target: the counter's sandbox.
+      payload: the greeting.
 
     Returns:
-      `stored`, or `accepted` if the call locks the submission.
+      The greeting's number of lines and of bytes.
     """
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-        return {"state": "accepted"}
-    return {"state": "stored"}
+    target.put("/workspace/greeting", payload)
+    target.run(["sh", "-c", "printf '{\"lines\": %s, \"bytes\": %s}' $(wc -l < greeting) $(wc -c < greeting) > counts.json"])
+    return json.decode(target.get("/workspace/counts.json"))
 ```
 
 <!-- endinclude -->
@@ -117,7 +114,7 @@ A `def` can annotate a parameter after `:` and its return type after `->`, using
 
 - `None`, `bool`, `int`, `float`, and `str`
 - `list[T]` and `dict[K, V]`, with `int`, `float`, or `str` for the dict key
-- the host's [handles](#handles): `Target`, `Runner`, `Run`, and `Payload`
+- the host's [handles](#handles): `Target`, `Runner`, and `Payload`
 
 Specify element types for collections. Union types and variable annotations are unsupported.
 
@@ -181,12 +178,11 @@ Only the host makes handles. A body can pass them to other functions but cannot 
 | --- | --- |
 | `Target` | `caller`, `capture`, `get`, `put`, `run`, `with_runner` |
 | `Runner` | `get`, `put`, `run` |
-| `Run` | `end_work`, `set_submission` |
 | `Payload` | None |
 
 <!-- endsnapshot -->
 
-`Target` represents a job or final call's sandbox, `Runner` a callback's leased sandbox, and `Run` the calling agent's state. Pass a `Payload` to `target.put`, `target.capture` as stdin, or `run.set_submission`.
+`Target` represents a job or final call's sandbox and `Runner` a callback's leased sandbox. Pass a `Payload` to `target.put` or as stdin to `target.capture`.
 
 [Bodies](workflows.md#bodies) describes each method.
 
@@ -208,7 +204,9 @@ Each workflow evaluation and each body call has its own limits.
 
 <!-- endsnapshot -->
 
-Pumpkin reports the expression that exceeded a limit.
+Pumpkin reports the expression that exceeded a language limit.
+
+Each job or final body runs in a separate WebAssembly instance. A call can also fail if it exhausts the interpreter's instruction budget or its 512 MiB of linear memory. These failures may have no source location. Each source file and each message to or from the interpreter must fit in 64 MiB. Payload files stay outside the interpreter. The call timeout covers computation as well as target operations.
 
 ## Formatting and the lint
 

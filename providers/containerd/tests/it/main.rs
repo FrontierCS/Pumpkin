@@ -15,13 +15,11 @@ use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use carrier::Pending;
-use carrier::socket::Sockets;
+use carrier::socket::{SocketListener, Sockets};
 use containerd::Client;
 use containerd_provider::{AssetCache, Containerd};
 use engine::{
@@ -29,25 +27,29 @@ use engine::{
     Started as BuildStarted, finish,
 };
 use expect_test::{Expect, expect};
-use gateway::{Arrival, IncomingModelRequest, Op, Process, Put, Session};
-use provider::{Create, Created, Creator, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
+use gateway::channel::Notice;
+use gateway::{Complete, Op};
+use provider::{Create, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
 use recipe::Given;
-use schema::frame::MAX_MESSAGE_BYTES;
+use schema::frame::{self, MAX_MESSAGE_BYTES};
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
 use schema::sandbox::op::{
     CallReply, CommandEnd, CommandStatus, Failure, FailureCode, JobReply, JobState, Last,
-    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, NowReply, OpReply, OpsReply,
-    Remaining, Returned, SessionOp, StatusReply,
+    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpReply, OpsReply, Receipt,
+    Remaining, Returned, SessionOp, StatusReply, SubmissionReply,
 };
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
     ExitStatus, Launch, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT,
-    MAX_OP_PAYLOAD_BYTES, MODEL_PORT, OpPayloadLimit, RelativePath, SOCKET_NAME, SocketDial,
-    dir_mode, file_mode,
+    MAX_OP_PAYLOAD_BYTES, MODEL_PORT, OpPayloadLimit, RelativePath, Root, SOCKET_NAME, SocketDial,
+    ToSandbox, dir_mode, file_mode,
 };
+use stdx::Context;
 use stdx::time::{Clock as _, Machine};
-use stdx::{Context, Deadline};
-use test_support::suite::{Locals, Subject, asked, from_now, ids, reserve_with_room, suite_role};
+use test_support::sandbox::{self, Client as SandboxClient, Put};
+use test_support::suite::{
+    LocalCreates, Locals, Subject, asked, from_now, reserve_with_room, suite_role,
+};
 use test_support::{BUSYBOX, CTL, TestDir, ctr, hung};
 
 // The roles that a fixture reserves for, one to a phase, so that a test may start any of them.
@@ -59,6 +61,7 @@ struct Fixture {
     sandboxd: PathBuf,
     dir: PathBuf,
     sockets: Sockets,
+    local: LocalCreates,
     run: RunTag,
     other_run: RunTag,
     // Held for the fixture's life: a create takes its share of the run's reservation.
@@ -75,6 +78,7 @@ impl Fixture {
         Self {
             sandboxd: test_support::sandboxd(),
             sockets: Sockets::create(dir.join("sockets")).unwrap(),
+            local: LocalCreates::default(),
             dir: dir.to_owned(),
             run,
             other_run: tag("-other"),
@@ -98,41 +102,32 @@ impl Fixture {
     ) -> Result<Started, String> {
         let (create, dial, meeting) =
             self.publish(run, role, sandboxd, image, ops.is_some(), model)?;
-        Self::start_created(&create, dial, meeting, ops, model)
+        self.start_created(&create, dial, meeting, ops, model)
     }
 
     fn start_created(
+        &self,
         create: &Create,
         dial: SocketDial,
-        meeting: Pending,
+        meeting: SocketListener,
         ops: Option<OpPayloadLimit>,
         model: bool,
     ) -> Result<Started, String> {
         let run = &create.run;
         let by = startup();
-        let Created { id, phases: _ } = provider().create(create, dial)?;
-        let accepted = test_support::open(
-            meeting,
-            by,
-            test_support::SessionOptions { ops, models: model },
-        );
-        let set_up =
-            accepted
-                .map_err(|error| error.to_string())
-                .and_then(|(mut session, arrivals)| {
-                    session
-                        .set_up(by)
-                        .context(format_args!("sandbox {}", id.as_str()))?;
-                    Ok((session, arrivals))
-                });
+        let id = self.local.create(provider(), create, dial)?;
+        let set_up = sandbox::open(meeting, by, ops, model)
+            .map_err(|error| error.to_string())
+            .and_then(|mut session| {
+                session
+                    .set_up(by)
+                    .context(format_args!("sandbox {}", id.as_str()))?;
+                Ok(session)
+            });
         match set_up {
-            Ok((session, arrivals)) => Ok(Started {
-                id,
-                session,
-                arrivals,
-            }),
+            Ok(session) => Ok(Started { id, session }),
             Err(error) => {
-                let console = provider().console(run, &id).unwrap();
+                let console = self.local.console(provider(), run, &id).unwrap();
                 provider().delete(run, &[id]).unwrap();
                 Err(format!(
                     "{error}; its console ends: {}",
@@ -150,9 +145,9 @@ impl Fixture {
         image: &Image,
         ops: bool,
         model: bool,
-    ) -> Result<(Create, SocketDial, Pending), String> {
+    ) -> Result<(Create, SocketDial, SocketListener), String> {
         let name = Name::try_from(role.to_owned()).unwrap();
-        let (dial, meeting) = self.sockets.issue(&name).unwrap();
+        let (dial, meeting) = self.sockets.listen(&name).unwrap();
         let image = provider()
             .publish_image(image, &|| false)
             .map_err(|error| error.to_string())?;
@@ -171,20 +166,14 @@ impl Fixture {
     }
 }
 
-#[derive(Debug)]
 struct Started {
     id: SandboxId,
-    session: Session<Machine>,
-    arrivals: Receiver<Arrival>,
+    session: SandboxClient,
 }
 
 impl Started {
     fn id(&self) -> &str {
         self.id.as_str()
-    }
-
-    fn session(&mut self) -> &mut Session<Machine> {
-        &mut self.session
     }
 }
 
@@ -194,16 +183,19 @@ impl Drop for Fixture {
         // binary and hide the other tests' results: failures are printed instead. Without an
         // engine, no test started a container.
         if let Ok(provider) = connected() {
-            let provider: &dyn Provider = provider;
+            let provider: &dyn provider::Sweep = provider;
             for run in [&self.run, &self.other_run] {
                 if thread::panicking()
-                    && let Err(error) = show_logs(run)
+                    && let Err(error) = show_logs(&self.local, run)
                 {
                     eprintln!("the logs of run {} can't be shown: {error}", run.as_str());
                 }
-                let listed = provider.list(run);
+                let listed = self
+                    .local
+                    .confirm(provider, run)
+                    .and_then(|()| provider.list(run));
                 let deleted = listed.and_then(|listed| {
-                    let deleted = provider.delete(run, &ids(listed));
+                    let deleted = provider.delete(run, &listed);
                     deleted.map_err(|error| error.to_string())
                 });
                 if let Err(error) = deleted {
@@ -214,14 +206,14 @@ impl Drop for Fixture {
     }
 }
 
-fn reached() -> &'static Result<Arc<Client>, String> {
-    static CLIENT: OnceLock<Result<Arc<Client>, String>> = OnceLock::new();
+fn reached() -> &'static Result<Client, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let client = Client::connect(
             &test_support::containerd_socket(),
             &test_support::containerd_namespace(),
         )?;
-        Ok(Arc::new(client))
+        Ok(client)
     })
 }
 
@@ -234,16 +226,74 @@ fn buildkit() -> &'static BuildKit {
 }
 
 #[test]
+fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
+    use std::num::NonZeroUsize;
+
+    use containerd::simulation::{Daemon, Fault, Rpc};
+    use containerd_provider::{HOST, Simulated};
+    use provider::{ImageRef, SandboxdRef};
+
+    let run = RunTag::try_from("ours".to_owned()).unwrap();
+    let image = ImageRef::from("image".to_owned());
+    let sandboxd = SandboxdRef::from("/sandboxd".to_owned());
+    let create = asked(
+        &run,
+        "box",
+        HOST.class,
+        (&image, &sandboxd),
+        from_now(test_support::HUNG),
+    );
+    for (fault, lost, action) in [
+        (
+            Fault::After(Rpc::DeleteLease),
+            Rpc::DeleteLease,
+            "releasing lease `ours.box`",
+        ),
+        (
+            Fault::DelayedContainer,
+            Rpc::CreateContainer,
+            "creating container `ours.box`",
+        ),
+    ] {
+        let provider = Simulated::new(Daemon::new(NonZeroUsize::MIN));
+        let _reservation =
+            provider::Simulated::reserve(&provider, &run, &[vec![create.role.clone()]]).unwrap();
+        let local = LocalCreates::default();
+        let dial = SocketDial {
+            dir: "/gateway".into(),
+        };
+        provider.daemon.fault.set(Some(fault));
+        let why = local.create(&provider, &create, dial).unwrap_err();
+        assert!(why.contains(action), "{why}");
+        assert_eq!(provider.daemon.inventory().lost_replies, [lost]);
+        assert!(
+            !provider
+                .daemon
+                .inventory()
+                .reached
+                .contains_key(&Rpc::GetContainer)
+        );
+        if fault == Fault::DelayedContainer {
+            assert!(local.confirm(&provider, &run).is_err());
+            assert_eq!(provider.daemon.inventory().published_late, ["ours.box"]);
+        }
+        local.confirm(&provider, &run).unwrap();
+        let listed = provider.list(&run).unwrap();
+        assert_eq!(listed, [SandboxId::from("ours.box".to_owned())]);
+        provider.delete(&run, &listed).unwrap();
+        assert_eq!(provider.list(&run).unwrap(), []);
+    }
+}
+
+#[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 fn interrupted_image_publish() {
     let dir = TestDir::new();
-    let client = Arc::new(
-        Client::connect(
-            &test_support::containerd_socket(),
-            &test_support::containerd_namespace(),
-        )
-        .unwrap(),
-    );
+    let client = Client::connect(
+        &test_support::containerd_socket(),
+        &test_support::containerd_namespace(),
+    )
+    .unwrap();
     let provider = Containerd::connect(
         client,
         AssetCache::new(&dir.path().join("assets")),
@@ -275,7 +325,7 @@ fn logs_dir() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join("containerd-logs")
 }
 
-fn client() -> &'static Arc<Client> {
+fn client() -> &'static Client {
     reached().as_ref().unwrap()
 }
 
@@ -303,9 +353,9 @@ fn container_ids(run: &RunTag) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-fn show_logs(run: &RunTag) -> Result<(), String> {
+fn show_logs(local: &LocalCreates, run: &RunTag) -> Result<(), String> {
     for id in container_ids(run)? {
-        let console = provider().console(run, &SandboxId::from(id.clone()))?;
+        let console = local.console(provider(), run, &SandboxId::from(id.clone()))?;
         eprintln!("logs of {id}:\n{}", console.text);
     }
     Ok(())
@@ -368,29 +418,27 @@ fn launch(n: u32, script: &str) -> Launch {
     }
 }
 
+fn by() -> Duration {
+    Machine.now() + Duration::from_secs(30)
+}
+
 fn sh(sandbox: &mut Started, n: u32, script: &str) -> ExitStatus {
-    let process = sandbox.session().start(launch(n, script), hung()).unwrap();
-    match sandbox.arrivals.recv_timeout(Duration::from_secs(30)) {
-        Ok(Arrival::Exited {
-            process: exited,
-            status,
-        }) if exited == process => status,
-        arrived => panic!("the command's exit was to arrive within 30 s, not {arrived:?}"),
+    sandbox.session.start(launch(n, script), hung()).unwrap();
+    match sandbox.session.next(by()).unwrap() {
+        Notice::Exited(status) => status,
+        other => panic!("expected the command's exit, got {other:?}"),
     }
 }
 
-fn serve(sandbox: &mut Started, process: Process, payload: &[u8]) -> (ExitStatus, Vec<String>) {
-    let deadline = Deadline::after(Duration::from_secs(30));
+fn serve(sandbox: &mut Started, payload: &[u8]) -> (ExitStatus, Vec<String>) {
+    let deadline = by();
     let mut asked = Vec::new();
     loop {
-        let left = deadline.remaining();
-        match left.and_then(|left| sandbox.arrivals.recv_timeout(left).ok()) {
-            Some(Arrival::Exited {
-                process: exited,
-                status,
-            }) if exited == process => return (status, asked),
-            Some(arrival) => asked.push(reply(&mut sandbox.session, arrival, payload)),
-            None => panic!("the command ran on for 30 s, having made ops that asked {asked:?}"),
+        match sandbox.session.next(deadline).unwrap() {
+            Notice::Exited(status) => return (status, asked),
+            Notice::Op(op) => asked.push(reply(&mut sandbox.session, op, payload)),
+            model @ Notice::Model { .. } => asked.push(respond(&mut sandbox.session, model)),
+            other => panic!("unexpected sandbox message {other:?} after {asked:?}"),
         }
     }
 }
@@ -403,7 +451,7 @@ fn collect(fixture: &Fixture, sandbox: &mut Started, dir: &str) -> Vec<String> {
     };
     let from = absolute(&format!("/pumpkin/{dir}"));
     sandbox
-        .session()
+        .session
         .collect(&from, &into, limits, hung())
         .unwrap();
     let mut lines = Vec::new();
@@ -470,8 +518,8 @@ fn freezes_what_it_left() {
                 Put::File(payload, file_mode(), b"ledger"),
             ];
             sandbox
-                .session()
-                .put(&absolute("/pumpkin"), put, hung())
+                .session
+                .put(&absolute("/pumpkin"), Root::Kept, put, hung())
                 .unwrap();
             let script = r#"
                 printf '{"bytes": %s}' "$(wc -c < ../in/payload/raw)" > ../out/result.json
@@ -482,11 +530,11 @@ fn freezes_what_it_left() {
             let mut lines = vec![format!("{:?}", sh(&mut sandbox, 1, script))];
             // The script exits without waiting for its sleeps, which may not run yet: until then,
             // each shows as the command that starts it, beside the subshell that forks one.
-            let left = "/.pumpkin/sandboxd /.pumpkin/gateway/s, sleep 600, sleep 600";
+            let left = "/.pumpkin/sandboxd /.pumpkin/gateway/s --epoll, sleep 600, sleep 600";
             let before = processes(&sandbox, |listed| listed == left);
             lines.push(format!("before freezing: {before}"));
             // Freezing returns once the processes it kills are gone.
-            sandbox.session().freeze(hung()).unwrap();
+            sandbox.session.freeze(hung()).unwrap();
             let after = processes(&sandbox, |_| true);
             lines.push(format!("after freezing: {after}"));
             lines.extend(collect(fixture, &mut sandbox, "out"));
@@ -495,8 +543,8 @@ fn freezes_what_it_left() {
         },
         &expect![[r#"
             Code(3)
-            before freezing: /.pumpkin/sandboxd /.pumpkin/gateway/s, sleep 600, sleep 600
-            after freezing: /.pumpkin/sandboxd /.pumpkin/gateway/s
+            before freezing: /.pumpkin/sandboxd /.pumpkin/gateway/s --epoll, sleep 600, sleep 600
+            after freezing: /.pumpkin/sandboxd /.pumpkin/gateway/s --epoll
             evidence/evidence.txt: kept
             result.json: {"bytes": 6}
             1.stderr: 
@@ -537,7 +585,10 @@ fn confinement() {
             let status = sh(&mut sandbox, 1, script);
             let mut lines = vec![format!("{status:?}")];
             lines.extend(collect(fixture, &mut sandbox, "log"));
-            let console = provider().console(&fixture.run, &sandbox.id).unwrap();
+            let console = fixture
+                .local
+                .console(provider(), &fixture.run, &sandbox.id)
+                .unwrap();
             lines.push(format!("log: {:?}", console.text));
             lines
         },
@@ -580,7 +631,9 @@ fn cpus() {
                 let made = fixture.publish(run, name, &fixture.sandboxd, &image(), false, false);
                 let (mut create, dial, meeting) = made.unwrap();
                 (create.role, create.instance) = (role, instance);
-                Fixture::start_created(&create, dial, meeting, None, false).unwrap()
+                fixture
+                    .start_created(&create, dial, meeting, None, false)
+                    .unwrap()
             };
             let mut started = [
                 ("the agent", start(first, "agent", sized("agent", 2), 0)),
@@ -689,7 +742,7 @@ fn suite() {
 struct Platform;
 
 impl Subject for Platform {
-    fn connect(&self) -> Result<Box<dyn Provider + '_>, String> {
+    fn connect(&self) -> Result<Box<dyn test_support::suite::Connected + '_>, String> {
         Ok(Box::new(Containerd::connect(
             client().clone(),
             cache(),
@@ -740,11 +793,14 @@ fn console() {
             let published =
                 fixture.publish(&fixture.run, "stand-in", &stand_in, &image(), false, false);
             let (create, dial, _) = published.unwrap();
-            let Created { id, phases: _ } = provider().create(&create, dial).unwrap();
+            let id = fixture.local.create(provider(), &create, dial).unwrap();
             client()
                 .wait_task(id.as_str(), Duration::from_secs(30))
                 .unwrap();
-            let console = provider().console(&fixture.run, &id).unwrap();
+            let console = fixture
+                .local
+                .console(provider(), &fixture.run, &id)
+                .unwrap();
             vec![format!("console: {}", console.text.trim())]
         },
         &expect![[r#"
@@ -785,7 +841,10 @@ fn sandboxctl_on_path() {
                 ),
             ];
             let home = "/pumpkin/home";
-            sandbox.session().put(&absolute(home), put, hung()).unwrap();
+            sandbox
+                .session
+                .put(&absolute(home), Root::Kept, put, hung())
+                .unwrap();
             let mut lines = Vec::new();
             for (program, cwd, path) in [
                 ("sandboxctl", "/workspace", "PATH=/pumpkin/home"),
@@ -798,8 +857,8 @@ fn sandboxctl_on_path() {
                     env: Env::try_from(vec![EnvVar::try_from(path.to_owned()).unwrap()]).unwrap(),
                     ..launch(1, "")
                 };
-                let process = sandbox.session().start(launch, hung()).unwrap();
-                let (status, asked) = serve(&mut sandbox, process, &[]);
+                sandbox.session.start(launch, hung()).unwrap();
+                let (status, asked) = serve(&mut sandbox, &[]);
                 lines.push(format!("{path} {program} in {cwd}: {status:?}, {asked:?}"));
             }
             lines
@@ -828,10 +887,10 @@ fn ops() {
             let (sandboxd, ops) = (&fixture.sandboxd, Some(limit));
             let sandbox = fixture.try_start(&fixture.run, "ops", sandboxd, &image(), ops, false);
             let mut sandbox = sandbox.unwrap();
-            let session = sandbox.session();
+            let session = &mut sandbox.session;
             let put = [Put::File(relative("payload"), file_mode(), &payload)];
             session
-                .put(&absolute("/pumpkin/home"), put, hung())
+                .put(&absolute("/pumpkin/home"), Root::Kept, put, hung())
                 .unwrap();
             let script = format!(
                 r#"{CTL}
@@ -867,8 +926,8 @@ fn ops() {
                 echo "control socket's directory: $(ls -ld /pumpkin/sandboxctl | cut -c1-10); TCP listeners: $(awk '$4 == "0A"' /proc/net/tcp /proc/net/tcp6 | wc -l)"
                 echo > /.pumpkin/bin/sandboxctl"#
             );
-            let process = session.start(launch(1, &script), hung()).unwrap();
-            let (status, arrived) = serve(&mut sandbox, process, &payload);
+            session.start(launch(1, &script), hung()).unwrap();
+            let (status, arrived) = serve(&mut sandbox, &payload);
             let mut lines = vec![format!("{status:?}")];
             lines.extend(log(fixture, &mut sandbox));
             lines.extend(arrived.iter().map(|arrived| format!("owner: {arrived}")));
@@ -887,9 +946,9 @@ fn ops() {
             $ sandboxctl call train payload: exit 0
               {"kind":"call","job":1,"remaining":{"calls":1,"seconds":null}}
             $ sandboxctl call submit ../home/payload --arg finalize=true: exit 0
-              {"kind":"call","returned":{"finalize":"true"},"remaining_seconds":60}
+              {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
             $ sandboxctl call submit payload: exit 0
-              {"kind":"call","returned":{},"remaining_seconds":60}
+              {"kind":"call","returned":{"state":"stored"},"remaining_seconds":60}
             $ sandboxctl call train link: exit 0
               {"kind":"call","job":1,"remaining":{"calls":1,"seconds":null}}
             $ sandboxctl status 1: exit 0
@@ -979,7 +1038,7 @@ fn refused_calls() {
             let mut sandbox = sandbox.unwrap();
             // The second `sandboxd`'s session, at a socket moved to where the sandbox dials.
             let name = Name::try_from("second".to_owned()).unwrap();
-            let (_, second) = fixture.sockets.issue(&name).unwrap();
+            let (_, second) = fixture.sockets.listen(&name).unwrap();
             let issued = fixture.dir.join("sockets/second").join(SOCKET_NAME);
             fs::rename(issued, fixture.dir.join("sockets/refused/second")).unwrap();
             let script = format!(
@@ -1005,13 +1064,11 @@ fn refused_calls() {
                 echo "a second sandboxd: exit $?: $second""#,
                 huge = MAX_OP_PAYLOAD_BYTES + 1,
             );
-            let process = sandbox.session().start(launch(1, &script), hung()).unwrap();
+            sandbox.session.start(launch(1, &script), hung()).unwrap();
             // Open `second` concurrently; the command inside `serve` blocks on it.
             let (status, arrived) = thread::scope(|scope| {
-                let second = scope.spawn(move || {
-                    test_support::open(second, hung(), test_support::SessionOptions::default())
-                });
-                let served = serve(&mut sandbox, process, &[]);
+                let second = scope.spawn(move || sandbox::open(second, hung(), None, false));
+                let served = serve(&mut sandbox, &[]);
                 drop(second.join().unwrap().unwrap());
                 served
             });
@@ -1097,21 +1154,24 @@ fn turns() {
             // it waits for its answer, since connecting to a Unix socket waits only on a full
             // backlog. Once each has sent its call, the script touches `ready`, which the second
             // command waits for, and the owner answers the first op.
-            let session = sandbox.session();
-            let callers = session.start(launch(1, script), hung()).unwrap();
-            let first = sandbox
-                .arrivals
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap();
+            let session = &mut sandbox.session;
+            session.start(launch(1, script), hung()).unwrap();
+            let Notice::Op(first) = session.next(by()).unwrap() else {
+                panic!("expected the first op")
+            };
             let held = [Put::Dir(relative("held"), dir_mode())];
             sandbox
-                .session()
-                .put(&absolute("/pumpkin/in"), held, hung())
+                .session
+                .put(&absolute("/pumpkin/in"), Root::Kept, held, hung())
                 .unwrap();
-            sh(&mut sandbox, 2, "until [ -e ready ]; do sleep 0.01; done");
+            let probe = launch(2, "until [ -e ready ]; do sleep 0.01; done");
+            assert_eq!(
+                sandbox.session.probe(probe, by()).unwrap(),
+                ExitStatus::Code(0)
+            );
             // No op can arrive while the first is in flight.
-            let mut arrived = vec![reply(sandbox.session(), first, &[])];
-            let (status, rest) = serve(&mut sandbox, callers, &[]);
+            let mut arrived = vec![reply(&mut sandbox.session, first, &[])];
+            let (status, rest) = serve(&mut sandbox, &[]);
             arrived.extend(rest);
             // The callers of status 2 and 3 may take their turns in either order.
             arrived.sort();
@@ -1176,11 +1236,11 @@ fn model_endpoint() {
                 // refusal reaches the client before the connection closes.
                 pad = (16 << 10) - "GET / HTTP/1.1\r\nx: ".len(),
             );
-            let session = sandbox.session();
-            let process = session.start(launch(1, &script), hung()).unwrap();
+            let session = &mut sandbox.session;
+            session.start(launch(1, &script), hung()).unwrap();
             let mut asked = hold_flight(&mut sandbox);
             asked.push(respond_late(&mut sandbox));
-            let (status, rest) = serve_models(&mut sandbox, process);
+            let (status, rest) = serve(&mut sandbox, &[]);
             asked.extend(rest);
             let mut lines = vec![format!("{status:?}")];
             lines.extend(log(fixture, &mut sandbox));
@@ -1220,12 +1280,18 @@ fn model_endpoint() {
 }
 
 fn hold_flight(sandbox: &mut Started) -> Vec<String> {
-    let held: Vec<IncomingModelRequest> = (0..MAX_MODEL_REQUESTS_IN_FLIGHT)
-        .map(|_| next_model_request(&sandbox.arrivals))
+    let held: Vec<_> = (0..MAX_MODEL_REQUESTS_IN_FLIGHT)
+        .map(|_| sandbox.session.next(by()).unwrap())
         .collect();
     let refused = "until grep -qs ' 503 ' flight-*; do sleep 0.01; done";
-    assert_eq!(sh(sandbox, 2, refused), ExitStatus::Code(0));
-    let mut asked: Vec<String> = held.into_iter().map(respond).collect();
+    assert_eq!(
+        sandbox.session.probe(launch(2, refused), by()).unwrap(),
+        ExitStatus::Code(0)
+    );
+    let mut asked: Vec<String> = held
+        .into_iter()
+        .map(|notice| respond(&mut sandbox.session, notice))
+        .collect();
     asked.dedup();
     asked.iter().map(|line| format!("{line}, held")).collect()
 }
@@ -1233,93 +1299,93 @@ fn hold_flight(sandbox: &mut Started) -> Vec<String> {
 fn respond_late(sandbox: &mut Started) -> String {
     // `sandboxd` has read the request, and reads no further, so the byte the client sends once
     // told to waits unread in `sandboxd`'s queue, where the command finds it.
-    let incoming = next_model_request(&sandbox.arrivals);
+    let incoming = sandbox.session.next(by()).unwrap();
     let late = [Put::Dir(relative("late"), dir_mode())];
     sandbox
-        .session()
-        .put(&absolute("/pumpkin/in"), late, hung())
+        .session
+        .put(&absolute("/pumpkin/in"), Root::Kept, late, hung())
         .unwrap();
     let unread = format!(
         "until awk '$2 ~ /:{MODEL_PORT:04X}$/ && $4 != \"0A\" && $5 !~ /:0+$/ {{ found = 1 }} \
          END {{ exit !found }}' /proc/net/tcp; do sleep 0.01; done"
     );
-    assert_eq!(sh(sandbox, 3, &unread), ExitStatus::Code(0));
-    respond(incoming)
+    assert_eq!(
+        sandbox.session.probe(launch(3, &unread), by()).unwrap(),
+        ExitStatus::Code(0)
+    );
+    respond(&mut sandbox.session, incoming)
 }
 
-fn next_model_request(arrivals: &Receiver<Arrival>) -> IncomingModelRequest {
-    match arrivals.recv_timeout(Duration::from_secs(30)) {
-        Ok(Arrival::ModelRequest(incoming)) => incoming,
-        arrived => panic!("a model request was to arrive within 30 s, not {arrived:?}"),
-    }
-}
-
-fn serve_models(sandbox: &mut Started, process: Process) -> (ExitStatus, Vec<String>) {
-    let deadline = Deadline::after(Duration::from_secs(30));
-    let mut asked = Vec::new();
-    loop {
-        let left = deadline.remaining();
-        match left.and_then(|left| sandbox.arrivals.recv_timeout(left).ok()) {
-            Some(Arrival::Exited {
-                process: exited,
-                status,
-            }) if exited == process => return (status, asked),
-            Some(Arrival::ModelRequest(incoming)) => asked.push(respond(incoming)),
-            Some(arrival) => {
-                panic!("a model request or the command's exit was to arrive, not {arrival:?}")
-            }
-            None => panic!("the clients ran on for 30 s, having asked {asked:?}"),
-        }
-    }
-}
-
-fn respond(incoming: IncomingModelRequest) -> String {
-    let request = &incoming.request;
-    let body = String::from_utf8_lossy(&request.body).into_owned();
-    let asked = format!(
+fn respond(client: &mut SandboxClient, notice: Notice) -> String {
+    let Notice::Model { number, request } = notice else {
+        panic!("expected a model request, got {notice:?}");
+    };
+    let body = String::from_utf8_lossy(&request.body);
+    let mut asked = format!(
         "owner: {} {} {:?} {body:?}",
         request.method, request.path, request.headers
     );
-    if request.path == "/headless" {
-        // A head too long for a frame, which ends the request without a response.
-        let headers = vec![("x-pad".to_owned(), "a".repeat(MAX_MESSAGE_BYTES))];
-        let refused = incoming
-            .respond(200, headers, (&Machine, hung()))
-            .unwrap_err();
-        return format!("{asked}: {:?}", refused.kind());
-    }
-    if request.path == "/late" {
-        // Far more than the client's buffers hold, yet within what the kernel queues to send on
-        // `sandboxd`'s socket, so that much of it is still queued there as `sandboxd` closes.
-        let mut response = incoming
-            .respond(200, Vec::new(), (&Machine, hung()))
-            .unwrap();
-        response.send("a".repeat(1 << 20).as_bytes()).unwrap();
-        response.end().unwrap();
-        return asked;
-    }
-    let (status, kind) = match (request.method.as_str(), request.path.as_str()) {
-        (_, "/empty") => (204, "text/event-stream"),
-        (_, "/interim") => (103, "text/event-stream"),
-        ("GET", _) => (404, "application/json"),
-        _ => (200, "text/event-stream"),
+    let by = hung();
+    let data = |client: &SandboxClient, bytes: &[u8]| {
+        let frame = client.channel.model_data(number, bytes).unwrap();
+        client.send(&frame, by).unwrap();
     };
-    let headers = [("content-type", kind), ("Content-Length", "1")];
-    let headers = (headers.iter())
-        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    let mut response = incoming
-        .respond(status, headers, (&Machine, hung()))
-        .unwrap();
-    response.send(b"data: 1\n\n").unwrap();
-    match body.as_str() {
-        "" => response.end().unwrap(),
-        "{}" => response.cut().unwrap(),
-        _ => {
-            response.send(b"data: 2\n\n").unwrap();
-            response.end().unwrap();
+    let cut = match request.path.as_str() {
+        "/headless" => {
+            let headers = vec![("x-pad".to_owned(), "a".repeat(MAX_MESSAGE_BYTES))];
+            let refused = client
+                .channel
+                .model_response(number, 200, headers)
+                .unwrap_err();
+            asked = format!("{asked}: {:?}", refused.kind());
+            true
         }
-    }
+        "/late" => {
+            let head = client
+                .channel
+                .model_response(number, 200, Vec::new())
+                .unwrap();
+            client.send(&head, by).unwrap();
+            data(client, &vec![b'a'; 1 << 20]);
+            false
+        }
+        "/interim" => {
+            // An interim head is invalid. Send it directly to exercise sandboxd's refusal.
+            let head = ToSandbox::ModelResponse {
+                request: number,
+                status: 103,
+                headers: vec![],
+            };
+            client
+                .send(&frame::encode(&head, &[]).unwrap(), by)
+                .unwrap();
+            true
+        }
+        path => {
+            let (status, kind) = match (request.method.as_str(), path) {
+                (_, "/empty") => (204, "text/event-stream"),
+                ("GET", _) => (404, "application/json"),
+                _ => (200, "text/event-stream"),
+            };
+            let headers = vec![
+                ("content-type".into(), kind.into()),
+                ("Content-Length".into(), "1".into()),
+            ];
+            let head = client
+                .channel
+                .model_response(number, status, headers)
+                .unwrap();
+            client.send(&head, by).unwrap();
+            data(client, b"data: 1\n\n");
+            if !body.is_empty() && body != "{}" {
+                data(client, b"data: 2\n\n");
+            }
+            body == "{}"
+        }
+    };
+    let end = client.channel.model_end(number, cut).unwrap();
+    client.send(&end, by).unwrap();
+    client.channel.model_end_sent(number).unwrap();
     asked
 }
 
@@ -1338,20 +1404,19 @@ fn payload() -> Vec<u8> {
         .collect()
 }
 
-fn reply(session: &mut Session<Machine>, arrival: Arrival, payload: &[u8]) -> String {
+fn reply(session: &mut SandboxClient, arrival: Complete, payload: &[u8]) -> String {
     let incoming = match arrival {
-        Arrival::Op(incoming) => incoming,
-        Arrival::Refused(refused) => {
+        Complete::Op(incoming) => incoming,
+        Complete::Refused(refused) => {
             let asked = format!(
                 "refused {:?}, over {} bytes",
                 refused.call(),
                 refused.payload_limit().bytes()
             );
-            session.refuse(refused, hung()).unwrap();
+            let frame = session.channel.refuse(refused).unwrap();
+            session.send(&frame, hung()).unwrap();
+            session.channel.reply_sent();
             return asked;
-        }
-        arrival @ (Arrival::ModelRequest(_) | Arrival::Exited { .. } | Arrival::Ended { .. }) => {
-            panic!("an op was to arrive, not {arrival:?}")
         }
     };
     let remaining = Remaining {
@@ -1379,15 +1444,18 @@ fn reply(session: &mut Session<Machine>, arrival: Arrival, payload: &[u8]) -> St
             payload,
         } => {
             let asked = format!("call {function} {arguments:?}: {}", intact(payload));
-            // `train` answers as a job function, and any other function as a now function, whose
-            // body returns the caller's arguments.
             let reply = if function.as_str() == "train" {
                 CallReply::Job(JobReply { job: 1, remaining })
             } else {
-                let returned = (arguments.iter())
-                    .map(|(name, text)| (name.as_str().to_owned(), text.as_str().into()))
-                    .collect();
-                CallReply::Now(NowReply {
+                let returned = if arguments
+                    .get(&Name::from_static("finalize"))
+                    .is_some_and(|value| value == "true")
+                {
+                    Receipt::Accepted
+                } else {
+                    Receipt::Stored
+                };
+                CallReply::Submission(SubmissionReply {
                     returned,
                     remaining_seconds: 60,
                 })
@@ -1397,7 +1465,10 @@ fn reply(session: &mut Session<Machine>, arrival: Arrival, payload: &[u8]) -> St
         &Op::Status { job } => (format!("status {job}"), status(job, remaining)),
         Op::Session { grant, op } => session_reply(grant, op),
     };
-    session.reply(incoming, answer, hung()).unwrap();
+    let answer = session.channel.reply(incoming, answer).unwrap();
+    assert!(answer.too_long.is_none());
+    session.send(&answer.frame, hung()).unwrap();
+    session.channel.reply_sent();
     asked
 }
 

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::{
     Prices, Scratch, Step, agent_answer, answered_log, asked, check, cut, invocation, lease_places,
-    lease_task, lock_driver, logged, older_finished, payload, ran, report, returned, started_work,
-    submission, whole_log, write_record, write_run,
+    lease_task, lock_driver, logged, payload, ran, report, returned, started_work, submission,
+    whole_log, write_record, write_run,
 };
 
 #[test]
@@ -46,7 +46,10 @@ fn waits() {
         "20261107-120200-2c9b0002",
         json!({ "state": "failed", "reason": "r" }),
     );
-    ended("20261107-120300-3d0c0003", older_finished());
+    ended(
+        "20261107-120300-3d0c0003",
+        json!({ "state": "finished", "verdict": { "kind": "graded" } }),
+    );
     // Made by another build.
     let made = scratch.0.join("runs/20261107-120200-2c9b0002/record.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&made).unwrap()).unwrap();
@@ -158,6 +161,56 @@ fn waits() {
             exit status: Some(1)
             pumpkin: the run is empty: name an id, a prefix of one, or a record's path"#]],
     );
+}
+
+#[test]
+fn pending_cleanup_keeps_the_result_and_fails_wait_until_reaped() {
+    let scratch = Scratch::new();
+    let id = "20261107-120000-1b8a6389";
+    let mut outcome = returned(7.0);
+    outcome["cleanup"] = json!("pending");
+    write_record(&scratch, id, true, Some(outcome.clone()));
+    let wait = |flags: &[&str]| {
+        scratch
+            .pumpkin(&["wait", "--runs", "runs", id])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let lost = wait(&[]);
+    assert_eq!(lost.status.code(), Some(1));
+    assert_eq!(lost.stdout, b"");
+    let said = String::from_utf8(lost.stderr).unwrap();
+    assert!(said.contains("score=7"), "{said}");
+    assert!(said.contains("cleanup is pending"), "{said}");
+    assert!(said.contains("pumpkin reap --runs"), "{said}");
+
+    let path = scratch.0.join("runs").join(id).join("outcome.json");
+    outcome["cleanup_error"] = json!("deleting the final sandbox failed");
+    let bytes = format!("{outcome:#}\n").into_bytes();
+    fs::write(&path, &bytes).unwrap();
+    let failed = wait(&["--outcome"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(failed.stdout, bytes);
+    let said = String::from_utf8(failed.stderr).unwrap();
+    assert!(said.contains("score=7"), "{said}");
+    assert!(said.contains("deleting the final sandbox failed"), "{said}");
+
+    let reaped = scratch
+        .pumpkin(&["reap", "--runs", "runs"])
+        .output()
+        .unwrap();
+    assert!(reaped.status.success(), "{reaped:?}");
+    let done = wait(&["--outcome"]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(done.stdout, fs::read(path).unwrap());
+    outcome.as_object_mut().unwrap().remove("cleanup");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&done.stdout).unwrap(),
+        outcome
+    );
+    let said = String::from_utf8(done.stderr).unwrap();
+    assert!(!said.contains("cleanup is pending"), "{said}");
 }
 
 #[test]
@@ -364,39 +417,53 @@ fn states() {
         ("unknown state", Some(r#"{"state":"paused"}"#)),
         ("not JSON", Some("{")),
     ];
-    let pids = ["no driver.pid", "free", "locked"];
-    let versions = [Some("v1"), Some("v9"), None];
-    let (mut commands, mut shown, mut held) = (Vec::new(), Vec::new(), Vec::new());
-    for (outcome, contents) in outcomes {
-        for pid in pids {
-            for version in versions {
-                // A live record of this version, locked with no outcome, is `wait`'s to follow,
-                // which `follows` covers; the matrix would block on it.
-                if pid == "locked" && contents.is_none() && version == Some("v1") {
-                    continue;
-                }
-                let id = format!("20261107-120000-{:08x}", shown.len());
-                let dir = scratch.0.join("runs").join(&id);
-                fs::create_dir_all(&dir).unwrap();
-                if let Some(version) = version {
-                    let version = format!("pumpkin.record/{version}");
-                    let version = json!({ "record_version": version, "args": ["task.star"] });
-                    fs::write(dir.join("record.json"), version.to_string()).unwrap();
-                }
-                if pid != "no driver.pid" {
-                    fs::write(dir.join("driver.pid"), "4242\n").unwrap();
-                }
-                if pid == "locked" {
-                    held.push(lock_driver(&dir));
-                }
-                if let Some(contents) = contents {
-                    fs::write(dir.join("outcome.json"), contents).unwrap();
-                }
-                let version = version.unwrap_or("no record.json");
-                let label = format!("<{outcome}, {pid}, {version}>");
-                commands.push(scratch.pumpkin(&["wait", &id, "--runs", "runs"]));
-                shown.push((id, label));
+    let mut commands = Vec::new();
+    let mut shown = Vec::new();
+    let mut held = Vec::new();
+    for (index, (outcome, contents)) in outcomes.iter().enumerate() {
+        for (case, pid) in ["no driver.pid", "free", "locked"].into_iter().enumerate() {
+            let id = format!("20261107-120000-{index:04x}{case:04x}");
+            let dir = scratch.0.join("runs").join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            if pid != "no driver.pid" {
+                fs::write(dir.join("driver.pid"), "4242\n").unwrap();
             }
+            if pid == "locked" {
+                held.push(lock_driver(&dir));
+            }
+            if let Some(contents) = contents {
+                fs::write(dir.join("outcome.json"), contents).unwrap();
+            }
+            let wait = || scratch.pumpkin(&["wait", &id, "--runs", "runs"]);
+            let refused = |why: &str| {
+                let output = wait().output().unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert_eq!(output.stdout, b"");
+                assert_eq!(
+                    String::from_utf8(output.stderr).unwrap(),
+                    format!("pumpkin: runs/{id}{why}\n")
+                );
+            };
+            refused(
+                " has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made",
+            );
+            let header = |version| {
+                json!({ "record_version": version, "pumpkin": super::this_build(), "args": ["task.star"] }).to_string()
+            };
+            super::write_journal(&dir, []);
+            for version in ["pumpkin.record/v1", "pumpkin.record/v9"] {
+                fs::write(dir.join("record.json"), header(version)).unwrap();
+                refused(&format!(
+                    r#"/record.json holds record_version "{version}": expected "pumpkin.record/v2", which this `pumpkin` reads"#
+                ));
+            }
+            // A live record with no outcome would block. `follows` covers it.
+            if pid == "locked" && contents.is_none() {
+                continue;
+            }
+            fs::write(dir.join("record.json"), header("pumpkin.record/v2")).unwrap();
+            commands.push(wait());
+            shown.push((id, format!("<{outcome}, {pid}>")));
         }
     }
     let shown: Vec<(&str, &str)> = (shown.iter())
@@ -408,230 +475,86 @@ fn states() {
         false,
         &shown,
         &expect![[r#"
-            $ pumpkin wait <no outcome, no driver.pid, v1> --runs runs
+            $ pumpkin wait <no outcome, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: <scratch>/runs/<no outcome, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <no outcome, no driver.pid, v9> --runs runs
+            pumpkin: <scratch>/runs/<no outcome, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <no outcome, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<no outcome, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <no outcome, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<no outcome, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <no outcome, free, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: run <no outcome, free, v1> is lost: its driver ended without writing outcome.json, so nothing says how it ended; its record is <scratch>/runs/<no outcome, free, v1>
+            pumpkin: run <no outcome, free> is lost: its driver ended without writing outcome.json, so nothing says how it ended; its record is <scratch>/runs/<no outcome, free>
             pumpkin: to run it again: pumpkin run task.star
-            pumpkin: to remove what it left: pumpkin cancel --runs <scratch>/runs <no outcome, free, v1>
+            pumpkin: to remove what it left: pumpkin cancel --runs <scratch>/runs <no outcome, free>
             pumpkin: to remove what every run that has ended left: pumpkin reap --runs <scratch>/runs
-            $ pumpkin wait <no outcome, free, v9> --runs runs
+            $ pumpkin wait <returned, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<no outcome, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <no outcome, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<no outcome, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <no outcome, locked, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<no outcome, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <no outcome, locked, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<no outcome, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <returned, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<returned, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <returned, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<returned, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <returned, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<returned, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <returned, free, v1> --runs runs
+            pumpkin: <scratch>/runs/<returned, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <returned, free> --runs runs
             exit status: Some(0)
-            pumpkin: run <returned, free, v1> finished with a result (score=7 metrics={"solved":3}); its record is <scratch>/runs/<returned, free, v1>
+            pumpkin: run <returned, free> finished with a result (score=7 metrics={"solved":3}); its record is <scratch>/runs/<returned, free>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <returned, free, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<returned, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <returned, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<returned, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <returned, locked, v1> --runs runs
+            $ pumpkin wait <returned, locked> --runs runs
             exit status: Some(0)
-            pumpkin: run <returned, locked, v1> finished with a result (score=7 metrics={"solved":3}); its record is <scratch>/runs/<returned, locked, v1>
+            pumpkin: run <returned, locked> finished with a result (score=7 metrics={"solved":3}); its record is <scratch>/runs/<returned, locked>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <returned, locked, v9> --runs runs
+            $ pumpkin wait <unsubmitted, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<returned, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <returned, locked, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<returned, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unsubmitted, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<unsubmitted, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <unsubmitted, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unsubmitted, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unsubmitted, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unsubmitted, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unsubmitted, free, v1> --runs runs
+            pumpkin: <scratch>/runs/<unsubmitted, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <unsubmitted, free> --runs runs
             exit status: Some(3)
-            pumpkin: run <unsubmitted, free, v1> finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/<unsubmitted, free, v1>/log.jsonl doesn't exist: expected a run's log; its record is <scratch>/runs/<unsubmitted, free, v1>
+            pumpkin: run <unsubmitted, free> finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/<unsubmitted, free>/log.jsonl doesn't exist: expected a run's log; its record is <scratch>/runs/<unsubmitted, free>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <unsubmitted, free, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unsubmitted, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unsubmitted, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unsubmitted, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unsubmitted, locked, v1> --runs runs
+            $ pumpkin wait <unsubmitted, locked> --runs runs
             exit status: Some(3)
-            pumpkin: run <unsubmitted, locked, v1> finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/<unsubmitted, locked, v1>/log.jsonl doesn't exist: expected a run's log; its record is <scratch>/runs/<unsubmitted, locked, v1>
+            pumpkin: run <unsubmitted, locked> finished without a result: the final call gave none (error: solver submitted nothing); its commands' logs can't be found: <scratch>/runs/<unsubmitted, locked>/log.jsonl doesn't exist: expected a run's log; its record is <scratch>/runs/<unsubmitted, locked>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <unsubmitted, locked, v9> --runs runs
+            $ pumpkin wait <failed, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unsubmitted, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unsubmitted, locked, no record.json> --runs runs
+            pumpkin: <scratch>/runs/<failed, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <failed, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unsubmitted, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <failed, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<failed, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <failed, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<failed, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <failed, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<failed, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <failed, free, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: run <failed, free, v1> failed: r; its record is <scratch>/runs/<failed, free, v1>
+            pumpkin: run <failed, free> failed: r; its record is <scratch>/runs/<failed, free>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <failed, free, v9> --runs runs
+            $ pumpkin wait <failed, locked> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<failed, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <failed, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<failed, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <failed, locked, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: run <failed, locked, v1> failed: r; its record is <scratch>/runs/<failed, locked, v1>
+            pumpkin: run <failed, locked> failed: r; its record is <scratch>/runs/<failed, locked>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <failed, locked, v9> --runs runs
+            $ pumpkin wait <interrupted, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<failed, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <failed, locked, no record.json> --runs runs
+            pumpkin: <scratch>/runs/<interrupted, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <interrupted, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<failed, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <interrupted, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<interrupted, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <interrupted, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<interrupted, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <interrupted, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<interrupted, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <interrupted, free, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: run <interrupted, free, v1> was interrupted by SIGHUP; its record is <scratch>/runs/<interrupted, free, v1>
+            pumpkin: run <interrupted, free> was interrupted by SIGHUP; its record is <scratch>/runs/<interrupted, free>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <interrupted, free, v9> --runs runs
+            $ pumpkin wait <interrupted, locked> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<interrupted, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <interrupted, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<interrupted, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <interrupted, locked, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: run <interrupted, locked, v1> was interrupted by SIGHUP; its record is <scratch>/runs/<interrupted, locked, v1>
+            pumpkin: run <interrupted, locked> was interrupted by SIGHUP; its record is <scratch>/runs/<interrupted, locked>
             pumpkin: to run it again: pumpkin run task.star
-            $ pumpkin wait <interrupted, locked, v9> --runs runs
+            $ pumpkin wait <unknown signal, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<interrupted, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <interrupted, locked, no record.json> --runs runs
+            pumpkin: <scratch>/runs/<unknown signal, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <unknown signal, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<interrupted, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown signal, no driver.pid, v1> --runs runs
+            pumpkin: <scratch>/runs/<unknown signal, free>/outcome.json doesn't read: unknown variant `SIGUSR1`, expected one of `SIGINT`, `SIGTERM`, `SIGHUP`
+            $ pumpkin wait <unknown signal, locked> --runs runs
             exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown signal, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <unknown signal, no driver.pid, v9> --runs runs
+            pumpkin: <scratch>/runs/<unknown signal, locked>/outcome.json doesn't read: unknown variant `SIGUSR1`, expected one of `SIGINT`, `SIGTERM`, `SIGHUP`
+            $ pumpkin wait <unknown state, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unknown signal, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown signal, no driver.pid, no record.json> --runs runs
+            pumpkin: <scratch>/runs/<unknown state, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <unknown state, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unknown signal, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown signal, free, v1> --runs runs
+            pumpkin: <scratch>/runs/<unknown state, free>/outcome.json doesn't read: unknown variant `paused`, expected one of `finished`, `failed`, `interrupted`
+            $ pumpkin wait <unknown state, locked> --runs runs
             exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown signal, free, v1>/outcome.json doesn't read: unknown variant `SIGUSR1`, expected one of `SIGINT`, `SIGTERM`, `SIGHUP`
-            $ pumpkin wait <unknown signal, free, v9> --runs runs
+            pumpkin: <scratch>/runs/<unknown state, locked>/outcome.json doesn't read: unknown variant `paused`, expected one of `finished`, `failed`, `interrupted`
+            $ pumpkin wait <not JSON, no driver.pid> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unknown signal, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown signal, free, no record.json> --runs runs
+            pumpkin: <scratch>/runs/<not JSON, no driver.pid>/driver.pid isn't there: expected the record of a run to have it
+            $ pumpkin wait <not JSON, free> --runs runs
             exit status: Some(1)
-            pumpkin: runs/<unknown signal, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown signal, locked, v1> --runs runs
+            pumpkin: <scratch>/runs/<not JSON, free>/outcome.json: EOF while parsing an object at line 1 column 1
+            $ pumpkin wait <not JSON, locked> --runs runs
             exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown signal, locked, v1>/outcome.json doesn't read: unknown variant `SIGUSR1`, expected one of `SIGINT`, `SIGTERM`, `SIGHUP`
-            $ pumpkin wait <unknown signal, locked, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown signal, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown signal, locked, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown signal, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown state, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown state, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <unknown state, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown state, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown state, free, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown state, free, v1>/outcome.json doesn't read: unknown variant `paused`, expected one of `finished`, `failed`, `interrupted`
-            $ pumpkin wait <unknown state, free, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown state, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <unknown state, locked, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<unknown state, locked, v1>/outcome.json doesn't read: unknown variant `paused`, expected one of `finished`, `failed`, `interrupted`
-            $ pumpkin wait <unknown state, locked, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <unknown state, locked, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<unknown state, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <not JSON, no driver.pid, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<not JSON, no driver.pid, v1>/driver.pid isn't there: expected the record of a run to have it
-            $ pumpkin wait <not JSON, no driver.pid, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, no driver.pid, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <not JSON, no driver.pid, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, no driver.pid, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <not JSON, free, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<not JSON, free, v1>/outcome.json: EOF while parsing an object at line 1 column 1
-            $ pumpkin wait <not JSON, free, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, free, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <not JSON, free, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, free, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made
-            $ pumpkin wait <not JSON, locked, v1> --runs runs
-            exit status: Some(1)
-            pumpkin: <scratch>/runs/<not JSON, locked, v1>/outcome.json: EOF while parsing an object at line 1 column 1
-            $ pumpkin wait <not JSON, locked, v9> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, locked, v9>/record.json holds record_version "pumpkin.record/v9": expected "pumpkin.record/v1", which this `pumpkin` reads
-            $ pumpkin wait <not JSON, locked, no record.json> --runs runs
-            exit status: Some(1)
-            pumpkin: runs/<not JSON, locked, no record.json> has no record.json, so it is no run's record: expected the directory of one that `pumpkin run` made"#]],
+            pumpkin: <scratch>/runs/<not JSON, locked>/outcome.json: EOF while parsing an object at line 1 column 1"#]],
     );
 }
 
@@ -1306,91 +1229,4 @@ fn summarizes_an_interrupted_run() {
             pumpkin: run 20261113-123335-5ea1ea5f was interrupted by SIGTERM; its record is <scratch>/runs/20261113-123335-5ea1ea5f
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],
     );
-}
-
-// `whole_log()` as builds before `call_torn_down` wrote it, which `pumpkin wait` reads as before.
-#[test]
-fn summarizes_a_record_in_the_old_order() {
-    let scratch = Scratch::new();
-    let id = "20261110-100000-0000000a";
-    let log = in_the_old_order(&whole_log());
-    let priced = lease_places(Prices::Both);
-    write_run(
-        &scratch,
-        id,
-        asked(id, 30),
-        &log,
-        Some(returned(49.36)),
-        &priced,
-    );
-    let step = Step::Ran(waited(&scratch, id));
-    check(
-        &scratch,
-        [step],
-        false,
-        &[],
-        &expect![[r#"
-            $ pumpkin wait --runs runs 20261110-100000-0000000a
-            exit status: Some(0)
-            pumpkin: run 20261110-100000-0000000a started 30s after it was asked for, and ran 18m20s:
-                   0:00 solver on aws/judge, started at 0:05, exited 0 at 16:40; its work ended at 16:40
-                          model: 3 requests, all answered 200; tokens 3000 in (2600 cached, 150 written to the cache), 300 out (40 reasoning), as 2 responses reported them; $0.66 at the models' prices, but for 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                   0:40 train job 0 of agent 0 on modal/a100_80 with unknown GPUs, started after 6s, ran 54s: score=49.53
-                   0:50   box lease 0 of job 0 on aws/box, 52s: charged 45s, 5s of it busy, 2 commands, the last `sh -c set -e\nprint 7` exited 0; closed as its call ended
-                   2:00 gpu lease 1 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, 25s: charged 14s, 2s of it busy, 1 command, the last `nvidia-smi` exited 0; closed by its holder
-                   2:00 cpu lease 2 of agent 0 on aws/judge, 14m45s: charged 14m10s, 30s of it busy, 1 command, the last `sleep 60` timed out; closed as the work phase ended
-                   3:20 train job 1 of agent 0 on modal/a100_80, never started, ended after 1m: failed: the job's sandbox didn't start: Modal refused the helper's `create`: ResourceExhaustedError: Insufficient capacity to create sandbox: fix what Modal reports
-                   5:00 train job 2 of agent 0 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 10s, ran 20s: failed: the call was stopped (stopped)
-                   6:40 train job 3 of agent 0 on modal/a100_80 with unknown GPUs, started after 5s, ran 10s: a result (timed out)
-                   8:20 gpu lease 3 of agent 0 on modal/a100_80 with NVIDIA A100 80GB PCIe (its role needs NVIDIA A100-SXM4-80GB), 1m10s: charged 1m, 1s of it busy, 1 command, the last `true` exited 0; expired
-                  16:46 final call job 4 on modal/a100_80 with NVIDIA A100-SXM4-80GB, started after 4s, ran 1m30s: score=49.36 metrics={"solved":3}
-                          model: 1 request, all answered 200; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 500 in, 50 out; model-b's tokens lack a price
-                model: 4 requests, all answered 200; 1 failed upstream: rate_limit_exceeded; dropped request headers: x-stainless-lang, x-title; tokens 3500 in (2600 cached, 150 written to the cache), 350 out (40 reasoning), as 3 responses reported them; $0.66 at the models' prices, but for model-b's tokens, which lack a price, and 1 response's unreported tokens; of 3 good answers, by the median, 1.38s to the first token (of 2) and 5.00s to the end
-                sandboxes: 1 on aws/box, 52s in all, leases charged 45s, 5s of it busy, 1 created, all deleted; 2 on aws/judge, 31m27s in all, leases charged 14m10s, 30s of it busy, $0.19 at $0.3672 an hour, 2 created, all deleted; 7 on modal/a100_80, 5m54s in all, leases charged 1m14s, 3s of it busy, $0.25 at $2.5 an hour, 6 created, all deleted
-                cost: $1.10, $0.66 of it for tokens and $0.44 for sandboxes, and more without a price, and for 1 response's unreported tokens
-            pumpkin: run 20261110-100000-0000000a finished with a result (score=49.36 metrics={"solved":3}); its record is <scratch>/runs/20261110-100000-0000000a
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star"#]],
-    );
-}
-
-/// `whole`, a log, as builds before `call_torn_down` wrote it: each call's `sandbox_deleted` comes
-/// just before its end, at its end's time, and the end carries its teardown's actions too.
-fn in_the_old_order(whole: &[Value]) -> Vec<Value> {
-    let job = |record: &Value, kind: &str| {
-        (record["event"]["kind"] == kind).then(|| record["event"]["job"].clone())
-    };
-    let mut log: Vec<Value> = Vec::new();
-    for record in whole {
-        if job(record, "call_torn_down").is_some() {
-            let actions = record["actions"].as_array().unwrap().clone();
-            let end = log.iter_mut().rev().find(|end| {
-                job(end, "call_returned").or_else(|| job(end, "call_failed"))
-                    == job(record, "call_torn_down")
-            });
-            end.unwrap()["actions"]
-                .as_array_mut()
-                .unwrap()
-                .extend(actions);
-            continue;
-        }
-        let sandbox = record["event"]["sandbox"].as_str().unwrap_or_default();
-        if record["event"]["kind"] == "sandbox_deleted" && sandbox.starts_with("job-") {
-            continue;
-        }
-        let ended = job(record, "call_returned").or_else(|| job(record, "call_failed"));
-        let deleted = ended.and_then(|ended| {
-            let sandbox = format!("job-{ended}");
-            whole.iter().find(|deleted| {
-                deleted["event"]["kind"] == "sandbox_deleted"
-                    && deleted["event"]["sandbox"] == sandbox
-            })
-        });
-        if let Some(deleted) = deleted {
-            let mut deleted = deleted.clone();
-            deleted["at_ns"] = record["at_ns"].clone();
-            log.push(deleted);
-        }
-        log.push(record.clone());
-    }
-    log
 }

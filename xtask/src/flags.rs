@@ -11,6 +11,15 @@ xflags::xflags! {
         }
         /// Run the checks every PR must pass.
         cmd ci {}
+        /// Cross-check the portable libraries and the driver simulator.
+        cmd portability {
+            /// Check only the libraries, excluding the simulator.
+            optional --core
+            /// Compare release simulator output for seeds 0 through 1023 on x86_64 and i686 Linux.
+            optional --replay
+            /// Override the Windows (x86_64, i686) and macOS (aarch64) targets. Repeat as needed.
+            repeated --target triple: String
+        }
         /// Check a Markdown draft for links to code at a revision that moves, and retired words.
         cmd prose {
             required file: PathBuf

@@ -137,25 +137,27 @@ pub(crate) fn sweep(
     for id in Record::names(runs)? {
         let dir = runs.join(&id);
         let mut swept = || -> Result<Option<Reaping>, String> {
-            let path = dir.join("record.json");
-            if !path.try_exists().context(path.display())? {
-                return Ok(None);
-            }
-            if reaper != Reaper::Command {
-                let other = |build| {
-                    let other = Reaping::Other {
-                        id: id.clone(),
-                        build,
-                    };
-                    Ok((reaper == Reaper::Controller).then_some(other))
-                };
-                match runtime::writer(&dir)? {
-                    Writer::This => {}
-                    Writer::Other(build) => return other(Some(build)),
-                    Writer::Older => return other(None),
+            let record = match reaper {
+                Reaper::Boot => match Record::open_supported(&dir)? {
+                    Some(record) if record.other_build().is_none() => record,
+                    _ => return Ok(None),
+                },
+                Reaper::Command | Reaper::Controller => {
+                    let path = dir.join("record.json");
+                    if !path.try_exists().context(path.display())? {
+                        return Ok(None);
+                    }
+                    if reaper == Reaper::Controller
+                        && let Writer::Other(build) = runtime::writer(&dir)?
+                    {
+                        return Ok(Some(Reaping::Other {
+                            id: id.clone(),
+                            build,
+                        }));
+                    }
+                    Record::open(&dir)?
                 }
-            }
-            let record = Record::open(&dir)?;
+            };
             if record.driver()?.is_some() || reaper == Reaper::Boot && record.ended_clean()? {
                 return Ok(None);
             }
@@ -182,7 +184,7 @@ pub(crate) fn sweep(
 pub(crate) enum Reaping {
     Reaped(RunReaped),
     Unreaped { id: String, message: String },
-    Other { id: String, build: Option<String> },
+    Other { id: String, build: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -305,11 +307,7 @@ impl ReapedRuns {
                 self.unreaped.push(id);
             }
             Reaping::Other { id, build } => {
-                let writer = build.map_or_else(
-                    || "an older pumpkin".to_owned(),
-                    |build| format!("pumpkin {build}"),
-                );
-                self.others.entry(writer).or_default().push(id);
+                self.others.entry(build).or_default().push(id);
             }
         }
         Ok(())
@@ -323,7 +321,7 @@ impl ReapedRuns {
         } = self;
         for (writer, ids) in others {
             say(format_args!(
-                "to reap runs made by {writer}, use that build: {}",
+                "to reap runs made by pumpkin {writer}, use that build: {}",
                 ids.join(", ")
             ));
         }
@@ -367,7 +365,62 @@ struct Reaching {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Reachable {
     Containerd(PathBuf, String),
-    Configured(PathBuf, Name),
+    Configured(PathBuf, Name, Report),
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "runtime", rename_all = "lowercase")]
+enum Report {
+    Containerd {
+        socket: PathBuf,
+        namespace: String,
+    },
+    Ec2 {
+        account: String,
+        region: String,
+        timer: Timer,
+    },
+    Modal {
+        workspace: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+struct Timer {
+    group: String,
+}
+
+impl Report {
+    fn connect(
+        self,
+        provider: &config::RemoteKind,
+        modal_config: Option<&Path>,
+    ) -> Result<Box<dyn Sweep>, String> {
+        match (self, provider) {
+            (
+                Self::Ec2 {
+                    account,
+                    region,
+                    timer,
+                },
+                config::RemoteKind::Ec2 { settings, .. },
+            ) => {
+                let reached = Ec2::reach(settings, &account, &region, &timer.group)?;
+                Ok(Box::new(reached))
+            }
+            (Self::Modal { workspace }, config::RemoteKind::Modal { settings, .. }) => {
+                let script = modal_helper()?;
+                let dir = Workspace::find()?.modal();
+                let reached = Modal::reach(settings, modal_config, &script, &dir, &workspace)?;
+                Ok(Box::new(reached))
+            }
+            _ => Err(
+                "the configuration names a different kind of provider: restore the original \
+                      provider table"
+                    .into(),
+            ),
+        }
+    }
 }
 
 impl Reaching {
@@ -379,19 +432,14 @@ impl Reaching {
         }
     }
 
-    fn reach_containerd(&mut self, report: &serde_json::Value) -> Option<Reachable> {
-        if report["runtime"].as_str() != Some("containerd") {
-            return None;
-        }
-        let socket = PathBuf::from(report["socket"].as_str()?);
-        let namespace = report["namespace"].as_str()?;
-        let reachable = Reachable::Containerd(socket.clone(), namespace.to_owned());
+    fn reach_containerd(&mut self, socket: &Path, namespace: &str) -> Reachable {
+        let reachable = Reachable::Containerd(socket.to_owned(), namespace.to_owned());
         if !self.reached.contains_key(&reachable) {
             let reached =
-                Containerd::reach(&socket, namespace).map(|reached| Box::new(reached) as _);
+                Containerd::reach(socket, namespace).map(|reached| Box::new(reached) as _);
             self.reached.insert(reachable.clone(), reached);
         }
-        Some(reachable)
+        reachable
     }
 
     // Connects via containerd report when present, else via the run's `--config`; outer Err
@@ -402,14 +450,21 @@ impl Reaching {
         name: &Name,
         report: &serde_json::Value,
     ) -> Result<Result<Reachable, String>, String> {
-        if let Some(reachable) = self.reach_containerd(report) {
-            return Ok(Ok(reachable));
-        }
+        let report = match Report::deserialize(report)
+            .context("provider.json does not identify the run's provider")
+        {
+            Ok(Report::Containerd { socket, namespace }) => {
+                return Ok(Ok(self.reach_containerd(&socket, &namespace)));
+            }
+            Ok(remote) => remote,
+            Err(why) => return Ok(Err(why)),
+        };
         let path = match run_config(record) {
             Ok(path) => path,
             Err(error) => return Ok(Err(error)),
         };
-        let reachable = Reachable::Configured(path.clone(), name.clone());
+        // Two runs with the same config path and provider name can require different accounts.
+        let reachable = Reachable::Configured(path.clone(), name.clone(), report.clone());
         if self.reached.contains_key(&reachable) {
             return Ok(Ok(reachable));
         }
@@ -450,15 +505,7 @@ impl Reaching {
             config::Execution::Local { .. } => return Ok(Err(missing())),
             config::Execution::Remote { providers, .. } => match providers.get(name) {
                 None => return Ok(Err(missing())),
-                Some(config::RemoteKind::Ec2 { settings, .. }) => {
-                    Ec2::reach(settings).map(|reached| Box::new(reached) as _)
-                }
-                Some(config::RemoteKind::Modal { settings, .. }) => (modal_helper())
-                    .and_then(|helper| {
-                        let config = self.modal_config.as_deref();
-                        Modal::reach(settings, config, &helper, &Workspace::find()?.modal())
-                    })
-                    .map(|reached| Box::new(reached) as _),
+                Some(provider) => report.connect(provider, self.modal_config.as_deref()),
             },
         };
         self.reached.insert(reachable.clone(), reached);

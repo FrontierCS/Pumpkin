@@ -6,7 +6,6 @@ import { talkMark } from "./failure.js";
 
 /**
  * @typedef {import("./run.js").Run} Run
- * @typedef {import("./run.js").Lane} Lane
  * @typedef {import("./run.js").Role} Role
  * @typedef {import("./run.js").Edge} Edge
  * @typedef {import("./run.js").Lit} Lit
@@ -21,15 +20,6 @@ const PLACE_CHAR_PX = 7.3;
 // The fewest characters that the line of a box naming its sandboxes' containers may take. The line
 // otherwise keeps to the width that the box's name and place need, and its card names them all.
 const CONTAINERS_MIN_CHARS = 36;
-
-/** @param {Lane} lane @param {Run} data */
-export function laneRole(lane, data) {
-  if (lane.kind === "agent" && !lane.role) {
-    const agent = data.talk && data.talk.roles.find((role) => role.kind === "agent");
-    return agent ? agent.name : null;
-  }
-  return lane.role ?? null;
-}
 
 // A sandbox's containers as few words, each with how many it stands for: `main`, then its
 // `companions`. Companions whose names differ only in their digits make one group, its digits `*`
@@ -76,8 +66,7 @@ function containersLine(companions, chars) {
 /** @param {HTMLElement} node @param {Run} data @param {Lit | null} lit @param {string | null} picked @param {Failure | null | undefined} failed @param {(name: string | null) => void} pick */
 export function drawTalk(node, data, lit, picked, failed, pick) {
   if (!data.talk) return fill(node, h("p", { class: "empty" }, "The record has no roles yet."));
-  const { roles, edges } = data.talk;
-  const grants = data.talk.grants || [];
+  const { roles, grants, edges } = data.talk;
   /** @type {Record<string, number>} */
   const order = { agent: 0, target: 1, runner: 2 };
   const shown = roles.map((role, index) => ({ ...role, index }));
@@ -148,7 +137,7 @@ export function drawTalk(node, data, lit, picked, failed, pick) {
   /** @type {Map<string, string[]>} */
   const met = new Map();
   for (const lane of data.lanes || []) {
-    const role = laneRole(lane, data);
+    const role = lane.role;
     if (!role || lane.service) continue;
     had.set(role, (had.get(role) ?? 0) + 1);
     if (lane.sandbox.started !== null && lane.sandbox.gone === null) running.set(role, (running.get(role) ?? 0) + 1);

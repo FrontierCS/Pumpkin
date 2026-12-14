@@ -1,107 +1,97 @@
-//! A body waits in its own job inbox for the numbered work its session grant admitted. The
-//! driver's thread registers the waiter before starting that work, and wakes it after recording
-//! the event that finished it. A sandbox sharing the job can have a gateway op outstanding too.
+//! A runner operation resumes its holder only after the owner records the
+//! numbered command, transfer or change of lease state that completed it.
 
-use decision::{Caller, Core, Event, JobId, LeaseId};
+use std::collections::BTreeMap;
+
+use decision::{Core, Event, JobId, LeaseId};
 use schema::sandbox::op::{Last, LeaseState, LeaseStatusReply, OpReply};
 
-use crate::child::Message;
-use crate::{Host, Runtime, relay};
-
 #[derive(Clone, Copy)]
-pub(super) enum Waiting {
+pub(super) enum Operation {
     Open,
-    Work,
+    Run,
+    Copy,
     Close,
 }
 
 pub(super) struct Waiter {
     job: JobId,
-    waiting: Waiting,
+    operation: Operation,
     number: Option<u64>,
 }
 
-impl<H: Host> Runtime<'_, H> {
-    pub(super) fn watch(
-        &mut self,
-        core: &Core<'_>,
-        job: JobId,
-        waiting: Waiting,
-        reply: OpReply,
-    ) -> Result<(), String> {
-        let id = match reply {
-            OpReply::Refused { message, .. } => {
-                self.answer_body(job, Err(message));
-                return Ok(());
-            }
-            OpReply::Lease(accepted) => LeaseId(accepted.lease),
-            OpReply::Ops(_) | OpReply::Call(_) | OpReply::Status(_) | OpReply::LeaseStatus(_) => {
-                return Err(
-                    "the core replied to a body session operation with another kind of reply"
-                        .to_owned(),
-                );
-            }
-        };
-        let status = core
-            .held_lease(Caller::Job(job), id)
-            .ok_or_else(|| format!("the accepted lease {} has no such holder", id.0))?;
-        let number = match &status.last {
-            Some(Last::Command(last)) => Some(last.command),
-            Some(Last::Transfer(last)) => Some(last.transfer),
-            None => None,
-        };
-        let waiter = Waiter {
-            job,
-            waiting,
-            number,
-        };
-        if let Some(result) = waiter.completed(status) {
-            self.answer_body(job, result);
-        } else {
-            self.waiting.insert(id, waiter);
+pub(super) type Receipt = (JobId, Result<LeaseStatusReply, String>);
+
+pub(super) fn watch(
+    waiters: &mut BTreeMap<LeaseId, Waiter>,
+    core: &mut Core<'_>,
+    job: JobId,
+    operation: Operation,
+    reply: OpReply,
+) -> Result<Option<Result<LeaseStatusReply, String>>, String> {
+    let id = match reply {
+        OpReply::Refused { message, .. } => {
+            return Ok(Some(Err(message)));
         }
-        Ok(())
+        OpReply::Lease(accepted) => LeaseId(accepted.lease),
+        OpReply::Ops(_) | OpReply::Call(_) | OpReply::Status(_) | OpReply::LeaseStatus(_) => {
+            return Err(
+                "the core replied to a body session operation with another kind of reply"
+                    .to_owned(),
+            );
+        }
+    };
+    let status = core
+        .take_receipt(job, id)
+        .ok_or_else(|| format!("the accepted lease {} has no such holder", id.0))?;
+    let number = match &status.last {
+        Some(Last::Command(last)) => Some(last.command),
+        Some(Last::Transfer(last)) => Some(last.transfer),
+        None => None,
+    };
+    let waiter = Waiter {
+        job,
+        operation,
+        number,
+    };
+    if let Some(result) = waiter.completed(status) {
+        return Ok(Some(result));
     }
+    waiters.insert(id, waiter);
+    Ok(None)
+}
 
-    pub(super) fn receipt(
-        &mut self,
-        core: &Core<'_>,
-        event: &Event,
-    ) -> Option<(JobId, Result<LeaseStatusReply, String>)> {
-        let lease = match event {
-            Event::LeaseReady { lease }
-            | Event::LeaseEnded { lease }
-            | Event::LeaseFailed { lease, .. }
-            | Event::CommandEnded { lease, .. }
-            | Event::TransferEnded { lease, .. } => *lease,
-            _ => return None,
-        };
-        let waiter = self.waiting.get(&lease)?;
-        let job = waiter.job;
-        let result = match event {
-            Event::LeaseFailed { reason, .. } => Some(Err(reason.clone())),
-            _ => core
-                .held_lease(Caller::Job(job), lease)
-                .and_then(|status| waiter.completed(status)),
-        };
-        let receipt = result?;
-        self.waiting.remove(&lease);
-        Some((job, receipt))
-    }
-
-    pub(super) fn answer_body(&mut self, job: JobId, result: Result<LeaseStatusReply, String>) {
-        let _ = self
-            .call(job)
-            .orders
-            .send(Message::Order(relay::Order::Body(result)));
-    }
+pub(super) fn receipt(
+    waiters: &mut BTreeMap<LeaseId, Waiter>,
+    core: &mut Core<'_>,
+    event: &Event,
+) -> Option<Receipt> {
+    let lease = match event {
+        Event::LeaseReady { lease }
+        | Event::LeaseEnded { lease }
+        | Event::LeaseFailed { lease, .. }
+        | Event::CommandEnded { lease, .. }
+        | Event::TransferEnded { lease, .. } => *lease,
+        _ => return None,
+    };
+    let waiter = waiters.get(&lease)?;
+    let job = waiter.job;
+    let result = match event {
+        Event::LeaseFailed { reason, .. } => Some(Err(reason.clone())),
+        _ => core
+            .take_receipt(job, lease)
+            .and_then(|status| waiter.completed(status)),
+    };
+    let receipt = result?;
+    waiters.remove(&lease);
+    Some((job, receipt))
 }
 
 impl Waiter {
     fn completed(&self, status: LeaseStatusReply) -> Option<Result<LeaseStatusReply, String>> {
-        let ready = match self.waiting {
-            Waiting::Open => status.state == LeaseState::Ready,
-            Waiting::Work => {
+        let ready = match self.operation {
+            Operation::Open => status.state == LeaseState::Ready,
+            Operation::Run | Operation::Copy => {
                 status.state == LeaseState::Ready
                     && match &status.last {
                         Some(Last::Command(last)) => {
@@ -113,7 +103,7 @@ impl Waiter {
                         None => false,
                     }
             }
-            Waiting::Close => status.state == LeaseState::Closed,
+            Operation::Close => status.state == LeaseState::Closed,
         };
         if ready {
             Some(Ok(status))

@@ -1,0 +1,761 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+use decision::{Action, Caller, Event, JobId, OpId, Outcome, PayloadRef};
+use schema::ir::{ArgumentValue, Container, Name};
+use schema::workflow::{AgentId, ContainerId, JobFunctionId};
+use worker::Context;
+
+use super::{
+    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
+    Shutdown, Slot, Stage, Stopped, Target, Unanswered, Which, Work,
+};
+use crate::log::{Encoder, Failure, Storage};
+use crate::scoped;
+
+struct Effects {
+    actions: Vec<Action>,
+    receipt: Option<Receipt>,
+}
+
+enum Receipt {
+    Lease(scoped::Receipt),
+    Job(AgentId, JobId),
+}
+
+struct Decision {
+    at: Duration,
+    event: Event,
+    effects: Effects,
+}
+
+impl<'w, D: Destination> Owner<'w, D> {
+    pub(super) fn drive(
+        &mut self,
+        io: &mut dyn Io,
+        log: &mut impl Journal,
+        actions: Vec<Action>,
+    ) -> Result<(), Stopped> {
+        let mut pending = Some(Effects {
+            actions,
+            receipt: None,
+        });
+        let mut appending = false;
+        let mut refused = Vec::new();
+        let mut ends = Vec::new();
+        let mut batch = Vec::new();
+        let mut due = Vec::new();
+        loop {
+            let now = io.now();
+            if now < self.hard_end {
+                self.advance_models(io, now, &mut due)?;
+            } else {
+                self.abandon_models(io, None, route::Cut::Deadline)?;
+            }
+            if !appending {
+                if let Some(effects) = pending.take() {
+                    self.deliver(io, log, effects)?;
+                }
+                if self.drained() {
+                    return Ok(());
+                }
+                let record = self.step(io)?;
+                if record.is_some() || !self.entries.is_empty() || !self.refusals.is_empty() {
+                    appending = self.record(io, log, record.as_ref())?;
+                    pending = record.map(|decision| decision.effects);
+                    refused = std::mem::take(&mut self.refusals);
+                    ends = std::mem::take(&mut self.routing.ended);
+                }
+            }
+            // A final return observed before the hard end still precedes its tick,
+            // even if recording the decision takes us past that deadline.
+            let now = io.now();
+            if now < self.hard_end {
+                self.expire(io, now)?;
+                self.resume_targets(io)?;
+                self.advance_transfers(io)?;
+                if let Some(job) = self.compute.pop_front() {
+                    self.compute_target(io, job, None)?;
+                }
+            }
+            let wait = self.wait_time(io.now(), appending, pending.is_some());
+            io.wait(wait, &mut batch)?;
+            for ready in batch.drain(..) {
+                match ready {
+                    Ready::Appended(result) => {
+                        assert!(appending);
+                        log.complete(result)?;
+                        appending = false;
+                        self.recorded_models(io, ends.drain(..))?;
+                        for (caller, op) in refused.drain(..) {
+                            self.answer(io, caller, |session| session.refuse(op).map(|()| None))?;
+                        }
+                    }
+                    other => self.ready(io, other)?,
+                }
+            }
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        io: &mut dyn Io,
+        log: &mut impl Journal,
+        effects: Effects,
+    ) -> Result<(), String> {
+        match effects.receipt {
+            Some(Receipt::Lease((job, result))) => {
+                self.compute_target(io, job, Some(Reply::Session(result)))?;
+            }
+            Some(Receipt::Job(agent, job)) => {
+                self.answer(io, Caller::Agent(agent), |session| {
+                    session.job_ended(job.0).map(|()| None)
+                })?;
+            }
+            None => {}
+        }
+        if let Some(outcome) = self.perform(io, effects.actions)? {
+            self.publish(io, log, outcome)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn shutdown(
+        &mut self,
+        io: &mut dyn Shutdown,
+        result: Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
+        let interrupted = matches!(result, Err(Stopped::Interrupted(_)));
+        let result =
+            crate::failed_also(result, self.abandon_models(io, None, route::Cut::Cancelled));
+        if interrupted {
+            return crate::failed_also(result, self.drain_work(io));
+        }
+        result
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        log: &mut Encoder<impl Storage>,
+        late: Option<Result<(), Failure>>,
+        logged: &mut Vec<crate::Entry>,
+    ) -> Result<(), String> {
+        self.discard_transfers();
+        self.entries.extend(
+            self.events
+                .drain(..)
+                .filter_map(|(_, incoming)| match incoming {
+                    Incoming::Log(entry) => Some(entry),
+                    Incoming::Decision(_) | Incoming::Model { .. } => None,
+                }),
+        );
+        logged.append(&mut self.entries);
+        if let Some(result) = late {
+            log.complete(result)
+        } else {
+            log.abort_batch();
+            Ok(())
+        }
+    }
+
+    fn drained(&self) -> bool {
+        self.published.is_some()
+            && self.slots.is_empty()
+            && self.events.is_empty()
+            && self.entries.is_empty()
+    }
+
+    fn publish(
+        &mut self,
+        io: &mut dyn Io,
+        log: &mut impl Journal,
+        mut outcome: Outcome,
+    ) -> Result<(), String> {
+        assert!(self.published.is_none());
+        assert!(self.judge.is_none());
+        assert!(self.leases.is_empty());
+        self.routing.failures.apply(&mut outcome)?;
+        log.publish(crate::record::publication(self.workflow(), &outcome)?)?;
+        self.published = Some(outcome);
+        for (&id, slot) in &mut self.slots {
+            if matches!(slot.stage, Stage::AwaitingPublication) {
+                io.close(id)
+                    .map_err(|error| format!("closing the judge connection: {error}"))?;
+                slot.stage = Stage::Deleting;
+                io.submit(Work::Delete { id })?;
+            }
+        }
+        Ok(())
+    }
+
+    // One native turn per pass, ordered by observation time. The next turn and
+    // delivery of these effects both wait for the journal to acknowledge this one.
+    fn step(&mut self, io: &mut dyn Io) -> Result<Option<Decision>, String> {
+        let (at, event) = loop {
+            match self.next(io.now()) {
+                Some((at, Incoming::Decision(event))) => break (at, event),
+                Some((_, Incoming::Log(entry))) => self.entries.push(entry),
+                Some((
+                    at,
+                    Incoming::Model {
+                        id,
+                        number,
+                        request,
+                    },
+                )) => {
+                    self.start_model(io, id, number, request, at)?;
+                    return Ok(None);
+                }
+                None => return Ok(None),
+            }
+        };
+        let locking = match &event {
+            Event::OpArrived {
+                caller: Caller::Agent(agent),
+                ..
+            } if !self.core.submission_locked(*agent) => Some(*agent),
+            _ => None,
+        };
+        let actions = self.core.handle(at, &event);
+        // Recompute lease shares once per decision, even if a socket takes many polls.
+        self.tick_due = self.core.tick_due();
+        if let Some(agent) = locking.filter(|agent| self.core.submission_locked(*agent)) {
+            self.routing.failures.lock(agent);
+        }
+        let receipt = match event {
+            Event::CallReturned { job, .. } | Event::CallFailed { job, .. } => self
+                .core
+                .completed_job_holder(job)
+                .map(|agent| Receipt::Job(agent, job)),
+            _ => scoped::receipt(&mut self.waiters, &mut self.core, &event).map(Receipt::Lease),
+        };
+        Ok(Some(Decision {
+            at,
+            event,
+            effects: Effects { actions, receipt },
+        }))
+    }
+
+    fn answer(
+        &mut self,
+        io: &mut dyn Io,
+        caller: Caller,
+        send: impl FnOnce(&mut Session) -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        let Some(&id) = (match caller {
+            Caller::Agent(agent) => self.agents.get(&agent),
+            Caller::Job(job) => self.jobs.get(&job),
+        }) else {
+            return Ok(());
+        };
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return Ok(());
+        };
+        let open = match (caller, &slot.stage) {
+            (
+                Caller::Agent(agent),
+                Stage::Agent
+                | Stage::Launching {
+                    retiring: false, ..
+                },
+            ) => io.now() < self.core.agent_due(agent),
+            (Caller::Job(job), Stage::Running(call)) => call.job == job && io.now() < slot.by,
+            _ => false,
+        };
+        if open {
+            match send(&mut slot.session) {
+                Ok(None) => {}
+                Ok(Some(note)) => self.entries.push(crate::Entry::Note(note)),
+                Err(why) => return self.disconnected(io, id, why),
+            }
+            slot.interest(io, id)?;
+        }
+        Ok(())
+    }
+
+    fn next(&mut self, now: Duration) -> Option<(Duration, Incoming)> {
+        let due = self.tick_due;
+        if self.published.is_none()
+            && now >= due
+            && self.events.front().is_none_or(|(at, _)| *at >= due)
+        {
+            return Some((due, Incoming::Decision(Event::Tick)));
+        }
+        self.events.pop_front()
+    }
+
+    fn wait_time(&self, now: Duration, appending: bool, pending: bool) -> Duration {
+        if appending && now >= self.hard_end {
+            return crate::LOOK;
+        }
+        if !self.compute.is_empty()
+            || (!appending
+                && (pending
+                    || !self.events.is_empty()
+                    || !self.entries.is_empty()
+                    || !self.refusals.is_empty()))
+        {
+            return Duration::ZERO;
+        }
+        if self.published.is_some() {
+            return crate::LOOK;
+        }
+        let until = if appending {
+            self.hard_end
+        } else {
+            self.tick_due
+        };
+        self.slots
+            .values()
+            .fold(
+                until.min(self.routing.due()).min(self.transfer_due()),
+                |end, slot| end.min(slot.by),
+            )
+            .saturating_sub(now)
+    }
+
+    fn record(
+        &mut self,
+        io: &mut dyn Io,
+        log: &mut impl Journal,
+        record: Option<&Decision>,
+    ) -> Result<bool, String> {
+        log.begin();
+        for entries in [io.entries(), &mut self.entries] {
+            for entry in entries.drain(..) {
+                log.entry(entry)?;
+            }
+        }
+        for (caller, refused) in &self.refusals {
+            log.refused(*caller, refused)?;
+        }
+        if let Some(Decision {
+            at,
+            event,
+            effects: Effects { actions, receipt },
+        }) = record
+        {
+            // A decision can survive even if the driver dies immediately after
+            // logging it. Its selected payload must be durable by then.
+            for action in actions {
+                if let Action::Reply {
+                    op,
+                    reply: schema::sandbox::op::OpReply::Call(_),
+                } = action
+                    && let Some(Asked::Channel(
+                        Caller::Agent(_),
+                        Unanswered::Call {
+                            payload, reference, ..
+                        },
+                    )) = self.asked.get(op)
+                {
+                    log.store(payload, reference)?;
+                }
+            }
+            log.event(*at, event, &self.results, actions, receipt.is_some())?;
+        }
+        let (line, durable) = log.batch();
+        if line.is_empty() {
+            return Ok(false);
+        }
+        // The deletion receipt follows the last decision, so it needs its own sync.
+        let durable = durable || self.published.is_some();
+        if let Err(error) = io.submit(Work::Append { line, durable }) {
+            log.complete(Err(crate::log::Failure::Append(io::Error::other(error))))?;
+        }
+        Ok(true)
+    }
+
+    fn perform(
+        &mut self,
+        io: &mut dyn Io,
+        actions: Vec<Action>,
+    ) -> Result<Option<Outcome>, String> {
+        for action in actions {
+            match action {
+                Action::Finish { outcome } => return self.results.finish(outcome).map(Some),
+                Action::Abandon => return Err("the run reached its hard end".into()),
+                _ if io.now() >= self.hard_end => {}
+                Action::StartAgents => self.start_work(io)?,
+                Action::Reply { op, reply } => {
+                    let asked = self.asked.remove(&op).ok_or("unknown op")?;
+                    let reply = self.results.resolve(op, &asked, reply)?;
+                    self.reply_op(io, op, asked, reply)?;
+                }
+                Action::StartCall {
+                    job,
+                    function,
+                    payload,
+                    arguments,
+                    timeout,
+                } => {
+                    let call = self.job(job, function, payload, arguments, timeout)?;
+                    self.start_call(io, call)?;
+                }
+                Action::StartFinalCall {
+                    job,
+                    selections,
+                    timeout,
+                } => {
+                    let judge = self.final_call(job, selections, timeout)?;
+                    self.verify_work(io, judge)?;
+                }
+                Action::StopCall { job } => {
+                    if let Some(&id) = self.jobs.get(&job) {
+                        self.stop(io, id, crate::body::Cut::Stopped)?;
+                    }
+                }
+                Action::TearDownAgent { agent } => {
+                    if let Some(&id) = self.agents.get(&agent) {
+                        self.retire(io, id, None)?;
+                    }
+                }
+                Action::TearDownShared { target } => self.close_shared(io, target)?,
+                Action::StartLease {
+                    lease,
+                    holder,
+                    grant,
+                    instance,
+                    start_by,
+                    life,
+                } => self.start_lease(io, lease, (holder, grant), instance, start_by, life)?,
+                Action::RunCommand {
+                    lease,
+                    command,
+                    container,
+                    argv,
+                    timeout,
+                } => self.run_command(io, lease, command, container, argv, timeout)?,
+                Action::CloseLease { lease } => self.close_lease(io, lease)?,
+                Action::Transfer {
+                    lease,
+                    holder,
+                    transfer,
+                    container,
+                    direction,
+                    max_bytes,
+                } => self.transfer(io, lease, holder, transfer, container, direction, max_bytes)?,
+            }
+        }
+        Ok(None)
+    }
+
+    fn reply_op(
+        &mut self,
+        io: &mut dyn Io,
+        op: OpId,
+        asked: Asked,
+        reply: schema::sandbox::op::OpReply,
+    ) -> Result<(), String> {
+        match asked {
+            Asked::Channel(caller, unanswered) => self.answer(io, caller, |session| {
+                let too_long = session.reply(unanswered.into_incoming(), reply)?;
+                Ok(too_long.map(|error| format!("op {}'s reply failed: {error}", op.0)))
+            }),
+            Asked::Body(job, operation) => {
+                if let Some(result) =
+                    scoped::watch(&mut self.waiters, &mut self.core, job, operation, reply)?
+                {
+                    self.compute_target(io, job, Some(Reply::Session(result)))?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn verify_work(&mut self, io: &mut dyn Io, judge: Call<'w>) -> Result<(), String> {
+        // The core has closed work. Cross-check the supervisor's separate
+        // resource tables before asking providers to confirm their releases.
+        assert!(self.judge.is_none() && self.published.is_none());
+        assert!(self.agents.is_empty() && self.shared.is_empty());
+        assert!(self.jobs.is_empty() && self.calls.is_empty());
+        assert!(self.leases.is_empty() && self.transfers.is_empty());
+        assert!(self.slots.is_empty());
+        io.submit(Work::Verify { id: self.next_id })?;
+        self.judge = Some(judge);
+        Ok(())
+    }
+
+    fn close_shared(
+        &mut self,
+        io: &mut dyn Io,
+        target: schema::workflow::TargetId,
+    ) -> Result<(), String> {
+        let id = self.shared.remove(&target).ok_or("unknown shared target")?;
+        if self.slots.contains_key(&id) {
+            self.retire(io, id, None)
+        } else {
+            self.torn_down(io, Which::Shared(target))
+        }
+    }
+
+    fn start_work(&mut self, io: &mut dyn Io) -> Result<(), String> {
+        let workflow = self.workflow();
+        self.waiting = workflow.agents().len() + workflow.work_targets().count();
+        for agent in workflow.agents() {
+            let by = self.placed.startup(agent.id.role());
+            let id = self.create(io, Which::Agent(agent.id), by, self.teardown, None)?;
+            super::register(&mut self.agents, agent.id, id);
+        }
+        for target in workflow.work_targets() {
+            let by = self.placed.startup(target.role());
+            let id = self.create(io, Which::Shared(target), by, self.teardown, None)?;
+            super::register(&mut self.shared, target, id);
+        }
+        Ok(())
+    }
+
+    fn job(
+        &self,
+        job: JobId,
+        function: JobFunctionId,
+        payload: PayloadRef,
+        arguments: BTreeMap<Name, ArgumentValue>,
+        timeout: Duration,
+    ) -> Result<Call<'w>, String> {
+        let spec = self.workflow().job_function(function);
+        let owner = spec.holder;
+        let caller = self.workflow().sandbox(owner.role()).name.to_string();
+        let context = Context::Job {
+            caller,
+            arguments: Cow::Owned(arguments),
+        };
+        let body = self
+            .bodies
+            .start(&spec.body.file, &spec.body.def, &spec.keywords, context)?;
+        let role = self.workflow().target(spec.target);
+        let which = match self.workflow().capacity().function(function) {
+            Some(instance) => Which::Call(job, spec.target, instance),
+            None => Which::Shared(spec.target),
+        };
+        let target = Target::new(body, role, vec![payload], job);
+        Ok(Call {
+            job,
+            which,
+            timeout,
+            target,
+            owner: Some(owner),
+        })
+    }
+
+    fn final_call(
+        &self,
+        job: JobId,
+        selections: Vec<(AgentId, Option<PayloadRef>)>,
+        timeout: Duration,
+    ) -> Result<Call<'w>, String> {
+        let spec = self.workflow().final_call();
+        let mut inputs = Vec::new();
+        let mut submissions = Vec::new();
+        for (agent, payload) in selections {
+            let name = self.workflow().sandbox(agent.role()).name.clone();
+            let index = if let Some(payload) = payload {
+                inputs.push(payload);
+                Some(inputs.len() - 1)
+            } else {
+                None
+            };
+            submissions.push((name, index));
+        }
+        let context = Context::Final {
+            submissions: Cow::Owned(submissions),
+        };
+        let body = self
+            .bodies
+            .start(&spec.body.file, &spec.body.def, &spec.keywords, context)?;
+        let target = Target::new(body, self.workflow().target(spec.target), inputs, job);
+        Ok(Call {
+            job,
+            which: Which::Call(job, spec.target, 0),
+            timeout,
+            target,
+            owner: None,
+        })
+    }
+    pub(super) fn create(
+        &mut self,
+        io: &mut dyn Io,
+        which: Which,
+        by: Duration,
+        expires: Duration,
+        owner: Option<AgentId>,
+    ) -> Result<u64, String> {
+        let id = self.next_id;
+        self.next_id = which.members(id, self.workflow()).end;
+        let limit = match which {
+            Which::Agent(agent) => Some(self.workflow().op_payload_limit(agent)),
+            Which::Call(_, target, _) => self
+                .workflow()
+                .sessions()
+                .any(|(_, grant)| grant.holder == schema::workflow::Holder::Target(target))
+                .then_some(schema::sandbox::OpPayloadLimit::NONE),
+            _ => None,
+        };
+        let slot = Slot {
+            owner,
+            which,
+            container: Container::Main,
+            by,
+            session: Session::new(id, limit, self.workflow().model(which.role()).is_some()),
+            writes: false,
+            collector: Collector::new(self.destinations.clone(), which, self.workflow()),
+            stage: Stage::Creating,
+        };
+        super::register(&mut self.slots, id, slot);
+        io.submit(Work::Create {
+            id,
+            which,
+            expires,
+            ops: limit.is_some(),
+            by,
+        })?;
+        Ok(id)
+    }
+
+    fn start_call(&mut self, io: &mut dyn Io, call: Call<'w>) -> Result<(), String> {
+        if let Which::Shared(target) = call.which {
+            return self.shared_call(io, target, call);
+        }
+        let end = if call.owner.is_none() {
+            self.hard_end.saturating_sub(call.timeout)
+        } else {
+            self.core.phase_due()
+        };
+        let by = io
+            .now()
+            .saturating_add(self.placed.startup(call.which.role()))
+            .min(end);
+        let job = call.job;
+        let expires = if call.owner.is_none() {
+            self.hard_end
+        } else {
+            self.teardown
+        };
+        let id = self.create(io, call.which, by, expires, call.owner)?;
+        super::register(&mut self.jobs, job, id);
+        super::register(&mut self.calls, job, call);
+        Ok(())
+    }
+
+    fn ready(&mut self, io: &mut dyn Io, event: Ready) -> Result<(), String> {
+        let observed = io.now();
+        if observed < self.hard_end {
+            self.expire(io, observed)?;
+        } else if matches!(
+            event,
+            Ready::Socket(_) | Ready::Loaded(..) | Ready::WorkFinished(_)
+        ) {
+            return Ok(());
+        }
+        match event {
+            Ready::Loaded(job, data) => {
+                self.compute_target(io, job, Some(Reply::Loaded(data)))?;
+            }
+            Ready::ReleaseFailedStart(id, reason) => {
+                let slot = self.slots.get_mut(&id).ok_or("unknown failed sandbox")?;
+                if matches!(slot.stage, Stage::Cancelled) {
+                    return Ok(());
+                }
+                if !matches!(slot.stage, Stage::Creating) {
+                    return Err("unexpected sandbox startup failure".into());
+                }
+                // Release peers now. The creation receipt still owes the console and deletion.
+                slot.stage = Stage::Cancelled;
+                slot.by = self.hard_end;
+                let which = slot.which;
+                self.failure(io, which, reason)?;
+                self.release(io)?;
+            }
+            Ready::StartFailed(id, reason) => {
+                let slot = self.slots.remove(&id).ok_or("unknown failed sandbox")?;
+                if matches!(slot.stage, Stage::Cancelled) {
+                    self.entries.push(super::Entry::Note(format!(
+                        "{}: {reason}",
+                        slot.which.name()
+                    )));
+                } else {
+                    self.failure(io, slot.which, reason)?;
+                    if matches!(slot.which, Which::Agent(_) | Which::Shared(_)) {
+                        self.release(io)?;
+                    }
+                }
+                self.torn_down(io, slot.which)?;
+            }
+            Ready::Connected(id) => self.connected(io, id)?,
+            Ready::WorkFinished(result) => {
+                result?;
+                let judge = self.judge.take().ok_or("unsolicited work cleanup")?;
+                self.start_call(io, judge)?;
+            }
+            Ready::Deleted(id, result) => {
+                result?;
+                let slot = self.slots.remove(&id).ok_or("unknown deletion")?;
+                self.torn_down(io, slot.which)?;
+            }
+            Ready::Socket(id) => self.socket(io, id)?,
+            Ready::Upstream(id, result) => self
+                .routing
+                .ready(id, result.err().map(|error| error.kind())),
+            Ready::Appended(_) => return Err("unexpected append acknowledgement".into()),
+        }
+        Ok(())
+    }
+
+    fn connected(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
+        let slot = self.slots.get_mut(&id).ok_or("unknown sandbox")?;
+        assert!(matches!(slot.stage, Stage::Creating | Stage::Cancelled));
+        let cancelled = matches!(slot.stage, Stage::Cancelled);
+        slot.stage = Stage::Hello;
+        let which = slot.which;
+        let by = slot.by;
+        if let Which::Lease(lease, runner, _) = which {
+            let active = &self.leases[&lease];
+            for (member, companion) in self.workflow().runner(runner).companions() {
+                let id = active.slot_for(ContainerId::Companion(member));
+                let slot = Slot {
+                    owner: None,
+                    which,
+                    container: Container::Companion(companion.name.clone()),
+                    by,
+                    session: Session::new(id, None, false),
+                    writes: false,
+                    collector: Collector::new(self.destinations.clone(), which, self.workflow()),
+                    stage: Stage::Hello,
+                };
+                super::register(&mut self.slots, id, slot);
+            }
+            if cancelled {
+                return self.close_lease(io, lease);
+            }
+        } else if cancelled {
+            self.delete(io, id)?;
+        }
+        Ok(())
+    }
+
+    fn torn_down(&mut self, io: &dyn Io, which: Which) -> Result<(), String> {
+        let event = match which {
+            Which::Agent(agent) => {
+                self.agents.remove(&agent);
+                Event::AgentTornDown { agent }
+            }
+            Which::Call(job, ..) => {
+                self.jobs.remove(&job);
+                self.calls.remove(&job);
+                Event::CallTornDown { job }
+            }
+            Which::Shared(target) => {
+                // A failed start may have been disposed of before the core closed work.
+                if self.shared.contains_key(&target) {
+                    return Ok(());
+                }
+                Event::SharedTornDown { target }
+            }
+            Which::Lease(lease, ..) => self.lease_ended(lease)?,
+        };
+        self.events.push_back((io.now(), Incoming::Decision(event)));
+        Ok(())
+    }
+}

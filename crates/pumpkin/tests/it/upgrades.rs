@@ -36,7 +36,9 @@ fn settings_envelope_and_drain() {
         envelope::take(&mut table, "settings")
     };
 
-    let active = parse("envelope = \"2.0\"\n[deployment]\nname = \"a\"\n").unwrap();
+    let settings =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/containerd/settings.toml");
+    let active = parse(&fs::read_to_string(settings).unwrap()).unwrap();
     assert_eq!(active.version.to_string(), "2.0");
     assert_eq!(active.drain, None);
 

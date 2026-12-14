@@ -62,15 +62,6 @@ impl CallSpan {
             model: ModelUse::default(),
         }
     }
-
-    pub(super) fn end(
-        &mut self,
-        at: Duration,
-        end: CallEnd,
-        model_requests_over_budget: Option<NonZeroU64>,
-    ) {
-        self.end = Some((at, end, model_requests_over_budget));
-    }
 }
 
 /// Whose body a call calls, written `{"function": <name>}` or `"final"`.

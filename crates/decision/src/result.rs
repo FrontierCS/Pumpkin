@@ -3,10 +3,9 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
 
 use schema::ir::Name;
-use schema::sandbox::op::{JobState, Returned};
+use schema::sandbox::op::Returned;
 use schema::workflow::body::check_return;
 use serde_json::Value;
 
@@ -43,18 +42,11 @@ impl CallResult {
         &self.values
     }
 
-    /// The fields the caller's reply returns, by name.
-    pub(crate) fn returned(&self) -> Returned {
-        let fields = self.values.iter();
-        let fields = fields.map(|(name, value)| (name.as_str().to_owned(), value.clone()));
-        fields.collect()
-    }
-
-    pub(super) fn job_state(&self, model_requests_over_budget: Option<NonZeroU64>) -> JobState {
-        JobState::Completed {
-            returned: self.returned(),
-            model_requests_over_budget,
-        }
+    pub fn returned(&self) -> Returned {
+        self.values
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.clone()))
+            .collect()
     }
 }
 

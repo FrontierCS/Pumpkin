@@ -11,6 +11,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+ownership = { path = "../ownership" }
 aws = { path = "../aws" }
 carrier = { path = "../carrier" }
 containerd = { path = "../containerd" }
@@ -32,7 +33,7 @@ stdx = { path = "../stdx" }
 tls = { path = "../tls" }
 anstream.workspace = true
 anstyle.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["color", "wrap_help"] }
 jiff.workspace = true
 libc.workspace = true
 miniz_oxide.workspace = true
@@ -54,6 +55,7 @@ mimalloc = { workspace = true, features = ["no_thp"] }
 [dev-dependencies]
 guide = { path = "../guide" }
 test-support = { path = "../test-support" }
+worker = { path = "../worker" }
 anstyle-svg.workspace = true
 expect-test.workspace = true
 

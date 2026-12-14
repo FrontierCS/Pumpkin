@@ -4,60 +4,98 @@
 //! security module's or a seccomp filter's, may fail any call with any errno.
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::{io, mem, ptr};
 
-use rustix::io::Errno;
-use rustix::net::RecvFlags;
-use rustix::process::{
-    self, DumpableBehavior, Gid, Pid, Signal, Uid, WaitId, WaitIdOptions, WaitOptions,
-};
+use rustix::event::{EventfdFlags, eventfd};
+use rustix::io::{Errno, retry_on_intr};
+use rustix::process::{self, DumpableBehavior, Gid, Pid, Signal, Uid, WaitOptions};
 use rustix::thread;
+use sandboxd::driver::Child;
+use schema::sandbox::ExitStatus;
 use stdx::Context;
 
-/// Waits until a child has exited, or a child that made this process its tracer has stopped,
-/// without reaping it. Fails with waitid's errno, including when there are no children.
-pub(crate) fn wait_for_child() -> io::Result<()> {
-    loop {
-        match process::waitid(WaitId::All, WaitIdOptions::EXITED | WaitIdOptions::NOWAIT) {
-            Ok(_) => return Ok(()),
-            Err(Errno::INTR) => {}
-            Err(error) => return Err(error.into()),
+// A TLS relay thread may receive SIGCHLD even as the session shuts down.
+// Keep the counter open for the process lifetime and close it on exec.
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+#[expect(unsafe_code, reason = "neither std nor rustix provides sigaction")]
+pub(crate) fn children() -> io::Result<&'static OwnedFd> {
+    static CHILDREN: OnceLock<OwnedFd> = OnceLock::new();
+    // Reap orphans adopted before we installed the handler, too.
+    let fd = eventfd(1, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+    let counter = CHILDREN.get_or_init(|| fd);
+    WAKE.store(counter.as_raw_fd(), Ordering::Release);
+    // SAFETY: all fields are initialized before use. The handler has the
+    // required ABI and accesses only the process-wide counter and errno.
+    unsafe {
+        let mut action: libc::sigaction = mem::zeroed();
+        let handler: extern "C" fn(libc::c_int) = notify;
+        action.sa_sigaction = handler as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&raw mut action.sa_mask);
+        if libc::sigaction(libc::SIGCHLD, &raw const action, ptr::null_mut()) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // The launcher may have blocked SIGCHLD. Leave it unblocked in
+        // this thread and hence in the commands it starts.
+        libc::sigaddset(&raw mut action.sa_mask, libc::SIGCHLD);
+        let error = libc::pthread_sigmask(
+            libc::SIG_UNBLOCK,
+            &raw const action.sa_mask,
+            ptr::null_mut(),
+        );
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error));
         }
     }
+    Ok(counter)
 }
 
-/// Whether this process has any children: running, stopped, or exited and not yet reaped.
-/// Fails with waitid's errno.
-pub(crate) fn has_children() -> io::Result<bool> {
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    match process::waitid(WaitId::All, options) {
-        Ok(_) => Ok(true),
-        Err(Errno::CHILD) => Ok(false),
-        Err(error) => Err(error.into()),
+#[expect(unsafe_code, reason = "the signal handler must save and restore errno")]
+extern "C" fn notify(_: libc::c_int) {
+    let fd = WAKE.load(Ordering::Acquire);
+    let one = 1_u64;
+    // SAFETY: write is async-signal-safe. The counter is nonblocking.
+    // A full counter is already readable, so retry only on interruption.
+    unsafe {
+        let errno = libc::__errno_location();
+        let saved = *errno;
+        while libc::write(fd, (&raw const one).cast(), size_of::<u64>()) == -1
+            && *errno == libc::EINTR
+        {}
+        *errno = saved;
     }
 }
 
-/// Reaps a child that has exited and returns its process ID and raw status: `None` if none has
-/// exited. For a child that made this process its tracer, it also returns the status of a
-/// stop, and consumes the report of it, so that no wait returns it again. Fails with waitpid's
-/// errno.
-pub(crate) fn reap() -> io::Result<Option<(i32, i32)>> {
-    match process::wait(WaitOptions::NOHANG) {
-        Ok(reaped) => Ok(reaped.map(|(pid, status)| (pid.as_raw_pid(), status.as_raw()))),
-        Err(Errno::CHILD) => Ok(None),
-        Err(error) => Err(error.into()),
+pub(crate) fn reap() -> io::Result<Child> {
+    loop {
+        let (pid, status) = match retry_on_intr(|| process::wait(WaitOptions::NOHANG)) {
+            Ok(Some(reaped)) => reaped,
+            Ok(None) => return Ok(Child::Running),
+            Err(Errno::CHILD) => return Ok(Child::Empty),
+            Err(error) => return Err(error.into()),
+        };
+        let status = if let Some(code) = status.exit_status() {
+            ExitStatus::Code(code)
+        } else if let Some(signal) = status.terminating_signal() {
+            ExitStatus::Signal(signal)
+        } else {
+            // A child can make sandboxd its tracer. A stop consumes the
+            // wait status but does not release the command's stream.
+            assert!(status.stopped());
+            continue;
+        };
+        return Ok(Child::Exited(pid.as_raw_pid(), status));
     }
 }
 
-/// Kills every other process in this one's PID namespace that it may signal, as the first
-/// process of its namespace, and skips the others: each that `/proc` lists. A process that
-/// another forks while `/proc` is read may be missed; freezing kills again each time a child is
-/// reaped ([`Commands::freeze`](crate::commands::Commands::freeze)). Where something other than
-/// the user's rights keeps it from killing a process, such as a security module's policy, it may
-/// fail. Every process is tried, and the first failure is returned.
+/// A process forked while reading `/proc` can be missed, so freezing
+/// repeats the scan as children exit.
 pub(crate) fn kill_all_others() -> io::Result<()> {
     let own = process::getpid();
     let mut outcome = Ok(());
@@ -150,15 +188,5 @@ pub(crate) fn open_regular(path: &Path, options: &mut OpenOptions) -> Result<Fil
             "{} is not a regular file: name one",
             path.display()
         ))
-    }
-}
-
-/// Whether the other end of `connection` has closed it, as a killed process's sockets close:
-/// whether reading it would find its end, or fail. It reads nothing, and doesn't wait.
-pub(crate) fn peer_closed(connection: &UnixStream) -> bool {
-    let mut byte = [0_u8];
-    match rustix::net::recv(connection, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT) {
-        Ok((read, _)) => read == 0,
-        Err(error) => error != Errno::WOULDBLOCK,
     }
 }

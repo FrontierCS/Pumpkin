@@ -1,36 +1,30 @@
-//! The carrier of a container on a private network that the gateway's host is on.
-//!
-//! The container dials an address that every sandbox there dials ([`PrivateDial`]), and presents
-//! an [`Attestation`] as it connects, which its provider checks.
+//! A private sandbox dials a shared address and presents an attestation.
+//! Only its provider can decide whether the proof and peer address match.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::{fmt, io};
+use std::rc::Rc;
+use std::time::Duration;
 
 use schema::frame;
 use schema::sandbox::{
-    Admission, Attestation, PRESENTATION_TIMEOUT, Presented, PrivateDial, read_admission,
-    read_attestation, write_presentation,
+    Admission, Attestation, AttestationDecoder, PRESENTATION_TIMEOUT, Presented, PrivateDial,
+    read_admission, write_presentation,
 };
 use stdx::Deadline;
-use stdx::net::Until;
+use stdx::net::Socket as _;
+use stdx::reactor::Interest;
+use tls::streams::Watch as _;
 
-use crate::{Carried, POLL, Pending, Wait, context, lock};
+use crate::socket::Poll;
+use crate::{Carried, context};
 
-// Bounds the threads that connections hold before they have presented an attestation that a check
-// admits: the listener's address is open to whatever can reach it, and each connection holds a
-// thread until its attestation is read and admitted or refused, or its time is up. Each of a run's
-// sandboxes dials once, and presents as it connects, so a run needs far fewer. A presentation that
-// no check admits keeps its thread while a registration issued before it awaits its check, until
-// that registration's deadline, so presentations that no sandbox makes may hold every thread for
-// as long as a create.
 const MAX_PRESENTATIONS: usize = 100;
-
-// Bounds the reasons that a refusal of a presentation that no check admits gives, of as many as the
-// registrations that await one: checks that refuse alike give one reason, so a few show why.
 const MAX_REASONS: usize = 4;
+const LISTENER: u64 = u64::MAX - 2;
+type Check = Box<dyn Fn(&Attestation, IpAddr) -> Result<(), String>>;
 
 /// The TCP address of a run's [`Listener`], which it binds and its sandboxes dial.
 ///
@@ -56,148 +50,40 @@ impl TryFrom<SocketAddr> for GatewayAddress {
     }
 }
 
-/// Listens at one address on a private network that every sandbox of a run dials.
-///
-/// It tells the sandboxes apart by the [`Attestation`] that each presents as it connects and the
-/// address it comes from, which the check of each registration that it issued admits or not
-/// ([`Unattested::admitting`]). The first registration whose check admits a presentation takes its
-/// connection. It refuses a presentation that a registration admits after it has admitted another,
-/// and one that no check admits, saying which; a presentation that no check admits while a
-/// registration issued before it still awaits its check waits for that check, until the
-/// registration's deadline. Dropping it stops the listening; connections already taken live on.
 #[derive(Debug)]
 pub struct Listener {
     gateway: SocketAddr,
-    registry: Arc<Mutex<Registry>>,
-    listening: Option<JoinHandle<()>>,
-}
-
-#[derive(Debug, Default)]
-struct Registry {
-    awaited: BTreeMap<u64, Awaited>,
-    next: u64,
-    presenting: usize,
-    closed: bool,
-}
-
-#[derive(Debug)]
-struct Awaited {
-    check: Option<Check>,
-    // Until when a presentation that no check admits waits for this registration's check.
-    by: Deadline,
-    presented: Option<TcpStream>,
-    // Why its check refused the last presentation that no check admitted, for its meeting to tell.
-    refused: Option<String>,
-}
-
-type Admits = dyn Fn(&Attestation, IpAddr) -> Result<(), String> + Send;
-
-struct Check(Box<Admits>);
-
-impl fmt::Debug for Check {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Check(..)")
-    }
+    socket: TcpListener,
 }
 
 impl Listener {
-    /// Binds `address`, giving each connection [`PRESENTATION_TIMEOUT`] to present its attestation.
     pub fn bind(address: &GatewayAddress) -> io::Result<Self> {
         let GatewayAddress(address) = *address;
-        let listener = TcpListener::bind(address).map_err(|error| {
+        let socket = TcpListener::bind(address).map_err(|error| {
             context(
                 format_args!("the private listener can't bind {address}"),
                 &error,
             )
         })?;
-        let gateway = listener
-            .local_addr()
-            .map_err(|error| context("the private listener's address can't be read", &error))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| context("the private listener can't be made non-blocking", &error))?;
-        let registry = Arc::new(Mutex::new(Registry::default()));
-        let shared = Arc::clone(&registry);
-        let listening = thread::Builder::new()
-            .name("private".to_owned())
-            .spawn(move || listen(&listener, &shared))
-            .map_err(|error| context("the private listener's thread didn't start", &error))?;
-        Ok(Self {
-            gateway,
-            registry,
-            listening: Some(listening),
-        })
+        let gateway = socket.local_addr()?;
+        socket.set_nonblocking(true)?;
+        Ok(Self { gateway, socket })
     }
 
-    /// Issues the dial of one sandbox, and its registration, which awaits the check that admits
-    /// the sandbox's attestation until `by`, and takes no connection until it has it.
-    pub fn issue(&self, by: Deadline) -> (PrivateDial, Unattested) {
-        let mut registry = lock(&self.registry);
-        let number = registry.next;
-        registry.next += 1;
-        let awaited = Awaited {
-            check: None,
-            by,
-            presented: None,
-            refused: None,
-        };
-        registry.awaited.insert(number, awaited);
-        let awaiting = Awaiting {
-            registry: Arc::clone(&self.registry),
-            number,
-        };
-        let dial = PrivateDial {
+    /// Drive admission on the same poller as the resulting sessions.
+    pub fn attach(self, poll: &mut Poll) -> io::Result<Admissions> {
+        let socket = Rc::new(self.socket);
+        poll.presentation(LISTENER, socket.clone(), Interest::Read)?;
+        Ok(Admissions {
+            socket,
+            retry: None,
             gateway: self.gateway,
-        };
-        (dial, Unattested { awaiting })
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        lock(&self.registry).closed = true;
-        if let Some(listening) = self.listening.take()
-            && listening.join().is_err()
-        {
-            unreachable!(
-                "the private listener's thread panicked, though a panic aborts the process \
-                 (`stdx::abort_on_panic`), so the thread never ends in one"
-            )
-        }
-    }
-}
-
-/// A registration of a [`Listener`]'s that awaits the check that admits its sandbox's
-/// attestation, which can be made only once the sandbox is created.
-#[derive(Debug)]
-pub struct Unattested {
-    awaiting: Awaiting,
-}
-
-impl Unattested {
-    /// Registers `check`, which says whether an attestation, from the address given, is this
-    /// sandbox's, or why not, and returns the sandbox's meeting. The check is asked once of each
-    /// presentation that no registration has taken, under the listener's lock, so it must return
-    /// at once, as a check of a signature does.
-    ///
-    /// Its reason is told to the presenting sandbox, and to this registration's meeting, if no
-    /// check admits the presentation; so that the checks that refuse one presentation give few
-    /// reasons, its reason names nothing of its own sandbox's that the attestation doesn't.
-    pub fn admitting(
-        self,
-        check: impl Fn(&Attestation, IpAddr) -> Result<(), String> + Send + 'static,
-    ) -> Pending {
-        let Self { awaiting } = self;
-        let mut registry = lock(&awaiting.registry);
-        let Some(awaited) = registry.awaited.get_mut(&awaiting.number) else {
-            unreachable!(
-                "an unattested registration is not awaited, though it is from its issue until \
-                 it drops, and only its meeting, which this makes, takes it"
-            )
-        };
-        awaited.check = Some(Check(Box::new(check)));
-        drop(registry);
-        Pending::attested(awaiting)
+            registrations: BTreeMap::new(),
+            last_id: None,
+            peers: BTreeMap::new(),
+            next: Poll::FIRST_PRIVATE,
+            changed: false,
+        })
     }
 }
 
@@ -211,7 +97,8 @@ impl Unattested {
 /// admits it only once the sandbox's create has returned, and closes the connection at its start's
 /// deadline.
 pub fn dial(gateway: SocketAddr, attestation: &Attestation) -> Result<Carried, String> {
-    let failed = |what: &str, error: &dyn fmt::Display| format!("{what} {gateway} failed: {error}");
+    let failed =
+        |what: &str, error: &dyn std::fmt::Display| format!("{what} {gateway} failed: {error}");
     let stream = TcpStream::connect(gateway)
         .map_err(|error| failed("connecting to the gateway at", &error))?;
     stdx::net::set_options(&stream)
@@ -232,92 +119,6 @@ pub fn dial(gateway: SocketAddr, attestation: &Attestation) -> Result<Carried, S
             Err(failed(presenting, &closed))
         }
     }
-}
-
-fn listen(listener: &TcpListener, registry: &Arc<Mutex<Registry>>) {
-    while !lock(registry).closed {
-        match listener.accept() {
-            Ok((stream, peer)) => {
-                if stream.set_nonblocking(false).is_err() {
-                    continue;
-                }
-                // As an IPv4 address, where a dual-stack socket gives it IPv4-mapped.
-                let peer = peer.ip().to_canonical();
-                admit(registry, stream, peer);
-            }
-            // None waits, or one was reset before it was taken, or the process has no file
-            // descriptor to spare: each passes, and the kernel keeps the rest waiting.
-            Err(_) => thread::sleep(POLL),
-        }
-    }
-}
-
-fn admit(registry: &Arc<Mutex<Registry>>, stream: TcpStream, peer: IpAddr) {
-    let mut locked = lock(registry);
-    if locked.presenting >= MAX_PRESENTATIONS {
-        return;
-    }
-    locked.presenting += 1;
-    drop(locked);
-    let reader = Arc::clone(registry);
-    let spawned = thread::Builder::new()
-        .name("presentation".to_owned())
-        .spawn(move || register(&reader, stream, peer));
-    if spawned.is_err() {
-        lock(registry).presenting -= 1;
-    }
-}
-
-fn register(registry: &Mutex<Registry>, stream: TcpStream, peer: IpAddr) {
-    // Only its own timeout ends the read: no meeting waits on it until a check admits it.
-    let read = stdx::net::set_options(&stream)
-        .map_err(|error| context("the connection's TCP options can't be set", &error))
-        .and_then(|()| attestation(&stream, Deadline::after(PRESENTATION_TIMEOUT)));
-    let unadmitted = match read {
-        Ok(attestation) => present(registry, &attestation, peer, stream).err(),
-        Err(error) => Some((stream, error)),
-    };
-    // Fresh deadline for writing the refusal: `present` may have waited past the read timeout.
-    if let Some((stream, error)) = unadmitted {
-        refuse(&stream, Deadline::after(PRESENTATION_TIMEOUT), &error);
-    }
-    lock(registry).presenting -= 1;
-}
-
-fn attestation(stream: &TcpStream, by: Deadline) -> io::Result<Attestation> {
-    let read = read_attestation(&mut Until::new(stream, by));
-    match read {
-        Ok(Some(attestation)) => Ok(attestation),
-        Ok(None) => Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "the sandbox closed the connection before it presented its attestation: expected it \
-             to open the connection with one",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "the sandbox closed the connection inside its first frame: expected a whole \
-             presentation",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the sandbox connected but presented nothing in time: expected its sandboxd to \
-             present its attestation as it connects, as a sandboxd built from the same Pumpkin \
-             does",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
-        Err(error) => Err(context("the sandbox's presentation can't be read", &error)),
-    }
-}
-
-// Only send a refusal on InvalidData; after other errors stream framing is untrustworthy.
-fn refuse(stream: &TcpStream, by: Deadline, error: &io::Error) {
-    if error.kind() != io::ErrorKind::InvalidData {
-        return;
-    }
-    let refused = Admission::Refused {
-        message: error.to_string(),
-    };
-    let _ = frame::write(&mut Until::new(stream, by), &refused, &[]);
 }
 
 fn said_no(reasons: &BTreeSet<String>) -> String {
@@ -342,133 +143,401 @@ fn said_no(reasons: &BTreeSet<String>) -> String {
     )
 }
 
-fn present(
-    registry: &Mutex<Registry>,
-    attestation: &Attestation,
-    peer: IpAddr,
-    stream: TcpStream,
-) -> Result<(), (TcpStream, io::Error)> {
-    // Each registration's check is asked once, as what it answers never changes: why each refused.
-    let mut reasons = BTreeMap::new();
-    // The presentation waits only for the checks of registrations issued before it was read, as a
-    // sandbox's registration is issued before its create, so that later ones keep no connection.
-    let issued = lock(registry).next;
-    loop {
-        // A check admits and its registration is given the connection under one lock, so no two
-        // connections are given one.
-        let mut locked = lock(registry);
-        let mut unchecked = false;
-        let mut admitting = None;
-        for (&number, awaited) in &locked.awaited {
-            let Some(Check(check)) = &awaited.check else {
-                unchecked |= number < issued && awaited.by.remaining().is_some();
+/// The shared listener, partial presentations and registrations for one poller.
+pub struct Admissions {
+    socket: Rc<TcpListener>,
+    retry: Option<Deadline>,
+    gateway: SocketAddr,
+    registrations: BTreeMap<u64, Registration>,
+    last_id: Option<u64>,
+    peers: BTreeMap<u64, Peer>,
+    next: u64,
+    changed: bool,
+}
+
+struct Registration {
+    by: Deadline,
+    check: Option<Installed>,
+    refused: Option<String>,
+}
+
+struct Installed {
+    verify: Check,
+    selected: Option<u64>,
+}
+
+struct Peer {
+    stream: Rc<TcpStream>,
+    ip: IpAddr,
+    state: State,
+}
+
+enum State {
+    Reading(AttestationDecoder, Deadline),
+    Checking(Proof),
+    Writing {
+        bytes: Vec<u8>,
+        sent: usize,
+        admitted: Option<u64>,
+        by: Deadline,
+    },
+}
+
+struct Proof {
+    attestation: Attestation,
+    unchecked: Vec<u64>,
+    refused: BTreeMap<u64, String>,
+}
+
+/// Only a fully written admission yields a stream.
+pub struct Met {
+    pub id: u64,
+    pub stream: io::Result<TcpStream>,
+}
+
+impl Admissions {
+    /// Register before telling the provider to create the sandbox. A peer can
+    /// finish presenting while its provider is still preparing its check.
+    pub fn issue(&mut self, id: u64, by: Deadline) -> io::Result<PrivateDial> {
+        // An earlier proof can still name a withdrawn ID among its candidates.
+        if self.last_id.is_some_and(|last| id <= last) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "private registration IDs must increase",
+            ));
+        }
+        self.last_id = Some(id);
+        let Entry::Vacant(slot) = self.registrations.entry(id) else {
+            unreachable!("private registration IDs strictly increase")
+        };
+        slot.insert(Registration {
+            by,
+            check: None,
+            refused: None,
+        });
+        Ok(PrivateDial {
+            gateway: self.gateway,
+        })
+    }
+
+    /// The check must be fast. Its refusal can be sent to an untrusted peer.
+    pub fn check(&mut self, id: u64, check: Check) -> io::Result<()> {
+        let start = self
+            .registrations
+            .get_mut(&id)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if start.check.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        start.check = Some(Installed {
+            verify: check,
+            selected: None,
+        });
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Withdraw the registration and any connection selected for it.
+    pub fn cancel(&mut self, poll: &mut Poll, id: u64) -> io::Result<()> {
+        let Some(start) = self.registrations.remove(&id) else {
+            return Ok(());
+        };
+        if let Some(token) = start.check.and_then(|check| check.selected) {
+            poll.close(token)?;
+            self.peers.remove(&token);
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    pub fn timeout(&self, upper: Duration) -> Duration {
+        if self.changed {
+            return Duration::ZERO;
+        }
+        let pending = self.registrations.values().map(|start| start.by);
+        let peers = self.peers.values().filter_map(|peer| match peer.state {
+            State::Reading(_, by) | State::Writing { by, .. } => Some(by),
+            State::Checking(_) => None,
+        });
+        pending
+            .chain(peers)
+            .chain(self.retry)
+            .fold(upper, |bound, by| {
+                bound.min(by.remaining().unwrap_or_default())
+            })
+    }
+
+    /// Consume private readiness, leaving all other IDs in place.
+    pub fn advance(&mut self, poll: &mut Poll, ready: &mut Vec<u64>) -> io::Result<Vec<Met>> {
+        let mut met = Vec::new();
+        self.expire(poll, &mut met)?;
+        if self.retry.is_some_and(|by| by.remaining().is_none()) {
+            poll.presentation(LISTENER, self.socket.clone(), Interest::Read)?;
+            self.retry = None;
+        }
+        for token in ready.extract_if(.., |id| (Poll::FIRST_PRIVATE..=LISTENER).contains(id)) {
+            if token == LISTENER {
+                self.accept(poll)?;
+            } else if let Some(matched) = self.progress(poll, token)? {
+                met.push(matched);
+            }
+        }
+        if std::mem::take(&mut self.changed) {
+            for (&token, peer) in &mut self.peers {
+                peer.match_proof(poll, token, &mut self.registrations)?;
+            }
+        }
+        Ok(met)
+    }
+
+    fn progress(&mut self, poll: &mut Poll, token: u64) -> io::Result<Option<Met>> {
+        let Some(mut peer) = self.peers.remove(&token) else {
+            return Ok(None);
+        };
+        match &mut peer.state {
+            State::Reading(decoder, _) => {
+                let read = decoder.read(&mut Input(&peer.stream));
+                if !matches!(&read, Err(error) if pending(error)) {
+                    poll.close(token)?;
+                    match read {
+                        Ok(Some(attestation)) => {
+                            // Later registrations are ineligible, even on a replay.
+                            peer.state = State::Checking(Proof {
+                                attestation,
+                                unchecked: self.registrations.keys().copied().collect(),
+                                refused: BTreeMap::new(),
+                            });
+                            self.changed = true;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                            peer.refuse(poll, token, error.to_string())?;
+                        }
+                        _ => return Ok(None),
+                    }
+                }
+            }
+            State::Writing {
+                bytes,
+                sent,
+                admitted,
+                ..
+            } => {
+                let result = match peer.stream.try_write(&bytes[*sent..]) {
+                    Err(error) if pending(&error) => None,
+                    Err(error) => Some(Err(error)),
+                    Ok(0) => Some(Err(io::ErrorKind::WriteZero.into())),
+                    Ok(n) => {
+                        *sent += n;
+                        (*sent == bytes.len()).then_some(Ok(()))
+                    }
+                };
+                if let Some(result) = result {
+                    poll.close(token)?;
+                    return Ok(admitted.map(|id| {
+                        self.registrations.remove(&id);
+                        Met {
+                            id,
+                            stream: result.and_then(|()| {
+                                Rc::try_unwrap(peer.stream).map_err(|_| {
+                                    io::Error::other("the poller retained an admitted stream")
+                                })
+                            }),
+                        }
+                    }));
+                }
+            }
+            State::Checking(_) => {}
+        }
+        self.peers.insert(token, peer);
+        Ok(None)
+    }
+
+    fn accept(&mut self, poll: &mut Poll) -> io::Result<()> {
+        let (stream, address) = match self.socket.accept() {
+            Ok(pair) => pair,
+            Err(error) if pending(&error) || error.kind() == io::ErrorKind::ConnectionAborted => {
+                return Ok(());
+            }
+            Err(_) => {
+                // A full descriptor table can leave the listener readable.
+                // Back off without holding up already connected peers.
+                poll.close(LISTENER)?;
+                self.retry = Some(Deadline::after(Duration::from_millis(10)));
+                return Ok(());
+            }
+        };
+        if self.peers.len() >= MAX_PRESENTATIONS || stdx::net::set_options(&stream).is_err() {
+            return Ok(());
+        }
+        if self.next == LISTENER {
+            return Err(io::Error::other("private socket IDs exhausted"));
+        }
+        let token = self.next;
+        self.next += 1;
+        let stream = Rc::new(stream);
+        poll.presentation(token, stream.clone(), Interest::Read)?;
+        let state = State::Reading(
+            AttestationDecoder::default(),
+            Deadline::after(PRESENTATION_TIMEOUT),
+        );
+        self.peers.insert(
+            token,
+            Peer {
+                stream,
+                ip: address.ip().to_canonical(),
+                state,
+            },
+        );
+        Ok(())
+    }
+
+    fn expire(&mut self, poll: &mut Poll, met: &mut Vec<Met>) -> io::Result<()> {
+        let expired: Vec<_> = self
+            .registrations
+            .iter()
+            .filter_map(|(&id, r)| r.by.remaining().is_none().then_some(id))
+            .collect();
+        for id in expired {
+            let error = self.registrations[&id].timeout();
+            self.cancel(poll, id)?;
+            met.push(Met {
+                id,
+                stream: Err(error),
+            });
+        }
+        let expired: Vec<_> = self
+            .peers
+            .iter()
+            .filter_map(|(&token, peer)| match peer.state {
+                State::Reading(_, by)
+                | State::Writing {
+                    admitted: None, by, ..
+                } if by.remaining().is_none() => Some(token),
+                _ => None,
+            })
+            .collect();
+        for token in expired {
+            poll.close(token)?;
+            self.peers.remove(&token);
+        }
+        Ok(())
+    }
+}
+
+impl Registration {
+    fn timeout(&self) -> io::Error {
+        let last = self
+            .refused
+            .as_ref()
+            .map(|reason| {
+                format!(", and it refused the last attestation that none admitted: {reason}")
+            })
+            .unwrap_or_default();
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "no attestation that the sandbox's check admits came by the deadline{last}: expected the sandbox to present it while the deadline lasts"
+            ),
+        )
+    }
+}
+
+impl Proof {
+    fn decide(
+        &mut self,
+        token: u64,
+        ip: IpAddr,
+        starts: &mut BTreeMap<u64, Registration>,
+    ) -> Option<Result<u64, String>> {
+        // Each installed check sees this proof at most once. Keep only the starts
+        // whose provider has yet to return.
+        for id in std::mem::take(&mut self.unchecked) {
+            let Some(start) = starts.get_mut(&id) else {
                 continue;
             };
-            if reasons.contains_key(&number) {
+            let Some(check) = &mut start.check else {
+                self.unchecked.push(id);
                 continue;
-            }
-            match check(attestation, peer) {
+            };
+            match (check.verify)(&self.attestation, ip) {
+                Err(reason) => { self.refused.insert(id, reason); }
+                Ok(()) if check.selected.is_some() => return Some(Err(
+                    "the attestation was presented already, on another connection: expected it once, as it opens one session".into()
+                )),
                 Ok(()) => {
-                    admitting = Some(number);
-                    break;
-                }
-                Err(reason) => {
-                    reasons.insert(number, reason);
+                    check.selected = Some(token);
+                    return Some(Ok(id));
                 }
             }
         }
-        unchecked &= !locked.closed;
-        let message = match admitting.and_then(|number| locked.awaited.get_mut(&number)) {
-            Some(Awaited {
-                presented: presented @ None,
-                ..
-            }) => {
-                *presented = Some(stream);
-                return Ok(());
+        if !self.unchecked.is_empty() {
+            return None;
+        }
+        let mut reasons = BTreeSet::new();
+        for (id, reason) in std::mem::take(&mut self.refused) {
+            reasons.insert(reason.clone());
+            if let Some(start) = starts.get_mut(&id) {
+                start.refused = Some(reason);
             }
-            Some(Awaited {
-                presented: Some(_), ..
-            }) => {
-                "the attestation was presented already, on another connection: expected it once, \
-                 as it opens one session"
-                    .to_owned()
-            }
-            None if unchecked => {
-                drop(locked);
-                thread::sleep(POLL);
-                continue;
-            }
-            None => {
-                let mut distinct = BTreeSet::new();
-                for (number, reason) in reasons {
-                    distinct.insert(reason.clone());
-                    if let Some(awaited) = locked.awaited.get_mut(&number) {
-                        awaited.refused = Some(reason);
-                    }
-                }
-                said_no(&distinct)
-            }
+        }
+        Some(Err(said_no(&reasons)))
+    }
+}
+
+impl Peer {
+    fn match_proof(
+        &mut self,
+        poll: &mut Poll,
+        token: u64,
+        starts: &mut BTreeMap<u64, Registration>,
+    ) -> io::Result<()> {
+        let State::Checking(proof) = &mut self.state else {
+            return Ok(());
         };
-        let refused = io::Error::new(io::ErrorKind::InvalidData, message);
-        return Err((stream, refused));
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct Awaiting {
-    registry: Arc<Mutex<Registry>>,
-    number: u64,
-}
-
-impl Awaiting {
-    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
-        let stream = loop {
-            let awaited = "the sandbox's attestation was admitted";
-            wait.unstopped(awaited, "the sandbox to present it")?;
-            let mut registry = lock(&self.registry);
-            let Some(awaited) = registry.awaited.get_mut(&self.number) else {
-                unreachable!(
-                    "a registration is not awaited while it waits, though it is awaited from its \
-                     issue until it takes the connection that its check admitted, here, which \
-                     then returns, or drops; and its meeting takes it by value"
-                )
-            };
-            if let Some(stream) = awaited.presented.take() {
-                registry.awaited.remove(&self.number);
-                break stream;
-            }
-            if (wait.left)().is_none() {
-                let last = match &awaited.refused {
-                    Some(reason) => format!(
-                        ", and it refused the last attestation that none admitted: {reason}"
-                    ),
-                    None => String::new(),
-                };
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "no attestation that the sandbox's check admits came by the \
-                         deadline{last}: expected the sandbox to present it while the deadline \
-                         lasts"
-                    ),
-                ));
-            }
-            drop(registry);
-            thread::sleep(POLL);
+        let id = match proof.decide(token, self.ip, starts) {
+            None => return Ok(()),
+            Some(Err(reason)) => return self.refuse(poll, token, reason),
+            Some(Ok(id)) => id,
         };
-        let admitted = frame::write(
-            &mut Until::new(&stream, wait.deadline()),
-            &Admission::Admitted,
-            &[],
-        );
-        admitted
-            .map(|()| Carried::tcp(stream))
-            .map_err(|error| context("the sandbox's attestation can't be admitted", &error))
+        self.state = State::Writing {
+            bytes: frame::encode(&Admission::Admitted, &[])?,
+            sent: 0,
+            admitted: Some(id),
+            by: starts[&id].by,
+        };
+        poll.presentation(token, self.stream.clone(), Interest::Write)
+    }
+
+    fn refuse(&mut self, poll: &mut Poll, token: u64, message: String) -> io::Result<()> {
+        let bytes = frame::encode(&Admission::Refused { message }, &[]).or_else(|_| {
+            frame::encode(
+                &Admission::Refused {
+                    message: "the attestation opens no session".into(),
+                },
+                &[],
+            )
+        })?;
+        self.state = State::Writing {
+            bytes,
+            sent: 0,
+            admitted: None,
+            by: Deadline::after(PRESENTATION_TIMEOUT),
+        };
+        poll.presentation(token, self.stream.clone(), Interest::Write)
     }
 }
 
-impl Drop for Awaiting {
-    fn drop(&mut self) {
-        lock(&self.registry).awaited.remove(&self.number);
+struct Input<'a>(&'a TcpStream);
+
+impl Read for Input<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.try_read(bytes)
     }
+}
+
+fn pending(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
 }

@@ -1,6 +1,28 @@
 use expect_test::{Expect, expect};
 use provider::RunTag;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_commands_preserve_the_exit_code_and_stderr_bytes() {
+    use std::time::Duration;
+
+    use provider::command::{Cause, Command, Failure, execute};
+
+    let bytes = vec![0xff; 8192];
+    let command = Command {
+        program: "sh",
+        arguments: ["-c", "cat >&2; exit 17"].map(Into::into).into(),
+        retain_env: &["PATH"],
+        env: Vec::new(),
+        input: Some(bytes.clone()),
+        by: Duration::from_secs(3),
+    };
+    assert!(matches!(
+        execute(&command, Duration::ZERO),
+        Err(Failure { cause: Cause::Exited { code: Some(17), stderr }, .. }) if stderr == bytes
+    ));
+}
+
 fn check(tags: &[&str], expect: &Expect) {
     let outcomes: Vec<String> = (tags.iter())
         .map(|&tag| match RunTag::try_from(tag.to_owned()) {

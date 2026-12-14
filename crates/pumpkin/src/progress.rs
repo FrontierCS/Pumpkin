@@ -93,17 +93,9 @@ pub(crate) enum Listed {
     /// directory.
     Unstarted,
     /// A run whose record this `pumpkin` can't read, made by another build.
-    Unread(Unread),
+    Unread(String),
     /// A run whose record is begun.
     Run(Box<Run>),
-}
-
-/// The build that made a record that this `pumpkin` can't read.
-pub(crate) enum Unread {
-    /// A build shown as a [`runtime::Build`] is.
-    Build(String),
-    /// A build from before records named theirs.
-    Older,
 }
 
 pub(crate) struct Run {
@@ -122,8 +114,7 @@ impl Listed {
             // A record that couldn't be read says nothing of its form, whoever made it.
             ReadError::Failed(error) => Err(error),
             ReadError::Form(error) => match runtime::writer(dir) {
-                Ok(Writer::Other(build)) => Ok(Self::Unread(Unread::Build(build))),
-                Ok(Writer::Older) => Ok(Self::Unread(Unread::Older)),
+                Ok(Writer::Other(build)) => Ok(Self::Unread(build)),
                 // Only a bug or a damaged file makes this build fail to read its own record.
                 Ok(Writer::This) | Err(_) => Err(error),
             },

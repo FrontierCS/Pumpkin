@@ -3,26 +3,27 @@
 //!
 //! Each line of the log moves a `Reading` on, and a [`Readout`] completes it with what the log
 //! leaves out: each role's place, startup time and prices, from `ir.json` and `provider.json`
-//! (`Roles`), and what the record's directories hold when the readout is made, such as a sandbox's
-//! `sandbox.json`. Every `Duration` is a time since the run started, by the
-//! run's clock.
+//! (`Roles`), and the sandbox ownership journal. Times are relative to the start of the run on the
+//! driver clock.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::time::Duration;
 use std::{fmt, mem};
 
+use ownership::{Follow, Receipt};
 use provider::UnixTime;
 use schema::ir::{CompanionName, Container, Gpu};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
 use serde_json::Value;
 
-use super::Direction;
 use super::call::{CallEnd, CallOf, CallSpan};
-use super::logged::{self, CommandOf, Line};
-use super::model_use::{Answered, ModelUse};
-use super::roles::{Grant, Roles};
+use super::logged::{self, CommandOf, Event, Line};
+use super::model_use::ModelUse;
+use super::roles::Roles;
+use super::{Direction, Shown};
 use crate::TokenPrices;
 use crate::read_error::{ReadError, form, read_optional};
 use crate::sandbox::SandboxName;
@@ -140,9 +141,14 @@ pub struct Sandbox {
     /// sandbox was deleted, a call with no sandbox of its own ended, or a lease ended. The deletion
     /// also ends a sandbox when its run stops early.
     pub gone: Option<Duration>,
-    /// Whether its `sandbox.json` records the provider's delete as done; `None` if it has no
-    /// `sandbox.json`, so was never created.
+    /// Whether the journal records deletion. `None` until it confirms creation.
     pub deleted: Option<bool>,
+}
+
+impl Sandbox {
+    fn gone(&mut self, at: Duration) {
+        self.gone.get_or_insert(at);
+    }
 }
 
 /// A sandbox's start, between when the core asked for it ([`Sandbox::asked`]) and when it started
@@ -173,17 +179,17 @@ pub struct StartPhase {
     pub took: Duration,
 }
 
-impl From<&logged::Phase> for StartPhase {
-    fn from(phase: &logged::Phase) -> Self {
+impl From<logged::Phase> for StartPhase {
+    fn from(phase: logged::Phase) -> Self {
         let logged::Phase {
             name,
             began_ns,
             took_ns,
         } = phase;
         Self {
-            name: name.clone(),
-            began: *began_ns,
-            took: *took_ns,
+            name,
+            began: began_ns,
+            took: took_ns,
         }
     }
 }
@@ -273,12 +279,21 @@ pub enum Work {
     },
 }
 
-impl Work {
-    fn asked(request: &logged::Request) -> Option<Self> {
+// The request or call that caused an action carries details omitted from that action.
+enum Trigger {
+    Call(u64),
+    Open(Option<Duration>),
+    Work(Work),
+    Close,
+    Other,
+}
+
+impl From<logged::Request> for Trigger {
+    fn from(request: logged::Request) -> Self {
         match request {
-            logged::Request::LeaseRun { argv, container } => Some(Self::Command {
-                argv: argv.clone(),
-                container: container.clone(),
+            logged::Request::LeaseRun { argv, container } => Self::Work(Work::Command {
+                argv,
+                container,
                 end: None,
             }),
             logged::Request::LeasePut {
@@ -286,31 +301,33 @@ impl Work {
                 to,
                 replace,
                 container,
-            } => Some(Self::Transfer {
-                direction: if *replace {
+            } => Self::Work(Work::Transfer {
+                direction: if replace {
                     Direction::Replace
                 } else {
                     Direction::Put
                 },
-                container: container.clone(),
-                from: tree.clone(),
-                to: to.clone(),
+                container,
+                from: tree,
+                to,
                 end: None,
             }),
             logged::Request::LeaseGet {
                 from,
                 to,
                 container,
-            } => Some(Self::Transfer {
+            } => Self::Work(Work::Transfer {
                 direction: Direction::Get,
-                container: container.clone(),
-                from: from.clone(),
-                to: to.clone(),
+                container,
+                from,
+                to,
                 end: None,
             }),
-            logged::Request::LeaseOpen { .. }
-            | logged::Request::LeaseClose
-            | logged::Request::Other => None,
+            logged::Request::LeaseOpen { instance_seconds } => {
+                Self::Open(instance_seconds.map(Duration::from_secs))
+            }
+            logged::Request::LeaseClose => Self::Close,
+            logged::Request::Other => Self::Other,
         }
     }
 }
@@ -340,6 +357,11 @@ impl LeaseSpan {
         closed.or(self.sandbox.gone).unwrap_or(now)
     }
 
+    fn ended(&mut self, at: Duration, failure: Option<String>) {
+        self.sandbox.gone = Some(at);
+        self.failed = failure;
+    }
+
     fn command_ended(&mut self, at: Duration, end: CommandEnd) {
         if let Some(Work::Command { end: last, .. }) = &mut self.last {
             *last = Some(end);
@@ -362,18 +384,18 @@ impl LeaseSpan {
 }
 
 pub(super) fn readout(
-    dir: &Path,
+    inventory: &Follow,
     roles: Option<&Roles>,
     mut reading: Reading,
     unread: Vec<Unread>,
-) -> Result<Readout, ReadError> {
+) -> Readout {
     let (Some(roles), Some((started, hard_end))) = (roles, reading.started) else {
-        return Ok(Readout {
+        return Readout {
             progress: None,
             unread,
-        });
+        };
     };
-    reading.place_roles(dir, roles)?;
+    reading.place_roles(inventory, roles);
     let Reading {
         started: _,
         last,
@@ -404,34 +426,30 @@ pub(super) fn readout(
         prices: roles.prices.clone(),
         token_prices: roles.token_prices.clone(),
     };
-    // Each sandbox's `sandbox.json` is rewritten as the run deletes it, so it is read now.
     for lease in &mut progress.leases {
-        lease.sandbox.deleted = deleted(&dir.join(format!("leases/{}", lease.lease)))?;
+        let slot = format!("leases/{}", lease.lease);
+        lease.sandbox.deleted = inventory.slots.get(&slot).and_then(Receipt::deleted);
     }
     for call in &mut progress.calls {
-        if call.shared.is_none() {
-            let job = dir.join(format!("jobs/{}", call.job));
-            call.sandbox.deleted = deleted(&job)?;
-        }
-        // A call with no sandbox of its own, none created or a shared one, holds none once it ends.
-        if call.sandbox.deleted.is_none() {
+        let record = if call.shared.is_some() {
+            None
+        } else {
+            inventory.slots.get(&format!("jobs/{}", call.job))
+        };
+        // A pending create can still take effect after the call ends.
+        if record.is_none() {
             let ended = call.end.as_ref().map(|(at, ..)| *at);
             call.sandbox.gone = call.sandbox.gone.or(ended);
         }
+        call.sandbox.deleted = record.and_then(Receipt::deleted);
     }
-    Ok(Readout {
+    Readout {
         progress: Some(progress),
         unread,
-    })
+    }
 }
 
-fn set_place(
-    sandbox: &mut Sandbox,
-    roles: &Roles,
-    role: &str,
-    dir: &Path,
-) -> Result<(), ReadError> {
-    let deleted = deleted(dir)?;
+fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str, deleted: Option<bool>) {
     // What the log told of the sandbox stays, and its role gives the rest.
     let Sandbox {
         place: _,
@@ -453,7 +471,6 @@ fn set_place(
         deleted,
         ..roles.sandbox(Some(role), Duration::ZERO)
     };
-    Ok(())
 }
 
 /// The JSON in `path`, or `null` if there is no such file.
@@ -478,11 +495,6 @@ pub(crate) fn places(provided: &Value) -> BTreeMap<String, Place> {
     places.collect()
 }
 
-fn deleted(dir: &Path) -> Result<Option<bool>, ReadError> {
-    let sandbox = json_file(&dir.join("sandbox.json"))?;
-    Ok((!sandbox.is_null()).then(|| sandbox["delete"]["state"] == "deleted"))
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Reading {
     started: Option<(UnixTime, Duration)>,
@@ -499,66 +511,64 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    fn place_roles(&mut self, dir: &Path, roles: &Roles) -> Result<(), ReadError> {
+    fn place_roles(&mut self, inventory: &Follow, roles: &Roles) {
         for (caller, role) in &roles.agents {
-            let agent = self.agents.entry(*caller).or_default();
-            let path = dir.join("agents").join(&role.name);
+            let agent = self.agent(*caller);
+            let key = format!("agents/{}", role.name);
             agent.role.clone_from(&role.name);
-            set_place(&mut agent.sandbox, roles, &role.name, &path)?;
+            set_place(
+                &mut agent.sandbox,
+                roles,
+                &role.name,
+                inventory.slots.get(&key).and_then(Receipt::deleted),
+            );
             agent.model = agent
                 .model
                 .take()
                 .or_else(|| role.routed.then(ModelUse::default));
         }
         for (name, &id) in &roles.shared {
-            let service = self.shared.entry(id).or_default();
+            let service = self.shared(id);
             service.role.clone_from(name);
             set_place(
                 &mut service.sandbox,
                 roles,
                 name,
-                &dir.join("shared").join(name),
-            )?;
+                inventory
+                    .slots
+                    .get(&format!("shared/{name}"))
+                    .and_then(Receipt::deleted),
+            );
         }
-        Ok(())
     }
 }
 
 impl Reading {
-    pub(super) fn take(&mut self, line: &Line, roles: &Roles) {
+    pub(super) fn take(&mut self, line: Line, roles: &Roles) {
         self.last = self.last.max(line.at_ns);
         let at = line.when();
-        let event = line.event.as_ref();
-        if let Some(event) = event {
-            self.event(at, event);
-        }
-        let request = event.and_then(logged::Event::request);
-        let closed = if matches!(request, Some(logged::Request::LeaseClose)) {
-            Closed::Asked
-        } else if (line.actions.iter())
+        let source = line
+            .event
+            .map_or(Trigger::Other, |event| self.event(at, event));
+        let mut closed = if line
+            .actions
+            .iter()
             .any(|action| matches!(action, logged::Action::TearDownAgent { .. }))
         {
             Closed::WorkEnded
         } else {
             Closed::Expired
         };
-        // A job's end closes the leases it holds.
-        let ended = event.and_then(logged::Event::job);
-        // A holder may ask, at open, for a shorter life than its grant's.
-        let asked = match request {
-            Some(logged::Request::LeaseOpen { instance_seconds }) => {
-                instance_seconds.map(Duration::from_secs)
-            }
-            Some(
-                logged::Request::LeaseRun { .. }
-                | logged::Request::LeasePut { .. }
-                | logged::Request::LeaseGet { .. }
-                | logged::Request::LeaseClose
-                | logged::Request::Other,
-            )
-            | None => None,
-        };
-        let mut work = request.and_then(Work::asked);
+        let mut work = None;
+        let mut asked = None;
+        let mut ended = None;
+        match source {
+            Trigger::Call(job) => ended = Some(job),
+            Trigger::Open(duration) => asked = duration,
+            Trigger::Work(operation) => work = Some(operation),
+            Trigger::Close => closed = Closed::Asked,
+            Trigger::Other => {}
+        }
         for action in &line.actions {
             if let logged::Action::RunCommand { lease } | logged::Action::Transfer { lease } =
                 action
@@ -575,230 +585,176 @@ impl Reading {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per kind of event")]
-    fn event(&mut self, at: Duration, event: &logged::Event) {
+    fn event(&mut self, at: Duration, event: Event) -> Trigger {
         match event {
-            logged::Event::RunStarted {
+            Event::RunStarted {
                 unix_ns,
                 hard_end_ns,
-            } => self.started = hard_end_ns.map(|hard_end| (*unix_ns, hard_end)),
-            logged::Event::WorkStarted => self.work_started = Some(at),
-            logged::Event::SharedStarted { shared } => {
-                self.shared.entry(*shared).or_default().sandbox.started = Some(at);
+            } => self.started = hard_end_ns.map(|end| (unix_ns, end)),
+            Event::WorkStarted => self.work_started = Some(at),
+            Event::SharedStarted { shared } => self.shared(shared).sandbox.started = Some(at),
+            Event::SharedFailed { shared, reason } => self.shared(shared).failure = Some(reason),
+            Event::SharedTornDown { shared } => self.shared(shared).sandbox.gone(at),
+            Event::AgentStarted { caller } => self.agent(caller).sandbox.started = Some(at),
+            Event::AgentExited { caller, status } => {
+                self.agent(caller).end = Some((at, AgentEnd::Exited(status)));
             }
-            logged::Event::SharedFailed { shared, reason } => {
-                self.shared.entry(*shared).or_default().failure = Some(reason.clone());
+            Event::AgentFailed { caller, reason } => {
+                self.agent(caller).end = Some((at, AgentEnd::Failed(reason)));
             }
-            logged::Event::SharedTornDown { shared } => {
-                self.shared
-                    .entry(*shared)
-                    .or_default()
-                    .sandbox
-                    .gone
-                    .get_or_insert(at);
+            Event::AgentTornDown { caller } => self.agent(caller).sandbox.gone(at),
+            Event::CallStarted { job } => {
+                return self.called(job, |c| c.sandbox.started = Some(at));
             }
-            logged::Event::AgentStarted { caller } => {
-                self.agents.entry(*caller).or_default().sandbox.started = Some(at);
-            }
-            logged::Event::AgentExited { caller, status } => {
-                self.agents.entry(*caller).or_default().end = Some((at, AgentEnd::Exited(*status)));
-            }
-            logged::Event::AgentFailed { caller, reason } => {
-                let agent = self.agents.entry(*caller).or_default();
-                agent.end = Some((at, AgentEnd::Failed(reason.clone())));
-            }
-            logged::Event::AgentTornDown { caller } => {
-                self.agents
-                    .entry(*caller)
-                    .or_default()
-                    .sandbox
-                    .gone
-                    .get_or_insert(at);
-            }
-            logged::Event::CallStarted { job } => {
-                if let Some(call) = self.call(*job) {
-                    call.sandbox.started = Some(at);
-                }
-            }
-            logged::Event::CallTimedOut { job } => {
-                if let Some(call) = self.call(*job) {
-                    call.timed_out = true;
-                }
-            }
-            logged::Event::CallReturned {
+            Event::CallTimedOut { job } => return self.called(job, |c| c.timed_out = true),
+            Event::CallReturned {
                 job,
                 returned,
-                model_requests_over_budget,
-            } => {
-                let returned = returned.iter();
-                let end = CallEnd::Result(
-                    returned
-                        .map(|shown| (shown.name.clone(), shown.value.clone()))
-                        .collect(),
-                );
-                if let Some(call) = self.call(*job) {
-                    call.end(at, end, *model_requests_over_budget);
-                }
-            }
-            logged::Event::CallFailed {
+                model_requests_over_budget: over,
+            } => return self.call_end(at, job, Ok(returned), over),
+            Event::CallFailed {
                 job,
                 reason,
-                model_requests_over_budget,
-            } => {
-                if let Some(call) = self.call(*job) {
-                    let end = CallEnd::Failed(reason.clone());
-                    call.end(at, end, *model_requests_over_budget);
-                }
+                model_requests_over_budget: over,
+            } => return self.call_end(at, job, Err(reason), over),
+            Event::LeaseReady { lease } => self.leased(lease, |l| l.sandbox.started = Some(at)),
+            Event::CommandEnded { of, end } => match of {
+                CommandOf::Lease { lease } => self.leased(lease, |l| l.command_ended(at, end)),
+                CommandOf::Job { .. } => {}
+            },
+            Event::TransferEnded { lease, end } => {
+                self.leased(lease, |l| l.transfer_ended(at, end));
             }
-            logged::Event::LeaseReady { lease } => {
-                if let Some(lease) = self.lease(*lease) {
-                    lease.sandbox.started = Some(at);
-                }
+            Event::LeaseEnded { lease } => self.leased(lease, |l| l.ended(at, None)),
+            Event::LeaseFailed { lease, reason } => {
+                self.leased(lease, |l| l.ended(at, Some(reason)));
             }
-            logged::Event::CommandEnded {
-                of: CommandOf::Lease { lease },
-                end,
-            } => {
-                if let Some(lease) = self.lease(*lease) {
-                    lease.command_ended(at, *end);
-                }
+            Event::ModelRequestStarted { caller, request } => self.models(Some(caller), |m| {
+                m.in_flight.insert(request, at);
+            }),
+            Event::ModelAnswered(answered) => {
+                self.models(answered.caller, |m| m.take(at, &answered));
             }
-            logged::Event::TransferEnded { lease, end } => {
-                if let Some(lease) = self.lease(*lease) {
-                    lease.transfer_ended(at, end.clone());
-                }
-            }
-            logged::Event::LeaseEnded { lease } => {
-                if let Some(lease) = self.lease(*lease) {
-                    lease.sandbox.gone = Some(at);
-                    lease.failed = None;
-                }
-            }
-            logged::Event::LeaseFailed { lease, reason } => {
-                if let Some(lease) = self.lease(*lease) {
-                    lease.sandbox.gone = Some(at);
-                    lease.failed = Some(reason.clone());
-                }
-            }
-            logged::Event::ModelRequestStarted { caller, request } => {
-                self.model.in_flight.insert(*request, at);
-                if let Some(model) = self.model_of(*caller) {
-                    model.in_flight.insert(*request, at);
-                }
-            }
-            logged::Event::ModelAnswered {
-                caller,
-                request,
-                api,
-                model,
-                first_token_ns,
-                upstream_status,
-                answer,
-                failed,
-                usage,
-                kept,
-            } => {
-                let answered = Answered {
-                    request: *request,
-                    model: api.zip(model.as_deref()),
-                    dropped_headers: &kept.request.dropped_headers,
-                    first_token: *first_token_ns,
-                    upstream_status: *upstream_status,
-                    answer,
-                    failed: failed.as_ref(),
-                    usage: usage.as_ref().map(route::Usage::from),
-                };
-                self.model.take(at, &answered);
-                // The caller's own, which the run's count too.
-                if let Some(model) = caller.and_then(|caller| self.model_of(caller)) {
-                    model.take(at, &answered);
-                }
-            }
-            logged::Event::SandboxCreated {
+            Event::SandboxCreated {
                 sandbox,
                 began_ns,
                 phases,
-            } => {
-                // The runtime creates each sandbox once. A second line for one replaces the first.
-                if let Some(sandbox) = self.named(*sandbox) {
-                    sandbox.start = Some(SandboxStart {
-                        began: *began_ns,
-                        created: at,
-                        met: None,
-                        containers: Vec::new(),
-                        phases: phases.iter().map(StartPhase::from).collect(),
-                    });
+            } => self.created(sandbox, began_ns, at, phases),
+            Event::ContainerMet { sandbox, container } => {
+                self.started(sandbox, |s| s.containers.push((container, at)));
+            }
+            Event::SandboxMet { sandbox } => self.started(sandbox, |s| s.met = Some(at)),
+            Event::SandboxGpus { sandbox, gpus } => {
+                if let Some(sandbox) = self.named(sandbox) {
+                    sandbox.gpus = Some(gpus);
                 }
             }
-            logged::Event::ContainerMet { sandbox, container } => {
-                if let Some(start) = self
-                    .named(*sandbox)
-                    .and_then(|sandbox| sandbox.start.as_mut())
-                {
-                    start.containers.push((container.clone(), at));
-                }
-            }
-            logged::Event::SandboxMet { sandbox } => {
-                if let Some(start) = self
-                    .named(*sandbox)
-                    .and_then(|sandbox| sandbox.start.as_mut())
-                {
-                    start.met = Some(at);
-                }
-            }
-            logged::Event::SandboxGpus { sandbox, gpus } => {
-                if let Some(sandbox) = self.named(*sandbox) {
-                    sandbox.gpus = Some(gpus.clone());
-                }
-            }
-            logged::Event::SandboxDeleted { sandbox } => {
-                if let Some(name) = sandbox {
-                    if let Some(sandbox) = self.named(*name) {
-                        sandbox.gone.get_or_insert(at);
-                    }
-                } else {
-                    self.unplaced_sandbox = true;
-                }
-            }
-            // A call's commands show in no line of its own.
-            logged::Event::CommandEnded {
-                of: CommandOf::Job { .. },
-                ..
-            }
-            | logged::Event::OpArrived { .. }
-            | logged::Event::OpRefused
-            | logged::Event::Tick
-            | logged::Event::Unknown => {}
+            Event::SandboxDeleted { sandbox } => self.deleted(sandbox, at),
+            Event::OpArrived { request } => return request.into(),
+            Event::OpRefused | Event::Tick | Event::Unknown => {}
+        }
+        Trigger::Other
+    }
+
+    fn shared(&mut self, index: usize) -> &mut SharedSpan {
+        self.shared.entry(index).or_default()
+    }
+
+    fn agent(&mut self, caller: logged::CallerName) -> &mut AgentSpan {
+        self.agents.entry(caller).or_default()
+    }
+
+    fn called(&mut self, job: u64, update: impl FnOnce(&mut CallSpan)) -> Trigger {
+        if let Some(call) = self.call(job) {
+            update(call);
+        }
+        Trigger::Call(job)
+    }
+
+    fn call_end(
+        &mut self,
+        at: Duration,
+        job: u64,
+        result: Result<Vec<Shown>, String>,
+        over: Option<NonZeroU64>,
+    ) -> Trigger {
+        self.called(job, |call| {
+            let end = match result {
+                Ok(returned) => CallEnd::Result(
+                    returned
+                        .into_iter()
+                        .map(|shown| (shown.name, shown.value))
+                        .collect(),
+                ),
+                Err(reason) => CallEnd::Failed(reason),
+            };
+            call.end = Some((at, end, over));
+        })
+    }
+
+    fn leased(&mut self, id: u64, update: impl FnOnce(&mut LeaseSpan)) {
+        if let Some(lease) = self.lease(id) {
+            update(lease);
         }
     }
-}
 
-impl Reading {
+    fn models(&mut self, caller: Option<logged::CallerName>, update: impl Fn(&mut ModelUse)) {
+        update(&mut self.model);
+        match caller {
+            Some(logged::CallerName::Job(job)) => {
+                if let Some(call) = self.call(job) {
+                    update(&mut call.model);
+                }
+            }
+            Some(agent @ logged::CallerName::Agent(_)) => {
+                update(self.agent(agent).model.get_or_insert_default());
+            }
+            None => {}
+        }
+    }
+
+    fn created(
+        &mut self,
+        name: SandboxName,
+        began: Duration,
+        created: Duration,
+        phases: Vec<logged::Phase>,
+    ) {
+        if let Some(sandbox) = self.named(name) {
+            sandbox.start = Some(SandboxStart {
+                began,
+                created,
+                met: None,
+                containers: Vec::new(),
+                phases: phases.into_iter().map(StartPhase::from).collect(),
+            });
+        }
+    }
+
+    fn started(&mut self, name: SandboxName, update: impl FnOnce(&mut SandboxStart)) {
+        if let Some(start) = self.named(name).and_then(|sandbox| sandbox.start.as_mut()) {
+            update(start);
+        }
+    }
+
+    fn deleted(&mut self, name: Option<SandboxName>, at: Duration) {
+        if let Some(name) = name {
+            if let Some(sandbox) = self.named(name) {
+                sandbox.gone(at);
+            }
+        } else {
+            self.unplaced_sandbox = true;
+        }
+    }
+
     fn named(&mut self, name: SandboxName) -> Option<&mut Sandbox> {
         match name {
-            SandboxName::Agent(role) => Some(
-                &mut self
-                    .agents
-                    .entry(logged::CallerName::Agent(role))
-                    .or_default()
-                    .sandbox,
-            ),
-            SandboxName::Shared(index) => Some(&mut self.shared.entry(index).or_default().sandbox),
+            SandboxName::Agent(role) => {
+                Some(&mut self.agent(logged::CallerName::Agent(role)).sandbox)
+            }
+            SandboxName::Shared(index) => Some(&mut self.shared(index).sandbox),
             SandboxName::Job(job) => self.call(job).map(|call| &mut call.sandbox),
             SandboxName::Lease(lease) => self.lease(lease).map(|lease| &mut lease.sandbox),
-        }
-    }
-
-    fn model_of(&mut self, caller: logged::CallerName) -> Option<&mut ModelUse> {
-        match caller {
-            logged::CallerName::Job(job) => self.call(job).map(|call| &mut call.model),
-            agent @ logged::CallerName::Agent(_) => Some(
-                self.agents
-                    .entry(agent)
-                    .or_default()
-                    .model
-                    .get_or_insert_default(),
-            ),
         }
     }
 
@@ -827,12 +783,11 @@ impl Reading {
                 payload: _,
                 timeout_ns,
             } => {
-                let granted = roles
+                let role = roles
                     .agent_name(*caller)
                     .and_then(|role| roles.grants.get(&(role.to_owned(), grant.clone())))
-                    .cloned()
-                    .unwrap_or_default();
-                let (of, role) = (CallOf::Function(grant.clone()), granted.role);
+                    .map(|grant| grant.role.clone());
+                let of = CallOf::Function(grant.clone());
                 let sandbox = roles.sandbox(role.as_deref(), at);
                 let shared = role
                     .as_ref()
@@ -885,11 +840,7 @@ impl Reading {
     }
 
     fn end_member_work(&mut self, caller: logged::CallerName, at: Duration, roles: &Roles) {
-        self.agents
-            .entry(caller)
-            .or_default()
-            .work_end
-            .get_or_insert(at);
+        self.agent(caller).work_end.get_or_insert(at);
         if roles.agents.keys().all(|id| {
             self.agents
                 .get(id)
@@ -914,14 +865,13 @@ impl Reading {
             }
         }
         .unwrap_or_default();
-        let granted = roles.grants.get(&(role, grant.to_owned())).cloned();
-        let Grant { role, ready_for } = granted.unwrap_or_default();
+        let granted = roles.grants.get(&(role, grant.to_owned()));
         self.leases.push(LeaseSpan {
             lease,
             grant: grant.to_owned(),
             holder,
-            sandbox: roles.sandbox(role.as_deref(), at),
-            ready_for,
+            sandbox: roles.sandbox(granted.map(|grant| grant.role.as_str()), at),
+            ready_for: granted.and_then(|grant| grant.ready_for),
             closed: None,
             commands: 0,
             last: None,

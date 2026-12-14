@@ -175,6 +175,32 @@ const SERVED_ENDED: &str = "20261110-090000-0000000a";
 const SERVED_LIVE: &str = "20261110-110000-0000000c";
 
 #[test]
+fn released_run_requires_the_whole_ownership_journal() {
+    let scratch = Scratch::new();
+    let id = "20261110-150000-00000010";
+    let dir = write_run(
+        &scratch,
+        id,
+        asked(id, 0),
+        &[],
+        None,
+        &lease_places(Prices::Both),
+    );
+    let mut fold = runtime::Record::open(&dir).unwrap().fold();
+    let driver = lock_driver(&dir);
+    let path = dir.join(ownership::FILE);
+    let clean = fs::read(&path).unwrap();
+    fs::write(&path, b"\t").unwrap();
+    fold.take().unwrap();
+    drop(driver);
+    assert!(fold.take().is_err());
+    fs::write(&path, []).unwrap();
+    assert!(fold.take().is_err());
+    fs::write(&path, clean).unwrap();
+    fold.take().unwrap();
+}
+
+#[test]
 fn missing_first_response_leaves_budget_spend_unknown() {
     let scratch = Scratch::new();
     let id = SERVED_ENDED;
@@ -659,7 +685,7 @@ fn serves_runs() {
             {"error":"no run that this view serves matches `20261110-131000-00000013`: name the id of one that its list shows"}
             GET /api/runs/20261110-125000-00000010 []
             HTTP/1.1 404 Not Found
-            {"error":"runs/20261110-125000-00000010/record.json holds record_version \"pumpkin.record/v9\": expected \"pumpkin.record/v1\", which this `pumpkin` reads"}
+            {"error":"runs/20261110-125000-00000010/record.json holds record_version \"pumpkin.record/v9\": expected \"pumpkin.record/v2\", which this `pumpkin` reads"}
             GET /api/runs/20261110-124000-00000011 []
             HTTP/1.1 500 Internal Server Error
             {"error":"runs/20261110-124000-00000011/record.json: Permission denied (os error 13)"}
@@ -3555,13 +3581,23 @@ fn times_a_callers_ops() {
             17,
             json!({ "kind": "transfer_ended", "lease": 2, "transfer": 1, "end": { "moved": { "bytes": 96, "entries": 2 } } }),
         ),
-        // A now function's body that returned nothing.
+        // Older records may have an immediate call that returned nothing.
         arrived(
             18,
             "agent-0",
             10,
             json!({ "kind": "now", "grant": "final", "evaluated": { "effects": [], "returned": [] } }),
             json!([reply(10, json!({ "kind": "call", "returned": {} }))]),
+        ),
+        arrived(
+            19,
+            "agent-0",
+            11,
+            json!({ "kind": "call", "grant": "final", "arguments": { "finalize": "true" } }),
+            json!([reply(
+                11,
+                json!({ "kind": "call", "returned": { "state": "accepted" }, "remaining_seconds": 5 })
+            )]),
         ),
     ];
     let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -3587,6 +3623,7 @@ fn times_a_callers_ops() {
             end_ns="15000000000" failed=true kind="call" name="train" op=8 result="failed: the sandbox was lost" start_ns="14000000000"
             end_ns="17000000000" failed=false kind="lease_get" name="lease 2 in swe-000" op=9 result="moved 96 bytes, 2 entries" start_ns="16000000000"
             end_ns="18000000000" failed=false kind="now" name="final" op=10 result="returned" start_ns="18000000000"
+            end_ns="19000000000" failed=false kind="submission" name="final" op=11 result="accepted" start_ns="19000000000"
             caller: "agent-0"
 
             job-1:

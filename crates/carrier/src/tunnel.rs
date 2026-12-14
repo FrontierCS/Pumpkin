@@ -1,31 +1,25 @@
-//! The carrier of a container that listens, which the gateway dials through its platform's tunnel.
-//!
-//! The gateway dials across the Internet, over TLS, at the [`Endpoint`] that the container's create
-//! gives ([`Listening`]). It presents the container's [`RegistrationGrant`] as it connects, which
-//! tells `sandboxd` that it is the gateway. A companion listens behind its sandbox's relay
-//! ([`relay`]), and the gateway reaches it with TLS of the companion's own within the connection to
-//! the relay ([`Relayed`]).
-//!
-//! [`Relayed`]: schema::sandbox::Relayed
+//! A listening sandbox authenticates the gateway by its registration grant.
+//! A companion runs its own TLS session inside its sandbox’s relay.
 
 use std::fs::File;
 use std::io::{self, Read};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::thread;
+use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+pub use handshake::{Action, Event, Handshake};
 pub use relay::relay;
 use relayed::Within;
 use schema::frame;
 use schema::sandbox::{
-    Admission, Endpoint, Listening, PRESENTATION_TIMEOUT, Presented, REGISTRATION_GRANT_BYTES,
-    RegistrationGrant, read_admission, read_grant, write_presentation,
+    Admission, Listening, PRESENTATION_TIMEOUT, REGISTRATION_GRANT_BYTES, RegistrationGrant,
+    read_grant,
 };
 use stdx::Deadline;
 use stdx::net::Until;
 
-use crate::{Carried, POLL, Pending, ReadOutcome, Wait, context, stop_error, tell};
+use crate::{Carried, context, tell};
 
+mod handshake;
 mod relay;
 mod relayed;
 
@@ -50,8 +44,6 @@ const UNCLAIMED: &str = "no gateway claimed the sandbox by its start's deadline,
 // races them, and as many as the kernel's rate limit lets a burst of its messages print
 // (`printk_ratelimit_burst`).
 const TOLD_PEERS_COUNT: usize = 10;
-
-const LISTENING: &str = "its sandboxd to listen there";
 
 /// Where the gateway dials the sandboxes that listen ([`Listening`]), each at the endpoint its
 /// create gives, over TLS with its client, which checks the endpoint's certificate.
@@ -90,197 +82,6 @@ pub struct Unreached {
     client: tls::Client,
     grant: RegistrationGrant,
     within: Option<Within>,
-}
-
-impl Unreached {
-    pub fn at(self, endpoint: Endpoint) -> Pending {
-        let Self {
-            client,
-            grant,
-            within,
-        } = self;
-        Pending::tunnel(Dialed {
-            client,
-            grant,
-            endpoint,
-            within,
-        })
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct Dialed {
-    client: tls::Client,
-    grant: RegistrationGrant,
-    endpoint: Endpoint,
-    within: Option<Within>,
-}
-
-impl Dialed {
-    pub(crate) fn connect(self, wait: Wait<'_>) -> io::Result<Carried> {
-        let dialed = self.dialed();
-        let late = |failed: &dyn std::fmt::Display| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "the gateway didn't reach {dialed} by the deadline: {failed}: expected its \
-                     sandboxd to listen there while the deadline lasts"
-                ),
-            )
-        };
-        let mut redial = REDIAL_FIRST;
-        let mut failed = None;
-        loop {
-            wait.unstopped(self.awaited(), LISTENING)?;
-            let Some(left) = (wait.left)() else {
-                return Err(match failed {
-                    Some(error) => late(&format_args!("its last dial failed: {error}")),
-                    None => late(&"it passed before the first dial"),
-                });
-            };
-            // Cap each dial attempt so one that hangs leaves time for a retry.
-            match self.dial(Deadline::after(left.min(PRESENTATION_TIMEOUT)), wait) {
-                Ok(carried) => return Ok(carried),
-                Err(DialError::Again(error)) => failed = Some(error),
-                Err(DialError::Never(error)) => return Err(error),
-            }
-            let until = Deadline::after(redial);
-            while until.remaining().is_some() && (wait.left)().is_some() {
-                wait.unstopped(self.awaited(), LISTENING)?;
-                thread::sleep(POLL);
-            }
-            redial = (redial * 2).min(REDIAL_MOST);
-        }
-    }
-
-    fn dialed(&self) -> String {
-        match &self.within {
-            None => format!("the sandbox at {}", self.endpoint),
-            Some(within) => within.dialed(&self.endpoint),
-        }
-    }
-
-    fn awaited(&self) -> impl std::fmt::Display {
-        format!("the gateway reached {}", self.dialed())
-    }
-
-    fn dial(&self, by: Deadline, wait: Wait<'_>) -> Result<Carried, DialError> {
-        let endpoint = &self.endpoint;
-        let stream = self.connect_tcp(by, wait)?;
-        wait.unstopped(self.awaited(), LISTENING)
-            .map_err(DialError::Never)?;
-        let secured = match self.client.connect(stream, endpoint.host(), by) {
-            Ok(stream) => stream,
-            // TLS's own failures are `InvalidData`, a certificate that isn't the endpoint's among
-            // them: another dial would meet the same.
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                let what =
-                    format_args!("the gateway can't trust the sandbox's endpoint {endpoint}");
-                return Err(DialError::Never(context(what, &error)));
-            }
-            Err(error) => return Err(DialError::Again(error)),
-        };
-        let secured = match &self.within {
-            None => secured,
-            Some(within) => {
-                wait.unstopped(self.awaited(), LISTENING)
-                    .map_err(DialError::Never)?;
-                // `outer` terminates at the untrusted relay; present the grant only inside the
-                // companion's own TLS stream.
-                within.connect(secured, endpoint, by)?
-            }
-        };
-        let carried = Carried::tls(secured);
-        self.claim(&carried, by, wait)?;
-        Ok(carried)
-    }
-
-    fn claim(&self, carried: &Carried, by: Deadline, wait: Wait<'_>) -> Result<(), DialError> {
-        let dialed = self.dialed();
-        let presented =
-            write_presentation(&mut Until::new(carried, by), Presented::Grant(&self.grant));
-        presented.map_err(|error| {
-            DialError::Again(context(
-                format_args!("presenting the grant to {dialed} failed"),
-                &error,
-            ))
-        })?;
-        let admission = match carried.read_until(
-            || {
-                by.remaining()
-                    .zip((wait.left)())
-                    .map(|(a, b)| a.min(b).min(POLL))
-            },
-            wait.stopped,
-            |reader| read_admission(reader),
-        ) {
-            ReadOutcome::Stopped => {
-                return Err(DialError::Never(stop_error(self.awaited(), LISTENING)));
-            }
-            ReadOutcome::Done(admission) => admission,
-        };
-        match admission {
-            Ok(Some(Admission::Admitted)) => Ok(()),
-            // A `sandboxd` admits its grant, or closes the connection, telling the peer nothing.
-            Ok(Some(Admission::Refused { message })) => Err(DialError::Never(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "{dialed} refused the sandbox's grant: {message}: expected a sandboxd, \
-                         which admits it"
-                ),
-            ))),
-            // How a `sandboxd` that isn't there yet, behind an edge that took the dial, answers;
-            // and how it answers a grant not its own, which only a dial of another sandbox's
-            // endpoint presents. A later dial may find it.
-            Ok(None) => Err(DialError::Again(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                format!("{dialed} closed the connection before it admitted the grant"),
-            ))),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                Err(DialError::Never(context(
-                    format_args!("{dialed} answered the grant with no admission"),
-                    &error,
-                )))
-            }
-            Err(error) => Err(DialError::Again(context(
-                format_args!("reading {dialed}'s admission of the grant failed"),
-                &error,
-            ))),
-        }
-    }
-
-    fn connect_tcp(&self, by: Deadline, wait: Wait<'_>) -> Result<TcpStream, DialError> {
-        let endpoint = &self.endpoint;
-        let dialing = format_args!("dialing {endpoint} failed");
-        // The resolver's own timeouts and attempts (`resolv.conf(5)`) bound the lookup.
-        let addresses = (endpoint.host(), endpoint.port())
-            .to_socket_addrs()
-            .map_err(|error| DialError::Again(context(dialing, &error)))?;
-        let mut failed = io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{endpoint} names no address: expected its name to resolve"),
-        );
-        for address in addresses {
-            wait.unstopped(self.awaited(), LISTENING)
-                .map_err(DialError::Never)?;
-            let Some(left) = by.remaining() else {
-                break;
-            };
-            match TcpStream::connect_timeout(&address, left) {
-                Ok(stream) => {
-                    stdx::net::set_options(&stream).map_err(|error| {
-                        DialError::Never(context(
-                            "the connection's TCP options can't be set",
-                            &error,
-                        ))
-                    })?;
-                    return Ok(stream);
-                }
-                Err(error) => failed = context(dialing, &error),
-            }
-        }
-        Err(DialError::Again(failed))
-    }
 }
 
 enum DialError {

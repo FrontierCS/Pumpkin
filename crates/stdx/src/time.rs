@@ -4,7 +4,35 @@
 //! machine's clock on Linux is `Machine`. A test may give one that moves only as the test says.
 //! A wait on the machine's timers then reads it again every [`Clock::look`].
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
+
+/// Limit the gap between a signal check and the next one if a signal
+/// lands just before entering the kernel wait.
+pub const SIGNAL_CHECK: Duration = Duration::from_millis(50);
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub fn wait_until(by: crate::Deadline) -> std::io::Result<()> {
+    use std::io;
+
+    use rustix::event::{Timespec, poll};
+    use rustix::io::Errno;
+
+    loop {
+        if crate::signal::caught().is_some() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let Some(left) = by.remaining() else {
+            return Ok(());
+        };
+        let pause = Timespec::try_from(left.min(SIGNAL_CHECK)).map_err(io::Error::other)?;
+        match poll(&mut [], Some(&pause)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
 
 /// A clock: its monotonic time, its wall-clock time, and how often a wait reads it again.
 ///
@@ -22,6 +50,20 @@ pub trait Clock: Clone {
     /// The longest that one wait on the machine's timers may block before it reads this clock
     /// again. None where the clock moves with those timers, so that the time left bounds the wait.
     fn look(&self) -> Option<Duration>;
+}
+
+/// Elapsed time shared by all participants in one single-threaded simulation.
+#[derive(Clone, Debug, Default)]
+pub struct Virtual(Rc<Cell<Duration>>);
+
+impl Virtual {
+    pub fn now(&self) -> Duration {
+        self.0.get()
+    }
+
+    pub fn elapse(&self, duration: Duration) {
+        self.0.set(self.0.get().saturating_add(duration));
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "live"))]

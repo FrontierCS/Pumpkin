@@ -293,27 +293,23 @@ fn checked(record: &Path, result: impl FnOnce(&[serde_json::Value]) -> Vec<Strin
             outcome["verdict"]
         )),
     }
-    let mut dirs = vec![record.join("agents/agent")];
-    for kind in ["jobs", "leases"] {
-        if let Ok(entries) = fs::read_dir(record.join(kind)) {
-            dirs.extend(entries.flatten().map(|entry| entry.path()));
-        }
-    }
-    for dir in dirs {
-        let sandbox = match read(&dir.join("sandbox.json")) {
-            Ok(sandbox) => sandbox,
-            Err(error) => {
-                failed.push(error);
-                continue;
+    let journal = record.join(ownership::FILE);
+    let snapshot = fs::File::open(&journal)
+        .and_then(|file| ownership::Snapshot::read(&id, BufReader::new(file)));
+    match snapshot {
+        Err(error) => failed.push(format!("{}: {error}", journal.display())),
+        Ok(snapshot) => {
+            for slot in ["agents/agent", "leases/0", "jobs/0"] {
+                if !snapshot.slots.contains_key(slot) {
+                    failed.push(format!("missing sandbox for {slot}"));
+                }
             }
-        };
-        let deleted = sandbox["delete"]["state"].as_str().unwrap_or("not deleted");
-        println!(
-            "sandbox {} on {}: {deleted}",
-            sandbox["id"], sandbox["provider"]
-        );
-        if deleted != "deleted" {
-            failed.push(format!("sandbox {} is {deleted}", sandbox["id"]));
+            for (slot, receipt) in snapshot.slots {
+                println!("sandbox {slot}: {receipt:?}");
+                if receipt.deleted() != Some(true) {
+                    failed.push(format!("sandbox {slot} has no confirmed deletion"));
+                }
+            }
         }
     }
     failed

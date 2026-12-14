@@ -4,7 +4,6 @@ the submitted bytes."""
 load("//budget.star", "budgeted")
 load("//codex/final.star", "final_call")
 load("//harness/codex/codex.star", "codex")
-load("//submit.star", "submission")
 
 MODEL = arg("model", str)
 EFFORT = arg("effort", str, default = "high")
@@ -33,7 +32,7 @@ workflow(
             "needs": {"cpu_millis": 1000, "memory_bytes": 1 * GiB},
             "runtime": {"agent": agent["runtime"]["agent"] | {
                 "egress": {"model": budgeted(agent["runtime"]["agent"]["egress"]["model"])},
-                "grants": [submission("final", 1 * KiB)],
+                "grants": [{"name": "final", "submission": "submit"}],
             }},
         },
         {

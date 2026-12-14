@@ -172,15 +172,15 @@ pub(super) const NOTES: &[Notes] = &[
         statuses: &[
             Status {
                 exit: Exit::Success,
-                about: "The run finished with a result.",
+                about: "The run finished with a result and cleanup is complete.",
             },
             Status {
                 exit: Exit::Failure,
-                about: "The run failed, was interrupted or was lost, or `wait` failed.",
+                about: "Cleanup is pending, `wait` failed, or the run failed, was interrupted or was lost.",
             },
             Status {
                 exit: Exit::Partial,
-                about: "The run finished without a result.",
+                about: "The run finished without a result and cleanup is complete.",
             },
         ],
         more: "",

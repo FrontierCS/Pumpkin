@@ -12,7 +12,7 @@ use schema::ir::Name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Listed, Phase, Run, State, Unread, children, phase};
+use super::{Listed, Phase, Run, State, children, phase};
 use crate::next;
 
 /// A run in a listing, made at one time, with its commands naming where its runs are.
@@ -107,13 +107,11 @@ impl Row {
                 );
                 (State::Unstarted, None, Some(note))
             }
-            Listed::Unread(unread) => {
-                let note = match unread {
-                    Unread::Build(build) => format!("made by pumpkin {build}"),
-                    Unread::Older => "made by an older pumpkin".to_owned(),
-                };
-                (State::Unread, None, Some(note))
-            }
+            Listed::Unread(build) => (
+                State::Unread,
+                None,
+                Some(format!("made by pumpkin {build}")),
+            ),
             Listed::Run(run) => return Self::of_run(id, run, now, at),
         };
         Self {

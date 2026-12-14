@@ -7,30 +7,66 @@ use schema::ir::Name;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::Stopped;
+use super::atomic::OUTCOME;
+use super::{Record, atomic, disk_steps, write_json};
 use crate::log::{self, outcome};
 use crate::read_error::{ReadError, form, read_optional};
+pub(super) use crate::record::{Cleanup, State};
+use crate::{Host, Stopped, record};
 
-/// Whether a run finished, failed or was interrupted, as its `outcome.json` says, and nothing of
-/// how.
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum State {
-    Finished,
-    Failed,
-    Interrupted,
+#[derive(Clone, Copy)]
+pub(super) enum Driver {
+    Live,
+    Released,
+}
+
+impl Record {
+    /// Why cleanup is still pending in these `outcome.json` bytes. A successful
+    /// reap leaves the driver's original error in the record.
+    pub fn pending_cleanup(bytes: &[u8]) -> Result<Option<String>, serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Report {
+            #[serde(default)]
+            cleanup: Cleanup,
+            cleanup_error: Option<String>,
+        }
+        let report: Report = serde_json::from_slice(bytes)?;
+        Ok(match report.cleanup {
+            Cleanup::Complete => None,
+            Cleanup::Pending => Some(
+                report
+                    .cleanup_error
+                    .unwrap_or_else(|| "the driver ended without confirming cleanup".to_owned()),
+            ),
+        })
+    }
+}
+
+pub(crate) fn publish(host: &impl Host, dir: &Path, bytes: &[u8]) -> Result<(), String> {
+    atomic::publish(dir, bytes, disk_steps(host))
+}
+
+pub(crate) fn finish(host: &impl Host, dir: &Path, recorded: Value) -> Result<(), String> {
+    let path = dir.join(OUTCOME);
+    let report = record::final_report(&path, read_outcome(&path)?, recorded)?;
+    write_json(host, dir, OUTCOME, &report)
+}
+
+pub(super) fn swept(dir: &Path) -> Result<(), String> {
+    let path = dir.join(OUTCOME);
+    let mut value = read_outcome(&path)?
+        .ok_or_else(|| format!("{} disappeared during cleanup", path.display()))?;
+    record::completion(&mut value, None)?;
+    write_json(&crate::System, dir, OUTCOME, &value)
 }
 
 impl State {
-    /// The state that the `outcome.json` of the record `dir` gives; `None` while it has none.
-    /// Reads nothing of the file but `state`, so a record whose ending this build doesn't read
-    /// still gives its state.
     pub(super) fn read(dir: &Path) -> Result<Option<Self>, ReadError> {
-        let path = dir.join("outcome.json");
+        let path = dir.join(OUTCOME);
         let Some(outcome) = read_outcome(&path)? else {
             return Ok(None);
         };
-        let state = Self::deserialize(&outcome["state"]).map_err(unread(&path))?;
+        let state = Self::parse(&path, &outcome).map_err(ReadError::Form)?;
         Ok(Some(state))
     }
 }
@@ -60,11 +96,20 @@ pub(super) fn read_outcome(path: &Path) -> Result<Option<Value>, ReadError> {
     Ok(Some(outcome))
 }
 
-/// How the run whose record is `dir` ended, as its `outcome.json` says; `None` while it has none.
-pub(super) fn read(dir: &Path) -> Result<Option<Ending>, ReadError> {
-    let Some(ended) = ended(dir)? else {
+/// A pending verdict is final for readers once the driver releases the lock.
+pub(super) fn read(dir: &Path, driver: Driver) -> Result<Option<Ending>, ReadError> {
+    let path = dir.join(OUTCOME);
+    let Some(value) = read_outcome(&path)? else {
         return Ok(None);
     };
+    if matches!(driver, Driver::Live)
+        && State::parse(&path, &value)
+            .map_err(ReadError::Form)?
+            .pending()
+    {
+        return Ok(None);
+    }
+    let ended = outcome::Ended::deserialize(value).map_err(unread(&path))?;
     let ending = match ended {
         outcome::Ended::Finished(outcome) => match outcome.verdict {
             outcome::Verdict::Returned { result } => Ending::Returned {
@@ -76,13 +121,6 @@ pub(super) fn read(dir: &Path) -> Result<Option<Ending>, ReadError> {
         outcome::Ended::Interrupted { signal } => Ending::Stopped(Stopped::Interrupted(signal)),
     };
     Ok(Some(ending))
-}
-
-fn ended(dir: &Path) -> Result<Option<outcome::Ended>, ReadError> {
-    let path = dir.join("outcome.json");
-    read_outcome(&path)?
-        .map(|value| outcome::Ended::deserialize(value).map_err(unread(&path)))
-        .transpose()
 }
 
 fn unread(path: &Path) -> impl Fn(serde_json::Error) -> ReadError {

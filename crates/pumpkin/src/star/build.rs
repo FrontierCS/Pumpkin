@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -10,18 +9,23 @@ use engine::{
     BuildKit, Building, Built, PendingBuild, Platform, PreparedBuild, Registry, RegistryAddress,
     RegistryTarget, RegistryTargets, TryStarted,
 };
-use lang::{Declared, ImageUse, Plan, Problems, ReadyBuild, Resolver, TargetedPlan};
+use lang::{Declared, ImageUse, Plan, Problems, TargetedPlan};
+use placement::Placed;
+use runtime::build::{Driver, Request, Service, Start};
+use rustix::event::{self, PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
 use rustix::process::Signal;
-use stdx::WaitError;
+use schema::ir::Image;
+use stdx::{Context as _, WaitError};
 
-use super::{Root, Tags, TaskImages};
+use super::{Assigned, Root};
 use crate::bodies::Sources;
 use crate::say;
 
 pub(crate) enum BuildMode<'a> {
     Local {
         buildkit: &'a BuildKit,
-        containerd: Arc<containerd::Client>,
+        containerd: containerd::Client,
         hold: &'a mut dyn engine::Hold,
     },
     Remote {
@@ -30,62 +34,53 @@ pub(crate) enum BuildMode<'a> {
     },
 }
 
-impl TaskImages<'_> {
-    /// Keeps the role assignments made before the build. Fails if the built workflow's
-    /// placement requirements changed.
-    pub(crate) fn build(
-        self,
-        placed: placement::Placed,
-        mode: BuildMode<'_>,
-    ) -> Result<Result<(placement::Placed, Sources, Tags), Problems>, String> {
-        let Self {
-            root,
-            plan,
-            sources,
-        } = self;
-        let (resolved, tags, interrupted) = match mode {
-            BuildMode::Local {
-                buildkit,
-                containerd,
-                hold,
-            } => {
-                let mut builds = Builds::new(root, buildkit, LocalExport { containerd, hold });
-                let resolved = plan.resolve(jobs(), &mut builds);
-                (resolved, builds.tags, builds.interrupted)
-            }
-            BuildMode::Remote {
-                buildkit,
-                provider_targets,
-            } => {
-                let targeted = match resolve_targets(&placed, plan, provider_targets)? {
-                    Ok(targeted) => targeted,
-                    Err(problems) => return Ok(Err(problems)),
-                };
-                let mut builds = Builds::new(root, buildkit, RemoteExport { no_hold: () });
-                let resolved = targeted.resolve(jobs(), &mut builds);
-                (resolved, builds.tags, builds.interrupted)
-            }
-        };
-        if let Some(signal) = interrupted {
-            return Err(format!(
-                "building the task's images was interrupted by {}",
-                signal_name(signal)
-            ));
+pub(crate) struct BuiltTask {
+    pub(crate) placed: Placed,
+    pub(crate) sources: Sources,
+    pub(crate) images: BTreeSet<Image>,
+}
+
+pub(crate) fn build(
+    task: Assigned,
+    mode: BuildMode<'_>,
+) -> Result<Result<BuiltTask, Problems>, String> {
+    let Assigned {
+        files: root,
+        workflow: placed,
+        plan,
+        sources,
+        ..
+    } = task;
+    let resolved = match mode {
+        BuildMode::Local {
+            buildkit,
+            containerd,
+            hold,
+        } => Builds::new(&root, buildkit, LocalExport { containerd, hold })
+            .resolve(placed, plan.local())?,
+        BuildMode::Remote {
+            buildkit,
+            provider_targets,
+        } => {
+            let targeted = resolve_targets(&placed, plan, provider_targets)?;
+            Builds::new(&root, buildkit, RemoteExport { no_hold: () }).resolve(placed, targeted)?
         }
-        let workflow = match resolved {
-            Ok(built) => built,
-            Err(problems) => return Ok(Err(problems)),
-        };
-        let placed = placed.with_built_workflow(workflow)?;
-        Ok(Ok((placed, sources, tags)))
-    }
+    };
+    Ok(resolved.map(|(placed, images)| BuiltTask {
+        placed,
+        sources,
+        images,
+    }))
 }
 
 struct WaitingBuild {
-    index: usize,
+    input: Input,
+    pending: Box<PendingBuild>,
+}
+
+struct Input {
     repository: String,
     stage: String,
-    pending: Box<PendingBuild>,
 }
 
 trait ExportMode {
@@ -110,7 +105,7 @@ trait ExportMode {
 }
 
 struct LocalExport<'a> {
-    containerd: Arc<containerd::Client>,
+    containerd: containerd::Client,
     hold: &'a mut dyn engine::Hold,
 }
 
@@ -136,7 +131,7 @@ impl ExportMode for LocalExport<'_> {
         buildkit.try_start_prepared_to_containerd(
             prepared,
             contexts,
-            Arc::clone(&self.containerd),
+            self.containerd.clone(),
             self.hold,
             &|| stdx::signal::caught().is_some(),
         )
@@ -188,11 +183,9 @@ struct Builds<'a, M> {
     buildkit: &'a BuildKit,
     platform: Platform,
     building: Vec<((usize, String), Building)>,
-    waiting: Vec<WaitingBuild>,
     said: BTreeSet<String>,
     mode: M,
-    tags: Tags,
-    interrupted: Option<Signal>,
+    images: BTreeSet<Image>,
 }
 
 impl<'a, M: ExportMode> Builds<'a, M> {
@@ -202,244 +195,164 @@ impl<'a, M: ExportMode> Builds<'a, M> {
             buildkit,
             platform: Platform::sandboxd(),
             building: Vec::new(),
-            waiting: Vec::new(),
             said: BTreeSet::new(),
             mode,
-            tags: Tags::new(),
-            interrupted: None,
+            images: BTreeSet::new(),
         }
     }
 
-    fn check_interrupted(&mut self) -> Option<String> {
-        let signal = self.interrupted.or_else(stdx::signal::caught)?;
-        self.interrupted = Some(signal);
-        Some(format!("interrupted by {}", signal_name(signal)))
-    }
-
-    fn record_building(&mut self, index: usize, repository: &str, stage: &str, started: Building) {
-        if self.said.insert(repository.to_owned()) {
-            say(format_args!("building an image in {repository}"));
-        }
-        self.building
-            .push(((index, format!("{repository}{stage}")), started));
-    }
-
-    fn cancel_all(&mut self, why: &str, ended: &mut Vec<(usize, Result<Built, String>)>) {
-        for (index, _) in engine::cancel_all(&mut self.building) {
-            ended.push((index, Err(why.to_owned())));
-        }
-        for waiting in self.waiting.drain(..) {
-            ended.push((waiting.index, Err(why.to_owned())));
-        }
-    }
-
-    fn poll_waiting(
-        &mut self,
-        ended: &mut Vec<(usize, Result<Built, String>)>,
-        started: &mut Vec<(usize, String, String, Building)>,
-    ) -> Option<usize> {
-        if self.waiting.is_empty() {
-            return None;
-        }
-        let mut remaining = Vec::new();
-        let mut iter = std::mem::take(&mut self.waiting).into_iter();
-        while let Some(waiting) = iter.next() {
-            let WaitingBuild {
-                index,
-                repository,
-                stage,
-                pending,
-            } = waiting;
-            match self
-                .buildkit
-                .try_start_pending(*pending, self.mode.hold_mut(), &|| {
-                    stdx::signal::caught().is_some()
-                }) {
-                Ok(TryStarted::Found(built)) => ended.push((index, Ok(built))),
-                Ok(TryStarted::Building(building)) => {
-                    started.push((index, repository, stage, building));
+    fn resolve(
+        self,
+        placed: Placed,
+        plan: Result<TargetedPlan<M::Target>, Problems>,
+    ) -> Result<Result<(Placed, BTreeSet<Image>), Problems>, String> {
+        let mut pause = POLL_FIRST_PAUSE;
+        let result = match plan.and_then(|plan| Driver::schedule(placed, plan, jobs(), self)) {
+            Err(problems) => Err(problems),
+            Ok(mut driver) => loop {
+                if let Some(done) = driver.step()? {
+                    break done.map(|placed| (placed, driver.service.images));
                 }
-                Ok(TryStarted::Contended(pending)) => remaining.push(WaitingBuild {
-                    index,
-                    repository,
-                    stage,
-                    pending,
-                }),
-                Err(WaitError::Interrupted) => {
-                    remaining.extend(iter);
-                    self.waiting = remaining;
-                    return Some(index);
+                if let Err(error) = driver.service.wait(pause) {
+                    driver.service.cancel();
+                    return Err(error);
                 }
-                Err(WaitError::Failed(why)) => ended.push((index, Err(why))),
-            }
+                pause = (pause * 2).min(POLL_MAX_PAUSE);
+            },
+        };
+        if let Some(signal) = stdx::signal::caught() {
+            return Err(format!(
+                "building the task's images was interrupted by {}",
+                signal_name(signal)
+            ));
         }
-        self.waiting = remaining;
-        None
+        Ok(result)
     }
 
-    fn start_ready(
-        &mut self,
-        ready: Vec<ReadyBuild<'_, PreparedBuild, Built, M::Target>>,
-        ended: &mut Vec<(usize, Result<Built, String>)>,
-    ) {
-        let mut iter = ready.into_iter();
-        while let Some(ReadyBuild {
-            index,
-            prepared,
-            declared,
-            target,
-        }) = iter.next()
-        {
-            if let Some(why) = self.check_interrupted() {
-                self.cancel_remaining(index, iter.map(|item| item.index), &why, ended);
-                return;
-            }
-            let (repository, stage) = image(&declared);
-            let owned_contexts: BTreeMap<String, Built> = declared
-                .contexts
-                .iter()
-                .map(|(name, built)| ((*name).to_owned(), (*built).clone()))
-                .collect();
-            match self
-                .mode
-                .try_start(self.buildkit, prepared, owned_contexts, target)
-            {
-                Ok(TryStarted::Found(built)) => ended.push((index, Ok(built))),
-                Ok(TryStarted::Building(started)) => {
-                    self.record_building(index, repository, &stage, started);
-                }
-                Ok(TryStarted::Contended(pending)) => {
-                    self.waiting.push(WaitingBuild {
-                        index,
-                        repository: repository.to_owned(),
-                        stage,
-                        pending,
-                    });
-                }
-                Err(WaitError::Interrupted) => {
-                    let why = self
-                        .check_interrupted()
-                        .unwrap_or_else(|| "interrupted".to_owned());
-                    self.cancel_remaining(index, iter.map(|item| item.index), &why, ended);
-                    return;
-                }
-                Err(WaitError::Failed(why)) => ended.push((index, Err(why))),
-            }
+    fn wait(&self, pause: Duration) -> Result<(), String> {
+        let mut exits: Vec<_> = self
+            .building
+            .iter()
+            .filter_map(|(_, child)| child.exit_descriptor())
+            .map(|fd| PollFd::new(fd, PollFlags::IN))
+            .collect();
+        // Locks and hosts without pidfds still need a timer.
+        let timeout = Timespec::try_from(pause).context("setting the build retry interval")?;
+        match event::poll(&mut exits, Some(&timeout)) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(error) => Err(format!("waiting for image builds failed: {error}")),
         }
     }
 
-    fn cancel_remaining(
-        &mut self,
-        current: usize,
-        rest: impl Iterator<Item = usize>,
-        why: &str,
-        ended: &mut Vec<(usize, Result<Built, String>)>,
-    ) {
-        ended.push((current, Err(why.to_owned())));
-        for index in rest {
-            ended.push((index, Err(why.to_owned())));
-        }
-        self.cancel_all(why, ended);
+    fn remember(&mut self, built: &Built) {
+        self.images.insert(built.image().clone());
     }
 }
 
-impl<M: ExportMode> Resolver<M::Target> for Builds<'_, M> {
+impl<M: ExportMode> Service for Builds<'_, M> {
+    type Target = M::Target;
     type Prepared = PreparedBuild;
     type Built = Built;
+    type Waiting = WaitingBuild;
 
-    fn prepare(
-        &mut self,
-        _: usize,
-        Declared { recipe, contexts }: Declared<'_, PreparedBuild>,
-        _: &M::Target,
-    ) -> Result<PreparedBuild, String> {
-        if let Some(why) = self.check_interrupted() {
+    fn interrupted(&mut self) -> Option<String> {
+        let signal = stdx::signal::caught()?;
+        Some(format!("interrupted by {}", signal_name(signal)))
+    }
+
+    fn prepare(&mut self, declared: Declared<'_, PreparedBuild>) -> Result<PreparedBuild, String> {
+        if let Some(why) = self.interrupted() {
             return Err(why);
         }
-        let context = self.root.build_context(recipe)?;
-        let given = recipe::Given {
-            target: recipe.target.clone(),
-            args: recipe.args.clone(),
-            contexts: contexts
-                .into_iter()
-                .map(|(name, parent)| (name.to_owned(), parent.tag()))
-                .collect(),
-        };
-        let file = engine::Recipe::File(recipe.recipe.clone());
-        PreparedBuild::prepare(
-            &context,
-            &file,
-            &given,
-            &recipe.repository,
-            Some(&self.platform),
-        )
+        self.root.prepare(&declared, Some(&self.platform))
     }
 
     fn probe(
         &mut self,
-        _: usize,
         prepared: &PreparedBuild,
         target: &M::Target,
     ) -> Result<Option<Built>, String> {
-        if let Some(why) = self.check_interrupted() {
+        if let Some(why) = self.interrupted() {
             return Err(why);
         }
         let found = self.mode.probe(self.buildkit, prepared, target)?;
         if let Some(built) = &found {
-            self.tags
-                .insert(built.image().clone(), built.tag().to_owned());
+            self.remember(built);
         }
         Ok(found)
     }
 
-    fn step(
-        &mut self,
-        ready: Vec<ReadyBuild<'_, PreparedBuild, Built, M::Target>>,
-    ) -> Vec<(usize, Result<Built, String>)> {
-        let mut ended = Vec::new();
-        self.start_ready(ready, &mut ended);
-        let mut pause = POLL_FIRST_PAUSE;
-        while ended.is_empty() && (!self.building.is_empty() || !self.waiting.is_empty()) {
-            if let Some(why) = self.check_interrupted() {
-                self.cancel_all(&why, &mut ended);
-                break;
+    fn start(&mut self, request: Request<'_, Self>) -> Result<Start<Self>, WaitError> {
+        if self.interrupted().is_some() {
+            return Err(WaitError::Interrupted);
+        }
+        let index = request.index();
+        let (input, attempt) = match request {
+            Request::Ready(ready) => {
+                let (repository, stage) = image(&ready.declared);
+                let contexts = ready
+                    .declared
+                    .contexts
+                    .into_iter()
+                    .map(|(name, built)| (name.to_owned(), built.clone()))
+                    .collect();
+                let attempt =
+                    self.mode
+                        .try_start(self.buildkit, ready.prepared, contexts, ready.target)?;
+                (
+                    Input {
+                        repository: repository.to_owned(),
+                        stage,
+                    },
+                    attempt,
+                )
             }
-            let mut newly_started = Vec::new();
-            let interrupted_index = self.poll_waiting(&mut ended, &mut newly_started);
-            for (index, repository, stage, building) in newly_started {
-                self.record_building(index, &repository, &stage, building);
+            Request::Retry(_, waiting) => {
+                let attempt = self.buildkit.try_start_pending(
+                    *waiting.pending,
+                    self.mode.hold_mut(),
+                    &|| stdx::signal::caught().is_some(),
+                )?;
+                (waiting.input, attempt)
             }
-            if let Some(index) = interrupted_index {
-                let why = self
-                    .check_interrupted()
-                    .unwrap_or_else(|| "interrupted".to_owned());
-                ended.push((index, Err(why.clone())));
-                self.cancel_all(&why, &mut ended);
-                break;
+        };
+        Ok(match attempt {
+            TryStarted::Found(built) => {
+                self.remember(&built);
+                Start::Cached(built)
             }
-            if !ended.is_empty() {
-                break;
-            }
-            if !self.building.is_empty()
-                && let Some(((index, image), built)) = engine::try_finish(&mut self.building)
-            {
-                match &built {
-                    Ok(_) => say(format_args!("built an image in {image}")),
-                    Err(_) => say(format_args!("the build of an image in {image} failed")),
+            TryStarted::Building(started) => {
+                let Input {
+                    repository, stage, ..
+                } = input;
+                if self.said.insert(repository.clone()) {
+                    say(format_args!("building an image in {repository}"));
                 }
-                ended.push((index, built));
-                break;
+                self.building
+                    .push(((index, format!("{repository}{stage}")), started));
+                Start::Running
             }
-            thread::sleep(pause);
-            pause = (pause * 2).min(POLL_MAX_PAUSE);
-        }
-        for (_, result) in &ended {
-            if let Ok(built) = result {
-                self.tags
-                    .insert(built.image().clone(), built.tag().to_owned());
+            TryStarted::Contended(pending) => Start::Waiting(WaitingBuild { input, pending }),
+        })
+    }
+
+    fn finish(&mut self) -> Option<(usize, Result<Built, String>)> {
+        let ((index, image), built) = engine::try_finish(&mut self.building)?;
+        match &built {
+            Ok(built) => {
+                self.remember(built);
+                say(format_args!("built an image in {image}"));
             }
+            Err(_) => say(format_args!("the build of an image in {image} failed")),
         }
-        ended
+        Some((index, built))
+    }
+
+    fn cancel(&mut self) -> Vec<usize> {
+        engine::cancel_all(&mut self.building)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 

@@ -225,7 +225,7 @@ export class Steps {
   }
 
   // Why a time of the step is unknown: it is in flight, it never reached a model, the route ended
-  // or it was cut before that time came, or its record's build didn't time it.
+  // or it was cut before that time came.
   /** @param {number} row @param {boolean} token whether the time is of a first token */
   untimed(row, token = false) {
     const answer = this.cols.answer[row];
@@ -233,7 +233,7 @@ export class Steps {
     if (answer === "barred") return "the route barred it, so it reached no model";
     if (answer === "abandoned") return "the route ended before its response came";
     if (answer === "cut") return token && this.cols.first_byte_ns[row] !== null ? "it was cut short before its output began" : "it was cut short before any of its response was kept";
-    return token ? "this record's build didn't time first tokens" : "this record's build didn't time it";
+    return token ? "no first token recorded" : "no time recorded";
   }
 
   // The step's times on the run's clock, in seconds, each with why it is unknown when it is.

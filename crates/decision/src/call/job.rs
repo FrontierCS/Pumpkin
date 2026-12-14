@@ -11,8 +11,8 @@ use schema::ir::{Name, argument};
 use schema::sandbox::op::{CallReply, JobReply, OpReply, Remaining};
 use schema::workflow::{Holder, JobFunctionId, JobOf, TargetId};
 
-use crate::ops::fits;
-use crate::{Action, Caller, Core, PayloadRef};
+use super::fits;
+use crate::{Action, Caller, Core, JobId, PayloadRef};
 
 impl Core<'_> {
     /// The reply to a call of job function `id` with `payload` and its caller's `arguments`, as
@@ -21,14 +21,14 @@ impl Core<'_> {
     pub(super) fn job(
         &mut self,
         id: JobFunctionId,
-        payload: PayloadRef,
+        payload: &PayloadRef,
         arguments: &BTreeMap<Name, String>,
         deadline: Duration,
         then: &mut Vec<Action>,
-    ) -> Result<OpReply, String> {
+    ) -> Result<OpReply<JobId>, String> {
         let function = self.workflow.job_function(id);
         let name = &function.name;
-        fits(name, &payload, function.payload_max_bytes())?;
+        fits(name, payload, function.payload_max_bytes())?;
         let arguments = argument::read(name, &function.body.arguments, arguments)?;
         let usage = self.jobs.usage(JobOf::Function(id));
         if let Some(calls) = function.calls
@@ -86,7 +86,7 @@ impl Core<'_> {
         then.push(Action::StartCall {
             job,
             function: id,
-            payload,
+            payload: payload.clone(),
             arguments,
             timeout,
         });

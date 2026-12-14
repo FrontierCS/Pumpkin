@@ -1,8 +1,6 @@
 """The parts of a neutral workflow that the fixtures' workflows share: `AGENT`, `FINAL_TARGET` and
 `FINAL` make a whole one, which a case changes a field of, as `FINAL_TARGET | {"status": "ready"}`."""
 
-load("//lib/submit.star", "submit")
-
 AGENT = {
     "name": "agent",
     "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -12,7 +10,7 @@ AGENT = {
         "command": {"argv": ["/usr/local/bin/agent"], "cwd": "/workspace"},
         "stdin": "Solve the task in /task/README.md.\n",
         "finalize_grace_seconds": 0,
-        "grants": [{"name": "final", "now": {"body": submit, "payload_max_bytes": 64 * KiB}}],
+        "grants": [{"name": "final", "submission": "submit"}],
     }},
 }
 

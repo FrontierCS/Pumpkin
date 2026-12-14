@@ -3,4 +3,4 @@
 
 use super::limits::Ceilings;
 
-pub(super) const CEILINGS: Ceilings<'static> = &[("crates/gateway/src/lib.rs", 1144)];
+pub(super) const CEILINGS: Ceilings<'static> = &[];

@@ -3,6 +3,7 @@
 
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::{Child, ExitStatus};
@@ -14,7 +15,7 @@ use stdx::terminal::Relay;
 use tempfile::TempDir;
 
 use super::Built;
-use crate::buildkit::{RegistryTargets, lookup_registry_targets, parse_metadata_digest};
+use crate::buildkit::RegistryTargets;
 use crate::registry::Tag;
 
 const CANCEL_GRACE: Duration = Duration::from_secs(2);
@@ -75,6 +76,7 @@ pub(crate) enum BuildOutput {
 
 #[derive(Debug)]
 pub(crate) struct ChildGroup {
+    exit: Option<OwnedFd>,
     child: Child,
     reaped: bool,
 }
@@ -82,6 +84,7 @@ pub(crate) struct ChildGroup {
 impl ChildGroup {
     pub(crate) fn new(child: Child) -> Self {
         Self {
+            exit: stdx::process::exit_descriptor(&child).ok(),
             child,
             reaped: false,
         }
@@ -207,6 +210,12 @@ fn finish_ended(mut ended: Building, status: io::Result<ExitStatus>) -> Result<B
 }
 
 impl Building {
+    /// Poll for readability before calling [`try_finish`]. If the host has no
+    /// pidfd support, retry on a timer.
+    pub fn exit_descriptor(&self) -> Option<&OwnedFd> {
+        self.child.exit.as_ref()
+    }
+
     fn shown(&self) -> Result<FailureOutput, String> {
         let path = self.scratch.build_dir().join("output");
         let mut output = File::open(&path).context(path.display())?;
@@ -238,7 +247,7 @@ impl Building {
         else {
             return None;
         };
-        let found = lookup_registry_targets(targets, tag).ok().flatten()?;
+        let found = targets.lookup(tag).ok().flatten()?;
         Some(Built::in_registry(
             found,
             logical_tag.clone(),
@@ -255,7 +264,7 @@ impl Building {
                 metadata.display()
             )
         })?;
-        let image = parse_metadata_digest(&bytes, &metadata)?;
+        let image = oci::build::parse_metadata_digest(&bytes, metadata.display())?;
         match &self.output {
             BuildOutput::Containerd { name, logical_tag } => {
                 Ok(Built::local(image, logical_tag.clone(), name.clone()))

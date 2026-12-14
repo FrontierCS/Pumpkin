@@ -9,19 +9,19 @@
 //! other field of its kind, or holds one in another form, doesn't read: its readers leave it out
 //! and say so ([`Unread`]), and never read it with defaults.
 
-use std::fmt;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
 use provider::UnixTime;
-use schema::ir::{Api, Container, Name};
+use schema::ir::{Api, Container};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
-use serde::{Deserialize, Serialize, Serializer, de};
+use serde::{Deserialize, de};
 use serde_json::Value;
 
-use super::{Part, Unread};
+pub(super) use super::CallerName;
+use super::{Part, Shown, Unread};
 use crate::sandbox::SandboxName;
 
 #[derive(Debug)]
@@ -172,20 +172,7 @@ pub(super) enum Event {
         caller: CallerName,
         request: u64,
     },
-    ModelAnswered {
-        caller: Option<CallerName>,
-        request: u64,
-        api: Option<Api>,
-        model: Option<String>,
-        #[serde(default, deserialize_with = "optional_nanos")]
-        first_token_ns: Option<Duration>,
-        upstream_status: Option<u16>,
-        answer: Answer,
-        failed: Option<Failed>,
-        usage: Option<Usage>,
-        #[serde(default)]
-        kept: Kept,
-    },
+    ModelAnswered(Answered),
     SandboxCreated {
         sandbox: SandboxName,
         #[serde(deserialize_with = "nanos")]
@@ -211,74 +198,20 @@ pub(super) enum Event {
     Unknown,
 }
 
-impl Event {
-    pub(super) fn request(&self) -> Option<&Request> {
-        match self {
-            Self::OpArrived { request } => Some(request),
-            Self::RunStarted { .. }
-            | Self::WorkStarted
-            | Self::SharedStarted { .. }
-            | Self::SharedFailed { .. }
-            | Self::SharedTornDown { .. }
-            | Self::AgentStarted { .. }
-            | Self::AgentExited { .. }
-            | Self::AgentFailed { .. }
-            | Self::AgentTornDown { .. }
-            | Self::OpRefused
-            | Self::CallStarted { .. }
-            | Self::CallTimedOut { .. }
-            | Self::CallReturned { .. }
-            | Self::CallFailed { .. }
-            | Self::LeaseReady { .. }
-            | Self::CommandEnded { .. }
-            | Self::TransferEnded { .. }
-            | Self::LeaseEnded { .. }
-            | Self::LeaseFailed { .. }
-            | Self::Tick
-            | Self::ModelRequestStarted { .. }
-            | Self::ModelAnswered { .. }
-            | Self::SandboxCreated { .. }
-            | Self::SandboxMet { .. }
-            | Self::ContainerMet { .. }
-            | Self::SandboxGpus { .. }
-            | Self::SandboxDeleted { .. }
-            | Self::Unknown => None,
-        }
-    }
-
-    pub(super) fn job(&self) -> Option<u64> {
-        match self {
-            Self::CallStarted { job }
-            | Self::CallTimedOut { job }
-            | Self::CallReturned { job, .. }
-            | Self::CallFailed { job, .. } => Some(*job),
-            Self::RunStarted { .. }
-            | Self::WorkStarted
-            | Self::SharedStarted { .. }
-            | Self::SharedFailed { .. }
-            | Self::SharedTornDown { .. }
-            | Self::AgentStarted { .. }
-            | Self::AgentExited { .. }
-            | Self::AgentFailed { .. }
-            | Self::AgentTornDown { .. }
-            | Self::OpArrived { .. }
-            | Self::OpRefused
-            | Self::LeaseReady { .. }
-            | Self::CommandEnded { .. }
-            | Self::TransferEnded { .. }
-            | Self::LeaseEnded { .. }
-            | Self::LeaseFailed { .. }
-            | Self::Tick
-            | Self::ModelRequestStarted { .. }
-            | Self::ModelAnswered { .. }
-            | Self::SandboxCreated { .. }
-            | Self::SandboxMet { .. }
-            | Self::ContainerMet { .. }
-            | Self::SandboxGpus { .. }
-            | Self::SandboxDeleted { .. }
-            | Self::Unknown => None,
-        }
-    }
+#[derive(Debug, Deserialize)]
+pub(super) struct Answered {
+    pub(super) caller: Option<CallerName>,
+    pub(super) request: u64,
+    pub(super) api: Option<Api>,
+    pub(super) model: Option<String>,
+    #[serde(default, deserialize_with = "optional_nanos")]
+    pub(super) first_token_ns: Option<Duration>,
+    pub(super) upstream_status: Option<u16>,
+    pub(super) answer: Answer,
+    pub(super) failed: Option<Failed>,
+    pub(super) usage: Option<Usage>,
+    #[serde(default)]
+    pub(super) kept: Kept,
 }
 
 /// A step of a sandbox's create that its provider timed, as `sandbox_created` gives it.
@@ -332,12 +265,6 @@ pub(super) enum Request {
     LeaseClose,
     #[serde(other)]
     Other,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Shown {
-    pub(super) name: Name,
-    pub(super) value: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -471,69 +398,6 @@ impl Action {
             | Self::Finish
             | Self::Abandon
             | Self::Unknown => None,
-        }
-    }
-}
-
-/// What a transfer does, as the log's `transfer` action names it: `put` copies the holder's tree to
-/// the runner, where nothing is, `replace` does so over what is, and `get` copies the runner's tree
-/// to the holder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    Put,
-    Replace,
-    Get,
-}
-
-/// A caller in the record: its agent's declared role index, or a job's number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CallerName {
-    Agent(usize),
-    Job(u64),
-}
-
-impl From<decision::Caller> for CallerName {
-    fn from(caller: decision::Caller) -> Self {
-        match caller {
-            decision::Caller::Agent(id) => Self::Agent(id.role().index()),
-            decision::Caller::Job(job) => Self::Job(job.0),
-        }
-    }
-}
-
-impl From<CallerName> for SandboxName {
-    fn from(caller: CallerName) -> Self {
-        match caller {
-            CallerName::Agent(role) => Self::Agent(role),
-            CallerName::Job(job) => Self::Job(job),
-        }
-    }
-}
-
-impl fmt::Display for CallerName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        SandboxName::from(*self).fmt(f)
-    }
-}
-
-impl Serialize for CallerName {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for CallerName {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match SandboxName::deserialize(deserializer)? {
-            SandboxName::Agent(role) => Ok(Self::Agent(role)),
-            SandboxName::Job(job) => Ok(Self::Job(job)),
-            SandboxName::Shared(index) => {
-                Err(D::Error::custom(format!("shared-{index} is no caller")))
-            }
-            SandboxName::Lease(lease) => Err(D::Error::custom(format_args!(
-                "lease-{lease} is no caller: expected `agent-<n>` or `job-<n>`"
-            ))),
         }
     }
 }

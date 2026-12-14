@@ -1,10 +1,11 @@
-//! A blocking function call uses the same admission and status ops as a caller that polls.
+//! Retry busy functions until admitted, then wait locally for the job to finish.
 
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use std::{io, thread};
 
 use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use sandboxd::control::Control;
 use schema::sandbox::CONTROL_SOCKET;
 use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, StatusReply};
 use stdx::Deadline;
@@ -12,13 +13,12 @@ use stdx::net::Until;
 
 use super::exchange;
 
-// A short call gets its first check promptly. Doubling up to two seconds limits repeated
-// payload transfers while a function stays busy and keeps the result within a short poll.
-const FIRST_POLL: Duration = Duration::from_millis(100);
-const LONGEST_POLL: Duration = Duration::from_secs(2);
+// A busy retry can transfer the whole payload again.
+const FIRST_RETRY: Duration = Duration::from_millis(100);
+const LONGEST_RETRY: Duration = Duration::from_secs(2);
 
-pub(super) fn call(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
-    let mut delay = FIRST_POLL;
+pub(super) fn call(call: &Control, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
+    let mut delay = FIRST_RETRY;
     let job = loop {
         let reply = request(call, body, by)?;
         match reply {
@@ -35,26 +35,21 @@ pub(super) fn call(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, 
             reply => return Ok(reply),
         }
     };
-    let mut delay = FIRST_POLL;
-    loop {
-        let reply = request(&OpCall::Status { job }, &[], by).map_err(|(code, message)| {
-            if code == 124 {
-                expired(job)
-            } else {
-                (1, format!("checking job {job} failed: {message}: inspect it with `sandboxctl status {job}`"))
-            }
-        })?;
-        match reply {
-            OpReply::Status(StatusReply {
-                state: JobState::Queued | JobState::Running,
-                ..
-            }) => {
-                if !pause(by, &mut delay) {
-                    return Err(expired(job));
-                }
-            }
-            reply => return Ok(reply),
+    let reply = request(&Control::Wait { job }, &[], by).map_err(|(code, message)| {
+        if code == 124 {
+            expired(job)
+        } else {
+            (1, format!("checking job {job} failed: {message}: inspect it with `sandboxctl status {job}`"))
         }
+    })?;
+    match reply {
+        OpReply::Status(StatusReply {
+            job: id,
+            state: JobState::Completed { .. } | JobState::Errored { .. },
+            ..
+        }) if id == job => Ok(reply),
+        OpReply::Refused { .. } => Ok(reply),
+        _ => Err((1, format!("expected a terminal status for job {job}"))),
     }
 }
 
@@ -70,12 +65,12 @@ fn expired(job: u64) -> (u8, String) {
 fn pause(by: Deadline, delay: &mut Duration) -> bool {
     if let Some(left) = by.remaining() {
         thread::sleep(left.min(*delay));
-        *delay = (*delay * 2).min(LONGEST_POLL);
+        *delay = (*delay * 2).min(LONGEST_RETRY);
     }
     by.remaining().is_some()
 }
 
-fn request(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
+fn request(call: &Control, body: &[u8], by: Deadline) -> Result<OpReply, (u8, String)> {
     let stream = connect(by).map_err(|error| match error.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => (
             124,
@@ -92,7 +87,7 @@ fn request(call: &OpCall, body: &[u8], by: Deadline) -> Result<OpReply, (u8, Str
         } else {
             (1, message)
         };
-        if matches!(call, OpCall::Call { .. }) {
+        if matches!(call, Control::Op(OpCall::Call { .. })) {
             (code, format!("{message}: the call may have started"))
         } else {
             (code, message)

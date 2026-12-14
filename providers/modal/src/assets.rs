@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
-use schema::ir::{AssetFiles, AssetPath, Sha256Digest};
+use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
 
 use crate::Modal;
-use crate::create::{self, FETCH_TIMEOUT, Filled, Filling, SNAPSHOT_TIMEOUT};
-use crate::helper::{ASK_TIMEOUT, Request};
-use crate::images::ImageId;
+use crate::create::{self, ImageId};
+use crate::helper::{ASK_TIMEOUT, EXPECTED, Request};
 
 /// How long Modal lets a fill's sandbox run. One `ASK_TIMEOUT` covers its steps besides the fetch
 /// and the snapshot.
@@ -121,14 +121,14 @@ impl Assets for Modal {
         files: &AssetFiles,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<PublishedAsset, PublishError> {
-        let helper = &self.reached.helper;
-        let fill = create::fill(run, files, FILL_TIMEOUT);
+        let helper = &self.commands.helper;
+        let fill = fill(run, files);
         let record = self.fills.lock(digest, &fill.how, interrupted)?;
         if let Some(image) = record.image()? {
             let request = Request::Held {
                 image: image.as_str(),
             };
-            if helper.call::<bool>(&request, Deadline::after(ASK_TIMEOUT))? {
+            if helper.call::<bool>(&request, Deadline::after(ASK_TIMEOUT), EXPECTED)? {
                 return Ok(PublishedAsset {
                     reference: AssetRef::from(image),
                     fetched: false,
@@ -141,8 +141,8 @@ impl Assets for Modal {
             CALL_TIMEOUT.as_secs(),
             FETCH_TIMEOUT.as_secs()
         );
-        let request = Request::Fill(fill);
-        let filled = helper.call_expecting(&request, Deadline::after(CALL_TIMEOUT), &expected);
+        let request = Request::Fill(&fill);
+        let filled = helper.call(&request, Deadline::after(CALL_TIMEOUT), &expected);
         let Filled { id } = filled.map_err(|error| {
             format!("{error}; a fill that fails keeps nothing, so a run again fills it anew")
         })?;
@@ -152,4 +152,187 @@ impl Assets for Modal {
             fetched: true,
         })
     }
+}
+
+// It bounds a fill's fetch of all of an asset's files. It is sized only to end the fetch of a
+// server that trickles, as the engine's `PUSH_TIMEOUT` ends a push that hangs. At 10 MiB a
+// second, it admits 70 GiB.
+const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
+
+// Each connect and each read of a fill's fetch may wait this long, the time that cargo lets a
+// download stall:
+// https://github.com/rust-lang/cargo/blob/ecb9851afd3095e988daaa35a48bc7f3cb748e04/src/cargo/util/network/http.rs#L202-L226
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+// It turns a snapshot that hangs into a failure, and nothing else sizes it. A snapshot's time grows
+// with its files, and the SDK's default of 55 s leaves large files little room:
+// https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/sandbox/_sandbox.py#L863-L870
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// The CPU and memory of a fill's sandbox, with room for the fetches that `FETCH` runs at once,
+/// and their hashes. Its files go to the mounted image, so memory doesn't cap an asset's size.
+const FILL_CPU_MILLIS: u64 = 4000;
+const FILL_MEMORY_MIB: u64 = 4096;
+
+const FILL_DIR: &str = "/fill";
+
+const FILL_PYTHON: &str = "3.12";
+
+/// The program of a fill's fetch, which `python3` runs with the directory, the fetch's bound and
+/// each read's bound, in seconds. It takes the files as JSON on its standard input. It exits 0 once
+/// each file is in the directory with its size and SHA-256, and all beneath it is read-only.
+/// Otherwise it prints why the first file in the input's order failed, and exits 1.
+// It follows at most 40 redirects, as Bazel's downloader does, and only those to `https`:
+// https://github.com/bazelbuild/bazel/blob/06deebfb5b73f848de5a0ea0e00fcfaa26788d1f/src/main/java/com/google/devtools/build/lib/bazel/repository/downloader/HttpConnector.java#L56
+const FETCH: &str = r#"
+import hashlib, json, os, sys, time, urllib.error, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+root, bound, stall = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+deadline = time.monotonic() + bound
+
+
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    max_redirections = 40
+
+    def redirect_request(self, request, fp, code, msg, headers, url):
+        if not url.startswith("https://"):
+            raise urllib.error.URLError(f"a redirect leads to {url}, which isn't `https`")
+        return super().redirect_request(request, fp, code, msg, headers, url)
+
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), HttpsOnly())
+
+
+def fetch(file):
+    path, url, size, sha256 = file["path"], file["url"], file["size"], file["sha256"]
+    to = os.path.join(root, path)
+    os.makedirs(os.path.dirname(to), exist_ok=True)
+    digest, fetched, most = hashlib.sha256(), 0, size + 1
+    try:
+        with opener.open(url, timeout=stall) as response, open(to, "xb") as kept:
+            while fetched < most:
+                if time.monotonic() > deadline:
+                    return f"fetching `{path}` from {url} failed: the fetch took over {bound} s"
+                chunk = response.read1(min(1 << 20, most - fetched))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                kept.write(chunk)
+                fetched += len(chunk)
+    except Exception as error:
+        return f"fetching `{path}` from {url} failed: {type(error).__name__}: {error}"
+    if fetched != size:
+        held = f"ends after {fetched} of its {size} bytes"
+        if fetched > size:
+            held = f"holds more than its {size} bytes"
+        return f"`{path}` from {url} {held}: give the size of the file that the URL serves"
+    if digest.hexdigest() != sha256:
+        return (
+            f"`{path}` from {url} has the SHA-256 sha256:{digest.hexdigest()}, not the pinned "
+            f"sha256:{sha256}: give the SHA-256 of the file that the URL serves"
+        )
+    os.chmod(to, 0o444)
+    return None
+
+
+files = json.load(sys.stdin)
+with ThreadPoolExecutor(8) as pool:
+    failed = [why for why in pool.map(fetch, files) if why is not None]
+if failed:
+    print(failed[0], file=sys.stderr)
+    sys.exit(1)
+dirs = set()
+for file in files:
+    parts = file["path"].split("/")[:-1]
+    dirs.update(os.path.join(root, *parts[:count]) for count in range(1, len(parts) + 1))
+for dir in sorted(dirs, key=len, reverse=True):
+    os.chmod(dir, 0o555)
+"#;
+
+/// What the helper's `fill` is asked: an image of an asset's `files`, made as `how` says, by a
+/// sandbox that carries the tag of `run`.
+#[derive(Serialize)]
+pub(crate) struct Fill<'a> {
+    #[serde(flatten)]
+    how: Filling,
+    run: &'a str,
+    files: Vec<Fetched<'a>>,
+}
+
+/// How a fill makes an image, whatever its files. Its sandbox runs `args`, on Modal's
+/// `debian_slim` with `python`, and has Internet access, `cpu_millis` and `memory_mib`. Modal ends
+/// it after `timeout_seconds`. It mounts an empty image at `at`, then runs `fetch` with the files
+/// as JSON on its standard input. Once that exits 0, the helper snapshots `at` within
+/// `snapshot_seconds`, as an image that expires after `ttl_seconds`, or never.
+#[derive(Serialize)]
+struct Filling {
+    args: [&'static str; 2],
+    python: &'static str,
+    cpu_millis: u64,
+    memory_mib: u64,
+    timeout_seconds: u64,
+    at: &'static str,
+    fetch: Vec<String>,
+    snapshot_seconds: u64,
+    ttl_seconds: Option<u64>,
+}
+
+/// A file of an asset, as a fill's fetch takes it: its `sha256` is the hexadecimal digits alone.
+#[derive(Serialize)]
+struct Fetched<'a> {
+    path: &'a str,
+    url: &'a str,
+    size: u64,
+    sha256: &'a str,
+}
+
+fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles) -> Fill<'a> {
+    let files = (files.as_slice().iter()).map(|file| {
+        let AssetFile {
+            path,
+            url,
+            size,
+            sha256,
+        } = file;
+        Fetched {
+            path: path.as_str(),
+            url: url.as_str(),
+            size: *size,
+            sha256: sha256.hex(),
+        }
+    });
+    let fetch = [
+        "python3",
+        "-I",
+        "-c",
+        FETCH,
+        FILL_DIR,
+        &FETCH_TIMEOUT.as_secs().to_string(),
+        &STALL_TIMEOUT.as_secs().to_string(),
+    ];
+    let how = Filling {
+        // The sandbox waits while its fetch runs and its directory is snapshot, until it is ended.
+        args: ["sleep", "infinity"],
+        python: FILL_PYTHON,
+        cpu_millis: FILL_CPU_MILLIS,
+        memory_mib: FILL_MEMORY_MIB,
+        timeout_seconds: FILL_TIMEOUT.as_secs(),
+        at: FILL_DIR,
+        fetch: fetch.map(str::to_owned).into(),
+        snapshot_seconds: SNAPSHOT_TIMEOUT.as_secs(),
+        // So that the image lasts as long as the machine's record of it.
+        ttl_seconds: None,
+    };
+    Fill {
+        how,
+        run: run.as_str(),
+        files: files.collect(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Filled {
+    id: ImageId,
 }

@@ -20,10 +20,10 @@ Every sandbox has a [`/pumpkin` directory](../crates/schema/src/sandbox.rs). In 
 
 ## Grants
 
-An agent calls a grant by name. A grant has a `name` and one key that holds its function: `job`, `now`, or `session`, as in `{"name": "count", "job": {…}}`. Pumpkin checks each call against the grant before running it.
+An agent calls a grant by name. A grant has a `name`, optional `help`, and one of `job`, `submission`, or `session`. Pumpkin checks each call against the grant before running it.
 
 - A **job function** accepts one call at a time and runs its body on a target. The reply gives the job number immediately. Use `sandboxctl status` for its state, remaining quota, and eventual return value. The agent has no direct access to the target.
-- A **now function** runs without a sandbox and returns its result in the reply. Its body can propose changes to the caller's state. `run.set_submission(payload)` replaces the submission, and `run.end_work()` locks it and ends the caller's work. After the body returns, Pumpkin applies all its changes, or none if one is refused. After `end_work`, the agent's ops are refused. It may keep running for `finalize_grace_seconds`, but not past the work deadline.
+- A **submission grant** lets an agent save a file, finish work, or do both in one call. The command returns a receipt immediately.
 - A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin doesn't time it or report its exit. On close, Pumpkin collects `main`'s `out/` and the log of a command still running in any container, but not a companion's `out/`.
 
 A target's `sessions` key gives its body sessions too, with fresh quotas for each call. Commands in a `per_call` target can use them as well.
@@ -36,9 +36,33 @@ A target's `sessions` key gives its body sessions too, with fresh quotas for eac
 - A target's session names a runner that no other session names.
 - No target has the image of a runner that an agent leases, or of that runner's companions.
 
+## Submissions
+
+Give an agent `{"name": "final", "submission": "submit"}` to support both commands below.
+
+- `sandboxctl call final answer.tar` saves the file, replacing any previous submission. The reply's `returned.state` is `stored`.
+- `sandboxctl call final answer.tar --arg finalize=true` saves and locks the file in one call. The reply's `returned.state` is `accepted`. A refusal changes nothing.
+
+For separate commands, use `{"name": "select", "submission": "save"}` and `{"name": "finish", "submission": "finish"}`. Neither accepts arguments. Run `sandboxctl call select answer.tar` to save, then `sandboxctl call finish` to lock the last selection. Finishing without a selection leaves the submission absent. Omitting the file on a save stores an empty submission.
+
+After locking, Pumpkin refuses further ops from that agent. The agent can wind down for `finalize_grace_seconds`, up to the work deadline. The final call receives the last saved file even if the agent never locks it.
+
+### Migrating a task
+
+Remove the `now` body and its load. Keep the grant name and choose how the agent can save and lock its submission.
+
+| Previous behavior                         | New grant entry          | Agent change                                              |
+| ----------------------------------------- | ------------------------ | --------------------------------------------------------- |
+| Save with an optional `finalize` argument | `"submission": "submit"` | None                                                      |
+| Save only                                 | `"submission": "save"`   | Pass the file alone                                       |
+| Lock the last selection                   | `"submission": "finish"` | Omit the file                                             |
+| Always save and lock                      | `"submission": "submit"` | Pass `--arg finalize=true` on every call that should lock |
+
+The last option also lets the agent save without locking. Move any custom computation to a job. Submission grants return fixed receipts and use the final call's size limit. Update tools that read `sandboxctl ops` to look for `kind` equal to `submission` and read its `mode`. If you pass `--sandboxd`, use the binary from the same build.
+
 ## The final call
 
-The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. `run.set_submission` refuses a payload over the final call's `payload_max_bytes`, so every submission fits the call. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
+The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. Pumpkin refuses submissions over the final call's `payload_max_bytes`. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
 
 The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
 
@@ -46,10 +70,10 @@ The dict the final body returns is the run's result, and Pumpkin shows its value
 
 Define each body as a top-level function in a file loaded by the entry file. Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
 
-1. The handle: `Target` for a job or final call, or `Run` for a now function.
+1. The sandbox handle, annotated `Target`.
 2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. It receives the submissions by role.
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
-4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. A now function has no `keywords`, so give its keyword-only parameters defaults.
+4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them.
 
 | Example call                                                           | What it does                                                                                                                                   |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,8 +86,6 @@ Define each body as a top-level function in a file loaded by the entry file. Cal
 | `runner.put(source, "/work/src", container = "builder")`               | Copies the target's tree to a new path in the runner                                                                                           |
 | `runner.run(["compile"], timeout_seconds = 30, container = "builder")` | Returns a dict with `end`, `stdout_tail`, and `stderr_tail` for the command                                                                    |
 | `runner.get("/work/result", "/out", container = "builder")`            | Copies the runner's file or tree into a new directory on the target, where a file keeps its name                                               |
-| `run.set_submission(payload)`                                          | Proposes replacing the calling agent's submission                                                                                              |
-| `run.end_work()`                                                       | Proposes ending the calling agent's work. See [Grants](#grants).                                                                               |
 
 `target.get` and `target.capture` return UTF-8 text of at most 1 MiB. Larger text fails the body rather than being cut short. Use a runner handle only inside its callback. Its methods accept `container` to select a companion and default to `main`.
 

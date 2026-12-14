@@ -1,49 +1,44 @@
-//! The contract of [`Provider`] as checks through the trait alone: one [`check`].
-//!
-//! Its outcomes are the same for every provider that keeps the trait's contracts. A provider's
-//! tests run it on a [`Subject`] of its own where the provider can be run in a test. What every
-//! provider shares is tested here; a provider's own tests cover only what its platform adds.
-//!
-//! Where a contract lets providers differ, as [`Sweep::list`](provider::Sweep::list)'s lets one
-//! leave out an ended sandbox that it has freed itself, the suite shows what the contract fixes,
-//! by what the subject's platform holds ([`Subject::held`]), or whether its provider holds
-//! anything for runs ([`Subject::reserves`]), so the outcomes stay the same.
+//! Shared checks for providers whose sandboxes dial a local socket.
 
 #![expect(
     clippy::print_stderr,
     reason = "a run that can't be cleaned up says so"
 )]
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carrier::Pending;
-use carrier::socket::Sockets;
-use carrier::tunnel::Dialer;
+use carrier::socket::{SocketListener, Sockets};
 use expect_test::expect;
-use gateway::{Arrival, Put, Session};
+use gateway::channel::Notice;
+use provider::operation::{Action, Input, Pending, Plan, Prepare, Source, Time};
 use provider::{
-    Console, Create, ImageRef, Listed, ListenDials, Listened, Meeting, Provider, PublishError,
-    Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
+    Checkpoint, Console, Create, ImageRef, Listed, Meeting, Provider, PublishError, Reservation,
+    Role, RunTag, SandboxId, SandboxdRef, Sweep, UnixTime,
 };
 use schema::ir::{AbsolutePath, Argv, Env, Image, Name, User};
-use schema::sandbox::{Launch, RelativePath, file_mode};
+use schema::sandbox::{Launch, RelativePath, Root, SocketDial, file_mode};
 use schema::workflow::Resources;
+use stdx::reactor::Poll;
 use stdx::time::{Clock as _, Machine};
 use stdx::{Context, Deadline};
 
 use crate::TestDir;
+use crate::sandbox::{self, Client, Put};
+
+pub trait Connected: Provider + Sweep {}
+impl<T: Provider + Sweep> Connected for T {}
 
 /// A provider under the suite: the platform it reaches, how that platform makes a sandbox's
 /// `sandboxd` misbehave, and what the platform holds.
 pub trait Subject {
     /// A new instance of the provider, connected to the platform as a run connects. The suite makes
     /// each call on an instance of its own, as [`Provider`]'s rule on its instances allows.
-    fn connect(&self) -> Result<Box<dyn Provider + '_>, String>;
+    fn connect(&self) -> Result<Box<dyn Connected + '_>, String>;
 
     /// What the suite publishes, which may need a file in `dir`, a directory the suite removes.
     fn locals(&self, dir: &Path) -> Locals;
@@ -77,8 +72,7 @@ pub struct Locals {
     pub unreachable_sandboxd: PathBuf,
 }
 
-// A started sandbox's session and what its reader hands over, or why it didn't start.
-type Started = Result<(Session<Machine>, Receiver<Arrival>), String>;
+type Started = Result<Client, String>;
 
 // A wait that nothing can end sooner, such as a put to a `sandboxd` that has stopped reading, no
 // longer than any provider's startup, so that no outcome rests on its length.
@@ -139,7 +133,7 @@ pub fn check(subjects: &[(&str, &dyn Subject)]) {
         mute: listed: ["mute (ended)"]
         deleting it: done
         stalled: accepted and set up by its startup
-        then a put: TimedOut: the sandbox didn't take what was sent before the request's deadline: expected it to read while the deadline lasts
+        then a put: TimedOut
         listed: ["stalled"]
         deleting it: done
         listed: []
@@ -215,7 +209,7 @@ fn lifecycle(
         suite.listed(),
         format!(
             "listed as another run's: {:?}",
-            suite.named(ids(suite.connect().list(&other).unwrap()))
+            suite.named(suite.connect().list(&other).unwrap())
         ),
         format!(
             "deleting it as another run's: {}",
@@ -223,11 +217,15 @@ fn lifecycle(
         ),
         format!(
             "its console: {}",
-            read(&suite.connect().console(&suite.run, &id))
+            read(
+                &suite
+                    .local
+                    .console(local(&*suite.connect()), &suite.run, &id)
+            )
         ),
         format!(
             "its console, as another run's: {}",
-            read(&suite.connect().console(&other, &id))
+            read(&suite.local.console(local(&*suite.connect()), &other, &id))
         ),
         suite.listed(),
     ];
@@ -263,19 +261,17 @@ fn lifecycle(
 
 fn kills(suite: &mut Suite<'_>, image: &ImageRef, sandboxd: &SandboxdRef) -> Vec<String> {
     let (id, started) = suite.start("killed", image, sandboxd);
-    let (mut session, arrivals) = started.unwrap();
+    let mut session = started.unwrap();
     let by = || Machine.now() + suite.startup();
-    let process = session.start(sleep(), by()).unwrap();
-    session.kill(process, by()).unwrap();
-    let exited = match arrivals.recv_timeout(suite.startup()).unwrap() {
-        Arrival::Exited {
-            process: exited,
-            status,
-        } if exited == process => format!("{status:?}"),
+    session.start(sleep(), by()).unwrap();
+    let kill = session.channel.kill().unwrap();
+    session.confirm(&kill, by()).unwrap();
+    let exited = match session.next(by()).unwrap() {
+        Notice::Exited(status) => format!("{status:?}"),
         other => format!("{other:?}"),
     };
     let next = match session.start(sleep(), by()) {
-        Ok(_) => "started".to_owned(),
+        Ok(()) => "started".to_owned(),
         Err(error) => error.to_string(),
     };
     vec![
@@ -315,7 +311,7 @@ fn stalls(suite: &mut Suite<'_>, image: &ImageRef, sandboxd: &SandboxdRef) -> Ve
     suite.subject.stall(&id);
     vec![
         started,
-        format!("then a put: {}", put(session.unwrap().0)),
+        format!("then a put: {}", put(session.unwrap())),
         suite.listed(),
         format!("deleting it: {}", suite.delete_ours(&[id])),
         suite.listed(),
@@ -326,8 +322,12 @@ fn fails(suite: &mut Suite<'_>, image: &ImageRef, broken: &SandboxdRef) -> Vec<S
     let startup = suite.startup();
     // A provider may return from a create before its sandbox starts, so only what the create left
     // is checked, not whether it failed.
-    let _ = suite.create("broken", image, broken, from_now(startup));
-    suite.await_ended(&Deadline::after(startup));
+    if suite
+        .create("broken", image, broken, from_now(startup))
+        .is_ok()
+    {
+        suite.await_ended(&Deadline::after(startup));
+    }
     let [found, deleted] = suite.left();
     vec![format!("broken: {found}"), deleted]
 }
@@ -368,7 +368,7 @@ fn outcome<T>(session: &Result<T, String>) -> String {
     }
 }
 
-fn put(mut session: Session<Machine>) -> String {
+fn put(mut session: Client) -> String {
     // Many times what a Unix socket holds unread with the default buffers
     // (`net.core.wmem_default`), which the suite assumes of its host: buffers that held it all
     // would let the put succeed.
@@ -377,16 +377,146 @@ fn put(mut session: Session<Machine>) -> String {
         vec![0; 4 << 20],
     );
     let home = AbsolutePath::try_from("/pumpkin/home".to_owned()).unwrap();
-    match session.put(&home, [Put::File(path, file_mode(), &bytes)], soon()) {
+    match session.put(
+        &home,
+        Root::Kept,
+        [Put::File(path, file_mode(), &bytes)],
+        soon(),
+    ) {
         Ok(()) => "put".to_owned(),
-        Err(error) => format!("{:?}: {error}", error.kind()),
+        Err(error) => format!("{:?}", error.kind()),
+    }
+}
+
+fn local(provider: &dyn Provider) -> &dyn Prepare {
+    let Meeting::Local(prepare) = provider.meeting() else {
+        panic!("the suite requires a provider with local sockets")
+    };
+    prepare
+}
+
+fn time(by: UnixTime) -> Result<Time, String> {
+    let now = Machine.now();
+    let unix = UnixTime::of(Machine.realtime())?;
+    Ok(Time {
+        machine: now,
+        now,
+        by: now.saturating_add(by.since(unix)),
+        unix,
+    })
+}
+
+fn finish<T>(
+    mut pending: Pending<'_, T>,
+    mut checkpoint: impl FnMut(Checkpoint<'_>),
+) -> Result<T, String> {
+    loop {
+        match pending.operation.step(Input::Advance(Machine.now())) {
+            Action::Again => {}
+            Action::Checkpoint(step) => checkpoint(step),
+            Action::Done(result) => return result,
+            Action::Wait(interest, by) => match &pending.source {
+                Source::Simulated(ready) => assert!(ready(interest)),
+                Source::Socket(fd) => {
+                    let mut poll = Poll::epoll().context("opening the test poller")?;
+                    poll.add(0, fd.clone(), interest)
+                        .context("registering the provider")?;
+                    poll.wait(by.saturating_sub(Machine.now()))
+                        .context("waiting for the provider")?;
+                }
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct LocalCreates(RefCell<Vec<Attempt>>);
+
+struct Attempt {
+    run: RunTag,
+    role: Role,
+    image: ImageRef,
+    id: SandboxId,
+    operation: Option<serde_json::Value>,
+}
+
+impl LocalCreates {
+    pub fn create(
+        &self,
+        provider: &dyn Prepare,
+        create: &Create,
+        dial: SocketDial,
+    ) -> Result<SandboxId, String> {
+        let plan = provider.prepare(&create.run, &create.role, &create.image)?;
+        let time = time(create.by)?;
+        let mut last = None;
+        let result = finish(plan.create(create, dial, time)?, |step| {
+            last = match step {
+                Checkpoint::Pending(id, operation) => Some((id.clone(), operation)),
+                Checkpoint::Withdrawn => None,
+                Checkpoint::Allocated(_) => {
+                    panic!("a local create must record its ID before dispatch")
+                }
+            };
+        });
+        let known = match &result {
+            Ok(created) => Some((created.id.clone(), None)),
+            Err(_) => last.map(|(id, operation)| (id, Some(operation))),
+        };
+        if let Some((id, operation)) = known {
+            self.0.borrow_mut().push(Attempt {
+                run: create.run.clone(),
+                role: create.role.clone(),
+                image: create.image.clone(),
+                id,
+                operation,
+            });
+        }
+        result.map(|created| created.id)
+    }
+
+    fn plan<'p>(
+        &self,
+        provider: &'p dyn Prepare,
+        id: &SandboxId,
+    ) -> Result<Box<dyn Plan<'p> + 'p>, String> {
+        let attempts = self.0.borrow();
+        let made = attempts
+            .iter()
+            .find(|a| a.id == *id)
+            .ok_or("unknown sandbox")?;
+        provider.prepare(&made.run, &made.role, &made.image)
+    }
+
+    pub fn console(
+        &self,
+        provider: &dyn Prepare,
+        run: &RunTag,
+        id: &SandboxId,
+    ) -> Result<Console, String> {
+        let plan = self.plan(provider, id)?;
+        finish(plan.console(run, id, Machine.now())?, |_| {
+            panic!("unexpected console checkpoint")
+        })
+    }
+
+    pub fn confirm(&self, provider: &dyn Sweep, run: &RunTag) -> Result<(), String> {
+        for attempt in self.0.borrow_mut().iter_mut() {
+            if attempt.run.as_str() == run.as_str()
+                && let Some(token) = &attempt.operation
+            {
+                provider.confirm(run, &attempt.id, token)?;
+                attempt.operation = None;
+            }
+        }
+        Ok(())
     }
 }
 
 struct Suite<'a> {
     subject: &'a dyn Subject,
     sockets: Sockets,
-    dialer: Dialer,
+    local: LocalCreates,
     run: RunTag,
     other: RunTag,
     made: Vec<(SandboxId, &'static str, bool)>,
@@ -416,7 +546,7 @@ impl<'a> Suite<'a> {
         Self {
             subject,
             sockets: Sockets::create(dir.path().join("sockets")).unwrap(),
-            dialer: Dialer::new(crate::edge::client()),
+            local: LocalCreates::default(),
             run,
             other,
             made: Vec::new(),
@@ -427,7 +557,7 @@ impl<'a> Suite<'a> {
         }
     }
 
-    fn connect(&self) -> Box<dyn Provider + 'a> {
+    fn connect(&self) -> Box<dyn Connected + 'a> {
         self.subject.connect().unwrap()
     }
 
@@ -446,7 +576,7 @@ impl<'a> Suite<'a> {
         image: &ImageRef,
         sandboxd: &SandboxdRef,
         by: UnixTime,
-    ) -> Result<(SandboxId, Pending), String> {
+    ) -> Result<(SandboxId, SocketListener), String> {
         let (id, meeting) = self.make(&self.run, role, role, (image, sandboxd), by)?;
         self.made.push((id.clone(), role, false));
         Ok((id, meeting))
@@ -457,7 +587,7 @@ impl<'a> Suite<'a> {
         role: &'static str,
         image: &ImageRef,
         sandboxd: &SandboxdRef,
-    ) -> (SandboxId, Pending) {
+    ) -> (SandboxId, SocketListener) {
         let socket = format!("other-{role}-{}", self.namesakes.len());
         let by = from_now(self.startup());
         let made = self.make(&self.other, role, &socket, (image, sandboxd), by);
@@ -473,37 +603,15 @@ impl<'a> Suite<'a> {
         socket: &str,
         published: (&ImageRef, &SandboxdRef),
         by: UnixTime,
-    ) -> Result<(SandboxId, Pending), String> {
+    ) -> Result<(SandboxId, SocketListener), String> {
         let create = asked(run, role, self.slowest.0.clone(), published, by);
         let provider = self.connect();
-        match provider.meeting() {
-            Meeting::Local(creator) => {
-                let socket = Name::try_from(socket.to_owned()).unwrap();
-                let (dial, meeting) = self.sockets.issue(&socket).unwrap();
-                Ok((creator.create(&create, dial)?.id, meeting))
-            }
-            Meeting::Listen(creator) => {
-                let (main, unreached) = self.dialer.issue().unwrap();
-                let dials = ListenDials {
-                    main,
-                    companions: Vec::new(),
-                };
-                let Listened {
-                    created,
-                    main,
-                    relay,
-                } = creator.create(&create, dials)?;
-                assert!(
-                    relay.is_none(),
-                    "a create given no companions gave a relay: expected none"
-                );
-                Ok((created.id, unreached.at(main)))
-            }
-            Meeting::Private(_) => panic!(
-                "the suite meets no sandbox that dials a private address: run it on a provider \
-                 whose sandboxes dial a socket, or listen"
-            ),
-        }
+        let socket = Name::try_from(socket.to_owned()).unwrap();
+        let (dial, listener) = self.sockets.listen(&socket).unwrap();
+        Ok((
+            self.local.create(local(&*provider), &create, dial)?,
+            listener,
+        ))
     }
 
     fn startup(&self) -> Duration {
@@ -511,8 +619,9 @@ impl<'a> Suite<'a> {
     }
 
     fn left(&mut self) -> [String; 2] {
+        self.local.confirm(&*self.connect(), &self.run).unwrap();
         let left = self.subject.held(&self.run);
-        let listed = ids(self.connect().list(&self.run).unwrap());
+        let listed = self.connect().list(&self.run).unwrap();
         let found = match left.iter().filter(|id| !listed.contains(id)).count() {
             0 => "the run's list finds whatever its create left".to_owned(),
             missed => format!("the run's list misses {missed} sandboxes its create left"),
@@ -523,10 +632,26 @@ impl<'a> Suite<'a> {
         ]
     }
 
+    fn inventory(&self) -> Vec<Listed> {
+        let provider = self.connect();
+        let by = from_now(self.startup());
+        provider
+            .list(&self.run)
+            .unwrap()
+            .into_iter()
+            .map(|id| {
+                let plan = self.local.plan(local(&*provider), &id).unwrap();
+                let op = plan.ended(&id, time(by).unwrap()).unwrap();
+                let ended = finish(op, |_| panic!("unexpected inspection checkpoint")).unwrap();
+                Listed { id, ended }
+            })
+            .collect()
+    }
+
     fn await_ended(&self, by: &Deadline) {
         let running = |listed: Vec<Listed>| listed.iter().any(|listed| !listed.ended);
         // A sandbox whose `sandboxd` can't serve may still run as its create returns.
-        while running(self.connect().list(&self.run).unwrap()) && by.remaining().is_some() {
+        while running(self.inventory()) && by.remaining().is_some() {
             thread::sleep(Duration::from_millis(100));
         }
     }
@@ -540,13 +665,12 @@ impl<'a> Suite<'a> {
         let startup = self.startup();
         let by = Machine.now() + startup;
         let (id, meeting) = (self.create(role, image, sandboxd, from_now(startup))).unwrap();
-        let accepted = crate::open(meeting, by, crate::SessionOptions::default())
-            .map_err(|error| error.to_string());
-        let session = accepted.and_then(|(mut session, arrivals)| {
+        let accepted = sandbox::open(meeting, by, None, false).map_err(|error| error.to_string());
+        let session = accepted.and_then(|mut session| {
             session
                 .set_up(by)
                 .context(format_args!("sandbox {}", id.as_str()))?;
-            Ok((session, arrivals))
+            Ok(session)
         });
         (id, session)
     }
@@ -591,7 +715,7 @@ impl<'a> Suite<'a> {
     }
 
     fn listed(&self) -> String {
-        let listed = self.connect().list(&self.run).unwrap();
+        let listed = self.inventory();
         let held = self.subject.held(&self.run);
         let mut shown = Vec::new();
         for (id, role, deleted) in &self.made {
@@ -720,9 +844,10 @@ impl Drop for Suite<'_> {
             // unwinds would abort the test binary and hide the other tests' results; only a bug
             // panics.
             let deleted = self.subject.connect().and_then(|provider| {
+                self.local.confirm(&*provider, run)?;
                 let listed = provider.list(run)?;
                 provider
-                    .delete(run, &ids(listed))
+                    .delete(run, &listed)
                     .map_err(|error| error.to_string())
             });
             if let Err(error) = deleted {
@@ -730,10 +855,4 @@ impl Drop for Suite<'_> {
             }
         }
     }
-}
-
-pub fn ids(listed: Vec<Listed>) -> Vec<SandboxId> {
-    (listed.into_iter())
-        .map(|Listed { id, ended: _ }| id)
-        .collect()
 }

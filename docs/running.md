@@ -62,9 +62,13 @@ An ended run has state `finished`, `failed`, `interrupted` by a signal, or `lost
 
 To stop a run and delete its sandboxes, run `pumpkin cancel --runs .pumpkin/runs RUN_ID` with the ID printed by `run`. To delete sandboxes left by runs that have ended, run `pumpkin reap --runs .pumpkin/runs`.
 
-The driver's process ID is in the record's `driver.pid`. SIGTERM, SIGINT, and SIGHUP stop the driver, which then deletes the run's sandboxes. A signal that was already ignored when `run` started stays ignored. SIGKILL leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, EC2 and Modal still end each sandbox by the run's [hard end](providers.md#how-long-a-sandbox-can-last).
+The driver's process ID is in the record's `driver.pid`. SIGTERM, SIGINT, and SIGHUP tell the driver to stop and clean up the run. A signal that was already ignored when `run` started stays ignored. SIGKILL can leave sandboxes behind. A published verdict survives. If the driver left no outcome, the run is lost.
 
-A reap reads the providers from the `--config` path in `record.json`, or from the default configuration. It deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It logs each deletion in `reaps.jsonl`. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, look for the run's tag:
+A reap reaches local containerd through the socket and namespace in `provider.json`. For EC2 and Modal it uses the `--config` path in `record.json` or the default configuration. It tries to delete the sandboxes tagged with the run ID and those the record still marks as undeleted. It records confirmed deletions in `reaps.jsonl`.
+
+A creation request can take effect after a reap checks the provider. If Pumpkin cannot confirm a pending creation in local containerd, it reports the error and leaves the affected resources in place. Retry `reap` when the resource becomes visible. If the request never reached the daemon, a reap may never be able to confirm it. Keep the record until cleanup succeeds so a reap can still find the run.
+
+Use the run's tag to find leftovers by hand. Local containerd also puts the tag on its leases and snapshots.
 
 <!-- snapshot: run-tags -->
 

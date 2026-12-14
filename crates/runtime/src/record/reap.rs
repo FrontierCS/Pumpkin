@@ -3,28 +3,21 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use provider::{RunTag, SandboxId, Sweep, Undeleted, UnixTime};
 use schema::ir::Name;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use stdx::Context;
 
-use super::ending::State;
+use super::claim::{self, Claim, Ownership};
+use super::ending::{self, Cleanup, State};
 use super::{Record, replace, sockets, write_json};
+use crate::System;
 use crate::read_error::read_optional;
-use crate::sandbox::sweep;
-use crate::{System, log};
-
-const LOST: &str = "its driver ended without an outcome";
-
-/// [`Record::reap`] appends one line per confirmed sandbox deletion.
-///
-/// A line is `{"at_ns": t, "provider": p, "id": i, "reaped": "removed"}`: at `t` nanoseconds since
-/// the Unix epoch, a decimal string, as the run log gives times, the reap deleted sandbox `i` of
-/// provider `p`, as `p` listed it or the record held it undeleted.
-pub(super) const REAPS: &str = "reaps.jsonl";
+use crate::record::reaps::{self, REAPS};
+use crate::sandbox::sweep::{Action, Release, SweepReport};
 
 /// What [`Record::reap`] deleted.
 #[derive(Debug)]
@@ -63,9 +56,10 @@ impl Record {
         drop(pid);
         let dir = File::open(&self.dir).context(self.dir.display())?;
         dir.lock().context(self.dir.display())?;
-        let lost = State::read(&self.dir)?.is_none();
+        let state = State::read(&self.dir)?;
+        let lost = state.is_none();
         let marked = lost.then(|| {
-            let outcome = json!({ "state": "failed", "reason": LOST });
+            let outcome = crate::record::lost();
             write_json(&System, &self.dir, "outcome.json", &outcome)
         });
         let with_outcome_error = |error: String| match &marked {
@@ -73,19 +67,29 @@ impl Record {
             _ => error,
         };
         let declared = self.reports().map_err(with_outcome_error)?;
-        let undeleted = Self::undeleted(&self.dir).map_err(with_outcome_error)?;
+        let (mut journal, undeleted) = self.recover_claims().map_err(with_outcome_error)?;
         let reached = |name: &Name| providers.iter().any(|(on, _)| *on == name);
-        for (name, id) in &undeleted {
+        for item in &undeleted {
+            let name = item.provider();
+            let id = match item {
+                Ownership::Launch(launch) => launch.name.as_str(),
+                Ownership::Assigned(claim) => claim.id.as_str(),
+            };
             if !declared.contains_key(name) && !reached(name) {
                 return Err(with_outcome_error(format!(
-                    "sandbox {} names an unavailable provider `{name}` missing from provider.json",
-                    id.as_str()
+                    "sandbox {id} names an unavailable provider `{name}` missing from provider.json"
                 )));
             }
         }
         let after =
             |name: &Name, ids: &[SandboxId], result: &_| self.note_reaped(name, ids, result);
-        let sweep = sweep(providers.iter().copied(), &run, &undeleted, after);
+        let sweep = sweep(
+            providers.iter().copied(),
+            &run,
+            &undeleted,
+            |claim| journal.persist(claim),
+            after,
+        );
         if let Some(Err(error)) = marked {
             return crate::failed_also(Err(error), sweep.result);
         }
@@ -98,6 +102,9 @@ impl Record {
             Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
             Some(Err(error)) => return Err(error).context(sockets.display()),
         };
+        if complete && state.as_ref().is_some_and(State::pending) {
+            ending::swept(&self.dir)?;
+        }
         Ok(Reaped {
             sandboxes: sweep.listed,
             ended: sweep.ended,
@@ -107,75 +114,33 @@ impl Record {
         })
     }
 
-    /// Whether the run's own end finished it, with every sandbox that the record holds deleted, so
-    /// that a reap would find of it only what a create that gave up made after the end's sweep,
-    /// which ends by the run's hard end ([`Creator::create`](provider::Creator::create)).
+    /// Whether the record holds a verdict, with cleanup complete and every recorded
+    /// sandbox deleted. A late create can still appear after the last sweep.
     pub fn ended_clean(&self) -> Result<bool, String> {
-        let finished = match State::read(&self.dir)? {
-            Some(State::Finished) => true,
-            Some(State::Failed | State::Interrupted) | None => false,
-        };
-        Ok(finished && Self::undeleted(&self.dir)?.is_empty())
+        let complete = matches!(
+            State::read(&self.dir)?,
+            Some(State::Finished {
+                cleanup: Cleanup::Complete
+            })
+        );
+        Ok(complete && self.undeleted()?.is_empty())
     }
 
-    fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut dirs = Vec::new();
-        for of in ["agents", "shared", "jobs", "leases"] {
-            let path = root.join(of);
-            match fs::read_dir(&path) {
-                Ok(entries) => {
-                    for entry in entries {
-                        dirs.push(entry.context(path.display())?.path());
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context(path.display()),
-            }
-        }
-        dirs.sort();
-        Ok(dirs)
+    fn recover_claims(
+        &self,
+    ) -> Result<(claim::Journal<claim::Disk<'static, System>>, Vec<Ownership>), String> {
+        let snapshot = claim::recover(&self.dir)?;
+        let journal = claim::Disk::open(&System, &self.dir, snapshot.writer(&self.id))?;
+        let reaped = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
+        Ok((
+            journal,
+            Ownership::outstanding(&self.id, snapshot, &reaped)?,
+        ))
     }
 
-    pub(super) fn undeleted(root: &Path) -> Result<Vec<(Name, SandboxId)>, String> {
-        let reaps = root.join(REAPS);
-        let reaped = read_optional(&reaps)?.unwrap_or_default();
-        let reaped = String::from_utf8(reaped).context(reaps.display())?;
-        let mut removed = Vec::new();
-        for line in reaped.lines() {
-            let line: Value = serde_json::from_str(line).context(reaps.display())?;
-            if line["reaped"] == "removed" {
-                let on = serde_json::from_value::<Name>(line["provider"].clone())
-                    .context(reaps.display())?;
-                let id = serde_json::from_value::<String>(line["id"].clone())
-                    .context(reaps.display())?;
-                removed.push((on, id));
-            }
-        }
-        let mut undeleted = Vec::new();
-        for dir in Self::sandbox_dirs(root)? {
-            let path = dir.join("sandbox.json");
-            let Some(bytes) = read_optional(&path)? else {
-                continue;
-            };
-            let sandbox: Value = serde_json::from_slice(&bytes).context(path.display())?;
-            let (Some(provider), Some(id)) = (sandbox["provider"].as_str(), sandbox["id"].as_str())
-            else {
-                return Err(format!(
-                    "{} names no provider and id: expected a sandbox that the run created",
-                    path.display()
-                ));
-            };
-            let provider = Name::try_from(provider.to_owned()).context(path.display())?;
-            if sandbox["delete"]["state"] == "deleted"
-                || removed
-                    .iter()
-                    .any(|(on, removed_id)| *on == provider && removed_id == id)
-            {
-                continue;
-            }
-            undeleted.push((provider, SandboxId::from(id.to_owned())));
-        }
-        Ok(undeleted)
+    pub(super) fn undeleted(&self) -> Result<Vec<Ownership>, String> {
+        let reaped = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
+        Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)
     }
 
     fn note_reaped(
@@ -184,19 +149,11 @@ impl Record {
         ids: &[SandboxId],
         deleted: &Result<(), Undeleted>,
     ) -> Result<(), String> {
-        let at = log::nanos(UnixTime::of(SystemTime::now())?.since_epoch());
-        let lines = ids.iter().filter_map(|id| {
-            let failed = deleted.as_ref().is_err_and(|undeleted| undeleted.why(id).is_some());
-            let line =
-                json!({ "at_ns": at, "provider": provider, "id": id.as_str(), "reaped": "removed" });
-            (!failed).then(|| format!("{line}\n"))
-        });
-        let lines: String = lines.collect();
-        if lines.is_empty() {
+        let at = UnixTime::of(SystemTime::now())?.since_epoch();
+        let previous = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
+        let Some(text) = reaps::append(&self.id, previous, at, provider, ids, deleted)? else {
             return Ok(());
-        }
-        let mut text = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        text.extend_from_slice(lines.as_bytes());
+        };
         // A reap is no run's, so it syncs on the machine.
         replace(&System, &self.dir, REAPS, &text)
     }
@@ -228,4 +185,39 @@ impl Record {
             })
             .collect()
     }
+}
+
+fn sweep<'p>(
+    providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
+    run: &RunTag,
+    known: &[Ownership],
+    mut remember: impl FnMut(&Claim) -> Result<(), String>,
+    after: impl Fn(&Name, &[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
+) -> SweepReport {
+    let mut report = SweepReport::new();
+    for (name, provider) in providers {
+        let mut release = Release::new(
+            name,
+            known.iter().filter(|item| item.provider() == name).cloned(),
+        );
+        loop {
+            match release.action() {
+                Action::List => release.listed(provider.list(run)),
+                Action::Locate(launch) => release.located(provider.locate(run, &launch.name)),
+                Action::Confirm(claim) => {
+                    let result = claim
+                        .operation()
+                        .ok_or_else(|| "a pending claim has no operation".to_owned())
+                        .and_then(|operation| provider.confirm(run, &claim.id, operation));
+                    release.checked(result);
+                }
+                Action::Persist(claim) => release.checked(remember(claim)),
+                Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
+                Action::Record { ids, deleted } => release.checked(after(name, ids, deleted)),
+                Action::Done => break,
+            }
+        }
+        release.finish(&mut report);
+    }
+    report
 }

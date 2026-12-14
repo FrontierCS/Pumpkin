@@ -1,0 +1,673 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::path::Path;
+use std::time::Duration;
+
+use containerd::simulation::{Daemon, Fault, Inventory, Rpc};
+use containerd_provider::Simulated;
+use decision::{Action, Event, WorkEnd};
+use lang::{Args, Label, Loader};
+use placement::{Offer, Placed};
+use provider::{RunTag, Sweep};
+use runtime::SimulationScript::Submit;
+use runtime::{Observation, Simulation, Stopped, simulate, task as bodies};
+use schema::ir::{Name, Sha256Digest};
+use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::workflow::{Class, Offers, Workflow};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use stdx::process::{self, Bound, Echo, Environment, Run};
+use stdx::reactor::Interest;
+#[path = "../../src/builder.rs"]
+mod builder;
+mod failures;
+mod model;
+#[path = "../../src/registry.rs"]
+mod registry;
+#[path = "../../src/task.rs"]
+mod task;
+mod transfer;
+
+#[test]
+fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
+    use registry::Fault::{Config, Manifest, Missing};
+
+    let args = Args::parse([]).unwrap();
+    for seed in 0..40u64 {
+        let work = task::Workload::draw(&Sha256::digest(seed.to_le_bytes()));
+        let one = work.prepare(seed, &args, task::Offer::local());
+        let two = work.prepare(seed, &args, task::Offer::local());
+        let image = &one.placed.workflow().ir().roles[0].image;
+        one.store.verify(image, None).unwrap();
+        if seed == 0 {
+            for fault in [Config, Manifest, Missing] {
+                let error = one.store.verify(image, Some(fault)).unwrap_err();
+                assert!(error.contains(fault.expected()), "{error}");
+            }
+        }
+        assert_eq!(one.builds, two.builds);
+        assert_eq!(one.placed, two.placed);
+        assert_eq!(one.sources.texts(), two.sources.texts());
+    }
+}
+
+const SUBMISSION: &str = "quoted \"text\"\nsecond line 🦀\n";
+
+struct Judge(Setup);
+
+impl Loader for Judge {
+    fn load(&mut self, file: &Label) -> Result<String, String> {
+        assert_eq!(file, &Label::parse("//verify.star")?);
+        if matches!(self.0, Setup::Transfer) {
+            return Ok(transfer::BODY.into());
+        }
+        if matches!(self.0, Setup::Jobs) {
+            return Ok("def train(target: Target, payload: Payload):
+    return {}
+
+def final_call(target: Target, submissions):
+    return {}
+"
+            .into());
+        }
+        if let Setup::Target(call) = self.0 {
+            return Ok(format!(
+                "def final_call(target: Target, submissions):\n    {call}\n    return {{}}\n"
+            ));
+        }
+        Ok(r#"def _read(target, role, payload):
+    if payload == None:
+        return None
+    path = "/workspace/" + role
+    target.put(path, payload)
+    return target.get(path)
+
+def final_call(target: Target, submissions):
+    return {role: _read(target, role, payload) for role, payload in submissions.items()}
+"#
+        .into())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Setup {
+    Complete,
+    MissingWorkspace,
+    ZeroGrace,
+    SaveOnly,
+    Model(u64),
+    Jobs,
+    Transfer,
+    Target(&'static str),
+}
+
+fn fixture<T>(
+    setup: Setup,
+    agents: usize,
+    run: impl FnOnce(&Placed, &dyn runtime::Bodies) -> T,
+) -> T {
+    let mut ir = test_support::unrouted();
+    if matches!(setup, Setup::Jobs) {
+        ir["roles"][1]["runtime"]["target"]["lifetime"] = json!("work_phase");
+        ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"]["body"]["file"] =
+            json!("//verify.star");
+    } else {
+        ir["roles"].as_array_mut().unwrap().remove(1);
+    }
+    if let Setup::Model(deadline) = setup {
+        ir["deadline_seconds"] = json!(deadline);
+        ir["roles"][0]["runtime"]["agent"]["egress"] = json!({
+            "model": [{"api": "generate_content", "models": ["gemini"]}]
+        });
+    }
+    let agent = &mut ir["roles"][0]["runtime"]["agent"];
+    // The simulated image starts empty. The agent creates its workspace
+    // before the fixture's two subdirectories.
+    if matches!(setup, Setup::ZeroGrace) {
+        agent["finalize_grace_seconds"] = json!(0);
+    }
+    if !matches!(setup, Setup::MissingWorkspace) {
+        agent["dirs"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"path": "/workspace", "mode":"0755"}));
+    }
+    if matches!(setup, Setup::SaveOnly) {
+        agent["grants"] = json!([{"name":"draft", "submission":"save"}]);
+    } else if !matches!(setup, Setup::Jobs) {
+        agent["grants"] = json!([{"name":"submit", "submission":"submit"}]);
+    }
+    let roles = ir["roles"].as_array_mut().unwrap();
+    if matches!(setup, Setup::Transfer) {
+        transfer::runner(roles);
+    }
+    for index in 1..agents {
+        let mut role = roles[0].clone();
+        role["name"] = json!(format!("alternate{index}"));
+        role["runtime"]["agent"]["grants"] = json!([
+            {"name":"draft", "submission":"save"},
+            {"name":format!("answer{index}"), "submission":"submit"}
+        ]);
+        roles.insert(index, role);
+    }
+    let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
+    let args = Args::parse([]).unwrap();
+    worker::check(&workflow, &args).unwrap();
+    let mut judge = Judge(setup);
+    let mut keeping = bodies::Keeping::new(&mut judge);
+    keeping.load(&workflow.final_call().body.file).unwrap();
+    let sources = bodies::check(&workflow, keeping.kept(), &args).unwrap();
+    let bodies = bodies::Bodies::new(&sources, &args).unwrap();
+    let class = Class {
+        offers: Offers {
+            cpu_millis: NonZeroU64::new(8000).unwrap(),
+            memory_bytes: NonZeroU64::new(32 << 30).unwrap(),
+            gpu: None,
+            cpu_features: BTreeSet::new(),
+            cpu_model: None,
+            companions: false,
+            assets: false,
+        },
+        startup_seconds: NonZeroU64::new(10).unwrap(),
+        usd_per_hour: None,
+    };
+    let classes = BTreeMap::from([(Name::from_static("large"), class)]);
+    let offers = BTreeMap::from([(Name::from_static("sim"), classes)]);
+    let (placed, _) = placement::place(workflow, offers, Offer::declared).unwrap();
+    run(&placed, &bodies)
+}
+
+fn schedule(seed: u64, fault: Option<runtime::SimulationFault>) -> runtime::Schedule {
+    runtime::Schedule {
+        seed,
+        fault,
+        reap: None,
+    }
+}
+
+fn drive(
+    seed: u64,
+    setup: Setup,
+    model: &Simulated,
+    submissions: &[&str],
+) -> Result<Simulation, Stopped> {
+    fixture(setup, submissions.len(), |placed, bodies| {
+        simulate(
+            placed,
+            bodies,
+            model,
+            schedule(seed, None),
+            submissions.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            Submit,
+        )
+        .and_then(|report| {
+            if let Err(why) = &report.outcome {
+                return Err(why.clone());
+            }
+            Ok(report)
+        })
+    })
+}
+
+fn provider() -> Simulated {
+    Simulated::new(Daemon::new(NonZeroUsize::new(17).unwrap()))
+}
+
+fn assert_clean(live: &Inventory) {
+    assert!(live.containers.is_empty());
+    assert!(live.tasks.is_empty());
+    assert!(live.snapshots.is_empty());
+    assert!(live.leases.is_empty());
+    assert!(live.logs.is_empty());
+    assert!(live.pins.is_empty());
+}
+
+const AGENT: &str = "simulation.agent-0";
+const JUDGE: &str = "simulation.job-0";
+
+fn run(seed: u64, setup: Setup) -> Simulation {
+    let model = provider();
+    let report = drive(seed, setup, &model, &[SUBMISSION]).unwrap();
+    let live = model.daemon.inventory();
+    assert_clean(&live);
+    assert_eq!(live.live_at_lease[JUDGE], 0);
+    assert_eq!(live.reached[&Rpc::Prepare], 2);
+    assert_eq!(live.reached[&Rpc::StartTask], 2);
+    assert_eq!(live.reached[&Rpc::DeleteContainer], 2);
+    report
+}
+
+#[test]
+fn submitting_agent_and_judge_replay_across_short_io() {
+    let report = run(7, Setup::Complete);
+    let bytes = SUBMISSION.as_bytes();
+    let digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)));
+    assert_eq!(
+        report.payloads.get(&digest).map(AsRef::as_ref),
+        Some(bytes),
+        "{:?}",
+        report.events
+    );
+    assert_eq!(report.sandboxes[&1][Path::new("/workspace/agent")], bytes);
+    assert_eq!(report.files[Path::new("jobs/0/got/1/agent")], bytes);
+    assert_eq!(
+        report
+            .outcome
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .values(),
+        [(Name::from_static("agent"), json!(SUBMISSION))]
+    );
+    assert!(matches!(
+        report.replies.as_slice(),
+        [OpReply::Call(CallReply::Submission(SubmissionReply {
+            returned: Receipt::Accepted,
+            ..
+        }))]
+    ));
+    assert!(report.live.is_empty());
+    assert_eq!(report.deleted, [0, 1]);
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Blocked(_, Interest::Write)))
+    );
+    assert!(
+        report
+            .trace
+            .windows(2)
+            .all(|events| events[0].0 <= events[1].0)
+    );
+    let log = &report.files[Path::new("log.jsonl")];
+    assert_eq!(report.durable, log.len());
+    assert!(log.ends_with(b"\n"));
+    assert_eq!(report, run(7, Setup::Complete));
+    let other = run(8, Setup::Complete);
+    assert_ne!(report.trace, other.trace);
+    assert_eq!(report.outcome, other.outcome);
+}
+
+#[test]
+fn simulation_requires_a_submit_grant_and_a_fresh_clock() {
+    let model = provider();
+    let error = drive(7, Setup::SaveOnly, &model, &[SUBMISSION]).unwrap_err();
+    assert!(error.to_string().contains("submit grant"), "{error}");
+    model.daemon.clock.elapse(Duration::from_nanos(1));
+    let error = drive(7, Setup::Complete, &model, &[SUBMISSION]).unwrap_err();
+    assert!(error.to_string().contains("fresh provider"), "{error}");
+    assert!(model.daemon.inventory().reached.is_empty());
+}
+
+#[test]
+fn judge_reads_each_agents_own_submission() {
+    let model = provider();
+    let report = drive(19, Setup::Complete, &model, &[SUBMISSION, "", "third"]).unwrap();
+    assert_eq!(report.files[Path::new("jobs/0/got/2/alternate1")], b"");
+    assert_eq!(
+        report.outcome.unwrap().result.unwrap().values(),
+        [
+            (Name::from_static("agent"), json!(SUBMISSION)),
+            (Name::from_static("alternate1"), json!("")),
+            (Name::from_static("alternate2"), json!("third")),
+        ]
+    );
+    assert_clean(&model.daemon.inventory());
+}
+
+#[test]
+fn the_judge_checks_each_stored_payload_before_delivery() {
+    let setup = Setup::Target(
+        r#"target.put("/workspace/full", submissions["agent"])
+    target.get("/workspace/full")
+    target.put("/workspace/split", submissions["alternate1"])"#,
+    );
+    fixture(setup, 2, |placed, bodies| {
+        let run = |first: &str, second: &str, fault| {
+            let model = provider();
+            let bytes = vec![first.as_bytes().to_vec(), second.as_bytes().to_vec()];
+            let report =
+                simulate(placed, bodies, &model, schedule(19, fault), bytes, Submit).unwrap();
+            assert_clean(&model.daemon.inventory());
+            report
+        };
+        let full = "x".repeat(schema::frame::MAX_BODY_BYTES);
+        let split = format!("{full}y");
+        let valid = run(&full, &split, None);
+        valid.outcome.unwrap().result.unwrap();
+        let fetched = &valid.files[Path::new("jobs/0/got/1/full")];
+        let delivered = &valid.sandboxes[&2][Path::new("/workspace/split")];
+        assert_eq!(fetched, full.as_bytes());
+        assert_eq!(delivered, split.as_bytes());
+
+        // A longer substitute starts with the entire expected payload.
+        for other in ["ab", "abd", "abcd"] {
+            let fault = runtime::SimulationFault::SwapPayload;
+            let report = run("abc", other, Some(fault));
+            let hits = report
+                .trace
+                .iter()
+                .filter(|(_, event)| *event == Observation::Injected(fault));
+            assert_eq!(hits.count(), 1);
+            let outcome = report.outcome.unwrap();
+            let first = outcome.agents[0].submission.as_ref().unwrap();
+            let second = outcome.agents[1].submission.as_ref().unwrap();
+            assert!(first.finalized && second.finalized);
+            let digest = &first.payload.digest;
+            let replaced = &second.payload.digest;
+            assert_eq!(&*report.payloads[digest], other.as_bytes());
+            assert_eq!(&*report.payloads[replaced], b"abc");
+            let Err(decision::Failure::Error(reason)) = outcome.result else {
+                panic!("the judge accepted a changed payload");
+            };
+            let path = format!("payloads/{}", digest.hex());
+            let expected = if other.len() > 3 {
+                format!("{path}: file exceeds the recorded payload size")
+            } else {
+                format!(
+                    "{path} holds {} bytes of digest {}: expected the payload's 3 bytes of digest {}",
+                    other.len(),
+                    replaced.as_str(),
+                    digest.as_str()
+                )
+            };
+            assert!(reason.contains(&expected), "{reason}");
+            assert!(!report.sandboxes[&2].contains_key(Path::new("/workspace/full")));
+        }
+    });
+}
+
+#[test]
+fn failed_setup_tears_down_the_agent_once_before_judging() {
+    let report = run(7, Setup::MissingWorkspace);
+    assert!(
+        matches!(&report.outcome.as_ref().unwrap().agents[0].work_end, WorkEnd::AgentFailed(why) if why.contains("workspace/.codex"))
+    );
+    let torn_down = report
+        .events
+        .iter()
+        .filter(|(_, event, _)| matches!(event, Event::AgentTornDown { .. }))
+        .count();
+    assert_eq!(torn_down, 1);
+    let judgments = report
+        .events
+        .iter()
+        .flat_map(|(_, _, actions)| actions)
+        .filter(|action| matches!(action, Action::StartFinalCall { .. }))
+        .count();
+    assert_eq!(judgments, 1);
+    assert_eq!(report.deleted, [0, 1]);
+    assert!(report.live.is_empty());
+}
+
+fn cloud_replay(seed: &str) -> serde_json::Value {
+    let mut command = process::command(env!("CARGO_BIN_EXE_simulator"), Environment::Inherited);
+    command.args(["--seed", seed, "--count", "1"]);
+    let output = process::run(
+        &mut command,
+        Run::new(Bound::Within(Duration::from_secs(4)), Echo::Silent),
+    )
+    .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
+    for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
+        let batch = cloud_replay(seed);
+        assert_eq!(batch["widths"], json!({"3": 1}));
+        assert_eq!(
+            batch["recovered"],
+            json!({format!("{provider}(CrashAfterDispatch(2))"): 1})
+        );
+    }
+}
+
+#[test]
+fn an_unwritten_id_blocks_deletion_until_reap_recovers_it_by_launch_name() {
+    for (provider, repaired, unwritten) in [("Ec2", "37", "966"), ("Modal", "361", "1036")] {
+        let batch = cloud_replay(repaired);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("{provider}(Clean,Immediate)"): 1})
+        );
+        assert_eq!(batch["injected"], json!({"FailAllocationWrite": 1}));
+        assert_eq!(batch["judged"], 1);
+        let batch = cloud_replay(unwritten);
+        assert_eq!(
+            batch["recovered"],
+            json!({format!("{provider}(CrashAfterFailedRepair)"): 1})
+        );
+        assert_eq!(batch["judged"], 0);
+        assert_eq!(batch["restarts"], 2);
+    }
+}
+
+#[test]
+fn reap_installs_a_staged_id_before_deleting_after_two_torn_writes() {
+    for (provider, seed) in [("Ec2", "515"), ("Modal", "45")] {
+        let batch = cloud_replay(seed);
+        assert_eq!(
+            batch["recovered"],
+            json!({format!("{provider}(CrashAfterTornAllocation)"): 1})
+        );
+        assert_eq!(
+            batch["interrupted_reaps"],
+            json!({format!("{provider}(BeforeReceipt)"): 1})
+        );
+        assert_eq!(batch["judged"], 0);
+    }
+}
+
+#[test]
+fn failed_withdrawal_sync_stops_the_run_without_looking_up_an_unsent_launch() {
+    for (seed, provider) in [("2205", "Ec2"), ("3625", "Modal")] {
+        let batch = cloud_replay(seed);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("{provider}(Clean,Immediate)"): 1})
+        );
+        assert_eq!(batch["injected"], json!({"FailWithdrawalSync": 1}));
+        assert_eq!(batch["judged"], 0);
+    }
+}
+
+#[test]
+fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
+    for (provider, unsent, hidden, pending) in [
+        ("Ec2", "1785", "820", "10788"),
+        ("Modal", "511", "1441", "3384"),
+    ] {
+        let batch = cloud_replay(unsent);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("{provider}(Clean,Immediate)"): 1})
+        );
+        assert_eq!(batch["injected"], json!({"FailSpawn": 1}));
+        assert_eq!(batch["judged"], 1);
+        for (seed, visibility, judged) in [(hidden, "HiddenList", 1), (pending, "NextSweep", 0)] {
+            let batch = cloud_replay(seed);
+            assert_eq!(
+                batch["faults"],
+                json!({format!("{provider}(LostLaunch,{visibility})"): 1})
+            );
+            assert_eq!(batch["judged"], judged);
+        }
+    }
+}
+
+#[test]
+fn replay_in_a_fresh_process() {
+    const OUTPUT: &str = "PUMPKIN_TEST_REPLAY";
+    let report = run(53, Setup::Complete);
+    let trace = format!("{report:?}");
+    if let Some(path) = std::env::var_os(OUTPUT) {
+        std::fs::File::create_new(path)
+            .unwrap()
+            .write_all(trace.as_bytes())
+            .unwrap();
+        return;
+    }
+    let dir = test_support::TestDir::new();
+    let path = dir.path().join("replay");
+    let mut command = process::command(std::env::current_exe().unwrap(), Environment::Inherited);
+    command
+        .args(["--exact", "simulation::replay_in_a_fresh_process"])
+        .env(OUTPUT, &path);
+    process::run(
+        &mut command,
+        Run::new(Bound::Within(Duration::from_secs(4)), Echo::Silent),
+    )
+    .unwrap();
+    assert_eq!(trace, std::fs::read_to_string(path).unwrap());
+}
+
+fn faulted(model: &Simulated, fault: Fault) -> Result<Simulation, Stopped> {
+    model.daemon.fault.set(Some(fault));
+    let report = drive(7, Setup::Complete, model, &[SUBMISSION]);
+    assert_eq!(model.daemon.fault.get(), None, "missed {fault:?}");
+    let state = model.daemon.inventory();
+    let lost = match fault {
+        Fault::After(rpc) => Some(rpc),
+        Fault::DelayedTask { .. } => Some(Rpc::CreateTask),
+        Fault::DelayedContainer => Some(Rpc::CreateContainer),
+        Fault::RejectTask | Fault::ExitAfterStart | Fault::Before(_) => None,
+    };
+    assert_eq!(state.lost_replies, lost.as_slice(), "{fault:?}");
+    assert_eq!(
+        state.live_at_lease.get(JUDGE).copied(),
+        report.is_ok().then_some(0),
+        "{fault:?}"
+    );
+    report
+}
+
+#[test]
+fn judge_waits_for_cleanup_even_when_the_agent_create_reply_is_lost() {
+    use Fault::{After, Before};
+    use Rpc::{CreateContainer, CreateLease, CreateTask, Prepare, StartTask};
+
+    for fault in [
+        After(CreateLease),
+        Before(Prepare),
+        After(Prepare),
+        After(CreateContainer),
+        After(CreateTask),
+        Before(StartTask),
+        After(StartTask),
+        Fault::RejectTask,
+    ] {
+        let model = provider();
+        let report = faulted(&model, fault).unwrap();
+        let WorkEnd::AgentFailed(reason) = &report.outcome.as_ref().unwrap().agents[0].work_end
+        else {
+            panic!("the injected {fault:?} did not fail the agent");
+        };
+        let live = model.daemon.inventory();
+        assert_clean(&live);
+        assert_eq!(report.deleted, [1]);
+        if fault == Fault::RejectTask {
+            assert!(reason.contains("Unknown"), "{reason}");
+            assert_eq!(live.reached[&CreateTask], 2);
+            assert_eq!(live.reached[&StartTask], 1);
+        }
+        // Only a started task needs killing. The judge starts in every case.
+        assert_eq!(
+            live.reached[&Rpc::KillTask],
+            1 + u64::from(fault == After(StartTask)),
+            "{fault:?}"
+        );
+    }
+}
+
+fn lost_before(rpc: Rpc) -> Simulated {
+    let model = provider();
+    let result = faulted(&model, Fault::Before(rpc));
+    assert_eq!(
+        model.daemon.inventory().reached[&Rpc::CreateLease],
+        1,
+        "{rpc:?} allowed another sandbox"
+    );
+    assert!(
+        !model
+            .daemon
+            .inventory()
+            .reached
+            .contains_key(&Rpc::StartTask)
+    );
+    assert!(result.is_err(), "{rpc:?} left no receipt");
+    model
+}
+
+#[test]
+fn missing_lease_receipt_blocks_the_judge() {
+    let model = lost_before(Rpc::CreateLease);
+    assert_clean(&model.daemon.inventory());
+}
+
+#[test]
+fn missing_container_receipt_blocks_the_judge() {
+    lost_before(Rpc::CreateContainer);
+}
+
+#[test]
+fn missing_task_receipt_keeps_storage_and_blocks_the_judge() {
+    let model = lost_before(Rpc::CreateTask);
+    let live = model.daemon.inventory();
+    assert!(live.containers.contains_key(AGENT));
+    assert!(live.snapshots.contains_key(AGENT));
+    assert!(live.tasks.is_empty());
+    assert!(live.logs.is_empty());
+    assert!(live.leases.is_empty());
+}
+
+#[test]
+fn task_hidden_during_cleanup_is_retained_until_a_later_reap() {
+    const LOOKUPS: u32 = 8;
+    let model = provider();
+    let fault = Fault::DelayedTask {
+        invisible: NonZeroU32::new(LOOKUPS).unwrap(),
+    };
+    assert!(faulted(&model, fault).is_err());
+    let run = RunTag::try_from("simulation".to_owned()).unwrap();
+    let listed = model.list(&run).unwrap();
+    let [id] = listed.as_slice() else {
+        panic!("the hidden task's sandbox must be discoverable")
+    };
+    assert_eq!(id.as_str(), AGENT);
+    let ids = std::slice::from_ref(id);
+    for _ in 0..=LOOKUPS {
+        {
+            let live = model.daemon.inventory();
+            assert!(live.tasks.contains_key(AGENT));
+            assert!(live.containers.contains_key(AGENT));
+            assert!(live.snapshots.contains_key(AGENT));
+            assert_eq!(live.logs.len(), 1);
+            assert!(live.leases.is_empty());
+            assert_eq!(live.reached[&Rpc::CreateLease], 1);
+        }
+        if model.delete(&run, ids).is_ok() {
+            break;
+        }
+    }
+    let live = model.daemon.inventory();
+    assert_clean(&live);
+    assert!(live.reached[&Rpc::GetTask] > u64::from(LOOKUPS));
+    assert_eq!(live.reached[&Rpc::DeleteTask], 1);
+    assert_eq!(live.reached[&Rpc::DeleteContainer], 1);
+}
+
+#[test]
+fn container_published_after_negative_lookup_blocks_the_judge() {
+    let model = provider();
+    let report = faulted(&model, Fault::DelayedContainer);
+    let live = model.daemon.inventory();
+    assert_eq!(live.published_late, [AGENT]);
+    assert!(report.is_err());
+    assert_eq!(live.reached[&Rpc::CreateLease], 1);
+    assert_clean(&live);
+}

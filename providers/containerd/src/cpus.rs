@@ -6,7 +6,6 @@
 //! unrelated containers.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
@@ -14,10 +13,11 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use provider::{Reservation, Role, RunTag};
-use schema::ir::{CpuFlag, MILLIS_PER_CPU, Name};
-use schema::workflow::Resources;
+use schema::ir::{CpuFlag, MILLIS_PER_CPU};
 use serde::{Deserialize, Serialize};
 use stdx::Context;
+
+use super::allocation::{self, CpuList, Shares, lay_out, needs};
 
 // `/var/tmp` rather than `/dev/shm`, where systemd-logind (`RemoveIPC=yes`) unlinks files when a
 // user's last session ends. Stale entries after reboot are unlocked and swept by the next reserve.
@@ -32,74 +32,9 @@ const ONLINE: &str = "/sys/devices/system/cpu/online";
 
 const CPUINFO: &str = "/proc/cpuinfo";
 
-/// Linux CPU list syntax (e.g. `0-3,8`); non-empty when deserialized.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
-pub(crate) struct CpuList(BTreeSet<u32>);
-
-impl TryFrom<String> for CpuList {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        let cpus = Self::parse(&text)?;
-        if cpus.0.is_empty() {
-            return Err("the CPU list is empty: name one CPU at least, such as `0`".to_owned());
-        }
-        Ok(cpus)
-    }
-}
-
-impl CpuList {
-    fn parse(text: &str) -> Result<Self, String> {
-        let mut cpus = BTreeSet::new();
-        let unread = |text: &str| format!("`{text}` is no CPU list: expected one such as `0-3,8`");
-        for part in text.trim().split(',').filter(|part| !part.is_empty()) {
-            let (first, last) = part.split_once('-').unwrap_or((part, part));
-            let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
-                return Err(unread(text.trim()));
-            };
-            if first > last {
-                return Err(unread(text.trim()));
-            }
-            cpus.extend(first..=last);
-        }
-        Ok(Self(cpus))
-    }
-}
-
-impl Serialize for CpuList {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl fmt::Display for CpuList {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut cpus = self.0.iter().copied().peekable();
-        let mut first = true;
-        while let Some(start) = cpus.next() {
-            let mut end = start;
-            while cpus
-                .next_if(|&next| Some(next) == end.checked_add(1))
-                .is_some()
-            {
-                end += 1;
-            }
-            let comma = if first { "" } else { "," };
-            first = false;
-            if end == start {
-                write!(f, "{comma}{start}")?;
-            } else {
-                write!(f, "{comma}{start}-{end}")?;
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct Cpus {
-    cores: Vec<Vec<u32>>,
+    pub(super) cores: Vec<Vec<u32>>,
     cpu_millis: NonZeroU64,
     ledger: PathBuf,
 }
@@ -166,62 +101,10 @@ pub(crate) fn flags() -> Result<BTreeSet<CpuFlag>, String> {
     })
 }
 
-// Assigns disjoint whole cores within each phase (reusing across non-overlapping phases) and
-// returns the peak core count.
-fn lay_out(cores: &[&Vec<u32>], phases: &[Vec<Role>]) -> Option<(Vec<(String, CpuList)>, usize)> {
-    let mut shares = Vec::new();
-    let mut taken = 0;
-    for phase in phases {
-        let mut at = 0;
-        for Role {
-            name,
-            resources,
-            instances,
-            ..
-        } in phase
-        {
-            for instance in 0..instances.get() {
-                let mut share = CpuList::default();
-                while u64::try_from(share.0.len()).unwrap_or(u64::MAX) < of_role(resources) {
-                    share.0.extend(cores.get(at)?.iter());
-                    at += 1;
-                }
-                shares.push((instance_key(name, instance), share));
-            }
-        }
-        taken = taken.max(at);
-    }
-    Some((shares, taken))
-}
-
-fn instance_key(role: &Name, instance: u32) -> String {
-    format!("{role}/{instance}")
-}
-
-fn of_role(resources: &Resources) -> u64 {
-    resources.cpu_millis.get().div_ceil(MILLIS_PER_CPU)
-}
-
 // Omit `deny_unknown_fields` because different Pumpkin versions share the ledger.
 #[derive(Serialize, Deserialize)]
 struct EntryJson {
-    roles: BTreeMap<String, CpuList>,
-}
-
-/// Returns peak whole cores needed by `phases`, failing if they exceed host capacity.
-pub(crate) fn fits(cpus: &Cpus, phases: &[Vec<Role>]) -> Result<usize, String> {
-    let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
-    let Some((_, needed)) = lay_out(&all, phases) else {
-        let cpus_count: usize = cpus.cores.iter().map(Vec::len).sum();
-        return Err(format!(
-            "the roles that run at once need more whole cores than the {} that sandboxes get, \
-             {cpus_count} CPUs in all, as each sandbox holds whole cores for its CPUs ({}): \
-             change their needs, or run it where sandboxes are larger",
-            all.len(),
-            needs(phases)
-        ));
-    };
-    Ok(needed)
+    roles: Shares,
 }
 
 pub(crate) fn reserve(
@@ -230,7 +113,7 @@ pub(crate) fn reserve(
     phases: &[Vec<Role>],
 ) -> Result<Reservation, String> {
     // Check total machine capacity before contention so impossible runs report a clear error.
-    let needed = fits(cpus, phases)?;
+    let (_, needed) = allocation::capacity(&cpus.cores, phases)?;
     let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
     let count = all.len();
     let ledger = open_ledger(&cpus.ledger)?;
@@ -242,7 +125,7 @@ pub(crate) fn reserve(
     let free: Vec<&Vec<u32>> = (all.iter().copied())
         .filter(|core| core.iter().all(|cpu| !in_use.contains(cpu)))
         .collect();
-    let Some((laid_out, _)) = lay_out(&free, phases) else {
+    let Some((shares, _)) = lay_out(&free, phases) else {
         let runs: Vec<&str> = held.keys().map(String::as_str).collect();
         let (s, them) = if runs.len() == 1 {
             ("", "it ends")
@@ -258,36 +141,13 @@ pub(crate) fn reserve(
             count - free.len()
         ));
     };
-    let mut shares = BTreeMap::new();
-    for (key, cpus) in laid_out {
-        let twice = shares.insert(key.clone(), cpus);
-        assert!(twice.is_none(), "instance `{key}` is named twice");
-    }
     let entry = write_entry(&ledger, run, &EntryJson { roles: shares })?;
     // Entry lock now holds the cores; release the directory lock.
     drop(ledger);
     Ok(Reservation::new(entry))
 }
 
-fn needs(phases: &[Vec<Role>]) -> String {
-    let needs: Vec<String> = (phases.iter().flatten())
-        .map(|role| {
-            let (cpus, instances) = (of_role(&role.resources), role.instances);
-            match instances.get() {
-                1 => format!("`{}` {cpus}", role.name),
-                _ => format!("`{}` {cpus} for each of {instances}", role.name),
-            }
-        })
-        .collect();
-    needs.join(", ")
-}
-
-pub(crate) fn share(
-    cpus: &Cpus,
-    run: &RunTag,
-    role: &Name,
-    instance: u32,
-) -> Result<CpuList, String> {
+pub(crate) fn shares(cpus: &Cpus, run: &RunTag, role: &Role) -> Result<Vec<String>, String> {
     let path = entry_path(&cpus.ledger, run);
     let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
@@ -298,15 +158,8 @@ pub(crate) fn share(
         ),
         _ => format!("{}: {error}", path.display()),
     })?;
-    let EntryJson { mut roles } = parse_entry(&path, &text)?;
-    let Some(cpus) = roles.remove(&instance_key(role, instance)) else {
-        return Err(format!(
-            "run {} holds no CPUs for instance {instance} of role `{role}`: reserve them for as \
-             many instances of each role as it creates sandboxes of at once",
-            run.as_str()
-        ));
-    };
-    Ok(cpus)
+    let entry = parse_entry(&path, &text)?;
+    allocation::for_role(&entry.roles, run, role)
 }
 
 struct Ledger<'p> {

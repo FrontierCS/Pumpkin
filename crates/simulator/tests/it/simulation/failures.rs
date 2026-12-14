@@ -1,0 +1,743 @@
+use std::path::Path;
+use std::time::Duration;
+
+use decision::{Action, Event, WorkEnd};
+use runtime::{Observation, Simulation, SimulationFault as Fault};
+use schema::ir::Name;
+use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::{self, FromSandbox, HelloReply};
+use serde_json::Value;
+use stdx::reactor::Interest;
+
+use super::{SUBMISSION, Setup, assert_clean, fixture, provider};
+
+fn inject(fault: Fault) -> Simulation {
+    let model = provider();
+    let setup = if fault == Fault::DelayedLaunch {
+        Setup::ZeroGrace
+    } else {
+        Setup::Complete
+    };
+    let attempt = fixture(setup, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &model,
+            super::schedule(7, Some(fault)),
+            vec![SUBMISSION.as_bytes().to_vec()],
+            runtime::SimulationScript::Submit,
+        )
+        .unwrap()
+    });
+    let reached: Vec<_> = attempt
+        .trace
+        .iter()
+        .filter_map(|(_, event)| match event {
+            Observation::Injected(at) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reached, [fault]);
+    let end = model.daemon.clock.now();
+    assert!(attempt.trace.iter().all(|(at, _)| *at <= end));
+    if fault == Fault::StallSubmission {
+        assert!(end >= Duration::from_secs(1));
+    }
+    assert_clean(&model.daemon.inventory());
+    assert!(attempt.live.is_empty());
+    if let Err(stopped) = &attempt.outcome {
+        let saved: Value =
+            serde_json::from_slice(&attempt.files[Path::new("outcome.json")]).unwrap();
+        let expected = match (fault, stopped) {
+            (
+                Fault::CrashAfterReply | Fault::LoseLinkedVerdict | Fault::CrashAfterCheckpoint,
+                _,
+            ) => {
+                serde_json::json!({"state": "failed", "reason": "its driver ended without an outcome"})
+            }
+            (_, runtime::Stopped::Failed(reason)) => {
+                serde_json::json!({"state": "failed", "reason": reason})
+            }
+            (_, runtime::Stopped::Interrupted(signal)) => {
+                serde_json::json!({"state": "interrupted", "signal": signal})
+            }
+        };
+        assert_eq!(saved, expected);
+        assert!(
+            !attempt
+                .trace
+                .iter()
+                .any(|(_, event)| matches!(event, Observation::Published))
+        );
+    }
+    attempt
+}
+
+fn peer_bytes(report: &Simulation, id: u64) -> Vec<u8> {
+    report
+        .trace
+        .iter()
+        .filter_map(|(_, event)| match event {
+            Observation::Read(peer, bytes) if *peer == id => Some(bytes.as_slice()),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
+fn failed_reply(report: &Simulation, id: u64) -> String {
+    let bytes = peer_bytes(report, id);
+    let mut stream = bytes.as_slice();
+    sandbox::read_hello(&mut stream).unwrap().unwrap();
+    let mut failures = Vec::new();
+    while let Some((message, _)) = schema::frame::read::<FromSandbox>(&mut stream).unwrap() {
+        match message {
+            FromSandbox::Failed { message, .. } => failures.push(message),
+            FromSandbox::Op { .. } | FromSandbox::OpData { .. } => panic!("unexpected op"),
+            _ => {}
+        }
+    }
+    assert_eq!(failures.len(), 1);
+    failures.pop().unwrap()
+}
+
+#[test]
+fn failed_put_is_a_single_sandbox_reply() {
+    let report = super::run(7, Setup::MissingWorkspace);
+    assert!(failed_reply(&report, 0).contains("workspace/.codex"));
+}
+
+#[test]
+fn target_failures_reach_the_interpreter_at_the_call_site() {
+    for (call, expected) in [
+        (r#"target.get("/missing")"#, "getting /missing failed"),
+        (r#"target.run(["verify"])"#, "no command script"),
+        (r#"target.capture(["verify"])"#, "no command script"),
+    ] {
+        let report = super::run(7, Setup::Target(call));
+        let message = failed_reply(&report, 1);
+        let Err(decision::Failure::Error(why)) = report.outcome.unwrap().result else {
+            panic!("expected {call} to fail");
+        };
+        assert!(
+            why.contains("verify.star:2:5") && why.contains(call),
+            "{why}"
+        );
+        assert!(why.contains(expected) && why.contains(&message), "{why}");
+    }
+}
+
+fn no_submission(report: &Simulation) {
+    let arrivals = report
+        .events
+        .iter()
+        .filter(|(_, event, _)| matches!(event, Event::OpArrived { .. }))
+        .count();
+    assert_eq!(
+        arrivals,
+        0,
+        "stored payload count = {}",
+        report.payloads.len()
+    );
+    assert!(report.payloads.is_empty());
+    assert_eq!(report.replies, []);
+    assert!(
+        report.outcome.as_ref().unwrap().agents[0]
+            .submission
+            .is_none()
+    );
+}
+
+fn failed_start(report: &Simulation) {
+    no_submission(report);
+    let startup: Vec<_> = report
+        .events
+        .iter()
+        .filter_map(|(_, event, _)| match event {
+            Event::AgentFailed { .. } | Event::WorkStarted => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            startup.as_slice(),
+            [Event::AgentFailed { .. }, Event::WorkStarted]
+        ),
+        "{startup:?}"
+    );
+    let outcome = report.outcome.as_ref().unwrap();
+    assert!(matches!(
+        outcome.agents[0].work_end,
+        WorkEnd::AgentFailed(_)
+    ));
+    assert_eq!(
+        outcome.result.as_ref().unwrap().values(),
+        [(Name::from_static("agent"), Value::Null)]
+    );
+    assert_eq!(report.deleted, [0, 1]);
+    assert_eq!(report.cleanup_error, None);
+}
+
+#[test]
+fn an_op_before_release_fails_the_agent_without_reaching_the_core() {
+    let report = inject(Fault::EarlySubmission);
+    let bytes = peer_bytes(&report, 0);
+    let mut stream = bytes.as_slice();
+    sandbox::read_hello(&mut stream).unwrap().unwrap();
+    let (message, body) = schema::frame::read::<FromSandbox>(&mut stream)
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(message, FromSandbox::Op { op: 0, size, .. } if size == SUBMISSION.len() as u64)
+    );
+    assert_eq!(body, b"");
+    let data =
+        schema::frame::encode(&FromSandbox::OpData { op: 0 }, SUBMISSION.as_bytes()).unwrap();
+    let overlap = data.len().min(stream.len());
+    assert!(overlap > 0);
+    assert_eq!(&stream[..overlap], &data[..overlap]);
+    failed_start(&report);
+}
+
+#[test]
+fn an_incompatible_peer_reads_the_whole_refusal_before_close() {
+    let report = inject(Fault::IncompatibleHello);
+    let by = report
+        .trace
+        .iter()
+        .find_map(|(_, event)| match event {
+            Observation::Create { id: 0, by, .. } => Some(*by),
+            _ => None,
+        })
+        .unwrap();
+    let mut closed = false;
+    let mut bytes = Vec::new();
+    for (at, event) in &report.trace {
+        match event {
+            Observation::Write(0, chunk) => {
+                assert!(!closed);
+                bytes.extend_from_slice(chunk);
+            }
+            Observation::Close(0) => {
+                assert!(!closed && *at < by);
+                closed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(closed);
+    let mut stream = bytes.as_slice();
+    let reply = sandbox::read_hello_reply(&mut stream).unwrap();
+    let Some(HelloReply::Refused { message }) = reply else {
+        panic!("expected a protocol refusal, received {reply:?}");
+    };
+    assert!(message.contains(&format!("protocol {}", sandbox::PROTOCOL_VERSION + 1)));
+    assert_eq!(stream, b"");
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Blocked(0, Interest::Write)))
+    );
+    failed_start(&report);
+}
+
+#[test]
+fn a_partial_submission_cannot_be_accepted() {
+    for fault in [Fault::TruncateSubmission, Fault::StallSubmission] {
+        let report = inject(fault);
+        let bytes = SUBMISSION.as_bytes();
+        assert!(peer_bytes(&report, 0).ends_with(&bytes[..bytes.len() - 1]));
+        no_submission(&report);
+        let outcome = report.outcome.unwrap();
+        let agent = &outcome.agents[0];
+        match fault {
+            Fault::TruncateSubmission => assert!(
+                matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains("in a frame"))
+            ),
+            Fault::StallSubmission => assert_eq!(agent.work_end, WorkEnd::Deadline),
+            _ => unreachable!("only the two partial submission faults are injected here"),
+        }
+    }
+}
+
+fn logged_reply(bytes: &[u8]) -> Option<OpReply> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        #[serde(default)]
+        actions: Vec<serde_json::Value>,
+    }
+    serde_json::Deserializer::from_slice(bytes)
+        .into_iter::<Line>()
+        .flat_map(|line| line.unwrap().actions)
+        .find_map(|action| serde_json::from_value(action.get("reply")?.clone()).ok())
+}
+
+#[test]
+fn an_unsynced_receipt_never_reaches_the_agent() {
+    for fault in [Fault::Append, Fault::Sync] {
+        let report = inject(fault);
+        assert!(report.outcome.is_err());
+        assert_eq!(report.replies, []);
+        assert_eq!(
+            report.payloads.values().next().unwrap().as_ref(),
+            SUBMISSION.as_bytes()
+        );
+        let log = &report.files[Path::new("log.jsonl")];
+        let failed = report
+            .trace
+            .iter()
+            .position(|(_, event)| *event == Observation::Injected(fault))
+            .unwrap();
+        let batch = report.trace[..failed]
+            .iter()
+            .rev()
+            .find_map(|(_, event)| match event {
+                Observation::Append {
+                    line,
+                    durable: true,
+                } => Some(line),
+                _ => None,
+            })
+            .unwrap();
+        assert!(log.ends_with(b"\n"));
+        assert_eq!(report.durable, log.len());
+        assert!(matches!(
+            logged_reply(batch),
+            Some(OpReply::Call(CallReply::Submission(_)))
+        ));
+        if fault == Fault::Append {
+            assert_eq!(logged_reply(log), None);
+            assert!(!log.ends_with(batch));
+            assert!(report.trace.iter().any(
+                |(_, event)| matches!(event, Observation::Truncated { before, after }
+                if *after == log.len() && before - after == batch.len() - 1)
+            ));
+        } else {
+            let Observation::SyncFailed { durable } = report.trace[failed + 1].1 else {
+                panic!("expected the receipt sync to fail")
+            };
+            assert_eq!(logged_reply(&log[..durable]), None);
+            // The final sync covers the receipt and cleanup, after decisions have stopped.
+            assert_eq!(logged_reply(log), logged_reply(batch));
+            assert!(!log.ends_with(batch));
+        }
+    }
+}
+
+#[test]
+fn hard_end_preserves_a_timely_final_return() {
+    let baseline = super::run(7, Setup::Complete);
+    let at = baseline
+        .events
+        .iter()
+        .find_map(|(at, event, _)| matches!(event, Event::CallReturned { .. }).then_some(*at))
+        .unwrap();
+    let timely = inject(Fault::HardEndAfter(at));
+    assert_eq!(timely.outcome, baseline.outcome);
+    assert_eq!(timely.cleanup_error, None);
+    let published = timely
+        .trace
+        .iter()
+        .position(|(_, event)| *event == Observation::Published)
+        .unwrap();
+    let sequence = &timely.trace[published - 3..=published];
+    let [
+        (
+            issued,
+            Observation::Append {
+                durable: true,
+                line,
+            },
+        ),
+        (jump, Observation::Injected(Fault::HardEndAfter(after))),
+        (ack, Observation::Appended),
+        (published, Observation::Published),
+    ] = sequence
+    else {
+        panic!("unexpected final decision trace: {sequence:?}");
+    };
+    assert_eq!(*issued, at);
+    assert_eq!(*after, at);
+    assert!(issued < jump && jump < ack);
+    assert_eq!(ack, published);
+    assert!(
+        timely.files[Path::new("log.jsonl")][..timely.durable]
+            .windows(line.len())
+            .any(|bytes| bytes == line)
+    );
+
+    let before = at.checked_sub(Duration::from_nanos(1)).unwrap();
+    let late = inject(Fault::HardEndAfter(before));
+    assert!(late.outcome.is_err());
+    assert!(late.events.iter().any(|(_, event, actions)| {
+        matches!(event, Event::Tick) && matches!(actions.as_slice(), [Action::Abandon])
+    }));
+}
+
+#[test]
+fn hard_end_during_work_cleanup_prevents_the_final_sandbox() {
+    let baseline = super::run(7, Setup::Complete);
+    let at = baseline
+        .trace
+        .iter()
+        .find_map(|(at, event)| matches!(event, Observation::FinishWork).then_some(*at))
+        .unwrap();
+    let late = inject(Fault::HardEndAfter(at));
+    assert!(late.outcome.is_err());
+    assert!(
+        !late
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Create { id: 1, .. }))
+    );
+}
+
+#[test]
+fn failed_publication_stops_before_judge_deletion() {
+    let report = inject(Fault::Publish);
+    assert!(report.outcome.is_err());
+    assert!(
+        report
+            .events
+            .iter()
+            .flat_map(|(_, _, actions)| actions)
+            .any(|action| matches!(action, Action::Finish { .. }))
+    );
+    let cleanup: Vec<_> = report
+        .trace
+        .iter()
+        .filter_map(|(_, event)| match event {
+            Observation::Injected(_) | Observation::Deleted(1) | Observation::Delete(1) => {
+                Some(event)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cleanup,
+        [
+            &Observation::Injected(Fault::Publish),
+            &Observation::Deleted(1)
+        ]
+    );
+}
+
+#[test]
+fn an_interrupt_before_task_dispatch_rolls_back_the_checkpoint() {
+    let baseline = super::run(7, Setup::Complete);
+    // The third checkpoint authorizes Tasks/Create. Its predecessor proves
+    // that the task cannot appear after teardown.
+    let at = baseline
+        .trace
+        .iter()
+        .filter_map(|(at, event)| matches!(event, Observation::Checkpoint(0)).then_some(*at))
+        .nth(2)
+        .unwrap();
+    let report = inject(Fault::InterruptAfter(at));
+    assert_eq!(
+        report.outcome.unwrap_err(),
+        runtime::Stopped::Interrupted(runtime::Signal::Term)
+    );
+    assert!(report.trace.windows(4).any(|events| matches!(
+        events,
+        [
+            (_, Observation::Checkpoint(0)),
+            (_, Observation::Injected(Fault::InterruptAfter(_))),
+            (_, Observation::CancelCreate(0)),
+            (_, Observation::Checkpoint(0))
+        ]
+    )));
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Accept(_)))
+    );
+}
+
+#[test]
+fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
+    use containerd::simulation::Rpc;
+
+    let model = provider();
+    let report = fixture(Setup::Complete, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &model,
+            super::schedule(7, Some(Fault::CrashAfterCheckpoint)),
+            vec![SUBMISSION.as_bytes().to_vec()],
+            runtime::SimulationScript::Submit,
+        )
+        .unwrap()
+    });
+    assert!(report.trace.windows(2).any(|events| matches!(
+        events,
+        [
+            (_, Observation::Checkpoint(0)),
+            (_, Observation::Injected(Fault::CrashAfterCheckpoint))
+        ]
+    )));
+    let live = model.daemon.inventory();
+    assert!(!live.reached.contains_key(&Rpc::CreateLease));
+    // One list discovers leftovers, another tries to confirm the pending lease.
+    assert_eq!(live.reached[&Rpc::ListLeases], 2);
+    assert_clean(&live);
+    let why = report.outcome.unwrap_err().to_string();
+    assert!(why.contains("simulation.agent-0 is still pending"), "{why}");
+}
+
+#[test]
+fn stopping_after_the_receipt_preserves_the_synced_prefix() {
+    let report = inject(Fault::CrashAfterReply);
+    assert!(report.outcome.is_err());
+    assert!(matches!(
+        report.replies.as_slice(),
+        [OpReply::Call(CallReply::Submission(SubmissionReply {
+            returned: Receipt::Accepted,
+            ..
+        }))]
+    ));
+    assert_eq!(
+        report.payloads.values().next().unwrap().as_ref(),
+        SUBMISSION.as_bytes()
+    );
+    let log = &report.files[Path::new("log.jsonl")];
+    assert_eq!(log.len(), report.durable);
+    assert_eq!(logged_reply(log).as_ref(), report.replies.first());
+    assert_eq!(report.deleted, [0]);
+    assert_eq!(report, inject(Fault::CrashAfterReply));
+}
+
+#[test]
+fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
+    use std::num::NonZeroUsize;
+
+    use containerd::simulation::{Daemon, Fault as Failure, Rpc};
+    use containerd_provider::Simulated;
+
+    let model = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
+    model
+        .daemon
+        .fault
+        .set(Some(Failure::Before(Rpc::RemoveSnapshot)));
+    let report = fixture(Setup::Complete, 2, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &model,
+            super::schedule(10_447_205_928_597_635_436, None),
+            vec![vec![1; 5], vec![2; 4]],
+            runtime::SimulationScript::Submit,
+        )
+        .unwrap()
+    });
+    assert!(report.outcome.is_err());
+    assert_eq!(model.daemon.fault.get(), None);
+    let live = model.daemon.inventory();
+    assert_clean(&live);
+    // A sweep repeats Tasks/Delete for the one container that survived the failure.
+    assert_eq!(live.reached[&Rpc::DeleteTask], 3);
+    assert_eq!(live.reached[&Rpc::RemoveSnapshot], 3);
+    assert_eq!(live.reached[&Rpc::DeleteContainer], 2);
+}
+
+#[test]
+fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
+    use containerd::simulation::Rpc;
+
+    let model = provider();
+    model.daemon.skip.set(1);
+    model
+        .daemon
+        .fault
+        .set(Some(containerd::simulation::Fault::After(
+            Rpc::DeleteContainer,
+        )));
+    let report = fixture(Setup::Complete, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &model,
+            super::schedule(7, None),
+            vec![SUBMISSION.as_bytes().to_vec()],
+            runtime::SimulationScript::Submit,
+        )
+        .unwrap()
+    });
+    let inventory = model.daemon.inventory();
+    assert_eq!(model.daemon.skip.get(), 0);
+    assert_eq!(inventory.lost_replies, [Rpc::DeleteContainer]);
+    assert_clean(&inventory);
+    assert!(report.cleanup_error.is_some());
+    let bytes = &report.files[Path::new("outcome.json")];
+    let verdict: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(verdict["verdict"]["kind"], "returned");
+    assert_eq!(
+        report.outcome.unwrap().result.unwrap().values(),
+        [(Name::from_static("agent"), serde_json::json!(SUBMISSION))]
+    );
+}
+
+#[test]
+fn a_finalized_submission_before_launch_confirmation_still_gets_a_receipt() {
+    use schema::sandbox::ToSandbox;
+    let report = inject(Fault::DelayedLaunch);
+    let outcome = report.outcome.unwrap();
+    assert!(outcome.agents[0].submission.as_ref().unwrap().finalized);
+    assert_eq!(outcome.agents[0].work_end, WorkEnd::Finalized);
+    assert_eq!(
+        outcome.result.unwrap().values(),
+        [(Name::from_static("agent"), serde_json::json!(SUBMISSION))]
+    );
+    assert_eq!(
+        report.sandboxes[&1][Path::new("/workspace/agent")],
+        SUBMISSION.as_bytes()
+    );
+    assert!(matches!(
+        report.replies.as_slice(),
+        [OpReply::Call(CallReply::Submission(SubmissionReply {
+            returned: Receipt::Accepted,
+            remaining_seconds: 0,
+        }))]
+    ));
+    let mut written = Vec::new();
+    for (_, observation) in &report.trace {
+        if let Observation::Write(0, data) = observation {
+            written.extend_from_slice(data);
+        }
+    }
+    let mut bytes = written.as_slice();
+    sandbox::read_hello_reply(&mut bytes).unwrap().unwrap();
+    let mut commands = Vec::new();
+    while let Some((message, _)) = schema::frame::read::<ToSandbox>(&mut bytes).unwrap() {
+        commands.push(message);
+    }
+    let [
+        ..,
+        ToSandbox::OpReply { .. },
+        ToSandbox::Freeze { .. },
+        ToSandbox::Collect { path: out, .. },
+        ToSandbox::Collect { path: log, .. },
+    ] = commands.as_slice()
+    else {
+        panic!("the receipt must precede freeze and collection");
+    };
+    assert_eq!(out.as_str(), "/pumpkin/out");
+    assert_eq!(log.as_str(), "/pumpkin/log");
+}
+
+fn run_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {
+    fixture(Setup::Jobs, 1, |placed, bodies| {
+        let provider = provider();
+        let report = runtime::simulate(
+            placed,
+            bodies,
+            &provider,
+            super::schedule(seed, fault),
+            vec![payload],
+            runtime::SimulationScript::Jobs(vec![Name::from_static("train")]),
+        )
+        .unwrap();
+        assert_clean(&provider.daemon.inventory());
+        assert!(report.live.is_empty());
+        assert!(report.replies.iter().any(|reply| matches!(
+            reply,
+            OpReply::Status(sandbox::op::StatusReply {
+                job: 0,
+                state: sandbox::op::JobState::Completed { .. },
+                ..
+            })
+        )));
+        report
+    })
+}
+
+#[test]
+fn job_completion_can_beat_a_partial_admission_reply() {
+    use Observation::{InspectorRead, JobEnded, JobRead, JobWait};
+    for (seed, order) in [
+        (
+            3,
+            [
+                InspectorRead(0),
+                JobEnded(0),
+                JobRead(0),
+                JobWait {
+                    job: 0,
+                    pending: false,
+                },
+            ],
+        ),
+        (
+            5,
+            [
+                JobRead(0),
+                JobWait {
+                    job: 0,
+                    pending: true,
+                },
+                JobEnded(0),
+                InspectorRead(0),
+            ],
+        ),
+    ] {
+        let report = run_job(seed, vec![], None);
+        let events = report.trace.iter().map(|(_, event)| event).filter(|event| {
+            matches!(
+                event,
+                JobWait { .. } | JobRead(_) | JobEnded(_) | InspectorRead(_)
+            )
+        });
+        assert!(events.eq(&order));
+        assert!(
+            report.outcome.unwrap().agents[0]
+                .submission
+                .as_ref()
+                .unwrap()
+                .finalized
+        );
+    }
+}
+
+#[test]
+fn a_partial_submission_after_a_job_drops_only_the_last_submission_byte() {
+    use schema::frame::{self, MAX_BODY_BYTES};
+    for fault in [Fault::StallSubmission, Fault::TruncateSubmission] {
+        let payload = vec![b'x'; MAX_BODY_BYTES + 17];
+        let report = run_job(7, payload.clone(), Some(fault));
+        assert!(
+            report
+                .trace
+                .iter()
+                .any(|(_, event)| *event == Observation::Injected(fault))
+        );
+        let agent = &report.outcome.as_ref().unwrap().agents[0];
+        assert!(agent.submission.is_none());
+        let wire = peer_bytes(&report, 0);
+        let mut bytes = wire.as_slice();
+        sandbox::read_hello(&mut bytes).unwrap().unwrap();
+        let op = loop {
+            let (message, _) = frame::read::<FromSandbox>(&mut bytes).unwrap().unwrap();
+            if let FromSandbox::Op {
+                op,
+                call: sandbox::op::OpCall::Call { grant, .. },
+                size,
+            } = message
+                && grant == Name::from_static("submit")
+            {
+                assert_eq!(size, payload.len() as u64);
+                break op;
+            }
+        };
+        let mut expected = Vec::new();
+        for chunk in payload.chunks(MAX_BODY_BYTES) {
+            frame::write(&mut expected, &FromSandbox::OpData { op }, chunk).unwrap();
+        }
+        expected.pop();
+        assert_eq!(bytes.len(), expected.len());
+        assert!(bytes.iter().eq(&expected));
+    }
+}

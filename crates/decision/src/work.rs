@@ -1,6 +1,6 @@
 //! Each agent owns its submission and finalize grace. The final body receives every submission,
 //! in declaration order, once all agents and jobs are torn down, all leases have ended and the
-//! work targets' sandboxes are deleted. The run finishes once the final call is torn down too.
+//! work targets' sandboxes are deleted. The verdict can precede deletion of the final target.
 
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -14,7 +14,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub(super) struct AgentWork {
     pub(super) submission: Option<PayloadRef>,
-    /// Set by `run.end_work()`, even if the agent submitted nothing.
+    /// A lock can end work without a submission.
     pub(super) grace_end: Option<Duration>,
     pub(super) ended: Option<Ended>,
 }
@@ -30,6 +30,7 @@ impl AgentWork {
         let Some(end) = &self.ended else {
             unreachable!("the final call starts only once every agent has ended and torn down")
         };
+        assert!(end.torn_down);
         AgentOutcome {
             agent,
             work_end: end.reason.clone(),
@@ -54,6 +55,20 @@ impl Core<'_> {
         match work.grace_end {
             Some(end) if end < deadline => Some((end, WorkEnd::Finalized)),
             _ => Some((deadline, WorkEnd::Deadline)),
+        }
+    }
+
+    pub(super) fn start_work(&mut self) {
+        if let Phase::Work { deadline } = &mut self.phase {
+            *deadline = (*deadline).min(self.now.saturating_add(self.workflow.work_deadline()));
+        }
+    }
+
+    pub(super) fn agent_torn_down(&mut self, agent: AgentId) {
+        if let Some(work) = self.agents.get_mut(&agent)
+            && let Some(end) = &mut work.ended
+        {
+            end.torn_down = true;
         }
     }
 
@@ -135,12 +150,7 @@ impl Core<'_> {
             }
             Phase::Final { job } => {
                 if let Some(jobs::Job {
-                    state:
-                        jobs::State::Ended {
-                            outcome,
-                            torn_down: true,
-                            ..
-                        },
+                    state: jobs::State::Ended { outcome, .. },
                     ..
                 }) = self.jobs.get(job)
                     && self.leases.all_ended()
@@ -152,7 +162,7 @@ impl Core<'_> {
                         .collect();
                     let outcome = Outcome {
                         agents,
-                        result: outcome.clone(),
+                        result: outcome.clone().map(|()| job),
                     };
                     actions.push(Action::Finish { outcome });
                     self.phase = Phase::Finished;

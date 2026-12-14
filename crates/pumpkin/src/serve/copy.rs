@@ -46,10 +46,10 @@ fn send(
     sent
 }
 
-/// Sends the record at `root`, whose driver has let go of it. Leaves out the files that `body`
-/// says the copy holds.
+/// Sends the record at `root`, whose driver has let go of it. Leaves out immutable files
+/// that `body` says the copy holds.
 fn send_ended(output: &mut impl Write, root: &Path, body: &[u8]) -> Result<(), String> {
-    let held = serde_json::Deserializer::from_slice(body)
+    let mut held = serde_json::Deserializer::from_slice(body)
         .into_iter::<(OsString, Stamp)>()
         .map(|entry| entry.map(|(path, stamp)| (PathBuf::from(path), stamp)))
         .collect::<Result<BTreeMap<_, _>, _>>()
@@ -59,7 +59,24 @@ fn send_ended(output: &mut impl Write, root: &Path, body: &[u8]) -> Result<(), S
         mut files,
         mut unread,
     } = Entries::at(root)?;
+    // A reap can change these within the same second, even at the same size.
+    for name in [
+        ownership::FILE,
+        ownership::REDO,
+        "reaps.jsonl",
+        "outcome.json",
+    ] {
+        let path = Path::new(name);
+        let required =
+            held.remove(path).is_some() || matches!(name, ownership::FILE | ownership::REDO);
+        if required && !files.contains_key(path) && Record::open(root).is_ok() {
+            unread.get_or_insert_with(|| format!("{} is missing", root.join(path).display()));
+        }
+    }
     let record = PathBuf::from("record.json");
+    // On refresh, install a completed outcome only after all its cleanup receipts.
+    let outcome = Path::new("outcome.json");
+    let report = files.remove_entry(outcome);
     let last = files.remove_entry(&record);
     if last.is_none() && unread.is_none() {
         return Err(format!(
@@ -77,8 +94,9 @@ fn send_ended(output: &mut impl Write, root: &Path, body: &[u8]) -> Result<(), S
         )?;
     }
     let mut buffer = vec![0; frame::MAX_BODY_BYTES];
-    for (name, stamp) in files.into_iter().chain(last) {
-        if held.get(&name) == Some(&stamp) || name == record && unread.is_some() {
+    for (name, stamp) in files.into_iter().chain(report).chain(last) {
+        let publishes = name == record || name == outcome && held.contains_key(&record);
+        if held.get(&name) == Some(&stamp) || publishes && unread.is_some() {
             continue;
         }
         let path = root.join(&name);
@@ -91,7 +109,7 @@ fn send_ended(output: &mut impl Write, root: &Path, body: &[u8]) -> Result<(), S
     }
     let writer = match runtime::writer(root) {
         Ok(runtime::Writer::Other(build)) => Some(build),
-        Ok(runtime::Writer::This | runtime::Writer::Older) | Err(_) => None,
+        Ok(runtime::Writer::This) | Err(_) => None,
     };
     wrote(output, &Item::Copied { unread, writer }, &[])
 }

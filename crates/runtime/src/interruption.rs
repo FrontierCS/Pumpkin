@@ -28,6 +28,7 @@ impl Signal {
 
 /// The signal that interrupts a run, if one has: the first of SIGINT, SIGTERM and SIGHUP that
 /// [`stdx::signal`] noted, once the process has it catch them ([`stdx::signal::catch`]).
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub(super) fn signal() -> Option<Signal> {
     let signal = stdx::signal::caught()?;
     let interrupting = match signal {
@@ -40,24 +41,38 @@ pub(super) fn signal() -> Option<Signal> {
     Some(interrupting)
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub(super) fn check() -> Result<(), Stopped> {
-    signal().map_or(Ok(()), |signal| Err(Stopped::Interrupted(signal)))
+    check_signal(signal())
+}
+
+fn check_signal(signal: Option<Signal>) -> Result<(), Stopped> {
+    signal.map_or(Ok(()), |signal| Err(Stopped::Interrupted(signal)))
 }
 
 /// Checks for a signal before publishing, and lets a provider waiting for a lock check again.
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub(super) fn publish<T>(
     call: impl FnOnce(&dyn Fn() -> bool) -> Result<T, provider::PublishError>,
     context: fmt::Arguments<'_>,
 ) -> Result<T, Stopped> {
-    check()?;
+    publish_with(signal, call, context)
+}
+
+pub(super) fn publish_with<T>(
+    signal: impl Fn() -> Option<Signal>,
+    call: impl FnOnce(&dyn Fn() -> bool) -> Result<T, provider::PublishError>,
+    context: fmt::Arguments<'_>,
+) -> Result<T, Stopped> {
+    check_signal(signal())?;
     let result = call(&|| signal().is_some());
     // A signal can also interrupt a registry or asset transfer inside the call.
-    check()?;
+    check_signal(signal())?;
     result.map_err(|error| Stopped::Failed(format!("{context}: {error}")))
 }
 
 /// Why a run stopped without an outcome, as its `outcome.json` records it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Stopped {
     Failed(String),
     Interrupted(Signal),

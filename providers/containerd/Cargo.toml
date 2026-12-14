@@ -9,17 +9,24 @@ publish.workspace = true
 test = false
 doctest = false
 
+[features]
+default = ["live"]
+live = ["containerd/live", "provider/live", "stdx/live", "dep:http-client", "dep:sha2", "dep:tls"]
+
 [dependencies]
-containerd = { path = "../../crates/containerd" }
-http-client = { path = "../../crates/http-client", features = ["live"] }
+containerd = { path = "../../crates/containerd", default-features = false }
 placement = { path = "../../crates/placement" }
-provider = { path = "../../crates/provider" }
+provider = { path = "../../crates/provider", default-features = false }
 schema = { path = "../../crates/schema" }
-stdx = { path = "../../crates/stdx" }
-tls = { path = "../../crates/tls" }
+stdx = { path = "../../crates/stdx", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+jiff.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+http-client = { path = "../../crates/http-client", default-features = false, features = ["live"], optional = true }
+sha2 = { workspace = true, optional = true }
+tls = { path = "../../crates/tls", optional = true }
 
 [dev-dependencies]
 carrier = { path = "../../crates/carrier" }

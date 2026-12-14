@@ -16,10 +16,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::call::CallOf;
-use super::model_use::{ModelUse, Tokens};
+use super::model_use::ModelUse;
 use super::progress::{Place, Progress, Sandbox};
 use super::{Log, logged, nanos};
-use crate::{Host, Stopped, TokenPrices, failed_also};
+use crate::{Host, Stopped, TokenPrices, Tokens, failed_also};
 
 pub(crate) struct Report {
     pub(crate) outcome: Result<Outcome, Stopped>,
@@ -253,9 +253,9 @@ pub struct PlaceUse {
     /// command or a transfer ran, each summed (`LeaseSpan::charged` and `LeaseSpan::busy`);
     /// `None` if none is a lease's.
     pub charged: Option<(Duration, Duration)>,
-    /// How many have a `sandbox.json`, so were created.
+    /// How many have a confirmed ID in the journal.
     pub created: u64,
-    /// How many of those that `sandbox.json` records as deleted.
+    /// How many of those the journal records as deleted.
     pub deleted: u64,
     /// The class's price an hour, if it has one.
     pub usd_per_hour: Option<f64>,

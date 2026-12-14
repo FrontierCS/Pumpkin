@@ -1,0 +1,474 @@
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use provider::command::{Cause, Command, Failure};
+use provider::simulation::{Backend, Peer, PrivatePeer, Reply};
+use provider::{ImageRef, SandboxId, SandboxdRef, Simulated};
+use schema::ir::{Image, Name, Sha256Digest};
+use schema::sandbox::Attestation;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use stdx::time::Virtual;
+
+use super::{Allocation, Cloud, Fault, Lookup, Stats, Visibility};
+use crate::task::Task;
+
+const REGION: &str = "us-west-1";
+const ACCOUNT: &str = "123456789012";
+const FOREIGN: &str = "i-00000000";
+const FIRST: &str = "i-00000001";
+
+pub(super) fn settings() -> ec2::Settings {
+    serde_json::from_value(json!({
+        "region": REGION,
+        "images": {"registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd"},
+        "timer": {"group": "pumpkin", "role_arn": format!("arn:aws:iam::{ACCOUNT}:role/timer")},
+        "classes": {"container": {
+            "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": 40960,
+            "startup_seconds": 10
+        }}
+    }))
+    .unwrap()
+}
+
+pub(super) struct Aws<'w> {
+    task: &'w Task,
+    service: ec2::Instances,
+    clock: Virtual,
+    case: Cloud,
+    injected: Cell<bool>,
+    state: RefCell<State>,
+}
+
+#[derive(Default)]
+struct State {
+    instances: BTreeMap<String, Instance>,
+    schedules: BTreeMap<String, String>,
+    scheduled: u64,
+    commands: u64,
+    retry_at: Option<Duration>,
+    hidden: bool,
+    lookup: Lookup,
+}
+
+struct Instance {
+    name: Name,
+    role: Name,
+    owner: String,
+    token: String,
+    address: IpAddr,
+    terminated: bool,
+}
+
+impl<'w> Aws<'w> {
+    pub(super) fn new(case: Cloud, task: &'w Task) -> Self {
+        let settings = settings();
+        Self {
+            task,
+            service: settings.simulated(ACCOUNT.into(), |bytes, signature| {
+                Sha256::digest(bytes).as_slice() == signature
+            }),
+            clock: Virtual::default(),
+            case,
+            injected: Cell::new(false),
+            state: RefCell::default(),
+        }
+    }
+
+    fn inject(&self, fault: Fault) -> bool {
+        self.case.fault == fault && !self.injected.replace(true)
+    }
+
+    pub(super) fn check(self, interrupted: usize) -> Stats {
+        let mut state = self.state.into_inner();
+        if !state.instances.is_empty() {
+            let other = state.instances.remove(FOREIGN).unwrap();
+            assert!(!other.terminated);
+            assert_eq!(other.name, state.instances[FIRST].name);
+        }
+        let created = state.instances.len() as u64;
+        let deleted = state.instances.values().filter(|i| i.terminated).count() as u64;
+        let injected = self.injected.get();
+        assert_eq!(
+            state.scheduled + interrupted as u64 + u64::from(self.case.lost_launch()),
+            created
+        );
+        assert_eq!(
+            state.hidden,
+            matches!(
+                self.case.visibility,
+                Visibility::DelayedLaunch | Visibility::DelayedDelete
+            )
+        );
+        assert!(
+            state.retry_at.is_none(),
+            "the hidden instance was never checked again"
+        );
+        assert_eq!(state.schedules, BTreeMap::new());
+        Stats {
+            launches: state
+                .instances
+                .into_iter()
+                .map(|(id, instance)| Allocation {
+                    name: instance.name,
+                    role: instance.role,
+                    id,
+                })
+                .collect(),
+            deleted,
+            live: created - deleted,
+            commands: state.commands,
+            lookup: state.lookup,
+            injected,
+        }
+    }
+}
+
+impl Simulated for Aws<'_> {
+    fn backend(&self) -> Backend<'_> {
+        Backend::Private {
+            service: &self.service,
+            peer: self,
+        }
+    }
+
+    fn clock(&self) -> Virtual {
+        self.clock.clone()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Call {
+    RunInstances,
+    DescribeInstances,
+    TerminateInstances,
+    GetConsoleOutput,
+    CreateSchedule,
+    DeleteSchedule,
+}
+
+fn reference(image: &Image) -> ImageRef {
+    format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pumpkin/roles@{image}").into()
+}
+
+impl Peer for Aws<'_> {
+    fn publish_image(&self, image: &Image) -> Result<ImageRef, String> {
+        let fault = match self.case.fault {
+            Fault::Registry(fault) if self.inject(self.case.fault) => Some(fault),
+            _ => None,
+        };
+        self.task.store.verify(image, fault)?;
+        Ok(reference(image))
+    }
+
+    fn sandboxd(&self) -> SandboxdRef {
+        let sandboxd = Sha256Digest::from([42; 32]);
+        format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pumpkin/sandboxd@{sandboxd}").into()
+    }
+
+    fn execute(&self, now: Duration, command: &Command) -> Reply {
+        assert_eq!(command.program, "aws");
+        let args: Vec<_> = command
+            .arguments
+            .iter()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        let call: Call = serde_json::from_value(args[1].into()).unwrap();
+        let late = matches!(call, Call::RunInstances) && self.inject(Fault::LateLaunch);
+        let output = self
+            .answer(now, &call, &args)
+            .map(|value| value.to_string().into_bytes());
+        Reply {
+            delay: if late {
+                command.by.saturating_sub(now)
+            } else {
+                Duration::from_millis(1)
+            },
+            output,
+        }
+    }
+}
+
+impl Aws<'_> {
+    fn answer(&self, now: Duration, call: &Call, args: &[&str]) -> Result<Value, Failure> {
+        let arg = |name: &str| args.windows(2).find(|pair| pair[0] == name).unwrap()[1];
+        assert_eq!(arg("--region"), REGION);
+        match call {
+            Call::CreateSchedule | Call::DeleteSchedule => {
+                assert_eq!(args[0], "scheduler");
+                assert_eq!(arg("--group-name"), "pumpkin");
+            }
+            _ => assert_eq!(args[0], "ec2"),
+        }
+        let mut state = self.state.borrow_mut();
+        state.commands += 1;
+        let lost = || Failure {
+            message: format!("lost {} reply", args[1]),
+            cause: Cause::Unwatched,
+        };
+        match call {
+            Call::RunInstances => {
+                let id = state.launch(
+                    self,
+                    arg("--user-data"),
+                    arg("--tag-specifications"),
+                    arg("--client-token"),
+                );
+                if self.inject(Fault::LostLaunch) {
+                    return Err(lost());
+                }
+                Ok(json!({"Instances": [{"InstanceId": id}]}))
+            }
+            Call::DescribeInstances => {
+                assert_eq!(args[2], "--filters");
+                Ok(state.describe(self, now, &args[3..]))
+            }
+            Call::TerminateInstances => {
+                state.lookup.check(self.case);
+                let instance = state.instances.get_mut(arg("--instance-ids")).unwrap();
+                assert_eq!(instance.owner, "simulation");
+                instance.terminated = true;
+                if self.inject(Fault::LostDelete) {
+                    return Err(lost());
+                }
+                Ok(json!({}))
+            }
+            Call::GetConsoleOutput => {
+                assert_eq!(state.instances[arg("--instance-id")].owner, "simulation");
+                let message = if self.case.fault == Fault::Pull && arg("--instance-id") == FIRST {
+                    "image pull failed"
+                } else {
+                    "started"
+                };
+                Ok(json!({"Output": format!("{} {message}", ec2_boot::CONSOLE_PREFIX)}))
+            }
+            Call::CreateSchedule => {
+                state.schedule(arg("--name"), arg("--target"));
+                Ok(json!({}))
+            }
+            Call::DeleteSchedule => {
+                let Some(id) = state.schedules.remove(arg("--name")) else {
+                    return Err(Failure {
+                        message: "schedule not found".into(),
+                        cause: Cause::Exited {
+                            code: Some(254),
+                            stderr: br#"{"Code":"ResourceNotFoundException"}"#.to_vec(),
+                        },
+                    });
+                };
+                assert!(state.instances[&id].terminated);
+                Ok(json!({}))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "ResourceType",
+    rename_all = "lowercase",
+    rename_all_fields = "PascalCase"
+)]
+enum Resource {
+    Instance { tags: Vec<Tag> },
+    Volume,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Tag {
+    key: String,
+    value: String,
+}
+
+impl State {
+    fn schedule(&mut self, name: &str, target: &str) {
+        let target: Value = serde_json::from_str(target).unwrap();
+        let input: Value = serde_json::from_str(target["Input"].as_str().unwrap()).unwrap();
+        let id = input["InstanceIds"][0].as_str().unwrap();
+        assert!(!self.instances[id].terminated);
+        assert!(!self.schedules.values().any(|target| target == id));
+        assert!(self.schedules.insert(name.into(), id.into()).is_none());
+        self.scheduled += 1;
+    }
+
+    fn launch(&mut self, aws: &Aws<'_>, input: &str, specifications: &str, token: &str) -> String {
+        let boot = ec2_boot::start_in(input).unwrap();
+        assert!(boot.pulls_by_unix_seconds <= boot.hard_end_unix_seconds);
+        let specs: Vec<Resource> = serde_json::from_str(specifications).unwrap();
+        let tags = specs
+            .into_iter()
+            .find_map(|resource| match resource {
+                Resource::Instance { tags } => Some(tags),
+                Resource::Volume => None,
+            })
+            .unwrap();
+        let tag = |key| {
+            tags.iter()
+                .find(|tag| tag.key == key)
+                .unwrap()
+                .value
+                .as_str()
+        };
+        let role = super::role(aws.task.placed.workflow(), tag("pumpkin:role"));
+        assert_eq!(boot.role_image, reference(&role.image).as_str());
+        assert_eq!(boot.sandboxd_image, aws.sandboxd().as_str());
+        assert_eq!(
+            boot.gateway,
+            std::net::SocketAddrV4::new([10, 1, 1, 1].into(), 1234)
+        );
+        let owner = tag("pumpkin:run");
+        assert_eq!(owner, "simulation");
+        assert_eq!(token.len(), 64);
+        assert!(
+            self.instances
+                .values()
+                .all(|instance| instance.token != token)
+        );
+        if tag("pumpkin:role") == "final_judge" {
+            assert!(
+                self.instances
+                    .iter()
+                    .all(|(id, instance)| id == FOREIGN || instance.terminated),
+                "the judge started before work cleanup"
+            );
+            assert!(self.schedules.is_empty());
+        }
+        let name = tag("Name").strip_prefix("simulation.").unwrap();
+        self.allocate(
+            owner,
+            name.to_owned().try_into().unwrap(),
+            role.name.clone(),
+            token,
+        )
+    }
+
+    fn allocate(&mut self, owner: &str, name: Name, role: Name, token: &str) -> String {
+        // Another run can use the same launch name in this account.
+        if self.instances.is_empty() {
+            self.instances.insert(
+                FOREIGN.into(),
+                Instance {
+                    owner: "other-run".into(),
+                    name: name.clone(),
+                    role: role.clone(),
+                    token: "f".repeat(64),
+                    address: IpAddr::from([10, 1, 1, 2]),
+                    terminated: false,
+                },
+            );
+        }
+        let next = u32::try_from(self.instances.len()).unwrap();
+        let id = format!("i-{next:08x}");
+        let instance = Instance {
+            name,
+            role,
+            owner: owner.to_owned(),
+            token: token.to_owned(),
+            address: IpAddr::from((0x0a00_0000 + next).to_be_bytes()),
+            terminated: false,
+        };
+        self.instances.insert(id.clone(), instance);
+        id
+    }
+
+    fn delay(&mut self, now: Duration) -> bool {
+        if !self.hidden {
+            self.hidden = true;
+            self.retry_at = Some(now + Duration::from_secs(5));
+            return true;
+        }
+        if let Some(at) = self.retry_at.take() {
+            assert!(now >= at);
+        }
+        false
+    }
+
+    fn describe(&mut self, aws: &Aws<'_>, now: Duration, args: &[&str]) -> Value {
+        let mut owner = None;
+        let mut ids = None;
+        let mut token = None;
+        for filter in args.iter().take_while(|arg| !arg.starts_with("--")) {
+            let (field, values) = filter.split_once(",Values=").unwrap();
+            match field {
+                "Name=tag:pumpkin:run" => owner = Some(values),
+                "Name=instance-id" => ids = Some(values),
+                "Name=client-token" => token = Some(values),
+                _ => unreachable!("unexpected EC2 filter {field}"),
+            }
+        }
+        let visibility = aws.case.visibility;
+        let hidden = match (owner, ids, token) {
+            (Some("simulation"), None, None) => self.lookup.hide_list(visibility),
+            (Some("simulation"), None, Some(token)) => {
+                assert!(
+                    self.instances
+                        .values()
+                        .any(|instance| instance.token == token && instance.owner == "simulation"),
+                    "looking up a token that this run never launched"
+                );
+                self.lookup.hide_name(visibility, now)
+            }
+            (Some("simulation"), Some(FIRST), None) if visibility == Visibility::DelayedLaunch => {
+                self.delay(now)
+            }
+            (None, Some(FIRST), None) if visibility == Visibility::DelayedDelete => self.delay(now),
+            (_, Some(_), None) => false,
+            _ => unreachable!("unexpected EC2 ownership filters"),
+        };
+        let mut found = Vec::new();
+        for (id, instance) in &self.instances {
+            if (hidden && id == FIRST)
+                || token.is_some_and(|token| token != instance.token)
+                || owner.is_some_and(|run| run != instance.owner)
+                || ids.is_some_and(|ids| !ids.split(',').any(|asked| asked == id))
+            {
+                continue;
+            }
+            found.push(json!({
+                "InstanceId": id,
+                "ClientToken": instance.token,
+                "State": {"Name": if instance.terminated { "terminated" } else { "running" }},
+                "Tags": [{"Key": "pumpkin:run", "Value": instance.owner}]
+            }));
+        }
+        json!({"Reservations": [{"Instances": found}]})
+    }
+}
+
+impl PrivatePeer for Aws<'_> {
+    fn boot(&self, id: &SandboxId) -> bool {
+        let mut state = self.state.borrow_mut();
+        let instance = state.instances.get_mut(id.as_str()).unwrap();
+        if self.inject(Fault::Pull) {
+            instance.terminated = true;
+        }
+        !instance.terminated
+    }
+
+    fn identity(&self, id: &SandboxId) -> Result<(Attestation, IpAddr), String> {
+        let state = self.state.borrow();
+        let instance = &state.instances[id.as_str()];
+        assert!(!instance.terminated);
+        assert!(state.schedules.values().any(|target| target == id.as_str()));
+        let wrong = id.as_str() == FIRST && self.inject(Fault::RejectIdentity);
+        let document = json!({
+            "accountId": ACCOUNT, "region": REGION, "privateIp": instance.address,
+            "instanceId": if wrong { "i-ffffffff" } else { id.as_str() }
+        })
+        .to_string();
+        let signature = STANDARD.encode(Sha256::digest(document.as_bytes()));
+        let identity = ec2_boot::Identity {
+            document,
+            signature,
+        };
+        let attestation = Attestation::try_from(serde_json::to_vec(&identity).unwrap())?;
+        Ok((attestation, instance.address))
+    }
+}

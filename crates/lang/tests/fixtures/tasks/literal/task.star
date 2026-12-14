@@ -1,7 +1,6 @@
 """A neutral workflow written as literals: an agent, two job functions it calls while it works,
 whose bodies verify on targets, and the final call that judges what it submits."""
 
-load("//lib/submit.star", "submit")
 load("//lib/parts.star", "final_call")
 load("//lib/verify.star", "verify")
 
@@ -63,7 +62,7 @@ joined\n',
                         "payload_max_bytes": 16 * KiB,
                         "call_timeout_seconds": 60,
                     }},
-                    {"name": "final", "now": {"body": submit, "payload_max_bytes": 16 * KiB}},
+                    {"name": "final", "submission": "submit"},
                 ],
             }},
         },

@@ -1,121 +1,86 @@
-use std::collections::BTreeSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
-use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
-use std::time::Duration;
-use std::{fmt, process, thread};
+//! EC2 sandbox lifecycle commands and their responses. The driver owns the clock and child I/O.
 
-use aws::Bound;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use aws::iam::Call;
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
-use provider::{
-    Admits, Console, Create, Created, Listed, Role, RunTag, SandboxId, Sweep, Undeleted, UnixTime,
-};
-use schema::ir::Name;
+use provider::command::{self, Cause, Command, Failure, Job, Output, Pending, Service, Step};
+use provider::operation::Time;
+use provider::{Admits, Console, Create, Created, Listed, RunTag, SandboxId, Undeleted, UnixTime};
+use schema::ir::{Name, Sha256Digest};
+use schema::sandbox::PrivateDial;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use stdx::{Context as _, Deadline};
+use sha2::{Digest as _, Sha256};
+use stdx::Context as _;
 
 use crate::iam::CALLS;
 use crate::user_data::user_data;
-use crate::{Ec2, InstanceClass, Reached};
+use crate::{Instances, Reached};
+
+mod delete;
 
 pub(crate) const RUN_TAG: &str = "pumpkin:run";
-
 const ROLE_TAG: &str = "pumpkin:role";
 
-// EC2 describe is eventually consistent after `run-instances`.
 const LISTED_TIMEOUT: Duration = Duration::from_secs(200);
-
-// Upper bound for guest shutdown plus ENI/EBS teardown.
-const TERMINATED_TIMEOUT: Duration = Duration::from_mins(10);
-
+const LOCATE_TIMEOUT: Duration = Duration::from_secs(30);
 const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
 
-impl Ec2<'_> {
-    /// Launches an instance, sets its hard-end timer, and waits until EC2 lists it.
-    pub(crate) fn create_instance(
-        &self,
-        create: &Create,
-        gateway: SocketAddr,
-    ) -> Result<(Created, Admits), String> {
-        let Create {
-            run,
-            name,
-            role,
-            instance: _,
-            class,
-            image,
-            assets: _,
-            sandboxd,
-            ops,
-            model,
-            hard_end,
-            by,
-        } = create;
-        let SocketAddr::V4(gateway) = gateway else {
-            return Err(format!(
-                "an EC2 sandbox's container dials the gateway at an IPv4 address on the \
-                 envelope's network: expected one, not {gateway}"
-            ));
-        };
-        let Role {
-            name: role_name,
-            user,
-            resources,
-            instances: _,
-            companions: _,
-        } = role;
-        let class = (self.classes.get(class))
-            .ok_or_else(|| format!("class `{class}` is none of the envelope's"))?;
-        let hard_end = HardEnd::of(*hard_end);
-        let start = Start {
-            hard_end_unix_seconds: hard_end.0,
-            pulls_by_unix_seconds: by.since_epoch().as_secs(),
-            role_image: image.as_str().to_owned(),
-            sandboxd_image: sandboxd.as_str().to_owned(),
-            user: *user,
-            resources: *resources,
-            credential_helper: self
-                .registry
-                .credential_helper()
-                .map(|helper| helper.as_str().to_owned()),
-            gateway,
-            ops: *ops,
-            model: *model,
-        };
-        let by = Deadline::at_unix(by.since_epoch());
-        let user_data = user_data(&start)?;
-        let tags = tag_specifications(run, name, role_name);
-        let id = self.launch(class, run, name, &tags, &user_data, by)?;
-        self.set_timer(run, &id, hard_end, by)?;
-        self.listed(run, &id, by)?;
-        let admits = self.documents.clone().admits(id.0.clone());
-        let created = Created {
-            id: SandboxId::from(id.0),
-            phases: Vec::new(),
-        };
-        Ok((created, admits))
+type Started = Result<(Created, Admits), String>;
+
+impl Service<PrivateDial, (Created, Admits)> for Instances {
+    fn operations(&self) -> &dyn command::Operations {
+        &self.reached
     }
 
-    fn launch(
+    fn start(
         &self,
-        class: &InstanceClass,
-        run: &RunTag,
-        name: &Name,
-        tags: &str,
-        user_data: &str,
-        by: Deadline,
-    ) -> Result<InstanceId, String> {
-        // Pass user data via file to stay under OS argv limits; `+` never appears in run or name.
-        let file = self.dir.join(format!(
-            "pumpkin-user-data-{}-{}+{name}",
-            process::id(),
-            run.as_str()
-        ));
-        let uri = format!("file://{}", file.display());
+        create: &Create,
+        dial: PrivateDial,
+        time: Time,
+    ) -> Result<Pending<'_, Started>, String> {
+        let SocketAddr::V4(gateway) = dial.gateway else {
+            return Err(format!(
+                "an EC2 sandbox's container dials the gateway at an IPv4 address on the \
+                 envelope's network: expected one, not {}",
+                dial.gateway
+            ));
+        };
+        let class = self
+            .classes
+            .get(&create.class)
+            .ok_or_else(|| format!("class `{}` is none of the envelope's", create.class))?;
+        let hard_end = HardEnd::of(create.hard_end);
+        let start = Start {
+            hard_end_unix_seconds: hard_end.0,
+            pulls_by_unix_seconds: create.by.since_epoch().as_secs(),
+            role_image: create.image.as_str().to_owned(),
+            sandboxd_image: create.sandboxd.as_str().to_owned(),
+            user: create.role.user,
+            resources: create.role.resources,
+            credential_helper: self.credential_helper.clone(),
+            gateway,
+            ops: create.ops,
+            model: create.model,
+        };
+        let by = time.create_by(create);
+        // The CLI receives this as a single argument. Keep secrets out of the
+        // boot data and enforce EC2's raw size limit before dispatch.
+        let input = user_data(&start)?;
+        if input.len() > 16 * 1024 {
+            return Err(format!(
+                "EC2 user data is {} bytes, over the 16 KiB limit",
+                input.len()
+            ));
+        }
+        let tags = tag_specifications(&create.run, &create.name, &create.role.name);
+        let token = client_token(&create.run, &create.name);
         let launch_template = format!(
             "LaunchTemplateId={},Version={}",
             class.template.0, class.version
@@ -123,6 +88,8 @@ impl Ec2<'_> {
         let args = [
             "--launch-template",
             &launch_template,
+            "--client-token",
+            token.hex(),
             // Poweroff from `ec2-boot` must terminate (not stop) the instance.
             "--instance-initiated-shutdown-behavior",
             "terminate",
@@ -130,27 +97,240 @@ impl Ec2<'_> {
             "--metadata-options",
             "HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1",
             "--tag-specifications",
-            tags,
+            &tags,
             "--user-data",
-            &uri,
+            &input,
         ];
-        let launched = write_private(&self.dir, &file, user_data).and_then(|()| {
-            (self.reached.cli).json::<Launched>(&CALLS.launch, &args, Bound::By(by))
-        });
-        let _ = fs::remove_file(&file);
-        let Launched {
-            instances: [LaunchedInstance { instance_id }],
-        } = launched?;
-        Ok(instance_id)
+        let command = with_error_code(self.reached.command(&CALLS.launch, &args, by));
+        Ok(Box::new(Launch {
+            instances: self,
+            run: create.run.clone(),
+            hard_end,
+            by,
+            phase: Phase::Launch(command),
+        }))
+    }
+}
+
+impl command::Operations for Reached {
+    fn locate(&self, run: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
+        Box::new(Locate {
+            reached: self,
+            run: run.clone(),
+            token: client_token(run, name),
+            until: None,
+            pause: DESCRIBE_EVERY,
+        })
     }
 
-    fn set_timer(
+    fn confirm(
         &self,
         run: &RunTag,
-        id: &InstanceId,
-        hard_end: HardEnd,
-        by: Deadline,
-    ) -> Result<(), String> {
+        id: &SandboxId,
+        token: &Value,
+    ) -> Result<Pending<'_, Result<(), String>>, String> {
+        if !token.is_null() {
+            return Err("unrecognized pending EC2 launch".into());
+        }
+        Ok(Box::new(Confirm {
+            reached: self,
+            run: run.clone(),
+            id: InstanceId::try_from(id.as_str().to_owned())?,
+        }))
+    }
+
+    fn list(&self, run: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
+        Box::new(List {
+            reached: self,
+            run: run.clone(),
+        })
+    }
+
+    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
+        self.deleting(run, ids)
+    }
+
+    fn console(&self, run: &RunTag, id: &SandboxId) -> Pending<'_, Result<Console, String>> {
+        Box::new(ReadConsole {
+            reached: self,
+            run: run.clone(),
+            id: id.clone(),
+            phase: ConsolePhase::Verify,
+        })
+    }
+}
+
+struct Launch<'a> {
+    instances: &'a Instances,
+    run: RunTag,
+    hard_end: HardEnd,
+    by: Duration,
+    phase: Phase,
+}
+
+enum Phase {
+    Launch(Command),
+    Launched,
+    Schedule(InstanceId),
+    Scheduled(InstanceId),
+    Listing { id: InstanceId, until: Duration },
+    Finished,
+}
+
+impl Job<Started> for Launch<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Started> {
+        self.advance(now, output)
+            .unwrap_or_else(|why| Step::Done(Err(why)))
+    }
+}
+
+impl Launch<'_> {
+    fn advance(&mut self, now: Duration, output: Option<Output>) -> Result<Step<Started>, String> {
+        let reached = &self.instances.reached;
+        let (id, until) = match std::mem::replace(&mut self.phase, Phase::Finished) {
+            Phase::Launch(command) => {
+                self.phase = Phase::Launched;
+                return Ok(Step::Run(command));
+            }
+            Phase::Launched => {
+                let instance_id = launched(output.ok_or("missing launch result")?)?;
+                let claim = instance_id.sandbox();
+                self.phase = Phase::Schedule(instance_id);
+                return Ok(Step::Claim(command::Allocation::Pending(
+                    claim,
+                    Value::Null,
+                )));
+            }
+            Phase::Schedule(id) => {
+                let timer = self.instances.timer(&self.run, &id, self.hard_end, self.by);
+                self.phase = Phase::Scheduled(id);
+                return Ok(Step::Run(timer));
+            }
+            Phase::Scheduled(id) => {
+                output
+                    .ok_or("missing timer result")?
+                    .map_err(|e| e.message)
+                    .context(format_args!(
+                        "making instance `{id}`'s timer, schedule `{}/{}`, failed",
+                        reached.group.0,
+                        timer_name(&self.run, &id)
+                    ))?;
+                (id, self.by.min(now.saturating_add(LISTED_TIMEOUT)))
+            }
+            Phase::Listing { id, until } => {
+                if let Some(result) = output {
+                    if owned(result, &self.run, &id)? {
+                        let created = Created {
+                            id: id.sandbox(),
+                            phases: Vec::new(),
+                        };
+                        let admits = self.instances.documents.clone().admits(id.0);
+                        return Ok(Step::Done(Ok((created, admits))));
+                    }
+                    if now < until {
+                        self.phase = Phase::Listing { id, until };
+                        return Ok(Step::Sleep(until.min(now.saturating_add(DESCRIBE_EVERY))));
+                    }
+                }
+                (id, until)
+            }
+            Phase::Finished => unreachable!("a completed launch has no further command"),
+        };
+        if now >= until {
+            return Err(format!(
+                "run `{}`'s list didn't find instance `{id}` before its deadline",
+                self.run.as_str()
+            ));
+        }
+        let command = reached.describe(&[run_filter(&self.run), ids_filter([&id])], until);
+        self.phase = Phase::Listing { id, until };
+        Ok(Step::Run(command))
+    }
+}
+
+fn launched(output: Output) -> Result<InstanceId, String> {
+    let bytes = output.map_err(launch_failure)?;
+    let Launched {
+        instances: [LaunchedInstance { instance_id }],
+    } = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "`aws ec2 run-instances` returned an invalid reply at line {}, column {}. \
+             The instance may still appear",
+            error.line(),
+            error.column()
+        )
+    })?;
+    Ok(instance_id)
+}
+
+// The CLI can echo boot data in a diagnostic. Show only recognized codes from stderr.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "Code")]
+enum Rejection {
+    AuthFailure,
+    InvalidClientTokenId,
+    UnauthorizedOperation,
+    InvalidParameterValue,
+    InstanceLimitExceeded,
+    VcpuLimitExceeded,
+    InsufficientInstanceCapacity,
+    RequestLimitExceeded,
+}
+
+fn launch_failure(failure: Failure) -> String {
+    const LAUNCH: &str = "`aws ec2 run-instances`";
+    let (code, stderr) = match failure.cause {
+        Cause::Unstarted | Cause::Expired => return failure.message,
+        Cause::Unwatched | Cause::TimedOut => {
+            return format!("{}. The instance may still appear", failure.message);
+        }
+        Cause::Exited { code: None, .. } => {
+            return format!("{LAUNCH} ended on a signal. The instance may still appear");
+        }
+        Cause::Exited {
+            code: Some(code),
+            stderr,
+        } => (code, stderr),
+    };
+    let advice = match code {
+        2 | 252 => "check the launch arguments and AWS CLI version",
+        253 => "check the AWS CLI configuration and credentials",
+        254 => {
+            let Ok(error) = serde_json::from_slice::<Rejection>(&stderr) else {
+                return format!(
+                    "{LAUNCH} failed with status 254. Check the launch template, permissions and capacity"
+                );
+            };
+            let advice = match error {
+                Rejection::AuthFailure | Rejection::InvalidClientTokenId => {
+                    "check the AWS credentials"
+                }
+                Rejection::UnauthorizedOperation => "check IAM permissions for the launch",
+                Rejection::InvalidParameterValue => "check the launch template and its parameters",
+                Rejection::InstanceLimitExceeded | Rejection::VcpuLimitExceeded => {
+                    "check the EC2 quotas for this region"
+                }
+                Rejection::InsufficientInstanceCapacity => {
+                    "try another instance type or availability zone"
+                }
+                Rejection::RequestLimitExceeded => "wait for the EC2 request rate to fall",
+            };
+            return format!("{LAUNCH} failed with {error:?}: {advice}");
+        }
+        _ => "check for a late instance before retrying",
+    };
+    format!("{LAUNCH} failed with status {code}: {advice}")
+}
+
+fn with_error_code(mut command: Command) -> Command {
+    command
+        .env
+        .push(("AWS_CLI_ERROR_FORMAT".into(), "json".into()));
+    command
+}
+
+impl Instances {
+    fn timer(&self, run: &RunTag, id: &InstanceId, hard_end: HardEnd, by: Duration) -> Command {
         let (group, role_arn) = (&self.reached.group, &self.timer_role);
         let name = timer_name(run, id);
         let timer = Timestamp::UNIX_EPOCH.saturating_add(Duration::from_secs(hard_end.timer()));
@@ -181,215 +361,236 @@ impl Ec2<'_> {
             "--target",
             &target,
         ];
-        let made = (self.reached.cli)
-            .run(&CALLS.set_timer, &args, Bound::By(by))
-            .map(drop);
-        made.context(format_args!(
-            "making instance `{id}`'s timer, schedule `{}/{name}`, failed",
-            group.0
-        ))
-    }
-
-    // Wait until describe sees the instance so `Sweep::list` never mistakes a new launch for ended.
-    fn listed(&self, run: &RunTag, id: &InstanceId, by: Deadline) -> Result<(), String> {
-        let listing = Deadline::after(LISTED_TIMEOUT);
-        let filters = [run_filter(run), ids_filter([id])];
-        loop {
-            if !(self.reached.described(&filters, Bound::By(by))?).is_empty() {
-                return Ok(());
-            }
-            let Some(left) = listing.remaining() else {
-                return Err(format!(
-                    "run `{}`'s list didn't find instance `{id}` within {} s of its launch: \
-                     expected EC2 to list it by then",
-                    run.as_str(),
-                    LISTED_TIMEOUT.as_secs()
-                ));
-            };
-            let before_by = by.remaining().unwrap_or(Duration::ZERO);
-            thread::sleep(left.min(before_by).min(DESCRIBE_EVERY));
-        }
-    }
-
-    pub(crate) fn read_console(&self, run: &RunTag, id: &SandboxId) -> Result<Console, String> {
-        let not_ours = || {
-            format!(
-                "`{}` is no sandbox of run `{}`: name one that the run's list finds",
-                id.as_str().escape_debug(),
-                run.as_str()
-            )
-        };
-        let Ok(id) = InstanceId::try_from(id.as_str().to_owned()) else {
-            return Err(not_ours());
-        };
-        // Describe by ID so recently terminated instances are still readable, then verify run tag.
-        let found = (self.reached).described(&[ids_filter([&id])], Bound::Call)?;
-        if !(found.iter()).any(|found| found.instance_id == id && found.is_of(run)) {
-            return Err(not_ours());
-        }
-        let read = ["--instance-id", &id.0, "--latest"];
-        let ConsoleOutput { output } =
-            (self.reached.cli).json(&CALLS.console, &read, Bound::Call)?;
-        let output = output.unwrap_or_default();
-        let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
-        Ok(Console { text })
-    }
-}
-
-impl Sweep for Reached {
-    fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
-        let found = self.described(&[run_filter(run)], Bound::Call)?;
-        let listed = found.into_iter().filter_map(|found| {
-            let ListedInstance {
-                instance_id,
-                state: InstanceState { name },
-                tags: _,
-            } = found;
-            // `ec2-boot` runs once, so stopping or stopped instances never serve again.
-            let ended = match name {
-                State::Pending | State::Running => false,
-                State::ShuttingDown | State::Stopping | State::Stopped => true,
-                State::Terminated => return None,
-            };
-            let id = SandboxId::from(instance_id.0);
-            Some(Listed { id, ended })
-        });
-        Ok(listed.collect())
-    }
-
-    fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        let asked = ids
-            .iter()
-            .map(|id| InstanceId::try_from(id.as_str().to_owned()));
-        let asked: BTreeSet<InstanceId> = asked.filter_map(Result::ok).collect();
-        if asked.is_empty() {
-            return Ok(());
-        }
-        let unfound = format_args!(
-            "looking up {} failed, so no instance was terminated",
-            shown(&asked)
-        );
-        // Describe by ID alone so another run's instance is detected and rejected by tag check.
-        let found = (self.described(&[ids_filter(&asked)], Bound::Call)).context(unfound);
-        let found = match found {
-            Ok(found) => found,
-            Err(why) => {
-                let failed = asked.iter().map(|id| (id.sandbox(), why.clone()));
-                return Undeleted::of(failed.collect());
-            }
-        };
-        let (mut ending, mut failures) = (BTreeSet::new(), Vec::new());
-        // Only delete timers for instances confirmed terminated or expired from EC2 describe.
-        let mut ended: BTreeSet<&InstanceId> = (asked.iter())
-            .filter(|id| !found.iter().any(|found| found.instance_id == **id))
-            .collect();
-        for found in &found {
-            let id = &found.instance_id;
-            match found.state.name {
-                // Check before tags because EC2 drops tags from terminated instances after a delay.
-                State::Terminated => {
-                    ended.insert(id);
-                }
-                _ if !found.is_of(run) => failures.push((
-                    id.sandbox(),
-                    format!(
-                        "instance `{id}` is no sandbox of run `{}`, so it was left: name only the \
-                         run's own, which its list finds",
-                        run.as_str()
-                    ),
-                )),
-                State::ShuttingDown => {
-                    ending.insert(id);
-                }
-                State::Pending | State::Running | State::Stopping | State::Stopped => {
-                    // Terminate individually because batch `terminate-instances` is all-or-nothing.
-                    match self.terminate(id, Bound::Call) {
-                        Ok(()) => {
-                            ending.insert(id);
-                        }
-                        Err(left) => failures.push((id.sandbox(), left)),
-                    }
-                }
-            }
-        }
-        match self.terminated(ending.clone()) {
-            Ok(()) => ended.extend(ending),
-            Err((left, why)) => {
-                failures.extend(left.iter().map(|id| (id.sandbox(), why.clone())));
-                ended.extend(ending.difference(&left));
-            }
-        }
-        let untimed = ended.into_iter().map(|id| {
-            let unset = self.unset_timer(run, id);
-            unset.map_err(|why| (id.sandbox(), why))
-        });
-        failures.extend(untimed.filter_map(Result::err));
-        Undeleted::of(failures)
+        self.reached.command(&CALLS.set_timer, &args, by)
     }
 }
 
 impl Reached {
-    fn unset_timer(&self, run: &RunTag, id: &InstanceId) -> Result<(), String> {
-        let group = &self.group.0;
-        let name = timer_name(run, id);
-        let args = ["--group-name", group, "--name", &name];
-        (self
-            .cli
-            .run_found(&CALLS.unset_timer, &args, Bound::Call)
-            .map(drop))
-        .context(format_args!(
-            "deleting terminated instance `{id}`'s timer, schedule `{group}/{name}`, failed"
-        ))
-    }
-
-    fn terminated<'i>(
-        &self,
-        mut ids: BTreeSet<&'i InstanceId>,
-    ) -> Result<(), (BTreeSet<&'i InstanceId>, String)> {
-        let by = Deadline::after(TERMINATED_TIMEOUT);
-        while !ids.is_empty() {
-            let waiting = format_args!("waiting for {} to be terminated failed", shown(&ids));
-            let found =
-                (self.described(&[ids_filter(ids.iter().copied())], Bound::Call)).context(waiting);
-            let found = match found {
-                Ok(found) => found,
-                Err(why) => return Err((ids, why)),
-            };
-            let unterminated: BTreeSet<&InstanceId> = (found.iter())
-                .filter(|found| !matches!(found.state.name, State::Terminated))
-                .map(|found| &found.instance_id)
-                .collect();
-            ids.retain(|id| unterminated.contains(id));
-            if ids.is_empty() {
-                break;
-            }
-            let Some(left) = by.remaining() else {
-                let why = format!(
-                    "EC2 didn't describe {} as terminated within {} s of the delete's \
-                     terminations: expected it to end each by then, and each may still run",
-                    shown(&ids),
-                    TERMINATED_TIMEOUT.as_secs()
-                );
-                return Err((ids, why));
-            };
-            thread::sleep(left.min(DESCRIBE_EVERY));
+    fn command(&self, call: &'static Call, args: &[&str], by: Duration) -> Command {
+        Command {
+            program: "aws",
+            arguments: self.region.arguments(call, args).map(Into::into).collect(),
+            retain_env: aws::CALL_ENVIRONMENT,
+            env: aws::RETRIES
+                .map(|(name, value)| (name.into(), value.into()))
+                .into(),
+            input: None,
+            by,
         }
-        Ok(())
     }
 
-    fn described(&self, filters: &[String], bound: Bound) -> Result<Vec<ListedInstance>, String> {
+    fn describe(&self, filters: &[String], by: Duration) -> Command {
         let mut args = vec!["--filters"];
         args.extend(filters.iter().map(String::as_str));
-        let Reservations { reservations } = self.cli.json(&CALLS.describe, &args, bound)?;
-        let instances = reservations.into_iter().flat_map(|found| found.instances);
-        Ok(instances.collect())
+        self.command(&CALLS.describe, &args, by)
     }
+}
 
-    fn terminate(&self, id: &InstanceId, bound: Bound) -> Result<(), String> {
-        let terminate = ["--instance-ids", &id.0];
-        (self.cli.run(&CALLS.terminate, &terminate, bound).map(drop)).context(format_args!(
-            "instance `{id}` is left, as terminating it failed"
-        ))
+fn decode<T: DeserializeOwned>(call: &Call, output: Output) -> Result<T, String> {
+    aws::decode(call, &output.map_err(|failure| failure.message)?)
+}
+
+struct Instance {
+    state: State,
+    ours: bool,
+    client_token: Option<String>,
+}
+
+fn described(output: Output, run: &RunTag) -> Result<BTreeMap<InstanceId, Instance>, String> {
+    let Reservations { reservations } = decode(&CALLS.describe, output)?;
+    let mut found = BTreeMap::new();
+    for item in reservations.into_iter().flat_map(|r| r.instances) {
+        let ours = item
+            .tags
+            .iter()
+            .any(|tag| tag.key == RUN_TAG && tag.value == run.as_str());
+        let instance = Instance {
+            state: item.state.name,
+            ours,
+            client_token: item.client_token,
+        };
+        if found.insert(item.instance_id, instance).is_some() {
+            return Err("EC2 described the same instance more than once".into());
+        }
+    }
+    Ok(found)
+}
+
+fn owned(output: Output, run: &RunTag, id: &InstanceId) -> Result<bool, String> {
+    Ok(described(output, run)?
+        .get(id)
+        .is_some_and(|item| item.ours))
+}
+
+// Both names exclude NUL. The digest fits EC2's 64 ASCII characters and
+// can be reconstructed after a crash without the RunInstances response.
+fn client_token(run: &RunTag, name: &Name) -> Sha256Digest {
+    let digest = Sha256::new_with_prefix(run.as_str())
+        .chain_update([0])
+        .chain_update(name.as_str())
+        .finalize();
+    Sha256Digest::from(<[u8; 32]>::from(digest))
+}
+
+struct Locate<'a> {
+    reached: &'a Reached,
+    run: RunTag,
+    token: Sha256Digest,
+    until: Option<Duration>,
+    pause: Duration,
+}
+
+impl Job<Result<SandboxId, String>> for Locate<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<SandboxId, String>> {
+        let until = *self
+            .until
+            .get_or_insert_with(|| now.saturating_add(LOCATE_TIMEOUT));
+        if now >= until {
+            return Step::Done(Err(format!(
+                "EC2 has not confirmed the launch for run `{}`; the instance may still appear",
+                self.run.as_str()
+            )));
+        }
+        let Some(output) = output else {
+            let filters = [
+                run_filter(&self.run),
+                format!("Name=client-token,Values={}", self.token.hex()),
+            ];
+            return Step::Run(self.reached.describe(&filters, until));
+        };
+        let mut found = match described(output, &self.run) {
+            Ok(found) => found,
+            Err(why) => return Step::Done(Err(why)),
+        };
+        let Some((id, instance)) = found.pop_first() else {
+            // An accepted launch can be absent from DescribeInstances.
+            let retry = until.min(now.saturating_add(self.pause));
+            self.pause = self.pause.saturating_mul(2);
+            return Step::Sleep(retry);
+        };
+        if !found.is_empty() {
+            return Step::Done(Err("EC2 returned multiple instances for one launch".into()));
+        }
+        if !instance.ours || instance.client_token.as_deref() != Some(self.token.hex()) {
+            return Step::Done(Err(format!(
+                "EC2 did not confirm the run tag and launch token for instance `{id}`"
+            )));
+        }
+        Step::Done(Ok(id.sandbox()))
+    }
+}
+
+struct Confirm<'a> {
+    reached: &'a Reached,
+    run: RunTag,
+    id: InstanceId,
+}
+
+impl Job<Result<(), String>> for Confirm<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<(), String>> {
+        let Some(output) = output else {
+            return Step::Run(self.reached.describe(
+                &[ids_filter([&self.id])],
+                now.saturating_add(aws::CALL_TIMEOUT),
+            ));
+        };
+        // A launch can appear after a negative lookup. Preserve its schedule and claim.
+        Step::Done(match owned(output, &self.run, &self.id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!(
+                "EC2 has not confirmed instance `{}` for run `{}`",
+                self.id,
+                self.run.as_str()
+            )),
+            Err(why) => Err(why),
+        })
+    }
+}
+
+struct List<'a> {
+    reached: &'a Reached,
+    run: RunTag,
+}
+
+impl Job<Result<Vec<Listed>, String>> for List<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<Vec<Listed>, String>> {
+        let Some(output) = output else {
+            return Step::Run(self.reached.describe(
+                &[run_filter(&self.run)],
+                now.saturating_add(aws::CALL_TIMEOUT),
+            ));
+        };
+        Step::Done(described(output, &self.run).map(|found| {
+            found
+                .into_iter()
+                .filter(|(_, item)| item.ours)
+                .filter_map(|(instance_id, item)| {
+                    // `ec2-boot` runs once, so stopping or stopped instances never serve again.
+                    let ended = match item.state {
+                        State::Pending | State::Running => false,
+                        State::ShuttingDown | State::Stopping | State::Stopped => true,
+                        State::Terminated => return None,
+                    };
+                    let id = SandboxId::from(instance_id.0);
+                    Some(Listed { id, ended })
+                })
+                .collect()
+        }))
+    }
+}
+
+struct ReadConsole<'a> {
+    reached: &'a Reached,
+    run: RunTag,
+    id: SandboxId,
+    phase: ConsolePhase,
+}
+
+#[derive(Clone, Copy)]
+enum ConsolePhase {
+    Verify,
+    Read,
+}
+
+impl Job<Result<Console, String>> for ReadConsole<'_> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<Console, String>> {
+        let not_ours = || {
+            Step::Done(Err(format!(
+                "`{}` is no sandbox of run `{}`: name one that the run's list finds",
+                self.id.as_str().escape_debug(),
+                self.run.as_str()
+            )))
+        };
+        let Ok(id) = InstanceId::try_from(self.id.as_str().to_owned()) else {
+            return not_ours();
+        };
+        let by = now.saturating_add(aws::CALL_TIMEOUT);
+        match (self.phase, output) {
+            (ConsolePhase::Verify, None) => {
+                Step::Run(self.reached.describe(&[ids_filter([&id])], by))
+            }
+            (ConsolePhase::Verify, Some(result)) => {
+                match owned(result, &self.run, &id) {
+                    Ok(true) => {}
+                    Ok(false) => return not_ours(),
+                    Err(why) => return Step::Done(Err(why)),
+                }
+                self.phase = ConsolePhase::Read;
+                Step::Run(self.reached.command(
+                    &CALLS.console,
+                    &["--instance-id", &id.0, "--latest"],
+                    by,
+                ))
+            }
+            (ConsolePhase::Read, Some(result)) => Step::Done(decode(&CALLS.console, result).map(
+                |ConsoleOutput { output }| {
+                    let output = output.unwrap_or_default();
+                    let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
+                    Console { text }
+                },
+            )),
+            (ConsolePhase::Read, None) => unreachable!("the console command must return a result"),
+        }
     }
 }
 
@@ -408,7 +609,7 @@ impl HardEnd {
     // Round up to the minute: EventBridge Scheduler fires within the target minute, so this runs
     // after `ec2-boot`'s own timer.
     fn timer(self) -> u64 {
-        self.0.div_ceil(60) * 60
+        self.0.div_ceil(60).saturating_mul(60)
     }
 }
 
@@ -420,11 +621,6 @@ fn run_filter(run: &RunTag) -> String {
 fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a InstanceId>) -> String {
     let ids: Vec<&str> = ids.into_iter().map(|id| id.0.as_str()).collect();
     format!("Name=instance-id,Values={}", ids.join(","))
-}
-
-fn shown(ids: &BTreeSet<impl fmt::Display>) -> String {
-    let shown: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
-    shown.join(", ")
 }
 
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -490,14 +686,9 @@ struct Reservation {
 struct ListedInstance {
     instance_id: InstanceId,
     state: InstanceState,
+    client_token: Option<String>,
     #[serde(default)]
     tags: Vec<Tag>,
-}
-
-impl ListedInstance {
-    fn is_of(&self, run: &RunTag) -> bool {
-        (self.tags.iter()).any(|Tag { key, value }| key == RUN_TAG && value == run.as_str())
-    }
 }
 
 #[derive(Deserialize)]
@@ -545,17 +736,4 @@ fn tag_specifications(run: &RunTag, name: &Name, role: &Name) -> String {
         { "ResourceType": "volume", "Tags": tags },
     ]);
     specifications.to_string()
-}
-
-fn write_private(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
-    let opened = fs::create_dir_all(dir)
-        .and_then(|()| (OpenOptions::new().write(true).create_new(true).mode(0o600)).open(path));
-    let written = opened.and_then(|mut file| file.write_all(text.as_bytes()));
-    written.map_err(|error| {
-        format!(
-            "the user data's file {} can't be written: {error}: expected its directory to take a \
-             new file of this user's",
-            path.display()
-        )
-    })
 }

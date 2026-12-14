@@ -13,7 +13,7 @@ import { drawKinds, folded, holds, lanesOf, pastWindow, recordRow, saidOf } from
 import { drawResult } from "./returned.js";
 import { RowList } from "./rows.js";
 import { jsonText, payloadLink, payloadOf } from "./payload.js";
-import { drawTalk, laneRole } from "./talk.js";
+import { drawTalk } from "./talk.js";
 import { failureBox, failureParts } from "./failure.js";
 import { drawLanes, inspectLane } from "./lanes.js";
 
@@ -69,7 +69,7 @@ import { drawLanes, inspectLane } from "./lanes.js";
  * @property {"agent" | "target" | "runner"} kind
  * @property {"work_phase"} [lifetime]
  * @property {string} [service] the resident sandbox that ran this job
- * @property {string | null} [role]
+ * @property {string | null} role
  * @property {{ function: string } | "final"} [of] whose body a call's lane calls: a job function's, by its name, or the final call's
  * @property {string | null} [grant] a lease's session
  * @property {string} [holder]
@@ -95,7 +95,7 @@ import { drawLanes, inspectLane } from "./lanes.js";
  * @property {string[]} unmet the first few of those yet to meet, in declared order
  * @property {number} more_unmet how many more are yet to meet, which the reply leaves out
  * @typedef {{ kind: string, label: string, from: number, to: number | null, end: any }} Work
- * @typedef {{ roles: Role[], grants?: Grant[], edges: Edge[] }} Talk
+ * @typedef {{ roles: Role[], grants: Grant[], edges: Edge[] }} Talk
  * @typedef {{ from: string, to: string, kind: string }} Grant a grant of the IR: its holder and the role it reaches
  * @typedef {{ name: string, kind: string | null, lifetime?: "work_phase" | "per_call", place: string | null, routed: boolean, final_target: boolean, routes: Route[] | "unknown", companions?: string[] }} Role a role; `companions` names those that each of a runner's sandboxes holds beside `main`, if it declares any
  * @typedef {{ api: string, upstream: string, models: Record<string, string> }} Route an entry of a role's model route: each model by the name the upstream takes it as
@@ -203,7 +203,7 @@ export async function runView(id) {
     const names = [...lanesOf(record)];
     const roles = new Set();
     for (const lane of data.lanes || []) {
-      const role = laneRole(lane, data);
+      const role = lane.role;
       if (role && names.includes(lane.lane)) roles.add(role);
     }
     const keep = (/** @type {string} */ title, /** @type {Record<string, string | null>} */ change, /** @type {string} */ text) =>
@@ -265,7 +265,7 @@ export async function runView(id) {
       });
       fill(callList, h("summary", {}, plural(laneJobs.length, "call")), h("ul", {}, items));
     });
-    const roleLanes = role && data.lanes ? new Set(data.lanes.filter((l) => laneRole(l, data) === role).map((l) => l.lane)) : null;
+    const roleLanes = role && data.lanes ? new Set(data.lanes.filter((l) => l.role === role).map((l) => l.lane)) : null;
     const kind = query.get("kind");
     const needle = search.value.trim().toLowerCase();
     const shown = state.records.filter((record) => {
@@ -583,7 +583,7 @@ function litOf(data, view, holder, shown) {
       if (!names.has(lane.lane)) continue;
       lanes.add(lane.lane);
       if (lane.service) lanes.add(lane.service);
-      const role = laneRole(lane, data);
+      const role = lane.role;
       if (role) roles.add(role);
     }
     return lanes.size ? { lanes, roles, focus: null, here: null } : null;
@@ -597,7 +597,7 @@ function litOf(data, view, holder, shown) {
     return lit;
   }
   if (view.role) {
-    const lanes = new Set(known.filter((lane) => laneRole(lane, data) === view.role).map((lane) => lane.lane));
+    const lanes = new Set(known.filter((lane) => lane.role === view.role).map((lane) => lane.lane));
     return { lanes, roles: new Set([view.role]), focus: view.role, here: null };
   }
   if (view.needle) return of(new Set(shown.flatMap((record) => [...lanesOf(record)])));

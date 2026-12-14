@@ -33,7 +33,6 @@ const UNCLAIMED_SLACK: Duration = PRESENTATION_TIMEOUT.saturating_mul(4);
 mod commands;
 mod ctl;
 mod files;
-mod model;
 mod ops;
 mod session;
 mod sys;
@@ -107,6 +106,9 @@ mod flags {
             /// requests, at http://127.0.0.1:11235. The gateway must accept the session to take
             /// them, or the first ends it. Without it, nothing in the sandbox can make one.
             optional --model
+            /// Use epoll without trying io_uring. By default, sandboxd tries io_uring
+            /// once at startup and uses epoll if ring setup fails.
+            optional --epoll
         }
     }
     // generated start
@@ -124,6 +126,7 @@ mod flags {
         pub user: Option<RoleUser>,
         pub ops: bool,
         pub model: bool,
+        pub epoll: bool,
     }
 
     impl Sandboxd {
@@ -168,6 +171,7 @@ fn main() -> ExitCode {
         user,
         ops,
         model,
+        epoll,
     } = match flags::Sandboxd::from_vec(args) {
         Ok(flags) => flags,
         Err(error) if error.is_help() => {
@@ -204,7 +208,7 @@ fn main() -> ExitCode {
     let served = gateway.and_then(|gateway| {
         // Query GPUs before connecting so slow `nvidia-smi` startup doesn't stall the hello.
         let gpus = session::gpus();
-        session::serve((gateway.meet()?, &gateway), gpus, (ops, model))
+        session::serve((gateway.meet()?, &gateway), gpus, (ops, model), epoll)
     });
     match served {
         Ok(()) => ExitCode::SUCCESS,

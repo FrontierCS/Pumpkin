@@ -1,4 +1,4 @@
-//! What IAM must allow of each command that [`Cli`](crate::Cli) runs ([`Call`]), ECR's among them
+//! What IAM must allow of each AWS command ([`Call`]), ECR's among them
 //! ([`Ecr`]). A principal's policy follows from what IAM must allow of each call that it makes
 //! ([`policy`]).
 //!
@@ -8,12 +8,14 @@
 //! call whose operation needs more than its own action states each action, as a launch that tags
 //! what it launches does. A value that only a deployment knows, such as the account, is a
 //! [`Placeholder`], or a [`List`] of values. A policy leaves them for Terraform's `templatefile` to
-//! fill. A deployment's check fills them to simulate the policy ([`Simulation`]).
+//! fill. A deployment's check fills them to simulate the policy.
 
 pub use self::policy::{Fill, placeholders, policy};
+#[cfg(all(target_os = "linux", feature = "live"))]
 pub use self::simulate::{Filling, Simulation, Unallowed, simulate};
 
 mod policy;
+#[cfg(all(target_os = "linux", feature = "live"))]
 mod simulate;
 
 pub(crate) const PARTITION: Placeholder =

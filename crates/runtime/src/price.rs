@@ -9,7 +9,38 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::Tokens;
+/// Tokens summed over the responses that reported them.
+///
+/// `reported` is how many did, and each `Option` count is `None` if none of those gave it.
+/// `cached` and `cache_write` count input tokens read from and written to the provider's cache,
+/// which `input` includes.
+#[derive(Clone, Debug, Default)]
+pub struct Tokens {
+    /// How many responses reported their usage.
+    pub reported: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cached: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub reasoning: Option<u64>,
+}
+
+impl Tokens {
+    pub(crate) fn add(&mut self, usage: &route::Usage) {
+        self.reported += 1;
+        self.input += usage.input_tokens;
+        self.output += usage.output_tokens;
+        if let Some(cached) = usage.cached_tokens {
+            *self.cached.get_or_insert(0) += cached;
+        }
+        if let Some(written) = usage.cache_write_tokens {
+            *self.cache_write.get_or_insert(0) += written;
+        }
+        if let Some(reasoning) = usage.reasoning_tokens {
+            *self.reasoning.get_or_insert(0) += reasoning;
+        }
+    }
+}
 
 /// The most a price may be, in US dollars a million tokens, as [`schema::workflow::UsdPerHour`]
 /// bounds a sandbox's.

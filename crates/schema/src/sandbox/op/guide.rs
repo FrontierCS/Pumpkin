@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::{Grant, OpsReply, SessionGrant};
-use crate::ir::{Argument, CompanionName, Name};
+use super::{Grant, OpsReply, SessionGrant, SubmissionGrant};
+use crate::ir::{Argument, CompanionName, Name, Submission};
 
 impl OpsReply {
     /// Shell instructions for the role, built only from its public ops reply.
@@ -33,23 +33,15 @@ impl OpsReply {
                     }
                     text.push('\n');
                 }
-                Grant::Now(now) => {
-                    usage(&mut text, &now.name, &now.arguments);
-                    description(&mut text, &now.help);
-                    let _ = writeln!(
-                        text,
-                        "Payload limit: {} bytes. Returns immediately.",
-                        now.payload_max_bytes
-                    );
-                }
+                Grant::Submission(grant) => submission_usage(&mut text, grant),
                 Grant::Session(session) => session_usage(&mut text, session),
             }
         }
-        if self
-            .grants
-            .iter()
-            .any(|grant| !matches!(grant, Grant::Session(_)))
-        {
+        if self.grants.iter().any(|grant| match grant {
+            Grant::Job(_) => true,
+            Grant::Submission(grant) => grant.mode != Submission::Finish,
+            Grant::Session(_) => false,
+        }) {
             text.push_str("\nFILE is a regular file containing the payload. Omit FILE for an empty payload.\n");
         }
         if self
@@ -64,6 +56,27 @@ impl OpsReply {
         }
         text
     }
+}
+
+fn submission_usage(text: &mut String, grant: &SubmissionGrant) {
+    let args = match grant.mode {
+        Submission::Submit => " [FILE] [--arg finalize=true]",
+        Submission::Save => " [FILE]",
+        Submission::Finish => "",
+    };
+    let _ = writeln!(text, "sandboxctl call {}{args}", grant.name);
+    description(text, &grant.help);
+    match grant.mode {
+        Submission::Submit => text.push_str(
+            "Save or replace your submission. Set finalize=true to lock it and end work.\n",
+        ),
+        Submission::Save => text.push_str("Save or replace your submission.\n"),
+        Submission::Finish => {
+            text.push_str("Lock your last submission and end work.\n");
+            return;
+        }
+    }
+    let _ = writeln!(text, "Payload limit: {} bytes.", grant.payload_max_bytes);
 }
 
 fn session_usage(text: &mut String, session: &SessionGrant) {

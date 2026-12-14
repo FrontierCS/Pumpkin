@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 
 use serde::{Deserialize, Serialize};
 
-use super::Name;
+use super::{Name, Submission};
 
 /// A type that an argument given as text is read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub enum ArgumentType {
 }
 
 /// An argument's value, of its [`ArgumentType`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArgumentValue {
     Str(String),
     Int(i64),
@@ -60,13 +60,40 @@ impl ArgumentType {
                      after `-` or `+` or neither, from -2^63 to 2^63 - 1"
                 )
             }),
-            Self::Bool => match text {
-                "true" => Ok(ArgumentValue::Bool(true)),
-                "false" => Ok(ArgumentValue::Bool(false)),
-                _ => Err(format!(
-                    "`--arg {name}` is `{text:?}`, which is no bool: give it `true` or `false`"
-                )),
-            },
+            Self::Bool => boolean(name, text).map(ArgumentValue::Bool),
+        }
+    }
+}
+
+fn boolean(name: &str, text: &str) -> Result<bool, String> {
+    text.parse().map_err(|_| {
+        format!("`--arg {name}` is `{text:?}`, which is no bool: give it `true` or `false`")
+    })
+}
+
+fn unknown(function: &Name, name: &Name) -> String {
+    format!(
+        "`--arg {name}` is given, and `{function}` takes no such argument: give only those \
+         that `ops` lists"
+    )
+}
+
+impl Submission {
+    /// Only `submit` lets the caller choose whether to lock the submission.
+    pub fn locks(self, grant: &Name, given: &BTreeMap<Name, String>) -> Result<bool, String> {
+        const FINALIZE: Name = Name::from_static("finalize");
+        if let Some(name) = given
+            .keys()
+            .find(|key| self != Self::Submit || **key != FINALIZE)
+        {
+            return Err(unknown(grant, name));
+        }
+        match self {
+            Self::Submit => given
+                .get(&FINALIZE)
+                .map_or(Ok(false), |text| boolean(FINALIZE.as_str(), text)),
+            Self::Save => Ok(false),
+            Self::Finish => Ok(true),
         }
     }
 }
@@ -116,10 +143,7 @@ pub fn read(
     given: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, ArgumentValue>, String> {
     if let Some(name) = given.keys().find(|name| !parameters.contains_key(*name)) {
-        return Err(format!(
-            "`--arg {name}` is given, and `{function}` takes no such argument: give only those \
-             that `ops` lists"
-        ));
+        return Err(unknown(function, name));
     }
     let mut values = BTreeMap::new();
     for (name, parameter) in parameters {

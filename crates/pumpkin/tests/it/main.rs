@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
 use std::fs::Permissions;
 use std::io::Read;
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{FileExt as _, PermissionsExt as _, symlink};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
@@ -108,17 +108,6 @@ struct Scratch(
     #[expect(dead_code, reason = "the directory is held for its drop")] TestDir,
 );
 
-/// A now function's body, which a task that [`Scratch::write_task_in`] writes loads.
-const SUBMIT: &str = "def submit(run, payload, finalize: bool = False):
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-    return {}
-";
-
-/// What [`Scratch::write_task_in`] writes in place of each now function's body, then replaces.
-const SUBMIT_BODY: &str = "<the body of submit.star>";
-
 /// What [`Scratch::write_task_in`] writes in place of the final call's body, then replaces.
 const FINAL_BODY: &str = "<the body of final.star>";
 
@@ -178,18 +167,7 @@ impl Scratch {
             )
             .unwrap();
         }
-        // Each now function's body is `submit` of a library beside the task, which an entry can't
-        // define.
-        let mut roles = ir["roles"].clone();
-        let grants = roles.as_array_mut().unwrap().iter_mut();
-        let grants = grants
-            .filter_map(|role| role.pointer_mut("/runtime/agent/grants")?.as_array_mut())
-            .flatten();
-        for now in grants.filter_map(|grant| grant.get_mut("now")) {
-            now["body"] = json!(SUBMIT_BODY);
-        }
-        self.write(&at("submit.star"), SUBMIT);
-        let roles = starlark(&roles).replace(&starlark(&json!(SUBMIT_BODY)), "submit");
+        let roles = starlark(&ir["roles"]);
         // The final call's body is `final_call` of `final_running(SCORE)`, which a test may write
         // over.
         let mut final_call = ir["final"].clone();
@@ -197,7 +175,7 @@ impl Scratch {
         self.write(&at("final.star"), &final_running(SCORE));
         let final_call = starlark(&final_call).replace(&starlark(&json!(FINAL_BODY)), "final_call");
         let task = format!(
-            "{loads}load(\"//{name}/submit.star\", \"submit\")\nload(\"//{name}/final.star\", \
+            "{loads}load(\"//{name}/final.star\", \
              \"final_call\")\n\n{images}\nworkflow(\n    name = {},\n    roles = {roles},\n    \
              final = {final_call},\n    deadline_seconds = {},\n)\n",
             starlark(&ir["name"]),
@@ -656,18 +634,17 @@ fn recorded(record: &Path, stdout: &str) -> Vec<String> {
 }
 
 fn sandboxes(record: &Path) -> Vec<String> {
-    let container = |line: String| {
-        let Some((before, after)) = line.split_once(r#""id":""#) else {
-            return line;
-        };
-        let Some((_, rest)) = after.split_once('"') else {
-            return line;
-        };
-        format!(r#"{before}"id":"<container>"{rest}"#)
-    };
-    test_support::sandboxes(record)
+    let file = fs::File::open(record.join(ownership::FILE)).unwrap();
+    let run = record.file_name().unwrap().to_str().unwrap();
+    let snapshot = ownership::Snapshot::read(run, file).unwrap();
+    snapshot
+        .slots
         .into_iter()
-        .map(container)
+        .map(|(slot, receipt)| {
+            let mut receipt = json!(receipt);
+            receipt["id"] = json!("<container>");
+            format!("{slot}: {receipt}")
+        })
         .collect()
 }
 
@@ -944,11 +921,6 @@ fn unsubmitted() -> Value {
     )
 }
 
-/// A finished run's `outcome.json` as a build whose verdicts this one doesn't read wrote it.
-fn older_finished() -> Value {
-    json!({ "state": "finished", "verdict": { "kind": "graded" } })
-}
-
 fn submission() -> Value {
     json!({ "payload": payload(), "finalized": true })
 }
@@ -1193,7 +1165,7 @@ fn write_run(
     outcome: Option<Value>,
     places: &Value,
 ) -> PathBuf {
-    write_record(scratch, id, true, outcome);
+    write_header(scratch, id, true, outcome);
     let dir = scratch.0.join("runs").join(id);
     scratch.write(&format!("runs/{id}/ir.json"), &lease_task());
     scratch.write(&format!("runs/{id}/provider.json"), places);
@@ -1202,23 +1174,18 @@ fn write_run(
         json!({ "kind": "run_started", "unix_ns": unix_ns, "hard_end_ns": "7200000000000" });
     let start = logged(0, start, json!([{ "kind": "start_agents" }]));
     let mut lines = String::new();
+    let mut entries = Vec::new();
     for (seq, record) in (0_u64..).zip(iter::once(&start).chain(log)) {
         let mut record = record.clone();
         record["seq"] = json!(seq);
         lines.push_str(&record.to_string());
         lines.push('\n');
-        let event = &record["event"];
-        let sandbox = match event["kind"].as_str() {
-            Some("agent_started") => Some("agents/solver".to_owned()),
-            Some("call_started") => Some(format!("jobs/{}", event["job"])),
-            Some("lease_ready") => Some(format!("leases/{}", event["lease"])),
-            _ => None,
-        };
-        if let Some(sandbox) = sandbox {
-            let deleted = json!({ "delete": { "state": "deleted" } });
-            scratch.write(&format!("runs/{id}/{sandbox}/sandbox.json"), &deleted);
+        if let Some(slot) = started_slot(&record["event"]) {
+            let deleted = created(&slot, Some(ownership::Deletion::Deleted));
+            entries.push((slot, deleted));
         }
     }
+    write_journal(&dir, entries);
     scratch.write(&format!("runs/{id}/log.jsonl"), &lines);
     dir
 }
@@ -1228,7 +1195,57 @@ fn asked(id: &str, seconds: u64) -> Duration {
     runtime::minted(id).unwrap() + Duration::from_secs(seconds)
 }
 
+fn started_slot(event: &Value) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Start {
+        AgentStarted,
+        CallStarted {
+            job: u64,
+        },
+        LeaseReady {
+            lease: u64,
+        },
+        #[serde(other)]
+        Other,
+    }
+    match serde::Deserialize::deserialize(event).ok()? {
+        Start::AgentStarted => Some("agents/solver".to_owned()),
+        Start::CallStarted { job } => Some(format!("jobs/{job}")),
+        Start::LeaseReady { lease } => Some(format!("leases/{lease}")),
+        Start::Other => None,
+    }
+}
+
+fn created(id: &str, delete: Option<ownership::Deletion>) -> ownership::Receipt {
+    ownership::Receipt::Created {
+        provider: "aws".to_owned().try_into().unwrap(),
+        id: id.to_owned(),
+        delete,
+    }
+}
+
+fn write_journal(dir: &Path, entries: impl IntoIterator<Item = (String, ownership::Receipt)>) {
+    let file = fs::File::create(dir.join(ownership::FILE)).unwrap();
+    ownership::initialize(&file).unwrap();
+    fs::File::create(dir.join(ownership::REDO)).unwrap();
+    let run = dir.file_name().unwrap().to_str().unwrap();
+    let mut writer = ownership::Writer::new(run);
+    for (slot, receipt) in entries {
+        writer
+            .append(&slot, Some(receipt), |at, bytes| {
+                file.write_all_at(bytes, at)
+            })
+            .unwrap();
+    }
+}
+
 fn write_record(scratch: &Scratch, id: &str, pid: bool, outcome: Option<Value>) {
+    write_header(scratch, id, pid, outcome);
+    write_journal(&scratch.0.join("runs").join(id), []);
+}
+
+fn write_header(scratch: &Scratch, id: &str, pid: bool, outcome: Option<Value>) {
     let args = [
         "--runs".to_owned(),
         scratch.0.join("runs").display().to_string(),
@@ -1236,7 +1253,7 @@ fn write_record(scratch: &Scratch, id: &str, pid: bool, outcome: Option<Value>) 
     ];
     scratch.write(
         &format!("runs/{id}/record.json"),
-        &json!({ "record_version": "pumpkin.record/v1", "pumpkin": this_build(), "args": args }),
+        &json!({ "record_version": "pumpkin.record/v2", "pumpkin": this_build(), "args": args }),
     );
     if pid {
         scratch.write(&format!("runs/{id}/driver.pid"), "4242\n");

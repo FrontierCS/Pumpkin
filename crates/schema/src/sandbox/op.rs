@@ -7,7 +7,7 @@
 //! | --- | --- | --- |
 //! | `sandboxctl ops [--text]` | [`OpCall::Ops`] | [`OpsReply`] |
 //! | `sandboxctl call <function> <file>` | [`OpCall::Call`] | [`CallReply`] |
-//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`NowReply`] or [`StatusReply`] |
+//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`SubmissionReply`] or [`StatusReply`] |
 //! | `sandboxctl status <job>` | [`OpCall::Status`] | [`StatusReply`] |
 //! | `sandboxctl call <session>.open [--seconds <n>]` | [`SessionOp::Open`] | [`LeaseReply`] |
 //! | `sandboxctl call <session>.run <lease> [--container <name>] [--timeout <s>] -- <argv>…` | [`SessionOp::Run`] | [`LeaseReply`] |
@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 
 use super::ExitStatus;
 use crate::frame;
-use crate::ir::{AbsolutePath, Argument, Argv, CompanionName, Container, Name, Resources};
+use crate::ir::{self, AbsolutePath, Argument, Argv, CompanionName, Container, Name, Resources};
 
 /// The most bytes of why a transfer failed, and of why a runner failed, that a lease's status
 /// gives ([`LeaseStatusReply`]).
@@ -161,13 +161,22 @@ impl OpCall {
     }
 }
 
+/// A completed job's returned dictionary travels in the frame body until sandboxctl reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnedIn {
+    Body,
+}
+
+pub type WireReply = OpReply<ReturnedIn>;
+
 /// The owner's answer to an op: the reply for the op's kind, or a refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OpReply {
+pub enum OpReply<R: Clone = Returned> {
     Ops(OpsReply),
     Call(CallReply),
-    Status(StatusReply),
+    Status(StatusReply<R>),
     Lease(LeaseReply),
     LeaseStatus(LeaseStatusReply),
     /// The owner refused the op, and did nothing, for the reason given.
@@ -179,7 +188,45 @@ pub enum OpReply {
     },
 }
 
-impl OpReply {
+impl<R: Clone> OpReply<R> {
+    /// Resolve a completed job's return before sending the reply to its caller.
+    pub fn try_map_return<T: Clone, E>(
+        self,
+        map: impl FnOnce(R) -> Result<T, E>,
+    ) -> Result<OpReply<T>, E> {
+        let status = match self {
+            Self::Status(status) => status,
+            Self::Ops(ops) => return Ok(OpReply::Ops(ops)),
+            Self::Call(call) => return Ok(OpReply::Call(call)),
+            Self::Lease(lease) => return Ok(OpReply::Lease(lease)),
+            Self::LeaseStatus(status) => return Ok(OpReply::LeaseStatus(status)),
+            Self::Refused { message, busy } => return Ok(OpReply::Refused { message, busy }),
+        };
+        let state = match status.state {
+            JobState::Queued => JobState::Queued,
+            JobState::Running => JobState::Running,
+            JobState::Completed {
+                returned,
+                model_requests_over_budget,
+            } => JobState::Completed {
+                returned: map(returned)?,
+                model_requests_over_budget,
+            },
+            JobState::Errored {
+                failure,
+                model_requests_over_budget,
+            } => JobState::Errored {
+                failure,
+                model_requests_over_budget,
+            },
+        };
+        Ok(OpReply::Status(StatusReply {
+            job: status.job,
+            state,
+            remaining: status.remaining,
+        }))
+    }
+
     /// Refuses the op without inviting the caller to retry.
     pub fn refused(message: String) -> Self {
         Self::Refused {
@@ -210,15 +257,20 @@ pub enum CallReply {
     /// A job function's: the job that runs the call, which `status` follows, and what the
     /// function has left of its quotas.
     Job(JobReply),
-    /// A now function's.
-    Now(NowReply),
+    Submission(SubmissionReply),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Receipt {
+    Stored,
+    Accepted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// The reply to a now function's call: what its body returned, once its effects are applied.
-pub struct NowReply {
-    pub returned: Returned,
+pub struct SubmissionReply {
+    pub returned: Receipt,
     /// The time left to work, in whole seconds rounded down: from when the op reached its owner, or
     /// later, until the deadline, or, once the call has ended the work, until the end of the grace
     /// to wind down, if that comes first.
@@ -231,12 +283,12 @@ pub struct NowReply {
 pub enum Grant {
     Job(JobFunction),
     Session(SessionGrant),
-    Now(NowFunction),
+    Submission(SubmissionGrant),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A job function, which [`OpCall::Call`] calls; see [`ir::JobFunction`](crate::ir::JobFunction)
+/// A job function, which [`OpCall::Call`] calls; see [`ir::JobFunction`]
 /// for its limits.
 pub struct JobFunction {
     /// The public description of the call, its payload and its result, shown to its caller.
@@ -254,7 +306,7 @@ pub struct JobFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A session, whose functions [`OpCall::Session`] calls; see [`ir::Session`](crate::ir::Session)
+/// A session, whose functions [`OpCall::Session`] calls; see [`ir::Session`]
 /// for its limits.
 pub struct SessionGrant {
     /// The public description of the call, its payload and its result, shown to its caller.
@@ -276,17 +328,12 @@ pub struct SessionGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A now function that [`OpCall::Call`] calls; see [`ir::NowFunction`](crate::ir::NowFunction).
-pub struct NowFunction {
-    /// The public description of the call, its payload and its result, shown to its caller.
+pub struct SubmissionGrant {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
     pub name: Name,
-    /// The most bytes a payload may hold.
-    pub payload_max_bytes: NonZeroU64,
-    /// The parameters that the caller gives, by name, each as `--arg <name>=<value>`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub arguments: BTreeMap<Name, Argument>,
+    pub mode: ir::Submission,
+    pub payload_max_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,11 +357,11 @@ pub struct Remaining {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "StatusJson", into = "StatusJson")]
+#[serde(try_from = "StatusJson<R>", into = "StatusJson<R>")]
 /// The reply to [`OpCall::Status`]: how a job is doing, and what its function has left.
-pub struct StatusReply {
+pub struct StatusReply<R: Clone = Returned> {
     pub job: u64,
-    pub state: JobState,
+    pub state: JobState<R>,
     pub remaining: Remaining,
 }
 
@@ -325,14 +372,14 @@ pub struct StatusReply {
 /// An ended job's `model_requests_over_budget` is how many of its target's model requests the
 /// route had barred, by the time the call ended, for a spent
 /// [`ModelBudget`](crate::ir::ModelBudget): a request barred after the end is not counted.
-pub enum JobState {
+pub enum JobState<R = Returned> {
     /// Accepted; its body hasn't started.
     Queued,
     /// Its body is running, or has ended and its target is being cleaned up.
     Running,
     /// The body returned.
     Completed {
-        returned: Returned,
+        returned: R,
         model_requests_over_budget: Option<NonZeroU64>,
     },
     /// The body didn't return.
@@ -502,7 +549,7 @@ pub enum CommandEnd {
 
 /// What `runner.run` returns to a body: how the command ended, and the end of each of its output
 /// streams, as [`output_tail`] cuts it. The record keeps the streams whole.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct RunnerOutput {
     pub end: CommandEnd,
     pub stdout_tail: String,
@@ -511,11 +558,11 @@ pub struct RunnerOutput {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StatusJson {
+struct StatusJson<R> {
     job: u64,
     state: StateName,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    returned: Option<Returned>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    returned: Option<R>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<Failure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,10 +579,10 @@ enum StateName {
     Errored,
 }
 
-impl TryFrom<StatusJson> for StatusReply {
+impl<R: Clone> TryFrom<StatusJson<R>> for StatusReply<R> {
     type Error = &'static str;
 
-    fn try_from(json: StatusJson) -> Result<Self, Self::Error> {
+    fn try_from(json: StatusJson<R>) -> Result<Self, Self::Error> {
         let StatusJson {
             job,
             state,
@@ -584,8 +631,8 @@ impl TryFrom<StatusJson> for StatusReply {
     }
 }
 
-impl From<StatusReply> for StatusJson {
-    fn from(reply: StatusReply) -> Self {
+impl<R: Clone> From<StatusReply<R>> for StatusJson<R> {
+    fn from(reply: StatusReply<R>) -> Self {
         let StatusReply {
             job,
             state,

@@ -14,14 +14,11 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io;
-use std::time::Duration;
 
-use gateway::{IncomingModelRequest, ModelRequest};
+use gateway::ModelRequest;
+use http_client::http::{HeaderName, HeaderValue};
 use schema::ir::{Api, ModelBudget, ModelName};
 use serde_json::{Map, Value, json};
-use stdx::time::Clock;
-use ureq::http::{HeaderName, HeaderValue};
 
 use super::upstream::{Answer, Bar};
 use super::{read, usage};
@@ -174,7 +171,7 @@ pub struct Headers {
 
 /// A model request admitted for forwarding upstream.
 #[derive(Debug)]
-pub struct Closed<'r> {
+pub(crate) struct Closed<'r> {
     /// What the upstream's URL takes after the endpoint's, of an API whose path names the model:
     /// the model, as the upstream takes it, and the method.
     path: Option<String>,
@@ -193,7 +190,8 @@ pub struct Closed<'r> {
 /// Why the route answers a model request with an error: a rule broken, the route's end, or an
 /// upstream's answer missing or not passed on.
 #[derive(Debug)]
-pub struct Refusal {
+pub(crate) struct Refusal {
+    key_refused: bool,
     status: Status,
     message: String,
 }
@@ -310,26 +308,17 @@ impl Route {
         }
     }
 
-    /// Applies this endpoint's rules before forwarding any request bytes.
-    pub fn prepare(
-        &self,
-        request: &ModelRequest,
-        admission: crate::Admission<'_>,
-    ) -> Result<Closed<'_>, (Bar, Refusal)> {
-        admission.admit(self, || self.close(request, parsed(&request.body)))
-    }
-
     /// Reuses the parsed body when several routes share an endpoint.
     pub(crate) fn close(
         &self,
-        request: &ModelRequest,
+        request: &mut ModelRequest,
         body: Result<Map<String, Value>, Refusal>,
     ) -> Result<Closed<'_>, Refusal> {
         let ModelRequest {
             method,
             path,
             headers,
-            body: _,
+            body: bytes,
         } = request;
         if method != "POST" {
             let message = format!("`{} {path}` is not served: send POST {path}", shown(method));
@@ -355,21 +344,31 @@ impl Route {
         (rules.choice)(&body)?;
         closed_fields(rules, &body)?;
         let path = method.map(|(_, method, _)| format!("/{upstream_name}:{method}"));
+        // A refusal records the original bytes. Reuse them only after all checks have passed.
+        let mut wire = std::mem::take(bytes);
         if path.is_none() {
+            // Avoid doubling a large upload for a few more bytes in the upstream name.
+            let growth = upstream_name
+                .as_str()
+                .len()
+                .saturating_sub(model.as_str().len());
+            wire.reserve_exact(growth);
             let named = Value::String(upstream_name.as_str().to_owned());
             body.insert("model".to_owned(), named);
         }
-        // What goes upstream is the body as parsed here, not as sent, so that no other parser can
-        // read it otherwise: one that keeps the first of a field sent twice, say, where this
-        // keeps the last.
-        let body = Value::Object(body).to_string().into_bytes();
+        // Send the parsed object so the provider sees the same values even for duplicate keys.
+        wire.clear();
+        serde_json::to_writer(&mut wire, &body)
+            .unwrap_or_else(|_| unreachable!("a parsed JSON object can be written to memory"));
+        // A stalled upload need not hold the space for discarded fields or whitespace.
+        wire.shrink_to_fit();
         let model = (model.clone(), upstream_name.clone());
         Ok(Closed {
             path,
             query,
             headers,
             dropped_headers,
-            body,
+            body: wire,
             model,
             stream,
             route: self,
@@ -423,8 +422,8 @@ impl Closed<'_> {
         self.route
     }
 
-    pub(crate) fn dropped_headers(&self) -> &[String] {
-        &self.dropped_headers
+    pub(crate) fn take_dropped_headers(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dropped_headers)
     }
 
     /// What the upstream's URL takes after the endpoint's, before its query, if anything.
@@ -450,8 +449,12 @@ impl Closed<'_> {
     }
 
     /// The bytes the route forwards after applying the model mapping.
-    pub fn body(&self) -> &[u8] {
+    pub(crate) fn body(&self) -> &[u8] {
         &self.body
+    }
+
+    pub(crate) fn take_body(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.body)
     }
 
     pub(crate) fn apart(&self) -> Apart {
@@ -541,7 +544,11 @@ impl Refusal {
         // again with the same key, which every later request would carry.
         let message = "the model provider refused the route's key, which ends the model route: \
                        make no more model requests";
-        refusal(Status::BadRequest, message.to_owned())
+        Self {
+            key_refused: true,
+            status: Status::BadRequest,
+            message: message.to_owned(),
+        }
     }
 
     /// The refusal of a request through `route`, whose `budget` is spent.
@@ -572,8 +579,6 @@ impl Refusal {
         refusal(Status::BadRequest, message)
     }
 
-    /// How [`Refusal::answer`] answers its client, in place of the upstream's response to `closed`
-    /// with the status `upstream_status`, if one came.
     pub(crate) fn answered(
         &self,
         closed: &Closed<'_>,
@@ -582,6 +587,7 @@ impl Refusal {
         cut: Option<crate::Cut>,
     ) -> Answer {
         Answer::Refused {
+            key_refused: self.key_refused,
             cut,
             model: closed.model().clone(),
             stream: closed.stream(),
@@ -601,23 +607,16 @@ impl Refusal {
         }
     }
 
-    /// Answers `request`, of `api`, with the refusal: its status, with `allow: POST` for a 405, and
-    /// its [`body`](Refusal::body). Fails if `by`, a time on `clock`, passes first.
-    pub(crate) fn answer(
-        self,
-        api: Api,
-        request: IncomingModelRequest,
-        (clock, by): (&impl Clock, Duration),
-    ) -> io::Result<()> {
+    pub(crate) fn head(&self) -> crate::stream::Head {
         let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
         if let Status::MethodNotAllowed = self.status {
             // HTTP requires a 405 to name the methods its target allows.
             headers.push(("allow".to_owned(), "POST".to_owned()));
         }
-        let body = self.body(api);
-        let mut response = request.respond(self.status.code(), headers, (clock, by))?;
-        response.send(body.as_bytes())?;
-        response.end()
+        crate::stream::Head {
+            status: self.status.code(),
+            headers,
+        }
     }
 
     /// The body that answers its client, of `api`: its message in a JSON error of `api`'s form.
@@ -684,7 +683,11 @@ impl Status {
 }
 
 pub(super) fn refusal(status: Status, message: String) -> Refusal {
-    Refusal { status, message }
+    Refusal {
+        key_refused: false,
+        status,
+        message,
+    }
 }
 
 fn bad(message: impl Into<String>) -> Refusal {

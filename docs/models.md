@@ -34,6 +34,10 @@ Each API passes its own headers. Use `request_headers` to forward additional hea
 
 Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the endpoint that `sandboxd` serves.
 
+A sandbox can have seven model requests in flight. Each keeps its place until the gateway has ended the response and `sandboxd` has finished writing it or closed the connection. Further requests get HTTP 503.
+
+Read the response as it arrives. For each request, `sandboxd` holds up to 4 MiB in at most 256 parts, including HTTP framing and any part it has started writing. If the next part would exceed either limit, or a pending write makes no progress for 30 seconds, `sandboxd` closes that connection. A partial chunked response has no final zero-length chunk. A quiet model with no pending output can take longer. The driver still records the upstream exchange and charges reported usage.
+
 ## A budget
 
 Set `budget.microusd` in millionths of a US dollar. For example, `15 * USD` gives the role $15 to spend across all models in that entry. Omit `budget` to leave the entry unbounded.

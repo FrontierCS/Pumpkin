@@ -2,8 +2,6 @@
 train mode while it works, and whose final call, on a target of the same image, judges what it
 submits."""
 
-load("//lib/submit.star", "submit")
-
 AGENT_IMAGE = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
 JUDGE_IMAGE = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
@@ -104,7 +102,7 @@ def neutral_task(*, task, agent, metrics, calls = None, judge = {}, env = {}, mo
                             "calls": _calls(calls),
                             "call_timeout_seconds": 600,
                         }},
-                        {"name": "final", "now": {"body": submit, "payload_max_bytes": MiB}},
+                        {"name": "final", "submission": "submit"},
                     ],
                 } | egress},
             },

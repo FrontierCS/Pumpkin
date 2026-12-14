@@ -1,13 +1,14 @@
 //! The ops that a run brokered for each caller, as its log says of them: each call, lease command
 //! and transfer, from when it arrived to when the work it started ended. An op that starts no
-//! work, a now function's call or one refused, ends as it arrives; one whose work hasn't ended has
+//! work, such as a submission or a refusal, ends as it arrives. An op still in progress has
 //! no end. The ops that only ask how things stand, or open and close a lease, are left out.
 
 use std::collections::BTreeMap;
 
 use runtime::CallerName;
 use schema::ir::Name;
-use serde::Deserialize as _;
+use schema::sandbox::op::Receipt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::nanos;
@@ -23,7 +24,7 @@ pub(in crate::view) struct Ops {
 struct Op {
     caller: CallerName,
     number: u64,
-    kind: &'static str,
+    kind: Kind,
     /// Its grant or function, or its lease as `lease <n>`, and `in <container>` for a companion.
     name: Option<String>,
     start_ns: Option<u64>,
@@ -40,7 +41,18 @@ enum Work {
     Transfer(u64, u64),
 }
 
-const KINDS: [&str; 5] = ["call", "now", "lease_run", "lease_put", "lease_get"];
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Call,
+    #[serde(skip_deserializing)]
+    Submission,
+    // Earlier records carry the result of an immediate Starlark call in the request.
+    Now,
+    LeaseRun,
+    LeasePut,
+    LeaseGet,
+}
 
 impl Ops {
     pub(in crate::view) fn take(&mut self, record: &Value) {
@@ -105,8 +117,8 @@ impl Ops {
 
     fn arrived(&mut self, event: &Value, actions: &Value, ns: Option<u64>) {
         let request = &event["request"];
-        let (Some(kind), Some(caller), Some(op)) = (
-            KINDS.into_iter().find(|kind| request["kind"] == *kind),
+        let (Ok(mut kind), Some(caller), Some(op)) = (
+            Kind::deserialize(&request["kind"]),
             CallerName::deserialize(&event["caller"]).ok(),
             event["op"].as_u64(),
         ) else {
@@ -140,14 +152,23 @@ impl Ops {
                 let why = reply["message"].as_str().unwrap_or_default();
                 (ns, Some(format!("refused: {why}")), true)
             }
-            // A now function's call, which gives what its body returned.
-            (None, _) => {
+            (None, Some("call")) if matches!(kind, Kind::Call) => {
+                let state = match Receipt::deserialize(&reply["returned"]) {
+                    Ok(Receipt::Stored) => "stored",
+                    Ok(Receipt::Accepted) => "accepted",
+                    Err(_) => return,
+                };
+                kind = Kind::Submission;
+                (ns, Some(state.to_owned()), false)
+            }
+            (None, _) if matches!(kind, Kind::Now) => {
                 let returned = runtime::returned_values(&request["evaluated"]["returned"]);
                 let Ok(values) = returned else {
                     return;
                 };
                 (ns, Some(returned_text(&values)), false)
             }
+            (None, _) => return,
         };
         if let Some(work) = work {
             self.by_work.insert(work, self.ops.len());

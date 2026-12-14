@@ -1,0 +1,37 @@
+---
+name: integrate-pumpkin-provider
+description: Add, port or review a Pumpkin resource provider that allocates sandboxes. Use when adapting an existing provider or carrier to the execution driver, including cleanup after crashes. Excludes model routes and task harnesses.
+---
+
+# Integrate a Pumpkin resource provider
+
+Read `lib.rs` and `values.rs` in the target checkout’s `crates/provider/src/` first. Compare the incoming branch's contract and follow a real call from `crates/pumpkin/src/run.rs` to creation and from `reaping.rs` back to deletion. Preserve the provider's actual isolation, placement, network, quota and lifetime guarantees. Identify any missing guarantee before changing the shared interface.
+
+## Choose by how the sandbox connects
+
+Check the carrier on **both ends**, including how it binds the peer to a single sandbox before the session starts. Keep the provider's existing carrier and binary packaging if they fit. If the branches put the same responsibility in different places, follow the target's ownership boundary.
+
+- **Local socket.** Follow `providers/containerd/src/plan.rs`. `Meeting::Local` uses `operation::Prepare`, `Plan::create` and `operation::Operations`. Yield readiness and absolute deadlines. Checkpoint a locally chosen ID before dispatch. Continue a cancelled operation until required cleanup or protection finishes.
+- **Sandbox dials a private gateway.** Follow `providers/ec2/src/launch.rs`. `Meeting::Private` uses `command::Service<PrivateDial, (Created, Admits)>`. Keep admission fast and deterministic.
+- **Gateway dials a listening sandbox.** Follow `providers/modal/src/sandboxes.rs` and `helper.rs`. `Meeting::Listen` uses `command::Service<ListenDials, Listened>` and `CompanionImages`. Match companion order and supply a relay exactly when companions were requested.
+
+A host and port in `Endpoint` cannot describe a WebSocket upgrade. For a new transport trace `crates/runtime/src/execution/linux/{cloud,tunnel}.rs`, `crates/carrier` and the matching `sandboxd` entry point through the whole session. Establish where framing terminates and how the peer is authenticated. Agree on any missing transport boundary before extending the protocol. Keep SDK rules out of shared gateway logic.
+
+## Port the effects
+
+Keep setup, reservation and publication on `Provider`. Move a blocking cloud `Creator::create` to a resumable command job. The driver owns the process, sockets, timers and journal. A helper may call a blocking SDK.
+
+1. Build the launch request in `Service::start`. The first `Step::Run` must launch. Do discovery before this job. Use `Time::create_by` for startup and enforce `Create::hard_end` independently of driver survival. Use the supplied clock and absolute deadlines throughout.
+2. Resume each `Run` exactly once with its output, including failure. Other steps resume with `None`. `Sleep` takes an absolute time. Yield one `Step::Claim` as soon as an ID is known, before another command or a terminal error, even if the endpoint is unusable. Use `Known` for completed creation or `Pending` with a durable token and a matching `confirm` operation. `Created.id` must equal the claimed ID.
+3. Tag the request by run and unique launch name. Recover a lost reply through `Operations::locate` without launching again. Pumpkin decides when an unsent intent may be withdrawn. An empty listing, a timeout or acceptance of a delete request alone cannot prove release.
+4. Move list, console and deletion into the provider operations. Check ownership, try every ID and report exactly the failures. Preserve evidence until release is confirmed. Reopen the same account, region, workspace or namespace using nonsecret identity in `Ready::report`. For cloud cleanup reuse `command::reaper` to implement `Sweep` on a fresh connection.
+
+For queued launches trace both paths in `crates/runtime/src/sandbox/sweep.rs`. Failed confirmation leaves the ID pending. A successful `locate` returns an ID without the original token and skips confirmation. Use a ticket as the ID only if it remains sufficient to find and release every resulting resource after a restart. Otherwise identify the lifecycle gap before implementing the port.
+
+## Wire and verify
+
+Follow the closest provider through its manifest, `crates/pumpkin/src/{config,run,reaping}.rs`, placement policy, image and sandboxd delivery, and the stored report. Check controller settings and packaging where the integration touches them. Keep local checks offline and isolate Linux dependencies behind live features. Pass explicit local `--config` and `--runs` paths for development runs.
+
+Start with `providers/modal/tests/it/commands.rs` for a lost reply and a broken tunnel. Exercise a fresh reap where the first lookup is empty and a later lookup finds the sandbox. Check ownership refusal, cancellation racing allocation and a second reap after deletion. Run the affected package tests and `cargo xtask ci`. Check portability when shared interfaces change.
+
+A new provider does not have to implement `provider::Simulated`. If adding a peer, feed the same jobs scripted replies and virtual time. Check independent resource inventory and fault reachability. See `docs/dev/testing.md`. Report which guarantees were exercised locally and which still need authorized live evidence.

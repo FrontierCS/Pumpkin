@@ -9,12 +9,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde_json::Value;
 use stdx::Context as _;
 
-use super::reap::REAPS;
-use super::{RECORD_VERSION, Record};
-use crate::read_error::read_optional;
+use super::Record;
+use super::ending::State;
+use crate::record::reaps::REAPS;
 
 // The suffix, after `.<id>`, of the name of a record's directory that its removal moved aside.
 const REMOVED: &str = ".removed";
@@ -33,11 +32,8 @@ impl Record {
         Ok(Some(read()))
     }
 
-    /// Removes the record in `dir`. Leaves it if its driver holds it, a reader holds it
-    /// ([`Record::released`]) or a reap is under way. Also leaves it if its driver or a reap has
-    /// written its end or a reap's line since `since`, or a v1 record still names a sandbox
-    /// awaiting deletion. Before removal, calls `measure` on the record where no reader finds it.
-    /// Returns what `measure` gave, or `None` if the record stayed or was already gone.
+    /// Remove an idle, supported record only after its cleanup is confirmed.
+    /// Call `measure` on the directory once readers can no longer acquire it.
     pub fn remove<T>(
         dir: &Path,
         since: SystemTime,
@@ -112,12 +108,10 @@ fn let_go(dir: &Path) -> Result<bool, String> {
 }
 
 fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
-    let path = dir.join("record.json");
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(false);
+    let Some(record) = Record::open_supported(dir)? else {
+        return Ok(true);
     };
-    let header: Value = serde_json::from_slice(&bytes).context(path.display())?;
-    Ok(header["record_version"] == RECORD_VERSION && !Record::undeleted(dir)?.is_empty())
+    Ok(State::read(dir)?.as_ref().is_some_and(State::pending) || !record.undeleted()?.is_empty())
 }
 
 /// Whether the end of the record in `dir`, or a line of its reaps, was written after `since`.
