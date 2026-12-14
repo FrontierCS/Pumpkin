@@ -263,7 +263,8 @@ fn selected<T: Clone>(
         .filter(|(id, value)| {
             filters.is_empty()
                 || filters.iter().any(|filter| {
-                    filter == &format!("id=={id:?}")
+                    filter.is_empty()
+                        || filter == &format!("id=={id:?}")
                         || labels(value)
                             .iter()
                             .any(|(k, v)| filter == &format!("labels.{k:?}=={v}"))

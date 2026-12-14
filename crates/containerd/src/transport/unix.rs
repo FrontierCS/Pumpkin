@@ -223,27 +223,17 @@ fn send_unary_request<Req: Message>(
     let stream_id = conn.open_stream(&header_block, deadline)?;
     if let SendProgress::PeerEnded = conn.send_data(stream_id, &framed, true, deadline)? {
         // The queued trailers can explain why the peer refused the rest of the request.
-        read_response(conn, stream_id, deadline, MAX_DECODING_BYTES, |_| Ok(()))?;
+        let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
+        while !state.ended {
+            conn.next_event_with(deadline, |event| {
+                state.feed_event_with(stream_id, event, |_| Ok(()))
+            })?;
+        }
+        conn.finish_stream(stream_id);
+        state.finish_status()?;
         return Err(GrpcError::Transport(format!(
             "peer ended gRPC call `{path}` before receiving the complete request"
         )));
     }
     Ok(stream_id)
-}
-
-fn read_response(
-    conn: &mut H2Conn<UnixStream>,
-    stream_id: u32,
-    deadline: Deadline,
-    limit: usize,
-    mut on_message: impl FnMut(&[u8]) -> Result<(), GrpcError>,
-) -> Result<(), GrpcError> {
-    let mut state = GrpcStreamState::new(limit);
-    while !state.ended {
-        conn.next_event_with(deadline, |event| {
-            state.feed_event_with(stream_id, event, &mut on_message)
-        })?;
-    }
-    conn.finish_stream(stream_id);
-    state.finish_status()
 }

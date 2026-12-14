@@ -192,9 +192,21 @@ fn snapshot_prepared(reply: Reply, key: &str) -> Result<Vec<proto::Mount>, Strin
 }
 
 fn spec(namespace: &str, config: &RunConfig, labels: &Labels) -> Result<Vec<u8>, String> {
-    // Containers.Create rejects the combined byte count. Check before leasing
-    // storage, while a rejection can still be known to have no effects.
+    // A lease accepts IDs and labels that Containers/Create rejects, leaving
+    // no container for cleanup to confirm.
+    const MAX_ID_BYTES: usize = 76;
     const LABEL_BYTES: usize = 4096;
+    if config.id.len() > MAX_ID_BYTES
+        || config
+            .id
+            .split(['.', '_', '-'])
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    {
+        return Err(format!(
+            "invalid container ID `{}`: use at most {MAX_ID_BYTES} bytes of ASCII letters and digits with single '.', '_' or '-' separators",
+            config.id
+        ));
+    }
     for (key, value) in labels {
         let size = key.len() + value.len();
         if size > LABEL_BYTES {
@@ -204,9 +216,6 @@ fn spec(namespace: &str, config: &RunConfig, labels: &Labels) -> Result<Vec<u8>,
                 config.id
             ));
         }
-    }
-    if config.id.is_empty() {
-        return Err("the container ID is empty: name a unique container ID".to_owned());
     }
     let mut spec_input = config.spec.clone();
     if spec_input.cgroups_path.is_none() {
