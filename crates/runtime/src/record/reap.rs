@@ -86,14 +86,14 @@ impl Record {
         let sweep = sweep(
             providers.iter().copied(),
             &run,
-            &undeleted,
+            undeleted,
             |claim| journal.persist(claim),
             after,
         );
         if let Some(Err(error)) = marked {
-            return crate::failed_also(Err(error), sweep.result);
+            return crate::failed_also(Err(error), sweep.result());
         }
-        let failed = sweep.result.err();
+        let failed = sweep.result().err();
         let complete = failed.is_none() && declared.keys().all(reached);
         let sockets = sockets(&self.dir);
         let sockets = match complete.then(|| fs::remove_dir_all(&sockets)) {
@@ -190,34 +190,27 @@ impl Record {
 fn sweep<'p>(
     providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
     run: &RunTag,
-    known: &[Ownership],
+    known: Vec<Ownership>,
     mut remember: impl FnMut(&Claim) -> Result<(), String>,
     after: impl Fn(&Name, &[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
 ) -> SweepReport {
-    let mut report = SweepReport::new();
-    for (name, provider) in providers {
-        let mut release = Release::new(
-            name,
-            known.iter().filter(|item| item.provider() == name).cloned(),
-        );
-        loop {
-            match release.action() {
-                Action::List => release.listed(provider.list(run)),
-                Action::Locate(launch) => release.located(provider.locate(run, &launch.name)),
-                Action::Confirm(claim) => {
-                    let result = claim
-                        .operation()
-                        .ok_or_else(|| "a pending claim has no operation".to_owned())
-                        .and_then(|operation| provider.confirm(run, &claim.id, operation));
-                    release.checked(result);
-                }
-                Action::Persist(claim) => release.checked(remember(claim)),
-                Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
-                Action::Record { ids, deleted } => release.checked(after(name, ids, deleted)),
-                Action::Done => break,
+    let mut release = Release::new(providers, known);
+    while let Some(step) = release.step() {
+        let provider = step.provider;
+        match step.action {
+            Action::List => release.listed(provider.list(run)),
+            Action::Locate(launch) => release.located(provider.locate(run, &launch.name)),
+            Action::Confirm(claim) => {
+                let result = claim
+                    .operation()
+                    .ok_or_else(|| "a pending claim has no operation".to_owned())
+                    .and_then(|operation| provider.confirm(run, &claim.id, operation));
+                release.checked(result);
             }
+            Action::Persist(claim) => release.checked(remember(claim)),
+            Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
+            Action::Record { ids, deleted } => release.checked(after(step.name, ids, deleted)),
         }
-        release.finish(&mut report);
     }
-    report
+    release.finish()
 }

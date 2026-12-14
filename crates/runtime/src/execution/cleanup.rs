@@ -7,7 +7,7 @@ use schema::ir::Name;
 use schema::workflow::RoleId;
 
 use crate::record::claim::{Claim, Ownership};
-use crate::sandbox::sweep::{Action, Release, SweepReport};
+use crate::sandbox::sweep::{Action, Release};
 
 #[derive(Clone, Copy)]
 pub(super) enum Request<'a> {
@@ -36,14 +36,7 @@ pub(crate) trait Receipts {
 
 pub(crate) struct Cleanup {
     pub slot: u64,
-    pending: Vec<Provider>,
-    report: SweepReport,
-}
-
-struct Provider {
-    name: Name,
-    role: RoleId,
-    release: Release,
+    release: Release<RoleId>,
     removed: usize,
     failures: Vec<(SandboxId, String)>,
 }
@@ -53,62 +46,46 @@ impl Cleanup {
         let mut by_provider = BTreeMap::new();
         for (role, _) in placed.workflow().roles() {
             let name = &placed.placement(role).provider;
-            by_provider
-                .entry(name.clone())
-                .or_insert((role, Vec::new()));
+            by_provider.entry(name).or_insert(role);
         }
-        for claim in claims {
-            let (_, known) = by_provider
-                .get_mut(claim.provider())
-                .ok_or_else(|| format!("no plan for provider `{}`", claim.provider()))?;
-            known.push(claim);
+        for claim in &claims {
+            if !by_provider.contains_key(claim.provider()) {
+                return Err(format!("no plan for provider `{}`", claim.provider()));
+            }
         }
-        let pending = by_provider
-            .into_iter()
-            .rev()
-            .map(|(name, (role, claims))| Provider {
-                release: Release::new(&name, claims),
-                name,
-                role,
-                removed: 0,
-                failures: Vec::new(),
-            })
-            .collect();
         Ok(Self {
             slot,
-            pending,
-            report: SweepReport::new(),
+            release: Release::new(by_provider, claims),
+            removed: 0,
+            failures: Vec::new(),
         })
     }
 
     pub(super) fn deleting(&self) -> Option<(&Name, &SandboxId)> {
-        let provider = self.pending.last()?;
-        let Action::Delete(ids) = provider.release.action() else {
+        let step = self.release.step()?;
+        let Action::Delete(ids) = step.action else {
             return None;
         };
-        Some((&provider.name, ids.get(provider.removed)?))
+        Some((step.name, ids.get(self.removed)?))
     }
 
     pub(super) fn complete(&mut self, reply: Reply) {
-        let Some(provider) = self.pending.last_mut() else {
-            unreachable!("a cleanup reply requires a pending provider")
-        };
         match reply {
-            Reply::Listed(ids) => provider.release.listed(ids),
-            Reply::Located(result) => provider.release.located(result),
-            Reply::Checked(result) => provider.release.checked(result),
+            Reply::Listed(ids) => self.release.listed(ids),
+            Reply::Located(result) => self.release.located(result),
+            Reply::Checked(result) => self.release.checked(result),
             Reply::Deleted(result) => {
-                let Action::Delete(ids) = provider.release.action() else {
+                let Some(Action::Delete(ids)) = self.release.step().map(|step| step.action) else {
                     unreachable!("only deletion returns a sandbox receipt")
                 };
                 if let Err(why) = result {
-                    provider.failures.push((ids[provider.removed].clone(), why));
+                    self.failures.push((ids[self.removed].clone(), why));
                 }
-                provider.removed += 1;
-                if provider.removed == ids.len() {
-                    provider
-                        .release
-                        .deleted(Undeleted::of(std::mem::take(&mut provider.failures)));
+                self.removed += 1;
+                if self.removed == ids.len() {
+                    self.removed = 0;
+                    self.release
+                        .deleted(Undeleted::of(std::mem::take(&mut self.failures)));
                 }
             }
         }
@@ -119,9 +96,9 @@ impl Cleanup {
         receipts: &mut R,
         mut issue: impl FnMut(&R, RoleId, Request<'_>) -> Result<(), String>,
     ) -> Option<Result<(), String>> {
-        while let Some(provider) = self.pending.last_mut() {
-            let role = provider.role;
-            let result = match provider.release.action() {
+        while let Some(step) = self.release.step() {
+            let role = step.provider;
+            let result = match step.action {
                 Action::List => {
                     issue(receipts, role, Request::List).map_err(|e| Reply::Listed(Err(e)))
                 }
@@ -129,24 +106,16 @@ impl Cleanup {
                     .map_err(|e| Reply::Located(Err(e))),
                 Action::Confirm(claim) => issue(receipts, role, Request::Confirm(claim))
                     .map_err(|e| Reply::Checked(Err(e))),
-                Action::Delete(ids) => {
-                    issue(receipts, role, Request::Delete(&ids[provider.removed]))
-                        .map_err(|e| Reply::Deleted(Err(e)))
-                }
+                Action::Delete(ids) => issue(receipts, role, Request::Delete(&ids[self.removed]))
+                    .map_err(|e| Reply::Deleted(Err(e))),
                 Action::Persist(claim) => {
                     let result = receipts.persist(claim);
-                    provider.release.checked(result);
+                    self.release.checked(result);
                     continue;
                 }
                 Action::Record { ids, deleted } => {
-                    let result = receipts.record(&provider.name, ids, deleted);
-                    provider.release.checked(result);
-                    continue;
-                }
-                Action::Done => {
-                    if let Some(done) = self.pending.pop() {
-                        done.release.finish(&mut self.report);
-                    }
+                    let result = receipts.record(step.name, ids, deleted);
+                    self.release.checked(result);
                     continue;
                 }
             };
@@ -155,6 +124,6 @@ impl Cleanup {
                 Err(reply) => self.complete(reply),
             }
         }
-        Some(std::mem::replace(&mut self.report.result, Ok(())))
+        Some(self.release.finish().result())
     }
 }

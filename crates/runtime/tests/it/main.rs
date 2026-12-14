@@ -4,6 +4,7 @@ use std::path::Path;
 mod cloud;
 mod price;
 mod reap;
+mod shared_inventory;
 
 fn begin_record(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
