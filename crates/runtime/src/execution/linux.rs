@@ -16,7 +16,7 @@ use stdx::time::Clock as _;
 use tls::streams::{Dns, Watch as _};
 
 use super::cleanup::Cleanup;
-use super::provision::{Live, Provision, Start};
+use super::provision::{Admission, Live, Provision, Start};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
 use crate::log::Failure;
 use crate::log::uring::{Completion as FileReady, Files};
@@ -49,10 +49,9 @@ struct Linux<'a, 's, 'p, H: Host> {
     listeners: BTreeMap<u64, carrier::socket::SocketListener>,
     immediate: Vec<Ready>,
     log: &'a File,
-    stopped: bool,
     ring: Option<&'a mut Files>,
     late: &'a mut Option<Result<(), Failure>>,
-    starting: BTreeMap<u64, Duration>,
+    starting: BTreeSet<u64>,
     live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
     listing: bool,
@@ -127,14 +126,13 @@ pub(super) fn with<H: Host, T>(
             listing: false,
             poll,
             log,
-            stopped: false,
             ring: ring.as_mut(),
             late,
-            starting: BTreeMap::new(),
+            starting: BTreeSet::new(),
             live: BTreeMap::new(),
         };
         let outcome = run(&mut linux);
-        linux.stopped = true;
+        linux.provision.draining = true;
         let drained = linux.drain_providers();
         let cleanup = linux.finish_run();
         failed_also(failed_also(outcome, drained), cleanup)
@@ -248,7 +246,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         by: Duration,
         expires: Duration,
     ) -> Result<(), String> {
-        self.starting.insert(id, by);
+        self.starting.insert(id);
         if let Err(why) = self.launch(id, which, ops, by, expires) {
             self.starting.remove(&id);
             self.withdraw(id).context("cancelling provider startup")?;
@@ -267,22 +265,19 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let made =
             self.sandboxes
                 .created(which, start.began, self.clock.now(), start.claim, result);
+        let cancelled = !self.starting.remove(&id);
         let (sandbox, connection) = match made? {
-            Creation::Assigned { .. } if self.stopped => return Ok(None),
             Creation::Assigned { id, connection } => (id, connection),
             Creation::Failed(why) => {
-                self.starting.remove(&id);
                 self.withdraw(id).context("retiring an uncreated sandbox")?;
                 return Ok(Some(Ready::StartFailed(id, why)));
             }
         };
         self.live.insert(id, Live { which, sandbox });
-        let connection = match connection {
-            Ok(connection) => connection,
-            Err(reason) => return self.dispose(id, reason),
-        };
-        let Some(by) = self.starting.remove(&id) else {
-            return self.dispose(id, "the sandbox was stopped during creation".into());
+        let connection = match self.provision.admission(connection, cancelled) {
+            Admission::Sweep => return Ok(None),
+            Admission::Dispose(reason) => return self.dispose(id, reason),
+            Admission::Connect(connection) => connection,
         };
         let registered = match connection {
             Connection::Tunnel(handshake) => {
@@ -299,7 +294,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if let Err(error) = registered {
             return self.dispose(id, format!("watching the sandbox's socket: {error}"));
         }
-        self.provision.watch(id, by, self.clock.now());
+        self.provision.watch(id, start.by, self.clock.now());
         Ok(None)
     }
 
@@ -482,7 +477,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 
     fn removed(&mut self, id: u64, result: Result<(), String>) -> Result<Ready, String> {
         if self.provision.failed.contains_key(&id) {
-            self.starting.remove(&id);
             self.withdraw(id).context("closing failed admission")?;
         }
         self.provision.removed(id, result)
@@ -491,7 +485,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 
 impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
-        self.stopped = true;
+        self.provision.draining = true;
         self.tunnels.retain(&mut self.poll, keep)?;
         for id in self.live.keys() {
             if !keep.contains(id) {
@@ -553,7 +547,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
             } => self.begin_create(id, which, ops, by, expires),
             Work::Delete { id } => {
                 // After interruption the sweep owns all remaining sandboxes.
-                if self.stopped {
+                if self.provision.draining {
                     return Ok(());
                 }
                 self.poll

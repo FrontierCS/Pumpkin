@@ -191,7 +191,6 @@ pub(super) struct World<'w> {
     assets: crate::sandbox::assets::Held,
     pending: VecDeque<Pending>,
     logged: Vec<Entry>,
-    stopped: bool,
     peers: BTreeMap<u64, Sandbox>,
     // Only the observer maps provider receipts back to pre-crash slot numbers.
     resources: BTreeMap<(Name, String), u64>,
@@ -267,7 +266,6 @@ impl<'w> World<'w> {
             assets: BTreeMap::new(),
             pending: VecDeque::new(),
             logged: Vec::new(),
-            stopped: false,
             peers: BTreeMap::new(),
             resources: BTreeMap::new(),
             snapshots: BTreeMap::new(),
@@ -517,7 +515,7 @@ impl<'w> World<'w> {
 
 impl Shutdown for World<'_> {
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
-        self.stopped = true;
+        self.provision.draining = true;
         for (&id, peer) in &mut self.peers {
             if !keep.contains(&id) {
                 peer.close();
@@ -663,7 +661,7 @@ impl Io for World<'_> {
                 };
                 Pending::Failed(Ready::StartFailed(id, error))
             }
-            Work::Delete { .. } if self.stopped => return Ok(()),
+            Work::Delete { .. } if self.provision.draining => return Ok(()),
             Work::Delete { id } => {
                 let Err(error) = self.delete(id) else {
                     return Ok(());

@@ -416,6 +416,19 @@ fn cloud_replay(seed: &str) -> serde_json::Value {
 }
 
 #[test]
+fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
+    for (seed, provider) in [("1849", "Modal"), ("1870", "Ec2")] {
+        let batch = cloud_replay(seed);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("{provider}(Clean,Immediate)"): 1})
+        );
+        assert_eq!(batch["injected"], json!({"InterruptAfter(1ms)": 1}));
+        assert_eq!(batch["stopped"], 1);
+    }
+}
+
+#[test]
 fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
     for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
         let batch = cloud_replay(seed);

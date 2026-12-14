@@ -347,7 +347,40 @@ impl Cloud {
         assert!(report.live.is_empty());
         assert_eq!(stats.live, 0);
         assert_eq!(stats.launches.len() as u64, stats.deleted);
-        let judge = case.fault != Some(SimulationFault::FailWithdrawalSync)
+        let draining = matches!(case.fault, Some(SimulationFault::InterruptAfter(_)));
+        if draining {
+            assert!(matches!(report.outcome, Err(Stopped::Interrupted(_))));
+            let mut events = report.trace.iter().map(|(_, event)| event);
+            assert_eq!(
+                events
+                    .by_ref()
+                    .take_while(|event| !matches!(event, Observation::Injected(_)))
+                    .filter(|event| matches!(event, Observation::Dispatch(_)))
+                    .count(),
+                2
+            );
+            for id in [0, 1] {
+                assert!(
+                    events
+                        .clone()
+                        .any(|event| *event == Observation::Checkpoint(id))
+                );
+            }
+            assert!(!events.any(|event| matches!(
+                event,
+                Observation::Console(_) | Observation::Delete(_) | Observation::Accept(_)
+            )));
+            assert_eq!(report.deleted.len(), 2);
+            let inventory = super::record::inventory(report);
+            assert!(
+                inventory
+                    .slots
+                    .values()
+                    .all(|receipt| receipt.deleted() == Some(true))
+            );
+        }
+        let judge = !draining
+            && case.fault != Some(SimulationFault::FailWithdrawalSync)
             && self.fault != Fault::LostDelete
             && !matches!(
                 self.visibility,

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use runtime::{ReapCrash, Schedule, Simulation, SimulationFault as Fault};
 
 use super::daemon::Scenario;
@@ -7,8 +9,14 @@ impl Case {
     pub(super) fn faults(b: &[u8], workload: Workload, length: usize) -> (Scenario, Option<Fault>) {
         let mut scenario = Scenario::draw(b[17]);
         let cloud = cloud::Cloud::recovery(b[31]).is_some();
-        let crash_on_launch = matches!(scenario, Scenario::Clean) && b[25] >= 236 && cloud;
-        if workload.agents == 3 && crash_on_launch {
+        let stop_on_launch = matches!(scenario, Scenario::Clean) && b[25] >= 236 && cloud;
+        if workload.agents == 2 && stop_on_launch {
+            return (
+                scenario,
+                Some(Fault::InterruptAfter(Duration::from_millis(1))),
+            );
+        }
+        if workload.agents == 3 && stop_on_launch {
             return (scenario, Some(Fault::CrashAfterDispatch(2)));
         }
         // Target one complete request, including runs where the judge's deletion
@@ -48,7 +56,7 @@ impl Case {
                 (draw, _) if workload.deadline > 10 => scenario.delayed(draw),
                 _ => None,
             }
-        } else if workload.agents == 1 && crash_on_launch {
+        } else if workload.agents == 1 && stop_on_launch {
             Some(Fault::CrashAfterTornAllocation)
         } else {
             None

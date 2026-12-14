@@ -330,7 +330,10 @@ impl Case {
                 if crashes(fault)
                     || matches!(
                         fault,
-                        Fault::FailAllocationWrite | Fault::FailSpawn | Fault::FailWithdrawalSync
+                        Fault::FailAllocationWrite
+                            | Fault::FailSpawn
+                            | Fault::FailWithdrawalSync
+                            | Fault::InterruptAfter(_)
                     ) =>
             {
                 cloud::Cloud::recovery(b[31])
@@ -486,6 +489,7 @@ impl Case {
             if matches!(
                 fault,
                 Fault::InterruptAsset
+                    | Fault::InterruptAfter(_)
                     | Fault::CrashAfterDispatch(_)
                     | Fault::CrashAfterFailedRepair
                     | Fault::CrashAfterTornAllocation

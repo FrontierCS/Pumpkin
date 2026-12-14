@@ -22,7 +22,14 @@ pub(super) struct Provision<'p> {
     pub active: BTreeMap<u64, Job<'p>>,
     pub waiting: BTreeMap<u64, Watch>,
     pub failed: BTreeMap<u64, String>,
+    pub draining: bool,
     between: Duration,
+}
+
+pub(super) enum Admission<T> {
+    Connect(T),
+    Dispose(String),
+    Sweep,
 }
 
 pub(super) struct Live {
@@ -125,7 +132,26 @@ impl<'p> Provision<'p> {
             active: BTreeMap::new(),
             waiting: BTreeMap::new(),
             failed: BTreeMap::new(),
+            draining: false,
             between,
+        }
+    }
+
+    pub(super) fn admission<T>(
+        &self,
+        connection: Result<T, String>,
+        cancelled: bool,
+    ) -> Admission<T> {
+        // Once shutdown begins, the sweep owns late allocations even if startup failed.
+        if self.draining {
+            return Admission::Sweep;
+        }
+        match connection {
+            Err(reason) => Admission::Dispose(reason),
+            Ok(_) if cancelled => {
+                Admission::Dispose("the sandbox was stopped during creation".into())
+            }
+            Ok(connection) => Admission::Connect(connection),
         }
     }
 

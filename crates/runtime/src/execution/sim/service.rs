@@ -12,7 +12,7 @@ use super::{
     SimulationFault, Stopped, Which, World,
 };
 use crate::execution::cleanup::{Cleanup, Reply};
-use crate::execution::provision::{Job, ResultOf, Start};
+use crate::execution::provision::{Admission, Job, ResultOf, Start};
 use crate::record::claim::Ownership;
 use crate::sandbox::{self, Creation, Deleted};
 
@@ -83,6 +83,7 @@ impl World<'_> {
             return completed;
         }
         let stopped = owner.shutdown(self, completed);
+        self.provision.draining = true;
         crate::failed_also(stopped, self.sweep())
     }
 
@@ -291,11 +292,10 @@ impl World<'_> {
             }
             self.live.insert(id, Live { which, sandbox });
         }
-        if let Err(reason) = connection {
-            return self.dispose(id, reason);
-        }
-        if cancelled {
-            return self.dispose(id, "the sandbox was stopped during creation".into());
+        match self.provision.admission(connection, cancelled) {
+            Admission::Sweep => return Ok(None),
+            Admission::Dispose(reason) => return self.dispose(id, reason),
+            Admission::Connect(()) => {}
         }
         let now = self.now();
         self.provision.watch(id, start.by, now);
