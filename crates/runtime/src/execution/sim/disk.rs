@@ -311,9 +311,7 @@ impl Disk {
 
 impl Receipts for Rc<Memory> {
     fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        self.disk.borrow_mut().journal.persist(claim)?;
-        self.launches.borrow_mut().located(claim);
-        Ok(())
+        self.disk.borrow_mut().journal.persist(claim)
     }
 
     fn record(
@@ -323,28 +321,10 @@ impl Receipts for Rc<Memory> {
         result: &Result<(), Undeleted>,
     ) -> Result<(), String> {
         let mut disk = self.disk.borrow_mut();
-        if self.crashed.get() {
-            let previous = disk.receipts().to_vec();
-            let Some(text) = reaps::append(RUN, previous, self.clock.now(), name, ids, result)?
-            else {
-                return Ok(());
-            };
-            return disk.replace(Path::new(""), REAPS, &text);
-        }
-        for item in disk.claims()? {
-            let Ownership::Assigned(claim) = item else {
-                continue;
-            };
-            if claim.provider == *name && ids.contains(&claim.id) {
-                let dir = claim.slot().ok_or("no slot for a released sandbox")?;
-                let deleted = result
-                    .as_ref()
-                    .err()
-                    .and_then(|err| err.why(&claim.id))
-                    .is_none();
-                disk.journal.known(dir, name, &claim.id, Some(deleted))?;
-            }
-        }
-        Ok(())
+        let previous = disk.receipts().to_vec();
+        let Some(text) = reaps::append(RUN, previous, self.clock.now(), name, ids, result)? else {
+            return Ok(());
+        };
+        disk.replace(Path::new(""), REAPS, &text)
     }
 }

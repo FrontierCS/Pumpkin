@@ -55,7 +55,7 @@ impl Release {
         for item in known {
             if let Ownership::Assigned(claim) = &item {
                 unlisted.push(claim.id.clone());
-                if !claim.needs_receipt() {
+                if claim.pending_slot().is_none() {
                     continue;
                 }
             }

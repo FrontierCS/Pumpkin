@@ -8,12 +8,11 @@ use placement::{ByProvider, Placed};
 use provider::{Assets, ImageRef, Meeting, Provider, RunTag, SandboxId, SandboxdRef, Undeleted};
 use schema::ir::{Asset, Name};
 use schema::workflow::{At, ByRole, ParseError, ParseErrors, RoleId, RunnerId, Workflow};
-use stdx::Context;
 use stdx::time::{Clock as _, Machine};
 
-use super::{Deleted, Launches, Which, assets, provider_role};
+use super::{Inventory, LiveReceipts, Which, assets, provider_role};
 use crate::execution::cleanup::Receipts;
-use crate::record::claim::{Claim, Disk, Journal, Ownership};
+use crate::record::claim::{Claim, Disk, Journal};
 use crate::{Host, Stopped, interruption, log, record};
 
 #[path = "create.rs"]
@@ -114,17 +113,8 @@ pub(crate) struct Sandboxes<'p, H: Host> {
     record: &'p Path,
     pub(crate) host: &'p H,
     pub(crate) logged: Vec<log::Entry>,
-    pending: Vec<Claim>,
-    launches: Launches,
+    inventory: Inventory,
     journal: Journal<Disk<'p, H>>,
-    created: Vec<Made<'p>>,
-}
-
-struct Made<'p> {
-    on: &'p Name,
-    id: SandboxId,
-    which: Which,
-    deleted: bool,
 }
 
 struct Hosting<'p> {
@@ -205,9 +195,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             record,
             host,
             logged: Vec::new(),
-            pending: Vec::new(),
-            launches: Launches::default(),
-            created: Vec::new(),
+            inventory: Inventory::default(),
             journal: Disk::open(host, record, ownership::Writer::new(run.as_str()))?,
         })
     }
@@ -238,13 +226,13 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         &self.placed.placement(which.role()).provider
     }
 
-    fn remember(&mut self, which: Which, id: &SandboxId) {
-        self.created.push(Made {
-            on: self.on(which),
-            which,
-            id: id.clone(),
-            deleted: false,
-        });
+    fn receipts(&mut self) -> LiveReceipts<'_, Disk<'p, H>> {
+        LiveReceipts {
+            inventory: &mut self.inventory,
+            journal: &mut self.journal,
+            placed: self.placed,
+            logged: &mut self.logged,
+        }
     }
 
     pub(crate) fn after_delete(
@@ -253,43 +241,26 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         id: &SandboxId,
         deleted: Result<(), Undeleted>,
     ) -> Result<(), String> {
-        let recorded = self.record(self.on(which), std::slice::from_ref(id), &deleted);
-        crate::failed_also(deleted.context("deleting the sandbox failed"), recorded)
+        self.receipts().after_delete(which, id, deleted)
     }
 
     pub(crate) fn issue(&mut self, which: Which) -> Result<(), String> {
-        self.launches
+        self.inventory
             .issue(which, self.placed, |launch| self.journal.issue(launch))
     }
 
     pub(crate) fn cleanup(&self, slot: u64) -> Result<crate::execution::cleanup::Cleanup, String> {
-        let remaining: Vec<_> = self
-            .created
-            .iter()
-            .filter(|made| !made.deleted)
-            .map(|made| {
-                self.pending
-                    .iter()
-                    .find(|claim| claim.provider == *made.on && claim.id == made.id)
-                    .cloned()
-                    .unwrap_or_else(|| Claim::known(made.on, &made.id))
-            })
-            .map(Ownership::Assigned)
-            .chain(self.launches.outstanding())
-            .collect();
-        crate::execution::cleanup::Cleanup::new(slot, self.placed, remaining)
+        crate::execution::cleanup::Cleanup::new(
+            slot,
+            self.placed,
+            self.inventory.outstanding().collect(),
+        )
     }
 }
 
 impl<H: Host> Receipts for Sandboxes<'_, H> {
     fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        self.journal.persist(claim)?;
-        if let Some(which) = self.launches.located(claim) {
-            self.remember(which, &claim.id);
-        }
-        self.pending
-            .retain(|pending| pending.provider != claim.provider || pending.id != claim.id);
-        Ok(())
+        self.receipts().persist(claim)
     }
 
     fn record(
@@ -298,32 +269,6 @@ impl<H: Host> Receipts for Sandboxes<'_, H> {
         ids: &[SandboxId],
         deleted: &Result<(), Undeleted>,
     ) -> Result<(), String> {
-        let workflow = self.workflow();
-        let mut result = Ok(());
-        for id in ids {
-            let made = self
-                .created
-                .iter_mut()
-                .find(|made| made.on == name && &made.id == id);
-            let removed = deleted
-                .as_ref()
-                .err()
-                .and_then(|failure| failure.why(id))
-                .is_none();
-            if removed {
-                self.logged.push(log::Entry::Deleted(Deleted {
-                    sandbox: made.as_ref().map(|item| item.which.name()),
-                    provider: name.clone(),
-                    id: id.clone(),
-                }));
-            }
-            if let Some(made) = made {
-                made.deleted = removed;
-                let slot = made.which.record_dir(workflow);
-                result =
-                    crate::failed_also(result, self.journal.known(&slot, name, id, Some(removed)));
-            }
-        }
-        result
+        self.receipts().record(name, ids, deleted)
     }
 }

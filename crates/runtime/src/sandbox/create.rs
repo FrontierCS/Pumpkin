@@ -9,7 +9,7 @@ use stdx::Context as _;
 use super::{Published, Sandboxes, Which, provider_role};
 use crate::record::claim::Claim;
 use crate::sandbox::{self, Creation, Plans};
-use crate::{Host, Stopped, interruption, log};
+use crate::{Host, Stopped, interruption};
 
 impl<'p> Published<'p> {
     pub(crate) fn plans(
@@ -70,7 +70,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         claim: &mut Option<Claim>,
         step: Checkpoint<'_>,
     ) -> Result<(), String> {
-        self.launches
+        self.inventory
             .checkpoint(which, self.placed, claim, step, |slot, next, previous| {
                 self.journal.checkpoint(slot, next, previous)
             })
@@ -84,27 +84,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         claim: Option<Claim>,
         result: Result<(Created, T), String>,
     ) -> Result<Creation<T>, String> {
-        let on = self.on(which);
-        let workflow = self.workflow();
-        let report = |phases| {
-            self.logged.push(log::Entry::Created {
-                sandbox: which.name(),
-                began,
-                phases,
-                at,
-            });
-        };
-        let result = sandbox::created(claim.as_ref(), result, report, |id| {
-            let slot = which.record_dir(workflow);
-            self.journal.known(&slot, on, id, None)
-        });
-        if let Some(claim) = claim {
-            self.launches.assigned(which);
-            self.remember(which, &claim.id);
-            if !matches!(&result, Ok(Creation::Assigned { .. })) {
-                self.pending.push(claim);
-            }
-        }
-        result
+        self.receipts().created(which, began, at, claim, result)
     }
 }

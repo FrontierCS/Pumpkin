@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use decision::{JobId, LeaseId};
 use placement::{ByProvider, Placed};
 use provider::{
-    Create, Created, ImageRef, Phase, Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
+    Create, Created, ImageRef, Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
     operation,
 };
 use schema::ir::{Command, Image, Name};
@@ -17,13 +17,13 @@ use schema::workflow::{AgentId, ByRole, RoleId, RunnerId, TargetId, Workflow};
 use serde::{Deserialize, Deserializer, de};
 use stdx::Context as _;
 
-use crate::record::claim::{Claim, Launch as Intent, Ownership};
-
 pub(crate) mod assets;
+mod inventory;
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod live;
 pub(crate) mod sweep;
 pub(crate) mod tunnel;
+pub(crate) use inventory::{Creation, Inventory, LiveReceipts};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use live::*;
 
@@ -49,70 +49,6 @@ impl<'p> Plan<'p> {
             Self::Local(plan) => plan.as_ref(),
             Self::Remote(plan) => plan.as_ref(),
         }
-    }
-}
-
-// A live driver knows about proven non-dispatch even if syncing a removal
-// fails. A new driver must instead reconstruct ownership from the record.
-#[derive(Default)]
-pub(crate) struct Launches(BTreeMap<Name, (Which, Intent)>);
-
-impl Launches {
-    pub(crate) fn issue(
-        &mut self,
-        which: Which,
-        placed: &Placed,
-        write: impl FnOnce(&Intent) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let name = which.name();
-        let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry(name.clone()) else {
-            return Err(format!("a launch of {name} is already in progress"));
-        };
-        let launch = Intent {
-            name,
-            provider: placed.placement(which.role()).provider.clone(),
-            slot: which.record_dir(placed.workflow()),
-        };
-        write(&launch)?;
-        entry.insert((which, launch));
-        Ok(())
-    }
-
-    pub(crate) fn checkpoint(
-        &mut self,
-        which: Which,
-        placed: &Placed,
-        claim: &mut Option<Claim>,
-        at: provider::Checkpoint<'_>,
-        write: impl FnOnce(&str, Option<&Claim>, Option<&Claim>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let provider = &placed.placement(which.role()).provider;
-        let slot = which.record_dir(placed.workflow());
-        Claim::checkpoint(claim, provider, &slot, at, |next, previous| {
-            if next.is_none() {
-                self.0.remove(&which.name());
-            }
-            write(&slot, next, previous)
-        })
-    }
-
-    pub(crate) fn assigned(&mut self, which: Which) {
-        self.0.remove(&which.name());
-    }
-
-    pub(crate) fn located(&mut self, claim: &Claim) -> Option<Which> {
-        self.0
-            .extract_if(.., |_, (_, launch)| {
-                Some(launch.slot.as_str()) == claim.slot()
-            })
-            .next()
-            .map(|(_, (which, _))| which)
-    }
-
-    pub(crate) fn outstanding(&self) -> impl Iterator<Item = Ownership> {
-        self.0
-            .values()
-            .map(|(_, launch)| Ownership::Launch(launch.clone()))
     }
 }
 
@@ -144,51 +80,6 @@ pub(crate) fn images(
         };
         Ok(reference.clone())
     })
-}
-
-pub(crate) enum Creation<T> {
-    Failed(String),
-    Assigned {
-        id: SandboxId,
-        connection: Result<T, String>,
-    },
-}
-
-pub(crate) fn created<T>(
-    claim: Option<&Claim>,
-    result: Result<(Created, T), String>,
-    report: impl FnOnce(Vec<Phase>),
-    record: impl FnOnce(&SandboxId) -> Result<(), String>,
-) -> Result<Creation<T>, String> {
-    match result {
-        Ok((Created { id, phases }, connection)) => {
-            let Some(claim) = claim.filter(|claim| claim.id == id) else {
-                return Err("provider returned an unclaimed sandbox".into());
-            };
-            report(phases);
-            if !claim.confirmed() {
-                record(&id)?;
-            }
-            Ok(Creation::Assigned {
-                id,
-                connection: Ok(connection),
-            })
-        }
-        Err(reason) => {
-            if claim.is_some_and(Claim::allocated) {
-                report(Vec::new());
-            }
-            let Some(claim) = claim.filter(|claim| claim.confirmed()) else {
-                return Ok(Creation::Failed(reason));
-            };
-            // Retry a failed ID write before removing the provider's last link to it.
-            record(&claim.id).map_err(|why| format!("{reason}; {why}"))?;
-            Ok(Creation::Assigned {
-                id: claim.id.clone(),
-                connection: Err(reason),
-            })
-        }
-    }
 }
 
 /// The most entries, files and directories, that the host collects from a sandbox in one tree.

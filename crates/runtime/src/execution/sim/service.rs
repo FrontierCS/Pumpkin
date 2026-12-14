@@ -14,7 +14,7 @@ use super::{
 use crate::execution::cleanup::{Cleanup, Reply};
 use crate::execution::provision::{Admission, Job, ResultOf, Start};
 use crate::record::claim::Ownership;
-use crate::sandbox::{self, Creation, Deleted};
+use crate::sandbox::{self, Creation, LiveReceipts};
 
 impl World<'_> {
     pub(super) fn crash(&mut self, why: &str) -> Stopped {
@@ -30,7 +30,6 @@ impl World<'_> {
         self.logged.clear();
         self.cleanup = None;
         self.live.clear();
-        self.unwritten.clear();
         self.storage.launches.take();
         self.storage.disk.borrow_mut().restart()?;
         for (id, peer) in std::mem::take(&mut self.peers) {
@@ -108,12 +107,22 @@ impl World<'_> {
         let disk = self.storage.disk.borrow();
         if disk.poisoned() {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
-            assert!(!self.unwritten.is_empty());
             let remaining = disk.claims()?;
             assert!(
-                remaining
-                    .iter()
-                    .any(|claim| matches!(claim, Ownership::Launch(_)))
+                self.storage.launches.borrow().outstanding().any(|item| {
+                    let Ownership::Assigned(claim) = item else {
+                        return false;
+                    };
+                    claim.allocated()
+                        && self
+                            .resources
+                            .contains_key(&(claim.provider.clone(), claim.id.as_str().to_owned()))
+                        && remaining.iter().any(|item| {
+                            matches!(item, Ownership::Launch(launch)
+                                if Some(launch.slot.as_str()) == claim.pending_slot())
+                        })
+                }),
+                "the unwritten sandbox must remain live with a durable launch intent"
             );
             self.storage.crashed.set(true);
         }
@@ -145,25 +154,11 @@ impl World<'_> {
         if !self.provision.active.is_empty() || self.cleanup.is_some() {
             return Err("work cleanup began with outstanding provider operations".into());
         }
-        let mut known = self.storage.disk.borrow().claims()?;
-        if !self.storage.crashed.get() {
-            for item in &mut known {
-                if let Ownership::Assigned(claim) = item
-                    && claim.confirmed()
-                {
-                    *claim = Claim::known(&claim.provider, &claim.id);
-                }
-            }
-            self.unwritten.retain(|pending| {
-                !known.iter().any(|item| {
-                    matches!(item, Ownership::Assigned(claim)
-                    if claim.provider == pending.provider && claim.id == pending.id)
-                })
-            });
-            known.retain(|item| matches!(item, Ownership::Assigned(_)));
-            known.extend(self.storage.launches.borrow().outstanding());
-            known.extend(self.unwritten.iter().cloned().map(Ownership::Assigned));
-        }
+        let known = if self.restarted() {
+            self.storage.disk.borrow().claims()?
+        } else {
+            self.storage.launches.borrow().outstanding().collect()
+        };
         let cleanup = Cleanup::new(id, self.placed, known)?;
         Ok(self.advance_cleanup(cleanup))
     }
@@ -171,9 +166,18 @@ impl World<'_> {
     fn advance_cleanup(&mut self, mut cleanup: Cleanup) -> Option<Result<(), String>> {
         let id = cleanup.slot;
         let now = self.now();
-        let done = cleanup.advance(&mut self.storage, |_, role, request| {
-            self.provision.cleanup(id, role, &self.run, now, request)
-        });
+        let done = if self.restarted() {
+            cleanup.advance(&mut self.storage, |_, role, request| {
+                self.provision.cleanup(id, role, &self.run, now, request)
+            })
+        } else {
+            self.storage
+                .receipts(self.placed, &mut self.logged, |receipts| {
+                    cleanup.advance(receipts, |_, role, request| {
+                        self.provision.cleanup(id, role, &self.run, now, request)
+                    })
+                })
+        };
         if done.is_none() {
             self.cleanup = Some(cleanup);
         }
@@ -188,8 +192,6 @@ impl World<'_> {
         else {
             return Ok(());
         };
-        self.unwritten
-            .retain(|claim| claim.provider != *on || claim.id != *key);
         self.deleted.push(id);
         self.storage.observe(Observation::Deleted(id));
         if self.storage.crashed.get() {
@@ -202,11 +204,6 @@ impl World<'_> {
                 self.snapshots.insert(member, peer.contents());
             }
         }
-        self.logged.push(Entry::Deleted(Deleted {
-            sandbox: Some(which.name()),
-            provider: on.clone(),
-            id: live.sandbox,
-        }));
         Ok(())
     }
 
@@ -251,41 +248,30 @@ impl World<'_> {
     fn created(
         &mut self,
         id: u64,
-        start: &Start,
+        start: Start,
         result: Result<Created, String>,
         cancelled: bool,
     ) -> Result<Option<Ready>, String> {
         let which = start.which;
         let on = &self.placed.placement(which.role()).provider;
-        let dir = which.record_dir(self.placed.workflow());
         let at = self.now();
-        if start.claim.is_some() {
-            self.storage.launches.borrow_mut().assigned(which);
-        }
-        let made = sandbox::created(
-            start.claim.as_ref(),
-            result.map(|created| (created, ())),
-            |phases| {
-                self.logged.push(Entry::Created {
-                    sandbox: which.name(),
-                    began: start.began,
-                    phases,
+        let allocated = start.claim.as_ref().is_some_and(Claim::allocated);
+        let made = self
+            .storage
+            .receipts(self.placed, &mut self.logged, |receipts| {
+                receipts.created(
+                    which,
+                    start.began,
                     at,
-                });
-            },
-            |id| {
-                self.storage
-                    .disk
-                    .borrow_mut()
-                    .journal
-                    .known(&dir, on, id, None)
-            },
-        );
+                    start.claim,
+                    result.map(|created| (created, ())),
+                )
+            });
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
             Creation::Failed(why) => return Ok(Some(Ready::StartFailed(id, why))),
         };
-        if !start.claim.as_ref().is_some_and(Claim::allocated) {
+        if !allocated {
             let key = (on.clone(), sandbox.as_str().to_owned());
             if self.resources.insert(key, id).is_some() {
                 return Err("the provider returned a duplicate sandbox id".into());
@@ -446,9 +432,6 @@ impl World<'_> {
                                 sandbox: allocated.id.clone(),
                             },
                         );
-                        if written.is_err() {
-                            self.unwritten.push(allocated.clone());
-                        }
                     } else if matches!(
                         self.provision.plans[&which.role()],
                         sandbox::Plan::Remote(_)
@@ -508,7 +491,7 @@ impl World<'_> {
             ResultOf::Create(result) => {
                 let cancelled = job.cancelled;
                 let start = job.into_start().ok_or("missing launch state")?;
-                return self.created(id, &start, result, cancelled);
+                return self.created(id, start, result, cancelled);
             }
             ResultOf::Delete(which, key, result) => {
                 let live = self
@@ -518,17 +501,18 @@ impl World<'_> {
                 if live.sandbox != key || live.which.role() != which.role() {
                     return Err("unexpected sandbox deletion receipt".into());
                 }
-                let dir = which.record_dir(self.placed.workflow());
-                let name = &self.placed.placement(which.role()).provider;
-                self.storage.disk.borrow_mut().journal.known(
-                    &dir,
-                    name,
-                    &key,
-                    Some(result.is_ok()),
-                )?;
                 if result.is_ok() {
-                    self.deleted(name, &key)?;
+                    self.deleted(&self.placed.placement(which.role()).provider, &key)?;
                 }
+                let deleted = match result {
+                    Ok(()) => Ok(()),
+                    Err(why) => provider::Undeleted::of(vec![(key.clone(), why)]),
+                };
+                let result = self
+                    .storage
+                    .receipts(self.placed, &mut self.logged, |receipts| {
+                        receipts.after_delete(which, &key, deleted)
+                    });
                 self.provision.removed(id, result)?
             }
         }))
@@ -536,6 +520,20 @@ impl World<'_> {
 }
 
 impl Memory {
+    fn receipts<T>(
+        &self,
+        placed: &placement::Placed,
+        logged: &mut Vec<Entry>,
+        write: impl FnOnce(&mut LiveReceipts<'_, super::disk::Buffer>) -> T,
+    ) -> T {
+        write(&mut LiveReceipts {
+            inventory: &mut self.launches.borrow_mut(),
+            journal: &mut self.disk.borrow_mut().journal,
+            placed,
+            logged,
+        })
+    }
+
     fn checkpoint(
         &self,
         id: u64,

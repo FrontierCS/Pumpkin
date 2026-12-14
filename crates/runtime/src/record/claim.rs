@@ -26,7 +26,6 @@ pub(crate) struct Claim {
 #[derive(Clone)]
 enum Evidence {
     Known,
-    Reopened(String),
     Pending {
         operation: Value,
         slot: String,
@@ -101,7 +100,7 @@ impl Ownership {
                     if removed.get(&provider).is_some_and(|ids| ids.contains(&id)) {
                         continue;
                     }
-                    (provider, id, Evidence::Reopened(slot))
+                    (provider, id, Evidence::Known)
                 }
             };
             claims.push(Self::Assigned(Claim {
@@ -193,26 +192,17 @@ impl Claim {
 
     pub(crate) fn operation(&self) -> Option<&Value> {
         match &self.evidence {
-            Evidence::Known | Evidence::Reopened(_) => None,
+            Evidence::Known => None,
             Evidence::Pending { operation, .. } => Some(operation),
             Evidence::Allocated { operation, .. } => operation.as_ref(),
         }
     }
 
-    pub(crate) fn slot(&self) -> Option<&str> {
+    pub(crate) fn pending_slot(&self) -> Option<&str> {
         match &self.evidence {
-            Evidence::Pending { slot, .. }
-            | Evidence::Allocated { slot, .. }
-            | Evidence::Reopened(slot) => Some(slot),
+            Evidence::Pending { slot, .. } | Evidence::Allocated { slot, .. } => Some(slot),
             Evidence::Known => None,
         }
-    }
-
-    pub(crate) fn needs_receipt(&self) -> bool {
-        matches!(
-            self.evidence,
-            Evidence::Allocated { .. } | Evidence::Pending { .. }
-        )
     }
 }
 
@@ -279,14 +269,10 @@ impl<S: Storage> Journal<S> {
     }
 
     pub(crate) fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        match &claim.evidence {
-            Evidence::Known | Evidence::Reopened(_) => {
-                unreachable!("only a new claim needs a receipt")
-            }
-            Evidence::Pending { slot, .. } | Evidence::Allocated { slot, .. } => {
-                self.known(slot, &claim.provider, &claim.id, None)
-            }
-        }
+        let Some(slot) = claim.pending_slot() else {
+            unreachable!("only a new claim needs a receipt")
+        };
+        self.known(slot, &claim.provider, &claim.id, None)
     }
 
     pub(crate) fn known(

@@ -176,7 +176,6 @@ pub(super) struct World<'w> {
     cleanup: Option<super::cleanup::Cleanup>,
     reap: Option<ReapCrash>,
     provision: Provision<'w>,
-    unwritten: Vec<Claim>,
     run: RunTag,
     live: BTreeMap<u64, Live>,
     arrivals: BTreeMap<u64, Duration>,
@@ -251,7 +250,6 @@ impl<'w> World<'w> {
             cleanup: None,
             reap: None,
             provision: Provision::new(BTreeMap::new(), placed),
-            unwritten: Vec::new(),
             run,
             live: BTreeMap::new(),
             arrivals: BTreeMap::new(),
@@ -800,7 +798,7 @@ impl Io for World<'_> {
 #[derive(Default)]
 struct Memory {
     disk: RefCell<disk::Disk>,
-    launches: RefCell<crate::sandbox::Launches>,
+    launches: RefCell<crate::sandbox::Inventory>,
     dispatched: Cell<usize>,
     crashed: Cell<bool>,
     interrupted: Cell<bool>,
