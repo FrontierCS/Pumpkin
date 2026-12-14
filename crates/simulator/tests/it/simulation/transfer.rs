@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use decision::Event;
+use runtime::{Observation, Simulation, SimulationFault, Stopped};
 use schema::ir::Name;
 use schema::sandbox::op::TransferEnd;
 use serde_json::{Value, json};
 
-use super::{AGENT_OUTPUT, Setup, assert_clean, drive, provider};
+use super::{AGENT_OUTPUT, Setup, assert_clean, provider};
 
 pub(super) const BODY: &str = r#"
 def copy(runner: Runner):
@@ -31,9 +32,7 @@ pub(super) fn runner(roles: &mut Vec<Value>) {
 
 #[test]
 fn the_judge_copies_its_output_through_a_runner() {
-    let model = provider();
-    let report = drive(7, Setup::Transfer, &model, super::agent_calls()).unwrap();
-    assert_clean(&model.daemon.inventory());
+    let report = transfer(&provider(), None).unwrap();
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),
         [(Name::from_static("copy"), json!(AGENT_OUTPUT))]
@@ -62,17 +61,16 @@ fn the_judge_copies_its_output_through_a_runner() {
     );
 }
 
-fn lost_start(skip: u64) -> Result<runtime::Simulation, runtime::Stopped> {
-    use containerd::simulation::{Fault, Rpc};
-    let model = provider();
-    model.daemon.fault.set(Some(Fault::After(Rpc::StartTask)));
-    model.daemon.skip.set(skip);
+fn transfer(
+    model: &containerd_provider::Simulated,
+    fault: Option<SimulationFault>,
+) -> Result<Simulation, Stopped> {
     let report = super::fixture(Setup::Transfer, 1, |placed, bodies| {
         runtime::simulate(
             placed,
             bodies,
-            &model,
-            super::schedule(7, None),
+            model,
+            super::schedule(7, fault),
             super::agent_calls(),
             runtime::SimulationScript::Direct,
         )
@@ -83,9 +81,39 @@ fn lost_start(skip: u64) -> Result<runtime::Simulation, runtime::Stopped> {
 }
 
 #[test]
+fn interrupting_a_runner_launch_preserves_the_signal_through_cleanup() {
+    let baseline = transfer(&provider(), None).unwrap();
+    let at = baseline
+        .trace
+        .iter()
+        .filter_map(|(at, event)| matches!(event, Observation::Checkpoint(2)).then_some(*at))
+        .nth(2)
+        .unwrap();
+    let report = transfer(&provider(), Some(SimulationFault::InterruptAfter(at))).unwrap();
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::CancelCreate(2))
+    );
+    assert_eq!(
+        report.outcome.unwrap_err(),
+        Stopped::Interrupted(runtime::Signal::Term)
+    );
+}
+
+#[test]
 fn a_lost_start_reply_preserves_a_final_failure_but_never_frees_a_runner() {
+    use containerd::simulation::{Fault, Rpc};
+
     // The agent starts first, followed by the final target, then the runner.
-    let judge = lost_start(1).unwrap();
+    let lost_start = |skip| {
+        let model = provider();
+        model.daemon.fault.set(Some(Fault::After(Rpc::StartTask)));
+        model.daemon.skip.set(skip);
+        transfer(&model, None).unwrap()
+    };
+    let judge = lost_start(1);
     let outcome = judge.outcome.unwrap();
     assert!(outcome.result.is_err());
     assert!(outcome.agents[0].output.as_ref().unwrap().finalized);
@@ -96,7 +124,7 @@ fn a_lost_start_reply_preserves_a_final_failure_but_never_frees_a_runner() {
             .any(|(_, event, _)| matches!(event, Event::CallTornDown { .. }))
     );
 
-    let report = lost_start(2).unwrap();
+    let report = lost_start(2);
     assert!(
         !report.events.iter().any(|(_, event, _)| matches!(
             event,
