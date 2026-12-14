@@ -179,9 +179,7 @@ impl<'w> Routing<'w> {
             .ok_or("missing refused model exchange")?
             .client;
         let name = &self.tables[&client.role].names[index].0;
-        let locked = client
-            .owner
-            .is_some_and(|agent| core.submission_locked(agent));
+        let locked = client.owner.is_some_and(|agent| core.output_locked(agent));
         self.failures
             .refuse(client.caller, client.owner, index, name, locked);
         Ok(())
@@ -210,7 +208,7 @@ impl<'w> Routing<'w> {
             if let Some(budget) = self.budgets.get_mut(&role) {
                 budget.add(*api, &answer);
             }
-            let locked = owner.is_some_and(|agent| core.submission_locked(agent));
+            let locked = owner.is_some_and(|agent| core.output_locked(agent));
             // A cut can be the first time we parse an already received refusal.
             if matches!(
                 answer,

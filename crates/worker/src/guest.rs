@@ -182,9 +182,9 @@ fn run(size: usize) -> Output {
             };
             (Host::Job(&mut sandbox), arguments.as_ref())
         }
-        Context::Final { submissions } => {
+        Context::Final { outputs } => {
             sandbox = Sandbox { caller: None };
-            (Host::Final(&mut sandbox, submissions), &empty)
+            (Host::Final(&mut sandbox, outputs), &empty)
         }
     };
     lang::call(

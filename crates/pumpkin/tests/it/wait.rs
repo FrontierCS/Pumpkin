@@ -10,8 +10,8 @@ use schema::sandbox::RESULT_MAX_DEPTH;
 use serde_json::{Value, json};
 
 use super::{
-    Prices, Scratch, Step, agent_answer, answered_log, asked, check, cut, invocation, lease_places,
-    lease_task, lock_driver, logged, payload, ran, report, returned, started_work, submission,
+    Prices, Scratch, Step, agent_answer, agent_output, answered_log, asked, check, cut, invocation,
+    lease_places, lease_task, lock_driver, logged, payload, ran, report, returned, started_work,
     whole_log, write_record, write_run,
 };
 
@@ -25,7 +25,7 @@ fn waits() {
     let finished = |result: Value, status: Value| {
         let work_end = json!({ "kind": "agent_exited", "status": status });
         let verdict = json!({ "kind": "returned", "result": result });
-        super::finished(&verdict, &work_end, &submission())
+        super::finished(&verdict, &work_end, &agent_output())
     };
     let ended = |id, outcome| write_record(&scratch, id, true, Some(outcome));
     ended(
@@ -107,7 +107,7 @@ fn waits() {
             exit status: Some(0)
             pumpkin: run 20261107-120000-1b8a6389 finished with a result (score=7.5 status="passed"); its record is <scratch>/runs/20261107-120000-1b8a6389
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
-            printed outcome.json: {"agents":[{"role":"solver","submission":{"finalized":true,"payload":{"digest":"sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674","size":3}},"work_end":{"kind":"agent_exited","status":{"code":1}}}],"state":"finished","verdict":{"kind":"returned","result":{"values":[{"name":"score","value":7.5},{"name":"status","value":"passed"}]}}}
+            printed outcome.json: {"agents":[{"output":{"finalized":true,"payload":{"digest":"sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674","size":3}},"role":"solver","work_end":{"kind":"agent_exited","status":{"code":1}}}],"state":"finished","verdict":{"kind":"returned","result":{"values":[{"name":"score","value":7.5},{"name":"status","value":"passed"}]}}}
             $ pumpkin wait 20261107-1201 --runs runs
             exit status: Some(0)
             pumpkin: run 20261107-120100-2c9b0001 finished with a result; its record is <scratch>/runs/20261107-120100-2c9b0001
@@ -222,7 +222,7 @@ fn hello_verdict_matches_the_documented_summary() {
     let verdict =
         serde_json::from_str(&verdict).unwrap_or_else(|error| panic!("{error}: {UPDATE}"));
     let work_end = json!({ "kind": "agent_exited", "status": { "code": 0 } });
-    let outcome = super::finished(&verdict, &work_end, &submission());
+    let outcome = super::finished(&verdict, &work_end, &agent_output());
     write_record(&scratch, id, true, Some(outcome));
 
     let output = scratch
@@ -979,7 +979,7 @@ fn final_call_logs() {
         super::finished(
             &json!({"kind":"no_result","failure":failure}),
             &json!({"kind":"agent_exited","status":{"code":0}}),
-            &submission(),
+            &agent_output(),
         )
     };
     let error = |reason: &str| json!({ "kind": "error", "reason": reason });
@@ -1068,7 +1068,7 @@ fn escapes_what_a_sandbox_said() {
     let no_result = super::finished(
         &json!({ "kind": "no_result", "failure": { "kind": "error", "reason": reason } }),
         &json!({ "kind": "agent_exited", "status": { "code": 0 } }),
-        &submission(),
+        &agent_output(),
     );
     let unsubmitted = "20261108-120000-0000000a";
     write_record(&scratch, unsubmitted, true, Some(no_result));

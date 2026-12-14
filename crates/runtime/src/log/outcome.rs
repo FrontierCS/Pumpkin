@@ -1,8 +1,8 @@
 //! What `outcome.json` says of how a run ended, in the one form that the run writes and a reader
 //! reads back.
 
-use decision::{CallResult, Outcome, PayloadRef};
-use schema::ir::{Name, Sha256Digest};
+use decision::{AgentOutput, CallResult, Outcome};
+use schema::ir::Name;
 use schema::sandbox::ExitStatus;
 use schema::workflow::Workflow;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ pub(crate) enum Ended {
     Interrupted { signal: Signal },
 }
 
-/// The recorded ending and optional submission of every agent, plus the final body's result.
+/// The recorded ending and optional output of every agent, plus the final body's result.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Finished {
     agents: Vec<AgentEnding>,
@@ -30,7 +30,7 @@ pub(crate) struct Finished {
 struct AgentEnding {
     role: Name,
     work_end: WorkEnd,
-    submission: Option<Submission>,
+    output: Option<AgentOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     route_failure: Option<String>,
 }
@@ -49,18 +49,6 @@ pub(crate) enum WorkEnd {
 pub(crate) enum Verdict {
     Returned { result: Returned },
     NoResult { failure: Failure },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Submission {
-    payload: Payload,
-    finalized: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Payload {
-    size: u64,
-    digest: Sha256Digest,
 }
 
 /// What the final call returned: each name with its value, in the body's order.
@@ -104,7 +92,7 @@ impl Finished {
             .map(|agent| AgentEnding {
                 role: workflow.sandbox(agent.agent.role()).name.clone(),
                 work_end: (&agent.work_end).into(),
-                submission: agent.submission.as_ref().map(Into::into),
+                output: agent.output.clone(),
                 route_failure: agent.route_failure.clone(),
             })
             .collect();
@@ -140,20 +128,6 @@ impl From<&decision::Failure> for Failure {
             decision::Failure::Error(reason) => Self::Error {
                 reason: reason.clone(),
             },
-        }
-    }
-}
-
-impl From<&decision::Submission> for Submission {
-    fn from(submission: &decision::Submission) -> Self {
-        let decision::Submission { payload, finalized } = submission;
-        let PayloadRef { size, digest } = payload;
-        Self {
-            payload: Payload {
-                size: *size,
-                digest: digest.clone(),
-            },
-            finalized: *finalized,
         }
     }
 }

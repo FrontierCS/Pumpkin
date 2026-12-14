@@ -8,7 +8,7 @@ use sandboxd::control::{self, Control};
 use sandboxd::driver::Endpoint;
 use schema::frame;
 use schema::ir::Name;
-use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, OutputReply, Receipt};
 use schema::sandbox::{ExitStatus, FromSandbox};
 
 use super::{Guest, Observation, Plan, Script, SimulationFault, Socket, model};
@@ -22,7 +22,7 @@ pub(super) enum Caller {
 pub(super) enum Kind {
     Job,
     Wait(u64),
-    Submission,
+    Output,
     Inspector,
 }
 
@@ -70,7 +70,7 @@ enum Phase {
     Concurrent { remaining: u8 },
 }
 
-pub(super) fn submission(script: &Script, finalize: bool) -> OpCall {
+pub(super) fn output(script: &Script, finalize: bool) -> OpCall {
     OpCall::Call {
         grant: script.grant.clone(),
         arguments: BTreeMap::from([(Name::from_static("finalize"), finalize.to_string())]),
@@ -79,8 +79,8 @@ pub(super) fn submission(script: &Script, finalize: bool) -> OpCall {
 
 impl Guest {
     fn control(&mut self, control: &Control, kind: Kind) -> io::Result<()> {
-        let file = if matches!(kind, Kind::Submission | Kind::Job) && !self.payload.is_empty() {
-            b"/workspace/submission".as_slice()
+        let file = if matches!(kind, Kind::Output | Kind::Job) && !self.payload.is_empty() {
+            b"/workspace/output".as_slice()
         } else {
             &[]
         };
@@ -269,7 +269,7 @@ impl Guest {
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
         agent.phase = Phase::Submitting;
-        self.control(&Control::Op(submission(script, true)), Kind::Submission)
+        self.control(&Control::Op(output(script, true)), Kind::Output)
     }
 
     fn next(&mut self, pid: i32, index: usize, script: &Script) -> io::Result<()> {
@@ -293,8 +293,8 @@ impl Guest {
             pid,
             phase: Phase::Submitting,
         });
-        let call = submission(script, !matches!(script.plan, Plan::Model(_)));
-        self.control(&Control::Op(call), Kind::Submission)
+        let call = output(script, !matches!(script.plan, Plan::Model(_)));
+        self.control(&Control::Op(call), Kind::Output)
     }
 
     fn receipt(&mut self, reply: &OpReply, script: &Script) -> io::Result<()> {
@@ -330,10 +330,7 @@ impl Guest {
                     JobState::Errored { .. } => self.exit(pid, ExitStatus::Code(2)),
                 }
             }
-            (
-                Phase::Submitting,
-                OpReply::Call(CallReply::Submission(SubmissionReply { returned, .. })),
-            ) => {
+            (Phase::Submitting, OpReply::Call(CallReply::Output(OutputReply { returned, .. }))) => {
                 if *returned == Receipt::Stored
                     && let Plan::Model(model) = &script.plan
                 {

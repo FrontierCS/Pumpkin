@@ -23,13 +23,13 @@ def vector(record, payload):
     try:
         answer = json.loads(data)
     except (UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError("malformed submission: expected a JSON vector") from error
+        raise ValueError("expected a JSON vector") from error
     if not (
         isinstance(answer, list)
         and len(answer) == len(CORES)
         and all(type(value) is int for value in answer)
     ):
-        raise ValueError(f"malformed submission: expected {len(CORES)} JSON integers")
+        raise ValueError(f"expected a vector of {len(CORES)} JSON integers")
     return answer
 
 
@@ -91,10 +91,10 @@ def verify(record):
     verdict = outcome["verdict"]
     if verdict["kind"] != "returned":
         raise ValueError(f"judge has no result ({verdict['kind']})")
-    submission = agent["submission"]
-    if submission is None or not submission["finalized"]:
-        raise ValueError("agent did not finalize its submission")
-    answer = vector(record, submission["payload"])
+    output = agent["output"]
+    if output is None or not output["finalized"]:
+        raise ValueError("agent did not finalize its output")
+    answer = vector(record, output["payload"])
     score = int(answer == CORES)
     if verdict["result"]["values"] != [{"name": "score", "value": score}]:
         raise ValueError(

@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Name, Submission};
+use super::{Name, OutputMode};
 
 /// A type that an argument given as text is read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +78,8 @@ fn unknown(function: &Name, name: &Name) -> String {
     )
 }
 
-impl Submission {
-    /// Only `submit` lets the caller choose whether to lock the submission.
+impl OutputMode {
+    /// Only `submit` lets the caller choose whether to lock the output.
     pub fn locks(self, grant: &Name, given: &BTreeMap<Name, String>) -> Result<bool, String> {
         const FINALIZE: Name = Name::from_static("finalize");
         if let Some(name) = given

@@ -31,17 +31,17 @@ def _put_selection(target, role, payload):
     target.put(path, payload)
     return path
 
-def final(target: Target, submissions):
+def final(target: Target, outputs):
     """Evaluates each role's chosen archive and takes the best individual score.
 
     Args:
       target: the fresh final verifier.
-      submissions: each agent role's selected payload, or None.
+      outputs: each agent role's selected payload, or None.
 
     Returns:
       Each role's outcome and the best verified score.
     """
-    paths = {role: _put_selection(target, role, payload) for role, payload in submissions.items()}
+    paths = {role: _put_selection(target, role, payload) for role, payload in outputs.items()}
     reply = "/pumpkin/out/result.json"
     target.run(["python3", "/opt/team/judge.py", "eval", json.encode(paths), reply])
     return json.decode(target.get(reply))

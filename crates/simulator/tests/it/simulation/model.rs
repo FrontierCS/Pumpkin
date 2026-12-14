@@ -8,7 +8,7 @@ use schema::frame;
 use schema::ir::{Name, Sha256Digest};
 use serde_json::{Value, json};
 
-use super::{SUBMISSION, Setup, assert_clean, fixture, provider};
+use super::{AGENT_OUTPUT, Setup, assert_clean, fixture, provider};
 
 #[path = "../../../src/incident.rs"]
 mod incident;
@@ -30,7 +30,7 @@ fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
             bodies,
             &provider,
             super::schedule(7, fault),
-            vec![SUBMISSION.as_bytes().to_vec()],
+            vec![AGENT_OUTPUT.as_bytes().to_vec()],
         )
     });
     assert_clean(&provider.daemon.inventory());
@@ -44,7 +44,7 @@ fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
             .as_ref()
             .unwrap()
             .values(),
-        [(Name::from_static("agent"), json!(SUBMISSION))]
+        [(Name::from_static("agent"), json!(AGENT_OUTPUT))]
     );
     assert_eq!(report.durable, report.files[Path::new("log.jsonl")].len());
     if let Some(fault) = fault {
@@ -122,7 +122,7 @@ fn cut_before_head(fault: Option<Fault>) {
     assert!(log.contains(&json!({"kind":"cut","reason":Cut::Downstream}).to_string()));
     assert!(
         report.outcome.unwrap().agents[0]
-            .submission
+            .output
             .as_ref()
             .unwrap()
             .finalized
@@ -154,7 +154,7 @@ fn bodiless_replies_are_complete_only_after_the_gateway_end() {
         )));
         assert_eq!(
             report.outcome.unwrap().agents[0]
-                .submission
+                .output
                 .as_ref()
                 .unwrap()
                 .finalized,
@@ -209,7 +209,7 @@ fn a_paused_reader_leaves_the_other_stream_and_control_socket_runnable() {
 }
 
 #[test]
-fn a_local_write_timeout_cancels_the_agent_with_its_submission_saved() {
+fn a_local_write_timeout_cancels_the_agent_with_its_output_saved() {
     let fault = Fault::PauseModel(Duration::from_secs(40));
     let report = drive(600, 240, &[305], Some(fault));
     let times = answers(&report, &[json!({"kind":"cut","reason":Cut::Cancelled})]);
@@ -248,7 +248,7 @@ fn a_blocked_gateway_spends_no_upstream_idle_time() {
 }
 
 #[test]
-fn the_judge_keeps_the_saved_submission_after_the_stream_is_cancelled() {
+fn the_judge_keeps_the_saved_output_after_the_stream_is_cancelled() {
     for (fault, reason) in [
         (Some(Fault::ExitDuringModel), Cut::Cancelled),
         (Some(Fault::ExtraModelData), Cut::Cancelled),

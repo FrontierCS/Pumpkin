@@ -67,17 +67,17 @@ fn final_running(command: &str) -> String {
     format!(
         r#""""The final call of a task that a test writes."""
 
-def final_call(target: Target, submissions):
-    """Runs a command on the submission, and shows the score it wrote.
+def final_call(target: Target, outputs):
+    """Runs a command on the output, and shows the score it wrote.
 
     Args:
       target: the call's target.
-      submissions: each agent's submission.
+      outputs: each agent's output.
 
     Returns:
       The score.
     """
-    payload = submissions.values()[0]
+    payload = outputs.values()[0]
     if payload == None:
         return {{"score": 0}}
     target.put("/pumpkin/in/payload/raw", payload)
@@ -900,15 +900,15 @@ fn returned(score: f64) -> Value {
     finished(
         &json!({ "kind": "returned", "result": { "values": values } }),
         &json!({ "kind": "agent_exited", "status": { "code": 0 } }),
-        &submission(),
+        &agent_output(),
     )
 }
 
-fn finished(verdict: &Value, work_end: &Value, submission: &Value) -> Value {
+fn finished(verdict: &Value, work_end: &Value, output: &Value) -> Value {
     json!({
         "state": "finished",
         "verdict": verdict,
-        "agents": [{ "role": "solver", "work_end": work_end, "submission": submission }],
+        "agents": [{ "role": "solver", "work_end": work_end, "output": output }],
     })
 }
 
@@ -921,7 +921,7 @@ fn unsubmitted() -> Value {
     )
 }
 
-fn submission() -> Value {
+fn agent_output() -> Value {
     json!({ "payload": payload(), "finalized": true })
 }
 

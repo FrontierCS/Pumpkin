@@ -160,11 +160,11 @@ impl Workflow {
         }
     }
 
-    pub fn submissions_of(&self, role: RoleId) -> impl Iterator<Item = SubmissionGrant<'_>> {
+    pub fn output_grants(&self, role: RoleId) -> impl Iterator<Item = OutputGrant<'_>> {
         self.agent_grants(role)
             .iter()
             .filter_map(|grant| match grant.function {
-                ir::Function::Submission(mode) => Some(SubmissionGrant {
+                ir::Function::Output(mode) => Some(OutputGrant {
                     name: &grant.name,
                     help: &grant.help,
                     mode,
@@ -179,14 +179,14 @@ impl Workflow {
             .iter()
             .map(|grant| match &grant.function {
                 ir::Function::Job(job) => OpPayloadLimit(job.payload_max_bytes.get()),
-                ir::Function::Submission(mode) => self.final_call.submission_limit(*mode),
+                ir::Function::Output(mode) => self.final_call.output_limit(*mode),
                 ir::Function::Session(_) => OpPayloadLimit::NONE,
             })
             .max()
             .unwrap_or(OpPayloadLimit::NONE)
     }
 
-    /// The call that receives the submissions and returns the run's result.
+    /// The call that receives the outputs and returns the run's result.
     pub fn final_call(&self) -> &Final {
         &self.final_call
     }
@@ -639,14 +639,14 @@ impl Session {
     }
 }
 
-pub struct SubmissionGrant<'a> {
+pub struct OutputGrant<'a> {
     pub name: &'a Name,
     pub help: &'a str,
-    pub mode: ir::Submission,
+    pub mode: ir::OutputMode,
 }
 
 /// The parsed [`ir::Final`]: a body on a target that no job function names,
-/// whose `payload_max_bytes` caps every submission.
+/// whose `payload_max_bytes` caps every output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Final {
     pub target: TargetId,
@@ -659,12 +659,12 @@ pub struct Final {
 }
 
 impl Final {
-    fn submission_limit(&self, mode: ir::Submission) -> OpPayloadLimit {
+    fn output_limit(&self, mode: ir::OutputMode) -> OpPayloadLimit {
         match mode {
-            ir::Submission::Submit | ir::Submission::Save => {
+            ir::OutputMode::Submit | ir::OutputMode::Save => {
                 OpPayloadLimit(self.payload_max_bytes.get())
             }
-            ir::Submission::Finish => OpPayloadLimit::NONE,
+            ir::OutputMode::Finish => OpPayloadLimit::NONE,
         }
     }
 

@@ -41,4 +41,4 @@ To set a $0.50 model budget, configure model prices and add `--arg budget_microu
 | `eval` per agent                   | 2 calls, up to 30 s and 1 KiB per call |
 | Vertices in `graph.json`           | 12                                     |
 
-Each `eval` call and the final call enumerate vertex subsets in a fresh sandbox, and only the exact vector earns a point. The checker requires a successful model response with output tokens and a finalized submission of one integer per vertex. It also checks the score and that every sandbox was deleted.
+Each `eval` call and the final call enumerate vertex subsets in a fresh sandbox, and only the exact vector earns a point. The checker requires a successful model response with output tokens and a finalized vector of one integer per vertex. It also checks the score and that every sandbox was deleted.

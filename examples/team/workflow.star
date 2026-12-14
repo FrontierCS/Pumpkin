@@ -38,7 +38,7 @@ def team(name, agent_image, runtimes, *, toolchain, needs, deadline_seconds, eva
                 "image": agent_image,
                 "user": USER,
                 "needs": needs,
-                "runtime": {"agent": runtimes[role] | {"grants": draft + BOARD_GRANTS + [{"name": "submit", "submission": "submit"}]}},
+                "runtime": {"agent": runtimes[role] | {"grants": draft + BOARD_GRANTS + [{"name": "submit", "output": "submit"}]}},
             }
             for role in PARTICIPANTS
         ] + [

@@ -2,7 +2,7 @@
 //!
 //! A workflow is data: [`Role`]s (the agents, the targets their calls start, and the runners that
 //! sessions lease), the [`Grant`]s each role holds, and the [`Final`] call that receives the
-//! submissions and returns the run's result.
+//! outputs and returns the run's result.
 //!
 //! The IR states every value. An optional field that is absent means what its doc says, such
 //! as no limit or no route, never a default decided elsewhere; defaults belong to whatever
@@ -32,7 +32,7 @@ pub use argument::{Argument, ArgumentType, ArgumentValue};
 pub use asset::{Asset, AssetFile, AssetFiles};
 pub use container::{CompanionName, Container};
 pub use final_call::{Final, FinalBody};
-pub use grant::{Body, Function, Grant, Submission};
+pub use grant::{Body, Function, Grant, OutputMode};
 pub use job::JobFunction;
 pub use label::{Label, Root};
 pub use session::{NamedSession, Session};
@@ -43,9 +43,9 @@ pub use values::{
 
 /// The IR's root: a workflow as written, which [`crate::workflow::Workflow::parse`] checks.
 ///
-/// During work each agent calls its grants, leases runners and may submit a payload. The
+/// During work each agent calls its grants, leases runners and may save an output. The
 /// work deadline bounds all agents. Once their sandboxes, calls and leases are gone, the
-/// [`Final`] call receives the submissions kept by the run and returns its result.
+/// [`Final`] call receives each agent's last saved output and returns its result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
@@ -56,7 +56,7 @@ pub struct Workflow {
     pub deadline_seconds: NonZeroU64,
     /// The sandboxes in declaration order, including at least one agent.
     pub roles: Vec<Role>,
-    /// The call that receives the submissions and returns the run's result.
+    /// The call that receives the outputs and returns the run's result.
     #[serde(rename = "final")]
     pub final_call: Final,
 }

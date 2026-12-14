@@ -80,7 +80,7 @@ impl Script {
         bodies: &dyn runtime::Bodies,
         provider: &impl provider::Simulated,
         schedule: Schedule,
-        submissions: Vec<Vec<u8>>,
+        outputs: Vec<Vec<u8>>,
     ) -> Simulation {
         let Self {
             method,
@@ -128,7 +128,7 @@ impl Script {
             upstream_body_sha256: Sha256::digest(canonical).into(),
             responses,
         };
-        runtime::simulate(placed, bodies, provider, schedule, submissions, script).unwrap()
+        runtime::simulate(placed, bodies, provider, schedule, outputs, script).unwrap()
     }
 }
 
@@ -184,7 +184,7 @@ impl KeyRefusal {
         }
         assert_eq!(reply.answer, expected);
         let agent = &report.outcome.as_ref().unwrap().agents[0];
-        assert!(!agent.submission.as_ref().unwrap().finalized);
+        assert!(!agent.output.as_ref().unwrap().finalized);
         assert!(
             agent
                 .route_failure
@@ -347,7 +347,7 @@ pub(super) fn concurrent(report: &Simulation, size: usize, pause: Duration) -> A
     );
     assert!(
         report.outcome.as_ref().unwrap().agents[0]
-            .submission
+            .output
             .as_ref()
             .unwrap()
             .finalized
@@ -432,7 +432,7 @@ pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
                 index += 1;
             }
             ToSandbox::OpReply {
-                reply: OpReply::Call(CallReply::Submission(reply)),
+                reply: OpReply::Call(CallReply::Output(reply)),
                 ..
             } => {
                 receipts.push(reply.returned);

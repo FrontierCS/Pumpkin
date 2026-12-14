@@ -1,6 +1,6 @@
 //! The ops that a run brokered for each caller, as its log says of them: each call, lease command
 //! and transfer, from when it arrived to when the work it started ended. An op that starts no
-//! work, such as a submission or a refusal, ends as it arrives. An op still in progress has
+//! work, such as saving an output, ends as it arrives. An op still in progress has
 //! no end. The ops that only ask how things stand, or open and close a lease, are left out.
 
 use std::collections::BTreeMap;
@@ -46,9 +46,7 @@ enum Work {
 enum Kind {
     Call,
     #[serde(skip_deserializing)]
-    Submission,
-    // Earlier records carry the result of an immediate Starlark call in the request.
-    Now,
+    Output,
     LeaseRun,
     LeasePut,
     LeaseGet,
@@ -158,15 +156,8 @@ impl Ops {
                     Ok(Receipt::Accepted) => "accepted",
                     Err(_) => return,
                 };
-                kind = Kind::Submission;
+                kind = Kind::Output;
                 (ns, Some(state.to_owned()), false)
-            }
-            (None, _) if matches!(kind, Kind::Now) => {
-                let returned = runtime::returned_values(&request["evaluated"]["returned"]);
-                let Ok(values) = returned else {
-                    return;
-                };
-                (ns, Some(returned_text(&values)), false)
             }
             (None, _) => return,
         };

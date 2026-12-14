@@ -36,8 +36,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use decision::{
-    Action, CallResult, Caller, Core, Direction, Event, JobId, LeaseId, OpId, Outcome, PayloadRef,
-    Request, Submission,
+    Action, AgentOutput, CallResult, Caller, Core, Direction, Event, JobId, LeaseId, OpId, Outcome,
+    PayloadRef, Request,
 };
 use expect_test::{Expect, expect};
 use schema::ir::{
@@ -116,8 +116,8 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
                 };
                 writeln!(
                     run.transcript,
-                    "{line}\n  submission locked: {}, agent due at {}, phase due at {}",
-                    core.submission_locked(agent),
+                    "{line}\n  output locked: {}, agent due at {}, phase due at {}",
+                    core.output_locked(agent),
                     core.agent_due(agent).as_millis(),
                     core.phase_due().as_millis()
                 )
@@ -725,9 +725,9 @@ fn outcome_text(
         .map(|agent| {
             let name = &workflow.sandbox(agent.agent.role()).name;
             let selection = agent
-                .submission
+                .output
                 .as_ref()
-                .map_or_else(|| "missing".to_owned(), submission_text);
+                .map_or_else(|| "missing".to_owned(), output_text);
             format!("{name}: {:?}, {selection}", agent.work_end)
         })
         .collect::<Vec<_>>()
@@ -746,13 +746,13 @@ fn outcome_text(
     format!("{agents}\n  final {result}")
 }
 
-fn submission_text(submission: &Submission) -> String {
-    let kind = if submission.finalized {
+fn output_text(output: &AgentOutput) -> String {
+    let kind = if output.finalized {
         "finalized"
     } else {
         "stored"
     };
-    format!("{kind} {}", payload_name(&submission.payload))
+    format!("{kind} {}", payload_name(&output.payload))
 }
 
 #[test]
@@ -784,7 +784,7 @@ fn whole_run() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             2000 call train 10240
               reply to op 2: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
               start call 0 of train on op 2's payload of 10240 bytes, with a timeout of 12000s
@@ -988,7 +988,7 @@ fn job_functions() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"job","name":"check","payload_max_bytes":20,"calls":2,"cumulative_seconds":null,"call_timeout_seconds":60,"arguments":{"mode":{"type":"str","default":"fast"},"n":{"type":"int"}}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"job","name":"check","payload_max_bytes":20,"calls":2,"cumulative_seconds":null,"call_timeout_seconds":60,"arguments":{"mode":{"type":"str","default":"fast"},"n":{"type":"int"}}},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             1050 call check 10
               refuse op 2: `--arg n` is required, as `check` gives it no default: give it as `--arg n=<value>`
             1060 call check 10 n=x
@@ -1185,7 +1185,7 @@ fn deadline_from_work_start() {
             8000 work_started
               (tick due at 68000)
             8000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":60,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":60,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             9000 work_started
             67999 tick
             68000 tick
@@ -1209,7 +1209,7 @@ fn deadline_from_work_start() {
               (tick due at 70000)
             12000 work_started
             12000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":58,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":58,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             70000 tick
               tear down agent
               (tick due at 270000)
@@ -1732,21 +1732,21 @@ fn return_depth_includes_the_dict() {
     expect!["the body's return nests lists, tuples and dicts more than 120 deep, its dict included: nest them at most that deep"].assert_eq(&too_deep);
 }
 
-fn submission_grants(ir: &mut Value) {
+fn output_grants(ir: &mut Value) {
     ir["final"]["payload_max_bytes"] = 10.into();
     ir["roles"][0]["runtime"]["agent"]["grants"]
         .as_array_mut()
         .unwrap()
         .extend([
-            json!({"name":"select", "submission":"save"}),
-            json!({"name":"done", "submission":"finish"}),
+            json!({"name":"select", "output":"save"}),
+            json!({"name":"done", "output":"finish"}),
         ]);
 }
 
 #[test]
-fn refusals_preserve_the_last_submission() {
+fn refusals_preserve_the_last_output() {
     check(
-        submission_grants,
+        output_grants,
         r"
         0 work_started
         1000 call submit 4 finalize=false
@@ -1793,19 +1793,19 @@ fn refusals_preserve_the_last_submission() {
             1530 call done 0 finalize=false
               refuse op 9: `--arg finalize` is given, and `done` takes no such argument: give only those that `ops` lists
             1600 locked
-              submission locked: false, agent due at 18000000, phase due at 18000000
+              output locked: false, agent due at 18000000, phase due at 18000000
             1700 call done 0
               reply to op 10: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 61700)
             1700 locked
-              submission locked: true, agent due at 61700, phase due at 18000000
+              output locked: true, agent due at 61700, phase due at 18000000
             1800 ops
               refuse op 11: your work has ended: make no more ops
             1810 agent_exited 0
               tear down agent
               (tick due at 18210000)
             1810 locked
-              submission locked: true, agent due at 18210000, phase due at 18000000
+              output locked: true, agent due at 18210000, phase due at 18000000
             1820 agent_torn_down
               start call 0 of final on agent=op 2's payload of 10 bytes, with a timeout of 120s
             1850 call_returned 0
@@ -1817,9 +1817,9 @@ fn refusals_preserve_the_last_submission() {
 }
 
 #[test]
-fn finish_without_a_submission() {
+fn finish_without_an_output() {
     check(
-        submission_grants,
+        output_grants,
         r"
         0 work_started
         1700 call done 0
@@ -1839,7 +1839,7 @@ fn finish_without_a_submission() {
               reply to op 1: {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
               (tick due at 61700)
             1700 locked
-              submission locked: true, agent due at 61700, phase due at 18000000
+              output locked: true, agent due at 61700, phase due at 18000000
             1810 agent_exited 0
               tear down agent
               (tick due at 18210000)
@@ -2114,7 +2114,7 @@ fn leases() {
             0 work_started
               (tick due at 18000000)
             1000 ops
-              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 1: {"kind":"ops","role":"agent","remaining_seconds":17999,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             2000 gpu.open
               reply to op 2: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
               open lease 0 of gpu, as instance 0, started by 18000000
@@ -2281,7 +2281,7 @@ fn lease_quotas() {
             1800 train.open
               refuse op 8: `train` is a job function, not a session: call it instead
             1900 submit.open
-              refuse op 9: `submit` is a submission grant, not a session: call it instead
+              refuse op 9: `submit` is an output grant, not a session: call it instead
             2000 nothing.open
               refuse op 10: you hold no grant named `nothing`: call one that `ops` lists
             3000 gpu.close 0
@@ -2911,12 +2911,12 @@ fn lease_slots() {
             4200 gpu.open
               refuse op 6: `gpu` has 2 leases open, as many as it allows at once, 1 of them `closing`, which holds its instance until its runner is gone: open another once `gpu.status` says one has ended
             4300 ops
-              reply to op 7: {"kind":"ops","role":"agent","remaining_seconds":17995,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 7: {"kind":"ops","role":"agent","remaining_seconds":17995,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             5000 lease_ended 0
             5100 gpu.status 0
               reply to op 8: {"kind":"lease_status","lease":0,"state":"closed","elapsed_seconds":4,"busy_seconds":1,"idle_seconds":1,"failure":null,"last":{"kind":"command","command":0,"end":null,"stdout":"","stderr":""},"remaining":{"instances":1,"instance_seconds":0,"cumulative_seconds":1198,"commands":2}}
             5200 ops
-              reply to op 9: {"kind":"ops","role":"agent","remaining_seconds":17994,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"submission","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
+              reply to op 9: {"kind":"ops","role":"agent","remaining_seconds":17994,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"grants":[{"kind":"job","name":"train","payload_max_bytes":4194304,"calls":100,"cumulative_seconds":12000,"call_timeout_seconds":12000},{"kind":"session","name":"gpu","instances":2,"instance_seconds":900,"cumulative_seconds":1200,"commands":3,"transfer_bytes":4096,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}},{"kind":"output","name":"submit","mode":"submit","payload_max_bytes":4194304}]}
             5300 gpu.open
               reply to op 10: {"kind":"lease","lease":2,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1198,"commands":2}}
               open lease 2 of gpu, as instance 0, started by 18000000
@@ -3594,7 +3594,7 @@ fn common_deadline_wins_a_tie() {
     check(
         |ir| {
             two_agents(ir);
-            submission_grants(ir);
+            output_grants(ir);
             let bob = ir["roles"].as_array_mut().unwrap().last_mut().unwrap();
             bob["needs"]["cpu_model"] = json!("slow");
         },
@@ -3640,7 +3640,7 @@ fn common_deadline_wins_a_tie() {
 }
 
 #[test]
-fn agents_without_submissions_are_judged() {
+fn agents_without_outputs_are_judged() {
     check(
         two_agents,
         r#"

@@ -26,7 +26,7 @@ pub enum Context<'a> {
         arguments: Cow<'a, BTreeMap<Name, ArgumentValue>>,
     },
     Final {
-        submissions: Cow<'a, [(Name, Option<usize>)]>,
+        outputs: Cow<'a, [(Name, Option<usize>)]>,
     },
 }
 

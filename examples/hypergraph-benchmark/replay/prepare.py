@@ -25,7 +25,7 @@ def main(record):
     archives = {}
     for row, member in zip(values["roles"], outcome["agents"]):
         name = row["role"]
-        selected = member["submission"]
+        selected = member["output"]
         item = {
             "role": name,
             "status": row["status"],

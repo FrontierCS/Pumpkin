@@ -1,5 +1,5 @@
 //! Length-prefix the tags and bodies and use little-endian integers for times and IDs.
-//! Keep the wire bytes out of JSON, especially for short reads of large submissions.
+//! Keep the wire bytes out of JSON, especially for short reads of large outputs.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

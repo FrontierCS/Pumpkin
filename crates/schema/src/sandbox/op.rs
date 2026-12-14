@@ -7,7 +7,7 @@
 //! | --- | --- | --- |
 //! | `sandboxctl ops [--text]` | [`OpCall::Ops`] | [`OpsReply`] |
 //! | `sandboxctl call <function> <file>` | [`OpCall::Call`] | [`CallReply`] |
-//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`SubmissionReply`] or [`StatusReply`] |
+//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`OutputReply`] or [`StatusReply`] |
 //! | `sandboxctl status <job>` | [`OpCall::Status`] | [`StatusReply`] |
 //! | `sandboxctl call <session>.open [--seconds <n>]` | [`SessionOp::Open`] | [`LeaseReply`] |
 //! | `sandboxctl call <session>.run <lease> [--container <name>] [--timeout <s>] -- <argv>…` | [`SessionOp::Run`] | [`LeaseReply`] |
@@ -257,7 +257,7 @@ pub enum CallReply {
     /// A job function's: the job that runs the call, which `status` follows, and what the
     /// function has left of its quotas.
     Job(JobReply),
-    Submission(SubmissionReply),
+    Output(OutputReply),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +269,7 @@ pub enum Receipt {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SubmissionReply {
+pub struct OutputReply {
     pub returned: Receipt,
     /// The time left to work, in whole seconds rounded down: from when the op reached its owner, or
     /// later, until the deadline, or, once the call has ended the work, until the end of the grace
@@ -283,7 +283,7 @@ pub struct SubmissionReply {
 pub enum Grant {
     Job(JobFunction),
     Session(SessionGrant),
-    Submission(SubmissionGrant),
+    Output(OutputGrant),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,11 +328,11 @@ pub struct SessionGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SubmissionGrant {
+pub struct OutputGrant {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
     pub name: Name,
-    pub mode: ir::Submission,
+    pub mode: ir::OutputMode,
     pub payload_max_bytes: u64,
 }
 

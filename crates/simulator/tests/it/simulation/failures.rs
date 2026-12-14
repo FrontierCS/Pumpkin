@@ -4,12 +4,12 @@ use std::time::Duration;
 use decision::{Action, Event, WorkEnd};
 use runtime::{Observation, Simulation, SimulationFault as Fault};
 use schema::ir::Name;
-use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::sandbox::{self, FromSandbox, HelloReply};
 use serde_json::Value;
 use stdx::reactor::Interest;
 
-use super::{SUBMISSION, Setup, assert_clean, fixture, provider};
+use super::{AGENT_OUTPUT, Setup, assert_clean, fixture, provider};
 
 fn inject(fault: Fault) -> Simulation {
     let model = provider();
@@ -24,7 +24,7 @@ fn inject(fault: Fault) -> Simulation {
             bodies,
             &model,
             super::schedule(7, Some(fault)),
-            vec![SUBMISSION.as_bytes().to_vec()],
+            vec![AGENT_OUTPUT.as_bytes().to_vec()],
             runtime::SimulationScript::Submit,
         )
         .unwrap()
@@ -40,7 +40,7 @@ fn inject(fault: Fault) -> Simulation {
     assert_eq!(reached, [fault]);
     let end = model.daemon.clock.now();
     assert!(attempt.trace.iter().all(|(at, _)| *at <= end));
-    if fault == Fault::StallSubmission {
+    if fault == Fault::StallOutput {
         assert!(end >= Duration::from_secs(1));
     }
     assert_clean(&model.daemon.inventory());
@@ -128,7 +128,7 @@ fn target_failures_reach_the_interpreter_at_the_call_site() {
     }
 }
 
-fn no_submission(report: &Simulation) {
+fn no_output(report: &Simulation) {
     let arrivals = report
         .events
         .iter()
@@ -142,15 +142,11 @@ fn no_submission(report: &Simulation) {
     );
     assert!(report.payloads.is_empty());
     assert_eq!(report.replies, []);
-    assert!(
-        report.outcome.as_ref().unwrap().agents[0]
-            .submission
-            .is_none()
-    );
+    assert!(report.outcome.as_ref().unwrap().agents[0].output.is_none());
 }
 
 fn failed_start(report: &Simulation) {
-    no_submission(report);
+    no_output(report);
     let startup: Vec<_> = report
         .events
         .iter()
@@ -181,7 +177,7 @@ fn failed_start(report: &Simulation) {
 
 #[test]
 fn an_op_before_release_fails_the_agent_without_reaching_the_core() {
-    let report = inject(Fault::EarlySubmission);
+    let report = inject(Fault::EarlyOutput);
     let bytes = peer_bytes(&report, 0);
     let mut stream = bytes.as_slice();
     sandbox::read_hello(&mut stream).unwrap().unwrap();
@@ -189,11 +185,11 @@ fn an_op_before_release_fails_the_agent_without_reaching_the_core() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(message, FromSandbox::Op { op: 0, size, .. } if size == SUBMISSION.len() as u64)
+        matches!(message, FromSandbox::Op { op: 0, size, .. } if size == AGENT_OUTPUT.len() as u64)
     );
     assert_eq!(body, b"");
     let data =
-        schema::frame::encode(&FromSandbox::OpData { op: 0 }, SUBMISSION.as_bytes()).unwrap();
+        schema::frame::encode(&FromSandbox::OpData { op: 0 }, AGENT_OUTPUT.as_bytes()).unwrap();
     let overlap = data.len().min(stream.len());
     assert!(overlap > 0);
     assert_eq!(&stream[..overlap], &data[..overlap]);
@@ -244,20 +240,20 @@ fn an_incompatible_peer_reads_the_whole_refusal_before_close() {
 }
 
 #[test]
-fn a_partial_submission_cannot_be_accepted() {
-    for fault in [Fault::TruncateSubmission, Fault::StallSubmission] {
+fn a_partial_output_cannot_be_accepted() {
+    for fault in [Fault::TruncateOutput, Fault::StallOutput] {
         let report = inject(fault);
-        let bytes = SUBMISSION.as_bytes();
+        let bytes = AGENT_OUTPUT.as_bytes();
         assert!(peer_bytes(&report, 0).ends_with(&bytes[..bytes.len() - 1]));
-        no_submission(&report);
+        no_output(&report);
         let outcome = report.outcome.unwrap();
         let agent = &outcome.agents[0];
         match fault {
-            Fault::TruncateSubmission => assert!(
+            Fault::TruncateOutput => assert!(
                 matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains("in a frame"))
             ),
-            Fault::StallSubmission => assert_eq!(agent.work_end, WorkEnd::Deadline),
-            _ => unreachable!("only the two partial submission faults are injected here"),
+            Fault::StallOutput => assert_eq!(agent.work_end, WorkEnd::Deadline),
+            _ => unreachable!("only the two partial output faults are injected here"),
         }
     }
 }
@@ -282,7 +278,7 @@ fn an_unsynced_receipt_never_reaches_the_agent() {
         assert_eq!(report.replies, []);
         assert_eq!(
             report.payloads.values().next().unwrap().as_ref(),
-            SUBMISSION.as_bytes()
+            AGENT_OUTPUT.as_bytes()
         );
         let log = &report.files[Path::new("log.jsonl")];
         let failed = report
@@ -305,7 +301,7 @@ fn an_unsynced_receipt_never_reaches_the_agent() {
         assert_eq!(report.durable, log.len());
         assert!(matches!(
             logged_reply(batch),
-            Some(OpReply::Call(CallReply::Submission(_)))
+            Some(OpReply::Call(CallReply::Output(_)))
         ));
         if fault == Fault::Append {
             assert_eq!(logged_reply(log), None);
@@ -468,7 +464,7 @@ fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
             bodies,
             &model,
             super::schedule(7, Some(Fault::CrashAfterCheckpoint)),
-            vec![SUBMISSION.as_bytes().to_vec()],
+            vec![AGENT_OUTPUT.as_bytes().to_vec()],
             runtime::SimulationScript::Submit,
         )
         .unwrap()
@@ -495,14 +491,14 @@ fn stopping_after_the_receipt_preserves_the_synced_prefix() {
     assert!(report.outcome.is_err());
     assert!(matches!(
         report.replies.as_slice(),
-        [OpReply::Call(CallReply::Submission(SubmissionReply {
+        [OpReply::Call(CallReply::Output(OutputReply {
             returned: Receipt::Accepted,
             ..
         }))]
     ));
     assert_eq!(
         report.payloads.values().next().unwrap().as_ref(),
-        SUBMISSION.as_bytes()
+        AGENT_OUTPUT.as_bytes()
     );
     let log = &report.files[Path::new("log.jsonl")];
     assert_eq!(log.len(), report.durable);
@@ -562,7 +558,7 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
             bodies,
             &model,
             super::schedule(7, None),
-            vec![SUBMISSION.as_bytes().to_vec()],
+            vec![AGENT_OUTPUT.as_bytes().to_vec()],
             runtime::SimulationScript::Submit,
         )
         .unwrap()
@@ -577,28 +573,28 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
     assert_eq!(verdict["verdict"]["kind"], "returned");
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),
-        [(Name::from_static("agent"), serde_json::json!(SUBMISSION))]
+        [(Name::from_static("agent"), serde_json::json!(AGENT_OUTPUT))]
     );
 }
 
 #[test]
-fn a_finalized_submission_before_launch_confirmation_still_gets_a_receipt() {
+fn a_finalized_output_before_launch_confirmation_still_gets_a_receipt() {
     use schema::sandbox::ToSandbox;
     let report = inject(Fault::DelayedLaunch);
     let outcome = report.outcome.unwrap();
-    assert!(outcome.agents[0].submission.as_ref().unwrap().finalized);
+    assert!(outcome.agents[0].output.as_ref().unwrap().finalized);
     assert_eq!(outcome.agents[0].work_end, WorkEnd::Finalized);
     assert_eq!(
         outcome.result.unwrap().values(),
-        [(Name::from_static("agent"), serde_json::json!(SUBMISSION))]
+        [(Name::from_static("agent"), serde_json::json!(AGENT_OUTPUT))]
     );
     assert_eq!(
         report.sandboxes[&1][Path::new("/workspace/agent")],
-        SUBMISSION.as_bytes()
+        AGENT_OUTPUT.as_bytes()
     );
     assert!(matches!(
         report.replies.as_slice(),
-        [OpReply::Call(CallReply::Submission(SubmissionReply {
+        [OpReply::Call(CallReply::Output(OutputReply {
             returned: Receipt::Accepted,
             remaining_seconds: 0,
         }))]
@@ -694,7 +690,7 @@ fn job_completion_can_beat_a_partial_admission_reply() {
         assert!(events.eq(&order));
         assert!(
             report.outcome.unwrap().agents[0]
-                .submission
+                .output
                 .as_ref()
                 .unwrap()
                 .finalized
@@ -703,9 +699,9 @@ fn job_completion_can_beat_a_partial_admission_reply() {
 }
 
 #[test]
-fn a_partial_submission_after_a_job_drops_only_the_last_submission_byte() {
+fn a_partial_output_after_a_job_drops_only_the_last_output_byte() {
     use schema::frame::{self, MAX_BODY_BYTES};
-    for fault in [Fault::StallSubmission, Fault::TruncateSubmission] {
+    for fault in [Fault::StallOutput, Fault::TruncateOutput] {
         let payload = vec![b'x'; MAX_BODY_BYTES + 17];
         let report = run_job(7, payload.clone(), Some(fault));
         assert!(
@@ -715,7 +711,7 @@ fn a_partial_submission_after_a_job_drops_only_the_last_submission_byte() {
                 .any(|(_, event)| *event == Observation::Injected(fault))
         );
         let agent = &report.outcome.as_ref().unwrap().agents[0];
-        assert!(agent.submission.is_none());
+        assert!(agent.output.is_none());
         let wire = peer_bytes(&report, 0);
         let mut bytes = wire.as_slice();
         sandbox::read_hello(&mut bytes).unwrap().unwrap();

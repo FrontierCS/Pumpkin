@@ -29,15 +29,13 @@ impl Case {
                 (212..=219, Scenario::Clean) => Some(Fault::InterruptAppend),
                 (220..=227, Scenario::Clean) => Some(Fault::InterruptModel),
                 (228..=235, Scenario::Clean) => Some(Fault::InterruptTransfer),
-                (0..=15, Scenario::Clean | Scenario::FinalDelete) => {
-                    Some(Fault::TruncateSubmission)
-                }
-                (16..=31, Scenario::Clean | Scenario::FinalDelete) => Some(Fault::StallSubmission),
+                (0..=15, Scenario::Clean | Scenario::FinalDelete) => Some(Fault::TruncateOutput),
+                (16..=31, Scenario::Clean | Scenario::FinalDelete) => Some(Fault::StallOutput),
                 (32..=47, Scenario::Clean) => Some(Fault::Append),
                 (48..=63, Scenario::Clean) => Some(Fault::Sync),
                 (64..=79, Scenario::Clean) => Some(Fault::CrashAfterReply),
                 (80..=95, Scenario::Clean) => Some(Fault::Publish),
-                (96..=111, Scenario::Clean | Scenario::FinalDelete) => Some(Fault::EarlySubmission),
+                (96..=111, Scenario::Clean | Scenario::FinalDelete) => Some(Fault::EarlyOutput),
                 (112..=127, Scenario::Clean | Scenario::FinalDelete) => {
                     Some(Fault::IncompatibleHello)
                 }

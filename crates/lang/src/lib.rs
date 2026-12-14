@@ -119,7 +119,7 @@ pub fn evaluate(
 /// # Errors
 ///
 /// An evaluation's problem; no function `body.def` in the file; or, in source order, each parameter
-/// that doesn't fit: a default or incorrect annotation on the handle, payload or submissions;
+/// that doesn't fit: a default or incorrect annotation on the handle, payload or outputs;
 /// an extra positional parameter in a final body, or one not annotated `str`, `int` or `bool`; one
 /// without a default that `body.keywords` misses; each keyword that names none, or doesn't fit.
 pub fn check(
@@ -141,7 +141,7 @@ pub fn check(
 
 /// Calls the body that `body` names, on an evaluation of its file as [`check`] has it.
 ///
-/// The body's second argument is the payload, or the per-role submissions for a final call.
+/// The body's second argument is the payload, or the per-role outputs for a final call.
 ///
 /// # Errors
 ///

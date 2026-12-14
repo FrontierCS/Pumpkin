@@ -1,6 +1,6 @@
 # Writing workflows
 
-A workflow sets out a run: its roles, their grants, the work deadline, and the final call that receives the agents' submissions and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](../examples/hello/task.star) is a complete workflow that needs no model.
+A workflow sets out the roles, their grants, the work deadline, and the final call that receives the agents' outputs and returns the run's result. A task's entry file declares it with one `workflow()` call. This page is for task authors. It says how those parts fit together, and [the workflow language](language.md) covers their Starlark. [`examples/hello`](../examples/hello/task.star) is a complete workflow that needs no model.
 
 [`ir.rs`](../crates/schema/src/ir.rs) and its [modules](../crates/schema/src/ir/) document each key, its bounds, and its default.
 
@@ -20,10 +20,10 @@ Every sandbox has a [`/pumpkin` directory](../crates/schema/src/sandbox.rs). In 
 
 ## Grants
 
-An agent calls a grant by name. A grant has a `name`, optional `help`, and one of `job`, `submission`, or `session`. Pumpkin checks each call against the grant before running it.
+An agent calls a grant by name. A grant has a `name`, optional `help`, and one of `job`, `output`, or `session`. Pumpkin checks each call against the grant before running it.
 
 - A **job function** accepts one call at a time and runs its body on a target. The reply gives the job number immediately. Use `sandboxctl status` for its state, remaining quota, and eventual return value. The agent has no direct access to the target.
-- A **submission grant** lets an agent save a file, finish work, or do both in one call. The command returns a receipt immediately.
+- An **output grant** lets an agent save its output, finish work, or do both in one call. The command returns a receipt immediately.
 - A **session** lets its holder open and close runner leases. Each lease runs one command or file transfer at a time across all its containers. To overlap other work, start a detached process from a command. Pumpkin doesn't time it or report its exit. On close, Pumpkin collects `main`'s `out/` and the log of a command still running in any container, but not a companion's `out/`.
 
 A target's `sessions` key gives its body sessions too, with fresh quotas for each call. Commands in a `per_call` target can use them as well.
@@ -36,33 +36,35 @@ A target's `sessions` key gives its body sessions too, with fresh quotas for eac
 - A target's session names a runner that no other session names.
 - No target has the image of a runner that an agent leases, or of that runner's companions.
 
-## Submissions
+## Agent output
 
-Give an agent `{"name": "final", "submission": "submit"}` to support both commands below.
+An agent's output is one payload for the final call. Pumpkin saves the bytes as they are and refuses payloads larger than the final call's `payload_max_bytes`. Each save replaces the agent's previous output. Editing the original file, printing to stdout, or leaving files in `/pumpkin/out/` has no effect on the saved bytes.
 
-- `sandboxctl call final answer.tar` saves the file, replacing any previous submission. The reply's `returned.state` is `stored`.
-- `sandboxctl call final answer.tar --arg finalize=true` saves and locks the file in one call. The reply's `returned.state` is `accepted`. A refusal changes nothing.
+Give an agent `{"name": "final", "output": "submit"}` to support both commands below.
 
-For separate commands, use `{"name": "select", "submission": "save"}` and `{"name": "finish", "submission": "finish"}`. Neither accepts arguments. Run `sandboxctl call select answer.tar` to save, then `sandboxctl call finish` to lock the last selection. Finishing without a selection leaves the submission absent. Omitting the file on a save stores an empty submission.
+- `sandboxctl call final answer.tar` saves the file as the agent's output. The reply's `returned.state` is `stored`.
+- `sandboxctl call final answer.tar --arg finalize=true` saves the file and locks the output in one call. The reply's `returned.state` is `accepted`. A refusal changes nothing.
 
-After locking, Pumpkin refuses further ops from that agent. The agent can wind down for `finalize_grace_seconds`, up to the work deadline. The final call receives the last saved file even if the agent never locks it.
+For separate commands, use `{"name": "select", "output": "save"}` and `{"name": "finish", "output": "finish"}`. Neither accepts `--arg`. Run `sandboxctl call select answer.tar` to save, then `sandboxctl call finish` to lock the last saved output. Finishing without a prior save leaves the output absent. Saving without a file stores a zero-byte payload.
+
+After locking, Pumpkin refuses further ops from that agent. The agent can wind down for `finalize_grace_seconds`, up to the work deadline. The final call receives the last saved payload even if the agent never locks it.
 
 ### Migrating a task
 
-Remove the `now` body and its load. Keep the grant name and choose how the agent can save and lock its submission.
+Remove the `now` body and its load. Keep the grant name and choose how the agent can save and lock its output.
 
-| Previous behavior                         | New grant entry          | Agent change                                              |
-| ----------------------------------------- | ------------------------ | --------------------------------------------------------- |
-| Save with an optional `finalize` argument | `"submission": "submit"` | None                                                      |
-| Save only                                 | `"submission": "save"`   | Pass the file alone                                       |
-| Lock the last selection                   | `"submission": "finish"` | Omit the file                                             |
-| Always save and lock                      | `"submission": "submit"` | Pass `--arg finalize=true` on every call that should lock |
+| Previous behavior                         | New grant entry      | Agent change                                              |
+| ----------------------------------------- | -------------------- | --------------------------------------------------------- |
+| Save with an optional `finalize` argument | `"output": "submit"` | None                                                      |
+| Save only                                 | `"output": "save"`   | Pass the file alone                                       |
+| Lock the last saved output                | `"output": "finish"` | Omit the file                                             |
+| Always save and lock                      | `"output": "submit"` | Pass `--arg finalize=true` on every call that should lock |
 
-The last option also lets the agent save without locking. Move any custom computation to a job. Submission grants return fixed receipts and use the final call's size limit. Update tools that read `sandboxctl ops` to look for `kind` equal to `submission` and read its `mode`. If you pass `--sandboxd`, use the binary from the same build.
+The last option also lets the agent save without locking. Move any custom computation to a job. Output grants return fixed receipts and use the final call's size limit. Update tools that read `sandboxctl ops` to look for `kind` equal to `output` and read its `mode`. If you pass `--sandboxd`, use the binary from the same build.
 
 ## The final call
 
-The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. Pumpkin refuses submissions over the final call's `payload_max_bytes`. The body receives each agent's last submission, keyed by role in declaration order. Each value is a `Payload`, or `None` for an agent that submitted nothing. The final call runs even if no agent submitted.
+The final call starts once every agent's work has ended and all work calls, leases, and sandboxes are gone. It runs on a fresh sandbox of its target. The body receives a dict of agent outputs keyed by role in declaration order. Each value is a `Payload`, or `None` if the agent never saved an output. The final call runs even if every value is `None`.
 
 The dict the final body returns is the run's result, and Pumpkin shows its values in order. For example, [Hello](../examples/hello/task.star) returns `bytes` and `lines`. A failed final call leaves the run without a result.
 
@@ -71,7 +73,7 @@ The dict the final body returns is the run's result, and Pumpkin shows its value
 Define each body as a top-level function in a file loaded by the entry file. Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
 
 1. The sandbox handle, annotated `Target`.
-2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. It receives the submissions by role.
+2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](../examples/hello/final.star).
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
 4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them.
 

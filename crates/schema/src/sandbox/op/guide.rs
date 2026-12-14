@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::{Grant, OpsReply, SessionGrant, SubmissionGrant};
-use crate::ir::{Argument, CompanionName, Name, Submission};
+use super::{Grant, OpsReply, OutputGrant, SessionGrant};
+use crate::ir::{Argument, CompanionName, Name, OutputMode};
 
 impl OpsReply {
     /// Shell instructions for the role, built only from its public ops reply.
@@ -33,13 +33,13 @@ impl OpsReply {
                     }
                     text.push('\n');
                 }
-                Grant::Submission(grant) => submission_usage(&mut text, grant),
+                Grant::Output(grant) => output_usage(&mut text, grant),
                 Grant::Session(session) => session_usage(&mut text, session),
             }
         }
         if self.grants.iter().any(|grant| match grant {
             Grant::Job(_) => true,
-            Grant::Submission(grant) => grant.mode != Submission::Finish,
+            Grant::Output(grant) => grant.mode != OutputMode::Finish,
             Grant::Session(_) => false,
         }) {
             text.push_str("\nFILE is a regular file containing the payload. Omit FILE for an empty payload.\n");
@@ -58,21 +58,20 @@ impl OpsReply {
     }
 }
 
-fn submission_usage(text: &mut String, grant: &SubmissionGrant) {
+fn output_usage(text: &mut String, grant: &OutputGrant) {
     let args = match grant.mode {
-        Submission::Submit => " [FILE] [--arg finalize=true]",
-        Submission::Save => " [FILE]",
-        Submission::Finish => "",
+        OutputMode::Submit => " [FILE] [--arg finalize=true]",
+        OutputMode::Save => " [FILE]",
+        OutputMode::Finish => "",
     };
     let _ = writeln!(text, "sandboxctl call {}{args}", grant.name);
     description(text, &grant.help);
     match grant.mode {
-        Submission::Submit => text.push_str(
-            "Save or replace your submission. Set finalize=true to lock it and end work.\n",
-        ),
-        Submission::Save => text.push_str("Save or replace your submission.\n"),
-        Submission::Finish => {
-            text.push_str("Lock your last submission and end work.\n");
+        OutputMode::Submit => text
+            .push_str("Save or replace your output. Set finalize=true to lock it and end work.\n"),
+        OutputMode::Save => text.push_str("Save or replace your output.\n"),
+        OutputMode::Finish => {
+            text.push_str("Lock your last output and end work.\n");
             return;
         }
     }

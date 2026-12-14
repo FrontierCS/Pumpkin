@@ -100,12 +100,12 @@ fn a_bad_reply_fails_the_waiting_body() -> Result<(), String> {
 
 #[test]
 fn final_call_round_trips_deep_json_and_ordered_fields() -> Result<(), String> {
-    let source = r#"def work(target, submissions):
-    target.put("/answer", submissions["solver"])
-    return {"value": json.decode(target.get("/result")), "absent": submissions["peer"]}
+    let source = r#"def work(target, outputs):
+    target.put("/answer", outputs["solver"])
+    return {"value": json.decode(target.get("/result")), "absent": outputs["peer"]}
 "#;
     let call = invocation(Context::Final {
-        submissions: Cow::Owned(vec![
+        outputs: Cow::Owned(vec![
             (Name::from_static("peer"), None),
             (Name::from_static("solver"), Some(3)),
         ]),
@@ -115,7 +115,7 @@ fn final_call_round_trips_deep_json_and_ordered_fields() -> Result<(), String> {
     let Step::Ask(Request::Put { path, input_slot }, put) =
         advance(program.start(&call, BODY_FUEL)?)?
     else {
-        panic!("expected the selected submission");
+        panic!("expected the selected output");
     };
     assert_eq!(path.as_str(), "/answer");
     assert_eq!(input_slot, 3);
@@ -132,7 +132,7 @@ fn final_call_round_trips_deep_json_and_ordered_fields() -> Result<(), String> {
         panic!("expected the final result");
     };
     let [(first, result), (second, Value::Null)] = &values[..] else {
-        panic!("expected a result and an absent submission");
+        panic!("expected a result and an absent output");
     };
     assert_eq!(first.as_str(), "value");
     assert_eq!(result.to_string(), text);

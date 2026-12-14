@@ -29,18 +29,18 @@ pub struct Grant {
 pub enum Function {
     Job(JobFunction),
     Session(Session),
-    Submission(Submission),
+    Output(OutputMode),
 }
 
-/// How the grant changes the calling agent's submission.
+/// How the grant changes the calling agent's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Submission {
-    /// Replace the submission and, with `--arg finalize=true`, lock it in the same call.
+pub enum OutputMode {
+    /// Replace the output and, with `--arg finalize=true`, lock it in the same call.
     Submit,
-    /// Replace the submission without locking it.
+    /// Replace the output without locking it.
     Save,
-    /// End work with the last submission, even if there is none. Takes no payload.
+    /// End work with the last output, even if there is none. Takes no payload.
     Finish,
 }
 

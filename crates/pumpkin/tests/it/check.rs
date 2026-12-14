@@ -44,7 +44,7 @@ def bench_task(
         train_calls,
         train_seconds,
         final_timeout,
-        submission_bytes,
+        output_bytes,
         judge,
         metrics,
         judge_recipe = "judge/Dockerfile"):
@@ -55,7 +55,7 @@ def bench_task(
       train_calls: how many train calls the agent may make.
       train_seconds: how many seconds the train calls may take in all.
       final_timeout: how long the final call may take.
-      submission_bytes: the most that a submission may hold.
+      output_bytes: the most that an output may hold.
       judge: the needs of the trainer and of the final call's target.
       metrics: the task's own metrics, which each train call returns.
       judge_recipe: the recipe of the image of the trainer and the target, built in the package's
@@ -95,12 +95,12 @@ def bench_task(
                             "target": "trainer",
                             "body": train,
                             "keywords": {"metrics": metrics + JUDGE_METRICS},
-                            "payload_max_bytes": submission_bytes,
+                            "payload_max_bytes": output_bytes,
                             "calls": train_calls,
                             "cumulative_seconds": train_seconds,
                             "call_timeout_seconds": TRAIN_TIMEOUT,
                         }},
-                        {"name": "final", "submission": "submit"},
+                        {"name": "final", "output": "submit"},
                     ],
                 }},
             },
@@ -108,7 +108,7 @@ def bench_task(
         final = {
             "target": "final_judge",
             "body": final_call,
-            "payload_max_bytes": submission_bytes,
+            "payload_max_bytes": output_bytes,
             "timeout_seconds": final_timeout,
         },
     )
@@ -146,9 +146,9 @@ def train(target: Target, payload: Payload, *, metrics: list[str]):
     found = json.decode(target.get("/pumpkin/out/result.json"))
     return {"score": found["score"]} | {name: found["metrics"][name] for name in metrics}
 
-def final_call(target: Target, submissions):
-    """Judges the submission in its target, and shows its score."""
-    target.put("/pumpkin/in/payload/raw", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Judges the output in its target, and shows its score."""
+    target.put("/pumpkin/in/payload/raw", outputs["agent"])
     target.run(["/opt/judge/run"])
     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["score"]}
 "##;
@@ -166,7 +166,7 @@ bench_task(
     train_calls = 100,
     train_seconds = 12000,
     final_timeout = 120,
-    submission_bytes = 4 * MiB,
+    output_bytes = 4 * MiB,
     judge = {{"cpu_millis": 8000, "memory_bytes": 2 * GiB, "cpu_features": ["avx2"]}},
     metrics = ["instances", "solved", "submitted", "invalid", "duplicate"],
 )
@@ -963,7 +963,7 @@ def verify(target: Target, payload: Payload, *, metric: str = "score"):
 
     Args:
       target: the call's target.
-      payload: the agent's submission.
+      payload: the agent's output.
       metric: the metric of the judge's result that the call returns.
 
     Returns:
@@ -981,7 +981,7 @@ def verify(target: Target, payload: Payload, *, metric: str = "score"):
 )]
 fn bodies() {
     // The `def` line of `LIBRARY`'s final call's body.
-    const FINAL: &str = "def final_call(target: Target, submissions):";
+    const FINAL: &str = "def final_call(target: Target, outputs):";
     let scratch = Scratch::new();
     let write = |dir: &str, verify: &str, body: &str, final_call: &str| {
         write_repository(&scratch, dir);
@@ -996,10 +996,10 @@ fn bodies() {
             r#"{{"name": "check", "job": {{
                         "target": "checker",
                         "body": {body},
-                        "payload_max_bytes": submission_bytes,
+                        "payload_max_bytes": output_bytes,
                         "call_timeout_seconds": TRAIN_TIMEOUT,
                     }}}},
-                    {{"name": "final", "submission": "submit"}},"#
+                    {{"name": "final", "output": "submit"}},"#
         );
         let library = LIBRARY
             .replace(
@@ -1007,7 +1007,7 @@ fn bodies() {
                 "load(\"//harness/codex/codex.star\", \"codex\")\n\
                  load(\"//lib/verify.star\", \"verify\")\n",
             )
-            .replace(r#"{"name": "final", "submission": "submit"},"#, &function)
+            .replace(r#"{"name": "final", "output": "submit"},"#, &function)
             .replace("] + judges,", &format!("] + judges + [{target}],"))
             .replace(FINAL, final_call);
         scratch.write(&format!("{dir}lib/bench.star"), &library);
@@ -1016,11 +1016,11 @@ fn bodies() {
     write("", VERIFY, "verify", FINAL);
     write("one/", "def verify(target):\n    pass\n", "verify", FINAL);
     write("int/", VERIFY, "3", FINAL);
-    let final_call = "def final_call(target: Payload, submissions):";
+    let final_call = "def final_call(target: Payload, outputs):";
     write("final/", VERIFY, "verify", final_call);
-    let final_call = "def final_call(target: Target, submissions, level: int = 1):";
+    let final_call = "def final_call(target: Target, outputs, level: int = 1):";
     write("after/", VERIFY, "verify", final_call);
-    let final_call = "def final_call(target: Target, submissions, *, mode: str, extra = 0):";
+    let final_call = "def final_call(target: Target, outputs, *, mode: str, extra = 0):";
     write("keywords/", VERIFY, "verify", final_call);
     let bench = scratch.0.join("keywords/lib/bench.star");
     let library = fs::read_to_string(&bench).unwrap().replace(
@@ -1065,25 +1065,25 @@ fn bodies() {
             $ pumpkin check final/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
             lib/bench.star:146:16: `final_call`'s first parameter is the payload, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
-                146 | def final_call(target: Payload, submissions):
+                146 | def final_call(target: Payload, outputs):
                     |                ^^^^^^
             pumpkin: final/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/final/tasks/bench/task.star
             $ pumpkin check after/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:146:45: `final_call`'s `level` follows the submissions, and the final call has no caller to give it: remove it
-                146 | def final_call(target: Target, submissions, level: int = 1):
-                    |                                             ^^^^^
+            lib/bench.star:146:41: `final_call`'s `level` follows the outputs, and the final call has no caller to give it: remove it
+                146 | def final_call(target: Target, outputs, level: int = 1):
+                    |                                         ^^^^^
             pumpkin: after/tasks/bench/task.star: the task has 1 problem
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/after/tasks/bench/task.star
             $ pumpkin check keywords/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
             lib/bench.star:146:5: the final call's `keywords` gives `level`, which is no keyword-only parameter of `final_call`: remove it
-                146 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
+                146 | def final_call(target: Target, outputs, *, mode: str, extra = 0):
                     |     ^^^^^^^^^^
-            lib/bench.star:146:48: the final call's keyword `mode` can't be `3`: `final_call` takes a string
-                146 | def final_call(target: Target, submissions, *, mode: str, extra = 0):
-                    |                                                ^^^^
+            lib/bench.star:146:44: the final call's keyword `mode` can't be `3`: `final_call` takes a string
+                146 | def final_call(target: Target, outputs, *, mode: str, extra = 0):
+                    |                                            ^^^^
             pumpkin: keywords/tasks/bench/task.star: the task has 2 problems
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/keywords/tasks/bench/task.star"#]],
     );

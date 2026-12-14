@@ -47,7 +47,7 @@
             },
             {
               "name": "submit",
-              "submission": "submit"
+              "output": "submit"
             }
           ]
         }

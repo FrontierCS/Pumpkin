@@ -396,8 +396,8 @@ fn write_team(scratch: &Scratch, id: &str) {
         logged(4, json!({"kind":"tick"}), json!([{"kind":"finish"}])),
     ];
     let outcome = json!({"state":"finished","agents":[
-        {"role":"solver","work_end":{"kind":"deadline"},"submission":null},
-        {"role":"peer","work_end":{"kind":"finalized"},"submission":super::submission()}
+        {"role":"solver","work_end":{"kind":"deadline"},"output":null},
+        {"role":"peer","work_end":{"kind":"finalized"},"output":super::agent_output()}
     ],"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":1}]}}});
     write_run(
         scratch,
@@ -3499,12 +3499,10 @@ fn times_a_callers_ops() {
             5,
             "agent-0",
             3,
-            json!({ "kind": "now", "grant": "final", "evaluated": {
-                "effects": ["set_submission"], "returned": [{ "name": "state", "value": "stored" }],
-            } }),
+            json!({ "kind": "call", "grant": "final" }),
             json!([reply(
                 3,
-                json!({ "kind": "call", "returned": { "state": "stored" } })
+                json!({ "kind": "call", "returned": { "state": "stored" }, "remaining_seconds": 60 })
             )]),
         ),
         arrived(
@@ -3581,21 +3579,13 @@ fn times_a_callers_ops() {
             17,
             json!({ "kind": "transfer_ended", "lease": 2, "transfer": 1, "end": { "moved": { "bytes": 96, "entries": 2 } } }),
         ),
-        // Older records may have an immediate call that returned nothing.
-        arrived(
-            18,
-            "agent-0",
-            10,
-            json!({ "kind": "now", "grant": "final", "evaluated": { "effects": [], "returned": [] } }),
-            json!([reply(10, json!({ "kind": "call", "returned": {} }))]),
-        ),
         arrived(
             19,
             "agent-0",
-            11,
+            10,
             json!({ "kind": "call", "grant": "final", "arguments": { "finalize": "true" } }),
             json!([reply(
-                11,
+                10,
                 json!({ "kind": "call", "returned": { "state": "accepted" }, "remaining_seconds": 5 })
             )]),
         ),
@@ -3616,14 +3606,13 @@ fn times_a_callers_ops() {
             agent-0:
             end_ns="11000000000" failed=false kind="call" name="train" op=1 result="returned score=14" start_ns="2000000000"
             end_ns="4000000000" failed=true kind="call" name="train" op=2 result="refused: one call at a time" start_ns="4000000000"
-            end_ns="5000000000" failed=false kind="now" name="final" op=3 result="returned state=\"stored\"" start_ns="5000000000"
+            end_ns="5000000000" failed=false kind="output" name="final" op=3 result="stored" start_ns="5000000000"
             end_ns="8000000000" failed=false kind="lease_put" name="lease 2" op=5 result="moved 840 bytes, 3 entries" start_ns="7000000000"
             end_ns="12000000000" failed=true kind="lease_run" name="lease 2" op=6 result="timed_out" start_ns="9000000000"
             failed=false kind="call" name="train" op=7 start_ns="13000000000"
             end_ns="15000000000" failed=true kind="call" name="train" op=8 result="failed: the sandbox was lost" start_ns="14000000000"
             end_ns="17000000000" failed=false kind="lease_get" name="lease 2 in swe-000" op=9 result="moved 96 bytes, 2 entries" start_ns="16000000000"
-            end_ns="18000000000" failed=false kind="now" name="final" op=10 result="returned" start_ns="18000000000"
-            end_ns="19000000000" failed=false kind="submission" name="final" op=11 result="accepted" start_ns="19000000000"
+            end_ns="19000000000" failed=false kind="output" name="final" op=10 result="accepted" start_ns="19000000000"
             caller: "agent-0"
 
             job-1:

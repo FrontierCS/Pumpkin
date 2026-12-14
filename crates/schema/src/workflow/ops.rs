@@ -86,12 +86,12 @@ impl Workflow {
                 remaining: remaining(id, grant),
             })
         });
-        let submissions = self.submissions_of(role).map(|grant| {
-            Grant::Submission(op::SubmissionGrant {
+        let outputs = self.output_grants(role).map(|grant| {
+            Grant::Output(op::OutputGrant {
                 name: grant.name.clone(),
                 help: grant.help.to_owned(),
                 mode: grant.mode,
-                payload_max_bytes: self.final_call.submission_limit(grant.mode).bytes(),
+                payload_max_bytes: self.final_call.output_limit(grant.mode).bytes(),
             })
         });
         let sandbox = self.sandbox(role);
@@ -99,7 +99,7 @@ impl Workflow {
             role: sandbox.name.clone(),
             remaining_seconds,
             resources: sandbox.needs.resources().into(),
-            grants: jobs.chain(leases).chain(submissions).collect(),
+            grants: jobs.chain(leases).chain(outputs).collect(),
         }
     }
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use schema::frame;
-use schema::sandbox::op::{CallReply, OpCall, OpReply, Receipt, SubmissionReply, WireReply};
+use schema::sandbox::op::{CallReply, OpCall, OpReply, OutputReply, Receipt, WireReply};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -140,7 +140,7 @@ impl Turns {
             OpReply::Call(CallReply::Job(admitted)) => {
                 self.jobs.entry(admitted.job).or_default();
             }
-            OpReply::Call(CallReply::Submission(SubmissionReply {
+            OpReply::Call(CallReply::Output(OutputReply {
                 returned: Receipt::Accepted,
                 ..
             })) => {
@@ -215,7 +215,7 @@ fn cancelled_callers_and_finalized_jobs_leave_the_turn_free() -> io::Result<()> 
     assert_eq!(turns.take().unwrap().client, 4);
     turns.sent(4);
     let receipt = |returned| {
-        OpReply::Call(CallReply::Submission(SubmissionReply {
+        OpReply::Call(CallReply::Output(OutputReply {
             returned,
             remaining_seconds: 1,
         }))

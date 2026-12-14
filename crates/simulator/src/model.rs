@@ -1,4 +1,4 @@
-//! A model request made between saving and finalizing the solver's submission.
+//! A model request made between saving and finalizing the solver's output.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -237,7 +237,7 @@ impl Model {
     }
 
     fn saved(self, agent: &AgentOutcome) {
-        assert!(!agent.submission.as_ref().unwrap().finalized);
+        assert!(!agent.output.as_ref().unwrap().finalized);
         match self.exchange {
             Exchange::Deadline => assert_eq!(agent.work_end, WorkEnd::Deadline),
             Exchange::ConnectTimeout
@@ -247,7 +247,7 @@ impl Model {
                 assert_eq!(agent.work_end, WorkEnd::AgentExited(ExitStatus::Code(1)));
             }
             Exchange::ExtraData => assert!(matches!(agent.work_end, WorkEnd::AgentFailed(_))),
-            _ => unreachable!("a completed model request finalizes the submission"),
+            _ => unreachable!("a completed model request finalizes the output"),
         }
         if self.exchange == Exchange::ConnectTimeout {
             assert!(

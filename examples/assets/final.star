@@ -42,12 +42,12 @@ def _probe(runner, path, names, writes):
         return sums
     return sums | {"writes": runner.run(["sh", "-c", TRY, "sh", path, names[0]], timeout_seconds = 30)["stdout_tail"]}
 
-def final_call(target: Target, _submissions, *, path, files):
+def final_call(target: Target, _outputs, *, path, files):
     """Checks the runner's asset in two leases: its files' SHA-256s, and each write.
 
     Args:
       target: the call's target, which holds the runner's session.
-      _submissions: the agent's submission, which it never makes.
+      _outputs: outputs by role. The agent saves none.
       path: where the runner holds the asset.
       files: the asset's files, as the IR gives them.
 

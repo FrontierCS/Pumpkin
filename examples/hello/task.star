@@ -40,7 +40,7 @@ workflow(
                         "payload_max_bytes": 1 * KiB,
                         "call_timeout_seconds": 60,
                     }},
-                    {"name": "final", "submission": "submit"},
+                    {"name": "final", "output": "submit"},
                 ],
             }},
         },

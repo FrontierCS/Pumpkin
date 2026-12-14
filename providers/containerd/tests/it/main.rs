@@ -35,8 +35,8 @@ use schema::frame::{self, MAX_MESSAGE_BYTES};
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
 use schema::sandbox::op::{
     CallReply, CommandEnd, CommandStatus, Failure, FailureCode, JobReply, JobState, Last,
-    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpReply, OpsReply, Receipt,
-    Remaining, Returned, SessionOp, StatusReply, SubmissionReply,
+    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpReply, OpsReply, OutputReply,
+    Receipt, Remaining, Returned, SessionOp, StatusReply,
 };
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
@@ -1455,7 +1455,7 @@ fn reply(session: &mut SandboxClient, arrival: Complete, payload: &[u8]) -> Stri
                 } else {
                     Receipt::Stored
                 };
-                CallReply::Submission(SubmissionReply {
+                CallReply::Output(OutputReply {
                     returned,
                     remaining_seconds: 60,
                 })

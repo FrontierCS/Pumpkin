@@ -29,7 +29,7 @@ pub fn check(workflow: &Workflow, args: &Args) -> Result<(), String> {
         fits(call, 2 * MAX_MESSAGE_BYTES)?;
     }
     let final_call = workflow.final_call();
-    let submissions = workflow.agents().enumerate().map(|(index, agent)| {
+    let outputs = workflow.agents().enumerate().map(|(index, agent)| {
         let role = workflow.sandbox(agent.id.role()).name.clone();
         // Null takes four bytes. The largest possible slot is the role's index.
         (role, (index >= 1000).then_some(index))
@@ -40,7 +40,7 @@ pub fn check(workflow: &Workflow, args: &Args) -> Result<(), String> {
         function: final_call.body.def.clone(),
         keywords: Cow::Borrowed(&final_call.keywords),
         context: Context::Final {
-            submissions: Cow::Owned(submissions.collect()),
+            outputs: Cow::Owned(outputs.collect()),
         },
     };
     fits(call, 0)

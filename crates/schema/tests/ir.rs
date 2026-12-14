@@ -243,8 +243,8 @@ fn op_replies() {
             ),
         ],
         &expect![[r#"
-            Call(Submission(SubmissionReply { returned: Stored, remaining_seconds: 42 }))
-            Call(Submission(SubmissionReply { returned: Accepted, remaining_seconds: 0 }))
+            Call(Output(OutputReply { returned: Stored, remaining_seconds: 42 }))
+            Call(Output(OutputReply { returned: Accepted, remaining_seconds: 0 }))
             Status(StatusReply { job: 1, state: Queued, remaining: Remaining { calls: Some(99), seconds: None } })
             Status(StatusReply { job: 1, state: Running, remaining: Remaining { calls: Some(99), seconds: Some(12000) } })
             Status(StatusReply { job: 1, state: Completed { returned: Returned({"metrics": Object {"solved": Number(3)}, "raw_score": Number(3)}), model_requests_over_budget: None }, remaining: Remaining { calls: Some(99), seconds: Some(11993) } })
@@ -786,8 +786,8 @@ impl Case for Parsed {
                     (job.name.as_str(), job.calls.map(std::num::NonZeroU64::get))
                 })
                 .collect();
-            let submissions: Vec<_> = workflow
-                .submissions_of(role)
+            let outputs: Vec<_> = workflow
+                .output_grants(role)
                 .map(|grant| grant.name.as_str())
                 .collect();
             let sessions: Vec<_> = workflow
@@ -802,7 +802,7 @@ impl Case for Parsed {
                 .map(|entry| entry.api)
                 .collect();
             lines.push(format!(
-                "{}: jobs {jobs:?}, submissions {submissions:?}, sessions {sessions:?}, route {apis:?}",
+                "{}: jobs {jobs:?}, outputs {outputs:?}, sessions {sessions:?}, route {apis:?}",
                 name(role)
             ));
         }
@@ -893,7 +893,7 @@ fn grant_help() {
         Total lease time limit: 1200 seconds.
 
         sandboxctl call submit [FILE] [--arg finalize=true]
-        Save or replace your submission. Set finalize=true to lock it and end work.
+        Save or replace your output. Set finalize=true to lock it and end work.
         Payload limit: 4194304 bytes.
 
         FILE is a regular file containing the payload. Omit FILE for an empty payload.
@@ -960,15 +960,15 @@ fn session_containers() {
 }
 
 #[test]
-fn submission_grants() {
+fn output_grants() {
     let mut ir = agents();
     ir["final"]["payload_max_bytes"] = json!(17);
-    let finish = json!({"name":"done","submission":"finish"});
+    let finish = json!({"name":"done","output":"finish"});
     let peer = ir["roles"].as_array_mut().unwrap().last_mut().unwrap();
     peer["runtime"]["agent"]["grants"] = json!([finish]);
     let grants = &mut ir["roles"][0]["runtime"]["agent"]["grants"];
     grants.as_array_mut().unwrap().extend([
-        json!({"name":"select","submission":"save","help":"Give an archive."}),
+        json!({"name":"select","output":"save","help":"Give an archive."}),
         finish,
     ]);
     let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
@@ -983,7 +983,7 @@ fn submission_grants() {
     assert_eq!(
         json!(ops.grants),
         json!([
-            {"kind":"submission","name":"done","mode":"finish","payload_max_bytes":0}
+            {"kind":"output","name":"done","mode":"finish","payload_max_bytes":0}
         ])
     );
     expect![[r#"
@@ -991,7 +991,7 @@ fn submission_grants() {
         Work time upper bound: 12 seconds. Run `sandboxctl ops` for current limits.
 
         sandboxctl call done
-        Lock your last submission and end work.
+        Lock your last output and end work.
     "#]]
     .assert_eq(&ops.guide());
     let ops = workflow.ops(first.role(), 12, |_, _| LeaseRemaining {
@@ -1000,29 +1000,29 @@ fn submission_grants() {
         cumulative_seconds: None,
         commands: None,
     });
-    let submission: Vec<_> = ops
+    let output: Vec<_> = ops
         .grants
         .iter()
         .filter_map(|grant| match grant {
-            op::Grant::Submission(grant) => Some(json!(grant)),
+            op::Grant::Output(grant) => Some(json!(grant)),
             _ => None,
         })
         .collect();
     assert_eq!(
-        submission,
+        output,
         [
             json!({"name":"submit","mode":"submit","payload_max_bytes":17}),
             json!({"name":"select","mode":"save","help":"Give an archive.","payload_max_bytes":17}),
             json!({"name":"done","mode":"finish","payload_max_bytes":0}),
         ]
     );
-    assert!(ops.guide().contains("sandboxctl call select [FILE]\nGive an archive.\nSave or replace your submission.\nPayload limit: 17 bytes."));
+    assert!(ops.guide().contains("sandboxctl call select [FILE]\nGive an archive.\nSave or replace your output.\nPayload limit: 17 bytes."));
 }
 
 #[test]
 fn a_save_grant_accepts_the_final_calls_full_payload() {
     let mut ir = workflow();
-    ir["roles"][0]["runtime"]["agent"]["grants"][1]["submission"] = json!("save");
+    ir["roles"][0]["runtime"]["agent"]["grants"][1]["output"] = json!("save");
     ir["final"]["payload_max_bytes"] = json!(MAX_OP_PAYLOAD_BYTES);
     let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
     let agent = workflow.agents().next().unwrap();
@@ -1042,7 +1042,7 @@ fn ops_frame_bound() {
     check(
         [ir],
         &expect![[r#"
-            error: the role's ops reply cannot be sent: the message is 65934 bytes: a frame's message holds at most 65536: shorten its public grant interface
+            error: the role's ops reply cannot be sent: the message is 65930 bytes: a frame's message holds at most 65536: shorten its public grant interface
               --> roles[0]"#]],
     );
 }
@@ -1058,17 +1058,17 @@ fn parsed() {
         ],
         &expect![[r#"
             work 18000s
-            agent: jobs [("train", Some(100))], submissions ["submit"], sessions [], route [Responses]
+            agent: jobs [("train", Some(100))], outputs ["submit"], sessions [], route [Responses]
             final on final_judge with {}
             work 18000s
-            agent: jobs [("train", Some(100))], submissions ["submit"], sessions [], route [Responses]
+            agent: jobs [("train", Some(100))], outputs ["submit"], sessions [], route [Responses]
             final on final_judge with {"mode":"final"}
             work 18000s
-            agent: jobs [("train", Some(100))], submissions ["submit"], sessions ["gpu"], route [Responses]
+            agent: jobs [("train", Some(100))], outputs ["submit"], sessions ["gpu"], route [Responses]
             final on final_judge with {}
             work 18000s
-            agent: jobs [("train", Some(100))], submissions ["submit"], sessions ["gpu"], route [Responses]
-            alpha: jobs [("train", Some(1))], submissions ["submit"], sessions ["gpu"], route []
+            agent: jobs [("train", Some(100))], outputs ["submit"], sessions ["gpu"], route [Responses]
+            alpha: jobs [("train", Some(1))], outputs ["submit"], sessions ["gpu"], route []
             final on final_judge with {}"#]],
     );
 }
@@ -1524,8 +1524,8 @@ fn grant_forms() {
     };
     check(
         [
-            with(|grant| grant["submission"] = json!("save")),
-            with(|grant| *grant = json!({"name":"select","submission":"edit"})),
+            with(|grant| grant["output"] = json!("save")),
+            with(|grant| *grant = json!({"name":"select","output":"edit"})),
             with(|grant| {
                 *grant = json!({"name":"submit","now":{
                     "body":{"file":"//task.star","def":"submit"}, "payload_max_bytes":4096
@@ -1538,9 +1538,9 @@ fn grant_forms() {
             fixture_with("/final/body/arguments", json!({ "level": { "int": {} } })),
         ],
         &expect![[r#"
-            `submission` follows `job`, the function's kind: give a grant its `name` and one function
+            `output` follows `job`, the function's kind: give a grant its `name` and one function
             unknown variant `edit`, expected one of `submit`, `save`, `finish`
-            unknown variant `now`, expected one of `job`, `session`, `submission`
+            unknown variant `now`, expected one of `job`, `session`, `output`
             the grant gives no function: give one, under its kind's key
             missing field `name`
             unknown field `arguments`, expected `file` or `def`"#]],
@@ -1863,7 +1863,7 @@ fn broken_roles() {
     ir["roles"][2]["runtime"]["target"]["egress"] =
         ir["roles"][0]["runtime"]["agent"]["egress"].clone();
     let grants = &mut ir["roles"][0]["runtime"]["agent"]["grants"];
-    let submit = json!({"name":"retrain","submission":"save"});
+    let submit = json!({"name":"retrain","output":"save"});
     let mut retrain = grants[0].clone();
     retrain["name"] = json!("retrain");
     grants.as_array_mut().unwrap().extend([submit, retrain]);

@@ -57,8 +57,8 @@ def post(target: Target, payload: Payload):
 def recall(target: Target, payload: Payload):
     return {"read": target.get("/workspace/message")}
 
-def final_call(target: Target, submissions, *, leased, relayed, timed):
-    return {role: _score(target, role, payload, leased, relayed, timed) for role, payload in submissions.items()}
+def final_call(target: Target, outputs, *, leased, relayed, timed):
+    return {role: _score(target, role, payload, leased, relayed, timed) for role, payload in outputs.items()}
 "#
         .into())
     }
@@ -109,7 +109,7 @@ pub(super) struct Task {
 
 impl Workload {
     pub(super) fn draw(b: &[u8]) -> Self {
-        // The single-agent shapes use the final submission sizes, limits and timings of
+        // The single-agent shapes use the final output sizes, limits and timings of
         // recorded Hello and FrontierCS runs. The sampling weights are for coverage.
         match b[8] {
             0..=15 => Self {
@@ -272,7 +272,7 @@ AGENTS = [
             }],
             "stdin": "Give an independent set of the path 1-2-3-4 as four bits on the first line.",
             "egress": MODEL if ROUTED and name == NAMES[0] else {},
-            "grants": [{"name": "final", "submission": "submit"}] + (JOBS if SHARED and name == NAMES[0] else []),
+            "grants": [{"name": "final", "output": "submit"}] + (JOBS if SHARED and name == NAMES[0] else []),
             "finalize_grace_seconds": GRACE,
         }},
     }

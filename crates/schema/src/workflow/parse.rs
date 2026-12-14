@@ -345,7 +345,7 @@ impl<'ir> Parser<'ir> {
                     let at = list.token(index).token("session");
                     sessions.push((at, &grant.name, grant.help.as_str(), session));
                 }
-                ir::Function::Submission(_) => {}
+                ir::Function::Output(_) => {}
             }
         }
         self.holders.push(Holding {

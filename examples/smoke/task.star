@@ -44,7 +44,7 @@ workflow(
             "runtime": {"agent": {
                 "command": {"argv": ["python3", "-u", "/opt/smoke/agent.py"] + (["hold"] if HOLD else []), "cwd": "/workspace"},
                 "finalize_grace_seconds": 0,
-                "grants": [CPU_SESSION] + ([GPU_SESSION] if GPU_MODEL else []) + [{"name": "final", "submission": "submit"}],
+                "grants": [CPU_SESSION] + ([GPU_SESSION] if GPU_MODEL else []) + [{"name": "final", "output": "submit"}],
             }},
         },
         {

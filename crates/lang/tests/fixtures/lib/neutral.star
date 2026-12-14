@@ -36,9 +36,9 @@ def _final_target(*, needs, env, max_bytes):
         "runtime": {"target": {"cwd": "/pumpkin/home", "env": _env(env, "eval", max_bytes)}},
     }
 
-def final_call(target: Target, submissions):
-    """Runs the judge in eval mode on the submission, and shows the result it wrote."""
-    target.put("/pumpkin/in/payload", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Runs the judge in eval mode on the output, and shows the result it wrote."""
+    target.put("/pumpkin/in/payload", outputs["agent"])
     target.run(["/opt/judge/run", "--mode", "eval"])
     return {"result": target.get("/pumpkin/out/result.json")}
 
@@ -102,7 +102,7 @@ def neutral_task(*, task, agent, metrics, calls = None, judge = {}, env = {}, mo
                             "calls": _calls(calls),
                             "call_timeout_seconds": 600,
                         }},
-                        {"name": "final", "submission": "submit"},
+                        {"name": "final", "output": "submit"},
                     ],
                 } | egress},
             },

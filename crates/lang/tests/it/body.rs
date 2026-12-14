@@ -206,11 +206,11 @@ pub(crate) fn shown(
         };
         let checked = lang::check(&body, kind, &mut sources, &args, bounds);
         let mut host = Logged::default();
-        let submissions = [("z", Some(1)), ("a", None), ("b", Some(0))]
+        let outputs = [("z", Some(1)), ("a", None), ("b", Some(0))]
             .map(|(role, slot)| (Name::try_from(role.to_owned()).unwrap(), slot));
         let host_of_kind = match kind {
             BodyKind::Job => Host::Job(&mut host),
-            BodyKind::Final => Host::Final(&mut host, &submissions),
+            BodyKind::Final => Host::Final(&mut host, &outputs),
         };
         let called = lang::call(&body, host_of_kind, &arguments, &mut sources, &args, bounds);
         match (checked, called) {
@@ -256,7 +256,7 @@ fn return_limits_include_the_dict() {
             json!({}),
             r#"
 #- //judge.star
-def judge(target, submissions, *, data):
+def judge(target, outputs, *, data):
     return {"ok": True, "data": data}
 "#,
         )
@@ -469,7 +469,7 @@ fn callback_error_survives_a_failed_close() {
 #- //score.star
 def check(runner):
     return fail("invalid checker data")
-def judge(target, submissions):
+def judge(target, outputs):
     return target.with_runner("lost", check)
 "#,
         &expect![[r#"
@@ -496,7 +496,7 @@ def identity(runner: Runner):
     return runner
 def run_with(runner: Runner, earlier: Runner):
     return earlier.run(["outside"])
-def judge(target: Target, submissions):
+def judge(target: Target, outputs):
     earlier = target.with_runner("cpp", identity)
     return target.with_runner("cpp", run_with, earlier)
 "#,
@@ -521,8 +521,8 @@ fn captures_stdout_with_the_selected_input() {
         json!({}),
         r#"
 #- //score.star
-def judge(target: Target, submissions):
-    return {name: json.decode(target.capture(["worker"], stdin = submission))["raw_score"] for name, submission in submissions.items()}
+def judge(target: Target, outputs):
+    return {name: json.decode(target.capture(["worker"], stdin = output))["raw_score"] for name, output in outputs.items()}
 "#,
         &expect![[r#"
             capture worker with stdin Some(1)
@@ -565,11 +565,11 @@ def train_call(target: Target, payload: Payload, *, metrics: list[str]):
         json!({}),
         r#"
 #- //lib/verify.star
-def final_call(target: Target, submissions, *, mode: str = "final"):
-    _ = [target.put("/in/" + name, submissions[name]) for name in submissions if submissions[name] != None]
-    target.put("/another", submissions["z"])
+def final_call(target: Target, outputs, *, mode: str = "final"):
+    _ = [target.put("/in/" + name, outputs[name]) for name in outputs if outputs[name] != None]
+    target.put("/another", outputs["z"])
     target.run(["/opt/task/verifier", mode])
-    return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"], "missing": submissions["a"]}
+    return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"], "missing": outputs["a"]}
 "#,
         &expect![[r#"
             put payload 1 at /in/z
@@ -657,13 +657,13 @@ fn refusals() {
         json!({}),
         r#"
 #- //lib/judge.star
-def judge(target: Target, submissions: Payload):
+def judge(target: Target, outputs: Payload):
     return {}
 "#,
         &expect![[r#"
-            lib/judge.star:1:27: `judge` takes the submissions by role: leave `submissions` unannotated
-                1 | def judge(target: Target, submissions: Payload):
-                  |                           ^^^^^^^^^^^"#]],
+            lib/judge.star:1:27: `judge` takes the outputs by role: leave `outputs` unannotated
+                1 | def judge(target: Target, outputs: Payload):
+                  |                           ^^^^^^^"#]],
     );
     check(
         "train_call",
@@ -799,10 +799,10 @@ def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = 
             lib/final.star:1:16: `final_call`'s first parameter is a string, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
                 1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                ^^^^^^
-            lib/final.star:1:38: `final_call`'s `level` follows the submissions, and the final call has no caller to give it: remove it
+            lib/final.star:1:38: `final_call`'s `level` follows the outputs, and the final call has no caller to give it: remove it
                 1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                                      ^^^^^
-            lib/final.star:1:50: `final_call`'s `mode` follows the submissions, and the final call has no caller to give it: remove it
+            lib/final.star:1:50: `final_call`'s `mode` follows the outputs, and the final call has no caller to give it: remove it
                 1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                                                  ^^^^
             lib/final.star:1:65: `final_call` takes the keyword `metric`, which the final call's `keywords` does not give: give it, or a default
@@ -839,14 +839,14 @@ fn failures() {
         json!({}),
         r#"
 #- //lib/judge.star
-def judge(target: Target, submissions):
-    target.put("/in/absent", submissions["a"])
+def judge(target: Target, outputs):
+    target.put("/in/absent", outputs["a"])
     return {}
 "#,
         &expect![[r#"
             lib/judge.star:2:30: `put` can't put `None`: give it the payload
-                2 |     target.put("/in/absent", submissions["a"])
-                  |                              ^^^^^^^^^^^^^^^^
+                2 |     target.put("/in/absent", outputs["a"])
+                  |                              ^^^^^^^^^^^^
                 the argument, `None`, is made at lib/judge.star:1:5
                 in `judge()`, called at lib/judge.star:1:5"#]],
     );

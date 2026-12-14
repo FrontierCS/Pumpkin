@@ -6,7 +6,7 @@ Sentences that give a reason state their section's boundaries. Keep them true, o
 
 ## Bird's-eye view
 
-Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives what they submit and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
+Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives their [outputs](glossary.md#output) and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
 
 One driver owns each run on the operator's machine or a controller.
 
@@ -44,7 +44,7 @@ The driver checks model routes without advancing the core's clock past older eve
 
 A decision runs to completion before the driver polls again. It shares the driver's memory and has no instruction budget. A panic in the core stops the driver.
 
-Only the core authorizes ops. It applies submission grants in the same turn that checks the payload and arguments, so saving and locking a file together is atomic. `ops.rs` lists the checks. The core requests the final call after teardown of the agents, work calls, leases and work targets. It issues `Action::Finish` as soon as the final call and its leases end.
+Only the core authorizes ops. It applies output grants in the same turn that checks the payload and arguments, so saving and locking an output together is atomic. `ops.rs` lists the checks. The core requests the final call after teardown of the agents, work calls, leases and work targets. It issues `Action::Finish` as soon as the final call and its leases end.
 
 ### `crates/lang`, `crates/recipe`
 

@@ -8,9 +8,9 @@ use expect_test::expect;
 use serde_json::{Value, json};
 
 use super::{
-    Prices, Scratch, Step, agent_answer, answered_log, asked, assert_svg, check, cut, days_ago,
-    finished, in_companion, lease_places, lease_task, lock_driver, logged, masked, ran, returned,
-    started_work, submission, whole_log, write_record, write_run,
+    Prices, Scratch, Step, agent_answer, agent_output, answered_log, asked, assert_svg, check, cut,
+    days_ago, finished, in_companion, lease_places, lease_task, lock_driver, logged, masked, ran,
+    returned, started_work, whole_log, write_record, write_run,
 };
 
 #[test]
@@ -626,7 +626,7 @@ fn fits_a_result_to_its_line() {
     let result = |id: &str, values: Value| {
         let verdict = json!({ "kind": "returned", "result": { "values": values } });
         let work_end = json!({ "kind": "agent_exited", "status": { "code": 0 } });
-        let outcome = finished(&verdict, &work_end, &submission());
+        let outcome = finished(&verdict, &work_end, &agent_output());
         write_record(&scratch, id, true, Some(outcome));
         scratch.write(
             &format!("runs/{id}/ir.json"),

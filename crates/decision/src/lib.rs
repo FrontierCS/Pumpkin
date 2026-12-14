@@ -123,7 +123,7 @@ pub struct PayloadRef {
 pub enum Request {
     /// See [`OpCall::Ops`](schema::sandbox::op::OpCall::Ops).
     Ops,
-    /// Calls a job function or a submission grant.
+    /// Calls a job function or an output grant.
     Call {
         function: Name,
         payload: PayloadRef,
@@ -238,11 +238,11 @@ pub enum Action {
     StartAgents,
     /// Answers op `op`.
     Reply { op: OpId, reply: OpReply<JobId> },
-    /// Runs the final body on a fresh sandbox of its target with the agents' submissions.
+    /// Runs the final body on a fresh sandbox of its target with the agents' outputs.
     /// Its timeout and the runtime's reports are as for [`Action::StartCall`].
     StartFinalCall {
         job: JobId,
-        /// One entry for each agent in declaration order, including those that submitted nothing.
+        /// One entry for each agent in declaration order, including those that saved nothing.
         selections: Vec<(AgentId, Option<PayloadRef>)>,
         timeout: Duration,
     },
@@ -308,7 +308,7 @@ pub enum Action {
     },
     /// Closes lease `lease` wherever it is, and destroys its sandbox with whatever runs in it.
     CloseLease { lease: LeaseId },
-    /// Freezes this agent's sandbox, collects its outputs and destroys it. The runtime
+    /// Freezes this agent's sandbox, collects its files and destroys it. The runtime
     /// reports [`Event::AgentTornDown`] once teardown completes, including a failed start.
     TearDownAgent { agent: AgentId },
     /// Stop and delete the shared sandbox after all work calls have drained.
@@ -352,16 +352,16 @@ pub enum WorkEnd {
     Deadline,
     /// A call ended the agent's work, and the agent was still running when the grace after it ran
     /// out ([`finalize_grace`](schema::workflow::Agent::finalize_grace)). An agent that exits
-    /// within it ends its work with [`AgentExited`](Self::AgentExited), and its submission
+    /// within it ends its work with [`AgentExited`](Self::AgentExited), and its output
     /// is still the locked one.
     Finalized,
     AgentExited(ExitStatus),
     AgentFailed(String),
 }
 
-/// A submission the agent made.
+/// The agent's last saved output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Submission {
+pub struct AgentOutput {
     pub payload: PayloadRef,
     /// Whether the agent marked it as its final one.
     pub finalized: bool,
@@ -371,7 +371,7 @@ pub struct Submission {
 pub struct AgentOutcome {
     pub agent: AgentId,
     pub work_end: WorkEnd,
-    pub submission: Option<Submission>,
+    pub output: Option<AgentOutput>,
     /// The runtime records a model route failure here after its in-flight requests have ended.
     pub route_failure: Option<String>,
 }
@@ -597,8 +597,8 @@ impl<'w> Core<'w> {
             .fold(self.hard_end, Duration::min)
     }
 
-    /// A lock survives teardown, even if the agent submitted nothing.
-    pub fn submission_locked(&self, agent: AgentId) -> bool {
+    /// A lock survives teardown, even if the agent saved nothing.
+    pub fn output_locked(&self, agent: AgentId) -> bool {
         self.agents
             .get(&agent)
             .is_some_and(|work| work.grace_end.is_some())

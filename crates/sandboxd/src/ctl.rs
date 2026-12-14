@@ -91,12 +91,12 @@ mod flags {
                 optional --container name: OsString
                 /// Waits up to this many seconds for a function's result. Retries an uncharged
                 /// busy call, then follows the admitted job by its number. Prints the terminal
-                /// status, or a submission receipt. A timeout leaves an admitted job
+                /// status, or an output receipt. A timeout leaves an admitted job
                 /// running. If the admission reply was lost, the call may have started.
                 optional --wait seconds: NonZeroU32
                 /// With a function's call, one of its caller's arguments, as `<name>=<value>`,
-                /// read as `ops` lists its type. For a submission in `submit` mode, use
-                /// `--arg finalize=true` to lock the submission and end work.
+                /// read as `ops` lists its type. For an output grant in `submit` mode, use
+                /// `--arg finalize=true` to lock the output and end work.
                 repeated --arg arg: OsString
             }
 

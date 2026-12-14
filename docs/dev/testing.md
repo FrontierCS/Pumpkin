@@ -13,7 +13,7 @@ cargo run --release --locked --package simulator -- --seed 0 --count 10
 cargo run --release --locked --package simulator -- --seed 7 --count 1
 ```
 
-Each seed evaluates and places a task. The Hello and FrontierCS profiles use sizes and deadlines from recorded runs. Two build plans compete for a virtual builder's cache and locks. One resulting workflow runs through the production execution loop and WebAssembly workers. A Starlark final call scores scripted submissions.
+Each seed evaluates and places a task. The Hello and FrontierCS profiles use sizes and deadlines from recorded runs. Two build plans compete for a virtual builder's cache and locks. One resulting workflow runs through the production execution loop and WebAssembly workers. A Starlark final call scores the scripted agents' outputs.
 
 Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
 
@@ -21,7 +21,7 @@ The simulator runs the provider protocols against an in-memory containerd daemon
 
 Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to replay. To compare `trace_sha256`, rerun the entire range given by that line's `seed` and `count` at the same revision. The digest covers the workflow IR, builds, I/O, decisions, provider observations and durable results.
 
-`stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts submissions selected in judged runs.
+`stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts agent outputs selected in judged runs.
 
 ### Moving a provider to command jobs
 

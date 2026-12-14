@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use daemon::Scenario;
-use decision::{Event, LeaseId, PayloadRef, Submission, WorkEnd};
+use decision::{AgentOutput, Event, LeaseId, PayloadRef, WorkEnd};
 use lang::Args;
 use runtime::{
     Observation, Simulation, SimulationFault as Fault, SimulationScript, Stopped, task as bodies,
@@ -23,7 +23,7 @@ use runtime::{
 use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
-use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply, TransferEnd};
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt, TransferEnd};
 use schema::workflow::Workflow;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -121,8 +121,8 @@ struct Batch {
     events: u64,
     blocked_reads: u64,
     blocked_writes: u64,
-    distinct_submissions: u64,
-    duplicate_submissions: u64,
+    distinct_outputs: u64,
+    duplicate_outputs: u64,
     mixed_scores: u64,
     mixed_limits: u64,
     workloads: BTreeMap<Profile, u64>,
@@ -712,7 +712,7 @@ impl Case {
 
     fn replies(&self, received: &[OpReply]) -> Replies {
         let work = self.workload;
-        let expected = OpReply::Call(CallReply::Submission(SubmissionReply {
+        let expected = OpReply::Call(CallReply::Output(OutputReply {
             returned: Receipt::Accepted,
             remaining_seconds: work.grace.min(work.deadline - 1),
         }));
@@ -740,7 +740,7 @@ impl Case {
             {
                 assert_ne!(message, "");
                 replies.refused += 1;
-            } else if let OpReply::Call(CallReply::Submission(SubmissionReply {
+            } else if let OpReply::Call(CallReply::Output(OutputReply {
                 returned: Receipt::Stored,
                 remaining_seconds,
             })) = reply
@@ -767,13 +767,13 @@ impl Case {
     fn submitted(&self, i: usize, failed: Option<usize>, end: &WorkEnd, batch: &mut Batch) -> bool {
         if self.fault == Some(Fault::DelayAdmission(Duration::MAX)) {
             assert!(matches!(end, WorkEnd::AgentFailed(_)), "{end:?}");
-        } else if self.fault == Some(Fault::StallSubmission) {
+        } else if self.fault == Some(Fault::StallOutput) {
             assert_eq!(*end, WorkEnd::Deadline);
-        } else if self.fault == Some(Fault::TruncateSubmission) {
+        } else if self.fault == Some(Fault::TruncateOutput) {
             assert!(matches!(end, WorkEnd::AgentFailed(why) if why.contains("in a frame")));
         } else if self.fault == Some(Fault::IncompatibleHello) {
             assert!(matches!(end, WorkEnd::AgentFailed(why) if why.contains("protocol")));
-        } else if self.fault == Some(Fault::EarlySubmission) {
+        } else if self.fault == Some(Fault::EarlyOutput) {
             assert!(
                 matches!(end, WorkEnd::AgentFailed(why) if why.contains("takes no ops")),
                 "{end:?}"
@@ -837,22 +837,22 @@ impl Case {
                     selected += 1;
                     let payload = answer.check(report, &name, selected, judge);
                     payloads.insert(payload.digest.clone());
-                    let expected = Submission { payload, finalized };
-                    assert_eq!(actual.submission, Some(expected));
+                    let expected = AgentOutput { payload, finalized };
+                    assert_eq!(actual.output, Some(expected));
                     let points = answer.score();
                     score = Some(points);
                     scores.insert(points);
                     batch.wrong_answers += u64::from(points == 0);
                 }
             }
-            assert_eq!(actual.submission.is_some(), score.is_some());
+            assert_eq!(actual.output.is_some(), score.is_some());
             verdict.push((name, json!(score)));
         }
         assert!(report.payloads.keys().eq(&payloads));
         assert_eq!(outcome.result.as_ref().unwrap().values(), verdict);
         *batch.selected_by_workload.entry(work.profile).or_default() += selected as u64;
-        batch.distinct_submissions += u64::from(payloads.len() > 1);
-        batch.duplicate_submissions += u64::from(selected > payloads.len());
+        batch.distinct_outputs += u64::from(payloads.len() > 1);
+        batch.duplicate_outputs += u64::from(selected > payloads.len());
         batch.mixed_scores += u64::from(scores.len() > 1);
         batch.mixed_limits += u64::from(selected > 0 && refused > 0);
         let missing = failed.filter(|_| !self.assigned());

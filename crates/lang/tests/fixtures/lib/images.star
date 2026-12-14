@@ -40,9 +40,9 @@ def train(target: Target, payload: Payload):
     target.run(["/opt/judge/run"])
     return json.decode(target.get("/pumpkin/out/result.json"))
 
-def final_call(target: Target, submissions):
-    """Runs the judge on the submission, and shows the result it wrote."""
-    target.put("/pumpkin/in/payload", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Runs the judge on the output, and shows the result it wrote."""
+    target.put("/pumpkin/in/payload", outputs["agent"])
     target.run(["/opt/judge/run"])
     return {"result": target.get("/pumpkin/out/result.json")}
 
@@ -84,7 +84,7 @@ def images_task(*, agent):
                             "calls": 10,
                             "call_timeout_seconds": 600,
                         }},
-                        {"name": "final", "submission": "submit"},
+                        {"name": "final", "output": "submit"},
                     ],
                 }},
             },

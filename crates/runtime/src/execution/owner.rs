@@ -215,13 +215,13 @@ impl<'w, D: Destination> Owner<'w, D> {
             Event::OpArrived {
                 caller: Caller::Agent(agent),
                 ..
-            } if !self.core.submission_locked(*agent) => Some(*agent),
+            } if !self.core.output_locked(*agent) => Some(*agent),
             _ => None,
         };
         let actions = self.core.handle(at, &event);
         // Recompute lease shares once per decision, even if a socket takes many polls.
         self.tick_due = self.core.tick_due();
-        if let Some(agent) = locking.filter(|agent| self.core.submission_locked(*agent)) {
+        if let Some(agent) = locking.filter(|agent| self.core.output_locked(*agent)) {
             self.routing.failures.lock(agent);
         }
         let receipt = match event {
@@ -548,7 +548,7 @@ impl<'w, D: Destination> Owner<'w, D> {
     ) -> Result<Call<'w>, String> {
         let spec = self.workflow().final_call();
         let mut inputs = Vec::new();
-        let mut submissions = Vec::new();
+        let mut outputs = Vec::new();
         for (agent, payload) in selections {
             let name = self.workflow().sandbox(agent.role()).name.clone();
             let index = if let Some(payload) = payload {
@@ -557,10 +557,10 @@ impl<'w, D: Destination> Owner<'w, D> {
             } else {
                 None
             };
-            submissions.push((name, index));
+            outputs.push((name, index));
         }
         let context = Context::Final {
-            submissions: Cow::Owned(submissions),
+            outputs: Cow::Owned(outputs),
         };
         let body = self
             .bodies

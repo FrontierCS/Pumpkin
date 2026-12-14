@@ -9,7 +9,7 @@ use std::time::Duration;
 use caller::{Caller, Local};
 use sandboxd::driver::{Child, Endpoint, Frames, Host, Io, Session, Source};
 use schema::frame::{self, Decoder};
-use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::sandbox::{ExitStatus, Hello, HelloReply, Launch, PROTOCOL_VERSION, Root};
 use stdx::reactor::Interest;
 
@@ -124,7 +124,7 @@ impl Sandbox {
         } else {
             frame::write(&mut gateway.output, &Hello { gpus: None }, &[])?;
             if let Some(script) = script
-                && memory.inject(SimulationFault::EarlySubmission)
+                && memory.inject(SimulationFault::EarlyOutput)
             {
                 wire::early(&mut gateway.output, script)?;
             }
@@ -262,7 +262,7 @@ impl Sandbox {
 
 fn final_ack(reply: &OpReply<impl Clone>) -> Option<u64> {
     match reply {
-        OpReply::Call(CallReply::Submission(SubmissionReply {
+        OpReply::Call(CallReply::Output(OutputReply {
             returned: Receipt::Accepted,
             remaining_seconds,
         })) => Some(*remaining_seconds),
@@ -398,7 +398,7 @@ impl Host for Guest {
     }
 
     fn payload(&mut self, path: &[u8]) -> Result<Box<dyn Read>, String> {
-        assert_eq!(path, b"/workspace/submission");
+        assert_eq!(path, b"/workspace/output");
         Ok(Box::new(Cursor::new(Rc::clone(&self.payload))))
     }
 

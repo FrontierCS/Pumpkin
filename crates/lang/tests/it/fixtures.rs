@@ -164,7 +164,7 @@ fn tasks() {
                         },
                         {
                           "name": "final",
-                          "submission": "submit"
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve judged_neutral, scored by 3 metrics: solved, _internal, rejected.\n"
@@ -340,7 +340,7 @@ fn tasks() {
                         },
                         {
                           "name": "final",
-                          "submission": "submit"
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md, then submit with \"sandboxctl\".\n"
@@ -446,7 +446,7 @@ fn tasks() {
                       "grants": [
                         {
                           "name": "final",
-                          "submission": "submit"
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md.\n"

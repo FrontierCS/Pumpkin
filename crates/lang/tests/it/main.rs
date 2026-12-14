@@ -622,22 +622,22 @@ workflow(
     );
     check(
         r#"
-#- //bad/submission/task.star
+#- //bad/output/task.star
 load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
 
-GRANTS = [{"name": "final", "submission": "send"}]
+GRANTS = [{"name": "final", "output": "send"}]
 workflow(
-    name = "neutral/submission",
+    name = "neutral/output",
     roles = [AGENT | {"runtime": {"agent": AGENT["runtime"]["agent"] | {"grants": GRANTS}}}, FINAL_TARGET],
     final = FINAL,
     deadline_seconds = 3600,
 )
 "#,
         &expect![[r#"
-            bad/submission/task.star:3:43: `send` is no kind of `submission`: expected one of `submit`, `save`, `finish`
-                3 | GRANTS = [{"name": "final", "submission": "send"}]
-                  |                                           ^^^^^^
-                the IR's /roles/0/runtime/agent/grants/0/submission"#]],
+            bad/output/task.star:3:39: `send` is no kind of `output`: expected one of `submit`, `save`, `finish`
+                3 | GRANTS = [{"name": "final", "output": "send"}]
+                  |                                       ^^^^^^
+                the IR's /roles/0/runtime/agent/grants/0/output"#]],
     );
     check(
         r#"
@@ -3657,7 +3657,7 @@ fn plans() {
                         },
                         {
                           "name": "final",
-                          "submission": "submit"
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md, then submit with \"sandboxctl\".\n"
@@ -4863,7 +4863,7 @@ NAME = "one"
                       "grants": [
                         {
                           "name": "final",
-                          "submission": "submit"
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md.\n"

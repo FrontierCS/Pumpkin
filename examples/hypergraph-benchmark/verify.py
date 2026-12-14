@@ -86,7 +86,7 @@ def check_run(path):
     require(result["complete"] and [r["role"] for r in rows] == ROLES, "team result")
     require([m["role"] for m in outcome["agents"]] == ROLES, "member identities")
     for member, row in zip(outcome["agents"], rows):
-        ref = member["submission"]
+        ref = member["output"]
         if ref is None:
             require(
                 row["selection"] is None
@@ -150,13 +150,8 @@ def check_run(path):
                 and grants[g]["job"]["calls"] == limit
                 for g, limit in (("post", 50), ("send", 50), ("read", 100))
             )
-            and (
-                (
-                    grants["select"].get("submission") == "save"
-                    and grants["finish"].get("submission") == "finish"
-                )
-                or ("now" in grants["select"] and "now" in grants["finish"])
-            )
+            and grants["select"].get("output") == "save"
+            and grants["finish"].get("output") == "finish"
             and grants["train"]["job"]["target"] == "train_judge",
             "role grants",
         )
@@ -181,10 +176,7 @@ def check_run(path):
         request = event["request"] if event.get("kind") == "op_arrived" else {}
         if (
             request.get("grant") == "select"
-            and (
-                request.get("kind") == "call"
-                or "set_submission" in request.get("evaluated", {}).get("effects", [])
-            )
+            and request.get("kind") == "call"
             and any(
                 a["kind"] == "reply"
                 and a["reply"]["kind"] == "call"
@@ -282,8 +274,8 @@ def check_run(path):
     expected = [
         {
             "role": member["role"],
-            "selection": member["submission"]["payload"]
-            if member["submission"]
+            "selection": member["output"]["payload"]
+            if member["output"]
             else None,
         }
         for member in outcome["agents"]

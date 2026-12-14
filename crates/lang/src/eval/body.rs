@@ -43,7 +43,7 @@ pub struct Body<'b> {
     pub keywords: &'b serde_json::Map<String, serde_json::Value>,
 }
 
-/// A job receives a payload. The final call receives submissions keyed by agent role.
+/// A job receives a payload. The final call receives outputs keyed by agent role.
 #[derive(Clone, Copy)]
 pub enum BodyKind {
     Job,
@@ -52,7 +52,7 @@ pub enum BodyKind {
 
 pub enum Host<'h> {
     Job(&'h mut dyn Target),
-    /// Each agent in declaration order and the slot of its submitted payload, if any.
+    /// Each agent in declaration order and the slot of its saved output, if any.
     Final(&'h mut dyn Target, &'h [(ir::Name, Option<usize>)]),
 }
 
@@ -90,7 +90,7 @@ impl BodyKind {
         let param = &input.name.text;
         match self {
             Self::Final => Some(format!(
-                "`{name}` takes the submissions by role: leave `{param}` unannotated"
+                "`{name}` takes the outputs by role: leave `{param}` unannotated"
             )),
             Self::Job if *annotation != Type::Hosted(Hosted::Payload(())) => Some(format!(
                 "`{name}`'s second parameter is {}, and {} takes the payload second: annotate \
@@ -103,13 +103,13 @@ impl BodyKind {
     }
 }
 
-fn submission_dict(
-    submissions: &[(ir::Name, Option<usize>)],
+fn output_dict(
+    outputs: &[(ir::Name, Option<usize>)],
     at: Span,
     budget: &Budget,
 ) -> Result<value::Dict, Fault> {
-    let mut entries = Vec::with_capacity(submissions.len());
-    for (role, slot) in submissions {
+    let mut entries = Vec::with_capacity(outputs.len());
+    for (role, slot) in outputs {
         let key = Text::new(role.as_str(), at, budget)?;
         let kind = slot.map_or(value::Kind::None, |slot| {
             value::Kind::Hosted(Hosted::Payload(slot))
@@ -157,8 +157,8 @@ impl<L: Loader> Evaluation<'_, '_, L> {
     ) -> Result<Vec<(ir::Name, serde_json::Value)>, Fault> {
         let at = read.function.def.name.span;
         let input = match &self.purpose {
-            Purpose::Call(Host::Final(_, submissions)) => {
-                value::Kind::Dict(submission_dict(submissions, at, self.budget)?)
+            Purpose::Call(Host::Final(_, outputs)) => {
+                value::Kind::Dict(output_dict(outputs, at, self.budget)?)
             }
             _ => value::Kind::Hosted(Hosted::Payload(0)),
         };
@@ -448,7 +448,7 @@ fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
     let words = kind.words();
     let (input, parameter) = match kind {
         BodyKind::Job => ("payload", "payload: Payload"),
-        BodyKind::Final => ("submissions", "submissions"),
+        BodyKind::Final => ("outputs", "outputs"),
     };
     let positional = &def.params[..def.positional];
     let [first, second, caller @ ..] = positional else {
@@ -487,7 +487,7 @@ fn parameters(function: &Function, kind: BodyKind) -> Vec<Fault> {
     for param in caller {
         if let BodyKind::Final = kind {
             let message = format!(
-                "`{name}`'s `{}` follows the submissions, and the final call has no caller to give \
+                "`{name}`'s `{}` follows the outputs, and the final call has no caller to give \
                  it: remove it",
                 param.name.text
             );

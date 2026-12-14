@@ -47,7 +47,7 @@ workflow(
                 "calls": 2,
                 "call_timeout_seconds": 30,
             }},
-            {"name": "final", "submission": "submit"},
+            {"name": "final", "output": "submit"},
         ]}},
     }] + [{
         "name": name,

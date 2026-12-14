@@ -13,7 +13,7 @@ use provider::{RunTag, Sweep};
 use runtime::SimulationScript::Submit;
 use runtime::{Observation, Simulation, Stopped, simulate, task as bodies};
 use schema::ir::{Name, Sha256Digest};
-use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::workflow::{Class, Offers, Workflow};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -52,7 +52,7 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
     }
 }
 
-const SUBMISSION: &str = "quoted \"text\"\nsecond line 🦀\n";
+const AGENT_OUTPUT: &str = "quoted \"text\"\nsecond line 🦀\n";
 
 struct Judge(Setup);
 
@@ -66,14 +66,14 @@ impl Loader for Judge {
             return Ok("def train(target: Target, payload: Payload):
     return {}
 
-def final_call(target: Target, submissions):
+def final_call(target: Target, outputs):
     return {}
 "
             .into());
         }
         if let Setup::Target(call) = self.0 {
             return Ok(format!(
-                "def final_call(target: Target, submissions):\n    {call}\n    return {{}}\n"
+                "def final_call(target: Target, outputs):\n    {call}\n    return {{}}\n"
             ));
         }
         Ok(r#"def _read(target, role, payload):
@@ -83,8 +83,8 @@ def final_call(target: Target, submissions):
     target.put(path, payload)
     return target.get(path)
 
-def final_call(target: Target, submissions):
-    return {role: _read(target, role, payload) for role, payload in submissions.items()}
+def final_call(target: Target, outputs):
+    return {role: _read(target, role, payload) for role, payload in outputs.items()}
 "#
         .into())
     }
@@ -134,9 +134,9 @@ fn fixture<T>(
             .insert(0, json!({"path": "/workspace", "mode":"0755"}));
     }
     if matches!(setup, Setup::SaveOnly) {
-        agent["grants"] = json!([{"name":"draft", "submission":"save"}]);
+        agent["grants"] = json!([{"name":"draft", "output":"save"}]);
     } else if !matches!(setup, Setup::Jobs) {
-        agent["grants"] = json!([{"name":"submit", "submission":"submit"}]);
+        agent["grants"] = json!([{"name":"submit", "output":"submit"}]);
     }
     let roles = ir["roles"].as_array_mut().unwrap();
     if matches!(setup, Setup::Transfer) {
@@ -146,8 +146,8 @@ fn fixture<T>(
         let mut role = roles[0].clone();
         role["name"] = json!(format!("alternate{index}"));
         role["runtime"]["agent"]["grants"] = json!([
-            {"name":"draft", "submission":"save"},
-            {"name":format!("answer{index}"), "submission":"submit"}
+            {"name":"draft", "output":"save"},
+            {"name":format!("answer{index}"), "output":"submit"}
         ]);
         roles.insert(index, role);
     }
@@ -190,15 +190,15 @@ fn drive(
     seed: u64,
     setup: Setup,
     model: &Simulated,
-    submissions: &[&str],
+    outputs: &[&str],
 ) -> Result<Simulation, Stopped> {
-    fixture(setup, submissions.len(), |placed, bodies| {
+    fixture(setup, outputs.len(), |placed, bodies| {
         simulate(
             placed,
             bodies,
             model,
             schedule(seed, None),
-            submissions.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            outputs.iter().map(|s| s.as_bytes().to_vec()).collect(),
             Submit,
         )
         .and_then(|report| {
@@ -228,7 +228,7 @@ const JUDGE: &str = "simulation.job-0";
 
 fn run(seed: u64, setup: Setup) -> Simulation {
     let model = provider();
-    let report = drive(seed, setup, &model, &[SUBMISSION]).unwrap();
+    let report = drive(seed, setup, &model, &[AGENT_OUTPUT]).unwrap();
     let live = model.daemon.inventory();
     assert_clean(&live);
     assert_eq!(live.live_at_lease[JUDGE], 0);
@@ -241,7 +241,7 @@ fn run(seed: u64, setup: Setup) -> Simulation {
 #[test]
 fn submitting_agent_and_judge_replay_across_short_io() {
     let report = run(7, Setup::Complete);
-    let bytes = SUBMISSION.as_bytes();
+    let bytes = AGENT_OUTPUT.as_bytes();
     let digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)));
     assert_eq!(
         report.payloads.get(&digest).map(AsRef::as_ref),
@@ -260,11 +260,11 @@ fn submitting_agent_and_judge_replay_across_short_io() {
             .as_ref()
             .unwrap()
             .values(),
-        [(Name::from_static("agent"), json!(SUBMISSION))]
+        [(Name::from_static("agent"), json!(AGENT_OUTPUT))]
     );
     assert!(matches!(
         report.replies.as_slice(),
-        [OpReply::Call(CallReply::Submission(SubmissionReply {
+        [OpReply::Call(CallReply::Output(OutputReply {
             returned: Receipt::Accepted,
             ..
         }))]
@@ -293,25 +293,28 @@ fn submitting_agent_and_judge_replay_across_short_io() {
 }
 
 #[test]
-fn simulation_requires_a_submit_grant_and_a_fresh_clock() {
+fn simulation_requires_submit_mode_and_a_fresh_clock() {
     let model = provider();
-    let error = drive(7, Setup::SaveOnly, &model, &[SUBMISSION]).unwrap_err();
-    assert!(error.to_string().contains("submit grant"), "{error}");
+    let error = drive(7, Setup::SaveOnly, &model, &[AGENT_OUTPUT]).unwrap_err();
+    assert!(
+        error.to_string().contains("output grant in `submit` mode"),
+        "{error}"
+    );
     model.daemon.clock.elapse(Duration::from_nanos(1));
-    let error = drive(7, Setup::Complete, &model, &[SUBMISSION]).unwrap_err();
+    let error = drive(7, Setup::Complete, &model, &[AGENT_OUTPUT]).unwrap_err();
     assert!(error.to_string().contains("fresh provider"), "{error}");
     assert!(model.daemon.inventory().reached.is_empty());
 }
 
 #[test]
-fn judge_reads_each_agents_own_submission() {
+fn judge_reads_each_agents_own_output() {
     let model = provider();
-    let report = drive(19, Setup::Complete, &model, &[SUBMISSION, "", "third"]).unwrap();
+    let report = drive(19, Setup::Complete, &model, &[AGENT_OUTPUT, "", "third"]).unwrap();
     assert_eq!(report.files[Path::new("jobs/0/got/2/alternate1")], b"");
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),
         [
-            (Name::from_static("agent"), json!(SUBMISSION)),
+            (Name::from_static("agent"), json!(AGENT_OUTPUT)),
             (Name::from_static("alternate1"), json!("")),
             (Name::from_static("alternate2"), json!("third")),
         ]
@@ -322,9 +325,9 @@ fn judge_reads_each_agents_own_submission() {
 #[test]
 fn the_judge_checks_each_stored_payload_before_delivery() {
     let setup = Setup::Target(
-        r#"target.put("/workspace/full", submissions["agent"])
+        r#"target.put("/workspace/full", outputs["agent"])
     target.get("/workspace/full")
-    target.put("/workspace/split", submissions["alternate1"])"#,
+    target.put("/workspace/split", outputs["alternate1"])"#,
     );
     fixture(setup, 2, |placed, bodies| {
         let run = |first: &str, second: &str, fault| {
@@ -354,8 +357,8 @@ fn the_judge_checks_each_stored_payload_before_delivery() {
                 .filter(|(_, event)| *event == Observation::Injected(fault));
             assert_eq!(hits.count(), 1);
             let outcome = report.outcome.unwrap();
-            let first = outcome.agents[0].submission.as_ref().unwrap();
-            let second = outcome.agents[1].submission.as_ref().unwrap();
+            let first = outcome.agents[0].output.as_ref().unwrap();
+            let second = outcome.agents[1].output.as_ref().unwrap();
             assert!(first.finalized && second.finalized);
             let digest = &first.payload.digest;
             let replaced = &second.payload.digest;
@@ -541,7 +544,7 @@ fn replay_in_a_fresh_process() {
 
 fn faulted(model: &Simulated, fault: Fault) -> Result<Simulation, Stopped> {
     model.daemon.fault.set(Some(fault));
-    let report = drive(7, Setup::Complete, model, &[SUBMISSION]);
+    let report = drive(7, Setup::Complete, model, &[AGENT_OUTPUT]);
     assert_eq!(model.daemon.fault.get(), None, "missed {fault:?}");
     let state = model.daemon.inventory();
     let lost = match fault {

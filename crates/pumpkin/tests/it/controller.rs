@@ -1186,7 +1186,7 @@ fn send_refused_partial() {
             the store holds it: false; its partial: false
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending <n> KiB
             the calls: serve"#]],
     );
 }
@@ -1215,7 +1215,7 @@ fn send_carries_on() {
             exit status: Some(0)
             pumpkin: controller `alice` lacks all 6 of the task's files: sending 3.0 MiB
             pumpkin: controller `alice` didn't answer: ended during the upload: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending 2.0 MiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending 2.0 MiB
             the calls: serve, serve
               stand-in/big.bin: 444, 1 link
               incoming/: none"#]],
@@ -1536,7 +1536,7 @@ fn send_changed_file() {
             the calls: serve
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending <n> KiB
             the calls: serve"#]],
     );
 }

@@ -13,7 +13,7 @@ use gateway::{ModelRequest, RefusedOp};
 use placement::Placed;
 use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
-use schema::ir::{Name, Sha256Digest, Submission};
+use schema::ir::{Name, OutputMode, Sha256Digest};
 use schema::sandbox::op::OpReply;
 use schema::workflow::Workflow;
 use stdx::reactor::Interest;
@@ -201,7 +201,7 @@ pub(super) struct World<'w> {
 impl<'w> World<'w> {
     pub(super) fn new(
         seed: u64,
-        submissions: Vec<Vec<u8>>,
+        outputs: Vec<Vec<u8>>,
         placed: &'w Placed,
         provider: &'w impl Simulated,
         run: RunTag,
@@ -212,8 +212,8 @@ impl<'w> World<'w> {
             return Err("simulation needs a fresh provider with its clock at zero".into());
         }
         let workflow = placed.workflow();
-        if submissions.len() != workflow.agents().len() {
-            return Err("supply one scripted submission per agent".into());
+        if outputs.len() != workflow.agents().len() {
+            return Err("supply one scripted output per agent".into());
         }
         let storage = Rc::new(Memory {
             clock,
@@ -222,14 +222,14 @@ impl<'w> World<'w> {
         });
         // StartAgents issues all the agent creates in declaration order before any jobs.
         let mut scripts = BTreeMap::new();
-        for (index, (agent, payload)) in workflow.agents().zip(submissions).enumerate() {
+        for (index, (agent, payload)) in workflow.agents().zip(outputs).enumerate() {
             let role = agent.id.role();
             let grant = workflow
-                .submissions_of(role)
-                .find(|grant| grant.mode == Submission::Submit)
+                .output_grants(role)
+                .find(|grant| grant.mode == OutputMode::Submit)
                 .ok_or_else(|| {
                     format!(
-                        "simulated agent `{}` needs a submit grant",
+                        "simulated agent `{}` needs an output grant in `submit` mode",
                         workflow.sandbox(role).name
                     )
                 })?;
@@ -836,7 +836,7 @@ impl Memory {
             let mut bytes = payloads
                 .remove(&payload.digest)
                 .ok_or("the payload is missing")?;
-            let other = payloads.values_mut().next().ok_or("no other submission")?;
+            let other = payloads.values_mut().next().ok_or("no other output")?;
             std::mem::swap(&mut bytes, other);
             payloads.insert(payload.digest.clone(), bytes);
         }
@@ -854,7 +854,7 @@ impl Storage for Rc<Memory> {
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        // The owner stores the submission immediately before logging its receipt.
+        // The owner stores the output immediately before logging its receipt.
         if !self.payloads.borrow().is_empty() && self.inject(SimulationFault::Append) {
             self.bytes
                 .borrow_mut()
@@ -870,9 +870,7 @@ impl Storage for Rc<Memory> {
             self.observe(Observation::SyncFailed {
                 durable: self.durable.get(),
             });
-            return Err(io::Error::other(
-                "the submission receipt could not be synced",
-            ));
+            return Err(io::Error::other("the output receipt could not be synced"));
         }
         self.durable.set(self.bytes.borrow().len());
         Ok(())
@@ -915,7 +913,7 @@ impl Journal for Record<'_> {
     }
     fn store(&mut self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
         if reference(bytes) != *payload {
-            return Err("the stored submission does not match its reference".into());
+            return Err("the stored output does not match its reference".into());
         }
         self.storage
             .payloads

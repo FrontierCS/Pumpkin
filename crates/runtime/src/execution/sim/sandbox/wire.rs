@@ -65,7 +65,7 @@ impl Gateway {
 pub(super) fn early(output: &mut VecDeque<u8>, script: &Script) -> io::Result<()> {
     let opening = FromSandbox::Op {
         op: 0,
-        call: caller::submission(script, true),
+        call: caller::output(script, true),
         size: script.payload.len() as u64,
     };
     frame::write(output, &opening, &[])?;
@@ -138,7 +138,7 @@ impl Gateway {
         self.output.extend(bytes);
         if matches!(
             memory.fault.get(),
-            Some(SimulationFault::StallSubmission | SimulationFault::TruncateSubmission)
+            Some(SimulationFault::StallOutput | SimulationFault::TruncateOutput)
         ) {
             while let Some((message, body)) = self.sent.push(&mut bytes)? {
                 match message {
@@ -157,10 +157,10 @@ impl Gateway {
                 if self.remaining == Some(0) {
                     assert_eq!(bytes, b"");
                     self.output.pop_back();
-                    self.delivery = if memory.inject(SimulationFault::TruncateSubmission) {
+                    self.delivery = if memory.inject(SimulationFault::TruncateOutput) {
                         Delivery::Eof
                     } else {
-                        assert!(memory.inject(SimulationFault::StallSubmission));
+                        assert!(memory.inject(SimulationFault::StallOutput));
                         Delivery::Stalled
                     };
                     break;

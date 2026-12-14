@@ -161,7 +161,7 @@ fn held(runtime: &ir::Runtime) -> impl Iterator<Item = (&Name, Grant)> {
                 ready_for: None,
             },
             ir::Function::Session(held) => session(held),
-            ir::Function::Submission(_) => return None,
+            ir::Function::Output(_) => return None,
         };
         Some((&grant.name, held))
     });

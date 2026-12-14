@@ -303,7 +303,7 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 }
 
-/// Simulate one submission per agent, in declaration order, using a fresh
+/// Simulate one output per agent, in declaration order, using a fresh
 /// provider whose virtual clock starts at zero.
 ///
 /// Targets can exchange files and run `cat` on staged input without starting
@@ -313,7 +313,7 @@ pub fn simulate(
     bodies: &dyn Bodies,
     provider: &impl provider::Simulated,
     schedule: Schedule,
-    submissions: Vec<Vec<u8>>,
+    outputs: Vec<Vec<u8>>,
     script: SimulationScript<'_>,
 ) -> Result<Simulation, Stopped> {
     let workflow = placed.workflow();
@@ -321,7 +321,7 @@ pub fn simulate(
     let reserved = crate::sandbox::reserve(placed, |_, phases| provider.reserve(&run, phases))?;
     let mut world = sim::World::new(
         schedule.seed,
-        submissions,
+        outputs,
         placed,
         provider,
         run,

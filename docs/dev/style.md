@@ -22,7 +22,7 @@ Keep secrets out of a child's arguments, which any process on the machine can re
 
 ## Changing state
 
-When a caller expects one change, check every part before applying the first. An agent can replace and lock its submission in one call. If the new payload is too large or the `finalize` argument is invalid, the previous submission must stay in place and the agent must still be able to submit. [Decision tests](../../crates/decision/tests/it.rs)
+When a caller expects one change, check every part before applying the first. An agent can replace and lock its output in one call. If the new payload is too large or the `finalize` argument is invalid, the previous output must stay in place and the agent must still be able to submit. [Decision tests](../../crates/decision/tests/it.rs)
 
 ## Limits and deadlines
 

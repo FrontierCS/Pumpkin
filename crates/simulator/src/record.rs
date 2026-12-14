@@ -5,7 +5,7 @@ use decision::{Action, Event, JobId, LeaseId, PayloadRef, WorkEnd};
 use runtime::{Observation, Simulation, SimulationFault as Fault, Stopped};
 use schema::frame;
 use schema::ir::Name;
-use schema::sandbox::op::{CallReply, CommandEnd, JobState, OpReply, Receipt, SubmissionReply};
+use schema::sandbox::op::{CallReply, CommandEnd, JobState, OpReply, OutputReply, Receipt};
 use schema::sandbox::{ExitStatus, FromSandbox, Hello};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -107,7 +107,7 @@ pub(super) fn final_replies(report: &Simulation, work: super::Workload) -> usize
     let agents = &report.outcome.as_ref().unwrap().agents;
     let finalized = agents.iter().enumerate().filter_map(|(index, agent)| {
         agent
-            .submission
+            .output
             .as_ref()
             .filter(|s| s.finalized)
             .map(|_| index as u64)
@@ -150,7 +150,7 @@ pub(super) fn stopped_final(report: &Simulation, work: super::Workload) -> usize
         .map(|(_, selected)| selected.as_ref().unwrap());
     assert!(selections.eq([&payload]));
 
-    let receipt = OpReply::<JobId>::Call(CallReply::Submission(SubmissionReply {
+    let receipt = OpReply::<JobId>::Call(CallReply::Output(OutputReply {
         returned: Receipt::Accepted,
         remaining_seconds: 0,
     }));
@@ -451,7 +451,7 @@ pub(super) fn lifecycle(
                     assert_eq!(*agent, expected.agent);
                     assert_eq!(
                         payload.as_ref(),
-                        expected.submission.as_ref().map(|s| &s.payload)
+                        expected.output.as_ref().map(|s| &s.payload)
                     );
                 }
                 judging = true;
@@ -517,7 +517,7 @@ pub(super) fn publication(report: &Simulation, prefix: &[u8], expected_job: u64)
                 WorkEnd::AgentFailed(reason) => json!({"kind":"agent_failed", "reason":reason}),
                 WorkEnd::AgentExited(status) => json!({"kind":"agent_exited", "status":status}),
             };
-            let mut row = json!({"role":ROLES[i], "submission":agent.submission, "work_end":end});
+            let mut row = json!({"role":ROLES[i], "output":agent.output, "work_end":end});
             if let Some(reason) = &agent.route_failure {
                 row["route_failure"] = json!(reason);
             }

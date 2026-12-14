@@ -207,7 +207,7 @@ fn killed_driver_is_reaped_on_containerd() {
         containers: &containers,
         runs: scratch.0.join("runs"),
     };
-    // The train call proves the agent received the submission receipt. The
+    // The train call proves the agent received the output receipt. The
     // fixture's slow job keeps both sandboxes alive until the driver is killed.
     let script = format!(
         "printf saved > candidate && {SANDBOXCTL_PATH} call submit candidate --arg finalize=false && \
@@ -377,7 +377,7 @@ fn setup_fake_buildkit_build(
     scratch.write("build/Dockerfile", "FROM scratch\n");
     scratch.write(
         "build/lib.star",
-        "def finish(h, _submissions):\n    return {}\n",
+        "def finish(h, _outputs):\n    return {}\n",
     );
     scratch.write("build/task.star", BUILD_CANCEL_TASK);
     scratch.write_sandboxd("sandboxd");

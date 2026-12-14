@@ -20,14 +20,14 @@ pub enum SimulationFault {
     InterruptAsset,
     /// Delay the first socket connection after the provider returns its sandbox.
     DelayAdmission(Duration),
-    /// Send the submission immediately after the hello, before the command starts.
-    EarlySubmission,
+    /// Send the output immediately after the hello, before the command starts.
+    EarlyOutput,
     IncompatibleHello,
     /// Deliver Start's confirmation only after receiving the first op reply.
     DelayedLaunch,
-    TruncateSubmission,
-    StallSubmission,
-    /// Exchange two stored submissions before the first load, keeping their references.
+    TruncateOutput,
+    StallOutput,
+    /// Exchange two stored outputs before the first load, keeping their references.
     SwapPayload,
     /// Stop gateway writes after the first model head.
     PauseGateway(Duration),
@@ -41,9 +41,9 @@ pub enum SimulationFault {
     ExtraModelData,
     /// Time out establishing the first upstream connection.
     ConnectTimeout,
-    /// Write all but the last byte of the batch carrying the submission receipt.
+    /// Write all but the last byte of the batch carrying the output receipt.
     Append,
-    /// Fail the data sync of the submission receipt after writing the whole batch.
+    /// Fail the data sync of the output receipt after writing the whole batch.
     Sync,
     Publish,
     CrashAfterReply,

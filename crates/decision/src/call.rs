@@ -1,4 +1,4 @@
-//! A job starts on its target. A submission changes the calling agent's state in this turn.
+//! An output grant saves or locks the caller's output in the same turn that checks the call.
 
 mod job;
 
@@ -8,8 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
-use schema::ir::{Name, Submission};
-use schema::sandbox::op::{CallReply, OpReply, Receipt, SubmissionReply};
+use schema::ir::{Name, OutputMode};
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 
 use crate::ops::{Held, Working};
 use crate::{Action, Core, JobId, PayloadRef, WorkEnd};
@@ -27,7 +27,7 @@ impl Core<'_> {
         let (agent, mode) = match self.held(working, function)? {
             Held::Job(id) => return self.job(id, payload, arguments, deadline, then),
             held @ Held::Session(_) => return Err(held.misnamed(function, "a function")),
-            Held::Submission(agent, mode) => (agent, mode),
+            Held::Output(agent, mode) => (agent, mode),
         };
 
         let lock = mode.locks(function, arguments)?;
@@ -36,15 +36,15 @@ impl Core<'_> {
             .get_mut(&agent)
             .ok_or("this agent is outside the workflow: make no ops")?;
         match mode {
-            Submission::Submit | Submission::Save => {
+            OutputMode::Submit | OutputMode::Save => {
                 fits(
                     function,
                     payload,
                     self.workflow.final_call().payload_max_bytes(),
                 )?;
-                work.submission = Some(payload.clone());
+                work.output = Some(payload.clone());
             }
-            Submission::Finish => {
+            OutputMode::Finish => {
                 if payload.size != 0 {
                     return Err(format!("`{function}` takes no payload: omit the file"));
                 }
@@ -61,7 +61,7 @@ impl Core<'_> {
         } else {
             (Receipt::Stored, deadline)
         };
-        Ok(OpReply::Call(CallReply::Submission(SubmissionReply {
+        Ok(OpReply::Call(CallReply::Output(OutputReply {
             returned,
             remaining_seconds: self.seconds_left(end),
         })))
