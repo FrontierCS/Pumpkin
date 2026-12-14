@@ -109,10 +109,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
             ResultOf::Ended(result) => self.looked(vec![(id, result)], ready)?,
             ResultOf::Create(made) => {
-                let job = job.into_start().ok_or("missing launch state")?;
+                let cancelled = job.cancelled;
+                let start = job.into_start().ok_or("missing launch state")?;
                 let listener = self.listeners.remove(&id).ok_or("lost sandbox listener")?;
                 let result = made.map(|created| (created, Connection::Listening(listener)));
-                ready.extend(self.register(id, job, result)?);
+                ready.extend(self.register(id, start, cancelled, result)?);
             }
             ResultOf::Delete(which, sandbox, result) => {
                 let deleted = match result {

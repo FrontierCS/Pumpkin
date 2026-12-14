@@ -11,10 +11,11 @@ use stdx::time::Clock as _;
 use stdx::{Context as _, Deadline};
 
 use super::tools::Tools;
-use super::{Connection, Host, Linux, Live, Ready, Which};
+use super::{Connection, Host, Linux, Live, Ready};
 use crate::execution::cleanup::{Reply, Request};
 use crate::execution::commands::{Next, Purpose, Queue};
 use crate::execution::provision::Start;
+use crate::sandbox::Which;
 
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
@@ -27,6 +28,7 @@ pub(super) struct Cloud<'p> {
 struct Launch {
     slot: u64,
     start: Start,
+    cancelled: bool,
 }
 
 enum ResultOf {
@@ -154,6 +156,7 @@ impl<'s, H: Host> Linux<'_, 's, '_, H> {
             Launch {
                 slot,
                 start: Start::new(which, self.clock.now(), by),
+                cancelled: false,
             },
         );
         Ok(())
@@ -319,30 +322,33 @@ impl<'s, H: Host> Linux<'_, 's, '_, H> {
         result: Result<(Created, Connection), String>,
         ready: &mut Vec<Ready>,
     ) -> Result<(), String> {
-        let Launch { slot, mut start } = self
+        let mut launch = self
             .cloud
             .starts
             .remove(&handle)
             .ok_or("missing provider start")?;
-        let result = start.finish(result);
-        ready.extend(self.register(slot, start, result)?);
+        let result = launch.start.finish(result);
+        ready.extend(self.register(launch.slot, launch.start, launch.cancelled, result)?);
         Ok(())
     }
 
-    pub(super) fn cancel_unsent(&mut self, slot: u64) {
-        if let Some((&handle, _)) = self
+    pub(super) fn cancel_launch(&mut self, slot: u64) {
+        let Some((&handle, launch)) = self
             .cloud
             .starts
-            .iter()
-            .find(|(_, start)| start.slot == slot)
-            && self.cloud.jobs.cancel_unsent(handle)
-        {
+            .iter_mut()
+            .find(|(_, launch)| launch.slot == slot)
+        else {
+            return;
+        };
+        if self.cloud.jobs.cancel_unsent(handle) {
             self.cloud.starts.remove(&handle);
-            self.starting.remove(&slot);
             self.immediate.push(Ready::StartFailed(
                 slot,
                 "the sandbox was stopped before creation".into(),
             ));
+        } else {
+            launch.cancelled = true;
         }
     }
 
