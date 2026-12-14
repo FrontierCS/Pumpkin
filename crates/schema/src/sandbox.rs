@@ -827,6 +827,9 @@ pub enum ToSandbox {
     /// Sends the tree at `path`, a directory's entries, then an `End`. A regular file at `path`
     /// is sent as the tree of that one file, by its name.
     Collect { stream: u32, path: AbsolutePath },
+    /// Stop reading a collected tree. A frame already in flight can still arrive.
+    /// No reply is due, including when the collection already ended.
+    CancelCollect { stream: u32 },
     /// The answer to op `op`, which ends it.
     OpReply { op: u32, reply: op::WireReply },
     /// A job admitted on this session has a terminal status. Only a status op

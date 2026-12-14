@@ -99,7 +99,13 @@ fn staged_files_use_the_same_frames_and_must_have_their_declared_bytes() {
 fn a_cancelled_tree_cannot_answer_a_later_request() {
     let mut channel = greeted(Channel::new(0));
     channel.collect(AbsolutePath::root()).unwrap();
-    assert!(channel.cancel_tree().unwrap().is_none());
+    let cancel = channel.cancel_tree().unwrap().unwrap();
+    assert_eq!(
+        frame::read::<ToSandbox>(&mut cancel.as_slice())
+            .unwrap()
+            .unwrap(),
+        (ToSandbox::CancelCollect { stream: 1 }, vec![])
+    );
     channel.put(AbsolutePath::root(), Root::New).unwrap();
     let end = channel.cancel_tree().unwrap().unwrap();
     assert_eq!(

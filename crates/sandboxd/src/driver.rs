@@ -169,6 +169,10 @@ impl<D: tree::Destination> Session<D> {
                 self.freezing.push(stream);
                 return self.reap(host);
             }
+            ToSandbox::CancelCollect { stream } => {
+                self.output.cancel_collect(stream);
+                return Ok(());
+            }
             ToSandbox::Collect { stream, path } => {
                 match host.collect(stream, Path::new(path.as_str()), self.commands.frozen()) {
                     Ok(frames) => self.output.collect(stream, frames),

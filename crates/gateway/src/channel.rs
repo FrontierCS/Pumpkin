@@ -184,8 +184,7 @@ impl Channel {
                 self.request = None;
                 Notice::End
             }
-            // A cancelled collect can outlive every subsequent request. Stream
-            // numbers never repeat, so old replies cannot complete a new tree.
+            // A cancellation can cross a frame the peer already sent.
             FromSandbox::Entry { stream, .. }
             | FromSandbox::Data { stream }
             | FromSandbox::End { stream }
@@ -327,12 +326,18 @@ impl Channel {
         self.end_frame()
     }
 
-    /// Release a tree stream without awaiting the peer. Send the returned End
+    /// Release a tree stream without awaiting the peer. Send the returned frame
     /// after any partial frame and before issuing another request.
     pub fn cancel_tree(&mut self) -> io::Result<Option<Vec<u8>>> {
         let end = match self.request {
             Some(Request::Put) => Some(self.end_frame()?),
-            Some(Request::Collect | Request::PutEnd) => None,
+            Some(Request::Collect) => Some(frame::encode(
+                &ToSandbox::CancelCollect {
+                    stream: self.stream,
+                },
+                &[],
+            )?),
+            Some(Request::PutEnd) => None,
             _ => return Err(io::Error::other("there is no open tree transfer")),
         };
         self.retired = self.stream;

@@ -44,6 +44,11 @@ impl Output {
         self.queued.push_back(Send::Collection(stream, frames));
     }
 
+    pub(super) fn cancel_collect(&mut self, stream: u32) {
+        self.queued
+            .retain(|item| !matches!(item, Send::Collection(id, _) if *id == stream));
+    }
+
     pub(super) fn upload(&mut self, message: FromSandbox, bytes: Vec<u8>) {
         if !bytes.is_empty() {
             let len = bytes.len() as u64;

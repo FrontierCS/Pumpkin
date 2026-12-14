@@ -134,8 +134,8 @@ impl Session {
     }
 
     pub(super) fn cancel_tree(&mut self) -> Result<(), String> {
-        if let Some(end) = self.channel.cancel_tree().context("closing a transfer")? {
-            self.queue(Frame::Message(end))?;
+        if let Some(frame) = self.channel.cancel_tree().context("closing a transfer")? {
+            self.queue(Frame::Message(frame))?;
         }
         Ok(())
     }

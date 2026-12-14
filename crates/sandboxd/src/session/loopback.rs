@@ -217,7 +217,7 @@ fn control(wire: &mut Until<'_, UnixStream>, path: &Path, by: Deadline) -> io::R
     Ok(())
 }
 
-// Queue both frames before the first poll. A full listing in one turn
+// Queue the requests before the first poll. A full listing in one turn
 // would send an entry before the session had a chance to process Kill.
 fn queue_collection(gateway: &mut UnixStream, dir: &Path) -> io::Result<()> {
     let tree = dir.join("tree");
@@ -226,11 +226,20 @@ fn queue_collection(gateway: &mut UnixStream, dir: &Path) -> io::Result<()> {
         std::fs::write(tree.join(n.to_string()), [])?;
     }
     let path = AbsolutePath::try_from(tree.display().to_string()).unwrap();
-    frame::write(gateway, &ToSandbox::Collect { stream: 1, path }, &[])?;
+    frame::write(
+        gateway,
+        &ToSandbox::Collect {
+            stream: 1,
+            path: path.clone(),
+        },
+        &[],
+    )?;
+    frame::write(gateway, &ToSandbox::CancelCollect { stream: 1 }, &[])?;
+    frame::write(gateway, &ToSandbox::Collect { stream: 2, path }, &[])?;
     frame::write(
         gateway,
         &ToSandbox::Kill {
-            stream: 2,
+            stream: 3,
             command: 3,
         },
         &[],
@@ -240,16 +249,16 @@ fn queue_collection(gateway: &mut UnixStream, dir: &Path) -> io::Result<()> {
 fn check_collection(wire: &mut Until<'_, UnixStream>) -> io::Result<()> {
     assert_eq!(
         frame::read(wire)?,
-        Some((FromSandbox::Done { stream: 2 }, vec![]))
+        Some((FromSandbox::Done { stream: 3 }, vec![]))
     );
     for _ in 0..128 {
         assert!(
-            matches!(frame::read(wire)?, Some((FromSandbox::Entry { stream: 1, .. }, body)) if body.is_empty())
+            matches!(frame::read(wire)?, Some((FromSandbox::Entry { stream: 2, .. }, body)) if body.is_empty())
         );
     }
     assert_eq!(
         frame::read(wire)?,
-        Some((FromSandbox::End { stream: 1 }, vec![]))
+        Some((FromSandbox::End { stream: 2 }, vec![]))
     );
     Ok(())
 }
