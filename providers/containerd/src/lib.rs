@@ -409,7 +409,7 @@ fn of_run(client: &Client, run: &RunTag) -> Result<Vec<Listed>, String> {
     let mut listed = Vec::with_capacity(containers.len());
     for summary in containers {
         let status = client.task_status(&summary.id)?;
-        let ended = status.is_none_or(|s| matches!(s.state, TaskState::Stopped));
+        let ended = status.is_none_or(|state| matches!(state, TaskState::Stopped));
         listed.push(Listed {
             id: SandboxId::from(summary.id),
             ended,

@@ -1,20 +1,18 @@
-//! Single-active-stream synchronous HTTP/2 client
+//! Single-active-stream HTTP/2 client
 //! ([RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html)).
 
 mod frame;
+pub mod simulation;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(crate) mod unix;
 
-use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 pub(crate) use frame::H2Error;
 use frame::{Flags, FrameHeader, FrameType, SettingId};
-use rustix::event::{self, PollFd, PollFlags, Timespec};
-use rustix::io::Errno;
-use stdx::Deadline;
+use stdx::reactor::Interest;
 
 use crate::hpack;
 
@@ -25,11 +23,6 @@ pub(crate) trait Stream: io::Read + io::Write {
 
     fn remaining(&self, deadline: Self::Deadline) -> Option<Duration>;
     fn wait(&mut self, interest: Interest, deadline: Self::Deadline) -> Result<(), H2Error>;
-}
-
-pub(crate) enum Interest {
-    Read,
-    Write,
 }
 
 // Advertised local HTTP/2 settings: no dynamic HPACK table, 4 MiB recv window, 1 MiB frames.
@@ -98,6 +91,12 @@ pub(crate) enum ReadProgress {
     Eof,
 }
 
+pub(crate) enum Input<'a> {
+    Event(StreamEvent<&'a [u8]>),
+    Again,
+    Blocked,
+}
+
 struct PendingHeaders {
     stream_id: u32,
     end_stream: bool,
@@ -122,15 +121,6 @@ impl ReadBuf {
 
     fn slice(&self, range: Range<usize>) -> &[u8] {
         &self.buf[range]
-    }
-
-    fn has_complete_frame(&self) -> bool {
-        let unread = &self.buf[self.pos..self.end];
-        let Some(length) = FrameHeader::peek_length(unread) else {
-            return false;
-        };
-        let max_len = usize::try_from(LOCAL_MAX_FRAME_SIZE).unwrap_or(1 << 20);
-        length > max_len || unread.len() >= frame::HEADER_LEN + length
     }
 
     fn take_frame(&mut self) -> Result<Option<(FrameHeader, Range<usize>)>, H2Error> {
@@ -165,23 +155,29 @@ impl ReadBuf {
         }
     }
 
+    fn read_once(&mut self, stream: &mut impl io::Read, limit: usize) -> io::Result<usize> {
+        if self.end == self.buf.len() {
+            let next_len = if self.buf.len() < READ_BATCH_LIMIT {
+                (self.buf.len() * 2).min(READ_BATCH_LIMIT)
+            } else {
+                self.buf
+                    .len()
+                    .saturating_add(READ_BATCH_LIMIT)
+                    .min(MAX_READ_BUF)
+            };
+            self.buf.resize(next_len, 0);
+        }
+        let max_read = limit.min(self.buf.len() - self.end);
+        let n = stream.read(&mut self.buf[self.end..self.end + max_read])?;
+        self.end += n;
+        Ok(n)
+    }
+
     fn fill(&mut self, stream: &mut impl io::Read) -> Result<ReadProgress, H2Error> {
         self.compact();
         let mut total = 0_usize;
         while total < READ_BATCH_LIMIT && self.end < MAX_READ_BUF {
-            if self.end == self.buf.len() {
-                let next_len = if self.buf.len() < READ_BATCH_LIMIT {
-                    (self.buf.len() * 2).min(READ_BATCH_LIMIT)
-                } else {
-                    self.buf
-                        .len()
-                        .saturating_add(READ_BATCH_LIMIT)
-                        .min(MAX_READ_BUF)
-                };
-                self.buf.resize(next_len, 0);
-            }
-            let max_read = (READ_BATCH_LIMIT - total).min(self.buf.len() - self.end);
-            match stream.read(&mut self.buf[self.end..self.end + max_read]) {
+            match self.read_once(stream, READ_BATCH_LIMIT - total) {
                 Ok(0) => {
                     return Ok(if total > 0 {
                         ReadProgress::Data
@@ -189,10 +185,7 @@ impl ReadBuf {
                         ReadProgress::Eof
                     });
                 }
-                Ok(n) => {
-                    self.end += n;
-                    total += n;
-                }
+                Ok(n) => total += n,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                     return Ok(if total > 0 {
@@ -213,7 +206,7 @@ impl ReadBuf {
     }
 }
 
-pub(crate) struct H2Conn<S = UnixStream> {
+pub(crate) struct H2Conn<S> {
     stream: S,
     hpack: hpack::Decoder,
     next_stream_id: u32,
@@ -227,18 +220,27 @@ pub(crate) struct H2Conn<S = UnixStream> {
     goaway_received: bool,
     read: ReadBuf,
     pending_headers: Option<PendingHeaders>,
-    pending_events: VecDeque<StreamEvent<Vec<u8>>>,
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pending_events: std::collections::VecDeque<StreamEvent<Vec<u8>>>,
+    output: Vec<u8>,
+    written: usize,
 }
 
-impl AsFd for H2Conn {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
-    }
-}
-
-impl<S: Stream> H2Conn<S> {
-    pub(crate) fn open(stream: S, deadline: S::Deadline) -> Result<Self, H2Error> {
-        let mut conn = Self {
+impl<S: io::Read + io::Write> H2Conn<S> {
+    pub(crate) fn new(stream: S) -> Self {
+        let mut preface = Vec::with_capacity(frame::CLIENT_PREFACE.len() + 40);
+        preface.extend_from_slice(frame::CLIENT_PREFACE);
+        frame::append_settings(
+            &mut preface,
+            &[
+                (SettingId::HeaderTableSize, LOCAL_HEADER_TABLE_SIZE),
+                (SettingId::InitialWindowSize, LOCAL_WINDOW_SIZE),
+                (SettingId::MaxFrameSize, LOCAL_MAX_FRAME_SIZE),
+            ],
+        );
+        let conn_delta = LOCAL_WINDOW_SIZE - frame::DEFAULT_WINDOW_SIZE;
+        preface.extend_from_slice(&frame::encode_window_update(0, conn_delta));
+        Self {
             stream,
             hpack: hpack::Decoder::new(),
             next_stream_id: 1,
@@ -252,38 +254,14 @@ impl<S: Stream> H2Conn<S> {
             goaway_received: false,
             read: ReadBuf::new(),
             pending_headers: None,
-            pending_events: VecDeque::new(),
-        };
-
-        let mut preface = Vec::with_capacity(frame::CLIENT_PREFACE.len() + 40);
-        preface.extend_from_slice(frame::CLIENT_PREFACE);
-        frame::append_settings(
-            &mut preface,
-            &[
-                (SettingId::HeaderTableSize, LOCAL_HEADER_TABLE_SIZE),
-                (SettingId::InitialWindowSize, LOCAL_WINDOW_SIZE),
-                (SettingId::MaxFrameSize, LOCAL_MAX_FRAME_SIZE),
-            ],
-        );
-        let conn_delta = LOCAL_WINDOW_SIZE - frame::DEFAULT_WINDOW_SIZE;
-        preface.extend_from_slice(&frame::encode_window_update(0, conn_delta));
-        conn.write_all(&preface, deadline)?;
-        Ok(conn)
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            pending_events: std::collections::VecDeque::new(),
+            output: preface,
+            written: 0,
+        }
     }
 
-    pub(crate) fn remaining(&self, deadline: S::Deadline) -> Result<Duration, H2Error> {
-        self.stream.remaining(deadline).ok_or(H2Error::TimedOut)
-    }
-
-    pub(crate) fn has_buffered_data(&self) -> bool {
-        !self.pending_events.is_empty() || self.read.has_complete_frame()
-    }
-
-    pub(crate) fn open_stream(
-        &mut self,
-        header_block: &[u8],
-        deadline: S::Deadline,
-    ) -> Result<u32, H2Error> {
+    pub(crate) fn queue_headers(&mut self, header_block: &[u8]) -> Result<u32, H2Error> {
         if self.active_stream_id.is_some() {
             return Err(H2Error::Protocol(
                 "HTTP/2 connection already has an active stream".to_owned(),
@@ -320,7 +298,7 @@ impl<S: Stream> H2Conn<S> {
             } else {
                 Flags::NONE
             };
-            self.write_frame(kind, flags, stream_id, chunk, deadline)?;
+            self.queue_frame(kind, flags, stream_id, chunk)?;
             first = false;
             if is_last {
                 break;
@@ -329,46 +307,31 @@ impl<S: Stream> H2Conn<S> {
         Ok(stream_id)
     }
 
-    pub(crate) fn send_data(
+    /// Reserve the flow window for a single frame. Zero means a `WINDOW_UPDATE` is needed.
+    pub(crate) fn queue_data(
         &mut self,
         stream_id: u32,
-        mut data: &[u8],
+        data: &[u8],
         end_stream: bool,
-        deadline: S::Deadline,
-    ) -> Result<(), H2Error> {
-        if data.is_empty() {
-            if end_stream {
-                self.write_frame(FrameType::Data, Flags::END_STREAM, stream_id, &[], deadline)?;
-            }
-            return Ok(());
+    ) -> Result<usize, H2Error> {
+        let length = data
+            .len()
+            .min(self.peer_max_frame_size)
+            .min(usize::try_from(self.peer_conn_window).unwrap_or(0))
+            .min(usize::try_from(self.peer_stream_window).unwrap_or(0));
+        if length == 0 {
+            return Ok(0);
         }
-        while !data.is_empty() {
-            if self.peer_conn_window <= 0 || self.peer_stream_window <= 0 {
-                if self.wait_for_send_window(stream_id, deadline)? {
-                    return Ok(());
-                }
-                continue;
-            }
-            let conn_avail = usize::try_from(self.peer_conn_window).unwrap_or(0);
-            let stream_avail = usize::try_from(self.peer_stream_window).unwrap_or(0);
-            let chunk_len = data
-                .len()
-                .min(self.peer_max_frame_size)
-                .min(conn_avail)
-                .min(stream_avail);
-            let (chunk, rest) = data.split_at(chunk_len);
-            let flags = if rest.is_empty() && end_stream {
-                Flags::END_STREAM
-            } else {
-                Flags::NONE
-            };
-            self.write_frame(FrameType::Data, flags, stream_id, chunk, deadline)?;
-            let sent = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
-            self.peer_conn_window -= sent;
-            self.peer_stream_window -= sent;
-            data = rest;
-        }
-        Ok(())
+        let flags = if length == data.len() && end_stream {
+            Flags::END_STREAM
+        } else {
+            Flags::NONE
+        };
+        self.queue_frame(FrameType::Data, flags, stream_id, &data[..length])?;
+        let sent = i64::try_from(length).unwrap_or(i64::MAX);
+        self.peer_conn_window -= sent;
+        self.peer_stream_window -= sent;
+        Ok(length)
     }
 
     pub(crate) fn finish_stream(&mut self, stream_id: u32) {
@@ -377,105 +340,24 @@ impl<S: Stream> H2Conn<S> {
         }
     }
 
-    pub(crate) fn next_event_with<E: From<H2Error>>(
-        &mut self,
-        deadline: S::Deadline,
-        mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        loop {
-            if self.poll_buffered_event_with(deadline, &mut on_event)? {
-                return Ok(());
-            }
-            self.read_more(
-                deadline,
-                "peer closed HTTP/2 connection before stream ended",
-            )?;
+    pub(crate) fn receive(&mut self) -> Result<Input<'_>, H2Error> {
+        if let Some((header, range)) = self.read.take_frame()? {
+            let Some(event) = self.dispatch_frame(header, range)? else {
+                return Ok(Input::Again);
+            };
+            return Ok(Input::Event(
+                event.map_payload(|range| self.read.slice(range)),
+            ));
         }
-    }
-
-    pub(crate) fn try_fill_read_buf(&mut self) -> Result<ReadProgress, H2Error> {
-        self.read.fill(&mut self.stream)
-    }
-
-    pub(crate) fn poll_buffered_event_with<E: From<H2Error>>(
-        &mut self,
-        deadline: S::Deadline,
-        mut on_event: impl FnMut(StreamEvent<&[u8]>) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        if let Some(event) = self.pending_events.pop_front() {
-            match event {
-                StreamEvent::Headers {
-                    stream_id,
-                    headers,
-                    end_stream,
-                } => on_event(StreamEvent::Headers {
-                    stream_id,
-                    headers,
-                    end_stream,
-                })?,
-                StreamEvent::Data {
-                    stream_id,
-                    payload,
-                    end_stream,
-                } => on_event(StreamEvent::Data {
-                    stream_id,
-                    payload: &payload,
-                    end_stream,
-                })?,
-            }
-            return Ok(true);
-        }
-        while let Some((header, range)) = self.read.take_frame()? {
-            if let Some(event) = self.dispatch_frame(header, range, deadline)? {
-                on_event(event.map_payload(|range| self.read.slice(range)))?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn read_more(&mut self, deadline: S::Deadline, eof_message: &str) -> Result<(), H2Error> {
-        self.remaining(deadline)?;
-        match self.try_fill_read_buf()? {
-            ReadProgress::Data => Ok(()),
-            ReadProgress::Eof => Err(H2Error::Closed(eof_message.to_owned())),
-            ReadProgress::WouldBlock => self.stream.wait(Interest::Read, deadline),
-        }
-    }
-
-    fn wait_for_send_window(
-        &mut self,
-        stream_id: u32,
-        deadline: S::Deadline,
-    ) -> Result<bool, H2Error> {
-        loop {
-            while let Some((header, range)) = self.read.take_frame()? {
-                if let Some(event) = self.dispatch_frame(header, range, deadline)? {
-                    let aborted = matches!(
-                        &event,
-                        StreamEvent::Headers {
-                            stream_id: sid,
-                            end_stream: true,
-                            ..
-                        } if *sid == stream_id
-                    );
-                    let owned = event.map_payload(|range| self.read.slice(range).to_vec());
-                    self.pending_events.push_back(owned);
-                    if aborted {
-                        return Ok(true);
-                    }
-                }
-                if self.peer_conn_window > 0 && self.peer_stream_window > 0 {
-                    return Ok(false);
-                }
-            }
-            if self.peer_conn_window > 0 && self.peer_stream_window > 0 {
-                return Ok(false);
-            }
-            self.read_more(
-                deadline,
-                "peer closed HTTP/2 connection while waiting for WINDOW_UPDATE",
-            )?;
+        self.read.compact();
+        match self.read.read_once(&mut self.stream, READ_BATCH_LIMIT) {
+            Ok(0) => Err(H2Error::Closed(
+                "peer closed HTTP/2 connection before stream ended".to_owned(),
+            )),
+            Ok(_) => Ok(Input::Again),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Input::Blocked),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Input::Again),
+            Err(e) => Err(H2Error::Io(e)),
         }
     }
 
@@ -483,7 +365,6 @@ impl<S: Stream> H2Conn<S> {
         &mut self,
         header: FrameHeader,
         range: Range<usize>,
-        deadline: S::Deadline,
     ) -> Result<Option<StreamEvent<Range<usize>>>, H2Error> {
         if self.pending_headers.is_some() && header.kind != FrameType::Continuation {
             return Err(H2Error::Protocol(format!(
@@ -492,11 +373,11 @@ impl<S: Stream> H2Conn<S> {
             )));
         }
         match header.kind {
-            FrameType::Data => self.handle_data(header, range, deadline),
+            FrameType::Data => self.handle_data(header, range),
             FrameType::Headers => self.handle_headers(header, range),
             FrameType::Continuation => self.handle_continuation(header, range),
-            FrameType::Settings => self.handle_settings(header, range, deadline).map(|()| None),
-            FrameType::Ping => self.handle_ping(header, range, deadline).map(|()| None),
+            FrameType::Settings => self.handle_settings(header, range).map(|()| None),
+            FrameType::Ping => self.handle_ping(header, range).map(|()| None),
             FrameType::WindowUpdate => self.handle_window_update(header, range).map(|()| None),
             FrameType::RstStream => self.handle_rst_stream(header, range).map(|()| None),
             FrameType::GoAway => self.handle_goaway(header, range),
@@ -510,7 +391,6 @@ impl<S: Stream> H2Conn<S> {
         &mut self,
         header: FrameHeader,
         range: Range<usize>,
-        deadline: S::Deadline,
     ) -> Result<Option<StreamEvent<Range<usize>>>, H2Error> {
         if header.stream_id == 0 {
             return Err(H2Error::Protocol(
@@ -547,7 +427,7 @@ impl<S: Stream> H2Conn<S> {
                     len += 13;
                     self.stream_recv_consumed = 0;
                 }
-                self.write_all(&updates[..len], deadline)?;
+                self.output.extend_from_slice(&updates[..len]);
             }
         }
         if !is_active || (data_range.is_empty() && !end_stream) {
@@ -654,12 +534,7 @@ impl<S: Stream> H2Conn<S> {
         Ok(None)
     }
 
-    fn handle_settings(
-        &mut self,
-        header: FrameHeader,
-        range: Range<usize>,
-        deadline: S::Deadline,
-    ) -> Result<(), H2Error> {
+    fn handle_settings(&mut self, header: FrameHeader, range: Range<usize>) -> Result<(), H2Error> {
         if header.stream_id != 0 {
             return Err(H2Error::Protocol(
                 "HTTP/2 SETTINGS frame must use stream 0".to_owned(),
@@ -687,7 +562,7 @@ impl<S: Stream> H2Conn<S> {
             cursor += 6;
             self.apply_peer_setting(id, val)?;
         }
-        self.write_frame(FrameType::Settings, Flags::ACK, 0, &[], deadline)
+        self.queue_frame(FrameType::Settings, Flags::ACK, 0, &[])
     }
 
     fn apply_peer_setting(&mut self, id: SettingId, val: u32) -> Result<(), H2Error> {
@@ -724,12 +599,7 @@ impl<S: Stream> H2Conn<S> {
         Ok(())
     }
 
-    fn handle_ping(
-        &mut self,
-        header: FrameHeader,
-        range: Range<usize>,
-        deadline: S::Deadline,
-    ) -> Result<(), H2Error> {
+    fn handle_ping(&mut self, header: FrameHeader, range: Range<usize>) -> Result<(), H2Error> {
         if header.stream_id != 0 || range.len() != 8 {
             return Err(H2Error::Protocol(
                 "malformed HTTP/2 PING frame (must be 8 bytes on stream 0)".to_owned(),
@@ -740,7 +610,7 @@ impl<S: Stream> H2Conn<S> {
         }
         let mut opaque = [0_u8; 8];
         opaque.copy_from_slice(self.read.slice(range));
-        self.write_frame(FrameType::Ping, Flags::ACK, 0, &opaque, deadline)
+        self.queue_frame(FrameType::Ping, Flags::ACK, 0, &opaque)
     }
 
     fn handle_window_update(
@@ -839,13 +709,12 @@ impl<S: Stream> H2Conn<S> {
         })
     }
 
-    fn write_frame(
+    fn queue_frame(
         &mut self,
         kind: FrameType,
         flags: Flags,
         stream_id: u32,
         payload: &[u8],
-        deadline: S::Deadline,
     ) -> Result<(), H2Error> {
         let max_spec = usize::try_from(frame::MAX_SPEC_FRAME_SIZE).unwrap_or(usize::MAX);
         if payload.len() > max_spec {
@@ -862,66 +731,71 @@ impl<S: Stream> H2Conn<S> {
             stream_id,
         }
         .encode();
-        let mut buf = Vec::with_capacity(frame::HEADER_LEN + payload.len());
-        buf.extend_from_slice(&header);
-        buf.extend_from_slice(payload);
-        self.write_all(&buf, deadline)
+        self.output.extend_from_slice(&header);
+        self.output.extend_from_slice(payload);
+        Ok(())
     }
 
-    fn write_all(&mut self, mut buf: &[u8], deadline: S::Deadline) -> Result<(), H2Error> {
-        while !buf.is_empty() {
+    // Never finish a partial request on a later call. A failed stream
+    // stays active and prevents opening another on this connection.
+    pub(crate) fn discard_output(&mut self) {
+        if self.active_stream_id.is_some() {
+            self.output.clear();
+            self.written = 0;
+        }
+    }
+
+    pub(crate) fn has_output(&self) -> bool {
+        !self.output.is_empty()
+    }
+
+    /// Write once and return false only if the socket needs a writability notification.
+    pub(crate) fn try_flush(&mut self) -> Result<bool, H2Error> {
+        match self.stream.write(&self.output[self.written..]) {
+            Ok(0) => Err(H2Error::Closed(
+                "peer closed HTTP/2 connection during write".to_owned(),
+            )),
+            Ok(n) => {
+                self.written += n;
+                if self.written == self.output.len() {
+                    self.output.clear();
+                    self.written = 0;
+                }
+                Ok(true)
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(err) => Err(H2Error::Io(err)),
+        }
+    }
+}
+
+impl<S: Stream> H2Conn<S> {
+    pub(crate) fn open(stream: S, deadline: S::Deadline) -> Result<Self, H2Error> {
+        let mut conn = Self::new(stream);
+        conn.flush(deadline)?;
+        Ok(conn)
+    }
+
+    pub(crate) fn remaining(&self, deadline: S::Deadline) -> Result<Duration, H2Error> {
+        self.stream.remaining(deadline).ok_or(H2Error::TimedOut)
+    }
+
+    pub(crate) fn wait(
+        &mut self,
+        interest: Interest,
+        deadline: S::Deadline,
+    ) -> Result<(), H2Error> {
+        self.stream.wait(interest, deadline)
+    }
+
+    fn flush(&mut self, deadline: S::Deadline) -> Result<(), H2Error> {
+        while self.has_output() {
             self.remaining(deadline)?;
-            match self.stream.write(buf) {
-                Ok(0) => {
-                    return Err(H2Error::Closed(
-                        "peer closed HTTP/2 connection during write".to_owned(),
-                    ));
-                }
-                Ok(n) => buf = &buf[n..],
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    self.stream.wait(Interest::Write, deadline)?;
-                }
-                Err(err) => return Err(H2Error::Io(err)),
+            if !self.try_flush()? {
+                self.stream.wait(Interest::Write, deadline)?;
             }
         }
         Ok(())
     }
-}
-
-impl Stream for UnixStream {
-    type Deadline = Deadline;
-
-    fn remaining(&self, deadline: Deadline) -> Option<Duration> {
-        deadline.remaining()
-    }
-
-    fn wait(&mut self, interest: Interest, deadline: Deadline) -> Result<(), H2Error> {
-        let events = match interest {
-            Interest::Read => PollFlags::IN,
-            Interest::Write => PollFlags::OUT,
-        };
-        let mut polled = [PollFd::new(self, events)];
-        loop {
-            let timeout = deadline_timespec(deadline)?;
-            match event::poll(&mut polled, Some(&timeout)) {
-                Ok(0) => return Err(H2Error::TimedOut),
-                Ok(_) => return Ok(()),
-                Err(Errno::INTR) => {}
-                Err(err) => return Err(H2Error::Io(err.into())),
-            }
-        }
-    }
-}
-
-pub(crate) fn deadline_timespec(deadline: Deadline) -> Result<Timespec, H2Error> {
-    let left = deadline.remaining().ok_or(H2Error::TimedOut)?;
-    Ok(duration_to_timespec(left))
-}
-
-fn duration_to_timespec(duration: Duration) -> Timespec {
-    Timespec::try_from(duration).unwrap_or(Timespec {
-        tv_sec: i64::MAX,
-        tv_nsec: 0,
-    })
 }

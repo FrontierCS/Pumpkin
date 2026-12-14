@@ -196,6 +196,20 @@ pub struct ReadContentResponse {
 pub struct Lease {
     #[prost(string, tag = "1")]
     pub id: String,
+    #[prost(btree_map = "string, string", tag = "3")]
+    pub labels: BTreeMap<String, String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListLeasesRequest {
+    #[prost(string, repeated, tag = "1")]
+    pub filters: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListLeasesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub leases: Vec<Lease>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message)]
@@ -248,6 +262,38 @@ pub struct SnapshotKey {
     pub key: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SnapshotInfo {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(int32, tag = "3")]
+    pub kind: i32,
+    #[prost(btree_map = "string, string", tag = "6")]
+    pub labels: BTreeMap<String, String>,
+}
+
+pub const SNAPSHOT_ACTIVE: i32 = 2;
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct StatSnapshotResponse {
+    #[prost(message, optional, tag = "1")]
+    pub info: Option<SnapshotInfo>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListSnapshotsRequest {
+    #[prost(string, tag = "1")]
+    pub snapshotter: String,
+    #[prost(string, repeated, tag = "2")]
+    pub filters: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListSnapshotsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub info: Vec<SnapshotInfo>,
+}
+
 // containerd.services.containers.v1
 
 #[derive(Clone, PartialEq, Eq, Message)]
@@ -294,6 +340,20 @@ pub struct CreateContainerRequest {
 pub struct CreateContainerResponse {
     #[prost(message, optional, tag = "1")]
     pub container: Option<Container>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct FieldMask {
+    #[prost(string, repeated, tag = "1")]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UpdateContainerRequest {
+    #[prost(message, optional, tag = "1")]
+    pub container: Option<Container>,
+    #[prost(message, optional, tag = "2")]
+    pub update_mask: Option<FieldMask>,
 }
 
 #[derive(Clone, PartialEq, Eq, Message)]

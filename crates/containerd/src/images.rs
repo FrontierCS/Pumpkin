@@ -1,6 +1,7 @@
 //! Image metadata inspection, OCI `ChainID` calculation, and Transfer + Streaming pulls.
 
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
-use crate::h2::deadline_timespec;
+use crate::h2::unix::deadline_timespec;
 use crate::proto::{
     self, AUTH_TYPE_CREDENTIALS, AUTH_TYPE_REFRESH, Any, AuthRequest, AuthResponse,
     DeleteImageRequest, Empty, GetImageRequest, GetImageResponse, ImageStore, ListImagesRequest,
@@ -22,7 +23,8 @@ use crate::proto::{
     StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_AUTH_RESPONSE, TYPE_URL_IMAGE_STORE,
     TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, TransferRequest, UnpackConfiguration,
 };
-use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, GrpcStream, Session, format_status};
+use crate::transport::unix::GrpcStream;
+use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, Session, format_status};
 use crate::{Platform, SNAPSHOTTER};
 
 /// Accepted single-platform image manifest media types (OCI and Docker schema 2).
@@ -163,7 +165,7 @@ pub(crate) fn get_image(
 }
 
 fn get_image_on(
-    session: &mut Session<'_>,
+    session: &mut Session<'_, UnixStream>,
     name: &str,
     deadline: Deadline,
 ) -> Result<Option<ImageInfo>, String> {
@@ -361,7 +363,7 @@ pub(crate) fn delete_image(socket: &Path, namespace: &str, name: &str) -> Result
 }
 
 fn read_content_blob(
-    session: &mut Session<'_>,
+    session: &mut Session<'_, UnixStream>,
     digest: &str,
     deadline: Deadline,
 ) -> Result<Vec<u8>, String> {

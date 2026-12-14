@@ -114,61 +114,77 @@ fn accept_h2(listener: &UnixListener) -> UnixStream {
     conn
 }
 
-#[test]
-fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
+fn serve_cleanup(listener: &UnixListener) {
     use containerd::proto::{Container, GetContainerResponse, SnapshotKey};
 
+    serve_version_conn(listener, "v2.0.0");
+    for attempt in 0..5 {
+        let mut conn = accept_h2(listener);
+        let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+        let container = Container {
+            id: "box".into(),
+            snapshotter: "overlayfs".into(),
+            snapshot_key: "rootfs".into(),
+            labels: BTreeMap::from([(
+                "owner".into(),
+                if attempt == 0 { "other" } else { "ours" }.into(),
+            )]),
+            ..Container::default()
+        };
+        send_unary_ok(
+            &mut conn,
+            get.stream_id,
+            &GetContainerResponse {
+                container: Some(container),
+            },
+        )
+        .unwrap();
+        if attempt > 0 {
+            let task = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+            send_grpc_error(&mut conn, task.stream_id, 5, "no task");
+            let delete = next_rpc(&mut conn, "tasks.v1.Tasks/Delete");
+            if attempt == 1 {
+                send_grpc_error(&mut conn, delete.stream_id, 14, "shim shutdown failed");
+                finish_conn(conn);
+                continue;
+            }
+            if attempt == 2 {
+                send_unary_ok(&mut conn, delete.stream_id, &Empty {}).unwrap();
+            } else {
+                send_grpc_error(&mut conn, delete.stream_id, 5, "already deleted");
+                let check = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+                send_grpc_error(&mut conn, check.stream_id, 5, "gone");
+            }
+            let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove");
+            let key = SnapshotKey::decode(snapshot.body.as_slice()).unwrap();
+            assert_eq!(
+                (key.snapshotter.as_str(), key.key.as_str()),
+                ("overlayfs", "rootfs")
+            );
+            match attempt {
+                2 => send_grpc_error(&mut conn, snapshot.stream_id, 14, "snapshot busy"),
+                3 => send_unary_ok(&mut conn, snapshot.stream_id, &Empty {}).unwrap(),
+                _ => send_grpc_error(&mut conn, snapshot.stream_id, 5, "already removed"),
+            }
+        }
+        if attempt == 4 {
+            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
+            send_grpc_error(&mut conn, stat.stream_id, 5, "gone");
+            let remove = next_rpc(&mut conn, "containers.v1.Containers/Delete");
+            send_unary_ok(&mut conn, remove.stream_id, &Empty {}).unwrap();
+        }
+        finish_conn(conn);
+    }
+}
+
+#[test]
+fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
     let dir = TestDir::new();
     let socket = dir.path().join("server.sock");
     let log = dir.path().join("task.log");
     fs::create_dir(&log).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
-    let server = thread::spawn(move || {
-        serve_version_conn(&listener, "v2.0.0");
-        // One refused owner, a failed snapshot removal, a failed log unlink, then completion.
-        for attempt in 0..4 {
-            let mut conn = accept_h2(&listener);
-            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
-            let container = Container {
-                id: "box".into(),
-                snapshotter: "overlayfs".into(),
-                snapshot_key: "rootfs".into(),
-                labels: BTreeMap::from([(
-                    "owner".into(),
-                    if attempt == 0 { "other" } else { "ours" }.into(),
-                )]),
-                ..Container::default()
-            };
-            send_unary_ok(
-                &mut conn,
-                get.stream_id,
-                &GetContainerResponse {
-                    container: Some(container),
-                },
-            )
-            .unwrap();
-            if attempt > 0 {
-                let task = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
-                send_grpc_error(&mut conn, task.stream_id, 5, "no task");
-                let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove");
-                let key = SnapshotKey::decode(snapshot.body.as_slice()).unwrap();
-                assert_eq!(
-                    (key.snapshotter.as_str(), key.key.as_str()),
-                    ("overlayfs", "rootfs")
-                );
-                match attempt {
-                    1 => send_grpc_error(&mut conn, snapshot.stream_id, 14, "snapshot busy"),
-                    2 => send_unary_ok(&mut conn, snapshot.stream_id, &Empty {}).unwrap(),
-                    _ => send_grpc_error(&mut conn, snapshot.stream_id, 5, "already removed"),
-                }
-            }
-            if attempt == 3 {
-                let remove = next_rpc(&mut conn, "containers.v1.Containers/Delete");
-                send_unary_ok(&mut conn, remove.stream_id, &Empty {}).unwrap();
-            }
-            finish_conn(conn);
-        }
-    });
+    let server = thread::spawn(move || serve_cleanup(&listener));
     let client = Client::connect(&socket, "pumpkin").unwrap();
     let remove = || {
         client.remove_checked("box", |labels| {
@@ -179,6 +195,7 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
         })
     };
     assert!(remove().unwrap_err().contains("different run"));
+    assert!(remove().unwrap_err().contains("shim shutdown failed"));
     assert!(remove().unwrap_err().contains("snapshot busy"));
     assert!(remove().unwrap_err().contains("task.log"));
     fs::remove_dir(&log).unwrap();
@@ -189,7 +206,7 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
 }
 
 #[test]
-fn absent_metadata_requires_an_absent_rootfs() {
+fn absent_metadata_never_authorizes_an_unlabeled_snapshot() {
     use containerd::proto::SnapshotKey;
     let dir = TestDir::new();
     let socket = dir.path().join("server.sock");
@@ -200,6 +217,13 @@ fn absent_metadata_requires_an_absent_rootfs() {
             let mut conn = accept_h2(&listener);
             let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
             send_grpc_error(&mut conn, get.stream_id, 5, "no container");
+            let list = next_rpc(&mut conn, "leases.v1.Leases/List");
+            send_unary_ok(
+                &mut conn,
+                list.stream_id,
+                &containerd::proto::ListLeasesResponse::default(),
+            )
+            .unwrap();
             let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
             let key = SnapshotKey::decode(stat.body.as_slice()).unwrap();
             assert_eq!(
@@ -211,6 +235,10 @@ fn absent_metadata_requires_an_absent_rootfs() {
             } else {
                 send_grpc_error(&mut conn, stat.stream_id, code, "snapshot status");
             }
+            if code == 5 {
+                let check = next_rpc(&mut conn, "containers.v1.Containers/Get");
+                send_grpc_error(&mut conn, check.stream_id, 5, "no container");
+            }
             finish_conn(conn);
         }
     });
@@ -219,6 +247,409 @@ fn absent_metadata_requires_an_absent_rootfs() {
     assert!(remove().unwrap_err().contains("without container metadata"));
     assert!(remove().unwrap_err().contains("checking for snapshot"));
     remove().unwrap();
+    server.join().unwrap();
+}
+
+fn owned(labels: &BTreeMap<String, String>) -> Result<Option<PathBuf>, String> {
+    if labels
+        .get("pumpkin.run")
+        .is_some_and(|value| value == "ours")
+    {
+        Ok(None)
+    } else {
+        Err("different owner".into())
+    }
+}
+
+fn assert_daemon_clean(daemon: &containerd::simulation::Daemon) {
+    let live = daemon.inventory();
+    assert!(live.leases.is_empty() && live.pins.is_empty());
+    assert!(live.snapshots.is_empty() && live.containers.is_empty());
+    assert!(live.tasks.is_empty() && live.logs.is_empty());
+}
+
+fn create<'a>(
+    wire: containerd::simulation::Wire<'a>,
+    config: &RunConfig,
+) -> Result<containerd::operation::Operation<containerd::simulation::Wire<'a>>, String> {
+    containerd::operation::Operation::create(
+        wire,
+        containerd::DEFAULT_NAMESPACE,
+        config,
+        "pumpkin.run",
+        jiff::Timestamp::UNIX_EPOCH,
+        config.timeout,
+    )
+}
+
+#[test]
+fn label_bytes_are_bounded_before_the_first_lease() {
+    use containerd::simulation::Daemon;
+
+    let daemon = Daemon::new(std::num::NonZeroUsize::MIN);
+    let mut config = tracked_config();
+    let value = format!("/{}", "é".repeat(2042));
+    config.labels.insert("pumpkin.log".into(), value.clone());
+    assert!(create(daemon.wire(), &config).is_ok());
+    config.labels.insert("pumpkin.log".into(), value + "x");
+    let error = create(daemon.wire(), &config).err().unwrap();
+    assert!(error.contains("4097-byte label"), "{error}");
+    assert!(daemon.inventory().reached.is_empty());
+    assert_daemon_clean(&daemon);
+}
+
+fn tracked_config() -> RunConfig {
+    let mut config = sample_run_config("ours.box");
+    config.labels.insert("pumpkin.run".into(), "ours".into());
+    config
+        .labels
+        .insert("log".into(), config.log_path.as_str().to_owned());
+    config
+}
+
+#[test]
+fn cancelling_a_task_create_before_and_after_its_rejection() {
+    use containerd::Creation;
+    use containerd::operation::Step;
+    use containerd::simulation::{Daemon, Fault, Rpc};
+    use stdx::reactor::Interest;
+
+    let config = tracked_config();
+    for received in [false, true] {
+        let daemon = Daemon::new(std::num::NonZeroUsize::MIN);
+        daemon.fault.set(Some(Fault::RejectTask));
+        let wire = daemon.wire();
+        let ready = wire.readiness();
+        let mut create = create(wire, &config).unwrap();
+        let mut saved = Creation::NotStarted;
+        let mut cancelled = false;
+        let why = loop {
+            match create.step(daemon.clock.now()) {
+                Step::Again => continue,
+                Step::Checkpoint(at) => saved = at,
+                Step::Wait(interest, _) => {
+                    if daemon.fault.get().is_some() || received && interest == Interest::Read {
+                        assert!(ready.ready(interest));
+                        continue;
+                    }
+                }
+                Step::Done(result) => break result.unwrap_err(),
+                Step::Check(_) | Step::Unlink(_) => panic!("unexpected removal during create"),
+            }
+            // Stop at the first wait after dispatch, or let the rejection arrive
+            // and stop before the next write to the daemon.
+            if daemon.fault.get().is_none() {
+                create.cancel(daemon.clock.now());
+                cancelled = true;
+            }
+        };
+        assert!(cancelled);
+        {
+            let live = daemon.inventory();
+            assert_eq!(live.reached[&Rpc::CreateTask], 1);
+            assert!(!live.reached.contains_key(&Rpc::UpdateContainer));
+            assert!(live.tasks.is_empty());
+        }
+        daemon
+            .confirm(&config.id, saved, "pumpkin.run", "ours")
+            .unwrap();
+        if received {
+            assert!(why.contains("Unknown"), "{why}");
+            assert_eq!(saved, Creation::Container);
+            remove_on_readiness(&daemon, &config);
+        } else {
+            assert_eq!(saved, Creation::Task);
+            assert!(daemon.remove(&config.id, owned).is_err());
+            assert!(daemon.inventory().containers.contains_key(&config.id));
+            assert!(daemon.inventory().snapshots.contains_key(&config.id));
+            assert_eq!(daemon.inventory().logs.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_owner_controls_progress_and_deadlines_on_a_fragmented_connection() {
+    use std::num::NonZeroUsize;
+
+    use containerd::Creation::{Container, Lease, Task};
+    use containerd::operation::Step;
+    use containerd::simulation::{Daemon, Fault, Rpc};
+    use stdx::reactor::Interest;
+
+    enum Case {
+        Complete,
+        Expire,
+        Cancel,
+        LostReply,
+    }
+
+    let config = tracked_config();
+    for case in [Case::Complete, Case::Expire, Case::Cancel, Case::LostReply] {
+        let stop = matches!(case, Case::Expire | Case::Cancel);
+        let daemon = Daemon::new(NonZeroUsize::MIN);
+        if matches!(case, Case::LostReply) {
+            daemon.fault.set(Some(Fault::After(Rpc::CreateTask)));
+        }
+        let wire = daemon.wire();
+        let ready = wire.readiness();
+        assert!(!ready.ready(Interest::Read));
+        let mut create = create(wire, &config).unwrap();
+        let mut checkpoints = Vec::new();
+        let mut partial = false;
+        let result = loop {
+            match create.step(daemon.clock.now()) {
+                Step::Again => {}
+                Step::Checkpoint(at) => checkpoints.push(at),
+                Step::Wait(interest, until) => {
+                    assert_eq!(until, config.timeout);
+                    if stop && checkpoints.last() == Some(&Task) && interest == Interest::Write {
+                        // Stop after sending just one byte of Tasks/Create.
+                        if partial {
+                            if matches!(case, Case::Cancel) {
+                                create.cancel(daemon.clock.now());
+                            } else {
+                                daemon.clock.elapse(until);
+                            }
+                            continue;
+                        }
+                        partial = true;
+                    }
+                    assert!(ready.ready(interest));
+                }
+                Step::Done(result) => break result,
+                Step::Check(_) | Step::Unlink(_) => panic!("unexpected removal during create"),
+            }
+        };
+        assert_eq!(daemon.fault.get(), None);
+        assert_eq!(result.is_ok(), matches!(case, Case::Complete), "{result:?}");
+        assert_eq!(daemon.inventory().tasks.contains_key(&config.id), !stop);
+        if matches!(case, Case::Expire) {
+            assert_eq!(daemon.clock.now(), config.timeout);
+        } else {
+            assert_eq!(daemon.clock.now(), Duration::ZERO);
+        }
+        if stop {
+            assert_eq!(checkpoints, [Lease, Container, Task, Container]);
+            assert!(!daemon.inventory().reached.contains_key(&Rpc::CreateTask));
+            daemon
+                .confirm(&config.id, Container, "pumpkin.run", "ours")
+                .unwrap();
+        } else {
+            assert_eq!(checkpoints, [Lease, Container, Task]);
+        }
+        remove_on_readiness(&daemon, &config);
+    }
+}
+
+fn remove_on_readiness(daemon: &containerd::simulation::Daemon, config: &RunConfig) {
+    use containerd::operation::{Operation, Step};
+
+    let now = daemon.clock.now();
+    let wire = daemon.wire();
+    let ready = wire.readiness();
+    let mut remove = Operation::remove(wire, containerd::DEFAULT_NAMESPACE, &config.id, now);
+    loop {
+        match remove.step(now) {
+            Step::Again => {}
+            Step::Wait(interest, _) => assert!(ready.ready(interest)),
+            Step::Checkpoint(_) => panic!("unexpected creation during remove"),
+            Step::Check(labels) => {
+                let result = owned(labels).map(|_| labels.get("log").map(PathBuf::from));
+                remove.checked(result);
+            }
+            Step::Unlink(path) => {
+                assert_eq!(path, Path::new(config.log_path.as_str()));
+                assert!(daemon.inventory().tasks.is_empty());
+                let result = daemon.unlink(path);
+                remove.unlinked(result);
+            }
+            Step::Done(result) => break result.unwrap(),
+        }
+    }
+    assert_eq!(daemon.clock.now(), now);
+    assert_daemon_clean(daemon);
+}
+
+#[test]
+fn confirming_a_create_checks_the_resource_and_both_labels_without_deleting() {
+    use containerd::Creation;
+    use containerd::proto::{Container, GetContainerResponse, ListLeasesResponse};
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let cases = [
+        ("other", "ours", "box", false),
+        ("box", "other", "box", false),
+        ("box", "ours", "other", false),
+        ("box", "ours", "box", true),
+    ];
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        for (id, run, key, _) in cases {
+            let labels = BTreeMap::from([
+                ("pumpkin.run".into(), run.into()),
+                ("pumpkin.container".into(), key.into()),
+            ]);
+            let mut conn = accept_h2(&listener);
+            let list = next_rpc(&mut conn, "leases.v1.Leases/List");
+            let lease = Lease {
+                id: id.into(),
+                labels: labels.clone(),
+            };
+            send_unary_ok(
+                &mut conn,
+                list.stream_id,
+                &ListLeasesResponse {
+                    leases: vec![lease],
+                },
+            )
+            .unwrap();
+            assert!(read_captured_unary(&mut conn).is_err());
+            let mut conn = accept_h2(&listener);
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            let container = Container {
+                id: id.into(),
+                labels,
+                ..Container::default()
+            };
+            send_unary_ok(
+                &mut conn,
+                get.stream_id,
+                &GetContainerResponse {
+                    container: Some(container),
+                },
+            )
+            .unwrap();
+            assert!(read_captured_unary(&mut conn).is_err());
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    for (_, _, _, matched) in cases {
+        for creation in [Creation::Lease, Creation::Container] {
+            let result = client.confirm("box", creation, "pumpkin.run", "ours");
+            assert_eq!(result.is_ok(), matched, "{creation:?}: {result:?}");
+        }
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn only_the_exact_owned_active_rootfs_can_be_removed_without_a_container() {
+    use containerd::proto::{ListLeasesResponse, SnapshotInfo, StatSnapshotResponse};
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let cases = [
+        ("box", 2, "other", "box"),
+        ("box", 2, "ours", "different"),
+        ("elsewhere", 2, "ours", "box"),
+        ("box", 3, "ours", "box"),
+    ];
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        for (name, kind, run, owner) in cases {
+            let mut conn = accept_h2(&listener);
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            send_grpc_error(&mut conn, get.stream_id, 5, "missing container");
+            let list = next_rpc(&mut conn, "leases.v1.Leases/List");
+            send_unary_ok(&mut conn, list.stream_id, &ListLeasesResponse::default()).unwrap();
+            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
+            let labels = BTreeMap::from([
+                ("pumpkin.run".into(), run.into()),
+                ("pumpkin.container".into(), owner.into()),
+            ]);
+            send_unary_ok(
+                &mut conn,
+                stat.stream_id,
+                &StatSnapshotResponse {
+                    info: Some(SnapshotInfo {
+                        name: name.into(),
+                        kind,
+                        labels,
+                    }),
+                },
+            )
+            .unwrap();
+            assert!(read_captured_unary(&mut conn).is_err());
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    for _ in cases {
+        assert!(client.remove_checked("box", owned).is_err());
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn a_missing_task_cannot_close_a_pending_create() {
+    use containerd::proto::{
+        Container, GetContainerResponse, GetTaskResponse, Process, UpdateContainerRequest,
+    };
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        serve_version_conn(&listener, "v2.0.0");
+        let container = Container {
+            id: "box".into(),
+            snapshotter: "overlayfs".into(),
+            snapshot_key: "box".into(),
+            labels: BTreeMap::from([
+                ("pumpkin.run".into(), "ours".into()),
+                ("pumpkin.container".into(), "box".into()),
+                ("pumpkin.task.pending".into(), "box".into()),
+            ]),
+            ..Container::default()
+        };
+        let response = GetContainerResponse {
+            container: Some(container),
+        };
+        let created = |id: &str| GetTaskResponse {
+            process: Some(Process {
+                id: id.into(),
+                status: 1,
+                ..Process::default()
+            }),
+        };
+        for status in [
+            None,
+            Some(GetTaskResponse::default()),
+            Some(created("other")),
+            Some(created("box")),
+        ] {
+            let mut conn = accept_h2(&listener);
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            send_unary_ok(&mut conn, get.stream_id, &response).unwrap();
+            let get = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+            match status {
+                None => send_grpc_error(&mut conn, get.stream_id, 5, "not yet registered"),
+                Some(ref process) => send_unary_ok(&mut conn, get.stream_id, process).unwrap(),
+            }
+            if status == Some(created("box")) {
+                let update = next_rpc(&mut conn, "containers.v1.Containers/Update");
+                let request = UpdateContainerRequest::decode(update.body.as_slice()).unwrap();
+                assert_eq!(
+                    request.update_mask.unwrap().paths,
+                    ["labels.pumpkin.task.pending"]
+                );
+                assert_eq!(
+                    request.container.unwrap().labels,
+                    BTreeMap::from([("pumpkin.task.pending".into(), String::new())])
+                );
+                send_unary_ok(&mut conn, update.stream_id, &Empty {}).unwrap();
+                let delete = next_rpc(&mut conn, "tasks.v1.Tasks/Delete");
+                send_grpc_error(&mut conn, delete.stream_id, 14, "still running");
+            }
+            assert!(read_captured_unary(&mut conn).is_err());
+        }
+    });
+    let client = Client::connect(&socket, "pumpkin").unwrap();
+    let remove = || client.remove_checked("box", owned).unwrap_err();
+    assert!(remove().contains("may still be starting"));
+    assert!(remove().contains("without the requested task"));
+    assert!(remove().contains("without the requested task"));
+    assert!(remove().contains("still running"));
     server.join().unwrap();
 }
 
@@ -1462,7 +1893,10 @@ fn send_created_lease(conn: &mut UnixStream, stream_id: u32, id: &str) {
         conn,
         stream_id,
         &CreateLeaseResponse {
-            lease: Some(Lease { id: id.to_owned() }),
+            lease: Some(Lease {
+                id: id.to_owned(),
+                labels: BTreeMap::new(),
+            }),
         },
     )
     .unwrap();
@@ -1651,11 +2085,12 @@ fn serve_invalid_lease_responses(listener: &UnixListener) {
     let bad_responses = [
         CreateLeaseResponse { lease: None },
         CreateLeaseResponse {
-            lease: Some(Lease { id: String::new() }),
+            lease: Some(Lease::default()),
         },
         CreateLeaseResponse {
             lease: Some(Lease {
                 id: "bad\nlease".to_owned(),
+                labels: BTreeMap::new(),
             }),
         },
     ];

@@ -4,6 +4,8 @@
 //! machine's clock on Linux is `Machine`. A test may give one that moves only as the test says.
 //! A wait on the machine's timers then reads it again every [`Clock::look`].
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// A clock: its monotonic time, its wall-clock time, and how often a wait reads it again.
@@ -22,6 +24,20 @@ pub trait Clock: Clone {
     /// The longest that one wait on the machine's timers may block before it reads this clock
     /// again. None where the clock moves with those timers, so that the time left bounds the wait.
     fn look(&self) -> Option<Duration>;
+}
+
+/// Elapsed time shared by all participants in one single-threaded simulation.
+#[derive(Clone, Debug, Default)]
+pub struct Virtual(Rc<Cell<Duration>>);
+
+impl Virtual {
+    pub fn now(&self) -> Duration {
+        self.0.get()
+    }
+
+    pub fn elapse(&self, duration: Duration) {
+        self.0.set(self.0.get().saturating_add(duration));
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "live"))]

@@ -1,23 +1,21 @@
-//! Synchronous gRPC transport over [`crate::h2::H2Conn`].
+//! gRPC transport over [`crate::h2::H2Conn`].
 
-use std::collections::VecDeque;
 use std::fmt;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::Duration;
 
 use prost::Message;
-use stdx::Deadline;
 
-use crate::h2::{H2Conn, H2Error, ReadProgress, Stream, StreamEvent};
-use crate::hpack;
+use crate::h2::{H2Conn, H2Error, Stream, StreamEvent};
+
+mod exchange;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(crate) mod unix;
+pub(crate) use exchange::{Connection, Step};
 
 // Matches containerd's default 16 MiB gRPC message size limit:
 // https://github.com/containerd/containerd/blob/8a9c72699b5a29daa94cbf1bfe270f1bd1b52d12/defaults/defaults.go#L20-L25
-const MAX_DECODING_BYTES: usize = 16 << 20;
+pub(crate) const MAX_DECODING_BYTES: usize = 16 << 20;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn parse_namespace(namespace: &str) -> Result<String, String> {
@@ -108,6 +106,7 @@ impl fmt::Display for GrpcCode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GrpcStatus {
+    pub(crate) received: bool,
     pub(crate) code: GrpcCode,
     pub(crate) message: String,
 }
@@ -131,6 +130,7 @@ impl From<H2Error> for GrpcError {
     fn from(error: H2Error) -> Self {
         match error {
             H2Error::TimedOut => Self::Status(GrpcStatus {
+                received: false,
                 code: GrpcCode::DeadlineExceeded,
                 message: "request timed out".to_owned(),
             }),
@@ -153,319 +153,39 @@ pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
 
 // Stack-local HTTP/2 session reused across sequential RPCs within one `Client` call so `Client`
 // stays lock-free with no cross-call reconnect state.
-pub(crate) struct Session<'a, S = UnixStream> {
+pub(crate) struct Session<'a, S> {
     conn: H2Conn<S>,
     namespace: &'a str,
-    lease: Option<String>,
-}
-
-impl<'a> Session<'a> {
-    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, String> {
-        let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let open = || {
-            let stream = UnixStream::connect(socket).map_err(H2Error::Io)?;
-            stream.set_nonblocking(true).map_err(H2Error::Io)?;
-            Self::open(stream, namespace, by)
-        };
-        open().map_err(|error| {
-            format!(
-                "connecting to containerd at {} failed: {error}",
-                socket.display()
-            )
-        })
-    }
-
-    pub(crate) fn connect(
-        socket: &Path,
-        namespace: &'a str,
-        deadline: Deadline,
-    ) -> Result<Self, GrpcError> {
-        Self::dial(socket, namespace, deadline).map_err(GrpcError::Transport)
-    }
-
-    pub(crate) fn connect_initial(
-        socket: &Path,
-        namespace: &'a str,
-        deadline: Deadline,
-    ) -> Result<Self, String> {
-        Self::dial(socket, namespace, deadline).map_err(|error| {
-            format!(
-                "{error}: check that containerd is running and that this user can access its socket"
-            )
-        })
-    }
 }
 
 impl<'a, S: Stream> Session<'a, S> {
-    fn open(stream: S, namespace: &'a str, deadline: S::Deadline) -> Result<Self, H2Error> {
+    pub(crate) fn open(
+        stream: S,
+        namespace: &'a str,
+        deadline: S::Deadline,
+    ) -> Result<Self, H2Error> {
         Ok(Self {
             conn: H2Conn::open(stream, deadline)?,
             namespace,
-            lease: None,
         })
     }
-
-    /// Runs `f` with `lease` attached as the `containerd-lease` metadata header on unary calls.
-    pub(crate) fn with_lease<T>(&mut self, lease: &str, f: impl FnOnce(&mut Self) -> T) -> T {
-        let prev = self.lease.replace(lease.to_owned());
-        let out = f(self);
-        self.lease = prev;
-        out
-    }
-
-    pub(crate) fn unary<Req, Resp>(
-        &mut self,
-        path: &str,
-        payload: &Req,
-        deadline: S::Deadline,
-    ) -> Result<Resp, GrpcError>
-    where
-        Req: Message,
-        Resp: Message + Default,
-    {
-        let stream_id = send_unary_request(
-            &mut self.conn,
-            path,
-            self.namespace,
-            self.lease.as_deref(),
-            payload,
-            deadline,
-        )?;
-        let mut state = GrpcStreamState::new(MAX_DECODING_BYTES);
-        let mut message: Option<Vec<u8>> = None;
-        while !state.ended {
-            self.conn.next_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    if message.is_some() {
-                        return Err(GrpcError::Transport(format!(
-                            "unary gRPC call `{path}` returned more than 1 message"
-                        )));
-                    }
-                    message = Some(raw.to_vec());
-                    Ok(())
-                })
-            })?;
-        }
-        self.conn.finish_stream(stream_id);
-        state.finish_status()?;
-
-        let Some(raw) = message else {
-            return Err(GrpcError::Transport(format!(
-                "unary gRPC call `{path}` returned 0 messages (expected 1)"
-            )));
-        };
-        Resp::decode(raw.as_slice()).map_err(|err| {
-            GrpcError::Transport(format!(
-                "decoding unary response for `{path}` failed: {err}"
-            ))
-        })
-    }
-
-    pub(crate) fn server_streaming<Req, Resp>(
-        &mut self,
-        path: &str,
-        payload: &Req,
-        deadline: S::Deadline,
-        max_bytes: usize,
-    ) -> Result<Vec<Resp>, GrpcError>
-    where
-        Req: Message,
-        Resp: Message + Default,
-    {
-        let limit = max_bytes.min(MAX_DECODING_BYTES);
-        let stream_id = send_unary_request(
-            &mut self.conn,
-            path,
-            self.namespace,
-            None,
-            payload,
-            deadline,
-        )?;
-        let mut state = GrpcStreamState::new(limit);
-        let mut responses = Vec::new();
-        let mut total_bytes = 0_usize;
-        while !state.ended {
-            self.conn.next_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    // Count the 5-byte gRPC frame prefix so empty messages cannot grow
-                    // `responses` without bound.
-                    total_bytes = total_bytes.saturating_add(5).saturating_add(raw.len());
-                    if total_bytes > limit {
-                        return Err(GrpcError::Transport(format!(
-                            "server-streaming response for `{path}` exceeded {limit}-byte cap"
-                        )));
-                    }
-                    let msg = Resp::decode(raw).map_err(|err| {
-                        GrpcError::Transport(format!(
-                            "decoding streamed response for `{path}` failed: {err}"
-                        ))
-                    })?;
-                    responses.push(msg);
-                    Ok(())
-                })
-            })?;
-        }
-        self.conn.finish_stream(stream_id);
-        state.finish_status()?;
-        Ok(responses)
-    }
-}
-
-pub(crate) struct StreamPump {
-    pub(crate) messages: Vec<Vec<u8>>,
-    pub(crate) ended: Option<Result<(), GrpcError>>,
-}
-
-/// Active gRPC stream owning a dedicated [`H2Conn`] for bidirectional or `poll(2)`-multiplexed I/O.
-pub(crate) struct GrpcStream {
-    conn: H2Conn,
-    stream_id: u32,
-    state: GrpcStreamState,
-    queued_messages: VecDeque<Vec<u8>>,
-}
-
-impl AsFd for GrpcStream {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.conn.as_fd()
-    }
-}
-
-impl GrpcStream {
-    fn new(conn: H2Conn, stream_id: u32) -> Self {
-        Self {
-            conn,
-            stream_id,
-            state: GrpcStreamState::new(MAX_DECODING_BYTES),
-            queued_messages: VecDeque::new(),
-        }
-    }
-
-    pub(crate) fn open_bidi(
-        socket: &Path,
-        namespace: &str,
-        path: &str,
-        deadline: Deadline,
-    ) -> Result<Self, GrpcError> {
-        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
-        let remaining = conn.remaining(deadline)?;
-        let header_block = hpack::encode_request_headers(path, namespace, None, remaining);
-        let stream_id = conn.open_stream(&header_block, deadline)?;
-        Ok(Self::new(conn, stream_id))
-    }
-
-    pub(crate) fn start_unary<Req: Message>(
-        socket: &Path,
-        namespace: &str,
-        path: &str,
-        payload: &Req,
-        deadline: Deadline,
-    ) -> Result<Self, GrpcError> {
-        let mut conn = Session::connect(socket, namespace, deadline)?.conn;
-        let stream_id = send_unary_request(&mut conn, path, namespace, None, payload, deadline)?;
-        Ok(Self::new(conn, stream_id))
-    }
-
-    pub(crate) fn has_buffered_data(&self) -> bool {
-        self.state.ended || !self.queued_messages.is_empty() || self.conn.has_buffered_data()
-    }
-
-    pub(crate) fn send_message<M: Message>(
-        &mut self,
-        message: &M,
-        deadline: Deadline,
-    ) -> Result<(), GrpcError> {
-        let framed = encode_grpc_message(message)?;
-        self.conn
-            .send_data(self.stream_id, &framed, false, deadline)?;
-        Ok(())
-    }
-
-    pub(crate) fn read_message<M: Message + Default>(
-        &mut self,
-        deadline: Deadline,
-    ) -> Result<Option<M>, GrpcError> {
-        loop {
-            if let Some(raw) = self.queued_messages.pop_front() {
-                let decoded = M::decode(raw.as_slice()).map_err(|err| {
-                    GrpcError::Transport(format!("decoding protobuf message failed: {err}"))
-                })?;
-                return Ok(Some(decoded));
-            }
-            if self.state.ended {
-                self.state.finish_status()?;
-                return Ok(None);
-            }
-            let stream_id = self.stream_id;
-            let state = &mut self.state;
-            let queued = &mut self.queued_messages;
-            self.conn.next_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    queued.push_back(raw.to_vec());
-                    Ok(())
-                })
-            })?;
-        }
-    }
-
-    pub(crate) fn drain_buffered(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
-        let mut messages: Vec<Vec<u8>> = self.queued_messages.drain(..).collect();
-        let stream_id = self.stream_id;
-        let state = &mut self.state;
-        while !state.ended {
-            let got = self.conn.poll_buffered_event_with(deadline, |event| {
-                state.feed_event_with(stream_id, event, |raw| {
-                    messages.push(raw.to_vec());
-                    Ok(())
-                })
-            })?;
-            if !got {
-                break;
-            }
-        }
-        let ended = self.state.ended.then(|| self.state.finish_status());
-        Ok(StreamPump { messages, ended })
-    }
-
-    pub(crate) fn pump_readable(&mut self, deadline: Deadline) -> Result<StreamPump, GrpcError> {
-        self.conn.remaining(deadline)?;
-        let progress = self.conn.try_fill_read_buf()?;
-        let pump = self.drain_buffered(deadline)?;
-        if progress == ReadProgress::Eof && pump.ended.is_none() {
-            return Err(GrpcError::Transport(
-                "peer closed gRPC stream before END_STREAM".to_owned(),
-            ));
-        }
-        Ok(pump)
-    }
-}
-
-fn send_unary_request<S: Stream, Req: Message>(
-    conn: &mut H2Conn<S>,
-    path: &str,
-    namespace: &str,
-    lease: Option<&str>,
-    payload: &Req,
-    deadline: S::Deadline,
-) -> Result<u32, GrpcError> {
-    let remaining = conn.remaining(deadline)?;
-    let header_block = hpack::encode_request_headers(path, namespace, lease, remaining);
-    let framed = encode_grpc_message(payload)?;
-    let stream_id = conn.open_stream(&header_block, deadline)?;
-    conn.send_data(stream_id, &framed, true, deadline)?;
-    Ok(stream_id)
 }
 
 // Length-Prefixed-Message framing (1-byte compression flag + 4-byte big-endian length):
 // https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/PROTOCOL-HTTP2.md#L95-L98
-fn encode_grpc_message<M: Message>(msg: &M) -> Result<Vec<u8>, GrpcError> {
-    let len = msg.encoded_len();
+pub(crate) fn encode_grpc_message<M: Message>(msg: &M) -> Result<Vec<u8>, GrpcError> {
+    let mut out = message_buffer(msg.encoded_len())?;
+    msg.encode(&mut out)
+        .map_err(|err| GrpcError::Transport(format!("encoding protobuf request failed: {err}")))?;
+    Ok(out)
+}
+
+fn message_buffer(len: usize) -> Result<Vec<u8>, GrpcError> {
     let len_u32 = u32::try_from(len)
         .map_err(|_| GrpcError::Transport(format!("gRPC request size {len} exceeds u32::MAX")))?;
     let mut out = Vec::with_capacity(5 + len);
     out.push(0);
     out.extend_from_slice(&len_u32.to_be_bytes());
-    msg.encode(&mut out)
-        .map_err(|err| GrpcError::Transport(format!("encoding protobuf request failed: {err}")))?;
     Ok(out)
 }
 
@@ -515,10 +235,10 @@ impl GrpcFrameDecoder {
     }
 }
 
-fn decode_grpc_frames(
-    bytes: &[u8],
+pub(crate) fn decode_grpc_frames<'a>(
+    bytes: &'a [u8],
     max_bytes: usize,
-    on_message: &mut impl FnMut(&[u8]) -> Result<(), GrpcError>,
+    on_message: &mut impl FnMut(&'a [u8]) -> Result<(), GrpcError>,
 ) -> Result<usize, GrpcError> {
     let mut offset = 0;
     while bytes.len().saturating_sub(offset) >= 5 {
@@ -647,6 +367,7 @@ impl GrpcStreamState {
         }
         if let Some(http_code) = self.http_status.filter(|&code| code != 200) {
             return Err(GrpcError::Status(GrpcStatus {
+                received: false,
                 code: http_status_to_grpc(http_code),
                 message: format!("HTTP status {http_code} without grpc-status trailer"),
             }));
@@ -671,6 +392,7 @@ fn extract_grpc_status(headers: &[(String, String)]) -> Result<Option<GrpcStatus
         }
     }
     Ok(code.map(|code| GrpcStatus {
+        received: true,
         code,
         message: raw_message
             .map(percent_decode_grpc_message)

@@ -429,18 +429,18 @@ fn protobuf_wire_tags_for_leases() {
         lease_req
     );
 
-    // CreateLeaseResponse decodes Lease.id even when server includes created_at (tag 2) and labels.
     let raw_lease_resp: &[u8] = &[
-        0x0a, 0x0f, // field 1 (Lease), len 15
+        0x0a, 0x11, // field 1 (Lease), len 17
         0x0a, 0x03, b'l', b'-', b'1', // Lease.id (tag 1) = "l-1"
         0x12, 0x02, 0x08, 0x01, // Lease.created_at (tag 2, skipped)
-        0x1a, 0x04, 0x0a, 0x00, 0x12, 0x00, // Lease.labels (tag 3, skipped)
+        0x1a, 0x06, 0x0a, 0x01, b'k', 0x12, 0x01, b'v', // Lease.labels
     ];
     assert_eq!(
         CreateLeaseResponse::decode(raw_lease_resp).unwrap(),
         CreateLeaseResponse {
             lease: Some(Lease {
                 id: "l-1".to_owned(),
+                labels: lease_req.labels,
             }),
         }
     );

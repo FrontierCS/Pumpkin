@@ -1572,7 +1572,8 @@ impl Network {
         let by = Deadline::after(HUNG);
         loop {
             let status = self.client.task_status(&id).unwrap();
-            let stopped = status.is_none_or(|s| matches!(s.state, containerd::TaskState::Stopped));
+            let stopped =
+                status.is_none_or(|state| matches!(state, containerd::TaskState::Stopped));
             if stopped {
                 return;
             }
