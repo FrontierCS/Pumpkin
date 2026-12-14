@@ -141,7 +141,7 @@ pub struct Sandbox {
     /// sandbox was deleted, a call with no sandbox of its own ended, or a lease ended. The deletion
     /// also ends a sandbox when its run stops early.
     pub gone: Option<Duration>,
-    /// Whether the journal records deletion. `None` until it confirms creation.
+    /// Whether the driver or a reap confirmed deletion. `None` until creation is confirmed.
     pub deleted: Option<bool>,
 }
 

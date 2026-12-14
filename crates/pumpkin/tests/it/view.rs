@@ -201,6 +201,60 @@ fn released_run_requires_the_whole_ownership_journal() {
 }
 
 #[test]
+fn wait_and_refreshed_view_count_reaped_sandboxes() {
+    let scratch = Scratch::new();
+    let id = SERVED_ENDED;
+    let mut answer = returned(7.0);
+    answer["cleanup"] = json!("pending");
+    let places = json!({
+        "providers": {"aws": {"report": {}}},
+        "roles": {"scorer": {"provider": "aws", "class": "judge"}},
+    });
+    let start = json!([{
+        "kind": "start_final_call", "job": 0, "selections": [], "timeout_ns": "60000000000",
+    }]);
+    let result = &answer["verdict"]["result"]["values"];
+    let returned = json!({"kind": "call_returned", "job": 0, "returned": result});
+    let log = [
+        logged(10, json!({"kind":"tick"}), start),
+        logged(11, json!({"kind":"call_started", "job":0}), json!([])),
+        logged(20, returned, json!([{"kind":"finish"}])),
+    ];
+    let dir = write_run(&scratch, id, asked(id, 0), &log, Some(answer), &places);
+    let judge = super::created("judge", Some(ownership::Deletion::Failed));
+    super::write_journal(&dir, [("jobs/0".into(), judge)]);
+    let served = Served::start(&scratch);
+    let run = || served.get(&format!("/api/runs/{id}"));
+    let deleted = |run: &Value| {
+        let lanes = run["lanes"].as_array().unwrap();
+        let judge = lanes.iter().find(|lane| lane["of"] == "final").unwrap();
+        judge["sandbox"]["deleted"].clone()
+    };
+    assert_eq!(deleted(&run()), false);
+
+    let daemon = containerd::simulation::Daemon::new(std::num::NonZeroUsize::new(17).unwrap());
+    let provider = containerd_provider::Simulated::new(daemon);
+    let record = runtime::Record::open(&dir).unwrap();
+    let aws = schema::ir::Name::from_static("aws");
+    let result = record.reap(&[(&aws, &provider)]).unwrap();
+    assert_eq!(result.failed, None);
+    assert!(record.ended_clean().unwrap());
+    // Another reap can hold the directory while a reader checks the previous one's receipts.
+    let reaping = File::open(&dir).unwrap();
+    reaping.lock().unwrap();
+    let waited = scratch
+        .pumpkin(&["wait", "--runs", "runs", id])
+        .output()
+        .unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    let summary = String::from_utf8(waited.stderr).unwrap();
+    assert!(summary.contains("1 created, all deleted"), "{summary}");
+    assert_eq!(deleted(&run()), true);
+    drop(reaping);
+    assert_eq!(deleted(&run()), true);
+}
+
+#[test]
 fn missing_first_response_leaves_budget_spend_unknown() {
     let scratch = Scratch::new();
     let id = SERVED_ENDED;

@@ -617,7 +617,7 @@ fn shared_summary(summary: &mut String, progress: &Progress) {
 pub(crate) fn work_target_line(service: &runtime::SharedSpan) -> String {
     let state = if let Some(reason) = &service.failure {
         format!("failed: {}", Text::line(reason))
-    } else if service.sandbox.gone.is_some() {
+    } else if service.sandbox.gone.is_some() || service.sandbox.deleted == Some(true) {
         "ended".to_owned()
     } else if service.sandbox.started.is_some() {
         "running".to_owned()

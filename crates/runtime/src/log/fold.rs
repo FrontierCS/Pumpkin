@@ -175,6 +175,7 @@ pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
     let LogFold {
         dir: _,
         ownership,
+        released: _,
         roles,
         reading,
         unread,
@@ -195,6 +196,7 @@ pub(crate) fn progress(dir: &Path) -> Result<Readout, ReadError> {
 /// <https://github.com/meta/sapling/blob/8a502b24d6777264898ad36acad97209e9ab1978/eden/scm/lib/indexedlog/src/log/fold.rs#L158-L216>.
 pub struct LogFold {
     ownership: ownership::Follow,
+    released: bool,
     dir: PathBuf,
     roles: Option<Roles>,
     reading: Reading,
@@ -259,6 +261,7 @@ impl LogFold {
         Self {
             dir: dir.to_owned(),
             ownership: ownership::Follow::default(),
+            released: false,
             roles: None,
             reading: Reading::default(),
             unread: Vec::new(),
@@ -335,13 +338,18 @@ impl LogFold {
                 each(taken);
             },
         )?;
-        crate::record::claim::follow(&self.dir, &mut self.ownership)?;
+        self.released = crate::record::claim::follow(&self.dir, &mut self.ownership)?;
         Ok(started_over)
     }
 
     /// How many bytes of the log the fold has taken: the byte where the next line it takes starts.
     pub fn taken(&self) -> u64 {
         self.taken.size
+    }
+
+    /// Once all recorded sandboxes have been released, a reap cannot change their status.
+    pub fn sandboxes_released(&self) -> bool {
+        self.released
     }
 
     /// Report the latest verified state from both logs.

@@ -6,8 +6,6 @@
 //! by. Its replies are JSON, built here and in [`json`](mod@json), [`talk`] and [`trace`]. The view
 //! that asks over a link gets the same replies ([`Answering`]).
 //!
-//! A run that has ended is listed from its record, read once, as an ended record doesn't change;
-//! one that is lost, whose driver ended without an outcome, is read again until a reap writes it.
 //! The view names a record only by its id as a [`RunTag`], below the runs directory, so that no
 //! path a request gives reaches the disk.
 //!
@@ -238,8 +236,6 @@ impl From<Value> for JsonRow {
 struct Held {
     record: Record,
     fold: LogFold,
-    /// What the lines taken say of the run, read again only once a take gains a line or the
-    /// run's ending changes, and shared by every answer until then.
     readout: Readout,
     talk: Option<Talk>,
     failures: Failures,
@@ -290,10 +286,12 @@ impl Held {
         let changed = ending != self.ending;
         self.ending = ending;
         let taken = self.fold.taken();
-        if !ended {
+        // A reap can change the sandbox counts without changing the verdict or the log.
+        let reaping = ended && !self.fold.sandboxes_released();
+        if !ended || reaping {
             self.take()?;
         }
-        if changed || self.fold.taken() != taken || self.log_epoch != log_epoch {
+        if changed || reaping || self.fold.taken() != taken || self.log_epoch != log_epoch {
             self.readout = self.fold.readout();
         }
         Ok(())

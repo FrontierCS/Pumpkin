@@ -227,7 +227,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
 }
 
 #[test]
-fn even_a_valid_removal_cannot_clear_a_pending_operation() {
+fn a_removal_only_clears_the_created_sandbox_on_its_provider() {
     let runs = TestDir::new();
     let record = lost_run(&runs, &["box"]);
     let dir = record.dir();
@@ -240,17 +240,30 @@ fn even_a_valid_removal_cannot_clear_a_pending_operation() {
 
     let file = fs::File::create(dir.join(ownership::FILE)).unwrap();
     ownership::initialize(&file).unwrap();
-    let pending = ownership::Receipt::Pending {
-        provider: name.clone(),
-        id: "box".into(),
-        operation: Value::Null,
-    };
-    ownership::Writer::new(ENDED)
-        .append("jobs/0", Some(pending), |at, bytes| {
-            file.write_all_at(bytes, at)
-        })
-        .unwrap();
-    assert!(!record.ended_clean().unwrap());
+    let mut writer = ownership::Writer::new(ENDED);
+    for receipt in [
+        ownership::Receipt::Created {
+            provider: Name::from_static("other"),
+            id: "box".into(),
+            delete: None,
+        },
+        ownership::Receipt::Launch {
+            provider: name.clone(),
+            launch: Name::from_static("box"),
+        },
+        ownership::Receipt::Pending {
+            provider: name.clone(),
+            id: "box".into(),
+            operation: Value::Null,
+        },
+    ] {
+        writer
+            .append("jobs/0", Some(receipt), |at, bytes| {
+                file.write_all_at(bytes, at)
+            })
+            .unwrap();
+        assert!(!record.ended_clean().unwrap());
+    }
     assert!(reap().unwrap().failed.unwrap().contains("still pending"));
     assert_eq!(provider.deletes.take(), ["box"]);
 }

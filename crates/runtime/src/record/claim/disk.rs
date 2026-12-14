@@ -7,7 +7,8 @@ use ownership::{FILE, Follow, REDO, Snapshot, Writer};
 use stdx::Context as _;
 
 use super::{Journal, Storage};
-use crate::read_error::{ReadError, failed, open_required};
+use crate::read_error::{ReadError, failed, open_required, read_optional};
+use crate::record::reaps;
 use crate::{Durable, Host};
 
 pub(crate) struct Disk<'h, H> {
@@ -74,19 +75,35 @@ pub(crate) fn recover(root: &Path) -> Result<Snapshot, ReadError> {
     Ok(state)
 }
 
-pub(crate) fn follow(root: &Path, state: &mut Follow) -> Result<(), ReadError> {
-    let pid = open_required(&root.join("driver.pid"))?;
-    let dir = open_required(root)?;
-    for lock in [&dir, &pid] {
-        match lock.try_lock_shared() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return follow_live(root, state),
-            Err(TryLockError::Error(e)) => return Err(failure(root, e)),
-        }
+fn shared(path: &Path) -> Result<Option<File>, ReadError> {
+    let file = open_required(path)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(failure(path, e)),
     }
-    // Once the writer is gone a prefix can no longer stand in for a complete record.
-    *state = snapshot(root)?.into();
-    Ok(())
+}
+
+pub(crate) fn follow(root: &Path, state: &mut Follow) -> Result<bool, ReadError> {
+    let Some(_pid) = shared(&root.join("driver.pid"))? else {
+        follow_live(root, state)?;
+        return Ok(false);
+    };
+    let locked = shared(root)?;
+    if locked.is_some() {
+        *state = snapshot(root)?.into();
+    } else {
+        follow_live(root, state)?;
+    }
+    // Even while a reap appends to the journal, removal receipts are replaced atomically.
+    if let Some(bytes) = read_optional(&root.join(reaps::REAPS))? {
+        reaps::apply(run(root)?, state.slots.values_mut(), &bytes).map_err(ReadError::Form)?;
+    }
+    Ok(locked.is_some()
+        && state
+            .slots
+            .values()
+            .all(|receipt| receipt.deleted() == Some(true)))
 }
 
 fn follow_live(root: &Path, state: &mut Follow) -> Result<(), ReadError> {

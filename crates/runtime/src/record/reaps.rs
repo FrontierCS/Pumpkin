@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use ownership::Deletion;
 use provider::{SandboxId, Undeleted};
 use schema::ir::{Name, Sha256Digest};
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,30 @@ pub(crate) fn append(
     Ok((bytes.len() != before).then_some(bytes))
 }
 
-pub(super) fn removed(run: &str, bytes: &[u8]) -> Result<BTreeMap<Name, BTreeSet<String>>, String> {
+pub(super) fn apply<'a>(
+    run: &str,
+    receipts: impl Iterator<Item = &'a mut ownership::Receipt>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let removed = removed(run, bytes).context(REAPS)?;
+    for receipt in receipts {
+        if let ownership::Receipt::Created {
+            provider,
+            id,
+            delete,
+        } = receipt
+            && removed.get(provider).is_some_and(|ids| ids.contains(id))
+        {
+            *delete = Some(Deletion::Deleted);
+        }
+    }
+    Ok(())
+}
+
+fn removed(run: &str, bytes: &[u8]) -> Result<BTreeMap<Name, BTreeSet<String>>, String> {
     let mut removed = BTreeMap::<Name, BTreeSet<String>>::new();
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
         let line = line

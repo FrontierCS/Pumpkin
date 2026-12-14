@@ -255,7 +255,7 @@ pub struct PlaceUse {
     pub charged: Option<(Duration, Duration)>,
     /// How many have a confirmed ID in the journal.
     pub created: u64,
-    /// How many of those the journal records as deleted.
+    /// How many of those the driver or a reap confirmed deleted.
     pub deleted: u64,
     /// The class's price an hour, if it has one.
     pub usd_per_hour: Option<f64>,

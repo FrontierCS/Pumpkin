@@ -72,10 +72,10 @@ impl Ownership {
 
     pub(crate) fn outstanding(
         run: &str,
-        snapshot: Snapshot,
+        mut snapshot: Snapshot,
         reaped: &[u8],
     ) -> Result<Vec<Self>, String> {
-        let removed = reaps::removed(run, reaped).context(reaps::REAPS)?;
+        reaps::apply(run, snapshot.slots.values_mut(), reaped)?;
         let mut claims = Vec::new();
         for (slot, record) in snapshot.slots {
             let (provider, id, evidence) = match record {
@@ -96,12 +96,7 @@ impl Ownership {
                     delete: Some(Deletion::Deleted),
                     ..
                 } => continue,
-                Receipt::Created { provider, id, .. } => {
-                    if removed.get(&provider).is_some_and(|ids| ids.contains(&id)) {
-                        continue;
-                    }
-                    (provider, id, Evidence::Known)
-                }
+                Receipt::Created { provider, id, .. } => (provider, id, Evidence::Known),
             };
             claims.push(Self::Assigned(Claim {
                 provider,
