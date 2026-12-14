@@ -77,7 +77,7 @@ impl Script {
     pub(super) fn run(
         self,
         placed: &Placed,
-        bodies: &dyn runtime::Bodies,
+        bodies: &runtime::task::Bodies<'_>,
         provider: &impl provider::Simulated,
         schedule: Schedule,
         calls: Vec<Vec<runtime::OutputCall>>,

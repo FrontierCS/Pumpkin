@@ -515,7 +515,7 @@ impl Case {
     fn simulate(
         &self,
         task: &task::Task,
-        bodies: &dyn runtime::Bodies,
+        bodies: &runtime::task::Bodies<'_>,
         provider: &impl provider::Simulated,
     ) -> Simulation {
         let calls = (0..self.workload.agents)

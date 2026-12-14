@@ -8,12 +8,13 @@ use schema::sandbox::RESULT_MAX_BYTES;
 use stdx::Context;
 
 use super::{Destination, Owner, linux, routing};
-use crate::{Bodies, Host, Runtime, Stopped};
+use crate::task::Bodies;
+use crate::{Host, Runtime, Stopped};
 
 pub(crate) fn run<H: Host>(
     runtime: &mut Runtime<'_, H>,
     sandboxes: &mut crate::sandbox::Sandboxes<'_, H>,
-    bodies: &dyn Bodies,
+    bodies: &Bodies<'_>,
     plans: crate::sandbox::Plans<'_>,
     private: Option<Listener>,
     core: decision::Core<'_>,

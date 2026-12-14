@@ -32,7 +32,6 @@ mod sources;
 pub mod task;
 mod turn;
 
-pub use body::Bodies;
 pub use budget::{Budgets, budgets};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use driver::*;

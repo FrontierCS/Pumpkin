@@ -1,19 +1,9 @@
-use schema::ir::{self, AbsolutePath, Name};
+use schema::ir::AbsolutePath;
 use schema::sandbox::RESULT_MAX_BYTES;
 use schema::sandbox::op::{
     CommandEnd, CommandStatus, Last, LeaseStatusReply, RunnerOutput, TransferEnd, TransferStatus,
 };
 use schema::sandbox::tree::Limits;
-use serde_json::{Map, Value};
-pub trait Bodies {
-    fn start(
-        &self,
-        file: &ir::Label,
-        def: &Name,
-        keywords: &Map<String, Value>,
-        context: worker::Context<'_>,
-    ) -> Result<worker::Body<'_>, String>;
-}
 
 /// What a body gets from its target: one file, of at most [`RESULT_MAX_BYTES`].
 pub(crate) const GOT: Limits = Limits {

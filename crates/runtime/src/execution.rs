@@ -24,8 +24,9 @@ use target::Target;
 use crate::log::Targeted;
 use crate::op::{Unanswered, request};
 use crate::sandbox::Which;
+use crate::task::Bodies;
 use crate::turn::Results;
-use crate::{Asked, Bodies, Entry, Stopped};
+use crate::{Asked, Entry, Stopped};
 
 pub(crate) mod cleanup;
 mod collect;
@@ -169,7 +170,7 @@ trait Shutdown: Io {
 
 struct Owner<'w, D: Destination> {
     placed: &'w Placed,
-    bodies: &'w dyn Bodies,
+    bodies: &'w Bodies<'w>,
     routing: routing::Routing<'w>,
     hard_end: Duration,
     teardown: Duration,
@@ -257,7 +258,7 @@ struct Call<'w> {
 impl<'w, D: Destination> Owner<'w, D> {
     fn new(
         placed: &'w Placed,
-        bodies: &'w dyn Bodies,
+        bodies: &'w Bodies<'w>,
         core: Core<'w>,
         destinations: D,
         routing: routing::Routing<'w>,
@@ -311,7 +312,7 @@ impl<'w, D: Destination> Owner<'w, D> {
 /// a process. The report retains the trace and stored bytes on a stopped run.
 pub fn simulate(
     placed: &Placed,
-    bodies: &dyn Bodies,
+    bodies: &Bodies<'_>,
     provider: &impl provider::Simulated,
     schedule: Schedule,
     outputs: Vec<Vec<OutputCall>>,

@@ -105,7 +105,7 @@ enum Setup {
 fn fixture<T>(
     setup: Setup,
     agents: usize,
-    run: impl FnOnce(&Placed, &dyn runtime::Bodies) -> T,
+    run: impl FnOnce(&Placed, &runtime::task::Bodies<'_>) -> T,
 ) -> T {
     let mut ir = test_support::unrouted();
     if matches!(setup, Setup::Jobs) {

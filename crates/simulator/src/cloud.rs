@@ -252,7 +252,7 @@ impl Cloud {
         self,
         case: &Case,
         task: &task::Task,
-        bodies: &dyn runtime::Bodies,
+        bodies: &runtime::task::Bodies<'_>,
         batch: &mut Batch,
     ) -> Checked {
         let interrupted = match case.fault {

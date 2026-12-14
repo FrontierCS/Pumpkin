@@ -205,10 +205,8 @@ impl<'a> Bodies<'a> {
             args,
         })
     }
-}
 
-impl crate::Bodies for Bodies<'_> {
-    fn start(
+    pub(crate) fn start(
         &self,
         file: &Label,
         function: &Name,

@@ -28,9 +28,10 @@ pub use crate::record::{
 use crate::record::{Lock, Payloads};
 pub use crate::sandbox::fits;
 use crate::sandbox::{Capable, Published, Sandboxes, capable};
+use crate::task::Bodies;
 use crate::{
-    Bodies, Budgets, ModelRoutes, Stopped, TokenPrices, execution, failed_also, interruption, log,
-    model, record, sandbox, sources,
+    Budgets, ModelRoutes, Stopped, TokenPrices, execution, failed_also, interruption, log, model,
+    record, sandbox, sources,
 };
 
 /// What a run's record holds beyond its workflow: the arguments that started the run, what each
@@ -127,7 +128,7 @@ impl<'r, H: Host> Run<'r, H> {
         sandboxd: &Path,
         private: Option<Listener>,
         dialer: &Dialer,
-        bodies: &dyn Bodies,
+        bodies: &Bodies<'_>,
         started: impl FnOnce() -> Result<(), String>,
         used: impl FnOnce() -> DriverUse,
     ) -> Result<Outcome, Stopped> {
@@ -156,7 +157,7 @@ impl<'r, H: Host> Run<'r, H> {
         &self,
         sandboxd: &Path,
         (private, dialer): (Option<Listener>, &Dialer),
-        bodies: &dyn Bodies,
+        bodies: &Bodies<'_>,
         started: impl FnOnce() -> Result<(), String>,
     ) -> Result<log::Report, Stopped> {
         interruption::check()?;
