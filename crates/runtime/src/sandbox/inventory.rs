@@ -130,6 +130,7 @@ impl<S: Storage> LiveReceipts<'_, S> {
             let slot = which.record_dir(workflow);
             self.journal.known(&slot, on, id, None)
         });
+        let claimed = claim.is_some();
         if let Some(claim) = claim {
             self.inventory.issued.remove(&which.name());
             let claim = if matches!(&result, Ok(Creation::Assigned { .. })) {
@@ -138,6 +139,17 @@ impl<S: Storage> LiveReceipts<'_, S> {
                 claim
             };
             self.inventory.assign(which, claim);
+        }
+        // A failed call or lease releases its instance for reuse. Only a
+        // run-wide sweep can resolve a launch without a confirmed ID.
+        if let Ok(Creation::Failed(reason)) = &result
+            && matches!(which, Which::Call(..) | Which::Lease(..))
+            && (claimed || self.inventory.issued.contains_key(&which.name()))
+        {
+            return Err(format!(
+                "the launch of {} is unresolved: {reason}",
+                which.name()
+            ));
         }
         result
     }

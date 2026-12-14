@@ -61,3 +61,36 @@ fn the_judge_copies_its_output_through_a_runner() {
             .all(|path| !path.starts_with("leases/0/transfer"))
     );
 }
+
+#[test]
+fn a_lost_start_reply_keeps_the_runner_reserved_until_cleanup() {
+    use containerd::simulation::{Fault, Rpc};
+    let model = provider();
+    model.daemon.fault.set(Some(Fault::After(Rpc::StartTask)));
+    // Start the agent and the final target before losing the runner's reply.
+    model.daemon.skip.set(2);
+    let report = super::fixture(Setup::Transfer, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &model,
+            super::schedule(7, None),
+            super::agent_calls(),
+            runtime::SimulationScript::Direct,
+        )
+        .unwrap()
+    });
+    assert_eq!(model.daemon.fault.get(), None);
+    assert_clean(&model.daemon.inventory());
+    assert!(
+        !report.events.iter().any(|(_, event, _)| matches!(
+            event,
+            Event::LeaseFailed { .. } | Event::LeaseEnded { .. }
+        )),
+        "the runner is still owned until the cleanup sweep"
+    );
+    let Err(runtime::Stopped::Failed(why)) = report.outcome else {
+        panic!("an unresolved launch must stop the run");
+    };
+    assert!(why.contains("launch of lease-0 is unresolved"), "{why}");
+}
