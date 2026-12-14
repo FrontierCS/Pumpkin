@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use placement::Placed;
 use provider::operation::{Action, Input, Pending, Source, Time};
-use provider::{Checkpoint, Create, Created, RunTag, SandboxId};
+use provider::{Checkpoint, Create, Created, Listed, RunTag, SandboxId};
 use schema::sandbox::SocketDial;
 use schema::workflow::RoleId;
 use stdx::reactor::Interest;
@@ -35,6 +35,10 @@ pub(super) enum Admission<T> {
 pub(super) struct Live {
     pub which: Which,
     pub sandbox: SandboxId,
+}
+
+pub(super) fn absent_or_ended(list: &[Listed], id: &SandboxId) -> bool {
+    !list.iter().any(|entry| &entry.id == id && !entry.ended)
 }
 
 pub(super) struct Watch {

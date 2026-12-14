@@ -14,7 +14,7 @@ use super::tools::Tools;
 use super::{Connection, Host, Linux, Live, Ready};
 use crate::execution::cleanup::{Reply, Request};
 use crate::execution::commands::{Next, Purpose, Queue};
-use crate::execution::provision::Start;
+use crate::execution::provision::{self, Start};
 use crate::sandbox::Which;
 
 #[derive(Default)]
@@ -293,7 +293,7 @@ impl<'s, H: Host> Linux<'_, 's, '_, H> {
                     .map(|(slot, id)| {
                         let ended = result
                             .as_ref()
-                            .map(|list| !list.iter().any(|item| item.id == id && !item.ended))
+                            .map(|list| provision::absent_or_ended(list, &id))
                             .map_err(Clone::clone);
                         (slot, ended)
                     })

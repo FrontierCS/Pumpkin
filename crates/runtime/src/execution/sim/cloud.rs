@@ -21,7 +21,7 @@ use stdx::reactor::Interest;
 
 use super::{Memory, Observation, SimulationFault, Which, World};
 use crate::execution::commands::{Active, Next, Purpose};
-use crate::execution::provision::Provision;
+use crate::execution::provision::{self, Provision};
 use crate::sandbox::{Plan, Plans, Remote, tunnel};
 
 type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + 'p>;
@@ -300,7 +300,7 @@ impl<'p> operation::Operations<'p> for Cloud<'p> {
         Ok(self
             .host
             .pending(self.service.list(&self.run), move |result| {
-                result.map(|entries| !entries.iter().any(|entry| entry.id == id && !entry.ended))
+                result.map(|entries| provision::absent_or_ended(&entries, &id))
             }))
     }
 
