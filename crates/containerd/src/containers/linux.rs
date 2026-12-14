@@ -55,6 +55,22 @@ pub(crate) fn create_and_start(
     config: &RunConfig,
 ) -> Result<(), String> {
     let mut create = Create::new(namespace, config, None, Timestamp::now())?;
+    let result = start(&mut create, socket, namespace, config);
+    match (result, create.recovery) {
+        (Err(why), Recovery::Container) => match kill_and_remove(socket, namespace, &config.id) {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; cleanup failed: {error}")),
+        },
+        (result, _) => result,
+    }
+}
+
+fn start(
+    create: &mut Create,
+    socket: &Path,
+    namespace: &str,
+    config: &RunConfig,
+) -> Result<(), String> {
     let id = &config.id;
     let by = Deadline::after(config.timeout);
     let mut session = Session::connect(socket, namespace, by)
@@ -63,38 +79,19 @@ pub(crate) fn create_and_start(
         match create.step() {
             Step::Send(call) => create.replied(session.send(call, by)),
             Step::Release(lease) => {
-                session =
-                    release_lease(socket, namespace, session, &lease, by).map_err(|error| {
-                        let message = format_status(&format!("creating task `{id}`"), &error);
-                        rollback(socket, namespace, id, message)
-                    })?;
+                session = release_lease(socket, namespace, session, &lease, by)
+                    .map_err(|why| format_status(&format!("creating task `{id}`"), &why))?;
                 create.released();
             }
             Step::Checkpoint(_) => unreachable!("a temporary lease has no journal"),
-            Step::Done(Ok(())) => return Ok(()),
-            Step::Done(Err(why)) => {
-                match create.recovery {
-                    Recovery::Lease(lease) => {
-                        let by = Deadline::after(LEASE_DELETE_TIMEOUT);
-                        let _ = release_lease(socket, namespace, session, &lease, by);
-                    }
-                    Recovery::Container => {
-                        drop(session);
-                        return Err(rollback(socket, namespace, id, why));
-                    }
-                    Recovery::Unclaimed => {}
-                    Recovery::Journal => unreachable!("the instance uses an anonymous lease"),
+            Step::Done(result) => {
+                if let Recovery::Lease(lease) = &create.recovery {
+                    let by = Deadline::after(LEASE_DELETE_TIMEOUT);
+                    let _ = release_lease(socket, namespace, session, lease, by);
                 }
-                return Err(why);
+                return result;
             }
         }
-    }
-}
-
-fn rollback(socket: &Path, namespace: &str, id: &str, message: String) -> String {
-    match kill_and_remove(socket, namespace, id) {
-        Ok(()) => message,
-        Err(err) => format!("{message}; cleanup failed: {err}"),
     }
 }
 
