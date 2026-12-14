@@ -1660,24 +1660,17 @@ fn send_created_lease(conn: &mut UnixStream, stream_id: u32, id: &str) {
     .unwrap();
 }
 
-fn serve_create_and_start_task(conn: &mut UnixStream, container_id: &str) {
-    let create_t = read_captured_unary(conn).unwrap();
-    assert_eq!(create_t.path, "/containerd.services.tasks.v1.Tasks/Create");
-    assert_eq!(create_t.lease, None);
+fn serve_create_task(conn: &mut UnixStream, container_id: &str) {
+    let create = next_rpc(conn, "tasks.v1.Tasks/Create");
     send_unary_ok(
         conn,
-        create_t.stream_id,
+        create.stream_id,
         &CreateTaskResponse {
             container_id: container_id.to_owned(),
             pid: 123,
         },
     )
     .unwrap();
-
-    let start_t = read_captured_unary(conn).unwrap();
-    assert_eq!(start_t.path, "/containerd.services.tasks.v1.Tasks/Start");
-    assert_eq!(start_t.lease, None);
-    send_unary_ok(conn, start_t.stream_id, &StartResponse { pid: 123 }).unwrap();
 }
 
 fn accept_retry_lease_delete(listener: &UnixListener, lease_id: &str) -> UnixStream {
@@ -1688,12 +1681,12 @@ fn accept_retry_lease_delete(listener: &UnixListener, lease_id: &str) -> UnixStr
     fresh
 }
 
-fn serve_create_and_start_success(
+fn serve_until_start(
     listener: &UnixListener,
     container_id: &str,
     lease_id: &str,
     delete: DeleteOutcome,
-) {
+) -> UnixStream {
     let mut c = accept_h2(listener);
 
     let create_lease = read_captured_unary(&mut c).unwrap();
@@ -1766,8 +1759,47 @@ fn serve_create_and_start_success(
         }
     };
 
-    serve_create_and_start_task(&mut task_conn, container_id);
-    finish_conn(task_conn);
+    serve_create_task(&mut task_conn, container_id);
+    task_conn
+}
+
+fn serve_start_failure(listener: &UnixListener) {
+    use containerd::proto::{
+        DeleteContainerRequest, DeleteTaskRequest, GetTaskResponse, Process, SnapshotKey,
+    };
+
+    let id = "box-start-err";
+    let mut conn = serve_until_start(listener, id, "lease-start", DeleteOutcome::Ok);
+    let start = next_rpc(&mut conn, "tasks.v1.Tasks/Start");
+    send_grpc_error(&mut conn, start.stream_id, 9, "start rejected");
+    finish_conn(conn);
+
+    let mut conn = accept_h2(listener);
+    let get = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+    let created = GetTaskResponse {
+        process: Some(Process {
+            id: id.into(),
+            status: 1,
+            ..Process::default()
+        }),
+    };
+    send_unary_ok(&mut conn, get.stream_id, &created).unwrap();
+    let task = next_rpc(&mut conn, "tasks.v1.Tasks/Delete");
+    let request = DeleteTaskRequest::decode(task.body.as_slice()).unwrap();
+    assert_eq!(request.container_id, id);
+    send_unary_ok(&mut conn, task.stream_id, &Empty {}).unwrap();
+    let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove");
+    let key = SnapshotKey::decode(snapshot.body.as_slice()).unwrap();
+    assert_eq!(
+        (key.snapshotter.as_str(), key.key.as_str()),
+        ("overlayfs", id)
+    );
+    send_unary_ok(&mut conn, snapshot.stream_id, &Empty {}).unwrap();
+    let container = next_rpc(&mut conn, "containers.v1.Containers/Delete");
+    let request = DeleteContainerRequest::decode(container.body.as_slice()).unwrap();
+    assert_eq!(request.id, id);
+    send_unary_ok(&mut conn, container.stream_id, &Empty {}).unwrap();
+    finish_conn(conn);
 }
 
 fn serve_prepare_failure(listener: &UnixListener, rst_stream: bool) {
@@ -1862,6 +1894,7 @@ fn serve_invalid_lease_responses(listener: &UnixListener) {
 }
 
 fn serve_create_and_start_failures(listener: &UnixListener) {
+    serve_start_failure(listener);
     serve_prepare_failure(listener, false);
     serve_prepare_failure(listener, true);
     serve_create_failure(listener, false);
@@ -1884,7 +1917,10 @@ fn create_and_start_holds_gc_lease_across_prepare_and_create() {
     let server = thread::spawn(move || {
         serve_version_conn(&listener, "v2.0.0");
         for (id, lease_id, outcome) in success_cases {
-            serve_create_and_start_success(&listener, id, lease_id, outcome);
+            let mut conn = serve_until_start(&listener, id, lease_id, outcome);
+            let start = next_rpc(&mut conn, "tasks.v1.Tasks/Start");
+            send_unary_ok(&mut conn, start.stream_id, &StartResponse { pid: 123 }).unwrap();
+            finish_conn(conn);
         }
         serve_create_and_start_failures(&listener);
     });
@@ -1895,6 +1931,7 @@ fn create_and_start_holds_gc_lease_across_prepare_and_create() {
     }
 
     let failure_cases = [
+        ("box-start-err", "start rejected"),
         ("box-prep-err", "parent missing"),
         ("box-prep-rst", "CANCEL"),
         ("box-create-err", "already exists"),
