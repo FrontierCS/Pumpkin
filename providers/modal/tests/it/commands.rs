@@ -138,6 +138,31 @@ fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
 }
 
 #[test]
+fn setup_failure_claims_the_sandbox_before_reporting_the_error() {
+    let commands = commands();
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    let reply = br#"{"ok":{"id":"sb-1","error":"the asset at /data wasn't mounted: RuntimeError: mount failed"}}"#;
+    assert!(matches!(
+        job.step(NOW, Some(Ok(reply.to_vec()))),
+        Step::Claim(provider::command::Allocation::Known(id)) if id.as_str() == "sb-1"
+    ));
+    let Step::Done(Err(why)) = job.step(NOW, None) else {
+        panic!("expected a setup failure")
+    };
+    assert!(why.contains("sandbox sb-1"));
+    assert!(why.contains("the asset at /data wasn't mounted"));
+
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    let reply = br#"{"error":"image lookup failed"}"#;
+    assert!(matches!(
+        job.step(NOW, Some(Ok(reply.to_vec()))),
+        Step::Done(Err(why)) if why.contains("image lookup failed")
+    ));
+}
+
+#[test]
 fn a_lost_create_reply_leaves_cleanup_to_the_run_tag() {
     let commands = commands();
     let mut job = start(&commands);

@@ -72,8 +72,7 @@ pub(crate) enum Request<'a> {
         secret: Option<&'a str>,
         sandboxd: Option<create::Sandboxd<'a>>,
     },
-    /// Creates a sandbox, and answers its id, its tunnels and the phases of the create that it
-    /// timed.
+    /// Returns the sandbox ID even if setup fails after creation.
     Create(&'a create::Request<'a>),
     /// IDs matching both tags used at launch. The name is only unique within the run.
     Locate { run: &'a str, name: &'a str },

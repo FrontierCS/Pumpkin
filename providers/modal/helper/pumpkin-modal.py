@@ -189,10 +189,9 @@ def held(modal, request: dict) -> bool:
 
 
 def create(modal, request: dict) -> dict:
-    """Creates the run's sandbox of the request's role, then its `sidecars`. Returns the sandbox's
-    ID, a tunnel for each of the request's `ports` in their order, and the `phases` that it timed.
-    The phases are `lookup`, `create`, `tunnels` and `list`, then `assets` if it mounted any, then
-    `companions` if it made any.
+    """Returns the sandbox's ID with either its tunnels and timings or a setup error.
+    Let the driver record the ID before terminating the sandbox. Modal's list omits
+    finished sandboxes, so terminating it here could leave the launch unresolved.
 
     Each container starts with the `args` and `env` that the request gives it, which this passes
     on as they are. `main` has the request's `sandboxd` attached at each path of its `at`, and
@@ -230,57 +229,44 @@ def create(modal, request: dict) -> dict:
             inbound_cidr_allowlist=[request["source"]],
             encrypted_ports=request["ports"],
         )
-    with timed(phases, "tunnels"):
-        tunnels = sandbox.tunnels()
-    with timed(phases, "list"):
-        while sandbox.object_id not in ids(modal, app, run) and sandbox.poll() is None:
-            time.sleep(LISTED_EVERY)
-    if request["assets"]:
-        with timed(phases, "assets"):
-            mount(modal, sandbox, request["assets"])
-    if request["sidecars"]:
-        with timed(phases, "companions"):
-            accompany(modal, sandbox, request["sidecars"])
-    return {
-        "id": sandbox.object_id,
-        "tunnels": [
-            {"host": tunnels[port].host, "port": tunnels[port].port} for port in request["ports"]
-        ],
-        "phases": phases,
-    }
+    try:
+        with timed(phases, "tunnels"):
+            tunnels = sandbox.tunnels()
+            endpoints = [
+                {"host": tunnels[port].host, "port": tunnels[port].port}
+                for port in request["ports"]
+            ]
+        with timed(phases, "list"):
+            while sandbox.object_id not in ids(modal, app, run) and sandbox.poll() is None:
+                time.sleep(LISTED_EVERY)
+        if request["assets"]:
+            with timed(phases, "assets"):
+                mount(modal, sandbox, request["assets"])
+        if request["sidecars"]:
+            with timed(phases, "companions"):
+                accompany(modal, sandbox, request["sidecars"])
+    except Refused as error:
+        return {"id": sandbox.object_id, "error": str(error)}
+    except Exception as error:
+        return {"id": sandbox.object_id, "error": f"{type(error).__name__}: {error}"}
+    return {"id": sandbox.object_id, "tunnels": endpoints, "phases": phases}
 
 
 def mount(modal, sandbox, assets: list[dict]) -> None:
-    """Mounts each of `assets` in `sandbox`'s own container. If one isn't mounted, this ends the
-    sandbox, and then raises why."""
     for asset in assets:
         try:
             sandbox.mount_image(asset["path"], modal.Image.from_id(asset["image"]))
-        # Whatever fails, as the SDK lets through errors of its transport that aren't its own, and
-        # the sandbox is to be ended before any is reported.
         except Exception as error:
-            why = f"{type(error).__name__}: {error}"
-            break
-    else:
-        return
-    was = "is ended"
-    try:
-        end(modal, sandbox)
-    except modal.exception.Error as error:
-        was = f"wasn't ended ({type(error).__name__}: {error}), so the run's list finds it"
-    raise Refused(
-        f"the asset at {asset['path']} wasn't mounted in sandbox {sandbox.object_id}: {why}; the "
-        f"sandbox {was}"
-    )
+            raise Refused(
+                f"the asset at {asset['path']} wasn't mounted: {type(error).__name__}: {error}"
+            ) from error
 
 
 def accompany(modal, sandbox, sidecars: list[dict]) -> None:
     """Starts each of `sidecars` beside `sandbox`'s own container, at most `AT_ONCE` at a time.
 
-    If one isn't created, this ends the sandbox, and then raises the first failure in the order of
-    `sidecars`, by its sidecar's name. A sandbox that has ended refuses every sidecar, and Modal
-    may not say for seconds that it has, so the first sidecar is then named for the sandbox's own
-    end."""
+    Report the first failure in request order. A sandbox that has ended refuses every sidecar,
+    so include its exit status if available."""
 
     def start(sidecar: dict) -> str | None:
         try:
@@ -291,8 +277,6 @@ def accompany(modal, sandbox, sidecars: list[dict]) -> None:
                 env=sidecar["env"],
                 outbound_cidr_allowlist=[],
             )
-        # Whatever fails, as the SDK lets through errors of its transport that aren't its own, and
-        # the sandbox is to be ended before any is reported.
         except Exception as error:
             return f"{type(error).__name__}: {error}"
         return None
@@ -303,20 +287,11 @@ def accompany(modal, sandbox, sidecars: list[dict]) -> None:
     if not failed:
         return
     name, why = failed[0]
-    was = "is ended"
-    try:
+    with contextlib.suppress(Exception):
         status = sandbox.poll()
         if status is not None:
-            was = f"had exited with status {status}"
-    except modal.exception.Error:
-        pass
-    try:
-        end(modal, sandbox)
-    except modal.exception.Error as error:
-        was = f"wasn't ended ({type(error).__name__}: {error}), so the run's list finds it"
-    raise Refused(
-        f"sidecar `{name}` of sandbox {sandbox.object_id} wasn't created: {why}; the sandbox {was}"
-    )
+            why += f"; the sandbox exited with status {status}"
+    raise Refused(f"sidecar `{name}` wasn't created: {why}")
 
 
 @contextlib.contextmanager

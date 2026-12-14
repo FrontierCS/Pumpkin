@@ -348,21 +348,25 @@ fn listening(by: UnixTime, user: User) -> Vec<String> {
     args.into()
 }
 
-/// What the helper's `create` answers: the sandbox's id, and the steps that the helper timed. Its
-/// `tunnels` are those to the request's ports, in their order.
 #[derive(Deserialize)]
 pub(crate) struct Made {
     pub(crate) id: String,
-    // The owner needs the ID for cleanup even when the rest cannot be decoded.
     #[serde(flatten)]
-    details: serde_json::Map<String, serde_json::Value>,
+    details: Details,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Details {
-    tunnels: Vec<Tunnel>,
-    phases: Vec<Timed>,
+#[serde(untagged, deny_unknown_fields)]
+enum Details {
+    Ready {
+        tunnels: Vec<Tunnel>,
+        phases: Vec<Timed>,
+    },
+    Failed {
+        error: String,
+    },
+    // Even a malformed reply can identify the sandbox the driver must release.
+    Invalid(serde::de::IgnoredAny),
 }
 
 #[derive(Deserialize)]
@@ -403,15 +407,19 @@ impl Timed {
 impl Made {
     /// The sandbox as its create returns it. The create began at `began`, by the machine's
     /// monotonic clock, and its request had a relay if `relayed`.
-    ///
-    /// Fails, naming the sandbox, if the answer isn't a tunnel for each port of that request, or a
-    /// tunnel is no endpoint.
     pub(crate) fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
         let Self { id, details } = self;
-        let Details { tunnels, phases } =
-            serde_json::from_value(serde_json::Value::Object(details)).map_err(|why| {
-                format!("the Modal helper's `create` gave an invalid reply for sandbox {id}: {why}")
-            })?;
+        let (tunnels, phases) = match details {
+            Details::Ready { tunnels, phases } => (tunnels, phases),
+            Details::Failed { error } => {
+                return Err(format!("setting up Modal sandbox {id} failed: {error}"));
+            }
+            Details::Invalid(_) => {
+                return Err(format!(
+                    "the Modal helper's `create` gave an invalid reply for sandbox {id}"
+                ));
+            }
+        };
         let miscounted = |tunnels: Vec<Tunnel>| {
             format!(
                 "the Modal helper's `create` gave sandbox {id}'s tunnels as a list of {}: \

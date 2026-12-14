@@ -70,19 +70,13 @@ impl Service<ListenDials, Listened> for Commands {
         Ok(self.helper.pending(
             &Request::Create(&request),
             Limit::By(by),
-            move |answer: Result<Made, String>| {
-                match answer {
-                    Err(error) => Completed::Done(Err(format!(
-                        "{error}; what Modal made by then, if anything, the run's list finds"
-                    ))),
-                    Ok(made) => {
-                        // Modal assigns the ID. A bad tunnel still leaves a sandbox to delete.
-                        let id = SandboxId::from(made.id.clone());
-                        let result = made
-                            .listened(time.machine, relayed)
-                            .map_err(|error| format!("{error}; the run's list finds the sandbox"));
-                        Completed::Claim(id, result)
-                    }
+            move |answer: Result<Made, String>| match answer {
+                Err(error) => Completed::Done(Err(format!(
+                    "{error}; what Modal made by then, if anything, the run's list finds"
+                ))),
+                Ok(made) => {
+                    let id = SandboxId::from(made.id.clone());
+                    Completed::Claim(id, made.listened(time.machine, relayed))
                 }
             },
         ))
