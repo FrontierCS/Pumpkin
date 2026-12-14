@@ -225,21 +225,16 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     } = flags;
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
-        if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
-            && let Some(ending) = record.ending()?
-        {
-            if matches!(
-                ending,
-                runtime::Ending::Returned { .. } | runtime::Ending::NoResult(_)
-            ) && !matches!(record.ended_clean(), Ok(true))
+        if let Ok(record) = Record::find(&controller::copies(name)?, prefix) {
+            if record.settled_copy()
+                && let Some(ending) = record.ending()?
             {
-                // Refresh a pending or damaged copy by full ID. The prefix may
-                // now match another job on the controller.
-                return controller::wait(&client, record.id(), printed);
+                let args = controller::here(&record, None, Some(name))?;
+                let at = next::At::Controller(name.clone());
+                return end(&record, &ending, printed, &at, &args);
             }
-            let args = controller::here(&record, None, Some(name))?;
-            let at = next::At::Controller(name.clone());
-            return end(&record, &ending, printed, &at, &args);
+            // The prefix may now match another job on the controller.
+            return controller::wait(&client, record.id(), printed);
         }
         return controller::wait(&client, prefix, printed);
     }

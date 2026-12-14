@@ -2488,6 +2488,10 @@ fn wait_refreshes_the_pending_copy_by_its_full_id() {
 
 fn reap_sandbox(dir: &Path, id: &str) {
     super::write_journal(dir, [("jobs/0".into(), super::created(id, None))]);
+    reap(dir);
+}
+
+fn reap(dir: &Path) {
     let aws = schema::ir::Name::from_static("aws");
     let daemon = containerd::simulation::Daemon::new(std::num::NonZeroUsize::new(17).unwrap());
     let provider = containerd_provider::Simulated::new(daemon);
@@ -2496,6 +2500,55 @@ fn reap_sandbox(dir: &Path, id: &str) {
         .reap(&[(&aws, &provider)])
         .unwrap();
     assert_eq!(result.failed, None);
+}
+
+#[test]
+fn wait_refreshes_lost_and_unreaped_copies_then_reads_them_offline() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    for (suffix, stopped) in [
+        ("0e000004", None),
+        ("0e000005", Some(json!({"state":"failed","reason":"error"}))),
+        (
+            "0e000006",
+            Some(json!({"state":"interrupted","signal":"SIGTERM"})),
+        ),
+    ] {
+        let id = id_ago(0, suffix);
+        ended_job(&scratch, &id, "");
+        let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+        let copy = scratch.0.join(format!("repo/.pumpkin/runs/alice/{id}"));
+        let outcome = record.join("outcome.json");
+        let expected = if let Some(stopped) = &stopped {
+            let bytes = stopped.to_string().into_bytes();
+            fs::write(&outcome, &bytes).unwrap();
+            super::write_journal(&record, [("jobs/0".into(), super::created("box", None))]);
+            bytes
+        } else {
+            fs::remove_file(&outcome).unwrap();
+            Vec::new()
+        };
+        let wait = || {
+            let output = on_client(&scratch, &client, &["wait", "--outcome", &id])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            output.stdout
+        };
+        assert_eq!(wait(), expected);
+        reap(&record);
+        let refreshed = wait();
+        assert_eq!(refreshed, fs::read(&outcome).unwrap());
+        if stopped.is_some() {
+            assert_eq!(
+                fs::read(copy.join("reaps.jsonl")).unwrap(),
+                fs::read(record.join("reaps.jsonl")).unwrap()
+            );
+        }
+        let _ = calls(&scratch);
+        assert_eq!(wait(), refreshed);
+        assert_eq!(calls(&scratch), "the calls: none");
+    }
 }
 
 #[test]
