@@ -24,8 +24,8 @@ fn inject(fault: Fault) -> Simulation {
             bodies,
             &model,
             super::schedule(7, Some(fault)),
-            vec![AGENT_OUTPUT.as_bytes().to_vec()],
-            runtime::SimulationScript::Submit,
+            super::agent_calls(),
+            runtime::SimulationScript::Direct,
         )
         .unwrap()
     });
@@ -464,8 +464,8 @@ fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
             bodies,
             &model,
             super::schedule(7, Some(Fault::CrashAfterCheckpoint)),
-            vec![AGENT_OUTPUT.as_bytes().to_vec()],
-            runtime::SimulationScript::Submit,
+            super::agent_calls(),
+            runtime::SimulationScript::Direct,
         )
         .unwrap()
     });
@@ -525,8 +525,11 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
             bodies,
             &model,
             super::schedule(10_447_205_928_597_635_436, None),
-            vec![vec![1; 5], vec![2; 4]],
-            runtime::SimulationScript::Submit,
+            vec![
+                super::submit("submit", vec![1; 5]),
+                super::submit("answer1", vec![2; 4]),
+            ],
+            runtime::SimulationScript::Direct,
         )
         .unwrap()
     });
@@ -558,8 +561,8 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
             bodies,
             &model,
             super::schedule(7, None),
-            vec![AGENT_OUTPUT.as_bytes().to_vec()],
-            runtime::SimulationScript::Submit,
+            super::agent_calls(),
+            runtime::SimulationScript::Direct,
         )
         .unwrap()
     });
@@ -633,7 +636,7 @@ fn run_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {
             bodies,
             &provider,
             super::schedule(seed, fault),
-            vec![payload],
+            vec![super::submit("submit", payload)],
             runtime::SimulationScript::Jobs(vec![Name::from_static("train")]),
         )
         .unwrap();

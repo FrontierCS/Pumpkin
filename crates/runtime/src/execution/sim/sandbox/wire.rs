@@ -12,7 +12,7 @@ use schema::sandbox::{FromSandbox, ToSandbox};
 use stdx::reactor::Interest;
 
 use super::{
-    Guest, Memory, Observation, Script, SimulationFault, WINDOW, available, caller, final_ack,
+    Guest, Memory, Observation, OutputCall, SimulationFault, WINDOW, available, caller, final_ack,
     model,
 };
 
@@ -24,7 +24,7 @@ pub(super) struct Gateway {
     pub(super) expected: BTreeMap<u32, model::Expected>,
     read: Decoder<ToSandbox>,
     sent: Decoder<FromSandbox>,
-    grant: Option<Name>,
+    cut: Option<(Name, usize)>,
     remaining: Option<u64>,
     delivery: Delivery,
     start: Start,
@@ -44,7 +44,12 @@ enum Start {
 }
 
 impl Gateway {
-    pub(super) fn new(script: Option<&Script>) -> Self {
+    pub(super) fn new(calls: &[OutputCall]) -> Self {
+        // Cut the last call, even when the same grant saved an earlier draft.
+        let cut = calls.split_last().map(|(last, earlier)| {
+            let skip = earlier.iter().filter(|c| c.grant == last.grant).count();
+            (last.grant.clone(), skip)
+        });
         Self {
             input: VecDeque::new(),
             output: VecDeque::new(),
@@ -53,7 +58,7 @@ impl Gateway {
             expected: BTreeMap::new(),
             read: Decoder::default(),
             sent: Decoder::default(),
-            grant: script.map(|s| s.grant.clone()),
+            cut,
             remaining: None,
             delivery: Delivery::Open,
             start: Start::Normal,
@@ -62,14 +67,14 @@ impl Gateway {
 }
 
 // Send deliberately out of protocol, before sandboxd accepts local clients.
-pub(super) fn early(output: &mut VecDeque<u8>, script: &Script) -> io::Result<()> {
+pub(super) fn early(output: &mut VecDeque<u8>, call: &OutputCall) -> io::Result<()> {
     let opening = FromSandbox::Op {
         op: 0,
-        call: caller::output(script, true),
-        size: script.payload.len() as u64,
+        call: caller::output(call),
+        size: call.payload.len() as u64,
     };
     frame::write(output, &opening, &[])?;
-    for bytes in script.payload.chunks(MAX_BODY_BYTES) {
+    for bytes in call.payload.chunks(MAX_BODY_BYTES) {
         frame::write(output, &FromSandbox::OpData { op: 0 }, bytes)?;
     }
     Ok(())
@@ -146,7 +151,17 @@ impl Gateway {
                         call: OpCall::Call { grant, .. },
                         size,
                         ..
-                    } if Some(&grant) == self.grant.as_ref() => self.remaining = Some(size),
+                    } => {
+                        if let Some((target, skip)) = &mut self.cut
+                            && grant == *target
+                        {
+                            if *skip == 0 {
+                                self.remaining = Some(size);
+                            } else {
+                                *skip -= 1;
+                            }
+                        }
+                    }
                     FromSandbox::OpData { .. } => {
                         if let Some(remaining) = &mut self.remaining {
                             *remaining -= body.len() as u64;

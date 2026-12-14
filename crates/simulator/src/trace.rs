@@ -51,7 +51,14 @@ impl Batch {
             Observation::FinalAck { slot, remaining } => {
                 self.record("final-ack", (slot, remaining));
             }
-            Observation::FinalRead(id) => self.frame("final-read", *id, &[]),
+            Observation::OutputSent { slot, index } => self.record("output-sent", (slot, index)),
+            Observation::OutputRead {
+                slot,
+                index,
+                receipt,
+            } => {
+                self.record("output-read", (slot, index, receipt));
+            }
             Observation::InspectorRead(id) => self.frame("inspector-read", *id, &[]),
             Observation::ModelRead {
                 request,
@@ -62,14 +69,9 @@ impl Batch {
             Observation::Accept(id) => self.frame("accept", *id, &[]),
             Observation::Read(id, data) => self.frame("read", *id, data),
             Observation::Write(id, data) => self.frame("write", *id, data),
-            Observation::Blocked(id, interest) => {
-                let tag = match interest {
-                    Interest::Read => "blocked-read",
-                    Interest::Write => "blocked-write",
-                    Interest::Both => "blocked-both",
-                };
-                self.frame(tag, *id, &[]);
-            }
+            Observation::Blocked(id, Interest::Read) => self.frame("blocked-read", *id, &[]),
+            Observation::Blocked(id, Interest::Write) => self.frame("blocked-write", *id, &[]),
+            Observation::Blocked(id, Interest::Both) => self.frame("blocked-both", *id, &[]),
             Observation::UpstreamOpen {
                 id,
                 host,

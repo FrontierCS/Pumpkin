@@ -80,7 +80,7 @@ impl Script {
         bodies: &dyn runtime::Bodies,
         provider: &impl provider::Simulated,
         schedule: Schedule,
-        outputs: Vec<Vec<u8>>,
+        calls: Vec<Vec<runtime::OutputCall>>,
     ) -> Simulation {
         let Self {
             method,
@@ -128,7 +128,7 @@ impl Script {
             upstream_body_sha256: Sha256::digest(canonical).into(),
             responses,
         };
-        runtime::simulate(placed, bodies, provider, schedule, outputs, script).unwrap()
+        runtime::simulate(placed, bodies, provider, schedule, calls, script).unwrap()
     }
 }
 

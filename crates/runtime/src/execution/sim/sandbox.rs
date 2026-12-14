@@ -14,7 +14,7 @@ use schema::sandbox::{ExitStatus, Hello, HelloReply, Launch, PROTOCOL_VERSION, R
 use stdx::reactor::Interest;
 
 use super::files::Files;
-use super::{Memory, Model, Observation, Plan, Script, SimulationFault, Which};
+use super::{Memory, Model, Observation, OutputCall, Plan, Script, SimulationFault, Which};
 
 mod caller;
 mod model;
@@ -40,6 +40,7 @@ struct Guest {
     memory: Rc<Memory>,
     files: Files,
     payload: Rc<[u8]>,
+    next_payload: Rc<[u8]>,
     gateway: wire::Gateway,
     connecting: VecDeque<Socket>,
     parked: BTreeSet<Endpoint>,
@@ -100,11 +101,7 @@ impl super::World<'_> {
             unreachable!("the choice is bounded by the number of runnable sandboxes")
         };
         self.storage.observe(Observation::SandboxTurn(id));
-        let before = self.replies.len();
-        peer.step(self.scripts.get(&id), &mut self.replies, self.schedule)?;
-        if self.replies.get(before).and_then(final_ack).is_some() {
-            self.storage.observe(Observation::FinalRead(id));
-        }
+        peer.step(self.scripts.get_mut(&id), &mut self.replies, self.schedule)?;
         *timeout = Duration::ZERO;
         Ok(())
     }
@@ -117,16 +114,16 @@ impl Sandbox {
         script: Option<&Script>,
         memory: &Rc<Memory>,
     ) -> io::Result<Self> {
-        let mut gateway = wire::Gateway::new(script);
+        let mut gateway = wire::Gateway::new(script.map_or(&[], |s| &s.outputs));
         if memory.inject(SimulationFault::IncompatibleHello) {
             let hello = serde_json::json!({"version": PROTOCOL_VERSION + 1});
             frame::write(&mut gateway.output, &hello, &[])?;
         } else {
             frame::write(&mut gateway.output, &Hello { gpus: None }, &[])?;
-            if let Some(script) = script
+            if let Some(call) = script.and_then(|s| s.outputs.first())
                 && memory.inject(SimulationFault::EarlyOutput)
             {
-                wire::early(&mut gateway.output, script)?;
+                wire::early(&mut gateway.output, call)?;
             }
         }
         Ok(Self {
@@ -137,7 +134,8 @@ impl Sandbox {
                 which,
                 memory: Rc::clone(memory),
                 files: Files::default(),
-                payload: script.map_or_else(Rc::default, |s| Rc::clone(&s.payload)),
+                payload: Rc::default(),
+                next_payload: Rc::default(),
                 gateway,
                 connecting: VecDeque::new(),
                 parked: BTreeSet::new(),
@@ -184,7 +182,7 @@ impl Sandbox {
 
     fn step(
         &mut self,
-        script: Option<&Script>,
+        script: Option<&mut Script>,
         replies: &mut Vec<OpReply>,
         schedule: u64,
     ) -> io::Result<()> {
@@ -398,8 +396,12 @@ impl Host for Guest {
     }
 
     fn payload(&mut self, path: &[u8]) -> Result<Box<dyn Read>, String> {
-        assert_eq!(path, b"/workspace/output");
-        Ok(Box::new(Cursor::new(Rc::clone(&self.payload))))
+        let bytes = match path {
+            b"/workspace/output" => &self.payload,
+            b"/workspace/second" => &self.next_payload,
+            _ => unreachable!("the scripted caller uses only the two output files"),
+        };
+        Ok(Box::new(Cursor::new(Rc::clone(bytes))))
     }
 
     fn spawn(&mut self, stream: u32, launch: &Launch) -> Result<i32, String> {

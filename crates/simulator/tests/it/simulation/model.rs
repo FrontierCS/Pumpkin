@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use route::Cut;
-use runtime::{Observation, Simulation, SimulationFault as Fault};
+use runtime::{Observation, OutputCall, Simulation, SimulationFault as Fault};
 use schema::frame;
 use schema::ir::{Name, Sha256Digest};
 use serde_json::{Value, json};
@@ -30,7 +30,10 @@ fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
             bodies,
             &provider,
             super::schedule(7, fault),
-            vec![AGENT_OUTPUT.as_bytes().to_vec()],
+            vec![vec![
+                OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),
+                OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), true),
+            ]],
         )
     });
     assert_clean(&provider.daemon.inventory());

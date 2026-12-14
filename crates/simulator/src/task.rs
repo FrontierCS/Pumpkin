@@ -252,6 +252,11 @@ ASSETS = [{"path": "/opt/model", "files": [{
     "size": 6,
     "sha256": "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
 }]}] if arg("asset", bool, default = False) else []
+OUTPUTS = [
+    {"name": "final", "output": "submit"},
+    {"name": "save", "output": "save"},
+    {"name": "finish", "output": "finish"},
+]
 AGENTS = [
     {
         "name": name,
@@ -272,7 +277,7 @@ AGENTS = [
             }],
             "stdin": "Give an independent set of the path 1-2-3-4 as four bits on the first line.",
             "egress": MODEL if ROUTED and name == NAMES[0] else {},
-            "grants": [{"name": "final", "output": "submit"}] + (JOBS if SHARED and name == NAMES[0] else []),
+            "grants": OUTPUTS + (JOBS if SHARED and name == NAMES[0] else []),
             "finalize_grace_seconds": GRACE,
         }},
     }

@@ -23,6 +23,8 @@ Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to r
 
 `stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts agent outputs selected in judged runs.
 
+In judged runs, `outputs.replaced` counts saves that changed previously saved bytes. `outputs.raced` counts pairs of calls to the same sandbox where both requests reached sandboxd before either client read its reply. Its two entries count which client finished sending first. Replay seed 77 for a save racing a finish, or 84 for a second save cut short on the wire.
+
 ### Moving a provider to command jobs
 
 Follow Modal in `providers/modal/src/sandboxes.rs` and `helper.rs`. Move the launch into `command::Service::start`. Yield the create command with the original deadline, then yield `Step::Claim(Allocation::Known(id))` as soon as Modal assigns an ID. Even a bad tunnel leaves a sandbox to delete. Implement `command::Operations::locate` using the run and launch name so cleanup can recover a lost reply. Leave intent writes and withdrawal to Pumpkin.

@@ -1,5 +1,5 @@
 //! Scripted callers send bytes to the same listeners as sandboxctl and
-//! model clients. The script advances only after reading a local response.
+//! model clients.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -7,11 +7,10 @@ use std::io;
 use sandboxd::control::{self, Control};
 use sandboxd::driver::Endpoint;
 use schema::frame;
-use schema::ir::Name;
-use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, OutputReply, Receipt};
+use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, Receipt};
 use schema::sandbox::{ExitStatus, FromSandbox};
 
-use super::{Guest, Observation, Plan, Script, SimulationFault, Socket, model};
+use super::{Guest, Observation, OutputCall, Plan, Script, SimulationFault, Socket, model};
 
 pub(super) enum Caller {
     Control(Kind, Vec<u8>),
@@ -22,7 +21,7 @@ pub(super) enum Caller {
 pub(super) enum Kind {
     Job,
     Wait(u64),
-    Output,
+    Output(usize),
     Inspector,
 }
 
@@ -65,24 +64,25 @@ enum Phase {
     Waiting(Job, u64),
     Checking(Job, u64),
     Inspecting(usize),
-    Submitting,
+    Output,
+    Racing,
     Asking,
     Concurrent { remaining: u8 },
 }
 
-pub(super) fn output(script: &Script, finalize: bool) -> OpCall {
+pub(super) fn output(call: &OutputCall) -> OpCall {
     OpCall::Call {
-        grant: script.grant.clone(),
-        arguments: BTreeMap::from([(Name::from_static("finalize"), finalize.to_string())]),
+        grant: call.grant.clone(),
+        arguments: call.arguments.clone(),
     }
 }
 
 impl Guest {
     fn control(&mut self, control: &Control, kind: Kind) -> io::Result<()> {
-        let file = if matches!(kind, Kind::Output | Kind::Job) && !self.payload.is_empty() {
-            b"/workspace/output".as_slice()
-        } else {
-            &[]
+        let file: &[u8] = match kind {
+            Kind::Output(0) | Kind::Job if !self.payload.is_empty() => b"/workspace/output",
+            Kind::Output(1..) if !self.next_payload.is_empty() => b"/workspace/second",
+            _ => &[],
         };
         let bytes = frame::encode(control, file)?;
         self.connecting
@@ -95,6 +95,12 @@ impl Guest {
             // Ask for grants while a different caller owns the turn.
             Caller::Control(Kind::Job, _) => {
                 self.control(&Control::Op(OpCall::Ops), Kind::Inspector)?;
+            }
+            Caller::Control(Kind::Output(index), _) => {
+                self.memory.observe(Observation::OutputSent {
+                    slot: self.id,
+                    index: *index,
+                });
             }
             Caller::Control(Kind::Wait(job), _) => {
                 let pending = self.gateway.jobs.contains(job);
@@ -154,12 +160,15 @@ impl Guest {
     pub(super) fn caller(
         &mut self,
         event: Local,
-        script: &Script,
+        script: &mut Script,
         replies: &mut Vec<OpReply>,
     ) -> io::Result<()> {
         let graceful = matches!(event, Local::Finished(_));
         match event {
-            Local::Begin(pid) => self.next(pid, 0, script),
+            Local::Begin(pid) => {
+                self.payload = std::mem::take(&mut script.outputs[0].payload).into();
+                self.next(pid, 0, script)
+            }
             Local::Completion(job) => {
                 let Some(Agent {
                     pid,
@@ -178,12 +187,14 @@ impl Guest {
             Local::Closed(Caller::Control(kind, wire)) => {
                 let reply = decode(&wire)?;
                 self.gateway.acknowledge();
-                if matches!(kind, Kind::Inspector) {
-                    assert!(matches!(reply, OpReply::Ops(_)));
-                    self.memory.observe(Observation::InspectorRead(self.id));
-                    self.inspected(script)?;
-                } else {
-                    self.receipt(&reply, script)?;
+                match kind {
+                    Kind::Inspector => {
+                        assert!(matches!(reply, OpReply::Ops(_)));
+                        self.memory.observe(Observation::InspectorRead(self.id));
+                        self.inspected(script)?;
+                    }
+                    Kind::Output(index) => self.output_reply(index, &reply, script)?,
+                    Kind::Job | Kind::Wait(_) => self.job_reply(&reply, script)?,
                 }
                 replies.push(reply);
                 Ok(())
@@ -209,7 +220,7 @@ impl Guest {
 
     // A partial reply can let another caller read first. Join the
     // inspector and job before submitting or launching the next pair.
-    fn inspected(&mut self, script: &Script) -> io::Result<()> {
+    fn inspected(&mut self, script: &mut Script) -> io::Result<()> {
         let agent = self.agent.as_mut().ok_or(io::ErrorKind::InvalidData)?;
         match &mut agent.phase {
             Phase::Calling(call) | Phase::Waiting(call, _) | Phase::Checking(call, _) => {
@@ -227,7 +238,12 @@ impl Guest {
         }
     }
 
-    fn done(&mut self, client: model::Client, script: &Script, graceful: bool) -> io::Result<()> {
+    fn done(
+        &mut self,
+        client: model::Client,
+        script: &mut Script,
+        graceful: bool,
+    ) -> io::Result<()> {
         let Plan::Model(model) = &script.plan else {
             return Err(io::ErrorKind::InvalidData.into());
         };
@@ -258,7 +274,7 @@ impl Guest {
         }
     }
 
-    fn received(&mut self, script: &Script) -> io::Result<()> {
+    fn received(&mut self, script: &mut Script) -> io::Result<()> {
         let agent = self.agent.as_mut().ok_or(io::ErrorKind::InvalidData)?;
         match &mut agent.phase {
             Phase::Concurrent { remaining } if *remaining > 1 => {
@@ -268,11 +284,34 @@ impl Guest {
             Phase::Concurrent { remaining: 1 } | Phase::Asking => {}
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
-        agent.phase = Phase::Submitting;
-        self.control(&Control::Op(output(script, true)), Kind::Output)
+        let pid = agent.pid;
+        self.advance(pid, script, 1, 0)
     }
 
-    fn next(&mut self, pid: i32, index: usize, script: &Script) -> io::Result<()> {
+    fn advance(
+        &mut self,
+        pid: i32,
+        script: &mut Script,
+        index: usize,
+        code: i32,
+    ) -> io::Result<()> {
+        let Some(call) = script.outputs.get_mut(index) else {
+            self.exit(pid, ExitStatus::Code(code));
+            return Ok(());
+        };
+        self.next_payload = std::mem::take(&mut call.payload).into();
+        self.agent = Some(Agent {
+            pid,
+            phase: if matches!(script.plan, Plan::Race) {
+                Phase::Racing
+            } else {
+                Phase::Output
+            },
+        });
+        self.control(&Control::Op(output(call)), Kind::Output(index))
+    }
+
+    fn next(&mut self, pid: i32, index: usize, script: &mut Script) -> io::Result<()> {
         if let Plan::Jobs(grants) = &script.plan
             && let Some(grant) = grants.get(index)
         {
@@ -289,15 +328,57 @@ impl Guest {
             };
             return self.control(&Control::Op(call), Kind::Job);
         }
+        self.control(&Control::Op(output(&script.outputs[0])), Kind::Output(0))?;
+        if matches!(script.plan, Plan::Race) {
+            return self.advance(pid, script, 1, 0);
+        }
         self.agent = Some(Agent {
             pid,
-            phase: Phase::Submitting,
+            phase: Phase::Output,
         });
-        let call = output(script, !matches!(script.plan, Plan::Model(_)));
-        self.control(&Control::Op(call), Kind::Output)
+        Ok(())
     }
 
-    fn receipt(&mut self, reply: &OpReply, script: &Script) -> io::Result<()> {
+    fn output_reply(
+        &mut self,
+        index: usize,
+        reply: &OpReply,
+        script: &mut Script,
+    ) -> io::Result<()> {
+        let receipt = match reply {
+            OpReply::Call(CallReply::Output(output)) => Some(output.returned),
+            OpReply::Refused { .. } => None,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        self.memory.observe(Observation::OutputRead {
+            slot: self.id,
+            index,
+            receipt,
+        });
+        let agent = self.agent.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+        let pid = agent.pid;
+        match agent.phase {
+            Phase::Racing => agent.phase = Phase::Output,
+            Phase::Output if matches!(script.plan, Plan::Race) => {
+                self.exit(pid, ExitStatus::Code(0));
+            }
+            Phase::Output => {
+                if index == 0
+                    && receipt == Some(Receipt::Stored)
+                    && let Plan::Model(model) = &script.plan
+                {
+                    agent.phase = Phase::Asking;
+                    self.connecting.push_back(model::Client::ask(model, 0)?);
+                } else {
+                    self.advance(pid, script, index + 1, i32::from(receipt.is_none()))?;
+                }
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        Ok(())
+    }
+
+    fn job_reply(&mut self, reply: &OpReply, script: &mut Script) -> io::Result<()> {
         let Agent { pid, phase } = self.agent.take().ok_or(io::ErrorKind::InvalidData)?;
         match (phase, reply) {
             (Phase::Calling(call), OpReply::Call(CallReply::Job(response))) => {
@@ -328,22 +409,6 @@ impl Guest {
                         });
                     }
                     JobState::Errored { .. } => self.exit(pid, ExitStatus::Code(2)),
-                }
-            }
-            (Phase::Submitting, OpReply::Call(CallReply::Output(OutputReply { returned, .. }))) => {
-                if *returned == Receipt::Stored
-                    && let Plan::Model(model) = &script.plan
-                {
-                    self.agent = Some(Agent {
-                        pid,
-                        phase: Phase::Asking,
-                    });
-                    self.connecting.push_back(model::Client::ask(model, 0)?);
-                } else {
-                    self.exit(
-                        pid,
-                        ExitStatus::Code(i32::from(*returned != Receipt::Accepted)),
-                    );
                 }
             }
             (_, OpReply::Refused { .. }) => self.exit(pid, ExitStatus::Code(1)),

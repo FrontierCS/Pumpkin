@@ -37,7 +37,8 @@ pub use budget::{Budgets, budgets};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use driver::*;
 pub use execution::{
-    Observation, ReapCrash, Schedule, Simulation, SimulationFault, SimulationScript, simulate,
+    Observation, OutputCall, ReapCrash, Schedule, Simulation, SimulationFault, SimulationScript,
+    simulate,
 };
 pub use interruption::{Signal, Stopped};
 use log::Entry;

@@ -14,7 +14,8 @@ use schema::sandbox::{ExitStatus, Launch, RelativePath, Root};
 use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
-    Observation, ReapCrash, Report as Simulation, Schedule, SimulationFault, SimulationScript,
+    Observation, OutputCall, ReapCrash, Report as Simulation, Schedule, SimulationFault,
+    SimulationScript,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;
@@ -303,8 +304,8 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 }
 
-/// Simulate one output per agent, in declaration order, using a fresh
-/// provider whose virtual clock starts at zero.
+/// Supply a nonempty sequence of output calls per agent, in declaration
+/// order, and a fresh provider whose virtual clock starts at zero.
 ///
 /// Targets can exchange files and run `cat` on staged input without starting
 /// a process. The report retains the trace and stored bytes on a stopped run.
@@ -313,7 +314,7 @@ pub fn simulate(
     bodies: &dyn Bodies,
     provider: &impl provider::Simulated,
     schedule: Schedule,
-    outputs: Vec<Vec<u8>>,
+    outputs: Vec<Vec<OutputCall>>,
     script: SimulationScript<'_>,
 ) -> Result<Simulation, Stopped> {
     let workflow = placed.workflow();
@@ -329,23 +330,12 @@ pub fn simulate(
     )?;
     let budgets;
     let tables;
-    let routing = if let SimulationScript::Model {
-        routes,
-        request,
-        upstream_path,
-        upstream_body_sha256,
-        responses,
-    } = script
-    {
+    let routing = if let Some(routes) = world.script(script)? {
         let served = crate::model::routes(workflow, routes.servings)?;
         tables = routing::tables(workflow, &served);
-        world.models(request, upstream_path, upstream_body_sha256, responses)?;
         budgets = routes.budgets;
         routing::Routing::new(&tables, budgets.unspent())
     } else {
-        if let SimulationScript::Jobs(grants) = script {
-            world.jobs(grants)?;
-        }
         if workflow
             .roles()
             .any(|(role, _)| workflow.model(role).is_some())

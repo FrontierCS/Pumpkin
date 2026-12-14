@@ -22,7 +22,6 @@ use runtime::{
 };
 use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{Name, Sha256Digest};
-use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt, TransferEnd};
 use schema::workflow::Workflow;
 use serde::Serialize;
@@ -36,6 +35,7 @@ mod daemon;
 mod faults;
 mod incident;
 mod model;
+mod output;
 mod record;
 mod registry;
 mod task;
@@ -95,6 +95,7 @@ struct Batch {
     build_cache_hits: u64,
     contended_locks: u64,
     models: model::Stats,
+    outputs: output::Stats,
     asset_runs: u64,
     shared_jobs: u64,
     runner_leases: u64,
@@ -186,7 +187,7 @@ impl Answer {
             "stored bytes for {name}"
         );
         assert!(
-            report.sandboxes[&judge.slot][&put] == bytes,
+            report.sandboxes[&judge.slot].get(&put) == Some(&bytes),
             "judge input for {name}"
         );
         assert!(
@@ -250,6 +251,7 @@ struct Checked {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Replies {
+    stored: usize,
     accepted: usize,
     refused: usize,
 }
@@ -452,10 +454,11 @@ impl Case {
         batch.accepted += replies.accepted as u64;
         batch.refused += replies.refused as u64;
         if report.outcome.is_ok() {
-            let expected = self.verify(&report, task.placed.workflow(), failed, batch);
-            let unread = record::final_replies(&report, self.workload);
-            assert_eq!(replies.accepted + unread, expected.accepted);
-            assert_eq!(replies.refused, expected.refused);
+            let checked = self.verify(&report, task.placed.workflow(), failed, batch);
+            let unread = record::final_replies(&report, self.workload, checked.locked);
+            assert_eq!(replies.accepted + unread, checked.replies.accepted);
+            assert_eq!(replies.refused, checked.replies.refused);
+            assert_eq!(replies.stored, checked.replies.stored);
             batch.unread_final_replies += unread as u64;
             batch.judged += 1;
         } else {
@@ -483,7 +486,9 @@ impl Case {
         };
         assert_eq!(saved, expected);
         assert_eq!(report.cleanup_error, None);
+        self.check_prefix(report, replies);
         if let Some(fault) = self.fault {
+            assert_eq!(replies.stored, usize::from(self.model.is_some()));
             assert_eq!(replies.accepted + unread, usize::from(after_receipt(fault)));
             assert_eq!(replies.refused, 0);
             if matches!(
@@ -513,23 +518,32 @@ impl Case {
         bodies: &dyn runtime::Bodies,
         provider: &impl provider::Simulated,
     ) -> Simulation {
-        let payloads = self.answers.iter().map(|answer| answer.bytes()).collect();
+        let calls = (0..self.workload.agents)
+            .map(|i| {
+                self.history(i)
+                    .into_iter()
+                    .map(output::Call::request)
+                    .collect()
+            })
+            .collect();
         if let Some(model) = self.model {
             model
                 .script()
-                .run(&task.placed, bodies, provider, self.schedule(), payloads)
+                .run(&task.placed, bodies, provider, self.schedule(), calls)
         } else {
             let script = if self.shared() {
                 SimulationScript::Jobs(vec![Name::from_static("post"), Name::from_static("recall")])
+            } else if self.race() {
+                SimulationScript::Race
             } else {
-                SimulationScript::Submit
+                SimulationScript::Direct
             };
             runtime::simulate(
                 &task.placed,
                 bodies,
                 provider,
                 self.schedule(),
-                payloads,
+                calls,
                 script,
             )
             .unwrap()
@@ -717,7 +731,6 @@ impl Case {
             remaining_seconds: work.grace.min(work.deadline - 1),
         }));
         let mut replies = Replies::default();
-        let mut stored = 0;
         for reply in received {
             if matches!(self.fault, Some(Fault::PauseModel(_)))
                 && let OpReply::Ops(ops) = reply
@@ -746,21 +759,12 @@ impl Case {
             })) = reply
             {
                 assert_eq!(*remaining_seconds, work.deadline - 1);
-                stored += 1;
+                replies.stored += 1;
             } else {
                 assert_eq!(*reply, expected);
                 replies.accepted += 1;
             }
         }
-        assert_eq!(stored, usize::from(self.model.is_some()));
-        // A stopped run can leave some agents without an answer.
-        let fits = self
-            .answers
-            .iter()
-            .filter(|a| a.length <= work.limit)
-            .count();
-        assert!(replies.accepted <= fits);
-        assert!(replies.refused <= self.answers.len() - fits);
         replies
     }
 
@@ -769,8 +773,10 @@ impl Case {
             assert!(matches!(end, WorkEnd::AgentFailed(_)), "{end:?}");
         } else if self.fault == Some(Fault::StallOutput) {
             assert_eq!(*end, WorkEnd::Deadline);
+            return true;
         } else if self.fault == Some(Fault::TruncateOutput) {
             assert!(matches!(end, WorkEnd::AgentFailed(why) if why.contains("in a frame")));
+            return true;
         } else if self.fault == Some(Fault::IncompatibleHello) {
             assert!(matches!(end, WorkEnd::AgentFailed(why) if why.contains("protocol")));
         } else if self.fault == Some(Fault::EarlyOutput) {
@@ -798,47 +804,41 @@ impl Case {
         workflow: &Workflow,
         failed: Option<usize>,
         batch: &mut Batch,
-    ) -> Replies {
+    ) -> output::Checked {
         let work = self.workload;
         let outcome = report.outcome.as_ref().unwrap();
         let judge = self.judge();
         assert_eq!(outcome.agents.len(), work.agents);
+        let mut checked = output::Checked::default();
+        let mut over_limit = false;
         let mut payloads = BTreeSet::new();
         let mut verdict = Vec::new();
         let mut scores = BTreeSet::new();
         let mut selected = 0;
-        let mut refused = 0;
-        let saved_only = self.model.is_some_and(|model| !model.finalized());
         for (i, (agent, actual)) in workflow.agents().zip(&outcome.agents).enumerate() {
             assert_eq!(actual.agent, agent.id);
-            let finalized = i != 0 || !saved_only;
-            if finalized {
+            if i != 0 || self.model.is_none_or(model::Model::finalized) {
                 assert_eq!(actual.route_failure, None);
             }
             let name = Name::from_static(ROLES[i]);
             let mut score = None;
             if self.submitted(i, failed, &actual.work_end, batch) {
-                let answer = self.answers[i];
-                let class = answer.size_class(work.limit);
-                *batch.payloads.entry(class).or_default() += 1;
-                if answer.length > work.limit {
-                    assert_eq!(actual.work_end, WorkEnd::AgentExited(ExitStatus::Code(1)));
-                    refused += 1;
-                } else {
-                    if finalized {
-                        let end = if work.grace == 0 {
-                            batch.finalized += 1;
-                            WorkEnd::Finalized
-                        } else {
-                            WorkEnd::AgentExited(ExitStatus::Code(0))
-                        };
-                        assert_eq!(actual.work_end, end);
-                    }
+                over_limit |= self.answers[i].length > work.limit;
+                let expected = checked.agent(self, report, i, &actual.work_end, batch);
+                if expected.locked && work.grace == 0 {
+                    batch.finalized += 1;
+                }
+                if let Some(answer) = expected.selected {
                     selected += 1;
                     let payload = answer.check(report, &name, selected, judge);
                     payloads.insert(payload.digest.clone());
-                    let expected = AgentOutput { payload, finalized };
-                    assert_eq!(actual.output, Some(expected));
+                    assert_eq!(
+                        actual.output,
+                        Some(AgentOutput {
+                            payload,
+                            finalized: expected.locked
+                        })
+                    );
                     let points = answer.score();
                     score = Some(points);
                     scores.insert(points);
@@ -848,19 +848,16 @@ impl Case {
             assert_eq!(actual.output.is_some(), score.is_some());
             verdict.push((name, json!(score)));
         }
-        assert!(report.payloads.keys().eq(&payloads));
+        assert!(report.payloads.keys().eq(&checked.stored));
         assert_eq!(outcome.result.as_ref().unwrap().values(), verdict);
         *batch.selected_by_workload.entry(work.profile).or_default() += selected as u64;
         batch.distinct_outputs += u64::from(payloads.len() > 1);
         batch.duplicate_outputs += u64::from(selected > payloads.len());
         batch.mixed_scores += u64::from(scores.len() > 1);
-        batch.mixed_limits += u64::from(selected > 0 && refused > 0);
+        batch.mixed_limits += u64::from(selected > 0 && over_limit);
         let missing = failed.filter(|_| !self.assigned());
         record::lifecycle(report, judge.slot, self.runner_ids(), missing, self.fault);
-        Replies {
-            accepted: selected - usize::from(saved_only),
-            refused,
-        }
+        checked
     }
 }
 

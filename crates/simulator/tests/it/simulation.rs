@@ -10,8 +10,8 @@ use decision::{Action, Event, WorkEnd};
 use lang::{Args, Label, Loader};
 use placement::{Offer, Placed};
 use provider::{RunTag, Sweep};
-use runtime::SimulationScript::Submit;
-use runtime::{Observation, Simulation, Stopped, simulate, task as bodies};
+use runtime::SimulationScript::Direct;
+use runtime::{Observation, OutputCall, Simulation, Stopped, simulate, task as bodies};
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::workflow::{Class, Offers, Workflow};
@@ -186,22 +186,26 @@ fn schedule(seed: u64, fault: Option<runtime::SimulationFault>) -> runtime::Sche
     }
 }
 
+fn submit(grant: &'static str, payload: impl Into<Vec<u8>>) -> Vec<OutputCall> {
+    vec![OutputCall::submit(
+        Name::from_static(grant),
+        payload.into(),
+        true,
+    )]
+}
+
+fn agent_calls() -> Vec<Vec<OutputCall>> {
+    vec![submit("submit", AGENT_OUTPUT)]
+}
+
 fn drive(
     seed: u64,
     setup: Setup,
     model: &Simulated,
-    outputs: &[&str],
+    calls: Vec<Vec<OutputCall>>,
 ) -> Result<Simulation, Stopped> {
-    fixture(setup, outputs.len(), |placed, bodies| {
-        simulate(
-            placed,
-            bodies,
-            model,
-            schedule(seed, None),
-            outputs.iter().map(|s| s.as_bytes().to_vec()).collect(),
-            Submit,
-        )
-        .and_then(|report| {
+    fixture(setup, calls.len(), |placed, bodies| {
+        simulate(placed, bodies, model, schedule(seed, None), calls, Direct).and_then(|report| {
             if let Err(why) = &report.outcome {
                 return Err(why.clone());
             }
@@ -228,7 +232,7 @@ const JUDGE: &str = "simulation.job-0";
 
 fn run(seed: u64, setup: Setup) -> Simulation {
     let model = provider();
-    let report = drive(seed, setup, &model, &[AGENT_OUTPUT]).unwrap();
+    let report = drive(seed, setup, &model, agent_calls()).unwrap();
     let live = model.daemon.inventory();
     assert_clean(&live);
     assert_eq!(live.live_at_lease[JUDGE], 0);
@@ -293,15 +297,26 @@ fn submitting_agent_and_judge_replay_across_short_io() {
 }
 
 #[test]
-fn simulation_requires_submit_mode_and_a_fresh_clock() {
-    let model = provider();
-    let error = drive(7, Setup::SaveOnly, &model, &[AGENT_OUTPUT]).unwrap_err();
-    assert!(
-        error.to_string().contains("output grant in `submit` mode"),
-        "{error}"
+fn save_only_output_reaches_the_judge_without_finalizing() {
+    let save = OutputCall {
+        grant: Name::from_static("draft"),
+        arguments: BTreeMap::new(),
+        payload: AGENT_OUTPUT.into(),
+    };
+    let report = drive(7, Setup::SaveOnly, &provider(), vec![vec![save]]).unwrap();
+    let outcome = report.outcome.unwrap();
+    assert!(!outcome.agents[0].output.as_ref().unwrap().finalized);
+    assert_eq!(
+        outcome.result.unwrap().values(),
+        [(Name::from_static("agent"), json!(AGENT_OUTPUT))]
     );
+}
+
+#[test]
+fn simulation_requires_a_fresh_clock() {
+    let model = provider();
     model.daemon.clock.elapse(Duration::from_nanos(1));
-    let error = drive(7, Setup::Complete, &model, &[AGENT_OUTPUT]).unwrap_err();
+    let error = drive(7, Setup::Complete, &model, agent_calls()).unwrap_err();
     assert!(error.to_string().contains("fresh provider"), "{error}");
     assert!(model.daemon.inventory().reached.is_empty());
 }
@@ -309,7 +324,17 @@ fn simulation_requires_submit_mode_and_a_fresh_clock() {
 #[test]
 fn judge_reads_each_agents_own_output() {
     let model = provider();
-    let report = drive(19, Setup::Complete, &model, &[AGENT_OUTPUT, "", "third"]).unwrap();
+    let report = drive(
+        19,
+        Setup::Complete,
+        &model,
+        vec![
+            submit("submit", AGENT_OUTPUT),
+            submit("answer1", ""),
+            submit("answer2", "third"),
+        ],
+    )
+    .unwrap();
     assert_eq!(report.files[Path::new("jobs/0/got/2/alternate1")], b"");
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),
@@ -332,9 +357,9 @@ fn the_judge_checks_each_stored_payload_before_delivery() {
     fixture(setup, 2, |placed, bodies| {
         let run = |first: &str, second: &str, fault| {
             let model = provider();
-            let bytes = vec![first.as_bytes().to_vec(), second.as_bytes().to_vec()];
+            let calls = vec![submit("submit", first), submit("answer1", second)];
             let report =
-                simulate(placed, bodies, &model, schedule(19, fault), bytes, Submit).unwrap();
+                simulate(placed, bodies, &model, schedule(19, fault), calls, Direct).unwrap();
             assert_clean(&model.daemon.inventory());
             report
         };
@@ -407,7 +432,7 @@ fn failed_setup_tears_down_the_agent_once_before_judging() {
     assert!(report.live.is_empty());
 }
 
-fn cloud_replay(seed: &str) -> serde_json::Value {
+fn replay(seed: &str) -> serde_json::Value {
     let mut command = process::command(env!("CARGO_BIN_EXE_simulator"), Environment::Inherited);
     command.args(["--seed", seed, "--count", "1"]);
     let output = process::run(
@@ -419,9 +444,25 @@ fn cloud_replay(seed: &str) -> serde_json::Value {
 }
 
 #[test]
+fn output_histories_reach_replacement_refusal_and_both_race_orders() {
+    let changes = &replay("27")["outputs"];
+    for event in ["replaced", "refused_replacement", "refused_after_lock"] {
+        assert!(changes[event].as_u64().unwrap() > 0, "{event}");
+    }
+    assert_eq!(replay("43")["outputs"]["raced_without_grace"], 1);
+    let first = &replay("77")["outputs"];
+    assert_eq!(first["raced"], json!([1, 0]));
+    assert_eq!(first["finish_saved"], 1);
+    assert_eq!(replay("141")["outputs"]["raced"], json!([0, 1]));
+    assert_eq!(replay("83")["outputs"]["finish_absent"], 1);
+    assert_eq!(replay("84")["outputs"]["interrupted_replacement"], 1);
+    assert_eq!(replay("301")["outputs"]["interrupted_replacement"], 1);
+}
+
+#[test]
 fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
     for (seed, provider) in [("1849", "Modal"), ("1870", "Ec2")] {
-        let batch = cloud_replay(seed);
+        let batch = replay(seed);
         assert_eq!(
             batch["faults"],
             json!({format!("{provider}(Clean,Immediate)"): 1})
@@ -434,7 +475,7 @@ fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
 #[test]
 fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
     for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
-        let batch = cloud_replay(seed);
+        let batch = replay(seed);
         assert_eq!(batch["widths"], json!({"3": 1}));
         assert_eq!(
             batch["recovered"],
@@ -446,14 +487,14 @@ fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
 #[test]
 fn an_unwritten_id_blocks_deletion_until_reap_recovers_it_by_launch_name() {
     for (provider, repaired, unwritten) in [("Ec2", "37", "966"), ("Modal", "361", "1036")] {
-        let batch = cloud_replay(repaired);
+        let batch = replay(repaired);
         assert_eq!(
             batch["faults"],
             json!({format!("{provider}(Clean,Immediate)"): 1})
         );
         assert_eq!(batch["injected"], json!({"FailAllocationWrite": 1}));
         assert_eq!(batch["judged"], 1);
-        let batch = cloud_replay(unwritten);
+        let batch = replay(unwritten);
         assert_eq!(
             batch["recovered"],
             json!({format!("{provider}(CrashAfterFailedRepair)"): 1})
@@ -466,7 +507,7 @@ fn an_unwritten_id_blocks_deletion_until_reap_recovers_it_by_launch_name() {
 #[test]
 fn reap_installs_a_staged_id_before_deleting_after_two_torn_writes() {
     for (provider, seed) in [("Ec2", "515"), ("Modal", "45")] {
-        let batch = cloud_replay(seed);
+        let batch = replay(seed);
         assert_eq!(
             batch["recovered"],
             json!({format!("{provider}(CrashAfterTornAllocation)"): 1})
@@ -482,7 +523,7 @@ fn reap_installs_a_staged_id_before_deleting_after_two_torn_writes() {
 #[test]
 fn failed_withdrawal_sync_stops_the_run_without_looking_up_an_unsent_launch() {
     for (seed, provider) in [("2205", "Ec2"), ("3625", "Modal")] {
-        let batch = cloud_replay(seed);
+        let batch = replay(seed);
         assert_eq!(
             batch["faults"],
             json!({format!("{provider}(Clean,Immediate)"): 1})
@@ -498,7 +539,7 @@ fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
         ("Ec2", "1785", "820", "10788"),
         ("Modal", "511", "1441", "3384"),
     ] {
-        let batch = cloud_replay(unsent);
+        let batch = replay(unsent);
         assert_eq!(
             batch["faults"],
             json!({format!("{provider}(Clean,Immediate)"): 1})
@@ -506,7 +547,7 @@ fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
         assert_eq!(batch["injected"], json!({"FailSpawn": 1}));
         assert_eq!(batch["judged"], 1);
         for (seed, visibility, judged) in [(hidden, "HiddenList", 1), (pending, "NextSweep", 0)] {
-            let batch = cloud_replay(seed);
+            let batch = replay(seed);
             assert_eq!(
                 batch["faults"],
                 json!({format!("{provider}(LostLaunch,{visibility})"): 1})
@@ -544,7 +585,7 @@ fn replay_in_a_fresh_process() {
 
 fn faulted(model: &Simulated, fault: Fault) -> Result<Simulation, Stopped> {
     model.daemon.fault.set(Some(fault));
-    let report = drive(7, Setup::Complete, model, &[AGENT_OUTPUT]);
+    let report = drive(7, Setup::Complete, model, agent_calls());
     assert_eq!(model.daemon.fault.get(), None, "missed {fault:?}");
     let state = model.daemon.inventory();
     let lost = match fault {

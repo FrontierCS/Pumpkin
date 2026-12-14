@@ -13,8 +13,8 @@ use gateway::{ModelRequest, RefusedOp};
 use placement::Placed;
 use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
-use schema::ir::{Name, OutputMode, Sha256Digest};
-use schema::sandbox::op::OpReply;
+use schema::ir::{Name, Sha256Digest};
+use schema::sandbox::op::{OpReply, Receipt};
 use schema::workflow::Workflow;
 use stdx::reactor::Interest;
 
@@ -37,12 +37,31 @@ mod upstream;
 
 pub use schedule::{ReapCrash, Schedule, SimulationFault};
 
-/// What the first agent does in addition to submitting its payload.
+#[derive(Clone, Debug)]
+pub struct OutputCall {
+    pub grant: Name,
+    pub arguments: BTreeMap<Name, String>,
+    pub payload: Vec<u8>,
+}
+
+impl OutputCall {
+    pub fn submit(grant: Name, payload: Vec<u8>, finalize: bool) -> Self {
+        Self {
+            grant,
+            arguments: BTreeMap::from([(Name::from_static("finalize"), finalize.to_string())]),
+            payload,
+        }
+    }
+}
+
+/// What the first agent does in addition to its output calls.
 pub enum SimulationScript<'a> {
-    Submit,
-    /// Call each named job with that payload and await its result before submitting.
+    Direct,
+    /// Start two output calls together and wait for both replies.
+    Race,
+    /// Call each named job with the first payload and await its result before the output calls.
     Jobs(Vec<Name>),
-    /// Save the payload, request a model response, then finalize on success.
+    /// After the first save, request a model response and continue on success.
     Model {
         routes: crate::ModelRoutes<'a>,
         request: ModelRequest,
@@ -109,7 +128,15 @@ pub enum Observation {
         slot: u64,
         remaining: u64,
     },
-    FinalRead(u64),
+    OutputSent {
+        slot: u64,
+        index: usize,
+    },
+    OutputRead {
+        slot: u64,
+        index: usize,
+        receipt: Option<Receipt>,
+    },
     InspectorRead(u64),
     ModelRead {
         request: u32,
@@ -144,13 +171,13 @@ pub enum Observation {
 }
 
 struct Script {
-    grant: Name,
-    payload: Rc<[u8]>,
+    outputs: Vec<OutputCall>,
     plan: Plan,
 }
 
 enum Plan {
-    Submit,
+    Direct,
+    Race,
     Jobs(Vec<Name>),
     Model(Model),
 }
@@ -201,7 +228,7 @@ pub(super) struct World<'w> {
 impl<'w> World<'w> {
     pub(super) fn new(
         seed: u64,
-        outputs: Vec<Vec<u8>>,
+        outputs: Vec<Vec<OutputCall>>,
         placed: &'w Placed,
         provider: &'w impl Simulated,
         run: RunTag,
@@ -213,7 +240,7 @@ impl<'w> World<'w> {
         }
         let workflow = placed.workflow();
         if outputs.len() != workflow.agents().len() {
-            return Err("supply one scripted output per agent".into());
+            return Err("supply one sequence of output calls per agent".into());
         }
         let storage = Rc::new(Memory {
             clock,
@@ -222,23 +249,15 @@ impl<'w> World<'w> {
         });
         // StartAgents issues all the agent creates in declaration order before any jobs.
         let mut scripts = BTreeMap::new();
-        for (index, (agent, payload)) in workflow.agents().zip(outputs).enumerate() {
-            let role = agent.id.role();
-            let grant = workflow
-                .output_grants(role)
-                .find(|grant| grant.mode == OutputMode::Submit)
-                .ok_or_else(|| {
-                    format!(
-                        "simulated agent `{}` needs an output grant in `submit` mode",
-                        workflow.sandbox(role).name
-                    )
-                })?;
+        for (index, outputs) in outputs.into_iter().enumerate() {
+            if outputs.is_empty() {
+                return Err("each agent needs at least one output call".into());
+            }
             scripts.insert(
                 index as u64,
                 Script {
-                    grant: grant.name.clone(),
-                    payload: payload.into(),
-                    plan: Plan::Submit,
+                    outputs,
+                    plan: Plan::Direct,
                 },
             );
         }
@@ -272,40 +291,53 @@ impl<'w> World<'w> {
         })
     }
 
-    pub(super) fn jobs(&mut self, grants: Vec<Name>) -> Result<(), String> {
-        self.scripts
-            .get_mut(&0)
-            .ok_or("a job script needs an agent")?
-            .plan = Plan::Jobs(grants);
-        Ok(())
-    }
-
-    pub(super) fn models(
+    pub(super) fn script<'a>(
         &mut self,
-        request: ModelRequest,
-        upstream_path: String,
-        upstream_body_sha256: [u8; 32],
-        responses: Vec<Vec<(Duration, Vec<u8>)>>,
-    ) -> Result<(), String> {
+        script: SimulationScript<'a>,
+    ) -> Result<Option<crate::ModelRoutes<'a>>, String> {
         let agent = self
             .scripts
             .get_mut(&0)
-            .ok_or("a model script needs an agent")?;
-        let attempts = u32::try_from(responses.len()).map_err(|_| "too many scripted replies")?;
-        for parts in &responses {
-            if !parts.is_sorted_by_key(|part| part.0) || parts.iter().any(|part| part.1.is_empty())
-            {
-                return Err("supply nonempty model fragments in time order".to_owned());
+            .ok_or("a simulation needs an agent")?;
+        match script {
+            SimulationScript::Direct => {}
+            SimulationScript::Jobs(grants) => agent.plan = Plan::Jobs(grants),
+            SimulationScript::Race => {
+                if agent.outputs.len() != 2 {
+                    return Err("a race needs two output calls".into());
+                }
+                agent.plan = Plan::Race;
+            }
+            SimulationScript::Model {
+                routes,
+                request,
+                upstream_path,
+                upstream_body_sha256,
+                responses,
+            } => {
+                if agent.outputs.len() < 2 {
+                    return Err("a model script needs calls before and after the response".into());
+                }
+                let attempts =
+                    u32::try_from(responses.len()).map_err(|_| "too many scripted replies")?;
+                for parts in &responses {
+                    if !parts.is_sorted_by_key(|part| part.0)
+                        || parts.iter().any(|part| part.1.is_empty())
+                    {
+                        return Err("supply nonempty model fragments in time order".to_owned());
+                    }
+                }
+                agent.plan = Plan::Model(Model {
+                    request,
+                    upstream_path,
+                    upstream_body_sha256,
+                    attempts,
+                });
+                self.responses = responses.into();
+                return Ok(Some(routes));
             }
         }
-        agent.plan = Plan::Model(Model {
-            request,
-            upstream_path,
-            upstream_body_sha256,
-            attempts,
-        });
-        self.responses = responses.into();
-        Ok(())
+        Ok(None)
     }
 
     pub(super) fn start(

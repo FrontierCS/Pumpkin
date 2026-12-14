@@ -32,7 +32,7 @@ pub(super) fn runner(roles: &mut Vec<Value>) {
 #[test]
 fn the_judge_copies_its_output_through_a_runner() {
     let model = provider();
-    let report = drive(7, Setup::Transfer, &model, &[AGENT_OUTPUT]).unwrap();
+    let report = drive(7, Setup::Transfer, &model, super::agent_calls()).unwrap();
     assert_clean(&model.daemon.inventory());
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),

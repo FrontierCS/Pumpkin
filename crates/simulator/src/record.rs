@@ -103,15 +103,12 @@ pub(super) fn log(report: &Simulation, fault: Option<Fault>) -> &[u8] {
 
 // A zero-grace freeze can kill the caller between sandboxd receiving a
 // durable acknowledgement and the caller reading its local socket.
-pub(super) fn final_replies(report: &Simulation, work: super::Workload) -> usize {
+pub(super) fn final_replies(
+    report: &Simulation,
+    work: super::Workload,
+    finalized: Vec<u64>,
+) -> usize {
     let agents = &report.outcome.as_ref().unwrap().agents;
-    let finalized = agents.iter().enumerate().filter_map(|(index, agent)| {
-        agent
-            .output
-            .as_ref()
-            .filter(|s| s.finalized)
-            .map(|_| index as u64)
-    });
     let pending = unread(report, work, finalized);
     for &slot in &pending {
         assert_eq!(
@@ -179,7 +176,11 @@ fn unread(
                 assert!(!closed.contains(&slot));
                 assert!(sent.insert(slot) && pending.insert(slot));
             }
-            Observation::FinalRead(slot) => {
+            Observation::OutputRead {
+                slot,
+                receipt: Some(Receipt::Accepted),
+                ..
+            } => {
                 assert!(!closed.contains(&slot) && pending.remove(&slot));
             }
             Observation::Close(slot) => {
