@@ -44,7 +44,14 @@ enum Attempt {
 enum Scenario {
     Hidden,
     Visible,
+    Relisted,
     FailWithdrawal,
+}
+
+impl Scenario {
+    fn visible(self) -> bool {
+        matches!(self, Self::Visible | Self::Relisted)
+    }
 }
 
 const RUN: &str = "20261213-120000-00000001";
@@ -117,7 +124,7 @@ impl Provider for Cloud {
     }
 
     fn meeting(&self) -> Meeting<'_> {
-        if self.scenario == Scenario::Visible {
+        if self.scenario.visible() {
             Meeting::Listen {
                 service: self,
                 companions: self,
@@ -248,14 +255,26 @@ impl<T> Job<T> for Done<T> {
 impl Operations for Cloud {
     fn locate(&self, _: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
         assert_eq!(name, &Name::from_static("agent-2"));
-        let result = (self.scenario == Scenario::Visible)
+        let result = self
+            .scenario
+            .visible()
             .then(|| format!("id-{name}").into())
             .ok_or("still hidden".into());
         Box::new(Done(Some(result)))
     }
 
     fn list(&self, _: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
-        Box::new(Done(Some(Ok(vec![]))))
+        let mut listed = Vec::new();
+        if self.scenario == Scenario::Relisted && self.judge.get() {
+            for id in ["id-agent-0", "id-agent-1"] {
+                assert!(self.deleted.borrow_mut().remove(id));
+                listed.push(Listed {
+                    id: id.to_owned().into(),
+                    ended: true,
+                });
+            }
+        }
+        Box::new(Done(Some(Ok(listed))))
     }
 
     fn console(&self, _: &RunTag, _: &SandboxId) -> Pending<'_, Result<Console, String>> {
@@ -263,10 +282,17 @@ impl Operations for Cloud {
     }
 
     fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
+        let mut failed = Vec::new();
         for id in ids {
             assert!(self.deleted.borrow_mut().insert(id.as_str().to_owned()));
+            if self.scenario == Scenario::Relisted
+                && self.judge.get()
+                && id.as_str() == "id-agent-1"
+            {
+                failed.push((id.clone(), "repeat deletion failed".to_owned()));
+            }
         }
-        Box::new(Done(Some(Ok(()))))
+        Box::new(Done(Some(Undeleted::of(failed))))
     }
 }
 
@@ -358,16 +384,29 @@ fn exercise(scenario: Scenario) {
             job: None,
         },
     );
-    assert_eq!(
-        cloud.judge.get(),
-        scenario == Scenario::Visible,
-        "{result:?}"
-    );
+    assert_eq!(cloud.judge.get(), scenario.visible(), "{result:?}");
     match scenario {
         Scenario::Visible => assert_eq!(
             result.unwrap().result,
             Err(decision::Failure::Error("stop at judge startup".into()))
         ),
+        Scenario::Relisted => {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("repeat deletion failed"), "{error}");
+            let log = fs::read_to_string(cloud.record.join("log.jsonl")).unwrap();
+            let event = json!({
+                "kind":"sandbox_deleted", "provider":"cloud",
+                "sandbox":"agent-0", "id":"id-agent-0"
+            });
+            assert_eq!(
+                log.lines()
+                    .filter(|line| {
+                        serde_json::from_str::<Value>(line).unwrap()["event"] == event
+                    })
+                    .count(),
+                2
+            );
+        }
         Scenario::FailWithdrawal => {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("failed to sync the withdrawal"), "{error}");
@@ -385,7 +424,7 @@ fn check_records(mut cloud: Cloud) {
     assert_eq!(cloud.completed.borrow().len(), 5);
     assert!(!cloud.record.join("dispatched").exists());
     let mut deleted = expected();
-    if cloud.scenario != Scenario::Visible {
+    if !cloud.scenario.visible() {
         deleted.remove("id-agent-2");
     }
     assert_eq!(*cloud.deleted.borrow(), deleted);
@@ -394,7 +433,9 @@ fn check_records(mut cloud: Cloud) {
     assert_eq!(slots.len(), 3);
     for (index, role) in ["first", "second", "lost"].into_iter().enumerate() {
         let id = format!("id-agent-{index}");
-        let expected = if deleted.contains(&id) {
+        let expected = if cloud.scenario == Scenario::Relisted && index == 1 {
+            json!({"state":"created","provider":"cloud","id":id,"delete":{"state":"failed"}})
+        } else if deleted.contains(&id) {
             json!({"state":"created","provider":"cloud","id":id,"delete":{"state":"deleted"}})
         } else {
             intent(&Name::from_static("agent-2"))
@@ -404,7 +445,7 @@ fn check_records(mut cloud: Cloud) {
             expected
         );
     }
-    if cloud.scenario != Scenario::Visible {
+    if !cloud.scenario.visible() {
         let record = Record::open(&cloud.record).unwrap();
         cloud.scenario = Scenario::Visible;
         let service = provider::command::reaper(cloud);
@@ -435,4 +476,9 @@ fn a_resolved_listening_launch_permits_one_judge_after_deletion() {
 #[test]
 fn a_failed_withdrawal_sync_does_not_trigger_lookup_of_an_unsent_launch() {
     exercise(Scenario::FailWithdrawal);
+}
+
+#[test]
+fn a_stale_listing_keeps_the_sandbox_name_and_updates_the_receipt() {
+    exercise(Scenario::Relisted);
 }

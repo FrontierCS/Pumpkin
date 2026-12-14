@@ -16,7 +16,19 @@ use crate::record::claim::{Claim, Journal, Launch as Intent, Ownership, Storage}
 #[derive(Default)]
 pub(crate) struct Inventory {
     issued: BTreeMap<Name, (Which, Intent)>,
-    assigned: Vec<(Which, Claim)>,
+    assigned: Vec<Assignment>,
+}
+
+// A later list can return a deleted ID. Its next receipt still belongs to the same slot.
+struct Assignment {
+    which: Which,
+    claim: Claim,
+    state: State,
+}
+
+enum State {
+    Outstanding,
+    Deleted,
 }
 
 impl Inventory {
@@ -59,10 +71,27 @@ impl Inventory {
         })
     }
 
+    fn assign(&mut self, which: Which, claim: Claim) {
+        self.assigned.push(Assignment {
+            which,
+            claim,
+            state: State::Outstanding,
+        });
+    }
+
+    fn assignment(&mut self, provider: &Name, id: &SandboxId) -> Option<&mut Assignment> {
+        self.assigned
+            .iter_mut()
+            .find(|entry| entry.claim.provider == *provider && entry.claim.id == *id)
+    }
+
     pub(crate) fn outstanding(&self) -> impl Iterator<Item = Ownership> {
         self.assigned
             .iter()
-            .map(|(_, claim)| Ownership::Assigned(claim.clone()))
+            .filter_map(|entry| match entry.state {
+                State::Outstanding => Some(Ownership::Assigned(entry.claim.clone())),
+                State::Deleted => None,
+            })
             .chain(
                 self.issued
                     .values()
@@ -108,7 +137,7 @@ impl<S: Storage> LiveReceipts<'_, S> {
             } else {
                 claim
             };
-            self.inventory.assigned.push((which, claim));
+            self.inventory.assign(which, claim);
         }
         result
     }
@@ -133,23 +162,19 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         self.journal.persist(claim)?;
         let known = Claim::known(&claim.provider, &claim.id);
         let inventory = &mut *self.inventory;
-        if let Some((_, (which, _))) = inventory
+        let located = inventory
             .issued
             .extract_if(.., |_, (_, launch)| {
                 Some(launch.slot.as_str()) == claim.pending_slot()
             })
-            .next()
-        {
-            inventory.assigned.push((which, known));
+            .next();
+        if let Some((_, (which, _))) = located {
+            inventory.assign(which, known);
         } else {
-            let Some((_, pending)) = inventory
-                .assigned
-                .iter_mut()
-                .find(|(_, pending)| pending.provider == claim.provider && pending.id == claim.id)
-            else {
-                return Err("missing claim for a persisted sandbox".into());
-            };
-            *pending = known;
+            let pending = inventory
+                .assignment(&claim.provider, &claim.id)
+                .ok_or("missing claim for a persisted sandbox")?;
+            pending.claim = known;
         }
         Ok(())
     }
@@ -161,11 +186,8 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         deleted: &Result<(), Undeleted>,
     ) -> Result<(), String> {
         let mut result = Ok(());
-        let assigned = &mut self.inventory.assigned;
         for id in ids {
-            let index = assigned
-                .iter()
-                .position(|(_, claim)| claim.provider == *name && &claim.id == id);
+            let assignment = self.inventory.assignment(name, id);
             let removed = deleted
                 .as_ref()
                 .err()
@@ -173,16 +195,18 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
                 .is_none();
             if removed {
                 self.logged.push(log::Entry::Deleted(Deleted {
-                    sandbox: index.map(|i| assigned[i].0.name()),
+                    sandbox: assignment.as_ref().map(|entry| entry.which.name()),
                     provider: name.clone(),
                     id: id.clone(),
                 }));
             }
-            if let Some(i) = index {
-                let slot = assigned[i].0.record_dir(self.placed.workflow());
-                if removed {
-                    assigned.remove(i);
-                }
+            if let Some(entry) = assignment {
+                let slot = entry.which.record_dir(self.placed.workflow());
+                entry.state = if removed {
+                    State::Deleted
+                } else {
+                    State::Outstanding
+                };
                 result =
                     crate::failed_also(result, self.journal.known(&slot, name, id, Some(removed)));
             }
