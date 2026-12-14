@@ -461,6 +461,7 @@ pub(super) fn lifecycle(
     assert!(judging);
     let mut events = report.events.iter().rev();
     if !pending && fault != Some(Fault::CrashAfterVerdict) {
+        assert_eq!(outstanding(report), BTreeSet::new());
         assert!(
             matches!(events.next(), Some((_, Event::CallTornDown { .. }, actions)) if actions.is_empty())
         );
