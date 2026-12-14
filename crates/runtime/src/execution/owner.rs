@@ -251,6 +251,12 @@ impl<'w, D: Destination> Owner<'w, D> {
             self.routing.failures.lock(agent);
         }
         let receipt = match event {
+            Event::WorkStarted => {
+                // An older append can delay this event past the work deadline.
+                // Only arm starts once the core has installed that deadline.
+                self.launch_agents(io, at)?;
+                None
+            }
             Event::CallReturned { job, .. } | Event::CallFailed { job, .. } => self
                 .core
                 .completed_job_holder(job)

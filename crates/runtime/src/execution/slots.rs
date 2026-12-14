@@ -340,17 +340,19 @@ impl<D: Destination> Owner<'_, D> {
         }
     }
 
-    pub(super) fn release(&mut self, io: &mut dyn Io) -> Result<(), String> {
+    pub(super) fn release(&mut self, io: &dyn Io) -> Result<(), String> {
         self.waiting = self
             .waiting
             .checked_sub(1)
             .ok_or("duplicate sandbox setup")?;
-        if self.waiting != 0 {
-            return Ok(());
+        if self.waiting == 0 {
+            self.events
+                .push_back((io.now(), Incoming::Decision(Event::WorkStarted)));
         }
-        let at = io.now();
-        self.events
-            .push_back((at, Incoming::Decision(Event::WorkStarted)));
+        Ok(())
+    }
+
+    pub(super) fn launch_agents(&mut self, io: &mut dyn Io, at: Duration) -> Result<(), String> {
         let mut failed = Vec::new();
         for (&agent, &id) in &self.agents {
             let Some(slot) = self.slots.get_mut(&id) else {
