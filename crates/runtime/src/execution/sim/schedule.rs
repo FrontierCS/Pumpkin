@@ -25,6 +25,12 @@ pub enum SimulationFault {
     IncompatibleHello,
     /// Deliver Start's confirmation only after receiving the first op reply.
     DelayedLaunch,
+    /// Block a Start frame before its first or last byte.
+    PauseStart {
+        slot: u64,
+        partial: bool,
+        until: Duration,
+    },
     TruncateOutput,
     StallOutput,
     /// Exchange two stored outputs before the first load, keeping their references.

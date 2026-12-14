@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use decision::{Action, Event, WorkEnd};
-use runtime::{Observation, Simulation, SimulationFault as Fault};
+use runtime::{Observation, Simulation, SimulationFault as Fault, SimulationScript};
 use schema::ir::Name;
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::sandbox::{self, FromSandbox, HelloReply};
@@ -626,6 +626,111 @@ fn a_finalized_output_before_launch_confirmation_still_gets_a_receipt() {
     };
     assert_eq!(out.as_str(), "/pumpkin/out");
     assert_eq!(log.as_str(), "/pumpkin/log");
+}
+
+fn paused_starts(
+    slot: u64,
+    resume_seconds: u64,
+    deadline: u64,
+    args: &[&str],
+    script: impl Fn() -> SimulationScript<'static>,
+) -> [Simulation; 2] {
+    use super::task;
+    let work = task::Workload {
+        profile: task::Profile::FrontierCs,
+        agents: 1,
+        missing_workspace: false,
+        limit: 1024,
+        deadline,
+        grace: 0,
+    };
+    let args = lang::Args::parse(args.iter().copied()).unwrap();
+    let task = work.prepare(7, &args, task::Offer::local());
+    let bodies = runtime::task::Bodies::new(&task.sources, &args).unwrap();
+    // First block the entire frame until after expiry. Replay with the socket
+    // ready for the last byte at the exact deadline the owner observed.
+    let mut until = Duration::from_secs(resume_seconds);
+    [false, true].map(|partial| {
+        let fault = Fault::PauseStart {
+            slot,
+            partial,
+            until,
+        };
+        let model = provider();
+        let report = runtime::simulate(
+            &task.placed,
+            &bodies,
+            &model,
+            super::schedule(2, Some(fault)),
+            vec![super::submit("final", AGENT_OUTPUT)],
+            script(),
+        )
+        .unwrap();
+        assert_clean(&model.daemon.inventory());
+        let paused = report
+            .trace
+            .iter()
+            .position(|(_, event)| *event == Observation::Injected(fault))
+            .unwrap();
+        let expired = report
+            .events
+            .iter()
+            .find(|(_, event, _)| matches!(event, Event::Tick | Event::CallTimedOut { .. }))
+            .unwrap()
+            .0;
+        until = expired;
+        let written = report.trace[paused..]
+            .iter()
+            .filter_map(|(at, event)| match event {
+                Observation::Write(id, bytes) if *id == slot => Some((*at, bytes.len())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            written.len(),
+            usize::from(partial),
+            "{written:?} expiry {expired:?}"
+        );
+        assert!(written.iter().all(|(at, _)| *at < expired));
+        report
+    })
+}
+
+#[test]
+fn a_shared_command_cannot_start_after_its_job_times_out() {
+    let post = || SimulationScript::Jobs(vec![Name::from_static("post")]);
+    for report in paused_starts(1, 11, 300, &["shared=true"], post) {
+        assert!(report.outcome.unwrap().result.is_ok());
+        assert!(report.events.iter().any(|(_, event, _)| matches!(
+            event,
+            Event::CallTimedOut {
+                job: decision::JobId(0)
+            }
+        )));
+    }
+}
+
+#[test]
+fn an_agent_cannot_start_after_the_work_deadline() {
+    for report in paused_starts(0, 2, 1, &[], || SimulationScript::Direct) {
+        let outcome = report.outcome.unwrap();
+        assert_eq!(outcome.agents[0].work_end, WorkEnd::Deadline);
+        assert!(outcome.result.is_ok());
+    }
+}
+
+#[test]
+fn a_runner_command_cannot_start_after_its_lease_expires() {
+    let args = ["leased=true", "timed=true"];
+    for report in paused_starts(2, 61, 300, &args, || SimulationScript::Direct) {
+        assert!(report.outcome.unwrap().result.is_err());
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|(_, event, _)| matches!(event, Event::LeaseEnded { .. }))
+        );
+    }
 }
 
 fn run_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {

@@ -30,6 +30,10 @@ pub(super) struct Session {
 
 enum Frame {
     Message(Vec<u8>),
+    Start {
+        bytes: Vec<u8>,
+        held: bool,
+    },
     OpReply(Vec<u8>),
     JobEnded(Vec<u8>),
     Model {
@@ -50,6 +54,7 @@ impl Frame {
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Message(bytes)
+            | Self::Start { bytes, .. }
             | Self::OpReply(bytes)
             | Self::JobEnded(bytes)
             | Self::Model { bytes, .. } => bytes,
@@ -108,10 +113,13 @@ impl Session {
 
     pub(super) fn output(&self) -> &[u8] {
         match self.frames.front() {
-            Some(Frame::Model {
-                part: Model::Pending,
-                ..
-            })
+            Some(
+                Frame::Model {
+                    part: Model::Pending,
+                    ..
+                }
+                | Frame::Start { held: true, .. },
+            )
             | None => &[],
             Some(frame) => &frame.bytes()[self.offset..],
         }
@@ -119,6 +127,23 @@ impl Session {
 
     pub(super) fn pending(&self) -> bool {
         self.channel.pending()
+    }
+
+    // Completing even a partial frame would launch the command after cancellation.
+    pub(super) fn unsent_start(&self) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| matches!(frame, Frame::Start { .. }))
+    }
+
+    pub(super) fn writing_start(&self) -> bool {
+        matches!(self.frames.front(), Some(Frame::Start { held: false, .. }))
+    }
+
+    pub(super) fn hold_start(&mut self, hold: bool) {
+        if let Some(Frame::Start { held, .. }) = self.frames.front_mut() {
+            *held = hold;
+        }
     }
 
     pub(super) fn flushed(&self) -> bool {
@@ -154,7 +179,7 @@ impl Session {
             return Ok(None);
         }
         let resume = match frame {
-            Frame::Message(_) | Frame::JobEnded(_) => None,
+            Frame::Message(_) | Frame::Start { .. } | Frame::JobEnded(_) => None,
             Frame::OpReply(_) => {
                 self.channel.reply_sent();
                 None
@@ -268,10 +293,16 @@ impl Session {
                 });
                 frame
             }
-            Command::Start(launch) => self
-                .channel
-                .start(launch, self.limit)
-                .context("starting the command failed")?,
+            Command::Start(launch) => {
+                let frame = self
+                    .channel
+                    .start(launch, self.limit)
+                    .context("starting the command failed")?;
+                return self.queue(Frame::Start {
+                    bytes: frame,
+                    held: false,
+                });
+            }
             Command::Kill => self.channel.kill().context("stopping the command failed")?,
             Command::Freeze => self
                 .channel
@@ -327,7 +358,7 @@ impl Session {
                 .iter()
                 .filter(|queued| match queued {
                     Frame::Model { .. } => model,
-                    Frame::Message(_) | Frame::OpReply(_) => !model,
+                    Frame::Message(_) | Frame::Start { .. } | Frame::OpReply(_) => !model,
                     Frame::JobEnded(_) => false,
                 })
                 .count()

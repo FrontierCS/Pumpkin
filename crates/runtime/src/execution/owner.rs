@@ -20,6 +20,23 @@ struct Effects {
     receipt: Option<Receipt>,
 }
 
+impl Effects {
+    fn stops(&self, slot: &Slot<'_, impl Destination>) -> bool {
+        self.actions.iter().any(|action| match action {
+            Action::TearDownAgent { agent } => {
+                matches!(slot.which, Which::Agent(id) if id == *agent)
+            }
+            Action::StopCall { job } => {
+                matches!(&slot.stage, Stage::Running(call) if call.job == *job)
+            }
+            Action::CloseLease { lease } => {
+                matches!(slot.which, Which::Lease(id, ..) if id == *lease)
+            }
+            _ => false,
+        })
+    }
+}
+
 enum Receipt {
     Lease(scoped::Receipt),
     Job(AgentId, JobId),
@@ -47,6 +64,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         let mut ends = Vec::new();
         let mut batch = Vec::new();
         let mut due = Vec::new();
+        let mut held_starts = Vec::new();
         loop {
             let now = io.now();
             if now < self.hard_end {
@@ -57,6 +75,14 @@ impl<'w, D: Destination> Owner<'w, D> {
             if !appending {
                 if let Some(effects) = pending.take() {
                     self.deliver(io, log, effects)?;
+                    for id in held_starts.drain(..) {
+                        if let Some(slot) = self.slots.get_mut(&id)
+                            && !matches!(slot.stage, Stage::Deleting | Stage::AwaitingPublication)
+                        {
+                            slot.session.hold_start(false);
+                            slot.interest(io, id)?;
+                        }
+                    }
                 }
                 if self.drained() {
                     return Ok(());
@@ -93,7 +119,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                             self.answer(io, caller, |session| session.refuse(op).map(|()| None))?;
                         }
                     }
-                    other => self.ready(io, other)?,
+                    other => self.ready(io, other, pending.as_ref(), &mut held_starts)?,
                 }
             }
         }
@@ -639,7 +665,13 @@ impl<'w, D: Destination> Owner<'w, D> {
         Ok(())
     }
 
-    fn ready(&mut self, io: &mut dyn Io, event: Ready) -> Result<(), String> {
+    fn ready(
+        &mut self,
+        io: &mut dyn Io,
+        event: Ready,
+        pending: Option<&Effects>,
+        held_starts: &mut Vec<u64>,
+    ) -> Result<(), String> {
         let observed = io.now();
         if observed < self.hard_end {
             self.expire(io, observed)?;
@@ -680,7 +712,19 @@ impl<'w, D: Destination> Owner<'w, D> {
                 let slot = self.slots.remove(&id).ok_or("unknown deletion")?;
                 self.torn_down(io, slot.which)?;
             }
-            Ready::Socket(id) => self.socket(io, id)?,
+            Ready::Socket(id) => {
+                // A tick takes precedence at a tie. After the tick advances, its
+                // stop actions may still be waiting for the journal.
+                if let Some(slot) = self.slots.get_mut(&id)
+                    && slot.session.writing_start()
+                    && (io.now() >= self.tick_due
+                        || pending.is_some_and(|effects| effects.stops(slot)))
+                {
+                    slot.session.hold_start(true);
+                    held_starts.push(id);
+                }
+                self.socket(io, id)?;
+            }
             Ready::Upstream(id, result) => self
                 .routing
                 .ready(id, result.err().map(|error| error.kind())),

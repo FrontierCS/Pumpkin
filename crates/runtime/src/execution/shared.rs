@@ -243,29 +243,12 @@ impl<D: Destination> Owner<'_, D> {
     fn interrupt_slot(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
         let slot = &self.slots[&id];
         if let Which::Lease(lease, ..) = slot.which {
-            if slot.writes
-                && matches!(
-                    slot.stage,
-                    Stage::Lease(super::leases::Runner::Starting(..))
-                )
-            {
-                self.delete(io, id)?;
-            }
             if self.leases[&lease].open() {
                 self.close_lease(io, lease)?;
             }
             return Ok(());
         }
-        self.finish_shared(io, id, End::Cut(Cut::Stopped))?;
-        let slot = &self.slots[&id];
-        // Completing a partial Start frame would launch a command after the signal.
-        if slot.writes
-            && let Stage::Releasing(release) = &slot.stage
-            && matches!(release.wait, Wait::Client(Outstanding::Starting { .. }))
-        {
-            self.delete(io, id)?;
-        }
-        Ok(())
+        self.finish_shared(io, id, End::Cut(Cut::Stopped))
     }
 }
 
@@ -322,6 +305,13 @@ impl<'w, D: Destination> Owner<'w, D> {
         end: End,
     ) -> Result<(), String> {
         let slot = self.slots.get_mut(&id).ok_or("unknown shared sandbox")?;
+        if slot.session.unsent_start() {
+            return self.disconnected(
+                io,
+                id,
+                "the shared call stopped while sending its command".into(),
+            );
+        }
         let previous = mem::replace(&mut slot.stage, Stage::Idle(Stdin::Unused));
         let Stage::Running(mut call) = previous else {
             slot.stage = previous;

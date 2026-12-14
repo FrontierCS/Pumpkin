@@ -482,7 +482,9 @@ impl<D: Destination> Owner<'_, D> {
                 // Until admission only the main slot exists.
                 break;
             };
-            if let Stage::Lease(runner) = &slot.stage
+            if slot.session.unsent_start() {
+                self.delete(io, id)?;
+            } else if let Stage::Lease(runner) = &slot.stage
                 && runner.pending()
             {
                 slot.by = collect;

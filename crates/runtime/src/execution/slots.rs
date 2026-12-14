@@ -524,6 +524,9 @@ impl<D: Destination> Owner<'_, D> {
         // An op can beat the Start confirmation. Its receipt still has to
         // reach the agent, and Freeze cannot use the stream until Start ends.
         if let Stage::Launching { retiring, .. } = &mut slot.stage {
+            if slot.session.unsent_start() {
+                return self.delete(io, id);
+            }
             *retiring = true;
             slot.by = slot.by.min(self.teardown);
             return Ok(());

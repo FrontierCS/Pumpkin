@@ -232,12 +232,33 @@ impl Sandbox {
         self.guest.gateway.read(buf)
     }
 
-    pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    pub(super) fn write(&mut self, bytes: &[u8], count: usize) -> io::Result<usize> {
         let guest = &mut self.guest;
         if matches!(self.input, Input::Closed) {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let count = guest.gateway.window(guest.now())?.min(bytes.len());
+        let window = guest.gateway.window(guest.now())?;
+        let mut count = window.min(count);
+        if let Some(
+            fault @ SimulationFault::PauseStart {
+                slot,
+                partial,
+                until,
+            },
+        ) = guest.memory.fault.get()
+            && slot == guest.id
+            && matches!(
+                frame::read(&mut &bytes[..]),
+                Ok(Some((schema::sandbox::ToSandbox::Start { .. }, _)))
+            )
+            && guest.memory.inject(fault)
+        {
+            guest.gateway.pause(until);
+            if !partial {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            count = window.min(bytes.len() - 1);
+        }
         let mut bytes = &bytes[..count];
         guest
             .memory

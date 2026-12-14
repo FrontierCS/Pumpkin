@@ -794,14 +794,13 @@ impl Io for World<'_> {
 
     fn write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize> {
         let count = self.fragment(bytes.len());
-        let bytes = &bytes[..count];
         if count == 0 {
             self.storage
                 .observe(Observation::Blocked(id, Interest::Write));
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let peer = self.peers.get_mut(&id).ok_or(io::ErrorKind::NotConnected)?;
-        peer.write(bytes)
+        peer.write(bytes, count)
     }
 
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {

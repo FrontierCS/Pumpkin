@@ -189,6 +189,10 @@ impl Gateway {
         self.start = Start::Pending(stream);
     }
 
+    pub(super) fn pause(&mut self, until: Duration) {
+        self.delivery = Delivery::Paused(until);
+    }
+
     pub(super) fn acknowledge(&mut self) {
         if let Start::Held(bytes) = std::mem::replace(&mut self.start, Start::Normal) {
             self.output.extend(bytes);
@@ -232,8 +236,7 @@ impl Guest {
                         self.memory.fault.get()
                         && self.memory.inject(fault)
                     {
-                        gateway.delivery =
-                            Delivery::Paused(self.memory.clock.now().saturating_add(delay));
+                        gateway.pause(self.memory.clock.now().saturating_add(delay));
                     }
                 }
                 ToSandbox::ModelData { request } => {
