@@ -145,9 +145,15 @@ impl Streams {
             client: client.clone(),
             name: host.to_owned(),
         });
-        let resolver = self.dns.system()?;
-        let lookup =
-            resolver.start(host, port, now, by.min(now.saturating_add(RESOLVE_TIMEOUT)))?;
+        let lookup = match host.parse() {
+            Ok(ip) => Lookup::Ready(vec![SocketAddr::new(ip, port)]),
+            Err(_) => self.dns.system()?.start(
+                host,
+                port,
+                now,
+                by.min(now.saturating_add(RESOLVE_TIMEOUT)),
+            )?,
+        };
         let peer = match lookup {
             Lookup::Ready(addresses) => connect(addresses, server, now, by, self.connect_timeout)?,
             Lookup::Pending(query) => Peer::Resolving {

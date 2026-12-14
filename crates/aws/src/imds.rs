@@ -1,10 +1,14 @@
 //! EC2 instance metadata over `IMDSv2`.
 
+use std::fmt::Display;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use stdx::Deadline;
-use ureq::http::{HeaderValue, StatusCode};
+use http_client::http::request::Builder;
+use http_client::http::{HeaderValue, Request, Uri};
+use http_client::live;
+use stdx::{Context as _, Deadline};
+use tls::Client;
 
 const BASE: &str = "http://169.254.169.254/latest";
 const TOKEN_TTL_HEADER: &str = "X-aws-ec2-metadata-token-ttl-seconds";
@@ -78,96 +82,54 @@ impl Imds {
 
     fn fetch(&self, item: Item) -> Result<Ipv4Addr, String> {
         let by = Deadline::after(IMDS_TIMEOUT);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            // Never route a link-local metadata request through a proxy from the environment.
-            .proxy(None)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
-        let token = token(&agent, &self.base, by)?;
-        let address = read(&agent, &self.base, token, item, by)?;
+        let tls = Client::web_pki();
+        let token = Request::put(format!("{}/api/token", self.base))
+            .header(TOKEN_TTL_HEADER, TOKEN_TTL_SECONDS);
+        let raw = read(token, &tls, by)?;
+        let token = Token::parse(&raw)?;
+        let request = Request::get(format!("{}/meta-data/{}", self.base, item.path()))
+            .header(TOKEN_HEADER, token.0);
+        let body = read(request, &tls, by)?;
+        let address = body.trim();
         address.parse().map_err(|_| {
+            let shown = address.replace(raw.trim(), "[redacted]");
             format!(
                 "the instance metadata's `{}` is `{}`, which is no IPv4 address: expected the \
                  instance's address, as EC2 assigns it",
                 item.path(),
-                address.escape_debug()
+                shown.escape_debug()
             )
         })
     }
 }
 
-fn token(agent: &ureq::Agent, base: &str, by: Deadline) -> Result<Token, String> {
-    let url = format!("{base}/api/token");
-    let left = by.remaining().ok_or_else(|| timed_out(&url))?;
-    let mut response = agent
-        .put(&url)
-        .header(TOKEN_TTL_HEADER, TOKEN_TTL_SECONDS)
-        .config()
-        .timeout_global(Some(left))
-        .build()
-        .send("")
-        .map_err(|error| failed(&url, &error))?;
+fn read(request: Builder, tls: &Client, by: Deadline) -> Result<String, String> {
+    let request = request
+        .body(Vec::new())
+        .context("building the IMDSv2 request")?;
+    let url = request.uri().clone();
+    let left = by.remaining().ok_or_else(|| failed(&url, "timed out"))?;
+    let response = live::send(request, tls, left, left).map_err(|error| failed(&url, error))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(refused(&url, status));
+        return Err(failed(&url, format_args!("status {status}")));
     }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY_BYTES)
-        .read_to_string()
-        .map_err(|error| failed(&url, &error))?;
-    Token::parse(&body)
+    let mut bytes = Vec::new();
+    let size = response
+        .into_body()
+        .copy_to(&mut bytes, MAX_BODY_BYTES + 1)
+        .map_err(|error| failed(&url, error))?;
+    if size > MAX_BODY_BYTES {
+        return Err(failed(
+            &url,
+            format_args!("response exceeds {MAX_BODY_BYTES} bytes"),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| failed(&url, "expected a UTF-8 response"))
 }
 
-fn read(
-    agent: &ureq::Agent,
-    base: &str,
-    token: Token,
-    item: Item,
-    by: Deadline,
-) -> Result<String, String> {
-    let url = format!("{base}/meta-data/{}", item.path());
-    let left = by.remaining().ok_or_else(|| timed_out(&url))?;
-    let mut response = agent
-        .get(&url)
-        .header(TOKEN_HEADER, token.0)
-        .config()
-        .timeout_global(Some(left))
-        .build()
-        .call()
-        .map_err(|error| failed(&url, &error))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(refused(&url, status));
-    }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY_BYTES)
-        .read_to_string()
-        .map_err(|error| failed(&url, &error))?;
-    Ok(body.trim().to_owned())
-}
-
-fn failed(url: &str, error: &ureq::Error) -> String {
+fn failed(url: &Uri, error: impl Display) -> String {
     format!(
         "{url}: {error}: expected the instance metadata service to answer, as on an EC2 instance"
-    )
-}
-
-fn refused(url: &str, status: StatusCode) -> String {
-    format!(
-        "{url}: status {status}: expected the instance metadata service to answer, as on an EC2 \
-         instance"
-    )
-}
-
-fn timed_out(url: &str) -> String {
-    format!(
-        "{url}: timed out after {IMDS_TIMEOUT:?}: expected the instance metadata service to \
-         answer, as on an EC2 instance"
     )
 }

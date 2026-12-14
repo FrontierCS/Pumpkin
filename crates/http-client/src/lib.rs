@@ -82,11 +82,12 @@ fn authority(uri: &http::Uri) -> bool {
 }
 
 impl Exchange {
-    /// Encodes a POST or a bodyless GET to an absolute URL. The exchange owns request framing.
+    /// Frames a POST or a bodyless GET or PUT to an absolute URL.
     pub fn new(request: Request<Vec<u8>>) -> io::Result<Self> {
         let (mut parts, body) = request.into_parts();
         let length = match parts.method {
             Method::POST => Some(body.len()),
+            Method::PUT if body.is_empty() => Some(0),
             Method::GET if body.is_empty() => None,
             _ => return Err(ErrorKind::InvalidInput.into()),
         };

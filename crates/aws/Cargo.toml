@@ -10,10 +10,11 @@ test = false
 doctest = false
 
 [dependencies]
+http-client = { path = "../http-client", features = ["live"] }
 stdx = { path = "../stdx" }
+tls = { path = "../tls" }
 serde.workspace = true
 serde_json.workspace = true
-ureq.workspace = true
 
 [lints]
 workspace = true

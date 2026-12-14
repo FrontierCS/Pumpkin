@@ -97,6 +97,23 @@ fn get_has_no_body_framing() {
 }
 
 #[test]
+fn an_empty_put_has_a_zero_content_length() {
+    let request = Request::put(URL)
+        .header("content-length", "7")
+        .header("transfer-encoding", "chunked")
+        .body(Vec::new())
+        .unwrap();
+    let wire = encoded(request);
+    let (used, head) = try_parse_request::<128>(&wire).unwrap().unwrap();
+    assert!(wire.starts_with(b"PUT /v1/responses?stream=true HTTP/1.1\r\n"));
+    assert_eq!(used, wire.len());
+    assert_eq!(head.headers()["content-length"], "0");
+    assert!(!head.headers().contains_key("transfer-encoding"));
+    let request = Request::put(URL).body(vec![1]).unwrap();
+    assert!(matches!(Exchange::new(request), Err(e) if e.kind() == ErrorKind::InvalidInput));
+}
+
+#[test]
 fn an_early_final_response_ends_an_upload() {
     let request = Request::post(URL).body(vec![0; 100_000]).unwrap();
     let mut exchange = Exchange::new(request).unwrap();
