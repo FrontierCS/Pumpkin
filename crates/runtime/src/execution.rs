@@ -138,7 +138,7 @@ enum Ready {
     Appended(Result<(), crate::log::Failure>),
     Socket(u64),
     ReleaseFailedStart(u64, String),
-    StartFailed(u64, String),
+    StartFailed(u64, crate::sandbox::StartFailure),
     Connected(u64),
     Deleted(u64, Result<(), String>),
     WorkFinished(Result<(), String>),

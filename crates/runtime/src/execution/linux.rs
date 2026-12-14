@@ -249,9 +249,9 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .created(which, start.began, self.clock.now(), start.claim, result);
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
-            Creation::Failed(why) => {
+            Creation::Failed(failure) => {
                 self.withdraw(id).context("retiring an uncreated sandbox")?;
-                return Ok(Some(Ready::StartFailed(id, why)));
+                return Ok(Some(Ready::StartFailed(id, failure)));
             }
         };
         let registered = match self.provision.admission(connection, cancelled) {
@@ -528,7 +528,10 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
             } => {
                 if let Err(why) = self.launch(id, which, ops, by, expires) {
                     self.withdraw(id).context("cancelling provider startup")?;
-                    self.immediate.push(Ready::StartFailed(id, why));
+                    self.immediate.push(Ready::StartFailed(
+                        id,
+                        crate::sandbox::StartFailure::Released(why),
+                    ));
                 }
                 Ok(())
             }

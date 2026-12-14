@@ -689,7 +689,10 @@ impl Io for World<'_> {
                 let Err(error) = self.create(id, which, ops, by, expires) else {
                     return Ok(());
                 };
-                Pending::Failed(Ready::StartFailed(id, error))
+                Pending::Failed(Ready::StartFailed(
+                    id,
+                    crate::sandbox::StartFailure::Released(error),
+                ))
             }
             Work::Delete { .. } if self.provision.draining => return Ok(()),
             Work::Delete { id } => {

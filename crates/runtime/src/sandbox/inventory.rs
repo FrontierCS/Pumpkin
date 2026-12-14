@@ -118,38 +118,32 @@ impl<S: Storage> LiveReceipts<'_, S> {
     ) -> Result<Creation<T>, String> {
         let on = &self.placed.placement(which.role()).provider;
         let workflow = self.placed.workflow();
+        let name = which.name();
+        let issued = if claim.is_some() {
+            self.inventory.issued.remove(&name);
+            true
+        } else {
+            self.inventory.issued.contains_key(&name)
+        };
         let report = |phases| {
             self.logged.push(log::Entry::Created {
-                sandbox: which.name(),
+                sandbox: name,
                 began,
                 phases,
                 at,
             });
         };
-        let result = created(claim.as_ref(), result, report, |id| {
+        let result = created(claim.as_ref(), issued, result, report, |id| {
             let slot = which.record_dir(workflow);
             self.journal.known(&slot, on, id, None)
         });
-        let claimed = claim.is_some();
         if let Some(claim) = claim {
-            self.inventory.issued.remove(&which.name());
             let claim = if matches!(&result, Ok(Creation::Assigned { .. })) {
                 Claim::known(on, &claim.id)
             } else {
                 claim
             };
             self.inventory.assign(which, claim);
-        }
-        // A failed call or lease releases its instance for reuse. Only a
-        // run-wide sweep can resolve a launch without a confirmed ID.
-        if let Ok(Creation::Failed(reason)) = &result
-            && matches!(which, Which::Call(..) | Which::Lease(..))
-            && (claimed || self.inventory.issued.contains_key(&which.name()))
-        {
-            return Err(format!(
-                "the launch of {} is unresolved: {reason}",
-                which.name()
-            ));
         }
         result
     }
@@ -227,8 +221,13 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
     }
 }
 
+pub(crate) enum StartFailure {
+    Released(String),
+    Pending(String),
+}
+
 pub(crate) enum Creation<T> {
-    Failed(String),
+    Failed(StartFailure),
     Assigned {
         id: SandboxId,
         connection: Result<T, String>,
@@ -237,6 +236,7 @@ pub(crate) enum Creation<T> {
 
 fn created<T>(
     claim: Option<&Claim>,
+    issued: bool,
     result: Result<(Created, T), String>,
     report: impl FnOnce(Vec<Phase>),
     record: impl FnOnce(&SandboxId) -> Result<(), String>,
@@ -260,7 +260,11 @@ fn created<T>(
                 report(Vec::new());
             }
             let Some(claim) = claim.filter(|claim| claim.confirmed()) else {
-                return Ok(Creation::Failed(reason));
+                return Ok(Creation::Failed(if issued {
+                    StartFailure::Pending(reason)
+                } else {
+                    StartFailure::Released(reason)
+                }));
             };
             // Retry a failed ID write before removing the provider's last link to it.
             record(&claim.id).map_err(|why| format!("{reason}; {why}"))?;

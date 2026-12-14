@@ -234,7 +234,10 @@ impl<'p> Provision<'p> {
             return Ok(Ready::Deleted(id, result));
         };
         result.map_err(|error| format!("{reason}; {error}"))?;
-        Ok(Ready::StartFailed(id, reason))
+        Ok(Ready::StartFailed(
+            id,
+            crate::sandbox::StartFailure::Released(reason),
+        ))
     }
 
     pub(super) fn create(

@@ -269,7 +269,7 @@ impl World<'_> {
             });
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
-            Creation::Failed(why) => return Ok(Some(Ready::StartFailed(id, why))),
+            Creation::Failed(failure) => return Ok(Some(Ready::StartFailed(id, failure))),
         };
         if !allocated {
             let key = (on.clone(), sandbox.as_str().to_owned());

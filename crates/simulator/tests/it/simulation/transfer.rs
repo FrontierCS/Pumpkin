@@ -62,13 +62,11 @@ fn the_judge_copies_its_output_through_a_runner() {
     );
 }
 
-#[test]
-fn a_lost_start_reply_keeps_the_runner_reserved_until_cleanup() {
+fn lost_start(skip: u64) -> Result<runtime::Simulation, runtime::Stopped> {
     use containerd::simulation::{Fault, Rpc};
     let model = provider();
     model.daemon.fault.set(Some(Fault::After(Rpc::StartTask)));
-    // Start the agent and the final target before losing the runner's reply.
-    model.daemon.skip.set(2);
+    model.daemon.skip.set(skip);
     let report = super::fixture(Setup::Transfer, 1, |placed, bodies| {
         runtime::simulate(
             placed,
@@ -78,10 +76,27 @@ fn a_lost_start_reply_keeps_the_runner_reserved_until_cleanup() {
             super::agent_calls(),
             runtime::SimulationScript::Direct,
         )
-        .unwrap()
-    });
+    })?;
     assert_eq!(model.daemon.fault.get(), None);
     assert_clean(&model.daemon.inventory());
+    Ok(report)
+}
+
+#[test]
+fn a_lost_start_reply_preserves_a_final_failure_but_never_frees_a_runner() {
+    // The agent starts first, followed by the final target, then the runner.
+    let judge = lost_start(1).unwrap();
+    let outcome = judge.outcome.unwrap();
+    assert!(outcome.result.is_err());
+    assert!(outcome.agents[0].output.as_ref().unwrap().finalized);
+    assert!(
+        !judge
+            .events
+            .iter()
+            .any(|(_, event, _)| matches!(event, Event::CallTornDown { .. }))
+    );
+
+    let report = lost_start(2).unwrap();
     assert!(
         !report.events.iter().any(|(_, event, _)| matches!(
             event,

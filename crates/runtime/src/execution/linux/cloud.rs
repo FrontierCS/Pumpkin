@@ -345,7 +345,9 @@ impl<'s, H: Host> Linux<'_, 's, '_, H> {
             self.cloud.starts.remove(&handle);
             self.immediate.push(Ready::StartFailed(
                 slot,
-                "the sandbox was stopped before creation".into(),
+                crate::sandbox::StartFailure::Released(
+                    "the sandbox was stopped before creation".into(),
+                ),
             ));
         } else {
             launch.cancelled = true;

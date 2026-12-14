@@ -668,21 +668,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 self.failure(io, which, reason)?;
                 self.release(io)?;
             }
-            Ready::StartFailed(id, reason) => {
-                let slot = self.slots.remove(&id).ok_or("unknown failed sandbox")?;
-                if matches!(slot.stage, Stage::Cancelled) {
-                    self.entries.push(super::Entry::Note(format!(
-                        "{}: {reason}",
-                        slot.which.name()
-                    )));
-                } else {
-                    self.failure(io, slot.which, reason)?;
-                    if matches!(slot.which, Which::Agent(_) | Which::Shared(_)) {
-                        self.release(io)?;
-                    }
-                }
-                self.torn_down(io, slot.which)?;
-            }
+            Ready::StartFailed(id, failure) => self.start_failed(io, id, failure)?,
             Ready::Connected(id) => self.connected(io, id)?,
             Ready::WorkFinished(result) => {
                 result?;
@@ -701,6 +687,50 @@ impl<'w, D: Destination> Owner<'w, D> {
             Ready::Appended(_) => return Err("unexpected append acknowledgement".into()),
         }
         Ok(())
+    }
+
+    fn start_failed(
+        &mut self,
+        io: &mut dyn Io,
+        id: u64,
+        failure: crate::sandbox::StartFailure,
+    ) -> Result<(), String> {
+        use crate::sandbox::StartFailure;
+
+        let slot = self.slots.remove(&id).ok_or("unknown failed sandbox")?;
+        let which = slot.which;
+        let reason = match failure {
+            StartFailure::Released(why) => why,
+            StartFailure::Pending(why) => match which {
+                // Neither the final target nor its instance can be reused. Preserve
+                // the verdict while the sweep resolves the outstanding launch.
+                Which::Call(job, ..) if slot.owner.is_none() => {
+                    self.jobs.remove(&job);
+                    self.calls.remove(&job);
+                    if matches!(slot.stage, Stage::Cancelled) {
+                        return Ok(());
+                    }
+                    return self.failure(io, which, why);
+                }
+                Which::Call(..) | Which::Lease(..) => {
+                    return Err(format!(
+                        "the launch of {} is unresolved: {why}",
+                        which.name()
+                    ));
+                }
+                Which::Agent(_) | Which::Shared(_) => why,
+            },
+        };
+        if matches!(slot.stage, Stage::Cancelled) {
+            self.entries
+                .push(super::Entry::Note(format!("{}: {reason}", which.name())));
+        } else {
+            self.failure(io, which, reason)?;
+            if matches!(which, Which::Agent(_) | Which::Shared(_)) {
+                self.release(io)?;
+            }
+        }
+        self.torn_down(io, which)
     }
 
     fn connected(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {

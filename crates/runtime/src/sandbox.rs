@@ -23,7 +23,7 @@ mod inventory;
 mod live;
 pub(crate) mod sweep;
 pub(crate) mod tunnel;
-pub(crate) use inventory::{Creation, Inventory, LiveReceipts};
+pub(crate) use inventory::{Creation, Inventory, LiveReceipts, StartFailure};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use live::*;
 
