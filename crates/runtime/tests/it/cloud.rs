@@ -44,6 +44,10 @@ enum Scenario {
     Visible,
     Saturated,
     Relisted,
+    ConflictingClaim,
+    ConflictingLookup,
+    ConflictDuringShutdown,
+    Reused,
     FailWithdrawal,
     FailFinal,
     InterruptConsole,
@@ -61,7 +65,10 @@ impl Scenario {
     }
 
     fn assigns_judge(self) -> bool {
-        matches!(self, Self::FailFinal | Self::InterruptConsole)
+        matches!(
+            self,
+            Self::FailFinal | Self::InterruptConsole | Self::Reused
+        )
     }
 
     fn visible(self) -> bool {
@@ -80,7 +87,7 @@ struct Cloud {
     judge: Cell<bool>,
     sync_failed: Cell<bool>,
     judge_recorded: Cell<bool>,
-    expiring: Cell<bool>,
+    sync_probe: Cell<bool>,
     completed: RefCell<BTreeSet<Name>>,
     published: RefCell<Option<Value>>,
 }
@@ -105,13 +112,22 @@ impl Host for Cloud {
             ) {
                 assert!(!self.judge_recorded.replace(true));
             }
-            if self.scenario == Scenario::FailWithdrawal
-                && self
-                    .expiring
-                    .replace(snapshot.slots.contains_key("agents/expired"))
-                && !self.expiring.get()
-            {
-                return Err(io::Error::other("failed to sync the withdrawal"));
+            match self.scenario {
+                Scenario::ConflictDuringShutdown => {
+                    let first = snapshot.slots.get("agents/first");
+                    if first.and_then(ownership::Receipt::deleted) == Some(true)
+                        && !self.sync_probe.replace(true)
+                    {
+                        return Err(io::Error::other("failed to sync the first deletion"));
+                    }
+                }
+                Scenario::FailWithdrawal => {
+                    let expired = snapshot.slots.contains_key("agents/expired");
+                    if self.sync_probe.replace(expired) && !expired {
+                        return Err(io::Error::other("failed to sync the withdrawal"));
+                    }
+                }
+                _ => {}
             }
             if snapshot.slots.contains_key("agents/blocked") && !self.sync_failed.get() {
                 assert!(!self.sync_failed.replace(true));
@@ -175,6 +191,9 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             assert!(time.by >= Duration::from_secs(30));
             assert!(!self.judge.replace(true));
             assert_eq!(*self.deleted.borrow(), expected());
+            if self.scenario == Scenario::Reused {
+                assert!(self.deleted.borrow_mut().remove("id-agent-0"));
+            }
             if !self.scenario.assigns_judge() {
                 return Err("stop at judge startup".into());
             }
@@ -202,6 +221,14 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             record: &self.record,
             by: time.by,
             name: create.name.clone(),
+            id: if self.scenario == Scenario::ConflictingClaim
+                && role == &Name::from_static("second")
+                || self.scenario == Scenario::Reused && role == &Name::from_static("final_judge")
+            {
+                "id-agent-0".into()
+            } else {
+                format!("id-{}", create.name)
+            },
             slot,
             completed: &self.completed,
             attempt,
@@ -262,6 +289,7 @@ impl provider::Fill for &Cloud {
             record: &self.record,
             by,
             name: name.clone(),
+            id: format!("id-{name}"),
             slot: "fills/0".into(),
             completed: &self.completed,
             success: (self.scenario == Scenario::FailFillDeletion)
@@ -286,6 +314,7 @@ struct Launch<'a, C> {
     record: &'a Path,
     by: Duration,
     name: Name,
+    id: String,
     attempt: Attempt,
     success: Option<C>,
 }
@@ -320,7 +349,7 @@ impl<C> Job<Result<C, String>> for Launch<'_, C> {
                 assert_eq!(row[1]["slot"], self.slot);
                 assert_eq!(row[1]["receipt"], intent(&self.name));
                 if matches!(kind, Attempt::Assigned) {
-                    return Step::Claim(format!("id-{}", self.name).into());
+                    return Step::Claim(self.id.clone().into());
                 }
             }
             (Attempt::Assigned, None) => {
@@ -328,7 +357,7 @@ impl<C> Job<Result<C, String>> for Launch<'_, C> {
                 let snapshot = ownership::Snapshot::read(RUN, journal).unwrap();
                 assert_eq!(
                     serde_json::to_value(&snapshot.slots[&self.slot]).unwrap(),
-                    json!({"state":"created","provider":"cloud","id":format!("id-{}", self.name)})
+                    json!({"state":"created","provider":"cloud","id":self.id})
                 );
                 return Step::Setup(Command {
                     program: if self.success.is_some() {
@@ -371,9 +400,14 @@ impl Operations for Cloud {
             });
         }
         assert_eq!(name, &Name::from_static("agent-2"));
-        let result = self
-            .scenario
-            .visible()
+        if matches!(
+            self.scenario,
+            Scenario::ConflictingLookup | Scenario::ConflictDuringShutdown
+        ) {
+            assert!(self.deleted.borrow_mut().remove("id-agent-0"));
+            return command::ready(Ok("id-agent-0".to_owned().into()));
+        }
+        let result = (self.scenario.visible() || self.scenario == Scenario::ConflictingClaim)
             .then(|| format!("id-{name}").into())
             .ok_or("still hidden".into());
         command::ready(result)
@@ -391,6 +425,7 @@ impl Operations for Cloud {
                 assert!(self.deleted.borrow_mut().remove(id));
                 listed.push(id.to_owned().into());
             }
+            listed.push("id-agent-0".to_owned().into());
         }
         command::ready(Ok(listed))
     }
@@ -452,7 +487,11 @@ impl Operations for Cloud {
                 failed.push((id.clone(), "judge deletion failed".into()));
                 continue;
             }
-            assert!(self.deleted.borrow_mut().insert(id.as_str().to_owned()));
+            if self.scenario == Scenario::ConflictingClaim && id.as_str() == "id-agent-0" {
+                self.deleted.borrow_mut().insert(id.as_str().to_owned());
+            } else {
+                assert!(self.deleted.borrow_mut().insert(id.as_str().to_owned()));
+            }
             if self.scenario == Scenario::Relisted
                 && self.judge.get()
                 && id.as_str() == "id-agent-1"
@@ -540,7 +579,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         judge: Cell::new(false),
         sync_failed: Cell::new(false),
         judge_recorded: Cell::new(false),
-        expiring: Cell::new(false),
+        sync_probe: Cell::new(false),
         completed: RefCell::default(),
         published: RefCell::default(),
     };
@@ -636,19 +675,18 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
         Scenario::Relisted => {
             let error = result.unwrap_err().to_string();
             assert!(error.contains("repeat deletion failed"), "{error}");
-            let log = fs::read_to_string(cloud.record.join("log.jsonl")).unwrap();
-            let event = json!({
-                "kind":"sandbox_deleted", "provider":"cloud",
-                "sandbox":"agent-0", "id":"id-agent-0"
-            });
-            assert_eq!(
-                log.lines()
-                    .filter(|line| {
-                        serde_json::from_str::<Value>(line).unwrap()["event"] == event
-                    })
-                    .count(),
-                2
+            check_relisted(cloud);
+        }
+        Scenario::Reused => {
+            assert!(
+                matches!(result.unwrap().result, Err(decision::Failure::Error(why)) if why.contains("startup failed"))
             );
+            assert!(Record::open(&cloud.record).unwrap().ended_clean().unwrap());
+        }
+        Scenario::ConflictingClaim
+        | Scenario::ConflictingLookup
+        | Scenario::ConflictDuringShutdown => {
+            check_conflict(cloud, &result.unwrap_err().to_string());
         }
         Scenario::FailWithdrawal => {
             let error = result.unwrap_err().to_string();
@@ -659,6 +697,35 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             assert!(error.contains("still hidden"), "{error}");
         }
     }
+}
+
+fn check_conflict(cloud: &Cloud, error: &str) {
+    if cloud.scenario == Scenario::ConflictDuringShutdown {
+        assert!(
+            error.contains("failed to sync the first deletion"),
+            "{error}"
+        );
+    }
+    assert!(
+        error.contains("assigned sandbox ID `id-agent-0` to both"),
+        "{error}"
+    );
+    assert_eq!(cloud.outcome()["state"], "failed");
+    assert!(Record::open(&cloud.record).unwrap().settled_copy().unwrap());
+}
+
+fn check_relisted(cloud: &Cloud) {
+    let log = fs::read_to_string(cloud.record.join("log.jsonl")).unwrap();
+    let event = json!({
+        "kind":"sandbox_deleted", "provider":"cloud",
+        "sandbox":"agent-0", "id":"id-agent-0"
+    });
+    assert_eq!(
+        log.lines()
+            .filter(|line| { serde_json::from_str::<Value>(line).unwrap()["event"] == event })
+            .count(),
+        2
+    );
 }
 
 fn check_fill(mut cloud: Cloud) {
@@ -714,7 +781,14 @@ fn check_records(mut cloud: Cloud) {
     if cloud.scenario == Scenario::InterruptConsole {
         deleted.insert("id-job-0".into());
     }
-    if !cloud.scenario.visible() {
+    let conflict = match cloud.scenario {
+        Scenario::ConflictingClaim => Some(1),
+        Scenario::ConflictingLookup | Scenario::ConflictDuringShutdown => Some(2),
+        _ => None,
+    };
+    if let Some(index) = conflict {
+        assert!(deleted.remove(&format!("id-agent-{index}")));
+    } else if !cloud.scenario.visible() {
         deleted.remove("id-agent-2");
     }
     assert_eq!(*cloud.deleted.borrow(), deleted);
@@ -728,7 +802,11 @@ fn check_records(mut cloud: Cloud) {
         );
     }
     for (index, role) in ["first", "second", "lost"].into_iter().enumerate() {
-        let id = format!("id-agent-{index}");
+        let id = if conflict == Some(index) {
+            "id-agent-0".to_owned()
+        } else {
+            format!("id-agent-{index}")
+        };
         let expected = if cloud.scenario == Scenario::Relisted && index == 1 {
             json!({"state":"created","provider":"cloud","id":id,"delete":{"state":"failed"}})
         } else if deleted.contains(&id) {
@@ -741,7 +819,7 @@ fn check_records(mut cloud: Cloud) {
             expected
         );
     }
-    if !cloud.scenario.visible() {
+    if !cloud.scenario.visible() && conflict.is_none() {
         let record = Record::open(&cloud.record).unwrap();
         cloud.scenario = Scenario::Visible;
         let service = provider::command::reaper(cloud);
@@ -760,6 +838,22 @@ fn check_records(mut cloud: Cloud) {
         assert_eq!(repeated.failed, None);
         assert_eq!(repeated.sandboxes, Vec::new());
     }
+}
+
+#[test]
+fn conflicting_sandbox_ids_stop_judging_and_still_require_deletion() {
+    exercise(Scenario::ConflictingClaim);
+    exercise(Scenario::ConflictingLookup);
+}
+
+#[test]
+fn a_conflict_found_in_the_last_sweep_still_releases_the_located_id() {
+    exercise(Scenario::ConflictDuringShutdown);
+}
+
+#[test]
+fn a_judge_can_reuse_an_id_released_before_its_launch() {
+    exercise(Scenario::Reused);
 }
 
 #[test]

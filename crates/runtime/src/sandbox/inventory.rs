@@ -15,11 +15,18 @@ use crate::record::claim::{Claim, Journal, Launch as Intent, Ownership, Storage}
 // fails. A new driver must instead reconstruct ownership from the record.
 #[derive(Default)]
 pub(crate) struct Inventory {
-    issued: BTreeMap<Name, (Which, Intent)>,
-    assigned: Vec<Assignment>,
+    issued: BTreeMap<Name, Issued>,
+    deletions: u64,
+    assigned: BTreeMap<Name, BTreeMap<String, Vec<Assignment>>>,
 }
 
-// A later list can return a deleted ID. Its next receipt still belongs to the same slot.
+struct Issued {
+    which: Which,
+    launch: Intent,
+    after: u64,
+}
+
+// A later list can return a deleted ID. Keep its slot until a new launch reuses the ID.
 struct Assignment {
     which: Which,
     claim: Claim,
@@ -28,7 +35,7 @@ struct Assignment {
 
 enum State {
     Outstanding,
-    Deleted,
+    Deleted(u64),
 }
 
 impl Inventory {
@@ -49,7 +56,11 @@ impl Inventory {
             slot: which.record_dir(placed.workflow()),
         };
         write(&launch)?;
-        entry.insert((which, launch));
+        entry.insert(Issued {
+            which,
+            launch,
+            after: self.deletions,
+        });
         Ok(())
     }
 
@@ -64,40 +75,78 @@ impl Inventory {
         let provider = &placed.placement(which.role()).provider;
         let slot = which.record_dir(placed.workflow());
         Claim::checkpoint(claim, provider, &slot, at, |next, previous| {
-            if next.is_none() {
-                self.issued.remove(&which.name());
+            let written = write(&slot, next, previous);
+            match next {
+                Some(claim) if claim.allocated() => {
+                    let assignments = self.assign(which, claim.clone());
+                    crate::failed_also(written, check_overlap(assignments))
+                }
+                None => {
+                    self.issued.remove(&which.name());
+                    written
+                }
+                Some(_) => written,
             }
-            write(&slot, next, previous)
         })
     }
 
-    fn assign(&mut self, which: Which, claim: Claim) -> &mut Claim {
-        let entry = self.assigned.push_mut(Assignment {
+    fn assign(&mut self, which: Which, claim: Claim) -> &mut [Assignment] {
+        let after = self
+            .issued
+            .remove(&which.name())
+            .map_or(self.deletions, |issued| issued.after);
+        let assignments = self
+            .assigned
+            .entry(claim.provider.clone())
+            .or_default()
+            .entry(claim.id.as_str().to_owned())
+            .or_default();
+        // Compare with dispatch, not the reply. A delayed claim or lookup
+        // can arrive after a conflicting launch has already been deleted.
+        assignments.retain(|entry| !matches!(entry.state, State::Deleted(at) if at <= after));
+        // Even a conflicting launch needs a fresh deletion receipt.
+        assignments.push(Assignment {
             which,
             claim,
             state: State::Outstanding,
         });
-        &mut entry.claim
+        assignments
     }
 
-    fn assignment(&mut self, provider: &Name, id: &SandboxId) -> Option<&mut Assignment> {
+    fn assignments(&mut self, provider: &Name, id: &SandboxId) -> &mut [Assignment] {
         self.assigned
-            .iter_mut()
-            .find(|entry| entry.claim.provider == *provider && entry.claim.id == *id)
+            .get_mut(provider)
+            .and_then(|ids| ids.get_mut(id.as_str()))
+            .map_or(&mut [], Vec::as_mut_slice)
     }
 
     pub(crate) fn outstanding(&self) -> impl Iterator<Item = Ownership> {
         self.assigned
-            .iter()
+            .values()
+            .flat_map(BTreeMap::values)
+            .flatten()
             .filter_map(|entry| match entry.state {
                 State::Outstanding => Some(Ownership::Assigned(entry.claim.clone())),
-                State::Deleted => None,
+                State::Deleted(_) => None,
             })
             .chain(
                 self.issued
                     .values()
-                    .map(|(_, launch)| Ownership::Launch(launch.clone())),
+                    .map(|issued| Ownership::Launch(issued.launch.clone())),
             )
+    }
+}
+
+fn check_overlap(assignments: &[Assignment]) -> Result<(), String> {
+    match assignments {
+        [first, second, ..] => Err(format!(
+            "provider `{}` assigned sandbox ID `{}` to both {} and {}",
+            first.claim.provider,
+            first.claim.id.as_str(),
+            first.which.name(),
+            second.which.name()
+        )),
+        [] | [_] => Ok(()),
     }
 }
 
@@ -157,10 +206,20 @@ impl<S: Storage> LiveReceipts<'_, S> {
     ) -> Result<Creation<T>, String> {
         let name = start.which.name();
         // Keep the claim for the sweep even if completion or its receipt fails.
-        let claim = start.claim.map(|claim| {
-            self.inventory.issued.remove(&name);
-            self.inventory.assign(start.which, claim)
-        });
+        let claim = if let Some(claim) = start.claim {
+            let assignments = if claim.allocated() {
+                self.inventory.assignments(&claim.provider, &claim.id)
+            } else {
+                self.inventory.assign(start.which, claim)
+            };
+            check_overlap(assignments)?;
+            let entry = assignments
+                .first_mut()
+                .ok_or("missing sandbox allocation")?;
+            Some(&mut entry.claim)
+        } else {
+            None
+        };
         let retry = start.recorded.is_err();
         let (claim, phases, connection) = match (claim, crate::failed_also(result, start.recorded))
         {
@@ -220,19 +279,22 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         let inventory = &mut *self.inventory;
         let located = inventory
             .issued
-            .extract_if(.., |_, (_, launch)| {
-                Some(launch.slot.as_str()) == claim.pending_slot()
-            })
-            .next();
-        let assigned = if let Some((_, (which, _))) = located {
-            inventory.assign(which, claim.clone())
+            .values()
+            .find(|issued| Some(issued.launch.slot.as_str()) == claim.pending_slot());
+        if let Some(issued) = located {
+            let mut known = claim.clone();
+            known.mark_known();
+            // The ID is durable. Report a conflict when recording deletion
+            // so this sweep also releases the sandbox it just located.
+            inventory.assign(issued.which, known);
         } else {
             let pending = inventory
-                .assignment(&claim.provider, &claim.id)
+                .assignments(&claim.provider, &claim.id)
+                .iter_mut()
+                .find(|entry| entry.claim.pending_slot() == claim.pending_slot())
                 .ok_or("missing claim for a persisted sandbox")?;
-            &mut pending.claim
-        };
-        assigned.mark_known();
+            pending.claim.mark_known();
+        }
         Ok(())
     }
 
@@ -243,8 +305,16 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         deleted: &Result<(), Undeleted>,
     ) -> Result<(), String> {
         let mut result = Ok(());
+        self.inventory.deletions += 1;
+        let at = self.inventory.deletions;
         for id in ids {
-            let assignment = self.inventory.assignment(name, id);
+            let entries = self.inventory.assignments(name, id);
+            result = crate::failed_also(result, check_overlap(entries));
+            // A delete already in flight cannot release a later claim.
+            let mut assignments = entries
+                .iter_mut()
+                .filter(|entry| entry.claim.pending_slot().is_none())
+                .peekable();
             let removed = deleted
                 .as_ref()
                 .err()
@@ -252,15 +322,15 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
                 .is_none();
             if removed {
                 self.logged.push(log::Entry::Deleted(Deleted {
-                    sandbox: assignment.as_ref().map(|entry| entry.which.name()),
+                    sandbox: assignments.peek().map(|entry| entry.which.name()),
                     provider: name.clone(),
                     id: id.clone(),
                 }));
             }
-            if let Some(entry) = assignment {
+            for entry in assignments {
                 let slot = entry.which.record_dir(self.placed.workflow());
                 entry.state = if removed {
-                    State::Deleted
+                    State::Deleted(at)
                 } else {
                     State::Outstanding
                 };

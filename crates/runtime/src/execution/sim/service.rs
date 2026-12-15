@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, btree_map};
 use std::time::Duration;
 
 use provider::operation::Time;
@@ -14,7 +15,7 @@ use crate::execution::cleanup::{Cleanup, Reply, Request};
 use crate::execution::commands;
 use crate::execution::provision::{Admission, Job, ResultOf};
 use crate::record::claim::Ownership;
-use crate::sandbox::{Creation, LiveReceipts, Start};
+use crate::sandbox::{Creation, Inventory, LiveReceipts, Start};
 
 enum Pending<'a, 'p> {
     Socket(&'a mut Job<'p, Check<'p>>),
@@ -22,21 +23,46 @@ enum Pending<'a, 'p> {
 }
 
 impl Pending<'_, '_> {
-    fn wait(&self, now: Duration) -> Result<Option<Duration>, String> {
-        match self {
+    fn ready(&self, now: Duration, timeout: &mut Duration) -> Result<bool, String> {
+        let wait = match self {
             Self::Socket(job) => {
                 let grant = job
                     .source()
                     .simulated()
                     .ok_or("simulation requires a virtual provider socket")?;
-                Ok(job
-                    .wait
+                job.wait
                     .filter(|(interest, by)| now < *by && !grant(*interest))
-                    .map(|(_, by)| by))
+                    .map(|(_, by)| by)
             }
-            Self::Command(active) => Ok((active.wake > now).then_some(active.wake)),
+            Self::Command(active) => (active.wake > now).then_some(active.wake),
+        };
+        if let Some(by) = wait {
+            *timeout = (*timeout).min(by.saturating_sub(now));
+            return Ok(false);
         }
+        // A job yielding after a short write can run on the next turn.
+        *timeout = Duration::ZERO;
+        Ok(true)
     }
+}
+
+// Only the observer needs the pre-crash slot. Leave the original mapping
+// intact if the inventory rejects a conflicting allocation.
+fn observe_allocation(
+    resources: &mut BTreeMap<(Name, String), u64>,
+    live: &mut BTreeMap<u64, Live>,
+    id: u64,
+    provider: &Name,
+    which: Which,
+    sandbox: SandboxId,
+) -> bool {
+    let key = (provider.clone(), sandbox.as_str().to_owned());
+    let btree_map::Entry::Vacant(resource) = resources.entry(key) else {
+        return false;
+    };
+    resource.insert(id);
+    live.insert(id, Live { which, sandbox });
+    true
 }
 
 impl<'p> World<'p> {
@@ -53,7 +79,7 @@ impl<'p> World<'p> {
         self.logged.clear();
         self.cleanup = None;
         self.live.clear();
-        self.storage.launches.take();
+        self.launches = Inventory::default();
         self.storage.disk.borrow_mut().restart()?;
         for (id, peer) in std::mem::take(&mut self.peers) {
             self.snapshots.insert(id, peer.contents());
@@ -141,7 +167,7 @@ impl<'p> World<'p> {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
             let remaining = disk.claims()?;
             assert!(
-                self.storage.launches.borrow().outstanding().any(|item| {
+                self.launches.outstanding().any(|item| {
                     let Ownership::Assigned(claim) = item else {
                         return false;
                     };
@@ -191,7 +217,7 @@ impl<'p> World<'p> {
         let known = if self.restarted() {
             self.storage.disk.borrow().claims()?
         } else {
-            self.storage.launches.borrow().outstanding().collect()
+            self.launches.outstanding().collect()
         };
         let cleanup = Cleanup::new(id, self.placed, known)?;
         Ok(self.advance_cleanup(cleanup))
@@ -213,10 +239,12 @@ impl<'p> World<'p> {
         let done = if restarted {
             cleanup.advance(&mut self.storage, |_, role, request| issue(role, request))
         } else {
-            self.storage
-                .receipts(self.placed, &mut self.logged, |receipts| {
-                    cleanup.advance(receipts, |_, role, request| issue(role, request))
-                })
+            self.storage.receipts(
+                &mut self.launches,
+                self.placed,
+                &mut self.logged,
+                |receipts| cleanup.advance(receipts, |_, role, request| issue(role, request)),
+            )
         };
         if done.is_none() {
             self.cleanup = Some(cleanup);
@@ -293,21 +321,25 @@ impl<'p> World<'p> {
         let at = self.now();
         let by = start.by;
         let allocated = start.claim.as_ref().is_some_and(Claim::allocated);
-        let made = self
-            .storage
-            .receipts(self.placed, &mut self.logged, |receipts| {
-                receipts.created(start, at, result)
-            });
+        let made = self.storage.receipts(
+            &mut self.launches,
+            self.placed,
+            &mut self.logged,
+            |receipts| receipts.created(start, at, result),
+        );
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
             Creation::Failed(failure) => return Ok(Some(Ready::StartFailed(id, failure))),
         };
         if !allocated {
-            let key = (on.clone(), sandbox.as_str().to_owned());
-            if self.resources.insert(key, id).is_some() {
-                return Err("the provider returned a duplicate sandbox id".into());
-            }
-            self.live.insert(id, Live { which, sandbox });
+            assert!(observe_allocation(
+                &mut self.resources,
+                &mut self.live,
+                id,
+                on,
+                which,
+                sandbox
+            ));
         }
         let check = match self.provision.admission(connection, cancelled) {
             Admission::Sweep => return Ok(None),
@@ -462,35 +494,41 @@ impl<'p> World<'p> {
                 .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
                 let now = self.storage.clock.now();
-                if let Some(by) = pending.wait(now)? {
-                    *timeout = (*timeout).min(by.saturating_sub(now));
+                if !pending.ready(now, timeout)? {
                     continue;
                 }
-                // A job yielding after a short write can run on the next turn.
-                *timeout = Duration::ZERO;
-                let checkpoint = |which: Which, claim: &mut Option<Claim>, at: Checkpoint<'_>| {
-                    let written = self.storage.checkpoint(id, which, self.placed, claim, at);
+                let placed = self.placed;
+                let storage = &self.storage;
+                let mut checkpoint = |launches: &mut Inventory,
+                                      which,
+                                      claim: &mut Option<Claim>,
+                                      at: Checkpoint<'_>| {
+                    let written = storage.checkpoint(launches, id, which, placed, claim, at);
                     if let Some(allocated) = claim.as_ref().filter(|c| c.allocated()) {
-                        let on = &self.placed.placement(which.role()).provider;
-                        let key = (on.clone(), allocated.id.as_str().to_owned());
-                        if self.resources.insert(key, id).is_some() {
-                            return Err("the provider returned a duplicate sandbox id".into());
-                        }
-                        self.live.insert(
+                        let on = &placed.placement(which.role()).provider;
+                        let observed = observe_allocation(
+                            &mut self.resources,
+                            &mut self.live,
                             id,
-                            Live {
-                                which,
-                                sandbox: allocated.id.clone(),
-                            },
+                            on,
+                            which,
+                            allocated.id.clone(),
                         );
+                        assert!(observed || written.is_err());
                     }
                     written
                 };
                 let result = match pending {
-                    Pending::Socket(job) => job.step(id, now, checkpoint),
-                    Pending::Command(active) => {
-                        active.step(self.placed, &self.storage, self.provider, checkpoint)?
-                    }
+                    Pending::Socket(job) => job.step(id, now, |which, claim, at| {
+                        checkpoint(&mut self.launches, which, claim, at)
+                    }),
+                    Pending::Command(active) => active.step(
+                        placed,
+                        storage,
+                        self.provider,
+                        &mut self.launches,
+                        checkpoint,
+                    )?,
                 };
                 if let Some(result) = result {
                     return self.finished(id, result);
@@ -560,11 +598,12 @@ impl<'p> World<'p> {
                 if deleted.is_ok() {
                     self.deleted(&self.placed.placement(which.role()).provider, &key)?;
                 }
-                let result = self
-                    .storage
-                    .receipts(self.placed, &mut self.logged, |receipts| {
-                        receipts.after_delete(which, &key, deleted)
-                    });
+                let result = self.storage.receipts(
+                    &mut self.launches,
+                    self.placed,
+                    &mut self.logged,
+                    |receipts| receipts.after_delete(which, &key, deleted),
+                );
                 ready.push(Ready::Deleted(id, result));
             }
         }
@@ -575,12 +614,13 @@ impl<'p> World<'p> {
 impl Memory {
     fn receipts<T>(
         &self,
+        inventory: &mut Inventory,
         placed: &placement::Placed,
         logged: &mut Vec<Entry>,
         write: impl FnOnce(&mut LiveReceipts<'_, super::disk::Buffer>) -> T,
     ) -> T {
         write(&mut LiveReceipts {
-            inventory: &mut self.launches.borrow_mut(),
+            inventory,
             journal: &mut self.disk.borrow_mut().journal,
             placed,
             logged,
@@ -589,38 +629,33 @@ impl Memory {
 
     fn checkpoint(
         &self,
+        launches: &mut Inventory,
         id: u64,
         which: Which,
         placed: &placement::Placed,
         claim: &mut Option<Claim>,
         checkpoint: Checkpoint<'_>,
     ) -> Result<(), String> {
-        self.launches.borrow_mut().checkpoint(
-            which,
-            placed,
-            claim,
-            checkpoint,
-            |dir, next, previous| {
-                let mut disk = self.disk.borrow_mut();
-                let allocated = next.is_some_and(Claim::allocated);
-                let torn = allocated && self.inject(SimulationFault::CrashAfterTornAllocation);
-                if torn {
-                    disk.tear_allocation();
-                } else if allocated {
-                    if self.inject(SimulationFault::FailAllocationWrite) {
-                        disk.fail_write();
-                    } else if self.inject(SimulationFault::CrashAfterFailedRepair) {
-                        disk.reject_allocation();
-                    }
+        launches.checkpoint(which, placed, claim, checkpoint, |dir, next, previous| {
+            let mut disk = self.disk.borrow_mut();
+            let allocated = next.is_some_and(Claim::allocated);
+            let torn = allocated && self.inject(SimulationFault::CrashAfterTornAllocation);
+            if torn {
+                disk.tear_allocation();
+            } else if allocated {
+                if self.inject(SimulationFault::FailAllocationWrite) {
+                    disk.fail_write();
+                } else if self.inject(SimulationFault::CrashAfterFailedRepair) {
+                    disk.reject_allocation();
                 }
-                let result = disk.checkpoint(dir, next, previous);
-                if torn {
-                    assert!(result.is_err() && disk.claims().is_err());
-                    self.crashed.set(true);
-                }
-                result
-            },
-        )?;
+            }
+            let result = disk.checkpoint(dir, next, previous);
+            if torn {
+                assert!(result.is_err() && disk.claims().is_err());
+                self.crashed.set(true);
+            }
+            result
+        })?;
         self.observe(Observation::Checkpoint(id));
         Ok(())
     }

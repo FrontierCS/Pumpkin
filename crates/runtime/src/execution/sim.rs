@@ -174,6 +174,7 @@ pub(super) struct World<'w> {
     before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
     provision: Provision<'w, cloud::Check<'w>>,
     run: RunTag,
+    launches: crate::sandbox::Inventory,
     live: BTreeMap<u64, Live>,
     arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
@@ -243,6 +244,7 @@ impl<'w> World<'w> {
             before_reap: None,
             provision: Provision::new(BTreeMap::new(), placed),
             run,
+            launches: crate::sandbox::Inventory::default(),
             live: BTreeMap::new(),
             arrivals: BTreeMap::new(),
             fragments: seed,
@@ -825,7 +827,6 @@ impl Io for World<'_> {
 #[derive(Default)]
 struct Memory {
     disk: RefCell<disk::Disk>,
-    launches: RefCell<crate::sandbox::Inventory>,
     dispatched: Cell<usize>,
     crashed: Cell<bool>,
     interrupted: Cell<bool>,

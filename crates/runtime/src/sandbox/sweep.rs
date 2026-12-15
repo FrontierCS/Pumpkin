@@ -1,6 +1,6 @@
 //! Resolve uncertain creations before releasing a run's resources.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 
 use provider::{SandboxId, Undeleted};
@@ -172,8 +172,9 @@ impl<P: Copy> Release<P> {
                 ids.retain(|id| provider.known.contains(id));
             }
             // Delete checks ownership independently, even if the provider could not list.
-            provider.known.retain(|id| !ids.contains(id));
             ids.append(&mut provider.known);
+            let mut seen = BTreeSet::new();
+            ids.retain(|id| seen.insert(id.as_str().to_owned()));
             if !ids.is_empty() {
                 self.action = Action::Delete(ids);
                 return;

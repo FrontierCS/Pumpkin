@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 use super::{Claim, Memory, Observation, SimulationFault, Which, World};
 use crate::execution::commands::{Job, Next};
 use crate::execution::provision::{Provision, ResultOf};
-use crate::sandbox::{Plans, Start, tunnel};
+use crate::sandbox::{Inventory, Plans, Start, tunnel};
 
 pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + 'p>;
 
@@ -230,7 +230,9 @@ impl<'p> Active<'p> {
         placed: &Placed,
         storage: &Memory,
         provider: &dyn provider::Simulated,
+        launches: &mut Inventory,
         checkpoint: impl FnOnce(
+            &mut Inventory,
             Which,
             &mut Option<Claim>,
             provider::Checkpoint<'_>,
@@ -267,12 +269,9 @@ impl<'p> Active<'p> {
         }
 
         let next = self.job.advance(now, |which| {
-            storage
-                .launches
-                .borrow_mut()
-                .issue(which, placed, |launch| {
-                    storage.disk.borrow_mut().journal.issue(launch)
-                })
+            launches.issue(which, placed, |launch| {
+                storage.disk.borrow_mut().journal.issue(launch)
+            })
         });
         // Preparing the command can use up its remaining time.
         let now = storage.clock.now();
@@ -287,7 +286,9 @@ impl<'p> Active<'p> {
                     Err(failure) => self.job.completed(now, Err(failure)),
                 }
             }
-            Some(Next::Checkpoint(at)) => self.job.checkpoint(at, checkpoint)?,
+            Some(Next::Checkpoint(at)) => self.job.checkpoint(at, |which, claim, at| {
+                checkpoint(launches, which, claim, at)
+            })?,
             Some(Next::Done(result)) => return Ok(Some(result)),
             None => {}
         }
