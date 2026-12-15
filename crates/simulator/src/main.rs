@@ -27,7 +27,6 @@ use schema::workflow::Workflow;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stdx::reactor::Interest;
 use task::{Profile, ROLES, Workload};
 mod builder;
 mod cloud;
@@ -74,6 +73,9 @@ fn main() -> Result<(), String> {
     for seed in seed..=last {
         CURRENT.set(seed);
         Case::new(seed).run(seed, &mut batch);
+        if seed.is_multiple_of(16) {
+            cloud::mixed::run(seed, &mut batch);
+        }
         batch.count += 1;
         if batch.count == 1_000 || seed == last {
             batch.seed = seed - (batch.count - 1);
@@ -91,6 +93,7 @@ fn main() -> Result<(), String> {
 struct Batch {
     seed: u64,
     count: u64,
+    mixed_providers: BTreeMap<String, u64>,
     overlapping_pairs: u64,
     built_during_execution: u64,
     builder_retries: u64,
@@ -440,7 +443,7 @@ impl Case {
         let args = self.arguments();
         let offer = match self.platform {
             Platform::Containerd(..) => task::Offer::local(),
-            Platform::Cloud(cloud) => cloud.offer(),
+            Platform::Cloud(cloud) => cloud.offer().alone(),
         };
         let task = self
             .workload
@@ -461,7 +464,7 @@ impl Case {
                     chunk,
                 );
                 let injected = provider.daemon.fault.get().is_some();
-                let report = self.simulate(&task, &bodies, &provider);
+                let report = self.simulate(&task, &bodies, &task::single(&provider));
                 let failed = scenario.check(&provider, self, &report, batch);
                 Checked {
                     report,
@@ -546,7 +549,7 @@ impl Case {
         &self,
         task: &task::Task,
         bodies: &runtime::task::Bodies<'_>,
-        provider: &impl provider::Simulated,
+        providers: &provider::simulation::Providers<'_>,
     ) -> Simulation {
         let calls = (0..self.workload.agents)
             .map(|i| {
@@ -559,7 +562,7 @@ impl Case {
         if let Some(model) = self.model {
             model
                 .script()
-                .run(&task.placed, bodies, provider, self.schedule(), calls)
+                .run(&task.placed, bodies, providers, self.schedule(), calls)
         } else {
             let script = if self.shared() {
                 SimulationScript::Jobs {
@@ -574,7 +577,7 @@ impl Case {
             runtime::simulate(
                 &task.placed,
                 bodies,
-                provider,
+                providers,
                 self.schedule(),
                 calls,
                 script,
@@ -903,98 +906,5 @@ fn boundary(limit: usize, size: u8, draw: u8) -> usize {
         50..=99 => limit,
         100..=139 => limit - 1,
         _ => 4 + usize::from(draw) % (limit - 3),
-    }
-}
-
-impl Batch {
-    fn built(&mut self, seed: u64, task: &task::Task) -> Duration {
-        self.record("case", (seed, &task.builds, task.placed.workflow().ir()));
-        for observation in &task.builds {
-            match observation.event {
-                builder::Event::Uploaded => self.config_uploads += 1,
-                builder::Event::Lost => self.builder_retries += 1,
-                builder::Event::Published => self.images_built += 1,
-                builder::Event::Cached => self.build_cache_hits += 1,
-                builder::Event::Contended => self.contended_locks += 1,
-                _ => {}
-            }
-        }
-        task.builds.last().unwrap().at
-    }
-
-    fn trace(&mut self, report: &Simulation, started: Duration, by: Duration, case: &Case) {
-        let fault = case.fault;
-        let judge = case.judge();
-        let log = match case.platform {
-            Platform::Cloud(cloud) if cloud.registry_failure() => &[][..],
-            _ => record::log(report, fault),
-        };
-        assert!(report.events.is_sorted_by_key(|e| e.0));
-        self.events += report.events.len() as u64;
-        let mut elapsed = Duration::ZERO;
-        let mut written = Vec::new();
-        let mut pending = None;
-        let mut durable = 0;
-        let mut published = false;
-        self.record("observations", report.trace.len());
-        for (at, observation) in &report.trace {
-            assert!(*at >= elapsed && *at <= by);
-            elapsed = *at;
-            // The execution clock starts at zero after the build.
-            self.hash(started + *at, observation);
-            match observation {
-                Observation::Append { line, durable } => {
-                    assert!(pending.replace((*durable, line)).is_none());
-                }
-
-                Observation::Blocked(_, interest) => {
-                    self.blocked_reads += u64::from(*interest == Interest::Read);
-                    self.blocked_writes += u64::from(*interest == Interest::Write);
-                }
-                Observation::Appended | Observation::SyncFailed { .. } => {
-                    let (sync, line) = pending.take().unwrap();
-                    written.extend_from_slice(line);
-                    if let Observation::SyncFailed { durable: before } = observation {
-                        assert!(sync && fault == Some(Fault::Sync));
-                        assert_eq!(*before, durable);
-                    } else if sync {
-                        durable = written.len();
-                    }
-                }
-                Observation::Synced => durable = written.len(),
-                // Recovery discards completed but unsynced writes such as an asset receipt.
-                Observation::Recovered { .. } => written.truncate(durable),
-                Observation::Published => {
-                    assert!(!published && pending.is_none() && durable == written.len());
-                    record::publication(report, &log[..durable], judge.job);
-                    published = true;
-                }
-                Observation::Close(id) | Observation::Delete(id) | Observation::Deleted(id) => {
-                    if *id == judge.slot
-                        && matches!(
-                            fault,
-                            Some(
-                                Fault::Publish
-                                    | Fault::LoseLinkedVerdict
-                                    | Fault::InterruptTransfer
-                            )
-                        )
-                    {
-                        assert!(matches!(observation, Observation::Deleted(_)) && !published);
-                    } else {
-                        assert_eq!(*id == judge.slot, published);
-                    }
-                }
-                _ => {}
-            }
-        }
-        assert_eq!(published, report.outcome.is_ok());
-        assert_eq!(durable, report.durable);
-        if pending.is_some() {
-            assert!(report.outcome.is_err());
-            assert_ne!(fault, Some(Fault::Sync));
-        }
-        assert_eq!(log, written);
-        self.finish_trace(report);
     }
 }

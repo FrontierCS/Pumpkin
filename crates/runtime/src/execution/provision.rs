@@ -5,9 +5,10 @@ use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
-use placement::Placed;
+use placement::{Placed, Placement};
 use provider::operation::{Action, Input, Pending, Source, Time};
 use provider::{Checkpoint, Create, Created, RunTag, SandboxId, Undeleted};
+use schema::ir::Name;
 use schema::sandbox::SocketDial;
 use schema::workflow::RoleId;
 use stdx::reactor::Interest;
@@ -22,7 +23,6 @@ pub(super) struct Provision<'p, C> {
     pub admissions: ledger::Admissions<C>,
     pub waiting: BTreeMap<u64, Watch>,
     pub draining: bool,
-    between: Duration,
 }
 
 // Startup failures have no remaining caller. The sweep owns late allocations,
@@ -51,6 +51,8 @@ pub(super) struct Live {
 pub(super) struct Watch {
     pub by: Duration,
     due: Duration,
+    between: Duration,
+    provider: Name,
     failed: Option<String>,
 }
 
@@ -122,64 +124,47 @@ pub(super) enum ResultOf<C> {
 }
 
 impl<'p, C> Provision<'p, C> {
-    pub(super) fn new(plans: Plans<'p>, placed: &Placed) -> Self {
-        let between = placed
-            .workflow()
-            .roles()
-            .fold(Duration::from_secs(15), |interval, (role, _)| {
-                interval.min(placed.startup(role) / 40)
-            });
+    pub(super) fn new(plans: Plans<'p>) -> Self {
         Self {
             plans,
             active: BTreeMap::new(),
             admissions: ledger::Admissions::default(),
             waiting: BTreeMap::new(),
             draining: false,
-            between,
         }
     }
 
-    pub(super) fn watch(&mut self, id: u64, by: Duration, now: Duration) {
+    pub(super) fn watch(&mut self, id: u64, by: Duration, now: Duration, on: &Placement) {
+        let between = Duration::from_secs(15).min(on.startup / 40);
         super::register(
             &mut self.waiting,
             id,
             Watch {
                 by,
-                due: now.saturating_add(self.between),
+                due: now.saturating_add(between),
+                between,
+                provider: on.provider.clone(),
                 failed: None,
             },
         );
     }
 
-    pub(super) fn next_look(
-        &self,
-        live: &BTreeMap<u64, Live>,
-        listing: bool,
-    ) -> Option<(u64, Duration)> {
+    pub(super) fn next_look<T>(&self, listings: &BTreeMap<Name, T>) -> Option<(u64, Duration)> {
         self.waiting
             .iter()
-            .filter(|(id, _)| {
-                !self.active.contains_key(id)
-                    && (!listing || self.plans.contains_key(&live[id].which.role()))
+            .filter(|(id, watch)| {
+                !self.active.contains_key(id) && !listings.contains_key(&watch.provider)
             })
             .map(|(&id, watch)| (id, watch.due))
             .min_by_key(|(_, due)| *due)
     }
 
     // A listing can only speak for starts waiting on this provider when it was requested.
-    pub(super) fn batch(
-        &self,
-        id: u64,
-        live: &BTreeMap<u64, Live>,
-        placed: &Placed,
-    ) -> Vec<(u64, SandboxId)> {
-        let provider = |slot| &placed.placement(live[&slot].which.role()).provider;
-        let on = provider(id);
+    pub(super) fn batch(&self, on: &Name, live: &BTreeMap<u64, Live>) -> Vec<(u64, SandboxId)> {
         self.waiting
-            .keys()
-            .copied()
-            .filter(|&slot| provider(slot) == on)
-            .map(|slot| (slot, live[&slot].sandbox.clone()))
+            .iter()
+            .filter(|(_, watch)| &watch.provider == on)
+            .map(|(&slot, _)| (slot, live[&slot].sandbox.clone()))
             .collect()
     }
 
@@ -200,7 +185,7 @@ impl<'p, C> Provision<'p, C> {
             return Some("it ended before it met the gateway: expected its `sandboxd` to run until it connects".into());
         }
         watch.failed = ended.err();
-        watch.due = now.saturating_add(self.between);
+        watch.due = now.saturating_add(watch.between);
         None
     }
 

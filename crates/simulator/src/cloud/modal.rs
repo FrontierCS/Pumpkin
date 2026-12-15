@@ -165,7 +165,7 @@ struct Setup {
 }
 
 impl<'w> Modal<'w> {
-    pub(super) fn new(case: Cloud, task: &'w Task) -> Self {
+    pub(super) fn new(case: Cloud, task: &'w Task, clock: Virtual) -> Self {
         let settings = settings();
         Self {
             task,
@@ -174,7 +174,7 @@ impl<'w> Modal<'w> {
                 Path::new("/cache"),
                 serde_json::from_value(json!({"name":"work","id":"en-work"})).unwrap(),
             ),
-            clock: Virtual::default(),
+            clock,
             workspace: RefCell::new(Workspace {
                 case,
                 stats: Stats::default(),
@@ -385,6 +385,10 @@ impl Peer for Modal<'_> {
         }
         let delay = if late || stalled {
             command.by.saturating_sub(now)
+        } else if visibility == Visibility::DelayedDelete
+            && matches!(request.call, Call::Delete { .. })
+        {
+            Duration::from_secs(1)
         } else {
             Duration::from_millis(1)
         };

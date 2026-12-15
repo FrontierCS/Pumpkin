@@ -10,7 +10,7 @@ use std::time::Duration;
 use decision::{Action, Event, JobId, Outcome, PayloadRef};
 use files::Files;
 use gateway::ModelRequest;
-use placement::Placed;
+use placement::{ByProvider, Placed};
 use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
 use schema::ir::{Name, Sha256Digest};
@@ -138,6 +138,11 @@ pub enum Observation {
     Close(u64),
     Delete(u64),
     Deleted(u64),
+    /// A sweep confirmed release without a local allocation record.
+    Reclaimed {
+        provider: Name,
+        id: String,
+    },
     FinishWork,
 }
 
@@ -171,7 +176,7 @@ struct World<'w> {
     delay: Duration,
     sockets: PathBuf,
     placed: &'w Placed,
-    provider: &'w dyn Simulated,
+    providers: ByProvider<&'w dyn Simulated>,
     seed: u64,
     hard_end: Duration,
     cloud: cloud::Cloud<'w>,
@@ -208,7 +213,7 @@ impl<'w> World<'w> {
         origin: Duration,
         outputs: Vec<Vec<OutputCall>>,
         placed: &'w Placed,
-        provider: &'w impl Simulated,
+        installation: &runs::Installation<'w>,
         run: RunTag,
         sockets: PathBuf,
     ) -> Result<Self, String> {
@@ -217,9 +222,10 @@ impl<'w> World<'w> {
         if outputs.len() != workflow.agents().len() {
             return Err("supply one sequence of output calls per agent".into());
         }
+        let providers = installation.select(placed)?;
         let storage = Rc::new(Memory {
             disk: RefCell::new(disk::Disk::new(&run)),
-            clock: provider.clock().since(origin),
+            clock: installation.clock.since(origin),
             fault: Cell::new(schedule.fault),
             dispatched: Cell::default(),
             crashed: Cell::default(),
@@ -245,7 +251,7 @@ impl<'w> World<'w> {
         }
         Ok(Self {
             placed,
-            provider,
+            providers,
             seed,
             origin,
             delay: Duration::ZERO,
@@ -256,7 +262,7 @@ impl<'w> World<'w> {
             writes: VecDeque::new(),
             reap: None,
             before_reap: None,
-            provision: Provision::new(BTreeMap::new(), placed),
+            provision: Provision::new(BTreeMap::new()),
             run,
             live: BTreeMap::new(),
             arrivals: BTreeMap::new(),

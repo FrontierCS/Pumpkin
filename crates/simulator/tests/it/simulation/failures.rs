@@ -22,7 +22,7 @@ fn inject(fault: Fault) -> Simulation {
         runtime::simulate(
             placed,
             bodies,
-            &model,
+            &super::task::single(&model),
             super::schedule(7, Some(fault)),
             super::agent_calls(),
             runtime::SimulationScript::Direct,
@@ -463,7 +463,7 @@ fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
             runtime::simulate(
                 placed,
                 bodies,
-                &model,
+                &super::task::single(&model),
                 super::schedule(7, Some(fault)),
                 super::agent_calls(),
                 runtime::SimulationScript::Direct,
@@ -551,7 +551,7 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
         runtime::simulate(
             placed,
             bodies,
-            &model,
+            &super::task::single(&model),
             super::schedule(10_447_205_928_597_635_436, None),
             vec![
                 super::submit("submit", vec![1; 5]),
@@ -587,7 +587,7 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
         runtime::simulate(
             placed,
             bodies,
-            &model,
+            &super::task::single(&model),
             super::schedule(7, None),
             super::agent_calls(),
             runtime::SimulationScript::Direct,
@@ -688,7 +688,7 @@ fn paused_starts(
         let report = runtime::simulate(
             &task.placed,
             &bodies,
-            &model,
+            &super::task::single(&model),
             super::schedule(2, Some(fault)),
             vec![super::submit("final", AGENT_OUTPUT)],
             script(),
@@ -770,7 +770,7 @@ fn job(seed: u64, payload: Vec<u8>, fault: Option<Fault>, wait: Duration) -> Sim
         let report = runtime::simulate(
             placed,
             bodies,
-            &provider,
+            &super::task::single(&provider),
             super::schedule(seed, fault),
             vec![super::submit("submit", payload)],
             SimulationScript::Jobs {
@@ -917,41 +917,48 @@ fn job_completion_can_beat_a_partial_admission_reply() {
 }
 
 #[test]
-fn a_partial_output_after_a_job_drops_only_the_last_output_byte() {
+fn a_stalled_output_after_a_job_drops_only_the_last_output_byte() {
+    check_partial_output_after_job(Fault::StallOutput);
+}
+
+#[test]
+fn a_truncated_output_after_a_job_drops_only_the_last_output_byte() {
+    check_partial_output_after_job(Fault::TruncateOutput);
+}
+
+fn check_partial_output_after_job(fault: Fault) {
     use schema::frame::{self, MAX_BODY_BYTES};
-    for fault in [Fault::StallOutput, Fault::TruncateOutput] {
-        let payload = vec![b'x'; MAX_BODY_BYTES + 17];
-        let report = completed_job(7, payload.clone(), Some(fault));
-        assert!(
-            report
-                .trace
-                .iter()
-                .any(|(_, event)| *event == Observation::Injected(fault))
-        );
-        let agent = &report.outcome.as_ref().unwrap().agents[0];
-        assert!(agent.output.is_none());
-        let wire = peer_bytes(&report, 0);
-        let mut bytes = wire.as_slice();
-        sandbox::read_hello(&mut bytes).unwrap().unwrap();
-        let op = loop {
-            let (message, _) = frame::read::<FromSandbox>(&mut bytes).unwrap().unwrap();
-            if let FromSandbox::Op {
-                op,
-                call: sandbox::op::OpCall::Call { grant, .. },
-                size,
-            } = message
-                && grant == Name::from_static("submit")
-            {
-                assert_eq!(size, payload.len() as u64);
-                break op;
-            }
-        };
-        let mut expected = Vec::new();
-        for chunk in payload.chunks(MAX_BODY_BYTES) {
-            frame::write(&mut expected, &FromSandbox::OpData { op }, chunk).unwrap();
+    let payload = vec![b'x'; MAX_BODY_BYTES + 17];
+    let report = completed_job(7, payload.clone(), Some(fault));
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::Injected(fault))
+    );
+    let agent = &report.outcome.as_ref().unwrap().agents[0];
+    assert!(agent.output.is_none());
+    let wire = peer_bytes(&report, 0);
+    let mut bytes = wire.as_slice();
+    sandbox::read_hello(&mut bytes).unwrap().unwrap();
+    let op = loop {
+        let (message, _) = frame::read::<FromSandbox>(&mut bytes).unwrap().unwrap();
+        if let FromSandbox::Op {
+            op,
+            call: sandbox::op::OpCall::Call { grant, .. },
+            size,
+        } = message
+            && grant == Name::from_static("submit")
+        {
+            assert_eq!(size, payload.len() as u64);
+            break op;
         }
-        expected.pop();
-        assert_eq!(bytes.len(), expected.len());
-        assert!(bytes.iter().eq(&expected));
+    };
+    let mut expected = Vec::new();
+    for chunk in payload.chunks(MAX_BODY_BYTES) {
+        frame::write(&mut expected, &FromSandbox::OpData { op }, chunk).unwrap();
     }
+    expected.pop();
+    assert_eq!(bytes.len(), expected.len());
+    assert!(bytes.iter().eq(&expected));
 }

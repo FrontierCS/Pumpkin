@@ -69,7 +69,7 @@ fn transfer(
         runtime::simulate(
             placed,
             bodies,
-            model,
+            &super::task::single(model),
             super::schedule(7, fault),
             super::agent_calls(),
             runtime::SimulationScript::Direct,

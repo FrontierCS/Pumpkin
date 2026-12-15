@@ -218,7 +218,15 @@ fn drive(
     calls: Vec<Vec<OutputCall>>,
 ) -> Result<Simulation, Stopped> {
     fixture(setup, calls.len(), |placed, bodies| {
-        simulate(placed, bodies, model, schedule(seed, None), calls, Direct).and_then(|report| {
+        simulate(
+            placed,
+            bodies,
+            &task::single(model),
+            schedule(seed, None),
+            calls,
+            Direct,
+        )
+        .and_then(|report| {
             if let Err(why) = &report.outcome {
                 return Err(why.clone());
             }
@@ -353,6 +361,28 @@ fn request<'a>(
 }
 
 #[test]
+fn a_run_requires_its_named_providers_on_the_same_clock() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let first = provider();
+        let second = provider();
+        let run = || vec![request(placed, bodies, "run", Duration::ZERO)];
+        let mut services = task::single(&first);
+        services.insert(Name::from_static("other"), &second);
+        let mismatch = runtime::simulate_runs(&services, run()).unwrap_err();
+        assert!(mismatch.to_string().contains("share a clock"));
+        services.remove(&Name::from_static("sim"));
+        let missing = runtime::simulate_runs(&services, run()).unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("missing simulated provider `sim`")
+        );
+        assert!(first.daemon.inventory().reached.is_empty());
+        assert!(second.daemon.inventory().reached.is_empty());
+    });
+}
+
+#[test]
 fn overlapping_workflows_have_independent_records_and_deadlines() {
     fixture(Setup::Complete, 1, |placed, bodies| {
         let replay = || {
@@ -363,7 +393,7 @@ fn overlapping_workflows_have_independent_records_and_deadlines() {
                 request(placed, bodies, "first", origin),
                 request(placed, bodies, "second", origin + stagger),
             ];
-            let results = runtime::simulate_runs(&model, runs).unwrap();
+            let results = runtime::simulate_runs(&task::single(&model), runs).unwrap();
             let live = model.daemon.inventory();
             assert_clean(&live);
             let at = |id: &str, rpc| {
@@ -416,7 +446,7 @@ fn another_run_can_finish_between_driver_loss_and_recovery() {
         let mut lost = request(placed, bodies, "lost", Duration::ZERO);
         lost.schedule.fault = Some(runtime::SimulationFault::CrashAfterReply);
         let second = request(placed, bodies, "second", Duration::from_secs(1));
-        let runs = runtime::simulate_runs(&model, vec![second, lost]).unwrap();
+        let runs = runtime::simulate_runs(&task::single(&model), vec![second, lost]).unwrap();
         let second = runs[0].as_ref().unwrap();
         let lost = runs[1].as_ref().unwrap();
         assert!(second.outcome.is_ok());
@@ -454,7 +484,7 @@ fn a_second_submission_cannot_sweep_a_hidden_task() {
         let first = simulate(
             placed,
             bodies,
-            &model,
+            &task::single(&model),
             schedule(7, None),
             agent_calls(),
             Direct,
@@ -466,7 +496,7 @@ fn a_second_submission_cannot_sweep_a_hidden_task() {
         let next = simulate(
             placed,
             bodies,
-            &model,
+            &task::single(&model),
             schedule(7, None),
             agent_calls(),
             Direct,
@@ -474,7 +504,7 @@ fn a_second_submission_cannot_sweep_a_hidden_task() {
         assert!(next.is_err());
         let runs =
             ["simulation", "other"].map(|name| request(placed, bodies, name, Duration::ZERO));
-        assert!(runtime::simulate_runs(&model, runs.into()).is_err());
+        assert!(runtime::simulate_runs(&task::single(&model), runs.into()).is_err());
         let state = model.daemon.inventory();
         assert_eq!(state.reached, seen);
         assert!(state.tasks.contains_key(AGENT));
@@ -496,7 +526,8 @@ fn interrupted_collection_does_not_delay_another_driver() {
                     wait: Duration::from_mins(1),
                 };
                 let second = request(other, scripts, "second", Duration::from_micros(start));
-                let reports = runtime::simulate_runs(&model, vec![first, second]).unwrap();
+                let reports =
+                    runtime::simulate_runs(&task::single(&model), vec![first, second]).unwrap();
                 let stalled = reports[0].as_ref().unwrap();
                 assert!(matches!(stalled.outcome, Err(Stopped::Interrupted(_))));
                 assert!(stalled.trace.last().unwrap().0 >= Duration::from_secs(10));
@@ -527,7 +558,8 @@ fn repeated_recovery_yields_to_another_driver() {
             lost.schedule.fault = Some(runtime::SimulationFault::CrashAfterReply);
             lost.schedule.reap = Some(interruption);
             let healthy = request(placed, bodies, "other", at);
-            let reports = runtime::simulate_runs(&model, vec![lost, healthy]).unwrap();
+            let reports =
+                runtime::simulate_runs(&task::single(&model), vec![lost, healthy]).unwrap();
             assert_clean(&model.daemon.inventory());
             reports
         };
@@ -572,7 +604,7 @@ fn capacity_is_held_until_driver_exit() {
             .map(|name| request(placed, bodies, name, Duration::ZERO))
             .into();
         runs.push(request(placed, bodies, "later", Duration::from_secs(1)));
-        let results = runtime::simulate_runs(&model, runs).unwrap();
+        let results = runtime::simulate_runs(&task::single(&model), runs).unwrap();
         let refused = results[3].as_ref().unwrap_err();
         assert!(
             refused.to_string().contains("hold 24 of the 24"),
@@ -593,7 +625,7 @@ fn duplicate_run_tags_are_rejected_before_launch() {
         let model = provider();
         let runs =
             [Duration::ZERO, Duration::from_secs(1)].map(|at| request(placed, bodies, "same", at));
-        assert!(runtime::simulate_runs(&model, runs.into()).is_err());
+        assert!(runtime::simulate_runs(&task::single(&model), runs.into()).is_err());
         assert!(model.daemon.inventory().reached.is_empty());
     });
 }
@@ -628,7 +660,8 @@ fn invalid_submissions_do_not_abandon_an_admitted_run() {
                 3
             };
             let mut polls = 0;
-            let result = runtime::simulate_schedule(&model, capacity, |now, batch| {
+            let providers = task::single(&model);
+            let result = runtime::simulate_schedule(&providers, capacity, |now, batch| {
                 polls += 1;
                 if now.is_zero() {
                     let mut run = request(placed, bodies, "running", now);
@@ -708,8 +741,15 @@ fn the_judge_checks_each_stored_payload_before_delivery() {
         let run = |first: &str, second: &str, fault| {
             let model = provider();
             let calls = vec![submit("submit", first), submit("answer1", second)];
-            let report =
-                simulate(placed, bodies, &model, schedule(19, fault), calls, Direct).unwrap();
+            let report = simulate(
+                placed,
+                bodies,
+                &task::single(&model),
+                schedule(19, fault),
+                calls,
+                Direct,
+            )
+            .unwrap();
             assert_clean(&model.daemon.inventory());
             report
         };
@@ -791,6 +831,42 @@ fn replay(seed: &str) -> serde_json::Value {
     )
     .unwrap();
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn replay_mixed(seed: &str, case: &str) {
+    assert_eq!(replay(seed)["mixed_providers"], json!({case: 1}));
+}
+
+#[test]
+fn judging_waits_for_both_providers_in_either_release_order() {
+    replay_mixed("0", "ModalFirst");
+    replay_mixed("16", "Ec2First");
+}
+
+#[test]
+fn a_rejected_identity_leaves_the_other_providers_agent_running() {
+    replay_mixed("32", "WrongInstance");
+    replay_mixed("48", "WrongGrant");
+}
+
+#[test]
+fn a_lost_deletion_reply_blocks_judging_on_another_provider() {
+    replay_mixed("64", "LostDeletion");
+}
+
+#[test]
+fn recovery_reclaims_both_providers_launches_after_driver_loss() {
+    replay_mixed("80", "LostDriver");
+}
+
+#[test]
+fn regions_inspect_equal_sandbox_ids_independently() {
+    replay_mixed("96", "SlowListing");
+}
+
+#[test]
+fn a_malformed_instance_id_requires_lookup_before_judging() {
+    replay_mixed("112", "MalformedId");
 }
 
 #[test]

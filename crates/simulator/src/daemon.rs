@@ -524,7 +524,7 @@ pub(super) fn overlap(
     let crash = seed.is_multiple_of(2);
     let mut starts = Vec::new();
     let mut build_turns = Vec::new();
-    let reports = runtime::simulate_schedule(&host, 2, |now, ready| {
+    let reports = runtime::simulate_schedule(&super::task::single(&host), 2, |now, ready| {
         if now.is_zero() {
             return Some(builds.start());
         }
@@ -620,10 +620,7 @@ fn check_pair_run(
         _ => None,
     });
     assert!(reached.eq(fault));
-    for (at, event) in &report.trace {
-        batch.hash(start + *at, event);
-    }
-    batch.finish_trace(report);
+    batch.additional_run(start, report);
 }
 
 fn check_progress(report: &Simulation, start: Duration, build_turns: &[Duration]) {

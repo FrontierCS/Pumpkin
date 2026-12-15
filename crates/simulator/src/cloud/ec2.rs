@@ -20,18 +20,22 @@ use stdx::time::Virtual;
 use super::{Allocation, Batch, Case, Cloud, Fault, Lookup, Stats, Visibility};
 use crate::task::Task;
 
-const REGION: &str = "us-west-1";
+pub(super) const REGION: &str = "us-west-1";
 const ACCOUNT: &str = "123456789012";
 const FOREIGN: &str = "i-00000000";
 const FIRST: &str = "i-00000001";
 
 pub(super) fn settings() -> ec2::Settings {
+    envelope(REGION, 40960)
+}
+
+pub(super) fn envelope(region: &str, memory_mib: u64) -> ec2::Settings {
     serde_json::from_value(json!({
-        "region": REGION,
+        "region": region,
         "images": {"registry": "aws", "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd"},
         "timer": {"group": "pumpkin", "role_arn": format!("arn:aws:iam::{ACCOUNT}:role/timer")},
         "classes": {"container": {
-            "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": 40960,
+            "template": "lt-0123456789abcdef0", "version": 1, "vcpus": 8, "memory_mib": memory_mib,
             "startup_seconds": 10
         }}
     }))
@@ -54,7 +58,7 @@ pub(super) fn run(
             ..case.clone()
         };
         let mut first = Aws::new(cloud, task);
-        let report = cancelled.simulate(task, bodies, &first);
+        let report = cancelled.simulate(task, bodies, &crate::task::single(&first));
         crate::record::log(&report, cancelled.fault);
         let state = first.state.get_mut();
         assert!(
@@ -63,13 +67,13 @@ pub(super) fn run(
         assert_eq!(state.commands, 0);
         aws.state.get_mut().assets = std::mem::take(&mut state.assets);
     }
-    let report = case.simulate(task, bodies, &aws);
+    let report = case.simulate(task, bodies, &crate::task::single(&aws));
     if retry {
         let mut next = Aws::new(cloud, task);
         let cache = &mut aws.state.get_mut().assets;
         assert_eq!(cache.len(), 1);
         next.state.get_mut().assets = std::mem::take(cache);
-        let warm = case.simulate(task, bodies, &next);
+        let warm = case.simulate(task, bodies, &crate::task::single(&next));
         let stats = next.check(0, &warm);
         cloud.check(&warm, &stats, 0, case);
         crate::record::asset(&warm, false);
@@ -80,7 +84,8 @@ pub(super) fn run(
     (report, stats)
 }
 
-struct Aws<'w> {
+pub(super) struct Aws<'w> {
+    region: &'static str,
     task: &'w Task,
     service: ec2::Instances,
     clock: Virtual,
@@ -171,13 +176,23 @@ impl Instance {
 
 impl<'w> Aws<'w> {
     fn new(case: Cloud, task: &'w Task) -> Self {
-        let settings = settings();
+        Self::on(case, task, Virtual::default(), REGION, &settings())
+    }
+
+    pub(super) fn on(
+        case: Cloud,
+        task: &'w Task,
+        clock: Virtual,
+        region: &'static str,
+        settings: &ec2::Settings,
+    ) -> Self {
         Self {
             task,
+            region,
             service: settings.simulated(ACCOUNT.into(), |bytes, signature| {
                 Sha256::digest(bytes).as_slice() == signature
             }),
-            clock: Virtual::default(),
+            clock,
             case,
             injected: Cell::new(false),
             state: RefCell::default(),
@@ -188,7 +203,7 @@ impl<'w> Aws<'w> {
         self.case.fault == fault && !self.injected.replace(true)
     }
 
-    fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
+    pub(super) fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
         let mut state = self.state.into_inner();
         if !state.instances.is_empty() {
             let other = state.instances.remove(FOREIGN).unwrap();
@@ -304,8 +319,8 @@ enum Call {
     DeleteSchedule,
 }
 
-fn reference(image: &Image) -> ImageRef {
-    format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pumpkin/roles@{image}").into()
+fn reference(region: &str, image: &Image) -> ImageRef {
+    format!("{ACCOUNT}.dkr.ecr.{region}.amazonaws.com/pumpkin/roles@{image}").into()
 }
 
 impl Peer for Aws<'_> {
@@ -315,12 +330,16 @@ impl Peer for Aws<'_> {
             _ => None,
         };
         self.task.store.verify(image, fault)?;
-        Ok(reference(image))
+        Ok(reference(self.region, image))
     }
 
     fn sandboxd(&self) -> SandboxdRef {
         let sandboxd = Sha256Digest::from([42; 32]);
-        format!("{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/pumpkin/sandboxd@{sandboxd}").into()
+        format!(
+            "{ACCOUNT}.dkr.ecr.{}.amazonaws.com/pumpkin/sandboxd@{sandboxd}",
+            self.region
+        )
+        .into()
     }
 
     fn execute(&self, now: Duration, command: &Command) -> Reply {
@@ -365,7 +384,7 @@ impl Aws<'_> {
         delay: &mut Duration,
     ) -> Result<Value, Failure> {
         let arg = |name: &str| args.windows(2).find(|pair| pair[0] == name).unwrap()[1];
-        assert_eq!(arg("--region"), REGION);
+        assert_eq!(arg("--region"), self.region);
         match call {
             Call::CreateSchedule | Call::DeleteSchedule => {
                 assert_eq!(args[0], "scheduler");
@@ -492,10 +511,16 @@ impl State {
                 .as_str()
         };
         let role = super::role(aws.task.placed.workflow(), tag("pumpkin:role"));
-        if aws.case.visibility == Visibility::Staggered && role.name != Name::from_static("board") {
-            *delay = Duration::from_secs(1);
+        match aws.case.visibility {
+            Visibility::Staggered if role.name != Name::from_static("board") => {
+                *delay = Duration::from_secs(1);
+            }
+            Visibility::LaterStart(duration) if role.name == Name::from_static("alternate") => {
+                *delay = duration;
+            }
+            _ => {}
         }
-        assert_eq!(boot.role_image, reference(&role.image).as_str());
+        assert_eq!(boot.role_image, reference(aws.region, &role.image).as_str());
         assert!(!input.contains("assets.invalid"));
         assert_eq!(boot.assets.len(), role.assets.len());
         assert_eq!(boot.sandboxd_image, aws.sandboxd().as_str());
@@ -521,13 +546,18 @@ impl State {
             assert!(self.schedules.is_empty());
         }
         let name = tag("Name").strip_prefix("simulation.").unwrap();
-        self.allocate(
+        let id = self.allocate(
             owner,
             name.to_owned().try_into().unwrap(),
             role.name.clone(),
             token,
             boot,
-        )
+        );
+        if aws.inject(Fault::MalformedId) {
+            "i-invalid".to_owned()
+        } else {
+            id
+        }
     }
 
     fn mounts(
@@ -540,7 +570,7 @@ impl State {
         }
         ec2_boot::asset::mounts(&boot.role_image, &boot.assets, |image, digest| {
             let cached = &assets[&AssetDigest::from(digest.clone())];
-            assert_eq!(reference(&cached.image).as_str(), image);
+            assert_eq!(reference(aws.region, &cached.image).as_str(), image);
             let mut payload = cached.payload.clone();
             if aws.inject(Fault::CorruptAsset) {
                 *payload.last_mut().unwrap() ^= 1;
@@ -704,7 +734,7 @@ impl PrivatePeer for Aws<'_> {
         }
         let wrong = id.as_str() == FIRST && self.inject(Fault::RejectIdentity);
         let document = json!({
-            "accountId": ACCOUNT, "region": REGION, "privateIp": instance.address,
+            "accountId": ACCOUNT, "region": self.region, "privateIp": instance.address,
             "instanceId": if wrong { "i-ffffffff" } else { id.as_str() }
         })
         .to_string();

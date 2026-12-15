@@ -217,6 +217,7 @@ impl<'p, C: 'p> Job<'p, C> {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "live"))]
     pub(super) fn inspecting(&self) -> bool {
         matches!(self.purpose, Purpose::Inspect)
     }

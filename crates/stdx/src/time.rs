@@ -60,6 +60,10 @@ pub struct Virtual {
 }
 
 impl Virtual {
+    pub fn shares_time_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.elapsed, &other.elapsed) && self.origin == other.origin
+    }
+
     pub fn now(&self) -> Duration {
         self.elapsed.get().saturating_sub(self.origin)
     }

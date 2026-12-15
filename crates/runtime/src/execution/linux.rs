@@ -101,7 +101,7 @@ pub(super) fn with<H: Host + Sync>(
     let kernel_log = sandboxes.host.kernel_data_sync().then_some(log);
     let (mut poll, mut ring) = devices(kernel_log).context("opening the execution poller")?;
     let workflow = sandboxes.workflow();
-    let provision = Provision::new(plans, sandboxes.placed);
+    let provision = Provision::new(plans);
     let models = model::Pending::default();
     let result = ledger::with(sandboxes.placed, journal, |ledger| {
         ledger.watch(&mut poll)?;
@@ -268,11 +268,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
             .context("watching the sandbox's socket"),
         };
+        let placement = self.sandboxes.placed.placement(live.which.role());
         self.live.insert(id, live);
         if let Err(reason) = registered {
             return self.dispose(id, &reason);
         }
-        self.provision.watch(id, by, self.clock.now());
+        self.provision.watch(id, by, self.clock.now(), placement);
         Ok(None)
     }
 
@@ -350,10 +351,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .prepare(&mut self.poll, self.clock.now(), timeout)
                 .context("watching model upstreams")?;
         }
-        if let Some((id, due)) = self
-            .provision
-            .next_look(&self.live, self.cloud.inspection.is_some())
-        {
+        if let Some((id, due)) = self.provision.next_look(&self.cloud.inspections) {
             let left = due.saturating_sub(self.clock.now());
             if !left.is_zero() {
                 return Ok(timeout.min(left));
@@ -376,9 +374,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .sandboxes
             .operations(live.which.role())
             .ok_or("missing inspection service")?;
-        let slots = self.provision.batch(id, &self.live, self.sandboxes.placed);
+        let on = &self.sandboxes.placed.placement(live.which.role()).provider;
+        let slots = self.provision.batch(on, &self.live);
         let job = Job::inspect(id, service, self.sandboxes.run, slots);
-        self.cloud.inspection = Some(self.cloud.submit(job));
+        let handle = self.cloud.submit(job);
+        super::register(&mut self.cloud.inspections, on.clone(), handle);
         Ok(())
     }
 

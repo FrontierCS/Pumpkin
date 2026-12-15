@@ -1,15 +1,19 @@
 //! A simulated service exposes the same operations as a live provider.
 //! The peer supplies external replies and time, never driver decisions.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use schema::ir::CompanionName;
+use schema::ir::{CompanionName, Name};
 use schema::sandbox::{Attestation, Endpoint, PrivateDial, RegistrationGrant};
 
 use crate::command::{Command, Output, Service};
 use crate::operation::Prepare;
 use crate::{Admits, Created, ListenDials, Listened, SandboxId};
+
+/// The services of one installation, keyed by the names used for placement.
+pub type Providers<'p> = BTreeMap<Name, &'p dyn crate::Simulated>;
 
 pub enum Backend<'a> {
     Local(&'a dyn LocalPeer),

@@ -28,7 +28,7 @@ fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
         script.run(
             placed,
             bodies,
-            &provider,
+            &super::task::single(&provider),
             super::schedule(7, fault),
             vec![vec![
                 OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),

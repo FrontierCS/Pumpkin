@@ -9,9 +9,113 @@ use serde::Serialize;
 use sha2::Digest as _;
 use stdx::reactor::Interest;
 
-use super::Batch;
+use super::{Batch, Case, Fault, Platform, builder, record, task};
 
 impl Batch {
+    pub(super) fn built(&mut self, seed: u64, task: &task::Task) -> Duration {
+        self.record("case", (seed, &task.builds, task.placed.workflow().ir()));
+        for observation in &task.builds {
+            match observation.event {
+                builder::Event::Uploaded => self.config_uploads += 1,
+                builder::Event::Lost => self.builder_retries += 1,
+                builder::Event::Published => self.images_built += 1,
+                builder::Event::Cached => self.build_cache_hits += 1,
+                builder::Event::Contended => self.contended_locks += 1,
+                _ => {}
+            }
+        }
+        task.builds.last().unwrap().at
+    }
+
+    pub(super) fn trace(
+        &mut self,
+        report: &Simulation,
+        started: Duration,
+        by: Duration,
+        case: &Case,
+    ) {
+        let fault = case.fault;
+        let judge = case.judge();
+        let log = match case.platform {
+            Platform::Cloud(cloud) if cloud.registry_failure() => &[][..],
+            _ => record::log(report, fault),
+        };
+        assert!(report.events.is_sorted_by_key(|e| e.0));
+        self.events += report.events.len() as u64;
+        let mut elapsed = Duration::ZERO;
+        let mut written = Vec::new();
+        let mut pending = None;
+        let mut durable = 0;
+        let mut published = false;
+        self.record("observations", report.trace.len());
+        for (at, observation) in &report.trace {
+            assert!(*at >= elapsed && *at <= by);
+            elapsed = *at;
+            // The execution clock starts at zero after the build.
+            self.hash(started + *at, observation);
+            match observation {
+                Observation::Append { line, durable } => {
+                    assert!(pending.replace((*durable, line)).is_none());
+                }
+
+                Observation::Blocked(_, interest) => {
+                    self.blocked_reads += u64::from(*interest == Interest::Read);
+                    self.blocked_writes += u64::from(*interest == Interest::Write);
+                }
+                Observation::Appended | Observation::SyncFailed { .. } => {
+                    let (sync, line) = pending.take().unwrap();
+                    written.extend_from_slice(line);
+                    if let Observation::SyncFailed { durable: before } = observation {
+                        assert!(sync && fault == Some(Fault::Sync));
+                        assert_eq!(*before, durable);
+                    } else if sync {
+                        durable = written.len();
+                    }
+                }
+                Observation::Synced => durable = written.len(),
+                // Recovery discards completed but unsynced writes such as an asset receipt.
+                Observation::Recovered { .. } => written.truncate(durable),
+                Observation::Published => {
+                    assert!(!published && pending.is_none() && durable == written.len());
+                    record::publication(report, &log[..durable], judge.job);
+                    published = true;
+                }
+                Observation::Close(id) | Observation::Delete(id) | Observation::Deleted(id) => {
+                    if *id == judge.slot
+                        && matches!(
+                            fault,
+                            Some(
+                                Fault::Publish
+                                    | Fault::LoseLinkedVerdict
+                                    | Fault::InterruptTransfer
+                            )
+                        )
+                    {
+                        assert!(matches!(observation, Observation::Deleted(_)) && !published);
+                    } else {
+                        assert_eq!(*id == judge.slot, published);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(published, report.outcome.is_ok());
+        assert_eq!(durable, report.durable);
+        if pending.is_some() {
+            assert!(report.outcome.is_err());
+            assert_ne!(fault, Some(Fault::Sync));
+        }
+        assert_eq!(log, written);
+        self.finish_trace(report);
+    }
+
+    pub(super) fn additional_run(&mut self, start: Duration, report: &Simulation) {
+        for (at, observation) in &report.trace {
+            self.hash(start + *at, observation);
+        }
+        self.finish_trace(report);
+    }
+
     fn frame(&mut self, tag: &str, id: u64, body: &[u8]) {
         self.digest.update([u8::try_from(tag.len()).unwrap()]);
         self.digest.update(tag.as_bytes());
@@ -24,7 +128,7 @@ impl Batch {
         self.frame(tag, 0, &serde_json::to_vec(&value).unwrap());
     }
 
-    pub(super) fn hash(&mut self, at: Duration, observation: &Observation) {
+    fn hash(&mut self, at: Duration, observation: &Observation) {
         self.digest.update(at.as_nanos().to_le_bytes());
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
@@ -92,11 +196,12 @@ impl Batch {
             Observation::Close(id) => self.frame("close", *id, &[]),
             Observation::Delete(id) => self.frame("delete", *id, &[]),
             Observation::Deleted(id) => self.frame("deleted", *id, &[]),
+            Observation::Reclaimed { provider, id } => self.record("reclaimed", (provider, id)),
             Observation::FinishWork => self.frame("finish-work", 0, &[]),
         }
     }
 
-    pub(super) fn finish_trace(&mut self, report: &Simulation) {
+    fn finish_trace(&mut self, report: &Simulation) {
         self.record("decisions", &report.events);
         self.record("replies", &report.replies);
         self.record(

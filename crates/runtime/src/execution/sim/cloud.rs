@@ -8,6 +8,7 @@ use provider::command::{self, Cause, Failure, Operations};
 use provider::operation::Time;
 use provider::simulation::{Backend, Peer};
 use provider::{Create, SandboxId, SandboxdRef};
+use schema::ir::Name;
 use schema::sandbox::{
     Listening, PrivateDial, REGISTRATION_GRANT_BYTES, RegistrationGrant, Relayed, TlsIdentity,
 };
@@ -24,27 +25,29 @@ pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + '
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
     pub jobs: BTreeMap<u64, Active<'p>>,
-    pub inspection: Option<Active<'p>>,
+    pub inspections: BTreeMap<Name, Active<'p>>,
     companions: BTreeMap<RoleId, tunnel::WithCompanions<'p>>,
 }
 
+pub(super) struct Remote<'p> {
+    pub service: &'p dyn Operations,
+    pub peer: &'p dyn Peer,
+}
+
 pub(super) struct Active<'p> {
+    peer: &'p dyn Peer,
     pub job: Job<'p, Check<'p>>,
     running: Option<Running>,
     pub wake: Duration,
 }
 
 impl<'p> Cloud<'p> {
-    pub(super) fn submit(&mut self, job: Job<'p, Check<'p>>) -> Result<(), String> {
-        let active = Active {
-            job,
-            running: None,
-            wake: Duration::ZERO,
-        };
-        if active.job.inspecting() {
-            assert!(self.inspection.replace(active).is_none());
-            return Ok(());
-        }
+    pub(super) fn submit(
+        &mut self,
+        peer: &'p dyn Peer,
+        job: Job<'p, Check<'p>>,
+    ) -> Result<(), String> {
+        let active = Active::new(peer, job);
         let std::collections::btree_map::Entry::Vacant(slot) = self.jobs.entry(active.job.slot)
         else {
             return Err("the sandbox already has a pending provider operation".into());
@@ -56,10 +59,11 @@ impl<'p> Cloud<'p> {
 
 impl<'p> World<'p> {
     pub(super) fn replan(&mut self) -> Result<(), String> {
-        let listening = tunnel::listening(self.placed, |_| match self.provider.backend() {
-            Backend::Tunnel { peer, .. } => Some(peer),
-            _ => None,
-        })?;
+        let listening =
+            tunnel::listening(self.placed, |on| match self.providers.get(on).backend() {
+                Backend::Tunnel { peer, .. } => Some(peer),
+                _ => None,
+            })?;
         self.cloud = Cloud::default();
         if !self.restarted() {
             let published = tunnel::publish(self.placed, &listening, |peer, _, _, images| {
@@ -74,29 +78,41 @@ impl<'p> World<'p> {
                 .collect();
         }
         let mut plans = Plans::new();
-        if let Backend::Local(prepare) = self.provider.backend() {
-            let workflow = self.placed.workflow();
-            for (id, sandbox) in workflow.roles() {
+        let workflow = self.placed.workflow();
+        for (id, sandbox) in workflow.roles() {
+            if let Backend::Local(prepare) = self.backend(id) {
                 let role =
                     crate::sandbox::provider_role(workflow, id, workflow.capacity().instances(id));
                 let image = sandbox.image.as_str().to_owned().into();
                 plans.insert(id, prepare.prepare(&self.run, &role, &image)?);
             }
         }
-        self.provision = Provision::new(plans, self.placed);
+        self.provision = Provision::new(plans);
         Ok(())
     }
 
-    pub(super) fn service(&self) -> Option<&'p dyn Operations> {
-        match self.provider.backend() {
+    pub(super) fn backend(&self, role: RoleId) -> Backend<'p> {
+        self.providers
+            .get(&self.placed.placement(role).provider)
+            .backend()
+    }
+
+    pub(super) fn remote(&self, role: RoleId) -> Option<Remote<'p>> {
+        match self.backend(role) {
             Backend::Local(_) => None,
-            Backend::Private { service, .. } => Some(service.operations()),
-            Backend::Tunnel { service, .. } => Some(service.operations()),
+            Backend::Private { service, peer } => Some(Remote {
+                service: service.operations(),
+                peer,
+            }),
+            Backend::Tunnel { service, peer } => Some(Remote {
+                service: service.operations(),
+                peer,
+            }),
         }
     }
 
-    pub(super) fn sandboxd(&self) -> SandboxdRef {
-        match self.provider.backend() {
+    pub(super) fn sandboxd(&self, role: RoleId) -> SandboxdRef {
+        match self.backend(role) {
             Backend::Local(_) => "/bin/sandboxd".to_owned().into(),
             Backend::Private { peer, .. } => peer.sandboxd(),
             Backend::Tunnel { peer, .. } => peer.sandboxd(),
@@ -112,27 +128,27 @@ impl<'p> World<'p> {
     ) -> Result<(), String> {
         assert_eq!(which.name(), request.name);
         let start = Start::new(which, time.now, time.by);
-        let job: Job<'p, Check<'p>> = match self.provider.backend() {
+        match self.backend(which.role()) {
             Backend::Local(_) => {
                 let dial = schema::sandbox::SocketDial {
                     dir: self.sockets.join(request.name.as_str()),
                 };
-                return self
-                    .provision
-                    .create(id, which, request, dial, Box::new(|_| Ok(())), time);
+                self.provision
+                    .create(id, which, request, dial, Box::new(|_| Ok(())), time)
             }
             Backend::Private { service, peer } => {
                 let dial = PrivateDial {
                     gateway: ([10, 1, 1, 1], 1234).into(),
                 };
                 let job = service.start(request, dial, time)?;
-                Job::launch(id, start, job, move |(made, check)| {
+                let job = Job::launch(id, start, job, move |(made, check)| {
                     let admit: Check<'p> = Box::new(move |id| {
                         let (identity, address) = peer.identity(id)?;
                         check(&identity, address)
                     });
                     Ok((made, admit))
-                })
+                });
+                self.cloud.submit(peer, job)
             }
             Backend::Tunnel { service, peer } => {
                 let seed = self.seed;
@@ -159,7 +175,7 @@ impl<'p> World<'p> {
                 )?;
                 let job = service.start(request, dials, time)?;
 
-                Job::launch(id, start, job, move |made| {
+                let job = Job::launch(id, start, job, move |made| {
                     let connections =
                         registrations
                             .connect(made.main, made.relay, |grant, endpoint| (endpoint, grant))?;
@@ -172,10 +188,10 @@ impl<'p> World<'p> {
                         Ok(())
                     });
                     Ok((made.created, admit))
-                })
+                });
+                self.cloud.submit(peer, job)
             }
-        };
-        self.cloud.submit(job)
+        }
     }
 }
 
@@ -215,6 +231,15 @@ fn stop(running: &mut Option<Running>) {
 }
 
 impl<'p> Active<'p> {
+    pub(super) fn new(peer: &'p dyn Peer, job: Job<'p, Check<'p>>) -> Self {
+        Self {
+            peer,
+            job,
+            running: None,
+            wake: Duration::ZERO,
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         self.job.cancel(|| stop(&mut self.running));
         self.wake = Duration::ZERO;
@@ -231,25 +256,19 @@ impl<'p> Active<'p> {
         &mut self,
         placed: &Placed,
         storage: &Memory,
-        provider: &dyn provider::Simulated,
         inventory: &mut crate::sandbox::Inventory,
-    ) -> Result<Option<Advance<Check<'p>>>, String> {
-        let peer: &dyn Peer = match provider.backend() {
-            Backend::Private { peer, .. } => peer,
-            Backend::Tunnel { peer, .. } => peer,
-            Backend::Local(_) => return Err("unexpected cloud job".into()),
-        };
+    ) -> Option<Advance<Check<'p>>> {
         if self.job.cancelled && self.job.unsent() {
-            return Ok(Some(Advance::Done(ResultOf::Created(Err(
+            return Some(Advance::Done(ResultOf::Created(Err(
                 "the sandbox was stopped before creation".into(),
-            )))));
+            ))));
         }
         let now = storage.clock.now();
         if let Some(running) = &self.running
             && now < running.ready
         {
             self.wake = running.ready;
-            return Ok(None);
+            return None;
         }
         if let Some(running) = self.running.take() {
             // The host must observe exit and closed pipes by the deadline.
@@ -274,7 +293,7 @@ impl<'p> Active<'p> {
                     Dispatch::Launch(which) => Some(which),
                     Dispatch::Setup | Dispatch::Run => None,
                 };
-                match execute(storage, placed, peer, now, &command, launch) {
+                match execute(storage, placed, self.peer, now, &command, launch) {
                     Ok(running) => {
                         self.wake = running.ready;
                         self.running = Some(running);
@@ -285,11 +304,11 @@ impl<'p> Active<'p> {
                     }
                 }
             }
-            Some(Action::Write(write)) => return Ok(Some(Advance::Write(write))),
-            Some(Action::Done(result)) => return Ok(Some(Advance::Done(result))),
+            Some(Action::Write(write)) => return Some(Advance::Write(write)),
+            Some(Action::Done(result)) => return Some(Advance::Done(result)),
             None => {}
         }
-        Ok(None)
+        None
     }
 }
 

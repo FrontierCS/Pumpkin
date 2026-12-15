@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use decision::{Core, Outcome};
 use placement::{ByProvider, Placed};
-use provider::{Reservation, RunTag, Simulated};
+use provider::simulation::Providers;
+use provider::{Reservation, RunTag};
 use schema::workflow::RoleId;
+use stdx::time::Virtual;
 
 use super::service::Reaping;
 use super::{
@@ -28,7 +30,7 @@ pub struct SimulationRun<'w> {
     pub script: SimulationScript<'w>,
 }
 
-/// Simulate one workflow on a fresh provider.
+/// Simulate one workflow on a fresh installation.
 ///
 /// Supply a nonempty sequence of output calls per agent, in declaration order.
 ///
@@ -37,7 +39,7 @@ pub struct SimulationRun<'w> {
 pub fn simulate(
     placed: &Placed,
     bodies: &Bodies<'_>,
-    provider: &impl Simulated,
+    providers: &Providers<'_>,
     schedule: Schedule,
     outputs: Vec<Vec<OutputCall>>,
     script: SimulationScript<'_>,
@@ -52,10 +54,10 @@ pub fn simulate(
         outputs,
         script,
     };
-    drive(provider, vec![run])?.remove(0)
+    drive(providers, vec![run])?.remove(0)
 }
 
-/// Run independent workflows on one fresh host. Each trace starts at its own zero.
+/// Run independent workflows on one fresh installation. Each trace starts at its own zero.
 ///
 /// Submit all runs together. Reusing a provider could give a new driver
 /// authority over sandboxes still owned by an older run.
@@ -63,13 +65,13 @@ pub fn simulate(
 /// Invalid inputs fail before admission. Reservation failures affect only the
 /// run that requested the resources. Results are returned in input order.
 pub fn simulate_runs(
-    provider: &impl Simulated,
+    providers: &Providers<'_>,
     runs: Vec<SimulationRun<'_>>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
-    drive(provider, runs)
+    drive(providers, runs)
 }
 
-/// Poll for submissions on a fresh provider starting at time zero.
+/// Poll for submissions on a fresh installation starting at time zero.
 ///
 /// Return the earliest time for the next poll, strictly after the current
 /// host time, or `None` to close submissions. A driver turn can delay a poll.
@@ -79,11 +81,11 @@ pub fn simulate_runs(
 /// after submission. An invalid batch stops polling. Previously accepted
 /// batches finish before the scheduler returns the error.
 pub fn simulate_schedule<'w>(
-    provider: &impl Simulated,
+    providers: &Providers<'_>,
     capacity: usize,
     poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
-    schedule(provider, capacity, poll)
+    schedule(providers, capacity, poll)
 }
 
 struct Routes {
@@ -138,28 +140,59 @@ struct Driver<'w> {
 }
 
 fn drive(
-    provider: &impl Simulated,
+    providers: &Providers<'_>,
     runs: Vec<SimulationRun<'_>>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
     let count = runs.len();
     let mut initial = runs;
-    schedule(provider, count, |_, submissions| {
+    schedule(providers, count, |_, submissions| {
         submissions.append(&mut initial);
         None
     })
 }
 
+pub(super) struct Installation<'w> {
+    providers: &'w Providers<'w>,
+    pub clock: Virtual,
+}
+
+impl<'w> Installation<'w> {
+    fn new(providers: &'w Providers<'w>) -> Result<Self, Stopped> {
+        let mut clocks = providers.values().map(|p| p.clock());
+        let clock = clocks
+            .next()
+            .ok_or_else(|| "simulation needs a provider".to_owned())?;
+        if !clocks.all(|other| clock.shares_time_with(&other)) {
+            return Err("simulated providers must share a clock".to_owned().into());
+        }
+        if !clock.now().is_zero() {
+            return Err("simulation needs a fresh provider with its clock at zero"
+                .to_owned()
+                .into());
+        }
+        Ok(Self { providers, clock })
+    }
+
+    pub(super) fn select(
+        &self,
+        placed: &Placed,
+    ) -> Result<ByProvider<&'w dyn provider::Simulated>, String> {
+        placed.by_provider(|on| {
+            self.providers
+                .get(on)
+                .copied()
+                .ok_or_else(|| format!("missing simulated provider `{on}`"))
+        })
+    }
+}
+
 fn schedule<'w>(
-    provider: &impl Simulated,
+    providers: &Providers<'_>,
     capacity: usize,
     mut poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
-    let clock = provider.clock();
-    if !clock.now().is_zero() {
-        return Err("simulation needs a fresh provider with its clock at zero"
-            .to_owned()
-            .into());
-    }
+    let installation = Installation::new(providers)?;
+    let clock = &installation.clock;
     let mut tags = BTreeSet::new();
     // Owners borrow routing tables across turns. Each submission gets its
     // own slot, which stays put as later builds finish.
@@ -188,7 +221,7 @@ fn schedule<'w>(
                 .ok_or_else(|| "too many simulation runs".to_owned())?;
             let key = (run.start, index);
             let stage = Stage::Start(run.bodies);
-            let task = Task::new(provider, run, capacity > 1, slot)?;
+            let task = Task::new(&installation, run, capacity > 1, slot)?;
             batch.push((key, (task, stage)));
         }
         queue.extend(batch);
@@ -235,7 +268,7 @@ struct Done {
 
 impl<'w> Task<'w> {
     fn new(
-        provider: &'w impl Simulated,
+        installation: &Installation<'w>,
         run: SimulationRun<'w>,
         shared: bool,
         slot: &'w mut Option<Routes>,
@@ -249,7 +282,7 @@ impl<'w> Task<'w> {
             run.start,
             run.outputs,
             run.placed,
-            provider,
+            installation,
             run.run,
             sockets,
         )?;
@@ -270,8 +303,8 @@ impl<'w> Task<'w> {
     fn start(&mut self, bodies: &'w Bodies<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let placed = world.placed;
-        let reserved = crate::sandbox::reserve(placed, |_, phases| {
-            world.provider.reserve(&world.run, phases)
+        let reserved = crate::sandbox::reserve(placed, |name, phases| {
+            world.providers.get(name).reserve(&world.run, phases)
         })?;
         let assets = match world.publish() {
             Ok(assets) => assets,

@@ -19,6 +19,10 @@ Some seeds also run both workflows on one simulated containerd host. Each driver
 
 Replay seed 660 for an agent saving drafts while another driver builds its solver image. Seed 140 loses the second build driver during that work. Its replacement reuses the cached inputs and rebuilds the unpublished image. `built_during_execution` counts pairs with a build between acknowledged saves. `builder_retries` counts replacement build drivers across all seeds.
 
+Every sixteenth seed also runs a workflow across providers. Seeds 0 and 16 put one agent on EC2 and one on Modal. Both agents submit twice. The Modal judge waits for both providers to confirm release, then takes two successive EC2 runner leases. Modal releases first in seed 0 and EC2 in seed 16.
+
+Replay seeds 32 and 48 for rejected identities, 64 for a lost deletion reply, 80 for recovery after both launches and 112 for a malformed EC2 instance ID. In seed 96, two EC2 regions assign the same ID. One region detects a failed boot while the other region's inspection is still pending. `mixed_providers` counts these additional workflows by scenario.
+
 Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
 
 The simulator runs the provider protocols against an in-memory containerd daemon or scripted EC2 and Modal command replies. Sandbox peers, model responses and storage are simulated. The CLI and controller are outside the simulation. Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service behavior.

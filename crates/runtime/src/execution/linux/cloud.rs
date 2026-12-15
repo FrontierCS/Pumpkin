@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use provider::Meeting;
+use schema::ir::Name;
 use stdx::time::Clock as _;
 use stdx::{Context as _, Deadline};
 
@@ -18,7 +19,7 @@ pub(super) struct Cloud<'p> {
     next: u64,
     jobs: BTreeMap<u64, Job<'p, Connection>>,
     tools: Tools,
-    pub(super) inspection: Option<u64>,
+    pub(super) inspections: BTreeMap<Name, u64>,
 }
 
 impl<'s> Cloud<'s> {
@@ -29,19 +30,20 @@ impl<'s> Cloud<'s> {
         handle
     }
 
-    fn cancel_inspection(&mut self) {
-        if let Some(inspection) = self.inspection.take()
-            && self
+    fn cancel_inspections(&mut self) {
+        for (_, handle) in std::mem::take(&mut self.inspections) {
+            if self
                 .jobs
-                .remove(&inspection)
+                .remove(&handle)
                 .is_some_and(|job| job.due().is_none())
-        {
-            self.tools.cancel(inspection);
+            {
+                self.tools.cancel(handle);
+            }
         }
     }
 
     pub(super) fn begin_drain(&mut self) {
-        self.inspection = None;
+        self.inspections.clear();
         self.jobs
             .retain(|&handle, job| job.drain(|| self.tools.cancel(handle)));
     }
@@ -129,7 +131,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if !self.provision.active.is_empty() || self.cleanup.is_some() {
             return Err("cleanup began with an outstanding provider operation".into());
         }
-        self.cloud.cancel_inspection();
+        self.cloud.cancel_inspections();
         let known = self.provision.admissions.inventory.outstanding().collect();
         let cleanup = Cleanup::new(slot, self.sandboxes.placed, known)?;
         self.advance_sweep(Box::new(cleanup))
@@ -260,7 +262,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                         .remove(&handle)
                         .ok_or("missing provider command")?;
                     if job.inspecting() {
-                        self.cloud.inspection = None;
+                        self.cloud.inspections.retain(|_, h| *h != handle);
                     }
                     self.finished(job.slot, job.cancelled, job.into_start(), result, ready)
                 }

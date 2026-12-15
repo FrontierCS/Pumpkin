@@ -13,6 +13,10 @@ use super::{bodies, builder};
 
 pub(super) const ROLES: [&str; 3] = ["solver", "alternate", "baseline"];
 
+pub(super) fn single(provider: &dyn provider::Simulated) -> provider::simulation::Providers<'_> {
+    BTreeMap::from([(Name::from_static("sim"), provider)])
+}
+
 struct Files(Workload);
 
 impl Loader for Files {
@@ -91,12 +95,17 @@ pub(super) struct Offer {
 }
 
 impl Offer {
-    pub(super) fn local() -> Self {
+    pub(super) fn local() -> BTreeMap<Name, Self> {
         Self {
             classes: BTreeMap::from([(HOST.class, Simulated::class())]),
             policy: HOST.policy,
             capacity: Some(Simulated::fits),
         }
+        .alone()
+    }
+
+    pub(super) fn alone(self) -> BTreeMap<Name, Self> {
+        BTreeMap::from([(Name::from_static("sim"), self)])
     }
 }
 
@@ -180,7 +189,7 @@ TIMEOUT = {timeout}
         self,
         seed: u64,
         args: &Args,
-        offer: Offer,
+        offers: BTreeMap<Name, Offer>,
         overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
     ) -> Task {
         let entry = Label::parse("//task.star").unwrap();
@@ -189,7 +198,6 @@ TIMEOUT = {timeout}
         })
         .unwrap()
         .unwrap();
-        let offers = BTreeMap::from([(Name::from_static("sim"), offer)]);
         let (task, selected) = task
             .place(offers, |o| placement::Offer {
                 classes: &o.classes,
@@ -269,13 +277,14 @@ OUTPUTS = [
     {"name": "save", "output": "save"},
     {"name": "finish", "output": "finish"},
 ]
+MIXED = arg("mixed", bool, default = False)
 AGENTS = [
     {
         "name": name,
         "image": SOLVER,
         "assets": ASSETS,
         "user": {"uid": 10001, "gid": 10001},
-        "needs": {"cpu_millis": AGENT_CPU, "memory_bytes": AGENT_MIB * MiB},
+        "needs": {"cpu_millis": AGENT_CPU, "memory_bytes": (34816 if MIXED and name == NAMES[0] else AGENT_MIB) * MiB},
         "runtime": {"agent": {
             "command": {"argv": ["/usr/local/bin/pumpkin-fake-agent"], "cwd": "/workspace"},
             "dirs": ([] if name == MISSING else WORKSPACE) + [
@@ -307,7 +316,7 @@ RUNNERS = [{
     "name": "worker",
     "image": SOLVER,
     "user": {"uid": 10001, "gid": 10001},
-    "needs": {"cpu_millis": 500, "memory_bytes": 256 * MiB},
+    "needs": {"cpu_millis": 500, "memory_bytes": (34816 if MIXED else 256) * MiB},
     "runtime": {"runner": {"cwd": "/work", "companions": COMPANIONS}},
 }] if LEASED else []
 SESSIONS = [{"name": "copy", "session": {

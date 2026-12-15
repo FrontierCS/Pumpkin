@@ -78,7 +78,7 @@ impl Script {
         self,
         placed: &Placed,
         bodies: &runtime::task::Bodies<'_>,
-        provider: &impl provider::Simulated,
+        providers: &provider::simulation::Providers<'_>,
         schedule: Schedule,
         calls: Vec<Vec<runtime::OutputCall>>,
     ) -> Simulation {
@@ -128,7 +128,7 @@ impl Script {
             upstream_body_sha256: Sha256::digest(canonical).into(),
             responses,
         };
-        runtime::simulate(placed, bodies, provider, schedule, calls, script).unwrap()
+        runtime::simulate(placed, bodies, providers, schedule, calls, script).unwrap()
     }
 }
 

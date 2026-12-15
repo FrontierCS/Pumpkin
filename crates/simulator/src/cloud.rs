@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::{Batch, Case, Checked, WorkEnd, Workload, registry, task};
 
 mod ec2;
+pub(super) mod mixed;
 mod modal;
 
 fn role<'w>(workflow: &'w Workflow, name: &str) -> &'w Role {
@@ -28,6 +29,7 @@ enum Fault {
     CorruptAsset,
     Unsent,
     LostLaunch,
+    MalformedId,
     LateLaunch,
     LostDelete,
     RejectIdentity,
@@ -42,6 +44,7 @@ enum Visibility {
     DelayedDelete,
     SlowList,
     Staggered,
+    LaterStart(Duration),
     HiddenList,
     MissOnce,
     NextSweep,
@@ -291,7 +294,10 @@ impl Cloud {
     }
 
     fn lost_launch(self) -> bool {
-        matches!(self.fault, Fault::LostLaunch | Fault::LateLaunch)
+        matches!(
+            self.fault,
+            Fault::LostLaunch | Fault::LateLaunch | Fault::MalformedId
+        )
     }
 
     pub(super) fn simulates_assets(self) -> bool {
@@ -323,8 +329,8 @@ impl Cloud {
         let (report, stats) = match self.service {
             Service::Ec2 => ec2::run(self, case, task, bodies, batch, interrupted),
             Service::Modal => {
-                let modal = modal::Modal::new(self, task);
-                let report = case.simulate(task, bodies, &modal);
+                let modal = modal::Modal::new(self, task, stdx::time::Virtual::default());
+                let report = case.simulate(task, bodies, &task::single(&modal));
                 let stats = modal.check(case.fault, &report);
                 (report, stats)
             }
@@ -487,12 +493,7 @@ impl Cloud {
         let failure = match self.fault {
             Fault::Registry(_) => unreachable!("a rejected image stops setup before any launch"),
             Fault::Pull | Fault::CorruptAsset => {
-                assert!(
-                    report
-                        .trace
-                        .iter()
-                        .any(|(_, item)| *item == Observation::Inspect(0))
-                );
+                observed_at(report, &Observation::Inspect(0));
                 let log = &report.files[Path::new("log.jsonl")];
                 let expected = if self.fault == Fault::Pull {
                     "image pull failed"
@@ -505,6 +506,7 @@ impl Cloud {
             Fault::Unsent => Some("sandboxd file has changed"),
             Fault::LateLaunch => Some("deadline"),
             Fault::LostLaunch => Some("lost"),
+            Fault::MalformedId => Some("invalid reply"),
             Fault::MissingTunnel => Some("tunnels"),
             Fault::RejectIdentity => Some(match self.service {
                 Service::Ec2 => "identity document",
