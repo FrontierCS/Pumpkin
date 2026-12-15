@@ -1,20 +1,22 @@
 //! Check each requested instance's owner before termination. Keep its hard-end
 //! timer until EC2 positively confirms termination.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::mem;
 use std::time::Duration;
-use std::{fmt, mem};
 
 use provider::command::{Cause, Job, Output, Pending, Step};
 use provider::{RunTag, SandboxId, Undeleted};
 use serde::Deserialize;
-use stdx::Context as _;
 
 use super::{
     CALLS, DESCRIBE_EVERY, InstanceId, LOCATE_TIMEOUT, Reached, State, described, ids_filter,
     timer_name, with_error_code,
 };
 
+// EC2 accepts at most 200 filter values per request.
+// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Filtering.html
+const FILTER_VALUES: usize = 200;
 const TERMINATED_TIMEOUT: Duration = Duration::from_mins(10);
 type ResultOfDelete = Result<(), Undeleted>;
 
@@ -22,7 +24,6 @@ struct Delete<'a> {
     reached: &'a Reached,
     run: RunTag,
     phase: Phase,
-    checking: BTreeSet<InstanceId>,
     remaining: BTreeSet<InstanceId>,
     ending: BTreeSet<InstanceId>,
     timers: BTreeSet<InstanceId>,
@@ -30,10 +31,23 @@ struct Delete<'a> {
 }
 
 enum Phase {
-    Inspect(Option<Duration>),
+    Start(BTreeSet<InstanceId>),
+    Describe(Poll),
     Terminate(InstanceId),
-    Wait(Duration),
     Unset(InstanceId),
+}
+
+struct Poll {
+    check: Check,
+    by: Duration,
+    pending: VecDeque<InstanceId>,
+    retry: VecDeque<InstanceId>,
+}
+
+enum Check {
+    Inspect,
+    Missing,
+    Termination,
 }
 
 impl Reached {
@@ -45,8 +59,7 @@ impl Reached {
         Box::new(Delete {
             reached: self,
             run: run.clone(),
-            phase: Phase::Inspect(None),
-            checking,
+            phase: Phase::Start(checking),
             remaining: BTreeSet::new(),
             ending: BTreeSet::new(),
             timers: BTreeSet::new(),
@@ -58,9 +71,17 @@ impl Reached {
 impl Job<ResultOfDelete> for Delete<'_> {
     fn step(&mut self, now: Duration, output: Option<Output>) -> Step<ResultOfDelete> {
         let by = now.saturating_add(aws::CALL_TIMEOUT);
-        match (mem::replace(&mut self.phase, Phase::Inspect(None)), output) {
-            (Phase::Inspect(until), result) => {
-                if let Some(step) = self.inspect(now, until, result) {
+        match (
+            mem::replace(&mut self.phase, Phase::Start(BTreeSet::new())),
+            output,
+        ) {
+            (Phase::Start(ids), None) => {
+                if !ids.is_empty() {
+                    return self.describe(Poll::new(Check::Inspect, by, ids));
+                }
+            }
+            (Phase::Describe(poll), result) => {
+                if let Some(step) = self.poll(now, poll, result) {
                     return step;
                 }
             }
@@ -76,11 +97,6 @@ impl Job<ResultOfDelete> for Delete<'_> {
                     ),
                 )),
             },
-            (Phase::Wait(until), result) => {
-                if let Some(step) = self.wait(now, until, result) {
-                    return step;
-                }
-            }
             (Phase::Unset(id), Some(output)) => {
                 if let Err(error) = output
                     && !missing_schedule(&error.cause)
@@ -94,7 +110,7 @@ impl Job<ResultOfDelete> for Delete<'_> {
                     ));
                 }
             }
-            _ => unreachable!("a termination or schedule deletion requires a command result"),
+            _ => unreachable!("only dispatched commands resume with a result"),
         }
 
         // A batch terminate-instances can reject every instance because of one.
@@ -107,8 +123,8 @@ impl Job<ResultOfDelete> for Delete<'_> {
         }
         if !self.ending.is_empty() {
             let until = now.saturating_add(TERMINATED_TIMEOUT);
-            self.phase = Phase::Wait(until);
-            return Step::Run(self.reached.describe(&[ids_filter(&self.ending)], until));
+            let ids = mem::take(&mut self.ending);
+            return self.describe(Poll::new(Check::Termination, until, ids));
         }
         if let Some(id) = self.timers.pop_first() {
             let group = &self.reached.group.0;
@@ -154,57 +170,101 @@ fn missing_schedule(cause: &Cause) -> bool {
     )
 }
 
+impl Poll {
+    fn new(check: Check, by: Duration, ids: BTreeSet<InstanceId>) -> Self {
+        Self {
+            check,
+            by,
+            pending: ids.into_iter().collect(),
+            retry: VecDeque::new(),
+        }
+    }
+}
+
 impl Delete<'_> {
-    fn inspect(
+    fn describe(&mut self, poll: Poll) -> Step<ResultOfDelete> {
+        let filter = ids_filter(poll.pending.iter().take(FILTER_VALUES));
+        let command = self.reached.describe(&[filter], poll.by);
+        self.phase = Phase::Describe(poll);
+        Step::Run(command)
+    }
+
+    fn poll(
         &mut self,
         now: Duration,
-        mut until: Option<Duration>,
+        mut poll: Poll,
         output: Option<Output>,
     ) -> Option<Step<ResultOfDelete>> {
-        let poll = output.is_none();
         if let Some(output) = output {
-            self.classify(output);
-            until.get_or_insert_with(|| now.saturating_add(LOCATE_TIMEOUT));
+            self.classify(&mut poll, output);
         }
-        if self.checking.is_empty() {
-            return None;
+        let sleep = poll.pending.is_empty();
+        if sleep {
+            if poll.retry.is_empty() {
+                return None;
+            }
+            mem::swap(&mut poll.pending, &mut poll.retry);
+            if matches!(poll.check, Check::Inspect) {
+                poll.check = Check::Missing;
+                poll.by = now.saturating_add(LOCATE_TIMEOUT);
+            }
         }
-        if until.is_some_and(|by| now >= by) {
-            for id in mem::take(&mut self.checking) {
-                self.failures.push((id.sandbox(), format!(
-                    "EC2 did not describe instance `{id}` before the lookup deadline. It may still run"
-                )));
+        if now >= poll.by {
+            for id in poll.pending.into_iter().chain(poll.retry) {
+                let why = match poll.check {
+                    Check::Inspect | Check::Missing => format!(
+                        "EC2 did not describe instance `{id}` before the lookup deadline. It may still run"
+                    ),
+                    Check::Termination => format!(
+                        "EC2 did not confirm termination of `{id}` within {} s. It may still run",
+                        TERMINATED_TIMEOUT.as_secs()
+                    ),
+                };
+                self.failures.push((id.sandbox(), why));
             }
             return None;
         }
-        self.phase = Phase::Inspect(until);
-        let by = until.unwrap_or_else(|| now.saturating_add(aws::CALL_TIMEOUT));
-        Some(if poll {
-            Step::Run(self.reached.describe(&[ids_filter(&self.checking)], by))
+        if sleep {
+            let wake = poll.by.min(now.saturating_add(DESCRIBE_EVERY));
+            self.phase = Phase::Describe(poll);
+            Some(Step::Sleep(wake))
         } else {
-            Step::Sleep(by.min(now.saturating_add(DESCRIBE_EVERY)))
-        })
+            Some(self.describe(poll))
+        }
     }
 
-    fn classify(&mut self, output: Output) {
-        let asked = mem::take(&mut self.checking);
-        let found = match described(output, &self.run).context(format_args!(
-            "looking up {} failed, so those instances were left",
-            shown(&asked)
-        )) {
+    fn classify(&mut self, poll: &mut Poll, output: Output) {
+        let count = poll.pending.len().min(FILTER_VALUES);
+        let asked = poll.pending.drain(..count);
+        let found = match described(output, &self.run) {
             Ok(found) => found,
             Err(why) => {
+                let asked: Vec<_> = asked.collect();
+                let ids: Vec<_> = asked.iter().map(|id| format!("`{id}`")).collect();
+                let ids = ids.join(", ");
+                let why = match poll.check {
+                    Check::Inspect | Check::Missing => {
+                        format!("looking up {ids} failed, so those instances were left: {why}")
+                    }
+                    Check::Termination => {
+                        format!("waiting for {ids} to be terminated failed: {why}")
+                    }
+                };
                 self.failures
-                    .extend(asked.iter().map(|id| (id.sandbox(), why.clone())));
+                    .extend(asked.into_iter().map(|id| (id.sandbox(), why.clone())));
                 return;
             }
         };
         for id in asked {
             let Some(item) = found.get(&id) else {
-                self.checking.insert(id);
+                poll.retry.push_back(id);
                 continue;
             };
             match item.state {
+                State::Terminated => {
+                    self.timers.insert(id);
+                }
+                _ if matches!(poll.check, Check::Termination) => poll.retry.push_back(id),
                 _ if !item.can_release() => self.failures.push((
                     id.sandbox(),
                     format!(
@@ -213,9 +273,6 @@ impl Delete<'_> {
                         self.run.as_str()
                     ),
                 )),
-                State::Terminated => {
-                    self.timers.insert(id);
-                }
                 State::ShuttingDown => {
                     self.ending.insert(id);
                 }
@@ -225,62 +282,4 @@ impl Delete<'_> {
             }
         }
     }
-
-    fn wait(
-        &mut self,
-        now: Duration,
-        until: Duration,
-        output: Option<Output>,
-    ) -> Option<Step<ResultOfDelete>> {
-        let poll = output.is_none();
-        if let Some(output) = output {
-            let waiting = format_args!(
-                "waiting for {} to be terminated failed",
-                shown(&self.ending)
-            );
-            let found = match described(output, &self.run).context(waiting) {
-                Ok(found) => found,
-                Err(why) => {
-                    self.fail_wait(&why);
-                    return None;
-                }
-            };
-            self.timers.extend(self.ending.extract_if(.., |id| {
-                found
-                    .get(id)
-                    .is_some_and(|item| matches!(item.state, State::Terminated))
-            }));
-        }
-        if self.ending.is_empty() {
-            return None;
-        }
-        if now >= until {
-            self.fail_wait(&format!(
-                "EC2 didn't describe {} as terminated within {} s of the delete's \
-                 terminations: expected it to end each by then, and each may still run",
-                shown(&self.ending),
-                TERMINATED_TIMEOUT.as_secs()
-            ));
-            return None;
-        }
-        self.phase = Phase::Wait(until);
-        Some(if poll {
-            Step::Run(self.reached.describe(&[ids_filter(&self.ending)], until))
-        } else {
-            Step::Sleep(until.min(now.saturating_add(DESCRIBE_EVERY)))
-        })
-    }
-
-    fn fail_wait(&mut self, why: &str) {
-        self.failures.extend(
-            mem::take(&mut self.ending)
-                .into_iter()
-                .map(|id| (id.sandbox(), why.to_owned())),
-        );
-    }
-}
-
-fn shown(ids: &BTreeSet<impl fmt::Display>) -> String {
-    let shown: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
-    shown.join(", ")
 }

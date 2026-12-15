@@ -601,3 +601,113 @@ fn locating_a_lost_launch_requires_its_run_and_token() {
         }
     }
 }
+
+fn large_delete_ids() -> Vec<SandboxId> {
+    (0..401)
+        .map(|i| SandboxId::from(format!("i-{i:017x}")))
+        .collect()
+}
+
+fn describe_batch<T>(step: Step<T>, batch: &[SandboxId], by: Duration) {
+    let query = command(step, "ec2", "describe-instances");
+    let values = batch
+        .iter()
+        .map(SandboxId::as_str)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        argument(&query, "--filters"),
+        format!("Name=instance-id,Values={values}")
+    );
+    assert_eq!(query.by, by);
+}
+
+#[test]
+fn a_lookup_timeout_keeps_missing_and_unchecked_instances_pending() {
+    let service = instances(None);
+    let ids = large_delete_ids();
+    let mut job = service.operations().delete(&run(), &ids);
+    let by = NOW + aws::CALL_TIMEOUT;
+    describe_batch(job.step(NOW, None), &ids[..200], by);
+    describe_batch(job.step(NOW, Some(Ok(described(&[])))), &ids[200..400], by);
+    let timeout = Failure {
+        message: "timed out".into(),
+        cause: Cause::TimedOut,
+    };
+    let Step::Done(Err(failed)) = job.step(by, Some(Err(timeout))) else {
+        panic!("the lookup deadline elapsed");
+    };
+    for id in &ids {
+        assert!(failed.why(id).is_some());
+    }
+    assert_eq!(failed.to_string().matches("timed out").count(), 1);
+}
+
+#[test]
+fn large_deletes_keep_checking_later_instances_after_a_failed_batch() {
+    let service = instances(None);
+    let mut ids = large_delete_ids();
+    ids.push(ids[0].clone());
+    let mut job = service.operations().delete(&run(), &ids);
+    let first = &ids[..200];
+    let middle = &ids[200..400];
+    let last = &ids[400..401];
+    let id = last[0].as_str();
+    let by = NOW + aws::CALL_TIMEOUT;
+    describe_batch(job.step(NOW, None), first, by);
+    let now = NOW + Duration::from_secs(1);
+    describe_batch(
+        job.step(now, Some(Err(failure("lookup failed")))),
+        middle,
+        by,
+    );
+    let mut instances: Vec<_> = middle
+        .iter()
+        .map(|id| (id.as_str(), "shutting-down", "ours"))
+        .collect();
+    instances.push((id, "terminated", ""));
+    describe_batch(job.step(now, Some(Ok(described(&instances)))), last, by);
+    let Step::Sleep(retry) = job.step(now, Some(Ok(described(&[])))) else {
+        panic!("expected a retry for the missing instance");
+    };
+    assert_eq!(retry, now + Duration::from_secs(5));
+    describe_batch(job.step(retry, None), last, now + Duration::from_secs(30));
+    let found = described(&[(id, "running", "ours")]);
+    let terminate = command(
+        job.step(retry, Some(Ok(found))),
+        "ec2",
+        "terminate-instances",
+    );
+    assert_eq!(argument(&terminate, "--instance-ids"), id);
+
+    let until = retry + Duration::from_mins(10);
+    describe_batch(job.step(retry, Some(Ok(Vec::new()))), middle, until);
+    let now = retry + Duration::from_secs(1);
+    describe_batch(
+        job.step(now, Some(Err(failure("wait failed")))),
+        last,
+        until,
+    );
+    let Step::Sleep(retry) = job.step(now, Some(Ok(described(&[])))) else {
+        panic!("expected a retry for the unconfirmed termination");
+    };
+    assert_eq!(retry, now + Duration::from_secs(5));
+    describe_batch(job.step(retry, None), last, until);
+    let ended = described(&[(id, "terminated", "")]);
+    let unset = command(
+        job.step(retry, Some(Ok(ended))),
+        "scheduler",
+        "delete-schedule",
+    );
+    assert_eq!(argument(&unset, "--name"), format!("ours.{id}"));
+    let Step::Done(Err(failed)) = job.step(retry, Some(Ok(Vec::new()))) else {
+        panic!("only the last timer can be removed");
+    };
+    for id in first {
+        assert!(failed.why(id).unwrap().contains("lookup failed"));
+    }
+    for id in middle {
+        assert!(failed.why(id).unwrap().contains("wait failed"));
+    }
+    assert_eq!(failed.why(&last[0]), None);
+}
