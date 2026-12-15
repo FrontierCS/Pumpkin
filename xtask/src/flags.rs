@@ -15,7 +15,8 @@ xflags::xflags! {
         cmd portability {
             /// Check only the libraries, excluding the simulator.
             optional --core
-            /// Compare release simulator output for seeds 0 through 1023 on x86_64 and i686 Linux.
+            /// Run seed 343 in debug on i686 Linux and compare release output for seeds 0 through
+            /// 1023 on x86_64 and i686 Linux.
             optional --replay
             /// Override the Windows (x86_64, i686) and macOS (aarch64) targets. Repeat as needed.
             repeated --target triple: String

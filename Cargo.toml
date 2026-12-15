@@ -32,7 +32,7 @@ simple-dns = "0.13.1"
 tempfile = { version = "3.27.0", default-features = false }
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde"] }
 ureq-proto = { version = "0.7.2", default-features = false, features = ["client"] }
-wasmi = { version = "=2.0.0", default-features = false, features = ["stable", "std", "validate", "portable-dispatch", "deterministic"] }
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch", "deterministic"] }
 webpki-roots = "1.0.11"
 xflags = "0.3.2"
 

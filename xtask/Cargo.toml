@@ -14,6 +14,7 @@ test = false
 ownership = { path = "../crates/ownership" }
 guide = { path = "../crates/guide" }
 install = { path = "../crates/install" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 stdx = { path = "../crates/stdx" }

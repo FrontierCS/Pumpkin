@@ -50,7 +50,9 @@ cargo xtask portability
 
 Use `--core` for just the library checks. Pass `--target <triple>` once per target to replace the default list.
 
-On x86-64 Linux, `--replay` also runs release builds of the simulator for 64-bit and 32-bit Linux in separate processes. It compares the JSON output for seeds 0 through 1023 byte for byte. This needs a linker with 32-bit C startup files and libraries, and a host that can run 32-bit binaries. If the default linker cannot target i686, set `CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER` to a suitable compiler driver.
+On x86-64 Linux, `--replay` checks that the 32-bit debug simulator judges seed 343. This exercises calls from optimized Wasmi into unoptimized host callbacks in `worker`. It also compares the JSON output of the 64-bit and 32-bit Linux release builds byte for byte for seeds 0 through 1023.
+
+These checks need a linker with 32-bit C startup files and libraries, and a host that can run 32-bit binaries. If the default linker cannot target i686, set `CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER` to a suitable compiler driver.
 
 ```sh
 rustup target add x86_64-unknown-linux-gnu i686-unknown-linux-gnu

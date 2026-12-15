@@ -147,39 +147,57 @@ fn checked(runs: Runs<&str>) -> Result<()> {
 }
 
 fn replay() -> Result<()> {
+    const I686: &str = "i686-unknown-linux-gnu";
+    #[derive(Debug)]
+    enum Profile {
+        Debug,
+        Release,
+    }
+
     let started = Instant::now();
     let mut runs = Runs::default();
     let how = Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Line).stderr(Stream::Inherited);
-    for target in ["x86_64-unknown-linux-gnu", "i686-unknown-linux-gnu"] {
-        let mut simulator = cargo(&[
+    let simulator = |target| {
+        cargo(&[
             "run",
             "--locked",
-            "--release",
             "--quiet",
             "--package",
             "simulator",
             "--target",
             target,
-            "--",
-            "--seed",
-            "0",
-            "--count",
-            "1024",
-        ]);
-        runs.start(target, &mut simulator, how);
+        ])
+    };
+    // The dev profile optimizes Wasmi but leaves its host callbacks unoptimized.
+    runs.start(
+        (I686, Profile::Debug),
+        simulator(I686).args(["--", "--seed", "343", "--count", "1"]),
+        how,
+    );
+    for target in ["x86_64-unknown-linux-gnu", I686] {
+        runs.start(
+            (target, Profile::Release),
+            simulator(target).args(["--release", "--", "--seed", "0", "--count", "1024"]),
+            how,
+        );
     }
     let mut first = None;
-    for (target, result) in runs {
+    for ((target, profile), result) in runs {
         let bytes = result
-            .map_err(|failure| format!("replaying on {target}: {failure}"))?
+            .map_err(|failure| format!("{profile:?} replay on {target}: {failure}"))?
             .stdout;
+        if let Profile::Debug = profile {
+            check_debug(&bytes).map_err(|why| format!("Debug replay on {target}: {why}"))?;
+            eprintln!("Judged seed 343 in the i686 debug simulator");
+            continue;
+        }
         if bytes.is_empty() {
-            return Err(format!("the simulator on {target} produced no JSON").into());
+            return Err(format!("Release replay on {target} produced no JSON").into());
         }
         eprintln!("{target} SHA-256 {}", tools::sha256(&bytes));
         if let Some(expected) = &first {
             if &bytes != expected {
-                return Err("simulator output differs between x86_64 and i686 Linux".into());
+                return Err("release output differs between x86_64 and i686 Linux".into());
             }
         } else {
             first = Some(bytes);
@@ -189,5 +207,20 @@ fn replay() -> Result<()> {
         "Matched simulator output for seeds 0 through 1023 in {:.2}s",
         started.elapsed().as_secs_f64()
     );
+    Ok(())
+}
+
+fn check_debug(bytes: &[u8]) -> Result<()> {
+    #[derive(Debug, serde::Deserialize)]
+    struct Batch {
+        seed: u64,
+        count: u64,
+        judged: u64,
+    }
+
+    let batch: Batch = serde_json::from_slice(bytes)?;
+    if batch.seed != 343 || batch.count != 1 || batch.judged != 1 {
+        return Err(format!("expected one judged run of seed 343, got {batch:?}").into());
+    }
     Ok(())
 }
