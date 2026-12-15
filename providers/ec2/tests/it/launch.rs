@@ -186,7 +186,7 @@ fn launch_claims_before_scheduling_and_requires_visibility() {
         let accepted = Some(Ok(launched()));
         assert!(matches!(
             job.step(NOW, accepted),
-            Step::Claim(provider::command::Allocation::Pending(id, Value::Null)) if id.as_str() == INSTANCE
+            Step::Claim(id) if id.as_str() == INSTANCE
         ));
         let timer = command(job.step(NOW, None), "scheduler", "create-schedule");
         assert_eq!(timer.by, BY);
@@ -382,7 +382,7 @@ fn only_a_missing_schedule_counts_as_deleted_after_an_error() {
 }
 
 #[test]
-fn confirming_a_launch_requires_its_instance_and_run_tag() {
+fn confirming_a_pending_id_requires_ownership_or_termination() {
     let service = instances(None);
     let id = SandboxId::from(INSTANCE.to_owned());
     let invalid = SandboxId::from("not-an-instance".to_owned());
@@ -399,9 +399,19 @@ fn confirming_a_launch_requires_its_instance_and_run_tag() {
             .is_err()
     );
 
+    let untagged = |id, state| {
+        Ok(serde_json::to_vec(&json!({"Reservations": [{"Instances": [{
+            "InstanceId": id, "State": {"Name": state}
+        }]}]}))
+        .unwrap())
+    };
     for (reply, confirmed) in [
         (Ok(described(&[(INSTANCE, "pending", "ours")])), true),
         (Ok(described(&[(INSTANCE, "terminated", "ours")])), true),
+        (untagged(INSTANCE, "terminated"), true),
+        (untagged(INSTANCE, "shutting-down"), false),
+        (untagged(INSTANCE, "running"), false),
+        (untagged(OTHER, "terminated"), false),
         (Ok(described(&[])), false),
         (Ok(described(&[(OTHER, "running", "ours")])), false),
         (Ok(described(&[(INSTANCE, "running", "theirs")])), false),

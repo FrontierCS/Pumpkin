@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use provider::command::{self, Allocation, Completed, Limit, List, Pending, Service};
+use provider::command::{self, Completed, Limit, List, Pending, Service};
 use provider::operation::Time;
 use provider::{Console, Create, ListenDials, Listened, RunTag, SandboxId, Undeleted};
 use schema::ir::Name;
@@ -68,7 +68,7 @@ impl Service<ListenDials, Listened> for Commands {
                 ))),
                 Ok(made) => {
                     let id = SandboxId::from(made.id.clone());
-                    Completed::Claim(Allocation::Known(id), made.listened(time.machine, relayed))
+                    Completed::Claim(id, made.listened(time.machine, relayed))
                 }
             },
         ))

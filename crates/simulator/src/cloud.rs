@@ -480,7 +480,7 @@ impl Cloud {
                 None
             }
             Fault::RejectCompanion => {
-                self.check_disposal(report, case.runner_ids().next().unwrap(), true);
+                Self::check_disposal(report, case.runner_ids().next().unwrap(), true);
                 None
             }
             Fault::Clean => None,
@@ -491,25 +491,21 @@ impl Cloud {
                 matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains(expected)),
                 "{agent:?}"
             );
-            self.check_disposal(report, 0, case.assigned());
+            Self::check_disposal(report, 0, case.assigned());
             *batch.faulted_agents.entry(0).or_default() += 1;
             0
         })
     }
 
-    fn check_disposal(self, report: &runtime::Simulation, slot: u64, assigned: bool) {
+    fn check_disposal(report: &runtime::Simulation, slot: u64, assigned: bool) {
         use Observation::{Accept, Console, Delete, Deleted};
         let mut actions = report.trace.iter().filter_map(|(_, event)| match event {
             Accept(id) | Console(id) | Delete(id) | Deleted(id) if *id == slot => Some(event),
             _ => None,
         });
         if assigned {
-            if matches!(self.fault, Fault::RejectIdentity | Fault::Pull)
-                || matches!(self.service, Service::Modal)
-            {
-                assert_eq!(actions.next(), Some(&Console(slot)));
-                assert_eq!(actions.next(), Some(&Delete(slot)));
-            }
+            assert_eq!(actions.next(), Some(&Console(slot)));
+            assert_eq!(actions.next(), Some(&Delete(slot)));
             assert_eq!(actions.next(), Some(&Deleted(slot)));
         }
         assert_eq!(actions.next(), None);

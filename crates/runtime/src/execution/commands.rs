@@ -251,7 +251,7 @@ impl<'p, C: 'p> Job<'p, C> {
                 self.wait = Wait::At(at, None);
                 return None;
             }
-            Step::Claim(allocation) => {
+            Step::Claim(id) => {
                 let Purpose::Launch { phase, .. } = &mut self.purpose else {
                     unreachable!("only a launch can claim an ID")
                 };
@@ -261,7 +261,7 @@ impl<'p, C: 'p> Job<'p, C> {
                 );
                 *phase = Phase::Claimed;
                 self.wait = Wait::At(now, None);
-                Next::Checkpoint(Checkpoint::Allocated(allocation))
+                Next::Checkpoint(Checkpoint::Allocated(id))
             }
             Step::Run(command) => {
                 let launch = match &mut self.purpose {

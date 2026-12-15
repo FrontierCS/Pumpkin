@@ -120,7 +120,7 @@ fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
         let step = job.step(NOW, Some(Ok(serde_json::to_vec(&reply).unwrap())));
         assert!(matches!(
             step,
-            Step::Claim(provider::command::Allocation::Known(id)) if id.as_str() == "sb-1"
+            Step::Claim(id) if id.as_str() == "sb-1"
         ));
         let Step::Done(result) = job.step(NOW, None) else {
             panic!("expected a completed create")
@@ -145,7 +145,7 @@ fn setup_failure_claims_the_sandbox_before_reporting_the_error() {
     let reply = br#"{"ok":{"id":"sb-1","error":"the asset at /data wasn't mounted: RuntimeError: mount failed"}}"#;
     assert!(matches!(
         job.step(NOW, Some(Ok(reply.to_vec()))),
-        Step::Claim(provider::command::Allocation::Known(id)) if id.as_str() == "sb-1"
+        Step::Claim(id) if id.as_str() == "sb-1"
     ));
     let Step::Done(Err(why)) = job.step(NOW, None) else {
         panic!("expected a setup failure")

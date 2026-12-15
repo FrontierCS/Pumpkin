@@ -190,7 +190,7 @@ pub enum Checkpoint<'a> {
     Pending(&'a SandboxId, serde_json::Value),
     Withdrawn,
     /// An ID assigned after dispatch must survive even a failed record write.
-    Allocated(command::Allocation),
+    Allocated(SandboxId),
 }
 
 /// What a provider holds for a run ([`Provider::reserve`]), until it is dropped.

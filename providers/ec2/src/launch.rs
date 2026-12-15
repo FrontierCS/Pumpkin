@@ -168,15 +168,16 @@ impl command::Operations for Reached {
             Limit::Within(aws::CALL_TIMEOUT),
             move |by| self.describe(&[filter], by),
             move |output| {
-                // A launch can appear after a negative lookup. Preserve its schedule and claim.
-                Completed::Done(match owned(output, &run, &id) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(format!(
-                        "EC2 has not confirmed instance `{id}` for run `{}`",
-                        run.as_str()
-                    )),
-                    Err(why) => Err(why),
-                })
+                Completed::Done(described(output, &run).and_then(|found| {
+                    if found.get(&id).is_some_and(Instance::can_release) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "EC2 has not confirmed instance `{id}` for run `{}`",
+                            run.as_str()
+                        ))
+                    }
+                }))
             },
         ))
     }
@@ -242,10 +243,7 @@ impl Launch<'_> {
                 let instance_id = launched(output.ok_or("missing launch result")?)?;
                 let claim = instance_id.sandbox();
                 self.phase = Phase::Schedule(instance_id);
-                return Ok(Step::Claim(command::Allocation::Pending(
-                    claim,
-                    Value::Null,
-                )));
+                return Ok(Step::Claim(claim));
             }
             Phase::Schedule(id) => {
                 let timer = self.instances.timer(&self.run, &id, self.hard_end, self.by);
@@ -440,6 +438,13 @@ struct Instance {
     state: State,
     ours: bool,
     client_token: Option<String>,
+}
+
+impl Instance {
+    fn can_release(&self) -> bool {
+        // EC2 can detach tags once termination is permanent.
+        self.ours || matches!(self.state, State::Terminated)
+    }
 }
 
 fn described(output: Output, run: &RunTag) -> Result<BTreeMap<InstanceId, Instance>, String> {

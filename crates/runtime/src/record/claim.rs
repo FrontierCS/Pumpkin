@@ -3,7 +3,6 @@
 
 use ownership::{Deletion, Receipt, Snapshot};
 use provider::SandboxId;
-use provider::command::Allocation;
 use schema::ir::Name;
 use serde_json::Value;
 use stdx::Context as _;
@@ -26,14 +25,8 @@ pub(crate) struct Claim {
 #[derive(Clone)]
 enum Evidence {
     Known,
-    Pending {
-        operation: Value,
-        slot: String,
-    },
-    Allocated {
-        operation: Option<Value>,
-        slot: String,
-    },
+    Pending { operation: Value, slot: String },
+    Allocated { slot: String },
 }
 
 #[derive(Clone)]
@@ -48,10 +41,7 @@ impl Launch {
         Claim {
             provider: self.provider,
             id,
-            evidence: Evidence::Allocated {
-                operation: None,
-                slot: self.slot,
-            },
+            evidence: Evidence::Allocated { slot: self.slot },
         }
     }
 }
@@ -154,20 +144,13 @@ impl Claim {
                     slot: slot.to_owned(),
                 },
             }),
-            provider::Checkpoint::Allocated(allocation) => {
-                let (id, operation) = match allocation {
-                    Allocation::Known(id) => (id, None),
-                    Allocation::Pending(id, token) => (id, Some(token)),
-                };
-                Some(Self {
-                    provider: provider.clone(),
-                    id,
-                    evidence: Evidence::Allocated {
-                        operation,
-                        slot: slot.to_owned(),
-                    },
-                })
-            }
+            provider::Checkpoint::Allocated(id) => Some(Self {
+                provider: provider.clone(),
+                id,
+                evidence: Evidence::Allocated {
+                    slot: slot.to_owned(),
+                },
+            }),
             provider::Checkpoint::Withdrawn => None,
         };
         if next.as_ref().is_some_and(Self::allocated) {
@@ -181,21 +164,16 @@ impl Claim {
         Ok(())
     }
 
-    pub(crate) fn confirmed(&self) -> bool {
-        self.operation().is_none()
-    }
-
     pub(crate) fn operation(&self) -> Option<&Value> {
         match &self.evidence {
-            Evidence::Known => None,
+            Evidence::Known | Evidence::Allocated { .. } => None,
             Evidence::Pending { operation, .. } => Some(operation),
-            Evidence::Allocated { operation, .. } => operation.as_ref(),
         }
     }
 
     pub(crate) fn pending_slot(&self) -> Option<&str> {
         match &self.evidence {
-            Evidence::Pending { slot, .. } | Evidence::Allocated { slot, .. } => Some(slot),
+            Evidence::Pending { slot, .. } | Evidence::Allocated { slot } => Some(slot),
             Evidence::Known => None,
         }
     }

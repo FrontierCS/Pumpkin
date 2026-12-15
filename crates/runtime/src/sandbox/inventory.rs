@@ -247,7 +247,7 @@ fn created<T>(
                 return Err("provider returned an unclaimed sandbox".into());
             };
             report(phases);
-            if !claim.confirmed() {
+            if claim.operation().is_some() {
                 record(&id)?;
             }
             Ok(Creation::Assigned {
@@ -256,16 +256,14 @@ fn created<T>(
             })
         }
         Err(reason) => {
-            if claim.is_some_and(Claim::allocated) {
-                report(Vec::new());
-            }
-            let Some(claim) = claim.filter(|claim| claim.confirmed()) else {
+            let Some(claim) = claim.filter(|claim| claim.allocated()) else {
                 return Ok(Creation::Failed(if issued {
                     StartFailure::Pending(reason)
                 } else {
                     StartFailure::Released(reason)
                 }));
             };
+            report(Vec::new());
             // Retry a failed ID write before removing the provider's last link to it.
             record(&claim.id).map_err(|why| format!("{reason}; {why}"))?;
             Ok(Creation::Assigned {

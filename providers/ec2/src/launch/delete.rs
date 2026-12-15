@@ -205,11 +205,7 @@ impl Delete<'_> {
                 continue;
             };
             match item.state {
-                // EC2 can drop tags from terminated instances.
-                State::Terminated => {
-                    self.timers.insert(id);
-                }
-                _ if !item.ours => self.failures.push((
+                _ if !item.can_release() => self.failures.push((
                     id.sandbox(),
                     format!(
                         "instance `{id}` is no sandbox of run `{}`, so it was left: name only the \
@@ -217,6 +213,9 @@ impl Delete<'_> {
                         self.run.as_str()
                     ),
                 )),
+                State::Terminated => {
+                    self.timers.insert(id);
+                }
                 State::ShuttingDown => {
                     self.ending.insert(id);
                 }

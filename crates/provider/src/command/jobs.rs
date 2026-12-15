@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{Allocation, Command, Job, Output, Pending, Step};
+use super::{Command, Job, Output, Pending, Step};
 use crate::SandboxId;
 
 struct Steps<F>(F);
@@ -31,7 +31,7 @@ pub enum Limit {
 pub enum Completed<T> {
     Done(T),
     /// Record the allocation before returning even a failed launch.
-    Claim(Allocation, T),
+    Claim(SandboxId, T),
 }
 
 /// Run one command. `send` receives its absolute deadline and `finish`
@@ -59,9 +59,9 @@ pub fn call<'a, T: 'a>(
                 Step::Run(send(by))
             }
             (Call::Await(finish), Some(output)) => match finish(output) {
-                Completed::Claim(allocation, result) => {
+                Completed::Claim(id, result) => {
                     call = Call::Return(result);
-                    Step::Claim(allocation)
+                    Step::Claim(id)
                 }
                 Completed::Done(result) => Step::Done(result),
             },

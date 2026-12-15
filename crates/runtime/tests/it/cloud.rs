@@ -17,9 +17,7 @@ use std::{fs, io};
 
 use carrier::attested::Listener;
 use carrier::tunnel::Dialer;
-use provider::command::{
-    self, Allocation, Cause, Command, Job, Operations, Output, Pending, Service, Step,
-};
+use provider::command::{self, Cause, Command, Job, Operations, Output, Pending, Service, Step};
 use provider::operation::Time;
 use provider::{
     Console, Create, ImageRef, Meeting, Provider, PublishError, Ready, Reservation, Role, RunTag,
@@ -213,7 +211,7 @@ impl<C> Job<Result<C, String>> for Launch<'_> {
                 assert_eq!(row[1]["slot"], self.slot);
                 assert_eq!(row[1]["receipt"], intent(&self.name));
                 if matches!(kind, Attempt::Assigned) {
-                    return Step::Claim(Allocation::Known(format!("id-{}", self.name).into()));
+                    return Step::Claim(format!("id-{}", self.name).into());
                 }
             }
             (Attempt::Assigned, None) => {}

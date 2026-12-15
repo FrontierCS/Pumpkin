@@ -27,7 +27,7 @@ In judged runs, `outputs.replaced` counts saves that changed previously saved by
 
 ### Moving a provider to command jobs
 
-Follow Modal in `providers/modal/src/sandboxes.rs` and `helper.rs`. Move the launch into `command::Service::start`. Yield the create command with the original deadline, then yield `Step::Claim(Allocation::Known(id))` as soon as Modal assigns an ID. Even a bad tunnel leaves a sandbox to delete. Implement `command::Operations::locate` using the run and launch name so cleanup can recover a lost reply. Leave intent writes and withdrawal to Pumpkin.
+Follow Modal in `providers/modal/src/sandboxes.rs` and `helper.rs`. Move the launch into `command::Service::start`. Yield the create command with the original deadline, then yield `Step::Claim(id)` as soon as Modal assigns an ID. Even a bad tunnel leaves a sandbox to delete. Implement `command::Operations::locate` using the run and launch name so cleanup can recover a lost reply. Leave intent writes and withdrawal to Pumpkin.
 
 Simulation is optional. To exercise the same job with a scripted helper, supply a peer like `crates/simulator/src/cloud/modal.rs`. Replay seed 371 to see a crash after two of three launches. For a local socket provider, implement `operation::Plan` as in `providers/containerd/src/plan.rs`.
 

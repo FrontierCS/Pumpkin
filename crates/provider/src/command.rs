@@ -41,15 +41,8 @@ pub enum Cause {
 pub type Output = Result<Vec<u8>, Failure>;
 pub type Pending<'a, T> = Box<dyn Job<T> + 'a>;
 
-pub enum Allocation {
-    /// Visibility can lag the launch. Keep the token for [confirmation](crate::Sweep::confirm).
-    Pending(SandboxId, serde_json::Value),
-    /// The creation is complete, even if the sandbox cannot be reached.
-    Known(SandboxId),
-}
-
 pub enum Step<T> {
-    Claim(Allocation),
+    Claim(SandboxId),
     Run(Command),
     Sleep(Duration),
     Done(T),
@@ -95,7 +88,7 @@ pub trait Operations {
         name: &schema::ir::Name,
     ) -> Pending<'_, Result<SandboxId, String>>;
 
-    /// Resolve a pending allocation under the same rules as [`crate::Sweep::confirm`].
+    /// Resolve a pending allocation from an older record as in [`crate::Sweep::confirm`].
     fn confirm(
         &self,
         _run: &RunTag,

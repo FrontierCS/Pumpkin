@@ -108,7 +108,7 @@ impl<P: Copy> Release<P> {
         if let Some(item) = self.providers[self.current].claims.pop_front() {
             self.action = match item {
                 Ownership::Launch(launch) => Action::Locate(launch),
-                Ownership::Assigned(claim) if claim.confirmed() => Action::Persist(claim),
+                Ownership::Assigned(claim) if claim.allocated() => Action::Persist(claim),
                 Ownership::Assigned(claim) => Action::Confirm(claim),
             };
             return;
