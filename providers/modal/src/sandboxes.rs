@@ -5,14 +5,14 @@
 //! list finds it, and which every call on a sandbox that names one checks. Its `sandboxd`,
 //! attached from this host, is started as root by Modal's own first process there, `dumb-init`,
 //! and becomes the role's user before it serves (`--user`), listening behind Modal's TLS
-//! tunnel, which takes connections from the settings' `dials_from` address alone. The sandbox has
-//! no connection out, though Modal's resolver still answers its DNS queries; it runs under gVisor
-//! with its class's GPU, if any, and its role's CPU and memory as both its request and its limit;
-//! and its timeout is the time left when the helper calls the SDK.
+//! tunnel, which takes connections from the settings' `dials_from` address alone. Modal blocks
+//! external connections and public DNS lookups from `main`. The sandbox runs under gVisor with
+//! its class's GPU, if any, and its role's CPU and memory as both its request and its limit.
+//! Its timeout is the time left when the helper calls the SDK.
 //!
 //! A runner's companions are the sandbox's sidecars, which share its CPU, memory, tag and end.
-//! A sidecar has no tunnel and no connection out. The sandbox's containers reach one another by
-//! name, and nothing separates them.
+//! A sidecar has no tunnel. Its separate network policy blocks external connections but can
+//! allow public DNS lookups. The sandbox's containers reach one another by name.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

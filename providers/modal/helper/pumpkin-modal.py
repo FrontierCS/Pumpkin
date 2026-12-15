@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["modal==1.6.3"]
+# dependencies = ["modal==1.7.0"]
 # ///
 """The Modal provider's helper, which Pumpkin's `modal` crate runs once for each call on Modal,
 as its `helper` module says.
@@ -234,7 +234,7 @@ def create(request: dict) -> dict:
                 env=request["env"],
                 gpu=request["gpu"],
                 runtime="gvisor",
-                outbound_cidr_allowlist=[],
+                outbound_policy=modal.OutboundPolicy(routes=[modal.OutboundRoute.any().block()]),
                 inbound_cidr_allowlist=[request["source"]],
                 encrypted_ports=request["ports"],
             )
@@ -353,14 +353,14 @@ def listed(modal, request: dict) -> list[str]:
 
 
 def ended(modal, request: dict) -> list[str]:
-    # Sandbox.list omits finished sandboxes. Sandbox.from_id loads their exit status.
+    # Sandbox.list omits finished sandboxes. Sandbox.from_id leaves their status unknown.
     result = []
     for id in request["ids"]:
         try:
-            sandbox = owned(modal, request["run"], id)
+            status = owned(modal, request["run"], id).poll()
         except modal.exception.NotFoundError:
             continue
-        if sandbox.returncode is not None:
+        if status is not None:
             result.append(id)
     return result
 

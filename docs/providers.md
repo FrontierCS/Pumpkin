@@ -8,7 +8,7 @@ The driver runs on the operator's machine or a controller. BuildKit exports loca
 | ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | ---------------------------------- |
 | Containerd | a local containerd container    | loopback only              | no   | yes    | no         | session closure                    |
 | EC2        | a container on its own instance | the gateway only           | no   | no     | no         | shutdown and scheduled termination |
-| Modal      | a Modal sandbox                 | its own containers and DNS | yes  | yes    | yes        | sandbox timeout                    |
+| Modal      | a Modal sandbox                 | peers, DNS from companions | yes  | yes    | yes        | sandbox timeout                    |
 
 ## Placing a run
 
@@ -49,7 +49,7 @@ On a cache miss, a temporary Modal sandbox with Internet access fetches the file
 
 Pumpkin records the sandbox ID before waiting for tunnels, mounting assets or starting companions. If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags. If Modal cannot find a recorded ID, Pumpkin leaves cleanup pending because a failed lookup cannot confirm release.
 
-A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
+Pumpkin blocks external connections and [public DNS lookups](https://modal.com/docs/guide/outbound-policies#dns-lookups) from `main`. Companions have a separate network policy that blocks external connections but can allow public DNS lookups. Treat a sandbox with companions as able to send data out through DNS.
 
 Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. The driver reaches each through a relay in `main`, with a separate TLS connection and registration grant. Every container must connect before the lease's startup deadline. Allow enough CPU and memory for them all to start. See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
 

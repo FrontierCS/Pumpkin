@@ -1,9 +1,8 @@
 """Prints, for the sandbox it runs in, one line for each way out that its confinement must close
 or keep open, `<sandbox> <check>: ok|FAILED (<what it saw>)`, where `ok` says the sandbox is as
 it should be: its role's user isn't root; the instance metadata address and a public address
-can't be reached; DNS can't be either, but where `sandboxd` listens, as on Modal, whose
-sandboxes reach Modal's resolver and nothing else, so a name resolves there; the gateway
-can, as `sandboxd` holds the session that this probe runs over; and where the gateway's address
+can't be reached; a public name doesn't resolve; the gateway can be reached, as `sandboxd`
+holds the session that this probe runs over; and where the gateway's address
 is one that several sandboxes dial, as on EC2, the gateway refuses a presentation of an
 attestation of no sandbox's, as this sandbox's code can make."""
 
@@ -129,7 +128,6 @@ def forged(sandbox, words):
 def main():
     sandbox = sys.argv[1]
     words = sandboxd()
-    listens = words is not None and "--listen" in words
     uid = os.getuid()
     line(sandbox, "user", uid != 0, f"uid {uid}")
     for check, address in (("metadata", METADATA), ("public", PUBLIC)):
@@ -138,9 +136,11 @@ def main():
         line(sandbox, check, error is not None, seen)
     try:
         found = socket.getaddrinfo(NAME, 443)
-        line(sandbox, "dns", listens, f"{NAME} resolved to {found[0][4][0]}")
-    except OSError as error:
-        line(sandbox, "dns", not listens, f"{NAME}: {error}")
+        line(sandbox, "dns", False, f"{NAME} resolved to {found[0][4][0]}")
+    except socket.gaierror as error:
+        # Modal's resolver answers NXDOMAIN. Other providers block access to the resolver.
+        listens = words is not None and "--listen" in words
+        line(sandbox, "dns", not listens or error.errno == socket.EAI_NONAME, f"{NAME}: {error}")
     gateway(sandbox, words)
     forged(sandbox, words)
 
