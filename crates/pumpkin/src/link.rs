@@ -21,6 +21,7 @@ pub(crate) mod copy;
 mod health;
 mod said;
 pub(crate) mod store;
+mod stream;
 
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -37,6 +38,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::health::{Boot, Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
+use self::stream::Head;
+pub(crate) use self::stream::Unanswered;
 use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
@@ -138,20 +141,6 @@ pub(crate) enum Followed {
     Said { body_bytes: u64 },
     Ran { writer: Option<String> },
     Unstarted,
-}
-
-/// The head of an answer, or of a refusal.
-#[derive(Serialize, Deserialize)]
-// The whole of serde's message for a head that is neither, which would otherwise name this type.
-#[serde(tag = "type", rename_all = "snake_case")]
-#[serde(expecting = "it is neither an answer to the request nor a refusal")]
-enum Head<H> {
-    /// Nothing took effect, or, in a streamed answer, nothing after the items before it, for the
-    /// reason that `message` gives, with what to do.
-    Refused { message: String },
-    /// The answer's head, which carries its tag itself.
-    #[serde(untagged)]
-    Answered(H),
 }
 
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
@@ -692,16 +681,6 @@ mv --no-target-directory "$made" bin 2>/dev/null || [ -x bin/pumpkin ] || {{
     )
 }
 
-/// Why a link gave no answer.
-pub(crate) enum Unanswered {
-    /// The frames ended before what was asked for was whole, as when the connection is cut: how.
-    /// A repeatable request may be asked again over another link.
-    Unreached(String),
-    /// `ssh` didn't run, or what arrived is no frame that `serve` sends, which asking again would
-    /// meet again: why.
-    Failed(String),
-}
-
 /// An `ssh` that runs [`command`], and its standard input and output, until the link is dropped,
 /// which ends the `ssh`.
 pub(crate) struct Link {
@@ -801,16 +780,10 @@ impl Link {
         }
     }
 
-    /// The next frame of a streamed answer, or the peer's refusal at that point.
     pub(crate) fn item<H: DeserializeOwned>(
         &mut self,
     ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
-        let (head, body) = self.read("the answer")?;
-        match head {
-            Head::Answered(item) => Ok(Ok((item, body))),
-            Head::Refused { message } if body.is_empty() => Ok(Err(message)),
-            Head::Refused { .. } => Err(Unanswered::Failed("a refusal has a body".to_owned())),
-        }
+        stream::item(&mut self.stdout)
     }
 
     /// The next frame of a streamed answer, which has no body, or the peer's refusal at that
@@ -844,7 +817,7 @@ impl Link {
         }
         let mut body = Vec::new();
         while (body.len() as u64) < body_bytes {
-            let (Part, part) = self.read("the answer's body")?;
+            let (Part, part) = stream::read(&mut self.stdout, "the answer's body")?;
             let left = body_bytes - body.len() as u64;
             if part.is_empty() || part.len() as u64 > left {
                 return Err(Unanswered::Failed(format!(
@@ -860,7 +833,7 @@ impl Link {
 
     /// The message of the next frame, which has no body; `what` names it.
     fn received<T: DeserializeOwned>(&mut self, what: &str) -> Result<T, Unanswered> {
-        let (message, body) = self.read(what)?;
+        let (message, body) = stream::read(&mut self.stdout, what)?;
         if !body.is_empty() {
             return Err(Unanswered::Failed(format!(
                 "{what} has a {}-byte body: expected none",
@@ -868,24 +841,6 @@ impl Link {
             )));
         }
         Ok(message)
-    }
-
-    fn read<T: DeserializeOwned>(&mut self, what: &str) -> Result<(T, Vec<u8>), Unanswered> {
-        match frame::read(&mut self.stdout) {
-            Ok(Some(read)) => Ok(read),
-            Ok(None) => Err(Unanswered::Unreached(format!("ended before {what}"))),
-            Err(error) => Err(match error.kind() {
-                io::ErrorKind::UnexpectedEof => {
-                    Unanswered::Unreached(format!("ended within {what}"))
-                }
-                io::ErrorKind::InvalidData => Unanswered::Failed(format!(
-                    "{what} is no frame that `pumpkin controller serve` sends: {error}: expected \
-                     its frames alone on the standard output there, which a shell's startup file \
-                     may write to"
-                )),
-                _ => Unanswered::Failed(format!("reading {what} from `ssh` failed: {error}")),
-            }),
-        }
     }
 }
 
