@@ -9,6 +9,7 @@ mod follow;
 mod linking;
 mod listing;
 mod location;
+mod retry;
 mod send;
 mod viewing;
 
@@ -38,16 +39,6 @@ use crate::{next, say};
 pub(crate) const USER: &str = "pumpkin";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
-
-// The pauses between attempts after a link ends before its answer is whole.
-const AGAIN: [Duration; 6] = [
-    Duration::ZERO,
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_mins(1),
-    Duration::from_mins(2),
-];
 
 // Eight openings, after Ansible's backoff for a connection that did not get through.
 // https://github.com/ansible/ansible/blob/2a4acd774aec2625b09cca2284cb2a08654e4cdd/lib/ansible/plugins/connection/ssh.py#L550-L610

@@ -11,7 +11,8 @@ use stdx::Context as _;
 use stdx::process::{Bound, Echo, Failure, Run};
 use stdx::terminal::Text;
 
-use super::{AGAIN, Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
+use super::retry::{self, AGAIN, Attempt};
+use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 use crate::link::{self, Link, Request, Said, Unanswered};
 use crate::{manifest, say, workspace};
 
@@ -224,35 +225,39 @@ impl Reached {
             &mut (dyn FnMut() + Send),
         ) -> Result<T, Unlinked>,
     ) -> Result<T, String> {
-        let mut attempt = 0;
-        loop {
+        let request = |progress: &mut (dyn FnMut() + Send)| {
             let (mut linked, found) = match self.linked.take() {
                 Some(link) => link,
                 None => self.opening(build)?,
             };
-            let error = match ask(self, &mut linked, &found.at, &mut || attempt = 0) {
+            match ask(self, &mut linked, &found.at, progress) {
                 Ok(answer) => {
                     self.linked = Some((linked, found));
-                    return Ok(answer);
+                    Ok(Attempt::Done(answer))
                 }
-                Err(Unlinked::Cut { said, .. }) => said,
-                Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => return Err(error),
-            };
-            drop(linked);
-            let Some(pause) = AGAIN.get(attempt) else {
-                let error =
-                    format!("{error}: run the command again when the controller is reachable");
-                self.location.failed(&self.name, &found, &error)?;
-                return Err(error);
-            };
-            attempt += 1;
+                Err(Unlinked::Cut { said, .. }) => Ok(Attempt::Cut {
+                    reason: said,
+                    at: found,
+                }),
+                Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => Err(error),
+            }
+        };
+        let result = retry::run(request, |error, pause, attempt| {
             say(format_args!(
-                "{error}: {what} again {}, attempt {} of {}",
-                when(*pause),
-                attempt + 1,
+                "{error}: {what} again {}, attempt {attempt} of {}",
+                when(pause),
                 AGAIN.len() + 1
             ));
-            thread::sleep(*pause);
+            thread::sleep(pause);
+        })?;
+        match result {
+            Attempt::Done(answer) => Ok(answer),
+            Attempt::Cut { reason, at } => {
+                let error =
+                    format!("{reason}: run the command again when the controller is reachable");
+                self.location.failed(&self.name, &at, &error)?;
+                Err(error)
+            }
         }
     }
 }
