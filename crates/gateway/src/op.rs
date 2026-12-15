@@ -1,43 +1,9 @@
 //! The ops a session's owner is handed.
 
-use std::collections::BTreeMap;
-
-use schema::ir::Name;
-use schema::sandbox::op::{OpCall, SessionOp};
+use schema::sandbox::op::OpCall;
 use schema::sandbox::{MAX_OP_PAYLOAD_BYTES, OpPayloadLimit};
 
-use crate::{IncomingOp, RefusedOp, broke};
-
-/// What an op asks of the session's owner: an [`OpCall`], with the payload that a function's call
-/// takes, of at most the session's limit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Op {
-    /// See [`OpCall::Ops`].
-    Ops,
-    /// See [`OpCall::Call`], whose payload is `payload`.
-    Call {
-        function: Name,
-        arguments: BTreeMap<Name, String>,
-        payload: Vec<u8>,
-    },
-    /// See [`OpCall::Status`].
-    Status { job: u64 },
-    /// See [`OpCall::Session`].
-    Session { grant: Name, op: SessionOp },
-}
-
-fn whole(call: OpCall, payload: Vec<u8>) -> Op {
-    match call {
-        OpCall::Ops => Op::Ops,
-        OpCall::Call { grant, arguments } => Op::Call {
-            function: grant,
-            arguments,
-            payload,
-        },
-        OpCall::Status { job } => Op::Status { job },
-        OpCall::Session { grant, op } => Op::Session { grant, op },
-    }
-}
+use crate::{IncomingOp, RefusedOp, ReplyTo, broke};
 
 #[derive(Debug)]
 pub enum Complete {
@@ -46,11 +12,14 @@ pub enum Complete {
 }
 
 #[derive(Default)]
-pub(super) struct Receiver {
-    open: Option<Assembly>,
+pub(super) enum Receiver {
+    #[default]
+    Idle,
+    Reading(Assembly),
+    Reply(u32),
 }
 
-struct Assembly {
+pub(super) struct Assembly {
     number: u32,
     call: OpCall,
     // The payload's bytes still to arrive: the op is whole once none are.
@@ -71,7 +40,6 @@ impl Receiver {
         &mut self,
         session: u64,
         limit: Option<OpPayloadLimit>,
-        in_flight: &mut Option<u32>,
         number: u32,
         call: OpCall,
         size: u64,
@@ -81,13 +49,16 @@ impl Receiver {
                 "it opened op {number}, but the session takes no ops"
             )));
         };
-        if let Some(in_flight) = *in_flight {
+        if let Self::Reading(Assembly {
+            number: in_flight, ..
+        })
+        | Self::Reply(in_flight) = self
+        {
             return Err(broke(&format!(
                 "it opened op {number} while op {in_flight} is in flight"
             )));
         }
         let payload = payload(number, &call, size, limit)?;
-        *in_flight = Some(number);
         let assembly = Assembly {
             number,
             call,
@@ -103,10 +74,13 @@ impl Receiver {
         number: u32,
         bytes: &[u8],
     ) -> Result<Option<Complete>, String> {
-        let Some(mut assembly) = self.open.take().filter(|open| open.number == number) else {
-            return Err(broke(&format!(
-                "it sent data for op {number}, which is not open"
-            )));
+        let mut assembly = match std::mem::take(self) {
+            Self::Reading(assembly) if assembly.number == number => assembly,
+            _ => {
+                return Err(broke(&format!(
+                    "it sent data for op {number}, which is not open"
+                )));
+            }
         };
         let len = bytes.len() as u64;
         let Some(due) = assembly.due.checked_sub(len) else {
@@ -125,7 +99,7 @@ impl Receiver {
 
     fn receive(&mut self, session: u64, assembly: Assembly) -> Option<Complete> {
         if assembly.due != 0 {
-            self.open = Some(assembly);
+            *self = Self::Reading(assembly);
             return None;
         }
         let Assembly {
@@ -134,15 +108,16 @@ impl Receiver {
             payload,
             ..
         } = assembly;
+        *self = Self::Reply(number);
+        let reply = ReplyTo { session, number };
         Some(match payload {
             Payload::Kept(payload) => Complete::Op(IncomingOp {
-                session,
-                number,
-                op: whole(call, payload),
+                call,
+                payload,
+                reply,
             }),
             Payload::Dropped { size, limit } => Complete::Refused(RefusedOp {
-                session,
-                number,
+                reply,
                 call,
                 size,
                 payload_limit: limit,

@@ -2,7 +2,6 @@
 //! The supervisor records that decision before acting on it. The event loop
 //! and simulator in `execution` share the same sandbox and model protocols.
 
-use decision::{Caller, JobId};
 use route::Serving;
 use schema::workflow::ByRole;
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -42,7 +41,6 @@ pub use execution::{
 pub use interruption::{Signal, Stopped};
 use log::Entry;
 pub use log::{CallerName, Direction, returned_values};
-use op::Unanswered;
 pub use price::{TokenPrices, Tokens};
 pub use record::settled;
 
@@ -78,9 +76,4 @@ impl Failure for Stopped {
             Self::Interrupted(signal) => format!("{} interrupted the run; {error}", signal.name()),
         })
     }
-}
-
-enum Asked {
-    Channel(Caller, Unanswered),
-    Body(JobId, scoped::Operation),
 }

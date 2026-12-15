@@ -27,16 +27,16 @@ use engine::{
     Started as BuildStarted, finish,
 };
 use expect_test::{Expect, expect};
+use gateway::Complete;
 use gateway::channel::Notice;
-use gateway::{Complete, Op};
 use provider::{Create, Provider, Reservation, Role, RunTag, SandboxId, Sweep};
 use recipe::Given;
 use schema::frame::{self, MAX_MESSAGE_BYTES};
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
 use schema::sandbox::op::{
     CallReply, CommandEnd, CommandStatus, Failure, FailureCode, JobReply, JobState, Last,
-    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpReply, OpsReply, OutputReply,
-    Receipt, Remaining, Returned, SessionOp, StatusReply,
+    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpCall, OpReply, OpsReply,
+    OutputReply, Receipt, Remaining, Returned, SessionOp, StatusReply,
 };
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
@@ -1424,8 +1424,8 @@ fn reply(session: &mut SandboxClient, arrival: Complete, payload: &[u8]) -> Stri
         seconds: None,
     };
     let intact = |bytes: &[u8]| format!("{} bytes, intact: {}", bytes.len(), bytes == payload);
-    let (asked, answer) = match &incoming.op {
-        Op::Ops => {
+    let (asked, answer) = match &incoming.call {
+        OpCall::Ops => {
             let resources = Resources {
                 cpu_millis: NonZeroU64::MIN,
                 memory_bytes: NonZeroU64::MIN,
@@ -1438,12 +1438,14 @@ fn reply(session: &mut SandboxClient, arrival: Complete, payload: &[u8]) -> Stri
             };
             ("ops".to_owned(), OpReply::Ops(ops))
         }
-        Op::Call {
-            function,
+        OpCall::Call {
+            grant: function,
             arguments,
-            payload,
         } => {
-            let asked = format!("call {function} {arguments:?}: {}", intact(payload));
+            let asked = format!(
+                "call {function} {arguments:?}: {}",
+                intact(&incoming.payload)
+            );
             let reply = if function.as_str() == "train" {
                 CallReply::Job(JobReply { job: 1, remaining })
             } else {
@@ -1462,10 +1464,10 @@ fn reply(session: &mut SandboxClient, arrival: Complete, payload: &[u8]) -> Stri
             };
             (asked, OpReply::Call(reply))
         }
-        &Op::Status { job } => (format!("status {job}"), status(job, remaining)),
-        Op::Session { grant, op } => session_reply(grant, op),
+        &OpCall::Status { job } => (format!("status {job}"), status(job, remaining)),
+        OpCall::Session { grant, op } => session_reply(grant, op),
     };
-    let answer = session.channel.reply(incoming, answer).unwrap();
+    let answer = session.channel.reply(incoming.reply, answer).unwrap();
     assert!(answer.too_long.is_none());
     session.send(&answer.frame, hung()).unwrap();
     session.channel.reply_sent();

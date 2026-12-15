@@ -225,7 +225,7 @@ fn an_oversized_status_reports_why_the_wire_answer_is_a_refusal() {
             seconds: None,
         },
     });
-    let answer = channel.reply(incoming, reply).unwrap();
+    let answer = channel.reply(incoming.reply, reply).unwrap();
     let error = answer.too_long.unwrap();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
     let (wire, _) = frame::read::<ToSandbox>(&mut answer.frame.as_slice())
@@ -259,8 +259,18 @@ fn an_op_stays_in_flight_until_its_reply_is_written() {
         else {
             panic!("expected an op");
         };
+        let mut other = launching(Channel::new(1));
+        let Some(Notice::Op(Complete::Op(wrong))) = other.receive(&mut &request[..]).unwrap()
+        else {
+            panic!("expected the same op number on the other channel");
+        };
+        assert!(
+            channel
+                .reply(wrong.reply, OpReply::refused("wrong session".into()))
+                .is_err()
+        );
         let reply = OpReply::refused("unavailable".to_owned());
-        let answer = channel.reply(incoming, reply).unwrap();
+        let answer = channel.reply(incoming.reply, reply).unwrap();
         assert!(answer.too_long.is_none());
         let encoded = answer.frame;
         if sent {

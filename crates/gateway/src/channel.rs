@@ -8,11 +8,12 @@ use schema::ir::AbsolutePath;
 use schema::sandbox::op::OpReply;
 use schema::sandbox::{
     Entry, ExitStatus, FromSandbox, Hello, HelloReply, Launch, OpPayloadLimit, Root, ToSandbox,
-    hello_decoder,
+    encode_reply, hello_decoder,
 };
 
 use crate::models::Exchange;
-use crate::{Complete, IncomingOp, ModelRequest, Models, RefusedOp, broke, check_body, op};
+use crate::op::Receiver;
+use crate::{Complete, ModelRequest, Models, RefusedOp, ReplyTo, broke, check_body};
 
 pub struct Channel {
     id: u64,
@@ -22,8 +23,7 @@ pub struct Channel {
     retired: u32,
     request: Option<Request>,
     command: Option<u32>,
-    ops: op::Receiver,
-    flight: Option<u32>,
+    ops: Receiver,
     models: Models,
 }
 
@@ -70,6 +70,17 @@ pub struct Answer {
     pub too_long: Option<io::Error>,
 }
 
+impl ReplyTo {
+    fn number(self, channel: &Channel) -> io::Result<u32> {
+        match channel.ops {
+            Receiver::Reply(number) if channel.id == self.session && number == self.number => {
+                Ok(number)
+            }
+            _ => Err(io::Error::other("the reply belongs to another op")),
+        }
+    }
+}
+
 impl Channel {
     /// The owner supplies a fresh id, so a late reply cannot cross sessions.
     pub fn new(id: u64) -> Self {
@@ -89,8 +100,7 @@ impl Channel {
             retired: 0,
             request: None,
             command: None,
-            ops: op::Receiver::default(),
-            flight: None,
+            ops: Receiver::default(),
             models: Models::new(models),
         }
     }
@@ -136,7 +146,7 @@ impl Channel {
             FromSandbox::Op { op, call, size } => {
                 return self
                     .ops
-                    .open(self.id, self.limit, &mut self.flight, op, call, size)
+                    .open(self.id, self.limit, op, call, size)
                     .map(|complete| complete.map(Notice::Op));
             }
             FromSandbox::OpData { op } => {
@@ -354,14 +364,9 @@ impl Channel {
         )
     }
 
-    pub fn reply(&self, incoming: IncomingOp, reply: OpReply) -> io::Result<Answer> {
-        let IncomingOp {
-            session,
-            number,
-            op,
-        } = incoming;
-        drop(op);
-        match self.answer(session, number, reply) {
+    pub fn reply(&self, to: ReplyTo, reply: OpReply) -> io::Result<Answer> {
+        let number = to.number(self)?;
+        match encode_reply(number, reply) {
             Ok(frame) => Ok(Answer {
                 frame,
                 too_long: None,
@@ -369,7 +374,7 @@ impl Channel {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
                 let refusal = OpReply::refused(format!("the reply was too long to send: {error}"));
                 Ok(Answer {
-                    frame: self.answer(session, number, refusal)?,
+                    frame: encode_reply(number, refusal)?,
                     too_long: Some(error),
                 })
             }
@@ -379,21 +384,7 @@ impl Channel {
 
     pub fn refuse(&self, refused: RefusedOp) -> io::Result<Vec<u8>> {
         let message = refused.message();
-        let RefusedOp {
-            session,
-            number,
-            call,
-            ..
-        } = refused;
-        drop(call);
-        self.answer(session, number, OpReply::refused(message))
-    }
-
-    fn answer(&self, session: u64, number: u32, reply: OpReply) -> io::Result<Vec<u8>> {
-        if self.id != session || self.flight != Some(number) {
-            return Err(io::Error::other("the reply belongs to another op"));
-        }
-        schema::sandbox::encode_reply(number, reply)
+        encode_reply(refused.reply.number(self)?, OpReply::refused(message))
     }
 
     /// Call only after writing the last byte of a reply or refusal. Until then
@@ -403,8 +394,8 @@ impl Channel {
     ///
     /// Panics if no operation is awaiting its reply.
     pub fn reply_sent(&mut self) {
-        assert!(self.flight.is_some());
-        self.flight = None;
+        assert!(matches!(self.ops, Receiver::Reply(_)));
+        self.ops = Receiver::Idle;
     }
 
     pub fn model_response(

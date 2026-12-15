@@ -117,7 +117,7 @@ pub struct PayloadRef {
     pub digest: Sha256Digest,
 }
 
-/// What an op asks, as its caller sent it: the gateway's `Op`, with the payload named by its
+/// What an op asks, as its caller sent it: a sandbox operation with the payload named by its
 /// digest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {

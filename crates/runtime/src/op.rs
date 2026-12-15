@@ -1,62 +1,47 @@
-//! The ops that the agent and the calls send, as the core takes them: the request that an op
-//! makes, what stays of the op to answer it, and what a reply says of the op.
+use decision::{Caller, JobId, Request};
+use gateway::{IncomingOp, ReplyTo};
+use schema::sandbox::op::OpCall;
 
-use std::mem;
+use crate::{record, scoped};
 
-use decision::{JobId, PayloadRef, Request};
-use gateway::{IncomingOp, Op};
-
-use crate::record;
-
-pub(crate) enum Unanswered {
-    Query(IncomingOp),
-    Status(IncomingOp, JobId),
-    Call {
-        incoming: IncomingOp,
-        payload: Vec<u8>,
-        reference: PayloadRef,
-    },
+pub(super) enum Asked {
+    Channel(Caller, ReplyTo, Question),
+    Body(JobId, scoped::Operation),
 }
 
-impl Unanswered {
-    pub(crate) fn into_incoming(self) -> IncomingOp {
+pub(super) enum Question {
+    Query,
+    Status(JobId),
+    Call(Vec<u8>),
+}
+
+impl Asked {
+    pub(super) fn caller(&self) -> Caller {
         match self {
-            Self::Query(incoming) | Self::Status(incoming, _) | Self::Call { incoming, .. } => {
-                incoming
-            }
+            Self::Channel(caller, ..) => *caller,
+            Self::Body(job, _) => Caller::Job(*job),
         }
     }
 }
 
-pub(crate) fn request(mut incoming: IncomingOp) -> (Request, Unanswered) {
-    // The request takes the op's fields, and what stays of the op only answers it.
-    let request = match mem::replace(&mut incoming.op, Op::Ops) {
-        Op::Call {
-            function,
-            arguments,
-            payload,
-        } => {
-            let reference = record::reference(&payload);
-            let request = Request::Call {
-                function,
-                payload: reference.clone(),
+pub(super) fn request(caller: Caller, incoming: IncomingOp) -> (Request, Asked) {
+    let IncomingOp {
+        call,
+        reply,
+        payload,
+    } = incoming;
+    let (request, question) = match call {
+        OpCall::Call { grant, arguments } => (
+            Request::Call {
+                function: grant,
+                payload: record::reference(&payload),
                 arguments,
-            };
-            let unanswered = Unanswered::Call {
-                incoming,
-                payload,
-                reference,
-            };
-            return (request, unanswered);
-        }
-        Op::Ops => Request::Ops,
-        Op::Status { job } => {
-            return (
-                Request::Status { job },
-                Unanswered::Status(incoming, JobId(job)),
-            );
-        }
-        Op::Session { grant, op } => Request::Session { grant, op },
+            },
+            Question::Call(payload),
+        ),
+        OpCall::Status { job } => (Request::Status { job }, Question::Status(JobId(job))),
+        OpCall::Ops => (Request::Ops, Question::Query),
+        OpCall::Session { grant, op } => (Request::Session { grant, op }, Question::Query),
     };
-    (request, Unanswered::Query(incoming))
+    (request, Asked::Channel(caller, reply, question))
 }

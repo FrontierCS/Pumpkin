@@ -5,7 +5,7 @@ use std::io;
 use std::time::Duration;
 
 use collect::{Collector, Destination};
-use decision::{CallResult, Caller, Core, Event, JobId, OpId, Outcome, PayloadRef};
+use decision::{CallResult, Caller, Core, Event, JobId, Outcome, PayloadRef};
 use journal::Journal;
 use placement::Placed;
 use schema::ir::{AbsolutePath, Container, Mode};
@@ -22,11 +22,11 @@ use stdx::reactor::Interest;
 use target::Target;
 
 use crate::log::Targeted;
-use crate::op::{Unanswered, request};
+use crate::op::{Asked, request};
 use crate::sandbox::Which;
 use crate::task::Bodies;
 use crate::turn::Results;
-use crate::{Asked, Entry, Stopped};
+use crate::{Entry, Stopped};
 
 pub(crate) mod cleanup;
 mod collect;
@@ -95,6 +95,7 @@ enum Step {
 
 enum Incoming {
     Decision(Event),
+    Op(decision::Request, Asked),
     Log(Entry),
     Model {
         id: u64,
@@ -189,7 +190,6 @@ struct Owner<'w, D: Destination> {
     waiters: BTreeMap<decision::LeaseId, crate::scoped::Waiter>,
     results: Results,
     next_op: u64,
-    asked: BTreeMap<OpId, Asked>,
     events: VecDeque<(Duration, Incoming)>,
     entries: Vec<Entry>,
     refusals: Vec<(Caller, gateway::RefusedOp)>,
@@ -289,7 +289,6 @@ impl<'w, D: Destination> Owner<'w, D> {
             waiters: BTreeMap::new(),
             results: Results::default(),
             next_op: 0,
-            asked: BTreeMap::new(),
             events: VecDeque::new(),
             entries: Vec::new(),
             refusals: Vec::new(),

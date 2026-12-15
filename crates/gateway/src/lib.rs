@@ -3,7 +3,7 @@
 //! deadlines and authorization of each request.
 
 use models::Models;
-pub use op::{Complete, Op};
+pub use op::Complete;
 use schema::sandbox::op::OpCall;
 use schema::sandbox::{FromSandbox, OpPayloadLimit};
 
@@ -14,16 +14,22 @@ mod op;
 #[derive(Debug)]
 #[must_use = "answer the op before accepting another on this channel"]
 pub struct IncomingOp {
+    pub call: OpCall,
+    pub payload: Vec<u8>,
+    pub reply: ReplyTo,
+}
+
+#[derive(Debug)]
+#[must_use = "answer the op before accepting another on this channel"]
+pub struct ReplyTo {
     session: u64,
     number: u32,
-    pub op: Op,
 }
 
 #[derive(Debug)]
 #[must_use = "send the refusal before accepting another op on this channel"]
 pub struct RefusedOp {
-    session: u64,
-    number: u32,
+    reply: ReplyTo,
     call: OpCall,
     size: u64,
     payload_limit: OpPayloadLimit,

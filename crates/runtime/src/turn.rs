@@ -7,7 +7,7 @@ use decision::{CallResult, JobId, OpId, Outcome};
 use schema::sandbox::op::OpReply;
 use schema::workflow::AgentId;
 
-use crate::{Asked, Unanswered};
+use crate::op::{Asked, Question};
 
 #[derive(Default)]
 pub(super) struct Results(BTreeMap<JobId, Output>);
@@ -64,7 +64,7 @@ impl Results {
             _ => None,
         };
         reply.try_map_return(|job| {
-            if let Asked::Channel(decision::Caller::Agent(id), Unanswered::Status(_, requested)) =
+            if let Asked::Channel(decision::Caller::Agent(id), _, Question::Status(requested)) =
                 asked
                 && job == *requested
                 && status == Some(job)

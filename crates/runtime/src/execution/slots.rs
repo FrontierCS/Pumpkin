@@ -267,30 +267,12 @@ impl<D: Destination> Owner<'_, D> {
         };
         match op {
             Complete::Op(incoming) => {
-                let (request, unanswered) = request(incoming);
-                self.enqueue_op(at, Asked::Channel(caller, unanswered), request);
+                let (request, asked) = request(caller, incoming);
+                self.events.push_back((at, Incoming::Op(request, asked)));
             }
             Complete::Refused(refused) => self.refusals.push((caller, refused)),
         }
         Ok(())
-    }
-
-    fn enqueue_op(&mut self, at: Duration, asked: Asked, request: decision::Request) {
-        let caller = match asked {
-            Asked::Channel(caller, _) => caller,
-            Asked::Body(job, _) => Caller::Job(job),
-        };
-        let op = OpId(self.next_op);
-        self.next_op += 1;
-        super::register(&mut self.asked, op, asked);
-        self.events.push_back((
-            at,
-            Incoming::Decision(Event::OpArrived {
-                op,
-                caller,
-                request,
-            }),
-        ));
     }
 
     fn prepare(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
@@ -490,7 +472,8 @@ impl<D: Destination> Owner<'_, D> {
             Step::Compute => self.compute.push_back(job),
             Step::Send(command) => self.send_target(io, job, command)?,
             Step::Session(request, operation) => {
-                self.enqueue_op(at, Asked::Body(job, operation), request);
+                self.events
+                    .push_back((at, Incoming::Op(request, Asked::Body(job, operation))));
             }
             Step::Wait => {}
             Step::Finish(result) if matches!(slot.which, Which::Shared(_)) => {

@@ -6,7 +6,7 @@ use std::io;
 use std::vec::IntoIter;
 
 use gateway::channel::{Channel, Notice};
-use gateway::{IncomingOp, RefusedOp};
+use gateway::{RefusedOp, ReplyTo};
 use schema::frame::{self, MAX_BODY_BYTES};
 use schema::ir::AbsolutePath;
 use schema::sandbox::op::OpReply;
@@ -318,12 +318,12 @@ impl Session {
 
     pub(super) fn reply(
         &mut self,
-        op: IncomingOp,
+        to: ReplyTo,
         reply: OpReply,
     ) -> Result<Option<std::io::Error>, String> {
         let answer = self
             .channel
-            .reply(op, reply)
+            .reply(to, reply)
             .context("answering the op failed")?;
         self.queue(Frame::OpReply(answer.frame))?;
         Ok(answer.too_long)

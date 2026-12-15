@@ -5,14 +5,16 @@ use std::time::Duration;
 
 use decision::{Action, Caller, Event, JobId, OpId, Outcome, PayloadRef};
 use schema::ir::{ArgumentValue, Container, Name};
+use schema::sandbox::op::OpReply;
 use schema::workflow::{AgentId, ContainerId, JobFunctionId};
 use worker::Context;
 
 use super::{
     Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
-    Shutdown, Slot, Stage, Stopped, Target, Unanswered, Which, Work,
+    Shutdown, Slot, Stage, Stopped, Target, Which, Work,
 };
 use crate::log::{Encoder, Failure, Storage};
+use crate::op::Question;
 use crate::scoped;
 
 struct Effects {
@@ -38,6 +40,7 @@ impl Effects {
 }
 
 enum Receipt {
+    Reply(OpId, Asked),
     Lease(scoped::Receipt),
     Job(AgentId, JobId),
 }
@@ -46,6 +49,35 @@ struct Decision {
     at: Duration,
     event: Event,
     effects: Effects,
+}
+
+impl Decision {
+    fn record(&mut self, log: &mut impl Journal, results: &super::Results) -> Result<(), String> {
+        let Effects { actions, receipt } = &mut self.effects;
+        // Release the payload before waiting for the journal. The decision must never
+        // outlive the payload it selected, even on a crash between the two writes.
+        if let Some(Receipt::Reply(_, Asked::Channel(_, _, Question::Call(bytes)))) = receipt {
+            let bytes = std::mem::take(bytes);
+            if let Event::OpArrived {
+                caller: Caller::Agent(_),
+                request: decision::Request::Call { payload, .. },
+                ..
+            } = &self.event
+                && actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        Action::Reply {
+                            reply: OpReply::Call(_),
+                            ..
+                        }
+                    )
+                })
+            {
+                log.store(&bytes, payload)?;
+            }
+        }
+        log.event(self.at, &self.event, results, actions, receipt.is_some())
+    }
 }
 
 impl<'w, D: Destination> Owner<'w, D> {
@@ -87,9 +119,9 @@ impl<'w, D: Destination> Owner<'w, D> {
                 if self.drained() {
                     return Ok(());
                 }
-                let record = self.step(io)?;
+                let mut record = self.step(io)?;
                 if record.is_some() || !self.entries.is_empty() || !self.refusals.is_empty() {
-                    appending = self.record(io, log, record.as_ref())?;
+                    appending = self.record(io, log, record.as_mut())?;
                     pending = record.map(|decision| decision.effects);
                     refused = std::mem::take(&mut self.refusals);
                     ends = std::mem::take(&mut self.routing.ended);
@@ -131,18 +163,21 @@ impl<'w, D: Destination> Owner<'w, D> {
         log: &mut impl Journal,
         effects: Effects,
     ) -> Result<(), String> {
-        match effects.receipt {
+        let answer = match effects.receipt {
+            Some(Receipt::Reply(op, asked)) => Some((op, asked)),
             Some(Receipt::Lease((job, result))) => {
                 self.compute_target(io, job, Some(Reply::Session(result)))?;
+                None
             }
             Some(Receipt::Job(agent, job)) => {
                 self.answer(io, Caller::Agent(agent), |session| {
                     session.job_ended(job.0).map(|()| None)
                 })?;
+                None
             }
-            None => {}
-        }
-        if let Some(outcome) = self.perform(io, effects.actions)? {
+            None => None,
+        };
+        if let Some(outcome) = self.perform(io, effects.actions, answer)? {
             self.publish(io, log, outcome)?;
         }
         Ok(())
@@ -174,7 +209,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 .drain(..)
                 .filter_map(|(_, incoming)| match incoming {
                     Incoming::Log(entry) => Some(entry),
-                    Incoming::Decision(_) | Incoming::Model { .. } => None,
+                    Incoming::Decision(_) | Incoming::Op(..) | Incoming::Model { .. } => None,
                 }),
         );
         logged.append(&mut self.entries);
@@ -218,9 +253,24 @@ impl<'w, D: Destination> Owner<'w, D> {
     // One native turn per pass, ordered by observation time. The next turn and
     // delivery of these effects both wait for the journal to acknowledge this one.
     fn step(&mut self, io: &mut dyn Io) -> Result<Option<Decision>, String> {
+        let mut answer = None;
         let (at, event) = loop {
             match self.next(io.now()) {
                 Some((at, Incoming::Decision(event))) => break (at, event),
+                Some((at, Incoming::Op(request, asked))) => {
+                    let op = OpId(self.next_op);
+                    self.next_op += 1;
+                    let caller = asked.caller();
+                    answer = Some(Receipt::Reply(op, asked));
+                    break (
+                        at,
+                        Event::OpArrived {
+                            op,
+                            caller,
+                            request,
+                        },
+                    );
+                }
                 Some((_, Incoming::Log(entry))) => self.entries.push(entry),
                 Some((
                     at,
@@ -250,6 +300,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             self.routing.failures.lock(agent);
         }
         let receipt = match event {
+            Event::OpArrived { .. } => answer,
             Event::WorkStarted => {
                 // An older append can delay this event past the work deadline.
                 // Only arm starts once the core has installed that deadline.
@@ -351,7 +402,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         &mut self,
         io: &mut dyn Io,
         log: &mut impl Journal,
-        record: Option<&Decision>,
+        record: Option<&mut Decision>,
     ) -> Result<bool, String> {
         log.begin();
         for entries in [io.entries(), &mut self.entries] {
@@ -362,30 +413,8 @@ impl<'w, D: Destination> Owner<'w, D> {
         for (caller, refused) in &self.refusals {
             log.refused(*caller, refused)?;
         }
-        if let Some(Decision {
-            at,
-            event,
-            effects: Effects { actions, receipt },
-        }) = record
-        {
-            // A decision can survive even if the driver dies immediately after
-            // logging it. Its selected payload must be durable by then.
-            for action in actions {
-                if let Action::Reply {
-                    op,
-                    reply: schema::sandbox::op::OpReply::Call(_),
-                } = action
-                    && let Some(Asked::Channel(
-                        Caller::Agent(_),
-                        Unanswered::Call {
-                            payload, reference, ..
-                        },
-                    )) = self.asked.get(op)
-                {
-                    log.store(payload, reference)?;
-                }
-            }
-            log.event(*at, event, &self.results, actions, receipt.is_some())?;
+        if let Some(decision) = record {
+            decision.record(log, &self.results)?;
         }
         let (line, durable) = log.batch();
         if line.is_empty() {
@@ -403,6 +432,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         &mut self,
         io: &mut dyn Io,
         actions: Vec<Action>,
+        mut answer: Option<(OpId, Asked)>,
     ) -> Result<Option<Outcome>, String> {
         for action in actions {
             match action {
@@ -411,7 +441,9 @@ impl<'w, D: Destination> Owner<'w, D> {
                 _ if io.now() >= self.hard_end => {}
                 Action::StartAgents => self.start_work(io)?,
                 Action::Reply { op, reply } => {
-                    let asked = self.asked.remove(&op).ok_or("unknown op")?;
+                    let (expected, asked) =
+                        answer.take().ok_or("decision replied without a request")?;
+                    assert_eq!(op, expected);
                     let reply = self.results.resolve(op, &asked, reply)?;
                     self.reply_op(io, op, asked, reply)?;
                 }
@@ -478,11 +510,11 @@ impl<'w, D: Destination> Owner<'w, D> {
         io: &mut dyn Io,
         op: OpId,
         asked: Asked,
-        reply: schema::sandbox::op::OpReply,
+        reply: OpReply,
     ) -> Result<(), String> {
         match asked {
-            Asked::Channel(caller, unanswered) => self.answer(io, caller, |session| {
-                let too_long = session.reply(unanswered.into_incoming(), reply)?;
+            Asked::Channel(caller, to, _) => self.answer(io, caller, |session| {
+                let too_long = session.reply(to, reply)?;
                 Ok(too_long.map(|error| format!("op {}'s reply failed: {error}", op.0)))
             }),
             Asked::Body(job, operation) => {
