@@ -81,6 +81,9 @@ pub struct Report {
     /// Length of the synced prefix of `log.jsonl`.
     pub durable: usize,
     pub files: BTreeMap<PathBuf, Vec<u8>>,
+    /// After a driver crash, the outcome, receipts and ownership files as they
+    /// survived before the first reap. All other files are unchanged in `files`.
+    pub before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
     pub sandboxes: BTreeMap<u64, BTreeMap<PathBuf, Vec<u8>>>,
     pub live: BTreeSet<u64>,
     pub deleted: Vec<u64>,
@@ -202,6 +205,7 @@ pub(super) struct World<'w> {
     admissions: cloud::Admissions<'w>,
     cleanup: Option<super::cleanup::Cleanup>,
     reap: Option<ReapCrash>,
+    before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
     provision: Provision<'w>,
     run: RunTag,
     live: BTreeMap<u64, Live>,
@@ -268,6 +272,7 @@ impl<'w> World<'w> {
             admissions: cloud::Admissions::default(),
             cleanup: None,
             reap: None,
+            before_reap: None,
             provision: Provision::new(BTreeMap::new(), placed),
             run,
             live: BTreeMap::new(),
@@ -420,6 +425,7 @@ impl<'w> World<'w> {
             cleanup_error,
             trace: self.storage.trace.take(),
             files,
+            before_reap: self.before_reap,
             durable: self.storage.durable.get(),
             sandboxes,
             live: self.resources.into_values().collect(),

@@ -21,6 +21,12 @@ pub use disk::*;
 pub(super) use payload::PayloadRead;
 pub(super) use payload::{read as read_payload, reference};
 
+const RECORD_VERSION: &str = "pumpkin.record/v2";
+
+pub(super) fn header(pumpkin: &Value, args: &[String]) -> Value {
+    json!({ "record_version": RECORD_VERSION, "pumpkin": pumpkin, "args": args })
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Cleanup {

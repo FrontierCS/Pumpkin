@@ -55,6 +55,7 @@ impl World<'_> {
     }
 
     pub(in crate::execution) fn recover(&mut self, reap: Option<ReapCrash>) -> Result<(), String> {
+        self.before_reap = Some(self.storage.disk.borrow().before_reap());
         self.restart()?;
         self.reap = reap;
         let durable = self.storage.disk.borrow().receipts().len();

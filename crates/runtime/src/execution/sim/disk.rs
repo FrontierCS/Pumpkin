@@ -1,6 +1,6 @@
 //! Recovery sees only files whose data and directory entry both survived.
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -42,10 +42,9 @@ enum Fault {
 
 impl Storage for Buffer {
     fn stage(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        self.redo.clear();
-        self.redo.extend_from_slice(&offset.to_le_bytes());
-        self.redo.extend_from_slice(bytes);
-        Ok(())
+        let mut redo = io::Cursor::new(&mut self.redo);
+        redo.write_all(&offset.to_le_bytes())?;
+        redo.write_all(bytes)
     }
 
     fn write(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
@@ -91,7 +90,7 @@ impl Default for Disk {
         let mut bytes = Vec::new();
         assert!(ownership::initialize(&mut bytes).is_ok());
         let storage = Buffer {
-            redo: Vec::new(),
+            redo: vec![0; ownership::REDO_RESERVE],
             bytes,
             pending: None,
             fault: None,
@@ -302,11 +301,35 @@ impl Disk {
         Ok(())
     }
 
-    pub(super) fn into_files(mut self) -> BTreeMap<PathBuf, Vec<u8>> {
-        self.files
-            .insert(ownership::FILE.into(), self.journal.storage.bytes);
-        self.files
+    pub(super) fn before_reap(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let journal = &self.journal.storage;
+        with_journal(
+            self.files.clone(),
+            journal.bytes.clone(),
+            journal.redo.clone(),
+        )
     }
+
+    pub(super) fn into_files(mut self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let build = serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "commit": null });
+        let header = record::header(&build, &[]);
+        self.files
+            .insert("record.json".into(), format!("{header:#}\n").into_bytes());
+        self.files.insert("driver.pid".into(), b"4242\n".to_vec());
+        self.files.insert("driver.log".into(), Vec::new());
+        let journal = self.journal.storage;
+        with_journal(self.files, journal.bytes, journal.redo)
+    }
+}
+
+fn with_journal(
+    mut files: BTreeMap<PathBuf, Vec<u8>>,
+    bytes: Vec<u8>,
+    redo: Vec<u8>,
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    files.insert(ownership::FILE.into(), bytes);
+    files.insert(ownership::REDO.into(), redo);
+    files
 }
 
 impl Receipts for Rc<Memory> {

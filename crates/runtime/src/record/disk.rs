@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use stdx::Context;
 
 use super::replace::{self as atomic, Step};
-use super::{Stored, claim, payload};
+use super::{RECORD_VERSION, Stored, claim, header, payload};
 use crate::log::{self, LogFold, Place, Readout};
 use crate::model::{KeptPart, KeptRequest};
 use crate::read_error::{ReadError, failed, form, open_required, read_optional};
@@ -45,8 +45,6 @@ pub(crate) use ending::{finish, publish};
 pub use reap::Reaped;
 pub use writer::{Writer, writer};
 use writer::{read_record_json, writer_of};
-
-const RECORD_VERSION: &str = "pumpkin.record/v2";
 
 /// This build of Pumpkin, which `pumpkin --version` prints, and each record names.
 pub const BUILD: Build = Build {
@@ -252,12 +250,7 @@ fn fill(
         .context(pid_path.display())?;
     claim::Disk::initialize(host, partial)?;
     // Publishing the manifest also syncs the ownership, log and pid names.
-    write_json(
-        host,
-        partial,
-        "record.json",
-        &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD.json(), "args": args }),
-    )?;
+    write_json(host, partial, "record.json", &header(&BUILD.json(), args))?;
     // Last, so that a record that exists is whole and its `driver.pid` locked. A record directory
     // is never empty, so the rename fails rather than replace one that an id collision names.
     fs::rename(partial, dir).context(dir.display())?;
