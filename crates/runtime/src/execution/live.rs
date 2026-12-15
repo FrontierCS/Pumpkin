@@ -52,7 +52,7 @@ pub(crate) fn run<H: Host>(
     let settled = owner.settle(&mut runtime.log, late, &mut sandboxes.logged);
     crate::failed_also(completed, settled)?;
     owner
-        .published
+        .outcome()
         .ok_or_else(|| Stopped::Failed("the run ended without a verdict".into()))
 }
 

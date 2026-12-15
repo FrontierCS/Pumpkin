@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::time::Duration;
 
-use decision::{CallResult, Event, JobId};
+use decision::{CallResult, Caller, Event, JobId};
 use schema::sandbox::op::CommandEnd;
 use schema::sandbox::{ExitStatus, Root};
 use schema::workflow::{AgentId, TargetId};
@@ -257,7 +257,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         &mut self,
         io: &mut dyn Io,
         target: TargetId,
-        mut call: Call<'w>,
+        mut call: Box<Call<'w>>,
     ) -> Result<(), String> {
         let id = *self.shared.get(&target).ok_or("unknown shared target")?;
         if let Some(slot) = self.slots.get_mut(&id)
@@ -269,7 +269,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 Which::Call(call.job, target, 0),
                 self.placed.workflow(),
             );
-            super::register(&mut self.jobs, call.job, id);
+            self.bind(Caller::Job(call.job), id, None);
             return self.run_call(io, id, call);
         }
         // The core can admit an earlier request before it observes SharedFailed.
@@ -281,17 +281,22 @@ impl<'w, D: Destination> Owner<'w, D> {
         )
     }
 
-    pub(super) fn run_call(&mut self, io: &dyn Io, id: u64, call: Call<'w>) -> Result<(), String> {
+    pub(super) fn run_call(
+        &mut self,
+        io: &dyn Io,
+        id: u64,
+        call: Box<Call<'w>>,
+    ) -> Result<(), String> {
         let slot = self
             .slots
             .get_mut(&id)
             .ok_or("no sandbox awaiting a call")?;
         let at = io.now();
         let job = call.job;
-        assert_eq!(self.jobs.get(&job), Some(&id));
+        assert_eq!(self.callers[&Caller::Job(job)].id, id);
         slot.owner = call.owner;
         slot.by = at.saturating_add(call.timeout);
-        slot.stage = Stage::Running(Box::new(call));
+        slot.stage = Stage::Running(call);
         self.events
             .push_back((at, Incoming::Decision(Event::CallStarted { job })));
         self.compute.push_back(job);
@@ -376,7 +381,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         owner: Option<AgentId>,
         result: Result<CallResult, String>,
     ) -> Result<(), String> {
-        self.jobs.remove(&job);
+        self.callers.remove(&Caller::Job(job));
         let report = slots::call_report(job, owner, result, &mut self.results, None)?;
         let at = io.now();
         for event in [report, Event::CallTornDown { job }] {

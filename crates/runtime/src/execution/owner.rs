@@ -11,7 +11,7 @@ use worker::Context;
 
 use super::{
     Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
-    Shutdown, Slot, Stage, Stopped, Target, Which, Work,
+    Shutdown, Slot, Stage, Stopped, Target, Verdict, Which, Work,
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
@@ -222,7 +222,7 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 
     fn drained(&self) -> bool {
-        self.published.is_some()
+        self.verdict.published()
             && self.slots.is_empty()
             && self.events.is_empty()
             && self.entries.is_empty()
@@ -234,16 +234,15 @@ impl<'w, D: Destination> Owner<'w, D> {
         log: &mut impl Journal,
         mut outcome: Outcome,
     ) -> Result<(), String> {
-        assert!(self.published.is_none());
-        assert!(self.judge.is_none());
+        let Verdict::Judging(job) = self.verdict else {
+            unreachable!("only a final call can publish a verdict");
+        };
         assert!(self.leases.is_empty());
         self.routing.failures.apply(&mut outcome)?;
         log.publish(crate::record::publication(self.workflow(), &outcome)?)?;
-        self.published = Some(outcome);
-        if let Some((&id, _)) = self
-            .slots
-            .iter()
-            .find(|(_, slot)| matches!(slot.stage, Stage::AwaitingPublication))
+        self.verdict = Verdict::Published(outcome);
+        if let Some(id) = self.caller(Caller::Job(job))
+            && matches!(self.slots[&id].stage, Stage::AwaitingPublication)
         {
             self.delete(io, id)?;
         }
@@ -326,10 +325,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         caller: Caller,
         send: impl FnOnce(&mut Session) -> Result<Option<String>, String>,
     ) -> Result<(), String> {
-        let Some(&id) = (match caller {
-            Caller::Agent(agent) => self.agents.get(&agent),
-            Caller::Job(job) => self.jobs.get(&job),
-        }) else {
+        let Some(id) = self.caller(caller) else {
             return Ok(());
         };
         let Some(slot) = self.slots.get_mut(&id) else {
@@ -359,7 +355,7 @@ impl<'w, D: Destination> Owner<'w, D> {
 
     fn next(&mut self, now: Duration) -> Option<(Duration, Incoming)> {
         let due = self.tick_due;
-        if self.published.is_none()
+        if !self.verdict.published()
             && now >= due
             && self.events.front().is_none_or(|(at, _)| *at >= due)
         {
@@ -381,7 +377,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         {
             return Duration::ZERO;
         }
-        if self.published.is_some() {
+        if self.verdict.published() {
             return crate::LOOK;
         }
         let until = if appending {
@@ -421,7 +417,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             return Ok(false);
         }
         // The deletion receipt follows the last decision, so it needs its own sync.
-        let durable = durable || self.published.is_some();
+        let durable = durable || self.verdict.published();
         if let Err(error) = io.submit(Work::Append { line, durable }) {
             log.complete(Err(crate::log::Failure::Append(io::Error::other(error))))?;
         }
@@ -455,7 +451,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                     timeout,
                 } => {
                     let call = self.job(job, function, payload, arguments, timeout)?;
-                    self.start_call(io, call)?;
+                    self.start_call(io, Box::new(call))?;
                 }
                 Action::StartFinalCall {
                     job,
@@ -466,12 +462,12 @@ impl<'w, D: Destination> Owner<'w, D> {
                     self.verify_work(io, judge)?;
                 }
                 Action::StopCall { job } => {
-                    if let Some(&id) = self.jobs.get(&job) {
+                    if let Some(id) = self.caller(Caller::Job(job)) {
                         self.stop(io, id, crate::body::Cut::Stopped)?;
                     }
                 }
                 Action::TearDownAgent { agent } => {
-                    if let Some(&id) = self.agents.get(&agent) {
+                    if let Some(id) = self.caller(Caller::Agent(agent)) {
                         self.retire(io, id, None)?;
                     }
                 }
@@ -531,13 +527,12 @@ impl<'w, D: Destination> Owner<'w, D> {
     fn verify_work(&mut self, io: &mut dyn Io, judge: Call<'w>) -> Result<(), String> {
         // The core has closed work. Cross-check the supervisor's separate
         // resource tables before asking providers to confirm their releases.
-        assert!(self.judge.is_none() && self.published.is_none());
-        assert!(self.agents.is_empty() && self.shared.is_empty());
-        assert!(self.jobs.is_empty() && self.calls.is_empty());
+        assert!(matches!(self.verdict, Verdict::Work));
+        assert!(self.callers.is_empty() && self.shared.is_empty());
         assert!(self.leases.is_empty() && self.transfers.is_empty());
         assert!(self.slots.is_empty());
         io.submit(Work::Verify { id: self.next_id })?;
-        self.judge = Some(judge);
+        self.verdict = Verdict::Verifying(Box::new(judge));
         Ok(())
     }
 
@@ -560,7 +555,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         for agent in workflow.agents() {
             let by = self.placed.startup(agent.id.role());
             let id = self.create(io, Which::Agent(agent.id), by, self.teardown, None)?;
-            super::register(&mut self.agents, agent.id, id);
+            self.bind(Caller::Agent(agent.id), id, None);
         }
         for target in workflow.work_targets() {
             let by = self.placed.startup(target.role());
@@ -637,6 +632,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             owner: None,
         })
     }
+
     pub(super) fn create(
         &mut self,
         io: &mut dyn Io,
@@ -677,7 +673,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         Ok(id)
     }
 
-    fn start_call(&mut self, io: &mut dyn Io, call: Call<'w>) -> Result<(), String> {
+    fn start_call(&mut self, io: &mut dyn Io, call: Box<Call<'w>>) -> Result<(), String> {
         if let Which::Shared(target) = call.which {
             return self.shared_call(io, target, call);
         }
@@ -692,8 +688,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             .min(end);
         let job = call.job;
         let id = self.create(io, call.which, by, expires, call.owner)?;
-        super::register(&mut self.jobs, job, id);
-        super::register(&mut self.calls, job, call);
+        self.bind(Caller::Job(job), id, Some(call));
         Ok(())
     }
 
@@ -729,7 +724,11 @@ impl<'w, D: Destination> Owner<'w, D> {
             Ready::Connected(id) => self.connected(io, id)?,
             Ready::WorkFinished(result) => {
                 result?;
-                let judge = self.judge.take().ok_or("unsolicited work cleanup")?;
+                let Verdict::Verifying(judge) = std::mem::replace(&mut self.verdict, Verdict::Work)
+                else {
+                    return Err("unsolicited work cleanup".into());
+                };
+                self.verdict = Verdict::Judging(judge.job);
                 self.start_call(io, judge)?;
             }
             Ready::Deleted(id, result) => {
@@ -774,8 +773,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 // Neither the final target nor its instance can be reused. Preserve
                 // the verdict while the sweep resolves the outstanding launch.
                 Which::Call(job, ..) if slot.owner.is_none() => {
-                    self.jobs.remove(&job);
-                    self.calls.remove(&job);
+                    self.callers.remove(&Caller::Job(job));
                     if matches!(slot.stage, Stage::Cancelled) {
                         return Ok(());
                     }
@@ -834,12 +832,11 @@ impl<'w, D: Destination> Owner<'w, D> {
     fn torn_down(&mut self, io: &dyn Io, which: Which) -> Result<(), String> {
         let event = match which {
             Which::Agent(agent) => {
-                self.agents.remove(&agent);
+                self.callers.remove(&Caller::Agent(agent));
                 Event::AgentTornDown { agent }
             }
             Which::Call(job, ..) => {
-                self.jobs.remove(&job);
-                self.calls.remove(&job);
+                self.callers.remove(&Caller::Job(job));
                 Event::CallTornDown { job }
             }
             Which::Shared(target) => {

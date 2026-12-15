@@ -302,7 +302,11 @@ impl<D: Destination> Owner<'_, D> {
                 self.release(io)
             }
             Which::Call(job, ..) => {
-                let call = self.calls.remove(&job).ok_or("no call awaiting a target")?;
+                let call = self
+                    .callers
+                    .get_mut(&Caller::Job(job))
+                    .and_then(|binding| binding.pending.take())
+                    .ok_or("no call awaiting a target")?;
                 self.run_call(io, id, call)
             }
             Which::Lease(lease, ..) => {
@@ -359,8 +363,8 @@ impl<D: Destination> Owner<'_, D> {
 
     pub(super) fn launch_agents(&mut self, io: &mut dyn Io, at: Duration) -> Result<(), String> {
         let mut failed = Vec::new();
-        for (&agent, &id) in &self.agents {
-            let Some(slot) = self.slots.get_mut(&id) else {
+        for (&id, slot) in &mut self.slots {
+            let Which::Agent(agent) = slot.which else {
                 continue;
             };
             if matches!(slot.stage, Stage::Prepared) {
@@ -446,7 +450,7 @@ impl<D: Destination> Owner<'_, D> {
         reply: Option<Reply>,
     ) -> Result<(), String> {
         // A shared sandbox may have started a different job by the time an input arrives.
-        let Some(&id) = self.jobs.get(&job) else {
+        let Some(id) = self.caller(Caller::Job(job)) else {
             return Ok(());
         };
         let slot = self.slots.get_mut(&id).ok_or("the job has no sandbox")?;
@@ -496,7 +500,7 @@ impl<D: Destination> Owner<'_, D> {
     }
 
     fn send_target(&mut self, io: &mut dyn Io, job: JobId, command: Command) -> Result<(), String> {
-        let Some(&id) = self.jobs.get(&job) else {
+        let Some(id) = self.caller(Caller::Job(job)) else {
             return Ok(());
         };
         let slot = self.slots.get_mut(&id).ok_or("the job has no sandbox")?;
@@ -640,7 +644,9 @@ impl<D: Destination> Owner<'_, D> {
             self.events.push_back((io.now(), Incoming::Decision(event)));
         }
         slot.by = self.hard_end;
-        if matches!(slot.which, Which::Call(..)) && slot.owner.is_none() && self.published.is_none()
+        if matches!(slot.which, Which::Call(..))
+            && slot.owner.is_none()
+            && !self.verdict.published()
         {
             slot.stage = Stage::AwaitingPublication;
             return Ok(());

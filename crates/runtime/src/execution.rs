@@ -180,12 +180,10 @@ struct Owner<'w, D: Destination> {
     destinations: D,
     next_id: u64,
     slots: BTreeMap<u64, Slot<'w, D>>,
-    agents: BTreeMap<AgentId, u64>,
+    callers: BTreeMap<Caller, Binding<'w>>,
     shared: BTreeMap<TargetId, u64>,
     leases: BTreeMap<decision::LeaseId, leases::Lease>,
     transfers: transfer::Transfers<D::Tree>,
-    jobs: BTreeMap<JobId, u64>,
-    calls: BTreeMap<JobId, Call<'w>>,
     waiting: usize,
     waiters: BTreeMap<decision::LeaseId, crate::scoped::Waiter>,
     results: Results,
@@ -195,8 +193,20 @@ struct Owner<'w, D: Destination> {
     refusals: Vec<(Caller, gateway::RefusedOp)>,
     compute: VecDeque<JobId>,
     blocked: VecDeque<(JobId, Command)>,
-    judge: Option<Call<'w>>,
-    published: Option<Outcome>,
+    verdict: Verdict<'w>,
+}
+
+enum Verdict<'w> {
+    Work,
+    Verifying(Box<Call<'w>>),
+    Judging(JobId),
+    Published(Outcome),
+}
+
+impl Verdict<'_> {
+    fn published(&self) -> bool {
+        matches!(self, Self::Published(_))
+    }
 }
 
 // Deriving a second owner for a live ID would also discard its cleanup state.
@@ -209,6 +219,13 @@ fn register<K: Ord + std::fmt::Debug, V>(owners: &mut BTreeMap<K, V>, id: K, val
             unreachable!("duplicate owner for {:?}", slot.key())
         }
     }
+}
+
+// The binding survives until teardown. A fresh target also holds its
+// call here until the prepared slot takes over execution.
+struct Binding<'w> {
+    id: u64,
+    pending: Option<Box<Call<'w>>>,
 }
 
 struct Slot<'w, D: Destination> {
@@ -279,12 +296,10 @@ impl<'w, D: Destination> Owner<'w, D> {
             routing,
             next_id: 0,
             slots: BTreeMap::new(),
-            agents: BTreeMap::new(),
+            callers: BTreeMap::new(),
             shared: BTreeMap::new(),
             leases: BTreeMap::new(),
             transfers: transfer::Transfers::default(),
-            jobs: BTreeMap::new(),
-            calls: BTreeMap::new(),
             waiting: 0,
             waiters: BTreeMap::new(),
             results: Results::default(),
@@ -294,9 +309,23 @@ impl<'w, D: Destination> Owner<'w, D> {
             refusals: Vec::new(),
             compute: VecDeque::new(),
             blocked: VecDeque::new(),
-            judge: None,
-            published: None,
+            verdict: Verdict::Work,
         }
+    }
+
+    fn outcome(self) -> Option<Outcome> {
+        match self.verdict {
+            Verdict::Published(outcome) => Some(outcome),
+            _ => None,
+        }
+    }
+
+    fn bind(&mut self, caller: Caller, id: u64, pending: Option<Box<Call<'w>>>) {
+        register(&mut self.callers, caller, Binding { id, pending });
+    }
+
+    fn caller(&self, caller: Caller) -> Option<u64> {
+        self.callers.get(&caller).map(|binding| binding.id)
     }
 
     fn workflow(&self) -> &'w Workflow {
@@ -353,19 +382,20 @@ pub fn simulate(
     let mut record = world.start(&actions, assets)?;
     let mut owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
     let completed = owner.drive(&mut world, &mut record, actions);
-    let outcome = owner.published.take();
     let completed = world.shutdown(&mut owner, completed);
-    let result = if world.restarted() {
-        drop(owner);
+    let (outcome, result) = if world.restarted() {
+        let outcome = owner.outcome();
         drop(reserved);
         let released = world.recover(schedule.reap);
-        if outcome.is_some() {
+        let result = if outcome.is_some() {
             released.map_err(Stopped::Failed)
         } else {
             crate::failed_also(completed, released)
-        }
+        };
+        (outcome, result)
     } else {
-        crate::failed_also(completed, world.settle(&mut record, &mut owner))
+        let result = crate::failed_also(completed, world.settle(&mut record, &mut owner));
+        (owner.outcome(), result)
     };
     if let Some(outcome) = outcome {
         world.report(Some(record), Ok(outcome), result.err())

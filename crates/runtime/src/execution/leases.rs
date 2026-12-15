@@ -295,8 +295,8 @@ impl<D: Destination> Owner<'_, D> {
         let runner = session.runner;
         let (instance_of_holder, start, collect) = match holder {
             Caller::Agent(_) => (0, self.core.phase_due(), self.teardown),
-            Caller::Job(job) => {
-                let Some(slot) = self.jobs.get(&job).and_then(|id| self.slots.get(id)) else {
+            Caller::Job(_) => {
+                let Some(slot) = self.caller(holder).and_then(|id| self.slots.get(&id)) else {
                     self.events.push_back((
                         io.now(),
                         Incoming::Decision(Event::LeaseFailed {

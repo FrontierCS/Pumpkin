@@ -149,11 +149,7 @@ impl<D: Destination> Owner<'_, D> {
         if !matches!(slot.stage, Stage::Lease(leases::Runner::Idle)) {
             return Ok(());
         }
-        let holder = match holder {
-            Caller::Agent(agent) => self.agents.get(&agent),
-            Caller::Job(job) => self.jobs.get(&job),
-        };
-        let Some(&holder) = holder else {
+        let Some(holder) = self.caller(holder) else {
             let end = TransferEnd::Failed("the holder's session ended".into());
             self.transferred(io, lease, transfer, end);
             return Ok(());
