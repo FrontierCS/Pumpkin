@@ -467,6 +467,16 @@ fn output_histories_reach_replacement_refusal_and_both_race_orders() {
 }
 
 #[test]
+fn one_listing_spans_admission_or_the_cleanup_barrier() {
+    for (seed, agents) in [("274", 3), ("507", 2)] {
+        let batch = replay(seed);
+        assert_eq!(batch["faults"], json!({"Ec2(Clean,SlowList)": 1}));
+        assert_eq!(batch["widths"][agents.to_string()], 1);
+        assert_eq!(batch["judged"], 1);
+    }
+}
+
+#[test]
 fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
     for (seed, provider) in [("1849", "Modal"), ("1870", "Ec2")] {
         let batch = replay(seed);

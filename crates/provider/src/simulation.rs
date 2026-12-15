@@ -39,7 +39,8 @@ pub trait Peer {
 }
 
 pub trait PrivatePeer: Peer {
-    fn boot(&self, id: &SandboxId) -> bool;
+    /// Delay until the sandbox dials the gateway, or no dial after a failed boot.
+    fn boot(&self, id: &SandboxId) -> Option<Duration>;
     fn identity(&self, id: &SandboxId) -> Result<(Attestation, IpAddr), String>;
 }
 

@@ -181,12 +181,21 @@ impl Peer for Aws<'_> {
             .collect();
         let call: Call = serde_json::from_value(args[1].into()).unwrap();
         let late = matches!(call, Call::RunInstances) && self.inject(Fault::LateLaunch);
+        let first_list =
+            self.case.visibility == Visibility::SlowList && self.state.borrow().lookup.lists == 0;
         let output = self
             .answer(now, &call, &args)
             .map(|value| value.to_string().into_bytes());
         Reply {
             delay: if late {
                 command.by.saturating_sub(now)
+            } else if first_list && self.state.borrow().lookup.lists == 1 {
+                // Exercise both a stale reply and a listing still pending at the sweep.
+                if self.task.placed.workflow().agents().len() == 2 {
+                    command.by.saturating_sub(now)
+                } else {
+                    Duration::from_millis(350)
+                }
             } else {
                 Duration::from_millis(1)
             },
@@ -422,9 +431,12 @@ impl State {
             (_, Some(_), None) => false,
             _ => unreachable!("unexpected EC2 ownership filters"),
         };
+        // The first startup listing omits an instance whose admission wins the race.
+        let stale = visibility == Visibility::SlowList && self.lookup.lists == 1 && ids.is_none();
         let mut found = Vec::new();
         for (id, instance) in &self.instances {
-            if (hidden && id == FIRST)
+            if (stale && instance.name.as_str() == "agent-0")
+                || (hidden && id == FIRST)
                 || token.is_some_and(|token| token != instance.token)
                 || owner.is_some_and(|run| run != instance.owner)
                 || ids.is_some_and(|ids| !ids.split(',').any(|asked| asked == id))
@@ -443,13 +455,26 @@ impl State {
 }
 
 impl PrivatePeer for Aws<'_> {
-    fn boot(&self, id: &SandboxId) -> bool {
+    fn boot(&self, id: &SandboxId) -> Option<Duration> {
         let mut state = self.state.borrow_mut();
         let instance = state.instances.get_mut(id.as_str()).unwrap();
         if self.inject(Fault::Pull) {
             instance.terminated = true;
         }
-        !instance.terminated
+        if instance.terminated {
+            return None;
+        }
+        if self.case.visibility != Visibility::SlowList {
+            return Some(Duration::ZERO);
+        }
+        let millis = if instance.role == Name::from_static("final_judge") {
+            375
+        } else if instance.name == Name::from_static("agent-0") {
+            500
+        } else {
+            700
+        };
+        Some(Duration::from_millis(millis))
     }
 
     fn identity(&self, id: &SandboxId) -> Result<(Attestation, IpAddr), String> {

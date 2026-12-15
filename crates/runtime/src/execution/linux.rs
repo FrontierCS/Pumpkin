@@ -350,13 +350,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .prepare(&mut self.poll, self.clock.now(), timeout)
                 .context("watching model upstreams")?;
         }
-        if let Some((id, due)) = self.provision.next_look(|id| {
-            self.cloud.inspection.is_none()
-                || self
-                    .provision
-                    .plans
-                    .contains_key(&self.live[&id].which.role())
-        }) {
+        if let Some((id, due)) = self
+            .provision
+            .next_look(&self.live, self.cloud.inspection.is_some())
+        {
             let left = due.saturating_sub(self.clock.now());
             if !left.is_zero() {
                 return Ok(timeout.min(left));
@@ -379,21 +376,9 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .sandboxes
             .operations(live.which.role())
             .ok_or("missing inspection service")?;
-        // A listing can only speak for starts waiting when it was requested.
-        let on = self.sandboxes.on(live.which);
-        let slots = self
-            .provision
-            .waiting
-            .keys()
-            .copied()
-            .filter(|id| self.sandboxes.on(self.live[id].which) == on)
-            .map(|id| (id, self.live[&id].sandbox.clone()))
-            .collect();
-        self.cloud.inspection =
-            Some(
-                self.cloud
-                    .submit(Job::inspect(id, service, self.sandboxes.run, slots)),
-            );
+        let slots = self.provision.batch(id, &self.live, self.sandboxes.placed);
+        let job = Job::inspect(id, service, self.sandboxes.run, slots);
+        self.cloud.inspection = Some(self.cloud.submit(job));
         Ok(())
     }
 

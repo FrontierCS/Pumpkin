@@ -222,10 +222,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         self.placed.workflow()
     }
 
-    pub(crate) fn on(&self, which: Which) -> &'p Name {
-        &self.placed.placement(which.role()).provider
-    }
-
     fn receipts(&mut self) -> LiveReceipts<'_, Disk<'p, H>> {
         LiveReceipts {
             inventory: &mut self.inventory,

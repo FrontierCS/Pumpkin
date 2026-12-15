@@ -28,6 +28,17 @@ impl<'s> Cloud<'s> {
         handle
     }
 
+    fn cancel_inspection(&mut self) {
+        if let Some(inspection) = self.inspection.take()
+            && self
+                .jobs
+                .remove(&inspection)
+                .is_some_and(|job| job.due().is_none())
+        {
+            self.tools.cancel(inspection);
+        }
+    }
+
     pub(super) fn timeout(&self, now: Duration, upper: Duration) -> Duration {
         let upper = self
             .jobs
@@ -111,6 +122,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if !self.provision.active.is_empty() || self.cleanup.is_some() {
             return Err("cleanup began with an outstanding provider operation".into());
         }
+        self.cloud.cancel_inspection();
         let cleanup = self.sandboxes.cleanup(slot)?;
         Ok(self.advance_sweep(cleanup))
     }
@@ -261,15 +273,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let mut result = self.cancel_starts();
         self.cloud.jobs.retain(|_, job| !job.unsent());
 
-        if let Some(inspection) = self.cloud.inspection.take()
-            && self
-                .cloud
-                .jobs
-                .remove(&inspection)
-                .is_some_and(|job| job.due().is_none())
-        {
-            self.cloud.tools.cancel(inspection);
-        }
+        self.cloud.cancel_inspection();
         if self.drained() {
             return result;
         }

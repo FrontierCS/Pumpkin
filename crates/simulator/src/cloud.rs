@@ -37,6 +37,7 @@ enum Visibility {
     Immediate,
     DelayedLaunch,
     DelayedDelete,
+    SlowList,
     HiddenList,
     MissOnce,
     NextSweep,
@@ -188,6 +189,11 @@ impl Cloud {
                 (service, Fault::Registry(fault), Immediate)
             }
             8..=11 if first && work.deadline > 10 => (Ec2, Fault::Pull, Immediate),
+            12..=18
+                if matches!(service, Ec2) && simple && work.agents > 1 && work.deadline > 10 =>
+            {
+                (Ec2, Clean, Visibility::SlowList)
+            }
             0..=47 => (service, Clean, Immediate),
             48..=79 if work.deadline > 10 => (Ec2, Clean, DelayedLaunch),
             80..=127 if first && work.deadline > 60 => {
@@ -333,6 +339,16 @@ impl Cloud {
 
     fn check(self, report: &runtime::Simulation, stats: &Stats, interrupted: usize, case: &Case) {
         self.check_lookup(report, stats, case);
+        if self.visibility == Visibility::SlowList {
+            // The judge needs its own listing even if the work listing never replied.
+            // Each phase also lists once during cleanup.
+            assert_eq!(stats.lookup.lists, 4);
+            let inspected = report.trace.iter().filter_map(|(_, event)| match event {
+                Observation::Inspect(slot) => Some(*slot),
+                _ => None,
+            });
+            assert!(inspected.eq(0..=case.workload.agents as u64));
+        }
         if !case.assigned() {
             assert!(!report.trace.iter().any(|(_, event)| matches!(
                 event,

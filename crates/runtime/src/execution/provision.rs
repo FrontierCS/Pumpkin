@@ -163,15 +163,40 @@ impl<'p, C> Provision<'p, C> {
         );
     }
 
-    pub(super) fn next_look(&self, eligible: impl Fn(u64) -> bool) -> Option<(u64, Duration)> {
+    pub(super) fn next_look(
+        &self,
+        live: &BTreeMap<u64, Live>,
+        listing: bool,
+    ) -> Option<(u64, Duration)> {
         self.waiting
             .iter()
-            .filter(|(id, _)| !self.active.contains_key(id) && eligible(**id))
+            .filter(|(id, _)| {
+                !self.active.contains_key(id)
+                    && (!listing || self.plans.contains_key(&live[id].which.role()))
+            })
             .map(|(&id, watch)| (id, watch.due))
             .min_by_key(|(_, due)| *due)
     }
 
-    // Admission or cancellation can win while the provider is checking.
+    // A listing can only speak for starts waiting on this provider when it was requested.
+    pub(super) fn batch(
+        &self,
+        id: u64,
+        live: &BTreeMap<u64, Live>,
+        placed: &Placed,
+    ) -> Vec<(u64, SandboxId)> {
+        let provider = |slot| &placed.placement(live[&slot].which.role()).provider;
+        let on = provider(id);
+        self.waiting
+            .keys()
+            .copied()
+            .filter(|&slot| provider(slot) == on)
+            .map(|slot| (slot, live[&slot].sandbox.clone()))
+            .collect()
+    }
+
+    // Slots are never reused. Admission or cancellation removes the watch even
+    // when another sandbox still needs the pending listing.
     pub(super) fn looked(
         &mut self,
         id: u64,

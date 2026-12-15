@@ -111,6 +111,7 @@ impl<'p> World<'p> {
     }
 
     fn sweep(&mut self) -> Result<(), String> {
+        self.cloud.inspection = None;
         self.provision.active.retain(|&id, job| {
             if job.start().is_some() {
                 self.storage.observe(Observation::CancelCreate(id));
@@ -170,15 +171,22 @@ impl<'p> World<'p> {
         while !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() {
             self.tick();
             let mut timeout = Duration::MAX;
-            match self.advance(&mut timeout) {
-                Ok(Some(Ready::Deleted(_, result) | Ready::WorkFinished(result))) => {
-                    settled = crate::failed_also(settled, result);
-                }
-                // The sweep now owns any confirmed or still pending sandbox.
-                Ok(Some(Ready::StartFailed(..) | Ready::ReleaseFailedStart(..))) => {}
-                Ok(None) => self.storage.clock.elapse(timeout),
-                Ok(Some(_)) => unreachable!("only provider completions come from advance"),
+            let ready = match self.advance(&mut timeout) {
+                Ok(ready) => ready,
                 Err(why) => return crate::failed_also(settled, Err(why)),
+            };
+            if ready.is_empty() {
+                self.storage.clock.elapse(timeout);
+            }
+            for item in ready {
+                match item {
+                    Ready::Deleted(_, result) | Ready::WorkFinished(result) => {
+                        settled = crate::failed_also(settled, result);
+                    }
+                    // The sweep now owns any confirmed or still pending sandbox.
+                    Ready::StartFailed(..) | Ready::ReleaseFailedStart(..) => {}
+                    _ => unreachable!("only provider completions come from advance"),
+                }
             }
         }
         settled
@@ -191,6 +199,7 @@ impl<'p> World<'p> {
         {
             return Err("work cleanup began with outstanding provider operations".into());
         }
+        self.cloud.inspection = None;
         let known = if self.restarted() {
             self.storage.disk.borrow().claims()?
         } else {
@@ -318,21 +327,20 @@ impl<'p> World<'p> {
         };
         let now = self.now();
         self.provision.watch(id, start.by, now);
-        let delay = match self.storage.fault.get() {
-            Some(fault @ SimulationFault::DelayAdmission(delay)) if self.storage.inject(fault) => {
-                delay
-            }
-            _ => Duration::ZERO,
-        };
         // The launch may have succeeded even though boot has failed. Keep
         // inspection armed so the driver discovers the exit itself.
         let sandbox = &self.live[&id].sandbox;
-        let connects = match self.provider.backend() {
-            Backend::Local(peer) => peer.running(sandbox),
+        let boot = match self.provider.backend() {
+            Backend::Local(peer) => peer.running(sandbox).then_some(Duration::ZERO),
             Backend::Private { peer, .. } => peer.boot(sandbox),
-            Backend::Tunnel { .. } => true,
+            Backend::Tunnel { .. } => Some(Duration::ZERO),
         };
-        if connects {
+        if let Some(mut delay) = boot {
+            if let Some(fault @ SimulationFault::DelayAdmission(extra)) = self.storage.fault.get()
+                && self.storage.inject(fault)
+            {
+                delay = delay.saturating_add(extra);
+            }
             self.arrivals.insert(id, (now.saturating_add(delay), check));
         }
         Ok(None)
@@ -341,19 +349,12 @@ impl<'p> World<'p> {
     pub(super) fn cancel_inspection(&mut self, id: u64) {
         if self.provision.active.get(&id).is_some_and(Job::inspecting) {
             self.provision.active.remove(&id);
-        } else if self
-            .cloud
-            .jobs
-            .get(&id)
-            .is_some_and(|active| active.job.inspecting())
-        {
-            self.cloud.jobs.remove(&id);
         }
     }
 
     pub(super) fn admission(&mut self, timeout: &mut Duration) -> Result<Option<Ready>, String> {
         let now = self.now();
-        // When both become ready, the accepted socket retires the inspection.
+        // An admission retires its own socket check. A shared listing stays in flight.
         if let Some((&id, &(at, _))) = self.arrivals.iter().min_by_key(|(_, (at, _))| *at) {
             if now >= at {
                 let (_, check) = self
@@ -383,20 +384,20 @@ impl<'p> World<'p> {
         }
         if let Some((id, due)) = self
             .provision
-            .next_look(|id| !self.cloud.jobs.contains_key(&id))
+            .next_look(&self.live, self.cloud.inspection.is_some())
         {
             *timeout = (*timeout).min(due.saturating_sub(now));
             if now >= due {
-                self.storage.observe(Observation::Inspect(id));
                 let live = &self.live[&id];
                 if let Some(service) = self.service() {
-                    self.cloud.submit(commands::Job::inspect(
-                        id,
-                        service,
-                        &self.run,
-                        vec![(id, live.sandbox.clone())],
-                    ))?;
+                    let slots = self.provision.batch(id, &self.live, self.placed);
+                    for &(slot, _) in &slots {
+                        self.storage.observe(Observation::Inspect(slot));
+                    }
+                    self.cloud
+                        .submit(commands::Job::inspect(id, service, &self.run, slots))?;
                 } else {
+                    self.storage.observe(Observation::Inspect(id));
                     self.provision
                         .inspect(id, live, self.time(self.provision.waiting[&id].by))?;
                 }
@@ -458,10 +459,12 @@ impl<'p> World<'p> {
         local.chain(remote).any(|start| start.claim.is_some())
     }
 
-    pub(super) fn advance(&mut self, timeout: &mut Duration) -> Result<Option<Ready>, String> {
-        let count = self.provision.active.len() + self.cloud.jobs.len();
+    pub(super) fn advance(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
+        let count = self.provision.active.len()
+            + self.cloud.jobs.len()
+            + usize::from(self.cloud.inspection.is_some());
         if count == 0 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let now = self.now();
         let [.., high, low, batch] = self.schedule.to_be_bytes();
@@ -477,8 +480,9 @@ impl<'p> World<'p> {
             let commands = self
                 .cloud
                 .jobs
-                .iter_mut()
-                .map(|(&id, job)| (id, Pending::Command(job)));
+                .values_mut()
+                .chain(&mut self.cloud.inspection)
+                .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
                 if let Some(by) = pending.wait(now)? {
                     *timeout = (*timeout).min(by.saturating_sub(now));
@@ -515,26 +519,27 @@ impl<'p> World<'p> {
                 }
                 budget -= 1;
                 if budget == 0 || (!recovering && self.storage.crashed.get()) {
-                    return Ok(None);
+                    return Ok(Vec::new());
                 }
             }
         }
-        Ok(None)
+        Ok(Vec::new())
     }
 
-    fn finished(&mut self, id: u64, result: ResultOf<Check<'p>>) -> Result<Option<Ready>, String> {
+    fn finished(&mut self, id: u64, result: ResultOf<Check<'p>>) -> Result<Vec<Ready>, String> {
+        let mut ready = Vec::new();
         let (cancelled, start) = if let Some(job) = self.provision.active.remove(&id) {
             (job.cancelled, job.into_start())
         } else {
-            let job = self
-                .cloud
-                .jobs
-                .remove(&id)
-                .ok_or("lost provider operation")?
-                .job;
+            let active = if matches!(result, ResultOf::Inspected(_)) {
+                self.cloud.inspection.take()
+            } else {
+                self.cloud.jobs.remove(&id)
+            };
+            let job = active.ok_or("lost provider operation")?.job;
             (job.cancelled, job.into_start())
         };
-        Ok(Some(match result {
+        match result {
             ResultOf::Cleanup(reply) => {
                 let mut cleanup = self.cleanup.take().ok_or("missing cleanup")?;
                 if matches!(reply, Reply::Deleted(Ok(()))) {
@@ -545,30 +550,25 @@ impl<'p> World<'p> {
                         self.storage
                             .observe(Observation::ReapCrash(ReapCrash::BeforeReceipt));
                         self.restart()?;
-                        return Ok(self.verify(0)?.map(Ready::WorkFinished));
+                        ready.extend(self.verify(0)?.map(Ready::WorkFinished));
+                        return Ok(ready);
                     }
                 }
                 cleanup.complete(reply);
-                return Ok(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
+                ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
-            ResultOf::Console(console) => {
-                self.startup_console(id, console)?;
-                return Ok(None);
-            }
+            ResultOf::Console(console) => self.startup_console(id, console)?,
             ResultOf::Inspected(listed) => {
-                let [(slot, ended)] = listed
-                    .try_into()
-                    .map_err(|_| "expected a single inspection")?;
-                assert_eq!(slot, id);
-                if let Some(reason) = self.provision.looked(id, self.now(), ended) {
-                    return self.dispose(id, reason);
+                for (slot, ended) in listed {
+                    if let Some(reason) = self.provision.looked(slot, self.now(), ended) {
+                        ready.extend(self.dispose(slot, reason)?);
+                    }
                 }
-                return Ok(None);
             }
             ResultOf::Created(result) => {
                 let mut start = start.ok_or("missing launch state")?;
                 let result = start.finish(result);
-                return self.created(id, start, result, cancelled);
+                ready.extend(self.created(id, start, result, cancelled)?);
             }
             ResultOf::Deleted(request, deleted) => {
                 let which = request.which;
@@ -588,9 +588,10 @@ impl<'p> World<'p> {
                     .receipts(self.placed, &mut self.logged, |receipts| {
                         receipts.after_delete(which, &key, deleted)
                     });
-                self.provision.removed(id, result)?
+                ready.push(self.provision.removed(id, result)?);
             }
-        }))
+        }
+        Ok(ready)
     }
 }
 

@@ -24,6 +24,7 @@ pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + '
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
     pub jobs: BTreeMap<u64, Active<'p>>,
+    pub inspection: Option<Active<'p>>,
     companions: BTreeMap<RoleId, tunnel::WithCompanions<'p>>,
 }
 
@@ -35,14 +36,20 @@ pub(super) struct Active<'p> {
 
 impl<'p> Cloud<'p> {
     pub(super) fn submit(&mut self, job: Job<'p, Check<'p>>) -> Result<(), String> {
-        let std::collections::btree_map::Entry::Vacant(slot) = self.jobs.entry(job.slot) else {
-            return Err("the sandbox already has a pending provider operation".into());
-        };
-        slot.insert(Active {
+        let active = Active {
             job,
             running: None,
             wake: Duration::ZERO,
-        });
+        };
+        if active.job.inspecting() {
+            assert!(self.inspection.replace(active).is_none());
+            return Ok(());
+        }
+        let std::collections::btree_map::Entry::Vacant(slot) = self.jobs.entry(active.job.slot)
+        else {
+            return Err("the sandbox already has a pending provider operation".into());
+        };
+        slot.insert(active);
         Ok(())
     }
 }
