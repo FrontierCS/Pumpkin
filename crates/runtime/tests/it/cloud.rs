@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -48,6 +50,7 @@ enum Scenario {
     ConflictingLookup,
     ConflictDuringShutdown,
     Reused,
+    ReusedAfterIntent,
     FailWithdrawal,
     FailFinal,
     InterruptConsole,
@@ -71,8 +74,27 @@ impl Scenario {
         )
     }
 
+    fn delays_second(self) -> bool {
+        matches!(self, Self::Visible | Self::ReusedAfterIntent)
+    }
+
+    fn delayed(self, receipt: Option<&ownership::Receipt>) -> bool {
+        matches!(
+            (self, receipt),
+            (
+                Self::Visible,
+                Some(ownership::Receipt::Created { delete: None, .. })
+            ) | (
+                Self::ReusedAfterIntent,
+                Some(ownership::Receipt::Launch { .. })
+            )
+        )
+    }
+
     fn visible(self) -> bool {
-        self.assigns_judge() || matches!(self, Self::Visible | Self::Saturated | Self::Relisted)
+        self.assigns_judge()
+            || self.delays_second()
+            || matches!(self, Self::Saturated | Self::Relisted)
     }
 }
 
@@ -85,14 +107,22 @@ struct Cloud {
     scenario: Scenario,
     deleted: RefCell<BTreeSet<String>>,
     judge: Cell<bool>,
-    sync_failed: Cell<bool>,
-    judge_recorded: Cell<bool>,
-    sync_probe: Cell<bool>,
+    safeguard: mpsc::Sender<()>,
+    disk: Disk,
     completed: RefCell<BTreeSet<Name>>,
     published: RefCell<Option<Value>>,
 }
 
-impl Host for Cloud {
+struct Disk {
+    record: PathBuf,
+    scenario: Scenario,
+    safeguard: Mutex<mpsc::Receiver<()>>,
+    sync_failed: AtomicBool,
+    judge_recorded: AtomicBool,
+    sync_probe: AtomicBool,
+}
+
+impl Host for Disk {
     type Clock = <System as Host>::Clock;
 
     fn start(&self) -> Self::Clock {
@@ -110,27 +140,55 @@ impl Host for Cloud {
                 snapshot.slots.get("jobs/0"),
                 Some(ownership::Receipt::Created { delete: None, .. })
             ) {
-                assert!(!self.judge_recorded.replace(true));
+                assert!(!self.judge_recorded.swap(true, Ordering::Relaxed));
+            }
+            if self.scenario.delays_second()
+                && matches!(
+                    snapshot.slots.get("agents/first"),
+                    Some(ownership::Receipt::Created { delete: None, .. })
+                )
+                && !self.sync_probe.swap(true, Ordering::Relaxed)
+            {
+                self.safeguard
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                System.sync(file, durable)?;
+                return fs::write(self.record.join("durable"), b"yes");
+            }
+            // The first sandbox must finish deletion while the other sync is pending.
+            if self.scenario.delayed(snapshot.slots.get("agents/second"))
+                && !self.record.join("waiting").exists()
+            {
+                fs::write(self.record.join("waiting"), [])?;
+                self.safeguard
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
             }
             match self.scenario {
                 Scenario::ConflictDuringShutdown => {
                     let first = snapshot.slots.get("agents/first");
                     if first.and_then(ownership::Receipt::deleted) == Some(true)
-                        && !self.sync_probe.replace(true)
+                        && !self.sync_probe.swap(true, Ordering::Relaxed)
                     {
                         return Err(io::Error::other("failed to sync the first deletion"));
                     }
                 }
                 Scenario::FailWithdrawal => {
                     let expired = snapshot.slots.contains_key("agents/expired");
-                    if self.sync_probe.replace(expired) && !expired {
+                    if self.sync_probe.swap(expired, Ordering::Relaxed) && !expired {
                         return Err(io::Error::other("failed to sync the withdrawal"));
                     }
                 }
                 _ => {}
             }
-            if snapshot.slots.contains_key("agents/blocked") && !self.sync_failed.get() {
-                assert!(!self.sync_failed.replace(true));
+            if snapshot.slots.contains_key("agents/blocked")
+                && !self.sync_failed.load(Ordering::Relaxed)
+            {
+                assert!(!self.sync_failed.swap(true, Ordering::Relaxed));
                 return Err(io::Error::other("failed to sync the launch"));
             }
         }
@@ -190,7 +248,7 @@ impl<D, C: 'static> Service<D, C> for Cloud {
         let (attempt, slot) = if role == &Name::from_static("final_judge") {
             assert!(time.by >= Duration::from_secs(30));
             assert!(!self.judge.replace(true));
-            assert_eq!(*self.deleted.borrow(), expected());
+            assert_eq!(*self.deleted.borrow(), expected(self.scenario));
             if self.scenario == Scenario::Reused {
                 assert!(self.deleted.borrow_mut().remove("id-agent-0"));
             }
@@ -221,8 +279,10 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             record: &self.record,
             by: time.by,
             name: create.name.clone(),
-            id: if self.scenario == Scenario::ConflictingClaim
-                && role == &Name::from_static("second")
+            id: if matches!(
+                self.scenario,
+                Scenario::ConflictingClaim | Scenario::ReusedAfterIntent
+            ) && role == &Name::from_static("second")
                 || self.scenario == Scenario::Reused && role == &Name::from_static("final_judge")
             {
                 "id-agent-0".into()
@@ -232,6 +292,13 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             slot,
             completed: &self.completed,
             attempt,
+            guard: if self.scenario.delays_second() && role.as_str() == "first" {
+                Guard::Install(&self.safeguard)
+            } else if self.scenario.delays_second() && role.as_str() == "second" {
+                Guard::Second(self)
+            } else {
+                Guard::None
+            },
             success: None,
         }))
     }
@@ -292,6 +359,7 @@ impl provider::Fill for &Cloud {
             id: format!("id-{name}"),
             slot: "fills/0".into(),
             completed: &self.completed,
+            guard: Guard::None,
             success: (self.scenario == Scenario::FailFillDeletion)
                 .then(|| "image".to_owned().into()),
             attempt: if self.scenario == Scenario::LostFill {
@@ -307,7 +375,17 @@ impl provider::Fill for &Cloud {
     }
 }
 
+enum Guard<'a> {
+    None,
+    Install(&'a mpsc::Sender<()>),
+    Installed(&'a mpsc::Sender<()>),
+    Setup,
+    Waiting,
+    Second(&'a Cloud),
+}
+
 struct Launch<'a, C> {
+    guard: Guard<'a>,
     slot: String,
     completed: &'a RefCell<BTreeSet<Name>>,
     command: Option<Command>,
@@ -319,10 +397,83 @@ struct Launch<'a, C> {
     success: Option<C>,
 }
 
+impl<C> Launch<'_, C> {
+    fn check_id(&self) {
+        let journal = fs::File::open(self.record.join(ownership::FILE)).unwrap();
+        let mut snapshot = ownership::Follow::default();
+        snapshot.advance(RUN, journal).unwrap();
+        assert_eq!(
+            serde_json::to_value(&snapshot.slots[&self.slot]).unwrap(),
+            json!({"state":"created","provider":"cloud","id":self.id})
+        );
+    }
+
+    fn protect(&mut self, now: Duration, output: Option<Output>) -> Step<Result<C, String>> {
+        let command = |program, arguments| Command {
+            program,
+            arguments,
+            retain_env: &[],
+            env: Vec::new(),
+            input: None,
+            by: self.by,
+        };
+        match self.guard {
+            Guard::Install(signal) => {
+                assert!(output.is_none());
+                self.guard = Guard::Installed(signal);
+                Step::Run(command("/usr/bin/true", Vec::new()))
+            }
+            Guard::Installed(signal) => {
+                assert!(matches!(output, Some(Ok(_))));
+                signal.send(()).unwrap();
+                self.guard = Guard::Setup;
+                Step::Setup(command(
+                    "/usr/bin/cat",
+                    vec![self.record.join("durable").into_os_string()],
+                ))
+            }
+            Guard::Setup | Guard::Waiting => {
+                if matches!(self.guard, Guard::Setup) {
+                    assert!(matches!(output, Some(Ok(bytes)) if bytes == b"yes"));
+                    self.guard = Guard::Waiting;
+                }
+                if self.record.join("waiting").exists() {
+                    Step::Done(Err("startup failed".into()))
+                } else {
+                    assert!(now < self.by);
+                    Step::Sleep(now + Duration::from_millis(1))
+                }
+            }
+            Guard::None | Guard::Second(_) => panic!("unexpected safeguard"),
+        }
+    }
+}
+
 impl<C> Job<Result<C, String>> for Launch<'_, C> {
-    fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<C, String>> {
+    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<C, String>> {
+        if let Guard::Second(cloud) = self.guard {
+            if !self.record.join("durable").exists() {
+                assert!(now < self.by);
+                return Step::Sleep(now + Duration::from_millis(1));
+            }
+            if output.is_some() {
+                if cloud.scenario == Scenario::ReusedAfterIntent {
+                    assert!(cloud.deleted.borrow_mut().remove(&self.id));
+                }
+                self.guard = Guard::None;
+            }
+        }
         if let Some(command) = self.command.take() {
             return Step::Run(command);
+        }
+        if self.completed.borrow().contains(&self.name)
+            && output.is_some()
+            && !matches!(self.guard, Guard::Installed(_))
+        {
+            self.check_id();
+        }
+        if self.completed.borrow().contains(&self.name) && !matches!(self.guard, Guard::None) {
+            return self.protect(now, output);
         }
         if output.is_some()
             && self.completed.borrow().contains(&self.name)
@@ -353,12 +504,6 @@ impl<C> Job<Result<C, String>> for Launch<'_, C> {
                 }
             }
             (Attempt::Assigned, None) => {
-                let journal = fs::File::open(self.record.join(ownership::FILE)).unwrap();
-                let snapshot = ownership::Snapshot::read(RUN, journal).unwrap();
-                assert_eq!(
-                    serde_json::to_value(&snapshot.slots[&self.slot]).unwrap(),
-                    json!({"state":"created","provider":"cloud","id":self.id})
-                );
                 return Step::Setup(Command {
                     program: if self.success.is_some() {
                         "/usr/bin/true"
@@ -382,12 +527,26 @@ fn intent(name: &Name) -> Value {
     json!({"state":"launch","provider":"cloud","launch":name})
 }
 
-fn expected() -> BTreeSet<String> {
-    BTreeSet::from([
+fn expected(scenario: Scenario) -> BTreeSet<String> {
+    let mut expected = BTreeSet::from([
         "id-agent-0".into(),
         "id-agent-1".into(),
         "id-agent-2".into(),
-    ])
+    ]);
+    if scenario == Scenario::ReusedAfterIntent {
+        assert!(expected.remove("id-agent-1"));
+    }
+    expected
+}
+
+struct Release<'a>(&'a Cloud);
+
+impl Job<Result<(), Undeleted>> for Release<'_> {
+    fn step(&mut self, _: Duration, _: Option<Output>) -> Step<Result<(), Undeleted>> {
+        assert!(self.0.deleted.borrow_mut().insert("id-agent-0".to_owned()));
+        self.0.safeguard.send(()).unwrap();
+        Step::Done(Ok(()))
+    }
 }
 
 impl Operations for Cloud {
@@ -460,6 +619,18 @@ impl Operations for Cloud {
                 assert_eq!(id.as_str(), "id-fill-0");
                 failed.push((id.clone(), "fill deletion failed".into()));
                 continue;
+            }
+            if self.scenario.delays_second()
+                && id.as_str() == "id-agent-0"
+                && (self.scenario != Scenario::ReusedAfterIntent
+                    || !self
+                        .completed
+                        .borrow()
+                        .contains(&Name::from_static("agent-1")))
+            {
+                assert!(self.record.join("waiting").exists());
+                assert_eq!(ids.len(), 1);
+                return Box::new(Release(self));
             }
             if self.scenario == Scenario::InterruptConsole && id.as_str() == "id-job-0" {
                 assert!(matches!(
@@ -567,7 +738,17 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         startup_seconds: 30.try_into().unwrap(),
         usd_per_hour: None,
     };
+    let (safeguard, saved) = mpsc::channel();
     let cloud = Cloud {
+        safeguard,
+        disk: Disk {
+            record: record.clone(),
+            scenario,
+            safeguard: Mutex::new(saved),
+            sync_failed: AtomicBool::default(),
+            judge_recorded: AtomicBool::default(),
+            sync_probe: AtomicBool::default(),
+        },
         record,
         ready: Ready {
             classes: BTreeMap::from([(Name::from_static("test"), class)]),
@@ -577,9 +758,6 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         attempts,
         deleted: RefCell::default(),
         judge: Cell::new(false),
-        sync_failed: Cell::new(false),
-        judge_recorded: Cell::new(false),
-        sync_probe: Cell::new(false),
         completed: RefCell::default(),
         published: RefCell::default(),
     };
@@ -609,7 +787,7 @@ fn exercise_in(runs: &Path, scenario: Scenario) {
         prices: &prices,
         sources: sources.texts(),
     };
-    let run = Run::prepare(&cloud, placed, providers, runs, id, models, recorded).unwrap();
+    let run = Run::prepare(&cloud.disk, placed, providers, runs, id, models, recorded).unwrap();
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
         .try_into()
         .unwrap();
@@ -628,6 +806,11 @@ fn exercise_in(runs: &Path, scenario: Scenario) {
     );
     assert_eq!(cloud.judge.get(), scenario.visible(), "{result:?}");
     check_result(&cloud, result);
+    if scenario.delays_second() {
+        assert!(cloud.disk.sync_probe.load(Ordering::Relaxed));
+        assert!(cloud.record.join("durable").exists());
+        assert!(cloud.record.join("waiting").exists());
+    }
     if scenario.fills() {
         check_fill(cloud);
         return;
@@ -668,7 +851,7 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             );
             cloud.check_failed_final();
         }
-        Scenario::Visible | Scenario::Saturated => assert_eq!(
+        Scenario::Visible | Scenario::Saturated | Scenario::ReusedAfterIntent => assert_eq!(
             result.unwrap().result,
             Err(decision::Failure::Error("stop at judge startup".into()))
         ),
@@ -772,12 +955,13 @@ fn failed_fills_survive_empty_inventory_before_the_first_role() {
 }
 
 fn check_records(mut cloud: Cloud) {
-    assert!(cloud.sync_failed.get());
-    let judge = usize::from(cloud.scenario.assigns_judge());
-    assert_eq!(cloud.judge_recorded.get(), cloud.scenario.assigns_judge());
+    assert!(cloud.disk.sync_failed.load(Ordering::Relaxed));
+    let judge = cloud.scenario.assigns_judge();
+    assert_eq!(cloud.disk.judge_recorded.load(Ordering::Relaxed), judge);
+    let judge = usize::from(judge);
     assert_eq!(cloud.completed.borrow().len(), 5 + judge);
     assert!(!cloud.record.join("dispatched").exists());
-    let mut deleted = expected();
+    let mut deleted = expected(cloud.scenario);
     if cloud.scenario == Scenario::InterruptConsole {
         deleted.insert("id-job-0".into());
     }
@@ -802,7 +986,9 @@ fn check_records(mut cloud: Cloud) {
         );
     }
     for (index, role) in ["first", "second", "lost"].into_iter().enumerate() {
-        let id = if conflict == Some(index) {
+        let id = if conflict == Some(index)
+            || (cloud.scenario == Scenario::ReusedAfterIntent && index == 1)
+        {
             "id-agent-0".to_owned()
         } else {
             format!("id-agent-{index}")
@@ -852,6 +1038,11 @@ fn a_conflict_found_in_the_last_sweep_still_releases_the_located_id() {
 }
 
 #[test]
+fn a_launch_can_reuse_an_id_released_while_saving_its_intent() {
+    exercise(Scenario::ReusedAfterIntent);
+}
+
+#[test]
 fn a_judge_can_reuse_an_id_released_before_its_launch() {
     exercise(Scenario::Reused);
 }
@@ -862,7 +1053,7 @@ fn an_empty_listing_cannot_clear_an_uncertain_private_launch() {
 }
 
 #[test]
-fn a_resolved_listening_launch_permits_one_judge_after_deletion() {
+fn a_failed_setup_can_release_its_id_during_another_allocation_sync() {
     exercise(Scenario::Visible);
 }
 

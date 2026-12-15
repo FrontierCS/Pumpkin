@@ -7,8 +7,9 @@ use stdx::{Context as _, Deadline};
 
 use super::tools::Tools;
 use super::{Connection, Host, Linux, Ready};
-use crate::execution::cleanup::Cleanup;
-use crate::execution::commands::{Job, Next};
+use crate::execution::cleanup::{Cleanup, Progress};
+use crate::execution::commands::{Action, Job};
+use crate::execution::ledger::{Next, Reply, Request};
 use crate::execution::provision::ResultOf;
 use crate::sandbox::{Start, Which};
 
@@ -129,13 +130,18 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             return Err("cleanup began with an outstanding provider operation".into());
         }
         self.cloud.cancel_inspection();
-        let cleanup = self.sandboxes.cleanup(slot)?;
-        Ok(self.advance_sweep(cleanup))
+        let known = self.provision.admissions.inventory.outstanding().collect();
+        let cleanup = Cleanup::new(slot, self.sandboxes.placed, known)?;
+        self.advance_sweep(Box::new(cleanup))
     }
 
-    fn advance_sweep(&mut self, mut cleanup: Cleanup) -> Option<Result<(), String>> {
+    fn advance_sweep(
+        &mut self,
+        mut cleanup: Box<Cleanup>,
+    ) -> Result<Option<Result<(), String>>, String> {
         let id = cleanup.slot;
-        let done = cleanup.advance(self.sandboxes, |sandboxes, role, request| {
+        let done = cleanup.advance(|role, request| {
+            let sandboxes = &self.sandboxes;
             let run = sandboxes.run;
             if let Some(service) = sandboxes.operations(role) {
                 self.cloud.submit(Job::cleanup(id, service, run, request)?);
@@ -145,10 +151,60 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     .cleanup(id, role, run, self.clock.now(), request)
             }
         });
-        if done.is_none() {
-            self.cleanup = Some(cleanup);
+        match done {
+            Progress::Waiting => self.cleanup = Some(cleanup),
+            Progress::Record => self.ledger.submit(Request::Receipt(
+                cleanup,
+                std::mem::take(&mut self.provision.admissions.inventory),
+            ))?,
+            Progress::Done(result) => return Ok(Some(result)),
         }
-        done
+        Ok(None)
+    }
+
+    pub(super) fn receipts(
+        &mut self,
+        events: &mut Vec<u64>,
+        ready: &mut Vec<Ready>,
+    ) -> Result<(), String> {
+        let mut result = Ok(());
+        for reply in self.ledger.receive(events, &mut self.sandboxes.logged)? {
+            result = crate::failed_also(result, self.receive(reply, ready));
+        }
+        result
+    }
+
+    fn receive(&mut self, mut reply: Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
+        reply.apply(&mut self.provision.admissions.inventory);
+        match reply {
+            Reply::Issued(handle, result) => self
+                .cloud
+                .jobs
+                .get_mut(&handle)
+                .ok_or("missing launch intent")?
+                .issued(result),
+            Reply::Command(handle, saved) => self
+                .cloud
+                .jobs
+                .get_mut(&handle)
+                .ok_or("missing launch claim")?
+                .saved(saved)?,
+            Reply::Socket(id, saved) => self
+                .provision
+                .active
+                .get_mut(&id)
+                .ok_or("missing local checkpoint")?
+                .saved(saved),
+            Reply::Persisted(id, claim, result) => {
+                let made = self.provision.admissions.persisted(id, &claim, result)?;
+                ready.extend(self.register(id, Ok(made))?);
+            }
+            Reply::Deleted(id, result) => ready.push(Ready::Deleted(id, result)),
+            Reply::Sweep(cleanup, _) => {
+                ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn finish_run(&mut self) -> Result<(), String> {
@@ -189,20 +245,22 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .jobs
                 .get_mut(&handle)
                 .ok_or("missing provider command")?;
-            let Some(next) = job.advance(self.clock.now(), |which| self.sandboxes.issue(which))
-            else {
+            let Some(next) = job.advance(
+                self.clock.now(),
+                handle,
+                self.sandboxes.placed,
+                &mut self.provision.admissions.inventory,
+            ) else {
                 continue;
             };
             let result = match next {
-                Next::Run(command, _) => self
+                Action::Run(command, dispatch) => self
                     .cloud
                     .tools
-                    .start(&mut self.poll, handle, command, self.clock)
+                    .start(&mut self.poll, handle, command, dispatch, self.clock)
                     .context("starting a provider command"),
-                Next::Checkpoint(at) => job.checkpoint(at, |which, claim, at| {
-                    self.sandboxes.checkpoint(which, claim, at)
-                }),
-                Next::Done(result) => {
+                Action::Write(request) => self.ledger.submit(request),
+                Action::Done(result) => {
                     let job = self
                         .cloud
                         .jobs
@@ -230,7 +288,17 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         match result {
             ResultOf::Created(result) => {
                 let start = start.ok_or("missing launch state")?;
-                ready.extend(self.register(id, start, cancelled, result)?);
+                match self.provision.admissions.begin(
+                    id,
+                    start,
+                    self.clock.now(),
+                    cancelled,
+                    result,
+                    &mut self.sandboxes.logged,
+                )? {
+                    Next::Persist(write) => self.ledger.submit(write)?,
+                    Next::Registered(made) => ready.extend(self.register(id, made)?),
+                }
             }
             ResultOf::Inspected(listed) => {
                 self.looked(listed, ready)?;
@@ -238,15 +306,17 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             ResultOf::Cleanup(reply) => {
                 let mut cleanup = self.cleanup.take().ok_or("unexpected cleanup result")?;
                 cleanup.complete(reply);
-                if let Some(done) = self.advance_sweep(cleanup) {
-                    ready.push(Ready::WorkFinished(done));
-                }
+                ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
             }
             ResultOf::Deleted(live, deleted) => {
-                let result = self
-                    .sandboxes
-                    .after_delete(live.which, &live.sandbox, deleted);
-                ready.push(Ready::Deleted(id, result));
+                let removals = self.provision.admissions.inventory.after_delete(
+                    self.sandboxes.placed,
+                    &mut self.sandboxes.logged,
+                    live.which,
+                    &live.sandbox,
+                    deleted,
+                );
+                self.ledger.submit(Request::Deleted(id, removals))?;
             }
             ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),
         }
@@ -289,6 +359,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .context("waiting for provider commands")?;
         self.commands(&mut events, completions)?;
         self.providers(&mut events, completions)?;
+        self.receipts(&mut events, completions)?;
         Ok(events)
     }
 
@@ -299,8 +370,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         }
         // The wait may have failed. Rearm only the remaining provider operations.
         self.poll = carrier::socket::Poll::new().context("opening the cleanup poller")?;
+        self.ledger.watch(&mut self.poll)?;
         for job in self.provision.active.values_mut() {
-            job.wait = None;
+            if job.wait.interest().is_some() {
+                job.wait = crate::execution::provision::Wait::Ready;
+            }
         }
         self.cloud
             .tools
@@ -321,5 +395,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         self.provision.active.is_empty()
             && self.cloud.jobs.is_empty()
             && self.cloud.tools.is_empty()
+            && self.ledger.idle()
     }
 }

@@ -35,6 +35,7 @@ mod commands;
 pub(crate) use commands::fill;
 mod journal;
 mod leases;
+mod ledger;
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod linux;
 #[cfg(all(target_os = "linux", feature = "live"))]

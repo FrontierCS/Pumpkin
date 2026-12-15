@@ -91,39 +91,47 @@ impl Cleanup {
         }
     }
 
-    pub(super) fn advance<R: Receipts>(
+    pub(super) fn record(&mut self, receipts: &mut impl Receipts) {
+        let Some(step) = self.release.step() else {
+            unreachable!("no receipt after sweep")
+        };
+        let result = match step.action {
+            Action::Persist(claim) => receipts.persist(claim),
+            Action::Record { ids, deleted } => receipts.record(step.name, ids, deleted),
+            _ => unreachable!("only a persist or deletion requires a receipt"),
+        };
+        self.release.checked(result);
+    }
+
+    pub(super) fn advance(
         &mut self,
-        receipts: &mut R,
-        mut issue: impl FnMut(&R, RoleId, Request<'_>) -> Result<(), String>,
-    ) -> Option<Result<(), String>> {
+        mut issue: impl FnMut(RoleId, Request<'_>) -> Result<(), String>,
+    ) -> Progress {
         while let Some(step) = self.release.step() {
             let role = step.provider;
             let result = match step.action {
-                Action::List => {
-                    issue(receipts, role, Request::List).map_err(|e| Reply::Listed(Err(e)))
+                Action::List => issue(role, Request::List).map_err(|e| Reply::Listed(Err(e))),
+                Action::Locate(launch) => {
+                    issue(role, Request::Locate(&launch.name)).map_err(|e| Reply::Located(Err(e)))
                 }
-                Action::Locate(launch) => issue(receipts, role, Request::Locate(&launch.name))
-                    .map_err(|e| Reply::Located(Err(e))),
-                Action::Confirm(claim) => issue(receipts, role, Request::Confirm(claim))
-                    .map_err(|e| Reply::Checked(Err(e))),
-                Action::Delete(ids) => issue(receipts, role, Request::Delete(&ids[self.removed]))
+                Action::Confirm(claim) => {
+                    issue(role, Request::Confirm(claim)).map_err(|e| Reply::Checked(Err(e)))
+                }
+                Action::Delete(ids) => issue(role, Request::Delete(&ids[self.removed]))
                     .map_err(|e| Reply::Deleted(Err(e))),
-                Action::Persist(claim) => {
-                    let result = receipts.persist(claim);
-                    self.release.checked(result);
-                    continue;
-                }
-                Action::Record { ids, deleted } => {
-                    let result = receipts.record(step.name, ids, deleted);
-                    self.release.checked(result);
-                    continue;
-                }
+                Action::Persist(_) | Action::Record { .. } => return Progress::Record,
             };
             match result {
-                Ok(()) => return None,
+                Ok(()) => return Progress::Waiting,
                 Err(reply) => self.complete(reply),
             }
         }
-        Some(self.release.finish())
+        Progress::Done(self.release.finish())
     }
+}
+
+pub(super) enum Progress {
+    Waiting,
+    Record,
+    Done(Result<(), String>),
 }

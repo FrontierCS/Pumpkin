@@ -1,14 +1,12 @@
 //! A provider can yield between durable ownership checkpoints and the receipt of a create.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
-use provider::{Checkpoint, Create, Created, Meeting, UnixTime};
+use provider::{Create, Meeting, UnixTime};
 use stdx::Context as _;
 
 use super::{Published, Sandboxes, Which, provider_role};
-use crate::record::claim::Claim;
-use crate::sandbox::{Creation, Plans, Start};
+use crate::sandbox::Plans;
 use crate::{Host, Stopped, interruption};
 
 impl<'p> Published<'p> {
@@ -62,26 +60,5 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             .cloned()
             .unwrap_or_default();
         (hosting.meeting, request)
-    }
-
-    pub(crate) fn checkpoint(
-        &mut self,
-        which: Which,
-        claim: &mut Option<Claim>,
-        step: Checkpoint<'_>,
-    ) -> Result<(), String> {
-        self.inventory
-            .checkpoint(which, self.placed, claim, step, |slot, next, previous| {
-                self.journal.checkpoint(slot, next, previous)
-            })
-    }
-
-    pub(crate) fn created<T>(
-        &mut self,
-        start: Start,
-        at: Duration,
-        result: Result<(Created, T), String>,
-    ) -> Result<Creation<T>, String> {
-        self.receipts().created(start, at, result)
     }
 }

@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::io::Write as _;
-use std::path::Path;
 use std::time::Duration;
 
 use carrier::attested::{Admissions, Listener};
@@ -17,15 +16,17 @@ use tls::streams::{Dns, Watch as _};
 
 use super::cleanup::Cleanup;
 use super::commands::Job;
-use super::provision::{Admission, Live, Provision};
+use super::ledger::{Assigned, Registration};
+use super::provision::{Live, Provision};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
 use crate::log::Failure;
 use crate::log::uring::{Completion as FileReady, Files};
 use crate::model::{self, Written};
-use crate::sandbox::{Connection, Creation, Sandboxes, Start};
+use crate::sandbox::{Connection, Sandboxes};
 use crate::{Durable, Host, LOOK, Stopped, failed_also, interruption};
 
 mod cloud;
+mod ledger;
 mod service;
 mod tools;
 mod tunnel;
@@ -38,14 +39,14 @@ const FILES: u64 = u64::MAX;
 struct Linux<'a, 's, 'p, H: Host> {
     sandboxes: &'a mut Sandboxes<'s, H>,
     clock: &'a H::Clock,
-    record: &'a Path,
     models: model::Pending,
     poll: Poll,
     upstreams: Upstreams,
     tunnels: Tunnels,
     origin: UnixTime,
     provision: Provision<'p, Connection>,
-    cleanup: Option<Cleanup>,
+    cleanup: Option<Box<Cleanup>>,
+    ledger: ledger::Writer,
     cloud: cloud::Cloud<'s>,
     immediate: Vec<Ready>,
     log: &'a File,
@@ -83,15 +84,15 @@ fn unavailable(error: &io::Error) -> bool {
     )
 }
 
-pub(super) fn with<H: Host, T>(
+pub(super) fn with<H: Host + Sync, T>(
     (sandboxes, plans, private): (
         &mut Sandboxes<'_, H>,
         crate::sandbox::Plans<'_>,
         Option<Listener>,
     ),
+    journal: crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
     clock: &H::Clock,
     origin: UnixTime,
-    record: &Path,
     log: &File,
     late: &mut Option<Result<(), Failure>>,
     run: impl FnOnce(&mut dyn Shutdown) -> Result<T, Stopped>,
@@ -101,12 +102,12 @@ pub(super) fn with<H: Host, T>(
     let workflow = sandboxes.workflow();
     let provision = Provision::new(plans, sandboxes.placed);
     let models = model::Pending::default();
-    let result = {
+    let result = ledger::with(sandboxes.placed, journal, |ledger| {
+        ledger.watch(&mut poll)?;
         let dns = Dns::default();
         let mut linux = Linux {
             sandboxes,
             clock,
-            record,
             models: models.clone(),
             private: private
                 .map(|listener| listener.attach(&mut poll))
@@ -115,6 +116,7 @@ pub(super) fn with<H: Host, T>(
             origin,
             provision,
             cleanup: None,
+            ledger,
             cloud: cloud::Cloud::default(),
             immediate: Vec::new(),
             upstreams: Upstreams::new(workflow, dns.clone())
@@ -130,7 +132,7 @@ pub(super) fn with<H: Host, T>(
         let drained = linux.drain_providers();
         let cleanup = linux.finish_run();
         failed_also(failed_also(outcome, drained), cleanup)
-    };
+    });
     let settled = settle(sandboxes, ring, late, models.take());
     let outcome = failed_also(result, settled);
     if outcome.is_ok() && late.is_some() {
@@ -235,23 +237,26 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     fn register(
         &mut self,
         id: u64,
-        start: Start,
-        cancelled: bool,
-        result: Result<(provider::Created, Connection), String>,
+        made: Registration<Connection>,
     ) -> Result<Option<Ready>, String> {
-        let which = start.which;
-        let by = start.by;
-        let (sandbox, connection) = match self.sandboxes.created(start, self.clock.now(), result)? {
-            Creation::Assigned { id, connection } => (id, connection),
-            Creation::Failed(failure) => {
+        let Assigned {
+            live,
+            by,
+            connection,
+            ..
+        } = match made {
+            Ok(assigned) => assigned,
+            Err(failure) => {
                 self.withdraw(id).context("retiring an uncreated sandbox")?;
                 return Ok(Some(Ready::StartFailed(id, failure)));
             }
         };
-        let registered = match self.provision.admission(connection, cancelled) {
-            Admission::Sweep => return Ok(None),
-            Admission::Dispose(reason) => Err(reason),
-            Admission::Connect(connection) => match connection {
+        if self.provision.draining {
+            return Ok(None);
+        }
+        let registered = match connection {
+            Err(reason) => Err(reason),
+            Ok(connection) => match connection {
                 Connection::Tunnel(handshake) => {
                     self.tunnels
                         .start(&mut self.poll, id, *handshake, self.clock.now())
@@ -265,7 +270,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
             .context("watching the sandbox's socket"),
         };
-        self.live.insert(id, Live { which, sandbox });
+        self.live.insert(id, live);
         if let Err(reason) = registered {
             return self.dispose(id, &reason);
         }
@@ -479,7 +484,12 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
 
 impl<H: Host> Io for Linux<'_, '_, '_, H> {
     fn exchange(&self, number: u64) -> Box<dyn model::Captured> {
-        model::polled(self.record, number, self.clock.clone(), self.models.clone())
+        model::polled(
+            self.sandboxes.record,
+            number,
+            self.clock.clone(),
+            self.models.clone(),
+        )
     }
 
     fn now(&self) -> Duration {
@@ -559,6 +569,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         }
         self.admissions(&mut events, ready)?;
         self.commands(&mut events, ready)?;
+        self.receipts(&mut events, ready)?;
         for id in events {
             match id {
                 FILES => self.file_ready(ready)?,
@@ -622,6 +633,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
 
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.withdraw(id)?;
+        self.provision.admissions.cancel(id);
         self.cancel_inspection(id)?;
         if let Some(job) = self.provision.active.get_mut(&id) {
             job.cancel();

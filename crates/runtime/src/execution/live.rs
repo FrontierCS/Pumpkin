@@ -12,14 +12,14 @@ use super::{Destination, Owner, linux, routing};
 use crate::task::Bodies;
 use crate::{Host, Runtime, Stopped};
 
-pub(crate) fn run<H: Host>(
+pub(crate) fn run<H: Host + Sync>(
     runtime: &mut Runtime<'_, H>,
     sandboxes: &mut crate::sandbox::Sandboxes<'_, H>,
+    journal: crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
     bodies: &Bodies<'_>,
     plans: crate::sandbox::Plans<'_>,
     private: Option<Listener>,
-    core: decision::Core<'_>,
-    actions: Vec<Action>,
+    (core, actions): (decision::Core<'_>, Vec<Action>),
 ) -> Result<Outcome, Stopped> {
     let clock = runtime.clock.clone();
     let origin = runtime.unix_start;
@@ -40,9 +40,9 @@ pub(crate) fn run<H: Host>(
     );
     let completed = linux::with(
         (sandboxes, plans, private),
+        journal,
         &clock,
         origin,
-        runtime.dir,
         &file,
         &mut late,
         |io| {

@@ -5,14 +5,12 @@ use carrier::attested::Listener;
 use carrier::socket::Sockets;
 use carrier::tunnel::Dialer;
 use placement::{ByProvider, Placed};
-use provider::{Assets, ImageRef, Meeting, Provider, RunTag, SandboxId, SandboxdRef, Undeleted};
-use schema::ir::{Asset, Name};
+use provider::{Assets, ImageRef, Meeting, Provider, RunTag, SandboxdRef};
+use schema::ir::Asset;
 use schema::workflow::{At, ByRole, ParseError, ParseErrors, RoleId, RunnerId, Workflow};
 use stdx::time::{Clock as _, Machine};
 
-use super::{Inventory, LiveReceipts, Which, assets, provider_role};
-use crate::execution::cleanup::Receipts;
-use crate::record::claim::{Claim, Disk, Journal};
+use super::{Which, assets, provider_role};
 use crate::{Host, Stopped, interruption, log, record};
 
 #[path = "create.rs"]
@@ -110,11 +108,9 @@ pub(crate) struct Sandboxes<'p, H: Host> {
     pub(crate) placed: &'p Placed,
     published: Published<'p>,
     dialer: &'p Dialer,
-    record: &'p Path,
+    pub(crate) record: &'p Path,
     pub(crate) host: &'p H,
     pub(crate) logged: Vec<log::Entry>,
-    inventory: Inventory,
-    journal: Journal<Disk<'p, H>>,
 }
 
 struct Hosting<'p> {
@@ -189,7 +185,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         record: &'p Path,
         host: &'p H,
         dialer: &'p Dialer,
-        journal: Journal<Disk<'p, H>>,
     ) -> Self {
         Self {
             run,
@@ -199,8 +194,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             record,
             host,
             logged: Vec::new(),
-            inventory: Inventory::default(),
-            journal,
         }
     }
 
@@ -224,51 +217,5 @@ impl<'p, H: Host> Sandboxes<'p, H> {
 
     pub(crate) fn workflow(&self) -> &'p Workflow {
         self.placed.workflow()
-    }
-
-    fn receipts(&mut self) -> LiveReceipts<'_, Disk<'p, H>> {
-        LiveReceipts {
-            inventory: &mut self.inventory,
-            journal: &mut self.journal,
-            placed: self.placed,
-            logged: &mut self.logged,
-        }
-    }
-
-    pub(crate) fn after_delete(
-        &mut self,
-        which: Which,
-        id: &SandboxId,
-        deleted: Result<(), Undeleted>,
-    ) -> Result<(), String> {
-        self.receipts().after_delete(which, id, deleted)
-    }
-
-    pub(crate) fn issue(&mut self, which: Which) -> Result<(), String> {
-        self.inventory
-            .issue(which, self.placed, |launch| self.journal.issue(launch))
-    }
-
-    pub(crate) fn cleanup(&self, slot: u64) -> Result<crate::execution::cleanup::Cleanup, String> {
-        crate::execution::cleanup::Cleanup::new(
-            slot,
-            self.placed,
-            self.inventory.outstanding().collect(),
-        )
-    }
-}
-
-impl<H: Host> Receipts for Sandboxes<'_, H> {
-    fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        self.receipts().persist(claim)
-    }
-
-    fn record(
-        &mut self,
-        name: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
-    ) -> Result<(), String> {
-        self.receipts().record(name, ids, deleted)
     }
 }

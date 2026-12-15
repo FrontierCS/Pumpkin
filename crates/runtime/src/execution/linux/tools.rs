@@ -7,10 +7,12 @@ use std::ops::Range;
 use std::time::Duration;
 
 use carrier::socket::Poll;
-use provider::command::{Command, Output};
+use provider::command::{Cause, Command, Failure, Output};
 use stdx::process::{Channel, Running};
 use stdx::time::Clock;
 use tls::streams::Watch as _;
+
+use crate::execution::commands::Dispatch;
 
 pub(super) const TOKENS: Range<u64> =
     (Poll::EXTERNAL.start + (1 << 60))..(Poll::EXTERNAL.start + (1 << 61));
@@ -70,6 +72,7 @@ impl Tools {
         poll: &mut Poll,
         id: u64,
         command: Command,
+        dispatch: Dispatch,
         clock: &impl Clock,
     ) -> io::Result<()> {
         if id >= (TOKENS.end - TOKENS.start) / CHANNELS as u64 {
@@ -79,6 +82,20 @@ impl Tools {
             return Err(io::ErrorKind::AlreadyExists.into());
         };
         let mut child = command.process();
+        // A signal can arrive while the provider prepares the command
+        // or while the writer is saving the intent or ID.
+        if matches!(dispatch, Dispatch::Launch(_) | Dispatch::Setup)
+            && crate::interruption::signal().is_some()
+        {
+            self.completed.push((
+                id,
+                Err(Failure {
+                    cause: Cause::Unstarted,
+                    message: "the run was interrupted before dispatch".into(),
+                }),
+            ));
+            return Ok(());
+        }
         match Running::start(&mut child, command.input, || clock.now(), command.by) {
             Ok(process) => {
                 slot.insert(Tool {

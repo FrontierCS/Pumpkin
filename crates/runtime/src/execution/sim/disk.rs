@@ -227,17 +227,11 @@ impl Disk {
         assert!(self.fail_sync.replace(slot).is_none());
     }
 
-    pub(super) fn checkpoint(
-        &mut self,
-        slot: &str,
-        next: Option<&Claim>,
-        previous: Option<&Claim>,
-    ) -> Result<(), String> {
-        if next.is_none() && self.fail_sync.as_deref() == Some(slot) {
+    pub(super) fn withdrawing(&mut self, slot: &str) {
+        if self.fail_sync.as_deref() == Some(slot) {
             self.fail_sync = None;
             self.journal.storage.fault = Some(Fault::LostSync);
         }
-        self.journal.checkpoint(slot, next, previous)
     }
 
     pub(super) fn claims(&self) -> Result<Vec<Ownership>, String> {

@@ -175,12 +175,12 @@ struct World<'w> {
     seed: u64,
     hard_end: Duration,
     cloud: cloud::Cloud<'w>,
-    cleanup: Option<super::cleanup::Cleanup>,
+    cleanup: Option<Box<super::cleanup::Cleanup>>,
+    writes: VecDeque<(Duration, super::ledger::Request)>,
     reap: Option<ReapCrash>,
     before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
     provision: Provision<'w, cloud::Check<'w>>,
     run: RunTag,
-    launches: crate::sandbox::Inventory,
     live: BTreeMap<u64, Live>,
     arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
@@ -253,11 +253,11 @@ impl<'w> World<'w> {
             hard_end: decision::lasts(placed),
             cloud: cloud::Cloud::default(),
             cleanup: None,
+            writes: VecDeque::new(),
             reap: None,
             before_reap: None,
             provision: Provision::new(BTreeMap::new(), placed),
             run,
-            launches: crate::sandbox::Inventory::default(),
             live: BTreeMap::new(),
             arrivals: BTreeMap::new(),
             fragments: seed,
@@ -824,6 +824,7 @@ impl Io for World<'_> {
 
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.storage.observe(Observation::Close(id));
+        self.provision.admissions.cancel(id);
         self.cancel_inspection(id);
         if let Some(job) = self.provision.active.get_mut(&id) {
             job.cancel();

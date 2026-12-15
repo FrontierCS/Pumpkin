@@ -9,8 +9,8 @@ use stdx::Context as _;
 use stdx::time::Clock as _;
 use tls::streams::Watch as _;
 
-use super::{Creation, Host, Linux, Ready};
-use crate::execution::provision::{Job, ResultOf};
+use super::{Host, Linux, Ready};
+use crate::execution::provision::{Advance, Job, Wait};
 
 // Sandbox slots and upstream requests both have monotone, run-local numbers.
 pub(super) const TOKENS: Range<u64> = (Poll::EXTERNAL.start + (1 << 61))..Poll::EXTERNAL.end;
@@ -31,7 +31,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .provision
             .active
             .values()
-            .map(|job| job.wait.map_or(Duration::ZERO, |(_, by)| by))
+            .filter_map(|job| job.wait.due())
             .min();
         due.map_or(upper, |at| upper.min(at.saturating_sub(self.clock.now())))
     }
@@ -57,7 +57,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             self.provision
                 .active
                 .iter()
-                .filter_map(|(&id, job)| job.wait.is_none_or(|(_, at)| now >= at).then_some(id)),
+                .filter_map(|(&id, job)| job.wait.due().is_some_and(|at| now >= at).then_some(id)),
         );
         for id in runnable {
             self.advance_provider(id, ready)?;
@@ -76,25 +76,33 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         };
         let job = active.get_mut();
         let now = self.clock.now();
-        let previous = job.wait;
-        let step = job.step(id, now, |which, claim, at| {
-            self.sandboxes.checkpoint(which, claim, at)
-        });
-        let watch = match (previous, job.wait) {
-            (None, Some((interest, _))) => {
+        let previous = job.wait.interest();
+        let step = job.step(
+            id,
+            now,
+            self.sandboxes.placed,
+            &mut self.provision.admissions.inventory,
+        );
+        let watch = match (previous, job.wait.interest()) {
+            (None, Some(interest)) => {
                 let Source::Socket(socket) = job.source() else {
                     return Err("the live provider did not supply a socket".into());
                 };
                 self.poll.observe(token, socket.clone(), interest)
             }
-            (Some((old, _)), Some((new, _))) if old != new => self.poll.interest(token, new),
+            (Some(old), Some(new)) if old != new => self.poll.interest(token, new),
             (Some(_), None) => self.poll.close(token),
             _ => Ok(()),
         }
         .context("updating a provider watch");
-        let Some(result) = step else { return watch };
-        let job = active.remove();
-        self.finished(id, job.cancelled, job.into_start(), result, ready)?;
+        match step {
+            None => {}
+            Some(Advance::Write(write)) => self.ledger.submit(write)?,
+            Some(Advance::Done(result)) => {
+                let job = active.remove();
+                self.finished(id, job.cancelled, job.into_start(), result, ready)?;
+            }
+        }
         watch
     }
 
@@ -107,38 +115,44 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     pub(super) fn cancel_starts(&mut self) -> Result<(), String> {
-        let mut result = Ok(());
+        // Restore incomplete sends even if opening the cleanup poller fails.
         let mut waiting = Vec::new();
-        'starts: for (id, mut job) in self
-            .provision
-            .active
-            .extract_if(.., |_, job| job.start().is_some())
-        {
-            // Restore incomplete sends even if opening the cleanup poller fails.
-            let made = loop {
-                match job.step(id, self.clock.now(), |which, claim, at| {
-                    self.sandboxes.checkpoint(which, claim, at)
-                }) {
-                    Some(ResultOf::Created(made)) => break made,
-                    Some(_) => unreachable!("only creates are cancelled"),
-                    None if job.wait.is_none() => {}
+        let mut finished = Vec::new();
+        for (id, mut job) in self.provision.active.extract_if(.., |_, job| {
+            job.start().is_some() && !matches!(job.wait, Wait::Saving)
+        }) {
+            loop {
+                match job.step(
+                    id,
+                    self.clock.now(),
+                    self.sandboxes.placed,
+                    &mut self.provision.admissions.inventory,
+                ) {
+                    Some(Advance::Write(write)) => {
+                        self.ledger.submit(write)?;
+                        waiting.push((id, job));
+                        break;
+                    }
+                    Some(Advance::Done(result)) => {
+                        finished.push((id, job.into_start(), result));
+                        break;
+                    }
+                    None if matches!(job.wait, Wait::Ready) => {}
                     None => {
                         waiting.push((id, job));
-                        continue 'starts;
+                        break;
                     }
                 }
-            };
-            let start = job.into_start().ok_or("missing cancelled launch")?;
-            if let Err(reason)
-            | Ok(Creation::Assigned {
-                connection: Err(reason),
-                ..
-            }) = self.sandboxes.created(start, self.clock.now(), made)
-            {
-                result = crate::failed_also(result, Err(reason));
             }
         }
         self.provision.active.extend(waiting);
-        result
+        let mut settled = Ok(());
+        for (id, start, result) in finished {
+            settled = crate::failed_also(
+                settled,
+                self.finished(id, true, start, result, &mut Vec::new()),
+            );
+        }
+        settled
     }
 }

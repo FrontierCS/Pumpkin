@@ -39,55 +39,28 @@ enum State {
 }
 
 impl Inventory {
-    pub(crate) fn issue(
-        &mut self,
-        which: Which,
-        placed: &Placed,
-        write: impl FnOnce(&Intent) -> Result<(), String>,
-    ) -> Result<(), String> {
+    pub(crate) fn intent(&self, which: Which, placed: &Placed) -> Result<Intent, String> {
         let name = which.name();
-        let std::collections::btree_map::Entry::Vacant(entry) = self.issued.entry(name.clone())
-        else {
+        if self.issued.contains_key(&name) {
             return Err(format!("a launch of {name} is already in progress"));
-        };
-        let launch = Intent {
+        }
+        Ok(Intent {
             name,
             provider: placed.placement(which.role()).provider.clone(),
             slot: which.record_dir(placed.workflow()),
-        };
-        write(&launch)?;
-        entry.insert(Issued {
-            which,
-            launch,
-            after: self.deletions,
-        });
-        Ok(())
+        })
     }
 
-    pub(crate) fn checkpoint(
-        &mut self,
-        which: Which,
-        placed: &Placed,
-        claim: &mut Option<Claim>,
-        at: Checkpoint<'_>,
-        write: impl FnOnce(&str, Option<&Claim>, Option<&Claim>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let provider = &placed.placement(which.role()).provider;
-        let slot = which.record_dir(placed.workflow());
-        Claim::checkpoint(claim, provider, &slot, at, |next, previous| {
-            let written = write(&slot, next, previous);
-            match next {
-                Some(claim) if claim.allocated() => {
-                    let assignments = self.assign(which, claim.clone());
-                    crate::failed_also(written, check_overlap(assignments))
-                }
-                None => {
-                    self.issued.remove(&which.name());
-                    written
-                }
-                Some(_) => written,
-            }
-        })
+    pub(crate) fn dispatched(&mut self, which: Which, launch: Intent) {
+        let prior = self.issued.insert(
+            launch.name.clone(),
+            Issued {
+                which,
+                launch,
+                after: self.deletions,
+            },
+        );
+        assert!(prior.is_none(), "one provider job per launch name");
     }
 
     fn assign(&mut self, which: Which, claim: Claim) -> &mut [Assignment] {
@@ -171,23 +144,55 @@ impl Start {
 
     pub(crate) fn checkpoint(
         &mut self,
+        placed: &Placed,
+        inventory: &mut Inventory,
         at: Checkpoint<'_>,
-        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        if matches!(at, Checkpoint::Allocated(_)) {
-            if self.claim.is_some() {
-                return Err("duplicate provider creation claim".into());
+    ) -> Update {
+        let provider = &placed.placement(self.which.role()).provider;
+        let slot = self.which.record_dir(placed.workflow());
+        let next = Claim::next(provider, &slot, at);
+        match &next {
+            Some(claim) if claim.allocated() => {
+                inventory.assign(self.which, claim.clone());
             }
-            // After dispatch an error must not skip the provider's shutdown timer.
-            self.recorded = write(self.which, &mut self.claim, at);
+            None => {
+                inventory.issued.remove(&self.which.name());
+            }
+            Some(_) => {}
+        }
+        Update {
+            which: self.which,
+            slot,
+            next,
+            previous: self.claim.take(),
+        }
+    }
+
+    pub(crate) fn saved(&mut self, saved: Saved) -> Result<(), String> {
+        self.claim = saved.claim;
+        if self.claim.as_ref().is_some_and(Claim::allocated) {
+            self.recorded = saved.result;
             return Ok(());
         }
-        write(self.which, &mut self.claim, at)
+        saved.result
     }
 
     pub(crate) fn recorded(&self) -> bool {
         self.recorded.is_ok()
     }
+}
+
+pub(crate) struct Update {
+    which: Which,
+    pub slot: String,
+    pub next: Option<Claim>,
+    previous: Option<Claim>,
+}
+
+pub(crate) struct Saved {
+    pub which: Which,
+    pub claim: Option<Claim>,
+    pub result: Result<(), String>,
 }
 
 pub(crate) struct LiveReceipts<'a, S> {
@@ -197,20 +202,48 @@ pub(crate) struct LiveReceipts<'a, S> {
     pub logged: &'a mut Vec<log::Entry>,
 }
 
-impl<S: Storage> LiveReceipts<'_, S> {
-    pub(crate) fn created<T>(
+impl Update {
+    pub(crate) fn save(self, journal: &mut Journal<impl Storage>) -> Saved {
+        let Self {
+            which,
+            slot,
+            next,
+            mut previous,
+        } = self;
+        let result = journal.checkpoint(&slot, next, &mut previous);
+        Saved {
+            which,
+            claim: previous,
+            result,
+        }
+    }
+}
+
+impl Inventory {
+    pub(crate) fn checked(&mut self, saved: &mut Saved) {
+        if let Some(claim) = saved.claim.as_ref().filter(|c| c.allocated()) {
+            let assignments = self.assignments(&claim.provider, &claim.id);
+            saved.result = crate::failed_also(
+                std::mem::replace(&mut saved.result, Ok(())),
+                check_overlap(assignments),
+            );
+        }
+    }
+
+    pub(crate) fn created<C>(
         &mut self,
         start: Start,
         at: Duration,
-        result: Result<(Created, T), String>,
-    ) -> Result<Creation<T>, String> {
+        result: Result<(Created, C), String>,
+        logged: &mut Vec<log::Entry>,
+    ) -> Result<Creation<C>, String> {
         let name = start.which.name();
         // Keep the claim for the sweep even if completion or its receipt fails.
         let claim = if let Some(claim) = start.claim {
             let assignments = if claim.allocated() {
-                self.inventory.assignments(&claim.provider, &claim.id)
+                self.assignments(&claim.provider, &claim.id)
             } else {
-                self.inventory.assign(start.which, claim)
+                self.assign(start.which, claim)
             };
             check_overlap(assignments)?;
             let entry = assignments
@@ -229,7 +262,7 @@ impl<S: Storage> LiveReceipts<'_, S> {
             (_, Ok(_)) => return Err("provider returned an unclaimed sandbox".into()),
             (Some(claim), Err(reason)) if claim.allocated() => (claim, Vec::new(), Err(reason)),
             (claim, Err(reason)) => {
-                let pending = claim.is_some() || self.inventory.issued.contains_key(&name);
+                let pending = claim.is_some() || self.issued.contains_key(&name);
                 return Ok(Creation::Failed(if pending {
                     StartFailure::Pending(reason)
                 } else {
@@ -237,19 +270,17 @@ impl<S: Storage> LiveReceipts<'_, S> {
                 }));
             }
         };
-        self.logged.push(log::Entry::Created {
+        logged.push(log::Entry::Created {
             sandbox: name,
             began: start.began,
             phases,
             at,
         });
         if claim.operation().is_some() || retry {
-            self.journal
-                .persist(claim)
-                .map_err(|why| match &connection {
-                    Err(reason) => format!("{reason}; {why}"),
-                    Ok(_) => why,
-                })?;
+            return Ok(Creation::Persist {
+                claim: claim.clone(),
+                connection,
+            });
         }
         claim.mark_known();
         Ok(Creation::Assigned {
@@ -258,18 +289,64 @@ impl<S: Storage> LiveReceipts<'_, S> {
         })
     }
 
+    pub(crate) fn persisted(&mut self, claim: &Claim) -> Result<(), String> {
+        let assignments = self.assignments(&claim.provider, &claim.id);
+        check_overlap(assignments)?;
+        assignments
+            .first_mut()
+            .ok_or("missing sandbox allocation")?
+            .claim
+            .mark_known();
+        Ok(())
+    }
+
     pub(crate) fn after_delete(
         &mut self,
+        placed: &Placed,
+        logged: &mut Vec<log::Entry>,
         which: Which,
         id: &SandboxId,
         deleted: Result<(), Undeleted>,
-    ) -> Result<(), String> {
+    ) -> Removals {
+        let on = &placed.placement(which.role()).provider;
+        let mut slots = Vec::new();
         let recorded = self.record(
-            &self.placed.placement(which.role()).provider,
+            logged,
+            on,
             std::slice::from_ref(id),
             &deleted,
+            |entry, _, _| {
+                slots.push(entry.record_dir(placed.workflow()));
+                Ok(())
+            },
         );
-        crate::failed_also(deleted.context("deleting the sandbox failed"), recorded)
+        Removals {
+            slots,
+            on: on.clone(),
+            id: id.clone(),
+            removed: deleted.is_ok(),
+            result: crate::failed_also(deleted.context("deleting the sandbox failed"), recorded),
+        }
+    }
+}
+
+pub(crate) struct Removals {
+    slots: Vec<String>,
+    on: Name,
+    id: SandboxId,
+    removed: bool,
+    result: Result<(), String>,
+}
+
+impl Removals {
+    pub(crate) fn save(mut self, journal: &mut Journal<impl Storage>) -> Result<(), String> {
+        for slot in self.slots {
+            self.result = crate::failed_also(
+                self.result,
+                journal.known(&slot, &self.on, &self.id, Some(self.removed)),
+            );
+        }
+        self.result
     }
 }
 
@@ -304,11 +381,32 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         ids: &[SandboxId],
         deleted: &Result<(), Undeleted>,
     ) -> Result<(), String> {
+        self.inventory
+            .record(self.logged, name, ids, deleted, |which, id, removed| {
+                self.journal.known(
+                    &which.record_dir(self.placed.workflow()),
+                    name,
+                    id,
+                    Some(removed),
+                )
+            })
+    }
+}
+
+impl Inventory {
+    fn record(
+        &mut self,
+        logged: &mut Vec<log::Entry>,
+        name: &Name,
+        ids: &[SandboxId],
+        deleted: &Result<(), Undeleted>,
+        mut write: impl FnMut(Which, &SandboxId, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut result = Ok(());
-        self.inventory.deletions += 1;
-        let at = self.inventory.deletions;
+        self.deletions += 1;
+        let at = self.deletions;
         for id in ids {
-            let entries = self.inventory.assignments(name, id);
+            let entries = self.assignments(name, id);
             result = crate::failed_also(result, check_overlap(entries));
             // A delete already in flight cannot release a later claim.
             let mut assignments = entries
@@ -321,21 +419,19 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
                 .and_then(|failure| failure.why(id))
                 .is_none();
             if removed {
-                self.logged.push(log::Entry::Deleted(Deleted {
+                logged.push(log::Entry::Deleted(Deleted {
                     sandbox: assignments.peek().map(|entry| entry.which.name()),
                     provider: name.clone(),
                     id: id.clone(),
                 }));
             }
             for entry in assignments {
-                let slot = entry.which.record_dir(self.placed.workflow());
                 entry.state = if removed {
                     State::Deleted(at)
                 } else {
                     State::Outstanding
                 };
-                result =
-                    crate::failed_also(result, self.journal.known(&slot, name, id, Some(removed)));
+                result = crate::failed_also(result, write(entry.which, id, removed));
             }
         }
         result
@@ -347,10 +443,14 @@ pub(crate) enum StartFailure {
     Pending(String),
 }
 
-pub(crate) enum Creation<T> {
+pub(crate) enum Creation<C> {
+    Persist {
+        claim: Claim,
+        connection: Result<C, String>,
+    },
     Failed(StartFailure),
     Assigned {
         id: SandboxId,
-        connection: Result<T, String>,
+        connection: Result<C, String>,
     },
 }

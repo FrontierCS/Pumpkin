@@ -7,10 +7,12 @@ use std::time::Duration;
 use provider::command::{Cause, Command, List, Operations, Output, Pending, Step};
 use provider::{Checkpoint, Created, RunTag, SandboxId};
 
-use super::Which;
 use super::cleanup::{Reply, Request};
 use super::provision::{Live, ResultOf};
+use super::{Which, ledger};
+#[cfg(all(target_os = "linux", feature = "live"))]
 use crate::record::claim::Claim;
+use crate::record::claim::Launch;
 use crate::sandbox::Start;
 
 enum Phase {
@@ -21,10 +23,33 @@ enum Phase {
     Withdrawn,
 }
 
-pub(super) enum Next<T, K> {
+enum Next<T, K> {
     Run(Command, Option<K>),
     Checkpoint(Checkpoint<'static>),
     Done(T),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Dispatch {
+    Launch(Which),
+    Setup,
+    Run,
+}
+
+pub(super) enum Action<C> {
+    Run(Command, Dispatch),
+    Write(ledger::Request),
+    Done(ResultOf<C>),
+}
+
+enum Gate<C> {
+    Open,
+    Intent(Command, Which),
+    Dispatch(Command, Which, Launch),
+    Withdrawal,
+    Claim,
+    Held(Action<C>),
+    Ready(Action<C>),
 }
 
 enum Wait {
@@ -46,6 +71,7 @@ pub(super) struct Job<'p, C> {
     pub cancelled: bool,
     purpose: Purpose,
     wait: Wait,
+    gate: Gate<C>,
     step: Box<Advance<'p, C>>,
 }
 
@@ -62,6 +88,7 @@ impl<'p, C: 'p> Job<'p, C> {
             cancelled: false,
             purpose,
             wait: Wait::At(Duration::ZERO, None),
+            gate: Gate::Open,
             step: Box::new(move |now, output| match job.step(now, output) {
                 Step::Run(command) => Step::Run(command),
                 Step::Setup(command) => Step::Setup(command),
@@ -216,15 +243,28 @@ impl<'p, C: 'p> Job<'p, C> {
         }
     }
 
-    pub(super) fn checkpoint(
-        &mut self,
-        at: Checkpoint<'_>,
-        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let Purpose::Launch { start, .. } = &mut self.purpose else {
-            return Err("missing provider start".into());
+    pub(super) fn issued(&mut self, result: Result<Launch, String>) {
+        let Gate::Intent(command, which) = std::mem::replace(&mut self.gate, Gate::Open) else {
+            unreachable!("intent reply without launch command")
         };
-        start.checkpoint(at, write)
+        self.gate = match result {
+            Ok(launch) => Gate::Dispatch(command, which, launch),
+            Err(why) => Gate::Ready(Action::Done(ResultOf::Created(Err(why)))),
+        };
+    }
+
+    pub(super) fn saved(&mut self, saved: crate::sandbox::Saved) -> Result<(), String> {
+        let Purpose::Launch { start, .. } = &mut self.purpose else {
+            unreachable!("only launches save checkpoints")
+        };
+        let gate = std::mem::replace(&mut self.gate, Gate::Open);
+        start.saved(saved)?;
+        match gate {
+            Gate::Held(action) => self.gate = Gate::Ready(action),
+            Gate::Claim | Gate::Withdrawal => {}
+            _ => unreachable!("checkpoint reply without request"),
+        }
+        Ok(())
     }
 
     pub(super) fn unsent(&self) -> bool {
@@ -238,6 +278,11 @@ impl<'p, C: 'p> Job<'p, C> {
     }
 
     pub(super) fn due(&self) -> Option<Duration> {
+        match self.gate {
+            Gate::Open | Gate::Claim => {}
+            Gate::Intent(..) | Gate::Held(_) | Gate::Withdrawal => return None,
+            Gate::Dispatch(..) | Gate::Ready(_) => return Some(Duration::ZERO),
+        }
         match self.wait {
             Wait::At(_, None) if self.cancelled && self.purpose.setting_up() => {
                 Some(Duration::ZERO)
@@ -262,20 +307,96 @@ impl<'p, C: 'p> Job<'p, C> {
     pub(super) fn advance(
         &mut self,
         now: Duration,
-        issue: impl FnOnce(Which) -> Result<(), String>,
-    ) -> Option<Next<ResultOf<C>, Which>> {
+        handle: u64,
+        placed: &placement::Placed,
+        inventory: &mut crate::sandbox::Inventory,
+    ) -> Option<Action<C>> {
+        let gate = std::mem::replace(&mut self.gate, Gate::Open);
         let allow_setup = !self.cancelled && self.start().is_some_and(Start::recorded);
+        match gate {
+            Gate::Dispatch(command, which, launch) => {
+                if self.cancelled {
+                    self.completed(
+                        now,
+                        Err(provider::command::Failure {
+                            cause: Cause::Unstarted,
+                            message: "the sandbox was stopped before creation".into(),
+                        }),
+                    );
+                } else {
+                    inventory.dispatched(which, launch);
+                    return Some(Action::Run(command, Dispatch::Launch(which)));
+                }
+            }
+            Gate::Ready(Action::Run(..)) if !allow_setup => {
+                return Some(Action::Done(ResultOf::Created(Err(
+                    "the sandbox was stopped during setup".into(),
+                ))));
+            }
+            Gate::Ready(action) => return Some(action),
+            Gate::Open => {}
+            Gate::Claim => self.gate = Gate::Claim,
+            other => {
+                self.gate = other;
+                return None;
+            }
+        }
         let next = self.purpose.advance(
             now,
             &mut self.wait,
             &mut self.step,
             |start| {
-                issue(start.which)?;
-                Ok(start.which)
+                inventory
+                    .intent(start.which, placed)
+                    .map(|launch| (start.which, launch))
             },
             allow_setup,
         );
-        next.unwrap_or_else(|why| Some(Next::Done(ResultOf::Created(Err(why)))))
+        let next = next.unwrap_or_else(|why| Some(Next::Done(ResultOf::Created(Err(why)))))?;
+        self.action(handle, next, placed, inventory)
+    }
+
+    fn action(
+        &mut self,
+        handle: u64,
+        next: Next<ResultOf<C>, (Which, Launch)>,
+        placed: &placement::Placed,
+        inventory: &mut crate::sandbox::Inventory,
+    ) -> Option<Action<C>> {
+        let action = match next {
+            Next::Run(command, Some((which, launch))) => {
+                self.gate = Gate::Intent(command, which);
+                return Some(Action::Write(ledger::Request::Issue(handle, launch)));
+            }
+            Next::Run(command, None) if self.purpose.setting_up() => {
+                Action::Run(command, Dispatch::Setup)
+            }
+            Next::Run(command, None) => Action::Run(command, Dispatch::Run),
+            Next::Checkpoint(at) => {
+                let Purpose::Launch { start, .. } = &mut self.purpose else {
+                    unreachable!("only launches save checkpoints")
+                };
+                self.gate = match at {
+                    Checkpoint::Allocated(_) => Gate::Claim,
+                    Checkpoint::Withdrawn => Gate::Withdrawal,
+                    Checkpoint::Pending(..) => unreachable!("commands cannot have partial sends"),
+                };
+                return Some(Action::Write(ledger::Request::Command(
+                    handle,
+                    start.checkpoint(placed, inventory, at),
+                )));
+            }
+            Next::Done(result) => Action::Done(result),
+        };
+        // A shutdown safeguard is independent of the ID sync. Ordinary
+        // setup and admission depend on its acknowledgement.
+        if matches!(self.gate, Gate::Claim)
+            && matches!(action, Action::Run(_, Dispatch::Setup) | Action::Done(_))
+        {
+            self.gate = Gate::Held(action);
+            return None;
+        }
+        Some(action)
     }
 }
 
@@ -393,7 +514,7 @@ impl<S> Purpose<S> {
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub(crate) fn fill(
     run: &RunTag,
-    launch: crate::record::claim::Launch,
+    launch: Launch,
     fill: &dyn provider::Fill,
     journal: &mut crate::record::claim::Journal<impl crate::record::claim::Storage>,
 ) -> Result<provider::AssetRef, crate::Stopped> {
@@ -425,13 +546,8 @@ pub(crate) fn fill(
             Err(why) => break Err(why),
             Ok(Some(Next::Done(result))) => break result,
             Ok(Some(Next::Checkpoint(at))) => {
-                recorded = Claim::checkpoint(
-                    &mut claim,
-                    &launch.provider,
-                    &launch.slot,
-                    at,
-                    |next, previous| journal.checkpoint(&launch.slot, next, previous),
-                );
+                let next = Claim::next(&launch.provider, &launch.slot, at);
+                recorded = journal.checkpoint(&launch.slot, next, &mut claim);
             }
             Ok(Some(Next::Run(command, _))) => {
                 let output = run_fill_command(&command, &purpose);
@@ -467,7 +583,7 @@ pub(crate) fn fill(
 #[cfg(all(target_os = "linux", feature = "live"))]
 fn release_fill(
     run: &RunTag,
-    launch: crate::record::claim::Launch,
+    launch: Launch,
     operations: &dyn Operations,
     id: &SandboxId,
     persist: bool,
@@ -488,7 +604,7 @@ fn release_fill(
 }
 
 #[cfg(all(target_os = "linux", feature = "live"))]
-fn run_fill_command(command: &Command, purpose: &Purpose<&crate::record::claim::Launch>) -> Output {
+fn run_fill_command(command: &Command, purpose: &Purpose<&Launch>) -> Output {
     use stdx::time::{Clock as _, Machine};
     let interrupted = || crate::interruption::signal().is_some();
     if purpose.awaiting_id() && interrupted() {

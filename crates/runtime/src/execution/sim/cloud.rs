@@ -14,10 +14,10 @@ use schema::sandbox::{
 use schema::workflow::RoleId;
 use sha2::{Digest as _, Sha256};
 
-use super::{Claim, Memory, Observation, SimulationFault, Which, World};
-use crate::execution::commands::{Job, Next};
-use crate::execution::provision::{Provision, ResultOf};
-use crate::sandbox::{Inventory, Plans, Start, tunnel};
+use super::{Memory, Observation, SimulationFault, Which, World};
+use crate::execution::commands::{Action, Dispatch, Job};
+use crate::execution::provision::{Advance, Provision, ResultOf};
+use crate::sandbox::{Plans, Start, tunnel};
 
 pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + 'p>;
 
@@ -232,23 +232,17 @@ impl<'p> Active<'p> {
         placed: &Placed,
         storage: &Memory,
         provider: &dyn provider::Simulated,
-        launches: &mut Inventory,
-        checkpoint: impl FnOnce(
-            &mut Inventory,
-            Which,
-            &mut Option<Claim>,
-            provider::Checkpoint<'_>,
-        ) -> Result<(), String>,
-    ) -> Result<Option<ResultOf<Check<'p>>>, String> {
+        inventory: &mut crate::sandbox::Inventory,
+    ) -> Result<Option<Advance<Check<'p>>>, String> {
         let peer: &dyn Peer = match provider.backend() {
             Backend::Private { peer, .. } => peer,
             Backend::Tunnel { peer, .. } => peer,
             Backend::Local(_) => return Err("unexpected cloud job".into()),
         };
         if self.job.cancelled && self.job.unsent() {
-            return Ok(Some(ResultOf::Created(Err(
+            return Ok(Some(Advance::Done(ResultOf::Created(Err(
                 "the sandbox was stopped before creation".into(),
-            ))));
+            )))));
         }
         let now = storage.clock.now();
         if let Some(running) = &self.running
@@ -270,28 +264,29 @@ impl<'p> Active<'p> {
             self.job.completed(now, output);
         }
 
-        let next = self.job.advance(now, |which| {
-            launches.issue(which, placed, |launch| {
-                storage.disk.borrow_mut().journal.issue(launch)
-            })
-        });
+        let next = self.job.advance(now, self.job.slot, placed, inventory);
         // Preparing the command can use up its remaining time.
         let now = storage.clock.now();
-        self.wake = self.job.due().unwrap_or(now);
+        self.wake = self.job.due().unwrap_or(Duration::MAX);
         match next {
-            Some(Next::Run(command, launch)) => {
+            Some(Action::Run(command, dispatch)) => {
+                let launch = match dispatch {
+                    Dispatch::Launch(which) => Some(which),
+                    Dispatch::Setup | Dispatch::Run => None,
+                };
                 match execute(storage, placed, peer, now, &command, launch) {
                     Ok(running) => {
                         self.wake = running.ready;
                         self.running = Some(running);
                     }
-                    Err(failure) => self.job.completed(now, Err(failure)),
+                    Err(failure) => {
+                        self.job.completed(now, Err(failure));
+                        self.wake = now;
+                    }
                 }
             }
-            Some(Next::Checkpoint(at)) => self.job.checkpoint(at, |which, claim, at| {
-                checkpoint(launches, which, claim, at)
-            })?,
-            Some(Next::Done(result)) => return Ok(Some(result)),
+            Some(Action::Write(write)) => return Ok(Some(Advance::Write(write))),
+            Some(Action::Done(result)) => return Ok(Some(Advance::Done(result))),
             None => {}
         }
         Ok(None)

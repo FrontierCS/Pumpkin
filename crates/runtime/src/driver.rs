@@ -113,7 +113,9 @@ impl<'r, H: Host> Run<'r, H> {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+}
 
+impl<H: Host + Sync> Run<'_, H> {
     /// Writes `outcome.json` before releasing the providers' reservations and the record lock.
     /// Calls `started` once before starting the clock or the first role, and `used` once
     /// after the run's last act to record its usage.
@@ -183,15 +185,8 @@ impl<'r, H: Host> Run<'r, H> {
         started()?;
         let clock = host.start();
         let unix = UnixTime::of(clock.realtime())?;
-        let mut sandboxes = Sandboxes::new(
-            published,
-            &self.id,
-            &self.placed,
-            &self.dir,
-            host,
-            dialer,
-            journal,
-        );
+        let mut sandboxes =
+            Sandboxes::new(published, &self.id, &self.placed, &self.dir, host, dialer);
         let log = Log::create(host, clock.clone(), &self.dir, published_assets)?;
         let mut runtime = Runtime {
             host,
@@ -212,11 +207,11 @@ impl<'r, H: Host> Run<'r, H> {
         let outcome = execution::run(
             &mut runtime,
             &mut sandboxes,
+            journal,
             bodies,
             plans,
             private,
-            core,
-            actions,
+            (core, actions),
         );
         let outcome = runtime.note_interrupt(outcome);
         let outcome = failed_also(outcome, runtime.settle(sandboxes.logged));

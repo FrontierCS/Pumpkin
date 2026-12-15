@@ -457,32 +457,60 @@ fn an_interrupt_before_task_dispatch_rolls_back_the_checkpoint() {
 fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
     use containerd::simulation::Rpc;
 
-    let model = provider();
-    let report = fixture(Setup::Complete, 1, |placed, bodies| {
-        runtime::simulate(
-            placed,
-            bodies,
-            &model,
-            super::schedule(7, Some(Fault::CrashAfterCheckpoint)),
-            super::agent_calls(),
-            runtime::SimulationScript::Direct,
-        )
-        .unwrap()
-    });
-    assert!(report.trace.windows(2).any(|events| matches!(
-        events,
-        [
-            (_, Observation::Checkpoint(0)),
-            (_, Observation::Injected(Fault::CrashAfterCheckpoint))
-        ]
-    )));
-    let live = model.daemon.inventory();
-    assert!(!live.reached.contains_key(&Rpc::CreateLease));
-    // One list discovers leftovers, another tries to confirm the pending lease.
-    assert_eq!(live.reached[&Rpc::ListLeases], 2);
-    assert_clean(&live);
-    let why = report.outcome.unwrap_err().to_string();
-    assert!(why.contains("simulation.agent-0 is still pending"), "{why}");
+    for fault in [Fault::CrashAfterCheckpoint, Fault::LoseCheckpoint] {
+        let model = provider();
+        let report = fixture(Setup::Complete, 1, |placed, bodies| {
+            runtime::simulate(
+                placed,
+                bodies,
+                &model,
+                super::schedule(7, Some(fault)),
+                super::agent_calls(),
+                runtime::SimulationScript::Direct,
+            )
+            .unwrap()
+        });
+        assert!(report.trace.windows(2).any(|events| matches!(
+            events,
+            [
+                (_, Observation::Checkpoint(0)),
+                (_, Observation::Injected(applied))
+            ] if *applied == fault
+        )));
+        let live = model.daemon.inventory();
+        assert!(!live.reached.contains_key(&Rpc::CreateLease));
+        // One list discovers leftovers, another tries to confirm the pending lease.
+        assert_eq!(live.reached[&Rpc::ListLeases], 2);
+        assert_clean(&live);
+        let why = report.outcome.unwrap_err().to_string();
+        assert!(why.contains("simulation.agent-0 is still pending"), "{why}");
+    }
+}
+
+#[test]
+fn a_slow_checkpoint_does_not_postpone_the_startup_deadline() {
+    let delay = Duration::from_secs(12);
+    let report = inject(Fault::DelayCheckpoint(delay));
+    let at = |check: fn(&Observation) -> bool| {
+        report
+            .trace
+            .iter()
+            .find_map(|(at, event)| check(event).then_some(*at))
+            .unwrap()
+    };
+    let cancelled =
+        at(|event| matches!(event, Observation::Close(0) | Observation::CancelCreate(0)));
+    let saved = at(|event| matches!(event, Observation::Checkpoint(0)));
+    assert!(
+        cancelled < delay && saved >= delay,
+        "{cancelled:?} {saved:?}"
+    );
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Accept(0)))
+    );
 }
 
 #[test]

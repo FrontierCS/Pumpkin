@@ -13,22 +13,16 @@ use schema::workflow::RoleId;
 use stdx::reactor::Interest;
 
 use super::cleanup::{Reply, Request};
-use super::{Ready, Which};
-use crate::record::claim::Claim;
+use super::{Ready, Which, ledger};
 use crate::sandbox::{Plans, Start};
 
 pub(super) struct Provision<'p, C> {
     pub plans: Plans<'p>,
     pub active: BTreeMap<u64, Job<'p, C>>,
+    pub admissions: ledger::Admissions<C>,
     pub waiting: BTreeMap<u64, Watch>,
     pub draining: bool,
     between: Duration,
-}
-
-pub(super) enum Admission<T> {
-    Connect(T),
-    Dispose(String),
-    Sweep,
 }
 
 // Startup failures have no remaining caller. The sweep owns late allocations,
@@ -72,9 +66,36 @@ impl Watch {
 }
 
 pub(super) struct Job<'p, C> {
-    pub wait: Option<(Interest, Duration)>,
+    pub wait: Wait,
     pub cancelled: bool,
     work: Work<'p, C>,
+}
+
+pub(super) enum Wait {
+    Ready,
+    Socket(Interest, Duration),
+    Saving,
+    Failed(String),
+}
+
+impl Wait {
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(super) fn due(&self) -> Option<Duration> {
+        match self {
+            Self::Ready | Self::Failed(_) => Some(Duration::ZERO),
+            Self::Socket(_, by) => Some(*by),
+            Self::Saving => None,
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(super) fn interest(&self) -> Option<Interest> {
+        if let Self::Socket(interest, _) = self {
+            Some(*interest)
+        } else {
+            None
+        }
+    }
 }
 
 enum Work<'p, C> {
@@ -85,6 +106,11 @@ enum Work<'p, C> {
     Confirm(Pending<'p, ()>),
     Reclaim(Pending<'p, ()>),
     Delete(Pending<'p, ()>, Live),
+}
+
+pub(super) enum Advance<C> {
+    Write(ledger::Request),
+    Done(ResultOf<C>),
 }
 
 pub(super) enum ResultOf<C> {
@@ -106,23 +132,10 @@ impl<'p, C> Provision<'p, C> {
         Self {
             plans,
             active: BTreeMap::new(),
+            admissions: ledger::Admissions::default(),
             waiting: BTreeMap::new(),
             draining: false,
             between,
-        }
-    }
-
-    pub(super) fn admission(&self, connection: Result<C, String>, cancelled: bool) -> Admission<C> {
-        // Once shutdown begins, the sweep owns late allocations even if startup failed.
-        if self.draining {
-            return Admission::Sweep;
-        }
-        match connection {
-            Err(reason) => Admission::Dispose(reason),
-            Ok(_) if cancelled => {
-                Admission::Dispose("the sandbox was stopped during creation".into())
-            }
-            Ok(connection) => Admission::Connect(connection),
         }
     }
 
@@ -298,7 +311,7 @@ impl<'p, C> Provision<'p, C> {
         slot.insert(Job {
             work,
             cancelled: false,
-            wait: None,
+            wait: Wait::Ready,
         });
         Ok(())
     }
@@ -319,7 +332,7 @@ impl<C> Job<'_, C> {
 
     pub(super) fn cancel(&mut self) {
         self.cancelled = true;
-        if let Some((_, by)) = &mut self.wait {
+        if let Wait::Socket(_, by) = &mut self.wait {
             *by = Duration::ZERO;
         }
     }
@@ -356,25 +369,55 @@ impl<C> Job<'_, C> {
         }
     }
 
+    pub(super) fn saved(&mut self, saved: crate::sandbox::Saved) {
+        assert!(matches!(self.wait, Wait::Saving));
+        let Work::Create(pending, start, _) = &mut self.work else {
+            unreachable!("only a launch can be waiting for a checkpoint")
+        };
+        self.wait = match start.saved(saved) {
+            Ok(()) => Wait::Ready,
+            Err(why) => Wait::Failed(pending.operation.checkpoint_failed(why)),
+        };
+    }
+
+    fn resume(&mut self, now: Duration) -> Result<Input, String> {
+        match std::mem::replace(&mut self.wait, Wait::Ready) {
+            Wait::Failed(why) => return Err(why),
+            Wait::Saving => unreachable!("a checkpoint must complete before resuming the launch"),
+            Wait::Ready | Wait::Socket(..) => {}
+        }
+        Ok(if self.cancelled {
+            Input::Cancel(now)
+        } else {
+            Input::Advance(now)
+        })
+    }
+
     pub(super) fn step(
         &mut self,
         slot: u64,
         now: Duration,
-        checkpoint: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
-    ) -> Option<ResultOf<C>> {
-        self.wait = None;
-        let input = if self.cancelled {
-            Input::Cancel(now)
-        } else {
-            Input::Advance(now)
+        placed: &Placed,
+        inventory: &mut crate::sandbox::Inventory,
+    ) -> Option<Advance<C>> {
+        let input = match self.resume(now) {
+            Ok(input) => input,
+            Err(why) => return Some(Advance::Done(ResultOf::Created(Err(why)))),
         };
         let step = match &mut self.work {
             Work::Create(pending, start, connection) => match pending.operation.step(input) {
-                Action::Checkpoint(at) => {
-                    let why = start.checkpoint(at, checkpoint).err()?;
-                    return Some(ResultOf::Created(Err(pending
+                Action::Checkpoint(Checkpoint::Allocated(_)) if start.claim.is_some() => {
+                    let why = pending
                         .operation
-                        .checkpoint_failed(why))));
+                        .checkpoint_failed("duplicate provider creation claim".into());
+                    return Some(Advance::Done(ResultOf::Created(Err(why))));
+                }
+                Action::Checkpoint(at) => {
+                    self.wait = Wait::Saving;
+                    return Some(Advance::Write(ledger::Request::Socket(
+                        slot,
+                        start.checkpoint(placed, inventory, at),
+                    )));
                 }
                 action => action.map(|result| {
                     ResultOf::Created(result.and_then(|created| {
@@ -416,10 +459,10 @@ impl<C> Job<'_, C> {
             }),
         };
         match step {
-            Action::Done(result) => Some(result),
+            Action::Done(result) => Some(Advance::Done(result)),
             Action::Again => None,
             Action::Wait(interest, by) => {
-                self.wait = Some((interest, by));
+                self.wait = Wait::Socket(interest, by);
                 None
             }
             Action::Checkpoint(_) => unreachable!("only creation checkpoints ownership"),

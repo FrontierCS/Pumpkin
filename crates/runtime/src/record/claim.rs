@@ -124,14 +124,12 @@ impl Claim {
         matches!(self.evidence, Evidence::Allocated { .. })
     }
 
-    pub(crate) fn checkpoint(
-        current: &mut Option<Self>,
+    pub(crate) fn next(
         provider: &Name,
         slot: &str,
         step: provider::Checkpoint<'_>,
-        write: impl FnOnce(Option<&Self>, Option<&Self>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let next = match step {
+    ) -> Option<Self> {
+        match step {
             provider::Checkpoint::Pending(id, operation) => Some(Self {
                 provider: provider.clone(),
                 id: id.clone(),
@@ -148,16 +146,7 @@ impl Claim {
                 },
             }),
             provider::Checkpoint::Withdrawn => None,
-        };
-        if next.as_ref().is_some_and(Self::allocated) {
-            // The provider has already assigned this ID. A failed write must
-            // leave it in the driver's inventory for cleanup.
-            *current = next;
-            return write(current.as_ref(), None);
         }
-        write(next.as_ref(), current.as_ref())?;
-        *current = next;
-        Ok(())
     }
 
     pub(crate) fn operation(&self) -> Option<&Value> {
@@ -222,18 +211,23 @@ impl<S: Storage> Journal<S> {
     pub(crate) fn checkpoint(
         &mut self,
         slot: &str,
-        next: Option<&Claim>,
-        previous: Option<&Claim>,
+        next: Option<Claim>,
+        previous: &mut Option<Claim>,
     ) -> Result<(), String> {
-        let Some(next) = next else {
-            return self.append(slot, None);
-        };
-        let result = self.append(slot, Some(next.receipt()));
+        let result = self.append(slot, next.as_ref().map(Claim::receipt));
         // An assigned ID is already live. Only roll back an operation
         // that the caller will suppress on this failure.
-        if result.is_err() && !next.allocated() {
-            return failed_also(result, self.append(slot, previous.map(Claim::receipt)));
+        if result.is_err() && !next.as_ref().is_some_and(Claim::allocated) {
+            return if next.is_some() {
+                failed_also(
+                    result,
+                    self.append(slot, previous.as_ref().map(Claim::receipt)),
+                )
+            } else {
+                result
+            };
         }
+        *previous = next;
         result
     }
 
