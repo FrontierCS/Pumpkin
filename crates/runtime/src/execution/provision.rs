@@ -21,7 +21,6 @@ pub(super) struct Provision<'p, C> {
     pub plans: Plans<'p>,
     pub active: BTreeMap<u64, Job<'p, C>>,
     pub waiting: BTreeMap<u64, Watch>,
-    failed: BTreeMap<u64, String>,
     pub draining: bool,
     between: Duration,
 }
@@ -107,7 +106,7 @@ pub(super) struct Job<'p, C> {
 
 enum Work<'p, C> {
     Create(Pending<'p, Created>, Start, Option<C>),
-    Console(Pending<'p, provider::Console>),
+    Console(Pending<'p, provider::Console>, String),
     Inspect(Pending<'p, bool>),
     Inventory(Pending<'p, Vec<SandboxId>>),
     Confirm(Pending<'p, ()>),
@@ -118,7 +117,7 @@ enum Work<'p, C> {
 pub(super) enum ResultOf<C> {
     Created(Result<(Created, C), String>),
     Inspected(Vec<(u64, Result<bool, String>)>),
-    Console(Result<provider::Console, String>),
+    Console(String),
     Cleanup(Reply),
     Deleted(Live, Result<(), Undeleted>),
 }
@@ -135,7 +134,6 @@ impl<'p, C> Provision<'p, C> {
             plans,
             active: BTreeMap::new(),
             waiting: BTreeMap::new(),
-            failed: BTreeMap::new(),
             draining: false,
             between,
         }
@@ -232,30 +230,6 @@ impl<'p, C> Provision<'p, C> {
         })
     }
 
-    pub(super) fn release(&mut self, id: u64, live: &Live, reason: String) -> Option<Ready> {
-        let failed = matches!(live.which, Which::Agent(_) | Which::Shared(_)).then(|| {
-            Ready::ReleaseFailedStart(id, format!("sandbox {}: {reason}", live.sandbox.as_str()))
-        });
-        self.failed.insert(id, reason);
-        failed
-    }
-
-    pub(super) fn reported(
-        &mut self,
-        id: u64,
-        sandbox: &SandboxId,
-        console: Result<provider::Console, String>,
-    ) -> Result<Ready, String> {
-        let reason = self
-            .failed
-            .remove(&id)
-            .ok_or("unexpected startup console")?;
-        Ok(Ready::AdmissionFailed(
-            id,
-            crate::sandbox::startup_error(sandbox, &reason, console),
-        ))
-    }
-
     pub(super) fn create(
         &mut self,
         id: u64,
@@ -295,15 +269,31 @@ impl<'p, C> Provision<'p, C> {
         self.insert(id, work)
     }
 
-    pub(super) fn console(
+    pub(super) fn diagnose(
         &mut self,
         id: u64,
         live: &Live,
+        reason: &str,
         run: &RunTag,
         now: Duration,
-    ) -> Result<(), String> {
-        let pending = self.plans[&live.which.role()].console(run, &live.sandbox, now)?;
-        self.insert(id, Work::Console(pending))
+        remote: impl FnOnce(String) -> Result<(), String>,
+    ) -> Result<Option<Ready>, String> {
+        let reason = format!("sandbox {}: {reason}", live.sandbox.as_str());
+        let failed = matches!(live.which, Which::Agent(_) | Which::Shared(_))
+            .then(|| Ready::ReleaseFailedStart(id, reason.clone()));
+        if let Some(plan) = self.plans.get(&live.which.role()) {
+            let pending = match plan.console(run, &live.sandbox, now) {
+                Ok(pending) => pending,
+                Err(error) => {
+                    let message = crate::sandbox::startup_error(reason, Err(error));
+                    return Ok(Some(Ready::AdmissionFailed(id, message)));
+                }
+            };
+            self.insert(id, Work::Console(pending, reason))?;
+        } else {
+            remote(reason)?;
+        }
+        Ok(failed)
     }
 
     pub(super) fn inspect(&mut self, id: u64, live: &Live, time: Time) -> Result<(), String> {
@@ -345,7 +335,7 @@ impl<C> Job<'_, C> {
     pub(super) fn source(&self) -> &Source {
         match &self.work {
             Work::Create(pending, ..) => &pending.source,
-            Work::Console(pending) => &pending.source,
+            Work::Console(pending, _) => &pending.source,
             Work::Inspect(pending) => &pending.source,
             Work::Inventory(pending) => &pending.source,
             Work::Confirm(pending) | Work::Reclaim(pending) | Work::Delete(pending, ..) => {
@@ -381,11 +371,16 @@ impl<C> Job<'_, C> {
         }
     }
 
-    pub(super) fn deleting(&self) -> bool {
-        matches!(
-            self.work,
-            Work::Delete(..) | Work::Confirm(_) | Work::Reclaim(_) | Work::Inventory(_)
-        )
+    pub(super) fn drain(&mut self) -> bool {
+        match self.work {
+            Work::Create(..) => {
+                // An incomplete send may still need to restore its previous checkpoint.
+                self.cancel();
+                true
+            }
+            Work::Console(..) | Work::Inspect(_) => false,
+            Work::Delete(..) | Work::Confirm(_) | Work::Reclaim(_) | Work::Inventory(_) => true,
+        }
     }
 
     pub(super) fn step(
@@ -417,7 +412,12 @@ impl<C> Job<'_, C> {
                     }))
                 }),
             },
-            Work::Console(pending) => pending.operation.step(input).map(ResultOf::Console),
+            Work::Console(pending, reason) => pending.operation.step(input).map(|console| {
+                ResultOf::Console(crate::sandbox::startup_error(
+                    std::mem::take(reason),
+                    console,
+                ))
+            }),
             Work::Inspect(pending) => pending
                 .operation
                 .step(input)

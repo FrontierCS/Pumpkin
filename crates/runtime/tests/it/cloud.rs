@@ -45,11 +45,16 @@ enum Scenario {
     Relisted,
     FailWithdrawal,
     FailFinal,
+    InterruptConsole,
 }
 
 impl Scenario {
+    fn assigns_judge(self) -> bool {
+        matches!(self, Self::FailFinal | Self::InterruptConsole)
+    }
+
     fn visible(self) -> bool {
-        matches!(self, Self::Visible | Self::Relisted | Self::FailFinal)
+        self.assigns_judge() || matches!(self, Self::Visible | Self::Relisted)
     }
 }
 
@@ -146,7 +151,7 @@ impl<D, C> Service<D, C> for Cloud {
         let (attempt, slot) = if role == &Name::from_static("final_judge") {
             assert!(!self.judge.replace(true));
             assert_eq!(*self.deleted.borrow(), expected());
-            if self.scenario != Scenario::FailFinal {
+            if !self.scenario.assigns_judge() {
                 return Err("stop at judge startup".into());
             }
             (Attempt::Assigned, "jobs/0".into())
@@ -284,13 +289,35 @@ impl Operations for Cloud {
         command::ready(Ok(listed))
     }
 
-    fn console(&self, _: &RunTag, _: &SandboxId) -> Pending<'_, Result<Console, String>> {
+    fn console(&self, _: &RunTag, id: &SandboxId) -> Pending<'_, Result<Console, String>> {
+        if self.scenario == Scenario::InterruptConsole && id.as_str() == "id-job-0" {
+            const STALL: &str =
+                r#"kill -TERM "$PPID" && exec /usr/bin/tail --pid="$PPID" --follow /dev/null"#;
+            return command::call(
+                Duration::from_mins(2),
+                |by| Command {
+                    program: "/bin/sh",
+                    arguments: vec!["-c".into(), STALL.into()],
+                    retain_env: &[],
+                    env: vec![],
+                    input: None,
+                    by,
+                },
+                |_| panic!("an interrupted run resumed a console read"),
+            );
+        }
         command::ready(Err("no console".into()))
     }
 
     fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
         let mut failed = Vec::new();
         for id in ids {
+            if self.scenario == Scenario::InterruptConsole && id.as_str() == "id-job-0" {
+                assert!(matches!(
+                    rustix::process::waitpid(None, rustix::process::WaitOptions::NOHANG),
+                    Err(rustix::io::Errno::CHILD)
+                ));
+            }
             if self.scenario == Scenario::FailFinal && id.as_str() == "id-job-0" {
                 let outcome = self.outcome();
                 assert_eq!(outcome["state"], "finished");
@@ -397,9 +424,12 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
 }
 
 fn exercise(scenario: Scenario) {
-    let runs = TestDir::new();
+    exercise_in(TestDir::new().path(), scenario);
+}
+
+fn exercise_in(runs: &Path, scenario: Scenario) {
     let id = RunTag::try_from(RUN.to_owned()).unwrap();
-    let (cloud, workflow) = prepare(runs.path().join(id.as_str()), scenario);
+    let (cloud, workflow) = prepare(runs.join(id.as_str()), scenario);
     let prices = BTreeMap::new();
     let models = ModelRoutes {
         servings: &workflow.by_role(|_| Ok::<_, ()>(vec![])).unwrap(),
@@ -416,7 +446,7 @@ fn exercise(scenario: Scenario) {
         prices: &prices,
         sources: sources.texts(),
     };
-    let run = Run::prepare(&cloud, placed, providers, runs.path(), id, models, recorded).unwrap();
+    let run = Run::prepare(&cloud, placed, providers, runs, id, models, recorded).unwrap();
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
         .try_into()
         .unwrap();
@@ -441,6 +471,12 @@ fn exercise(scenario: Scenario) {
 fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stopped>) {
     let scenario = cloud.scenario;
     match scenario {
+        Scenario::InterruptConsole => {
+            assert_eq!(
+                result.unwrap_err(),
+                runtime::Stopped::Interrupted(runtime::Signal::Term)
+            );
+        }
         Scenario::FailFinal => {
             assert!(
                 result
@@ -484,10 +520,13 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
 
 fn check_records(mut cloud: Cloud) {
     assert!(cloud.sync_failed.get());
-    let judge = usize::from(cloud.scenario == Scenario::FailFinal);
+    let judge = usize::from(cloud.scenario.assigns_judge());
     assert_eq!(cloud.completed.borrow().len(), 5 + judge);
     assert!(!cloud.record.join("dispatched").exists());
     let mut deleted = expected();
+    if cloud.scenario == Scenario::InterruptConsole {
+        deleted.insert("id-job-0".into());
+    }
     if !cloud.scenario.visible() {
         deleted.remove("id-agent-2");
     }
@@ -559,4 +598,36 @@ fn a_stale_listing_keeps_the_sandbox_name_and_updates_the_receipt() {
 #[test]
 fn a_failed_judge_start_is_published_before_deletion() {
     exercise(Scenario::FailFinal);
+}
+
+#[test]
+fn interruption_reaps_a_stalled_console_before_cleanup() {
+    use stdx::process::{self, Bound, Echo, Environment};
+    // Keep the signal and the check for unreaped children local to this run.
+    const CHILD: &str = "PUMPKIN_TEST_INTERRUPT_CONSOLE";
+    if let Some(runs) = std::env::var_os(CHILD) {
+        let _signal = stdx::signal::catch_scoped(&[rustix::process::Signal::TERM]).unwrap();
+        exercise_in(Path::new(&runs), Scenario::InterruptConsole);
+        return;
+    }
+    let dir = TestDir::new();
+    let mut child = process::command(std::env::current_exe().unwrap(), Environment::Inherited);
+    child
+        .args([
+            "--exact",
+            "cloud::interruption_reaps_a_stalled_console_before_cleanup",
+        ])
+        .env(CHILD, dir.path());
+    process::run(
+        &mut child,
+        process::Run::new(Bound::Within(Duration::from_secs(4)), Echo::Silent),
+    )
+    .unwrap();
+    let record = Record::open(&dir.path().join(RUN)).unwrap();
+    assert_eq!(
+        record.ending().unwrap(),
+        Some(runtime::Ending::Stopped(runtime::Stopped::Interrupted(
+            runtime::Signal::Term
+        )))
+    );
 }

@@ -57,6 +57,8 @@ pub enum Step<T> {
 ///
 /// Resume a dispatched `Run` or `Setup` exactly once with its result,
 /// including a failure to spawn. All other steps resume with `None`.
+/// The driver may drop an in-flight startup inspection or console read
+/// when it no longer needs the result.
 pub trait Job<T> {
     fn step(&mut self, now: Duration, output: Option<Output>) -> Step<T>;
 }

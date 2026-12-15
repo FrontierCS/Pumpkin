@@ -104,17 +104,13 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 
     pub(super) fn cancel_starts(&mut self) -> Result<(), String> {
         let mut result = Ok(());
-        for (id, mut job) in self
+        let mut waiting = Vec::new();
+        'starts: for (id, mut job) in self
             .provision
             .active
-            .extract_if(.., |_, job| !job.deleting())
+            .extract_if(.., |_, job| job.start().is_some())
         {
-            if job.start().is_none() {
-                continue;
-            }
-            job.cancel();
-            // Even when interrupted, an incomplete send must restore the
-            // previous checkpoint before the sweep tries to confirm it.
+            // Restore incomplete sends even if opening the cleanup poller fails.
             let made = loop {
                 match job.step(id, self.clock.now(), |which, claim, at| {
                     self.sandboxes.checkpoint(which, claim, at)
@@ -122,7 +118,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     Some(ResultOf::Created(made)) => break made,
                     Some(_) => unreachable!("only creates are cancelled"),
                     None if job.wait.is_none() => {}
-                    None => break Err("a cancelled create still awaits I/O".into()),
+                    None => {
+                        waiting.push((id, job));
+                        continue 'starts;
+                    }
                 }
             };
             let mut job = job.into_start().ok_or("missing cancelled launch")?;
@@ -138,6 +137,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 result = crate::failed_also(result, Err(reason));
             }
         }
+        self.provision.active.extend(waiting);
         result
     }
 }

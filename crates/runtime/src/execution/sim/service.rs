@@ -115,20 +115,14 @@ impl<'p> World<'p> {
         self.provision.active.retain(|&id, job| {
             if job.start().is_some() {
                 self.storage.observe(Observation::CancelCreate(id));
-                job.cancel();
-                true
-            } else {
-                job.deleting()
             }
+            job.drain()
         });
         self.cloud.jobs.retain(|&id, active| {
             if active.job.start().is_some() {
                 self.storage.observe(Observation::CancelCreate(id));
-                active.cancel();
-                true
-            } else {
-                active.job.deleting()
             }
+            active.drain()
         });
         let drained = self.drain();
         self.cleanup = None;
@@ -324,7 +318,7 @@ impl<'p> World<'p> {
         }
         let check = match self.provision.admission(connection, cancelled) {
             Admission::Sweep => return Ok(None),
-            Admission::Dispose(reason) => return self.dispose(id, reason),
+            Admission::Dispose(reason) => return self.dispose(id, &reason),
             Admission::Connect(check) => check,
         };
         let now = self.now();
@@ -366,7 +360,7 @@ impl<'p> World<'p> {
                 self.cancel_inspection(id);
                 self.provision.waiting.remove(&id);
                 if let Err(reason) = check(&self.live[&id].sandbox) {
-                    return self.dispose(id, reason);
+                    return self.dispose(id, &reason);
                 }
                 self.storage.observe(Observation::Accept(id));
                 let which = self.live[&id].which;
@@ -408,28 +402,24 @@ impl<'p> World<'p> {
         Ok(None)
     }
 
-    pub(super) fn dispose(&mut self, id: u64, reason: String) -> Result<Option<Ready>, String> {
+    pub(super) fn dispose(&mut self, id: u64, reason: &str) -> Result<Option<Ready>, String> {
         self.arrivals.remove(&id);
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.close();
         }
         let live = &self.live[&id];
-        let failed = self.provision.release(id, live, reason);
         self.storage.observe(Observation::Console(id));
-        if let Some(service) = self.service() {
-            self.cloud.submit(commands::Job::console(
-                id,
-                service,
-                &self.run,
-                &live.sandbox,
-            ))?;
-        } else if let Err(error) = self.provision.console(id, live, &self.run, self.now()) {
-            return self
-                .provision
-                .reported(id, &live.sandbox, Err(error))
-                .map(Some);
-        }
-        Ok(failed)
+        let service = self.service();
+        self.provision
+            .diagnose(id, live, reason, &self.run, self.now(), |reason| {
+                self.cloud.submit(commands::Job::console(
+                    id,
+                    service.ok_or("missing console service")?,
+                    &self.run,
+                    &live.sandbox,
+                    reason,
+                ))
+            })
     }
 
     pub(super) fn delete(&mut self, id: u64) -> Result<(), String> {
@@ -552,16 +542,11 @@ impl<'p> World<'p> {
                 cleanup.complete(reply);
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
-            ResultOf::Console(console) => {
-                ready.push(
-                    self.provision
-                        .reported(id, &self.live[&id].sandbox, console)?,
-                );
-            }
+            ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),
             ResultOf::Inspected(listed) => {
                 for (slot, ended) in listed {
                     if let Some(reason) = self.provision.looked(slot, self.now(), ended) {
-                        ready.extend(self.dispose(slot, reason)?);
+                        ready.extend(self.dispose(slot, &reason)?);
                     }
                 }
             }

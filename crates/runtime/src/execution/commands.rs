@@ -121,12 +121,13 @@ impl<'p, C: 'p> Job<'p, C> {
         service: &'p dyn Operations,
         run: &RunTag,
         sandbox: &SandboxId,
+        reason: String,
     ) -> Self {
         Self::new(
             slot,
             Purpose::Console,
             service.console(run, sandbox),
-            ResultOf::Console,
+            move |console| ResultOf::Console(crate::sandbox::startup_error(reason, console)),
         )
     }
 
@@ -191,8 +192,26 @@ impl<'p, C: 'p> Job<'p, C> {
         matches!(self.purpose, Purpose::Inspect)
     }
 
-    pub(super) fn deleting(&self) -> bool {
-        matches!(self.purpose, Purpose::Delete)
+    // No caller remains for startup diagnostics. Dispatched launches can
+    // still owe a claim or a shutdown timer before the sweep can begin.
+    pub(super) fn drain(&mut self, stop: impl FnOnce()) -> bool {
+        match self.purpose {
+            Purpose::Launch {
+                phase: Phase::Queued,
+                ..
+            } => false,
+            Purpose::Launch { .. } => {
+                self.cancel(stop);
+                true
+            }
+            Purpose::Inspect | Purpose::Console => {
+                if matches!(self.wait, Wait::Running) {
+                    stop();
+                }
+                false
+            }
+            Purpose::Delete => true,
+        }
     }
 
     pub(super) fn checkpoint(

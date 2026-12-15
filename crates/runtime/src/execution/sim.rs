@@ -787,7 +787,7 @@ impl Io for World<'_> {
         } else if let Some(active) = self.cloud.jobs.get_mut(&id) {
             active.cancel();
         } else if let Some(reason) = self.provision.stopped(id, self.now()) {
-            if let Some(event) = self.dispose(id, reason).map_err(io::Error::other)? {
+            if let Some(event) = self.dispose(id, &reason).map_err(io::Error::other)? {
                 self.pending.push_front(Pending::Failed(event));
             }
         } else if let Some(peer) = self.peers.get_mut(&id) {

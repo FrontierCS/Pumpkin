@@ -270,7 +270,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         };
         self.live.insert(id, Live { which, sandbox });
         if let Err(reason) = registered {
-            return self.dispose(id, reason);
+            return self.dispose(id, &reason);
         }
         self.provision.watch(id, start.by, self.clock.now());
         Ok(None)
@@ -311,7 +311,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         };
         match connected {
             Ok(()) => Ok(Some(Ready::Connected(id))),
-            Err(error) => self.dispose(id, looks.reason(&error)),
+            Err(error) => self.dispose(id, &looks.reason(&error)),
         }
     }
 
@@ -390,7 +390,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         for (id, ended) in results {
             if let Some(reason) = self.provision.looked(id, self.clock.now(), ended) {
                 self.withdraw(id).context("withdrawing an ended sandbox")?;
-                ready.extend(self.dispose(id, reason)?);
+                ready.extend(self.dispose(id, &reason)?);
             }
         }
         Ok(())
@@ -404,22 +404,19 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         self.poll.close(id)
     }
 
-    fn dispose(&mut self, id: u64, reason: String) -> Result<Option<Ready>, String> {
+    fn dispose(&mut self, id: u64, reason: &str) -> Result<Option<Ready>, String> {
         let live = self.live.get(&id).ok_or("missing sandbox registration")?;
-        let failed = self.provision.release(id, live, reason);
-        if let Some(service) = self.sandboxes.operations(live.which.role()) {
-            self.cloud
-                .submit(Job::console(id, service, self.sandboxes.run, &live.sandbox));
-        } else if let Err(error) =
-            self.provision
-                .console(id, live, self.sandboxes.run, self.clock.now())
-        {
-            return self
-                .provision
-                .reported(id, &live.sandbox, Err(error))
-                .map(Some);
-        }
-        Ok(failed)
+        let run = self.sandboxes.run;
+        self.provision
+            .diagnose(id, live, reason, run, self.clock.now(), |reason| {
+                let service = self
+                    .sandboxes
+                    .operations(live.which.role())
+                    .ok_or("missing console service")?;
+                self.cloud
+                    .submit(Job::console(id, service, run, &live.sandbox, reason));
+                Ok(())
+            })
     }
 
     fn remove(&mut self, id: u64) -> Result<(), String> {
@@ -625,7 +622,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
             self.cancel_launch(id);
         }
         if let Some(reason) = self.provision.stopped(id, self.clock.now()) {
-            let event = self.dispose(id, reason).map_err(io::Error::other)?;
+            let event = self.dispose(id, &reason).map_err(io::Error::other)?;
             self.immediate.extend(event);
         }
         Ok(())

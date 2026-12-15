@@ -253,12 +253,8 @@ pub(super) fn launch(command: &Command) -> Launch {
     }
 }
 
-pub(crate) fn startup_error(
-    id: &SandboxId,
-    error: &str,
-    console: Result<provider::Console, String>,
-) -> String {
-    let mut parts = vec![format!("sandbox {}: {error}", id.as_str())];
+pub(crate) fn startup_error(reason: String, console: Result<provider::Console, String>) -> String {
+    let mut parts = vec![reason];
     match console {
         Ok(console) => {
             let text = console.text.trim();

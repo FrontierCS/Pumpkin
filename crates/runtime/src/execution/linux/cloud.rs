@@ -164,7 +164,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .advance(&mut self.poll, now, events)
             .context("polling provider commands")?;
         for (handle, output) in completed {
-            // An inspection may have been cancelled while its command was running.
+            // A diagnostic may have been cancelled while its command was running.
             if let Some(job) = self.cloud.jobs.get_mut(&handle) {
                 job.completed(now, output);
             }
@@ -242,12 +242,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     .after_delete(live.which, &live.sandbox, deleted);
                 ready.push(Ready::Deleted(id, result));
             }
-            ResultOf::Console(console) => {
-                ready.push(
-                    self.provision
-                        .reported(id, &self.live[&id].sandbox, console)?,
-                );
-            }
+            ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),
         }
         Ok(())
     }
@@ -275,19 +270,16 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     pub(super) fn drain_providers(&mut self) -> Result<(), String> {
+        self.provision.active.retain(|_, job| job.drain());
         let mut result = self.cancel_starts();
-        self.cloud.jobs.retain(|&handle, job| {
-            if job.start().is_some() {
-                job.cancel(|| self.cloud.tools.cancel(handle));
-            }
-            !job.unsent()
-        });
-
-        self.cloud.cancel_inspection();
+        self.cloud.inspection = None;
+        self.cloud
+            .jobs
+            .retain(|&handle, job| job.drain(|| self.cloud.tools.cancel(handle)));
         if self.drained() {
             return result;
         }
-        // The wait may have failed. Only rearm outstanding subprocesses and deletions.
+        // The wait may have failed. Rearm only the remaining provider operations.
         self.poll = carrier::socket::Poll::new().context("opening the cleanup poller")?;
         for job in self.provision.active.values_mut() {
             job.wait = None;

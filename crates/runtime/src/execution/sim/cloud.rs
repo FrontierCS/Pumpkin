@@ -202,18 +202,27 @@ struct Running {
     output: command::Output,
 }
 
+fn stop(running: &mut Option<Running>) {
+    if let Some(running) = running {
+        running.ready = Duration::ZERO;
+        running.output = Err(Failure {
+            cause: Cause::Unwatched,
+            message: "command cancelled".into(),
+        });
+    }
+}
+
 impl<'p> Active<'p> {
     pub(super) fn cancel(&mut self) {
-        self.job.cancel(|| {
-            if let Some(running) = &mut self.running {
-                running.ready = Duration::ZERO;
-                running.output = Err(Failure {
-                    cause: Cause::Unwatched,
-                    message: "command cancelled".into(),
-                });
-            }
-        });
+        self.job.cancel(|| stop(&mut self.running));
         self.wake = Duration::ZERO;
+    }
+
+    pub(super) fn drain(&mut self) -> bool {
+        if self.job.start().is_some() {
+            self.wake = Duration::ZERO;
+        }
+        self.job.drain(|| stop(&mut self.running))
     }
 
     pub(super) fn step(
