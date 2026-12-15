@@ -298,7 +298,7 @@ impl<D: Destination> Owner<'_, D> {
         let session = self.workflow().session(grant);
         let runner = session.runner;
         let (instance_of_holder, start, collect) = match holder {
-            Caller::Agent(_) => (0, self.core.phase_due(), self.teardown),
+            Caller::Agent(_) => (0, self.core.phase_due(), self.core.teardown_due()),
             Caller::Job(_) => {
                 let Some(slot) = self.caller(holder).and_then(|id| self.slots.get(&id)) else {
                     self.events.push_back((
@@ -316,9 +316,9 @@ impl<D: Destination> Owner<'_, D> {
                     _ => return Err("a runner's holder is not a target".into()),
                 };
                 let by = if slot.owner.is_none() {
-                    self.hard_end
+                    self.core.hard_end()
                 } else {
-                    self.teardown
+                    self.core.teardown_due()
                 };
                 (instance, by, by)
             }
@@ -435,11 +435,13 @@ impl<D: Destination> Owner<'_, D> {
                 slot.interest(io, id)?;
             }
             Next::Running(timeout) => {
-                slot.by = timeout.map_or(self.hard_end, |timeout| io.now().saturating_add(timeout));
+                slot.by = timeout.map_or(self.core.hard_end(), |timeout| {
+                    io.now().saturating_add(timeout)
+                });
             }
             Next::Wait => {}
             Next::Report(event) => {
-                slot.by = self.hard_end;
+                slot.by = self.core.hard_end();
                 self.events.push_back((io.now(), Incoming::Decision(event)));
             }
         }

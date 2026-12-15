@@ -179,8 +179,6 @@ struct Owner<'w, D: Destination> {
     placed: &'w Placed,
     bodies: &'w Bodies<'w>,
     routing: routing::Routing<'w>,
-    hard_end: Duration,
-    teardown: Duration,
     core: Core<'w>,
     tick_due: Duration,
     destinations: D,
@@ -286,16 +284,9 @@ impl<'w, D: Destination> Owner<'w, D> {
         destinations: D,
         routing: routing::Routing<'w>,
     ) -> Self {
-        let hard_end = decision::lasts(placed);
-        let last = placed.workflow().final_call();
-        let teardown = hard_end
-            .saturating_sub(last.timeout)
-            .saturating_sub(placed.startup(last.target.role()));
         Self {
             placed,
             bodies,
-            hard_end,
-            teardown,
             tick_due: core.tick_due(),
             core,
             destinations,
@@ -355,8 +346,10 @@ pub fn simulate(
     let workflow = placed.workflow();
     let run = provider::RunTag::try_from("simulation".to_owned())?;
     let reserved = crate::sandbox::reserve(placed, |_, phases| provider.reserve(&run, phases))?;
+    let (core, actions) = Core::start(placed);
     let mut world = sim::World::new(
         schedule.seed,
+        core.hard_end(),
         outputs,
         placed,
         provider,
@@ -380,7 +373,6 @@ pub fn simulate(
         tables = BTreeMap::new();
         routing::Routing::new(&tables, BTreeMap::new())
     };
-    let (core, actions) = Core::start(placed);
     let assets = match world.publish() {
         Ok(assets) => assets,
         Err(reason) => return world.report(None, Err(reason), None),

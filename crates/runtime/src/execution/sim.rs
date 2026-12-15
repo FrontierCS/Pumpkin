@@ -167,6 +167,7 @@ pub(super) struct World<'w> {
     placed: &'w Placed,
     provider: &'w dyn Simulated,
     seed: u64,
+    hard_end: Duration,
     cloud: cloud::Cloud<'w>,
     cleanup: Option<super::cleanup::Cleanup>,
     reap: Option<ReapCrash>,
@@ -197,6 +198,7 @@ pub(super) struct World<'w> {
 impl<'w> World<'w> {
     pub(super) fn new(
         seed: u64,
+        hard_end: Duration,
         outputs: Vec<Vec<OutputCall>>,
         placed: &'w Placed,
         provider: &'w impl Simulated,
@@ -234,6 +236,7 @@ impl<'w> World<'w> {
             placed,
             provider,
             seed,
+            hard_end,
             cloud: cloud::Cloud::default(),
             cleanup: None,
             reap: None,
@@ -315,11 +318,10 @@ impl<'w> World<'w> {
         actions: &[Action],
         assets: Vec<crate::log::AssetPublished>,
     ) -> Result<Record, String> {
-        let placed = self.placed;
         let mut log = Encoder::new("log.jsonl".into(), Rc::clone(&self.storage), assets);
         // Production writes and syncs run_started before handing off to the owner.
         let epoch = UnixTime::after_epoch(Duration::ZERO);
-        log.start(placed.workflow(), epoch, decision::lasts(placed), actions)?;
+        log.start(self.placed.workflow(), epoch, self.hard_end, actions)?;
         let line = self.storage.bytes.borrow().clone();
         self.storage.observe(Observation::Append {
             line,
@@ -730,7 +732,7 @@ impl Io for World<'_> {
         {
             self.storage
                 .clock
-                .elapse(decision::lasts(self.placed).saturating_sub(self.now()));
+                .elapse(self.hard_end.saturating_sub(self.now()));
         }
         self.guests(&mut timeout).map_err(|why| why.to_string())?;
         self.ready(&mut timeout, ready);

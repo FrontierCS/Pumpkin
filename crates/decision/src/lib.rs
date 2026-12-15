@@ -385,6 +385,8 @@ pub struct Outcome<R = CallResult> {
 
 struct Deadlines {
     work: Duration,
+    teardown: Duration,
+    final_start: Duration,
     hard_end: Duration,
 }
 
@@ -413,12 +415,17 @@ fn deadlines(placed: &Placed) -> Deadlines {
         .unwrap_or_default();
     let final_call = workflow.final_call();
     let work = startup.saturating_add(workflow.work_deadline());
-    let hard_end = work
-        .saturating_add(grace)
-        .saturating_add(startup)
-        .saturating_add(final_call.timeout)
-        .saturating_add(placed.startup(final_call.target.role()));
-    Deadlines { work, hard_end }
+    // Saturation can discard part of a later budget. Subtracting it from
+    // the hard end would then shorten an earlier phase.
+    let teardown = work.saturating_add(grace).saturating_add(startup);
+    let final_start = teardown.saturating_add(placed.startup(final_call.target.role()));
+    let hard_end = final_start.saturating_add(final_call.timeout);
+    Deadlines {
+        work,
+        teardown,
+        final_start,
+        hard_end,
+    }
 }
 
 /// A run's decision core.
@@ -435,7 +442,8 @@ pub struct Core<'w> {
     workflow: &'w Workflow,
     /// The latest time an event was observed, since the run started.
     now: Duration,
-    /// The run's hard end, since it started.
+    teardown: Duration,
+    final_start: Duration,
     hard_end: Duration,
     phase: Phase,
     agents: BTreeMap<AgentId, AgentWork>,
@@ -468,6 +476,8 @@ impl<'w> Core<'w> {
         let core = Self {
             workflow,
             now: Duration::ZERO,
+            teardown: deadlines.teardown,
+            final_start: deadlines.final_start,
             hard_end: deadlines.hard_end,
             phase: Phase::Work {
                 deadline: deadlines.work,
@@ -586,6 +596,21 @@ impl<'w> Core<'w> {
                 actions.push(Action::StopCall { job });
             }
         }
+    }
+
+    /// Latest end of work sandbox collection, measured from the start of the run.
+    pub fn teardown_due(&self) -> Duration {
+        self.teardown
+    }
+
+    /// Latest start of the final body, measured from the start of the run.
+    pub fn final_start_due(&self) -> Duration {
+        self.final_start
+    }
+
+    /// When to abandon the run, measured from its start.
+    pub fn hard_end(&self) -> Duration {
+        self.hard_end
     }
 
     /// When to send a tick if no earlier event arrives.

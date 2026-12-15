@@ -205,7 +205,7 @@ impl<D: Destination> Owner<'_, D> {
         }
         while !sockets.is_empty() {
             // The final judge's leases may still be active past the work teardown.
-            let mut until = self.hard_end;
+            let mut until = self.core.hard_end();
             for &id in &sockets {
                 if matches!(self.slots[&id].stage, Stage::Idle(_)) {
                     self.retire(io, id, None)?;
@@ -216,7 +216,7 @@ impl<D: Destination> Owner<'_, D> {
                 }
                 let due = slot
                     .by
-                    .min(self.hard_end)
+                    .min(self.core.hard_end())
                     .min(start.saturating_add(self.placed.startup(slot.which.role())));
                 if io.now() >= due {
                     self.delete(io, id)?;
@@ -327,7 +327,10 @@ impl<'w, D: Destination> Owner<'w, D> {
             return Ok(());
         };
         io.cancel_load(call.job);
-        slot.by = io.now().saturating_add(call.timeout).min(self.teardown);
+        slot.by = io
+            .now()
+            .saturating_add(call.timeout)
+            .min(self.core.teardown_due());
         slot.stage = Stage::Releasing(Box::new(Release {
             job: call.job,
             end,
@@ -357,7 +360,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 slot.interest(io, id)
             }
             Ok(Next::Done) => {
-                slot.by = self.hard_end;
+                slot.by = self.core.hard_end();
                 let owner = slot.owner.take();
                 slot.collector = Collector::new(
                     self.destinations.clone(),

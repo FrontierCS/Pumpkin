@@ -112,7 +112,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         let mut held_starts = Vec::new();
         loop {
             let now = io.now();
-            if now < self.hard_end {
+            if now < self.core.hard_end() {
                 self.advance_models(io, now, &mut due)?;
             } else {
                 self.abandon_models(io, None, route::Cut::Deadline)?;
@@ -143,7 +143,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             // A final return observed before the hard end still precedes its tick,
             // even if recording the decision takes us past that deadline.
             let now = io.now();
-            if now < self.hard_end {
+            if now < self.core.hard_end() {
                 self.expire(io, now)?;
                 self.resume_targets(io)?;
                 self.advance_transfers(io)?;
@@ -373,7 +373,7 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 
     fn wait_time(&self, now: Duration, appending: bool, pending: bool) -> Duration {
-        if appending && now >= self.hard_end {
+        if appending && now >= self.core.hard_end() {
             return crate::LOOK;
         }
         if !self.compute.is_empty()
@@ -389,7 +389,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             return crate::LOOK;
         }
         let until = if appending {
-            self.hard_end
+            self.core.hard_end()
         } else {
             self.tick_due
         };
@@ -448,7 +448,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                     return self.publish(io, log, outcome);
                 }
                 Action::Abandon => return Err("the run reached its hard end".into()),
-                _ if io.now() >= self.hard_end => {}
+                _ if io.now() >= self.core.hard_end() => {}
                 Action::StartAgents => self.start_work(io)?,
                 Action::Reply { op, reply } => self.reply_op(io, op, answer.take(), reply)?,
                 Action::StartCall {
@@ -562,15 +562,16 @@ impl<'w, D: Destination> Owner<'w, D> {
 
     fn start_work(&mut self, io: &mut dyn Io) -> Result<(), String> {
         let workflow = self.workflow();
+        let expires = self.core.teardown_due();
         self.waiting = workflow.agents().len() + workflow.work_targets().count();
         for agent in workflow.agents() {
             let by = self.placed.startup(agent.id.role());
-            let id = self.create(io, Which::Agent(agent.id), by, self.teardown, None)?;
+            let id = self.create(io, Which::Agent(agent.id), by, expires, None)?;
             self.bind(Caller::Agent(agent.id), id, None);
         }
         for target in workflow.work_targets() {
             let by = self.placed.startup(target.role());
-            let id = self.create(io, Which::Shared(target), by, self.teardown, None)?;
+            let id = self.create(io, Which::Shared(target), by, expires, None)?;
             super::register(&mut self.shared, target, id);
         }
         Ok(())
@@ -689,9 +690,9 @@ impl<'w, D: Destination> Owner<'w, D> {
             return self.shared_call(io, target, call);
         }
         let (end, expires) = if call.owner.is_none() {
-            (self.hard_end.saturating_sub(call.timeout), self.hard_end)
+            (self.core.final_start_due(), self.core.hard_end())
         } else {
-            (self.core.phase_due(), self.teardown)
+            (self.core.phase_due(), self.core.teardown_due())
         };
         let by = io
             .now()
@@ -711,7 +712,7 @@ impl<'w, D: Destination> Owner<'w, D> {
         held_starts: &mut Vec<u64>,
     ) -> Result<(), String> {
         let observed = io.now();
-        if observed < self.hard_end {
+        if observed < self.core.hard_end() {
             self.expire(io, observed)?;
         } else if matches!(
             event,
@@ -728,7 +729,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 if matches!(slot.stage, Stage::Cancelled) {
                     return Ok(());
                 }
-                let which = slot.cancel_start(self.hard_end)?;
+                let which = slot.cancel_start(self.core.hard_end())?;
                 self.fail_setup(io, which, reason)?;
             }
             Ready::AdmissionFailed(id, reason) => {

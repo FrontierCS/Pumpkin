@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use carrier::attested::Listener;
 use carrier::tunnel::Dialer;
-use decision::{Outcome, lasts};
+use decision::Outcome;
 use placement::{ByProvider, Placed};
 use provider::{Provider, Reservation, RunTag, UnixTime};
 use route::Serving;
@@ -199,7 +199,7 @@ impl<'r, H: Host> Run<'r, H> {
         record::sync_dir(host, &self.dir)?;
         runtime
             .log
-            .start(self.placed.workflow(), unix, lasts(&self.placed), &actions)?;
+            .start(self.placed.workflow(), unix, core.hard_end(), &actions)?;
         let outcome = execution::run(
             &mut runtime,
             &mut sandboxes,

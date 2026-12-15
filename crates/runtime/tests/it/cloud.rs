@@ -42,6 +42,7 @@ enum Attempt {
 enum Scenario {
     Hidden,
     Visible,
+    Saturated,
     Relisted,
     FailWithdrawal,
     FailFinal,
@@ -54,7 +55,7 @@ impl Scenario {
     }
 
     fn visible(self) -> bool {
-        self.assigns_judge() || matches!(self, Self::Visible | Self::Relisted)
+        self.assigns_judge() || matches!(self, Self::Visible | Self::Saturated | Self::Relisted)
     }
 }
 
@@ -149,6 +150,7 @@ impl<D, C> Service<D, C> for Cloud {
     ) -> Result<Pending<'_, Result<C, String>>, String> {
         let role = &create.role.name;
         let (attempt, slot) = if role == &Name::from_static("final_judge") {
+            assert!(time.by >= Duration::from_secs(30));
             assert!(!self.judge.replace(true));
             assert_eq!(*self.deleted.borrow(), expected());
             if !self.scenario.assigns_judge() {
@@ -156,6 +158,11 @@ impl<D, C> Service<D, C> for Cloud {
             }
             (Attempt::Assigned, "jobs/0".into())
         } else {
+            // After startup, allow the work deadline, finalize grace and collection.
+            assert_eq!(
+                create.hard_end.since(create.by),
+                Duration::from_secs(18_000 + 60 + 30)
+            );
             (self.attempts[role], format!("agents/{role}"))
         };
         let mut command = Command {
@@ -373,6 +380,9 @@ impl Cloud {
 
 fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
     let mut ir = unrouted();
+    if scenario == Scenario::Saturated {
+        ir["final"]["timeout_seconds"] = json!(u64::MAX);
+    }
     let roles = ir["roles"].as_array_mut().unwrap();
     let mut agent = roles.remove(0);
     let mut attempts = BTreeMap::new();
@@ -486,7 +496,7 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             );
             cloud.check_failed_final();
         }
-        Scenario::Visible => assert_eq!(
+        Scenario::Visible | Scenario::Saturated => assert_eq!(
             result.unwrap().result,
             Err(decision::Failure::Error("stop at judge startup".into()))
         ),
@@ -583,6 +593,11 @@ fn an_empty_listing_cannot_clear_an_uncertain_private_launch() {
 #[test]
 fn a_resolved_listening_launch_permits_one_judge_after_deletion() {
     exercise(Scenario::Visible);
+}
+
+#[test]
+fn a_saturated_final_timeout_preserves_work_and_judge_startup() {
+    exercise(Scenario::Saturated);
 }
 
 #[test]

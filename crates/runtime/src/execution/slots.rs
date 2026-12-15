@@ -289,12 +289,12 @@ impl<D: Destination> Owner<'_, D> {
         match slot.which {
             Which::Agent(_) => {
                 slot.stage = Stage::Prepared;
-                slot.by = self.teardown;
+                slot.by = self.core.teardown_due();
                 self.release(io)
             }
             Which::Shared(target) => {
                 slot.stage = Stage::Idle(crate::body::Stdin::Unused);
-                slot.by = self.hard_end;
+                slot.by = self.core.hard_end();
                 self.entries.push(Entry::SharedStarted {
                     target,
                     at: io.now(),
@@ -311,7 +311,7 @@ impl<D: Destination> Owner<'_, D> {
             }
             Which::Lease(lease, ..) => {
                 slot.stage = Stage::Lease(leases::Runner::Idle);
-                slot.by = self.hard_end;
+                slot.by = self.core.hard_end();
                 if !self
                     .leases
                     .get_mut(&lease)
@@ -393,7 +393,7 @@ impl<D: Destination> Owner<'_, D> {
             (Stage::Preparing(_), Reply::Done) => self.prepare(io, id),
             (Stage::Launching { retiring, .. }, Reply::Done) => {
                 let retiring = *retiring;
-                slot.by = self.hard_end;
+                slot.by = self.core.hard_end();
                 slot.stage = Stage::Agent;
                 if retiring {
                     return self.retire(io, id, None);
@@ -549,7 +549,7 @@ impl<D: Destination> Owner<'_, D> {
                 return self.delete(io, id);
             }
             *retiring = true;
-            slot.by = slot.by.min(self.teardown);
+            slot.by = slot.by.min(self.core.teardown_due());
             return Ok(());
         }
         if matches!(
@@ -561,7 +561,7 @@ impl<D: Destination> Owner<'_, D> {
         if matches!(slot.stage, Stage::Creating) {
             io.close(id)
                 .context("cancelling pending sandbox admission")?;
-            let which = slot.cancel_start(self.hard_end)?;
+            let which = slot.cancel_start(self.core.hard_end())?;
             if matches!(which, Which::Call(..)) {
                 self.failure(io, which, "the call stopped during startup".into())?;
             }
@@ -576,8 +576,8 @@ impl<D: Destination> Owner<'_, D> {
         }
         slot.by = match slot.which {
             Which::Lease(lease, ..) => self.leases[&lease].collect,
-            Which::Call(..) if slot.owner.is_none() => self.hard_end,
-            _ => self.teardown,
+            Which::Call(..) if slot.owner.is_none() => self.core.hard_end(),
+            _ => self.core.teardown_due(),
         };
         let connected = matches!(
             slot.stage,
@@ -643,7 +643,7 @@ impl<D: Destination> Owner<'_, D> {
             )?;
             self.events.push_back((io.now(), Incoming::Decision(event)));
         }
-        slot.by = self.hard_end;
+        slot.by = self.core.hard_end();
         if matches!(slot.which, Which::Call(..))
             && slot.owner.is_none()
             && !self.verdict.published()
@@ -802,7 +802,7 @@ impl<D: Destination> Owner<'_, D> {
                 (_, Stage::Creating) => {
                     io.close(id).context("cancelling sandbox startup")?;
                     let slot = self.slots.get_mut(&id).ok_or("unknown starting sandbox")?;
-                    let which = slot.cancel_start(self.hard_end)?;
+                    let which = slot.cancel_start(self.core.hard_end())?;
                     let reason = "the sandbox exceeded its startup deadline";
                     self.fail_setup(io, which, reason.into())?;
                 }
