@@ -31,6 +31,8 @@ use crate::{Entry, Stopped};
 pub(crate) mod cleanup;
 mod collect;
 mod commands;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(crate) use commands::fill;
 mod journal;
 mod leases;
 #[cfg(all(target_os = "linux", feature = "live"))]

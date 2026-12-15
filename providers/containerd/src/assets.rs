@@ -10,7 +10,7 @@ use http_client::http::uri::Scheme;
 use http_client::http::{Request, StatusCode, Uri, header};
 use http_client::live::{Body, send};
 use http_client::redirect;
-use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
+use provider::{AssetDigest, AssetRef, Assets, Publication, PublishError, PublishedAsset};
 use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
@@ -137,13 +137,12 @@ impl Assets for AssetCache {
         })
     }
 
-    fn publish_asset(
-        &self,
-        _run: &RunTag,
+    fn publish_asset<'a>(
+        &'a self,
         digest: &AssetDigest,
-        files: &AssetFiles,
+        files: &'a AssetFiles,
         interrupted: &dyn Fn() -> bool,
-    ) -> Result<PublishedAsset, PublishError> {
+    ) -> Result<Publication<'a>, PublishError> {
         let entry = self.dir.join(digest.hex());
         let Some(reference) = entry.to_str().map(|entry| AssetRef::from(entry.to_owned())) else {
             return Err(format!(
@@ -162,10 +161,10 @@ impl Assets for AssetCache {
         let lock = provider::lock_asset(&lock, interrupted)?;
         // Re-check under the lock in case a concurrent publish finished first.
         if fs::exists(&entry).context(entry.display())? {
-            return Ok(PublishedAsset {
+            return Ok(Publication::Ready(PublishedAsset {
                 reference,
                 fetched: false,
-            });
+            }));
         }
         let staging = Staging {
             dir: self.dir.join(format!(".{}.part", digest.hex())),
@@ -195,10 +194,10 @@ impl Assets for AssetCache {
             entry.display()
         ))?;
         sync(&self.dir)?;
-        Ok(PublishedAsset {
+        Ok(Publication::Ready(PublishedAsset {
             reference,
             fetched: true,
-        })
+        }))
     }
 }
 

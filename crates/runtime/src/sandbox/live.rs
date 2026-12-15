@@ -95,7 +95,7 @@ fn unheld(placed: &Placed, holding: &Holding<'_>) -> Vec<ParseError> {
     unheld
 }
 
-/// What a run puts on each provider before any sandbox starts, and the directory of its sockets.
+/// What a run puts on each provider before any role starts, and the directory of its sockets.
 pub(crate) struct Published<'p> {
     providers: ByProvider<Hosting<'p>>,
     images: ByRole<ImageRef>,
@@ -125,7 +125,10 @@ struct Hosting<'p> {
 impl<'p> Published<'p> {
     /// Stops as interrupted before each publish once a signal has come, as one may take minutes.
     pub(crate) fn create(
-        run: &RunTag,
+        fill: impl FnMut(
+            crate::record::claim::Launch,
+            &dyn provider::Fill,
+        ) -> Result<provider::AssetRef, Stopped>,
         providers: &ByProvider<&'p dyn Provider>,
         placed: &'p Placed,
         capable: &Capable<'p>,
@@ -151,9 +154,9 @@ impl<'p> Published<'p> {
         // Before the images, so that a file that isn't as the workflow pins it fails the run
         // before any image is published.
         let (assets, published_assets) = assets::publish(
-            run,
             placed,
             |role| capable.holding.get(&role).copied(),
+            fill,
             || Machine.now(),
             interruption::signal,
         )?;
@@ -186,8 +189,9 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         record: &'p Path,
         host: &'p H,
         dialer: &'p Dialer,
-    ) -> Result<Self, String> {
-        Ok(Self {
+        journal: Journal<Disk<'p, H>>,
+    ) -> Self {
+        Self {
             run,
             placed,
             published,
@@ -196,8 +200,8 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             host,
             logged: Vec::new(),
             inventory: Inventory::default(),
-            journal: Disk::open(host, record, ownership::Writer::new(run.as_str()))?,
-        })
+            journal,
+        }
     }
 
     fn hosting(&self, role: RoleId) -> &Hosting<'p> {

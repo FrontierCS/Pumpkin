@@ -103,9 +103,22 @@ pub(crate) enum Request<'a> {
         run: &'a str,
         name: &'a str,
     },
-    /// Fills an image with an asset's files, and answers its id.
     #[cfg(all(target_os = "linux", feature = "live"))]
-    Fill(&'a crate::assets::Fill<'a>),
+    StartFill {
+        run: &'a str,
+        name: &'a str,
+        #[serde(flatten)]
+        sandbox: &'a crate::assets::Sandbox,
+    },
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    Fill {
+        id: &'a str,
+        run: &'a str,
+        name: &'a str,
+        #[serde(flatten)]
+        download: &'a crate::assets::Download,
+        files: &'a [crate::assets::Fetched<'a>],
+    },
     /// Whether Modal holds the image whose id is `image`: false once it is deleted.
     #[cfg(all(target_os = "linux", feature = "live"))]
     Held {
@@ -261,12 +274,13 @@ impl Helper {
         request: &Request<'_>,
         by: Deadline,
         expected: &str,
+        interrupted: &dyn Fn() -> bool,
     ) -> Result<T, String> {
         let input = request.encode();
         let command = self.command(input, by.remaining().unwrap_or_default());
         answer(
             request.name(),
-            command::execute(&command, Duration::ZERO),
+            command::execute_interruptible(&command, Duration::ZERO, interrupted),
             expected,
         )
     }
@@ -286,20 +300,20 @@ impl Helper {
         )
     }
 
-    pub(super) fn launch(
-        &self,
-        requests: create::Requests<'_>,
+    pub(super) fn start<'a, S: Setup + 'a>(
+        &'a self,
+        request: &Request<'_>,
         began: Duration,
+        create_by: Duration,
         by: Duration,
-        relayed: bool,
-    ) -> Pending<'_, Result<Listened, String>> {
-        let input = Request::Create(&requests.create).encode();
+        setup: S,
+    ) -> Pending<'a, Result<S::Ready, String>> {
         Box::new(Launch {
             helper: self,
             began,
             by,
-            relayed,
-            phase: Phase::Create(input, requests.setup),
+            setup,
+            phase: Phase::Create(self.command(request.encode(), create_by), request.name()),
         })
     }
 
@@ -334,43 +348,76 @@ impl Helper {
     }
 }
 
-struct Launch<'a> {
+pub(super) trait Setup {
+    type Ready;
+    fn request<'a>(&'a self, id: &'a str) -> Request<'a>;
+    fn finish(&self, created: Created, output: Output) -> Result<Self::Ready, String>;
+}
+
+pub(super) struct Role {
+    pub setup: create::Setup,
+    pub began: Duration,
+    pub relayed: bool,
+}
+
+impl Setup for Role {
+    type Ready = Listened;
+
+    fn request<'a>(&'a self, id: &'a str) -> Request<'a> {
+        Request::Setup {
+            id,
+            setup: &self.setup,
+        }
+    }
+
+    fn finish(&self, created: Created, output: Output) -> Result<Listened, String> {
+        let ready: create::Ready = answer("setup", output, EXPECTED).map_err(|why| {
+            format!(
+                "setting up Modal sandbox {} failed: {why}",
+                created.id.as_str()
+            )
+        })?;
+        ready.listened(created, self.began, self.relayed)
+    }
+}
+
+struct Launch<'a, S> {
     helper: &'a Helper,
     began: Duration,
     by: Duration,
-    relayed: bool,
+    setup: S,
     phase: Phase,
 }
 
 enum Phase {
-    Create(Vec<u8>, create::Setup),
-    Creating(create::Setup),
+    Create(Command, &'static str),
+    Creating(&'static str),
     Unsent(String),
-    Claimed(create::Made, create::Setup),
+    Claimed(create::Made),
     SettingUp(Created),
     Finished,
 }
 
-impl Job<Result<Listened, String>> for Launch<'_> {
-    fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<Listened, String>> {
+impl<S: Setup> Job<Result<S::Ready, String>> for Launch<'_, S> {
+    fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<S::Ready, String>> {
         self.advance(output)
             .unwrap_or_else(|why| Step::Done(Err(why)))
     }
 }
 
-impl Launch<'_> {
+impl<S: Setup> Launch<'_, S> {
     fn advance(
         &mut self,
         output: Option<Output>,
-    ) -> Result<Step<Result<Listened, String>>, String> {
+    ) -> Result<Step<Result<S::Ready, String>>, String> {
         let phase = std::mem::replace(&mut self.phase, Phase::Finished);
         let next = match (phase, output) {
-            (Phase::Create(input, setup), None) => {
-                self.phase = Phase::Creating(setup);
-                Step::Run(self.helper.command(input, self.by))
+            (Phase::Create(command, call), None) => {
+                self.phase = Phase::Creating(call);
+                Step::Run(command)
             }
-            (Phase::Creating(setup), Some(output)) => {
-                let made: create::Made = match reply("create", output, EXPECTED) {
+            (Phase::Creating(call), Some(output)) => {
+                let made: create::Made = match reply(call, output, EXPECTED) {
                     Answer::Unsent(why) => {
                         self.phase = Phase::Unsent(why);
                         return Ok(Step::Unsent);
@@ -384,28 +431,18 @@ impl Launch<'_> {
                     Answer::Ok(made) => made,
                 };
                 let id = made.id.0.clone();
-                self.phase = Phase::Claimed(made, setup);
+                self.phase = Phase::Claimed(made);
                 Step::Claim(id)
             }
             (Phase::Unsent(why), None) => return Err(why),
-            (Phase::Claimed(made, setup), None) => {
+            (Phase::Claimed(made), None) => {
                 let created = made.created(self.began)?;
-                let input = Request::Setup {
-                    id: created.id.as_str(),
-                    setup: &setup,
-                }
-                .encode();
+                let input = self.setup.request(created.id.as_str()).encode();
                 self.phase = Phase::SettingUp(created);
                 Step::Setup(self.helper.command(input, self.by))
             }
             (Phase::SettingUp(created), Some(output)) => {
-                let ready: create::Ready = answer("setup", output, EXPECTED).map_err(|why| {
-                    format!(
-                        "setting up Modal sandbox {} failed: {why}",
-                        created.id.as_str()
-                    )
-                })?;
-                Step::Done(ready.listened(created, self.began, self.relayed))
+                Step::Done(self.setup.finish(created, output))
             }
             _ => unreachable!("only dispatched commands take one reply"),
         };
@@ -424,7 +461,9 @@ impl Request<'_> {
             Self::Setup { .. } => "setup",
             Self::Locate { .. } => "locate",
             #[cfg(all(target_os = "linux", feature = "live"))]
-            Self::Fill(_) => "fill",
+            Self::StartFill { .. } => "start_fill",
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Fill { .. } => "fill",
             #[cfg(all(target_os = "linux", feature = "live"))]
             Self::Held { .. } => "held",
             Self::List { .. } => "list",
@@ -444,7 +483,11 @@ impl Request<'_> {
 
 pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
 
-fn answer<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Result<T, String> {
+pub(super) fn answer<T: DeserializeOwned>(
+    call: &str,
+    output: Output,
+    expected: &str,
+) -> Result<T, String> {
     match reply(call, output, expected) {
         Answer::Ok(value) => Ok(value),
         Answer::Error(why) | Answer::Unsent(why) => Err(why),

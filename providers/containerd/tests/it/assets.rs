@@ -13,7 +13,7 @@ use std::{fs, thread};
 
 use containerd_provider::AssetCache;
 use expect_test::{Expect, expect};
-use provider::{AssetDigest, Assets as _, PublishError, PublishedAsset, RunTag};
+use provider::{AssetDigest, Assets as _, Publication, PublishError, PublishedAsset};
 use schema::ir::{AssetFiles, AssetPath, Sha256Digest};
 use serde_json::json;
 use test_support::asset::{B, CONFIG, SHARD};
@@ -64,8 +64,10 @@ fn publish(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PublishedAsset, PublishError> {
     let cache = AssetCache::trusting(dir, edge::root()).unwrap();
-    let run = RunTag::try_from("run-1".to_owned()).unwrap();
-    cache.publish_asset(&run, &digest(), files, cancelled)
+    let Publication::Ready(published) = cache.publish_asset(&digest(), files, cancelled)? else {
+        panic!("local cache must not launch a sandbox")
+    };
+    Ok(published)
 }
 
 fn published(dir: &Path, files: &AssetFiles) -> String {

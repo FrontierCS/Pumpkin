@@ -37,12 +37,25 @@ impl From<process::Failure> for Failure {
 }
 
 pub fn execute(command: &Command, now: Duration) -> Output {
+    execute_interruptible(command, now, &|| false)
+}
+
+pub fn execute_interruptible(
+    command: &Command,
+    now: Duration,
+    interrupted: &dyn Fn() -> bool,
+) -> Output {
     let mut process = command.process();
     let mut how = Run::new(Bound::Within(command.by.saturating_sub(now)), Echo::Silent);
     if let Some(input) = &command.input {
         how = how.input(input);
     }
-    Ok(process::run(&mut process, how)?.stdout)
+    process::run_interruptible(&mut process, how, interrupted)?
+        .map(|output| output.stdout)
+        .ok_or_else(|| Failure {
+            message: "the command was cancelled".into(),
+            cause: Cause::Unwatched,
+        })
 }
 
 /// Drive the provider's ordinary operations for standalone cleanup.
@@ -75,7 +88,8 @@ impl<T: Operations> Sweep for Reaper<T> {
     }
 }
 
-fn finish<T>(mut job: Pending<'_, T>) -> T {
+/// Finish a non-launching cleanup job on a driver without a running event loop.
+pub fn finish<T>(mut job: Pending<'_, T>) -> T {
     let began = Instant::now();
     let mut response = None;
     loop {

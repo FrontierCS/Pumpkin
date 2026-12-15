@@ -12,7 +12,7 @@ pub use jobs::{Lookup, call, locate, ready};
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod linux;
 #[cfg(all(target_os = "linux", feature = "live"))]
-pub use linux::{execute, reaper};
+pub use linux::{execute, execute_interruptible, finish, reaper};
 
 pub struct Command {
     pub program: &'static str,

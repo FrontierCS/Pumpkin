@@ -47,9 +47,19 @@ enum Scenario {
     FailWithdrawal,
     FailFinal,
     InterruptConsole,
+    FailFill,
+    LostFill,
+    FailFillDeletion,
 }
 
 impl Scenario {
+    fn fills(self) -> bool {
+        matches!(
+            self,
+            Self::FailFill | Self::LostFill | Self::FailFillDeletion
+        )
+    }
+
     fn assigns_judge(self) -> bool {
         matches!(self, Self::FailFinal | Self::InterruptConsole)
     }
@@ -125,6 +135,10 @@ impl Provider for Cloud {
         Ok("/bin/sandboxd".to_owned().into())
     }
 
+    fn assets(&self) -> Option<&dyn provider::Assets> {
+        self.scenario.fills().then_some(self)
+    }
+
     fn meeting(&self) -> Meeting<'_> {
         if self.scenario.visible() {
             Meeting::Listen {
@@ -137,7 +151,7 @@ impl Provider for Cloud {
     }
 }
 
-impl<D, C> Service<D, C> for Cloud {
+impl<D, C: 'static> Service<D, C> for Cloud {
     fn operations(&self) -> &dyn Operations {
         self
     }
@@ -165,19 +179,7 @@ impl<D, C> Service<D, C> for Cloud {
             );
             (self.attempts[role], format!("agents/{role}"))
         };
-        let mut command = Command {
-            program: "/usr/bin/grep",
-            arguments: vec![
-                "--fixed-strings".into(),
-                "--max-count=1".into(),
-                format!("\"launch\":\"{}\"", create.name).into(),
-                self.record.join(ownership::FILE).into_os_string(),
-            ],
-            retain_env: &[],
-            env: vec![],
-            input: None,
-            by: time.by,
-        };
+        let mut command = self.probe(&create.name, time.by);
         match attempt {
             Attempt::MissingProgram => command.program = "/dev/null/not-a-program",
             Attempt::Expired => command.by = Duration::ZERO,
@@ -195,11 +197,81 @@ impl<D, C> Service<D, C> for Cloud {
             slot,
             completed: &self.completed,
             attempt,
+            success: None,
         }))
     }
 }
 
-struct Launch<'a> {
+impl Cloud {
+    fn probe(&self, name: &Name, by: Duration) -> Command {
+        Command {
+            program: "/usr/bin/grep",
+            arguments: vec![
+                "--fixed-strings".into(),
+                "--max-count=1".into(),
+                format!("\"launch\":\"{name}\"").into(),
+                self.record.join(ownership::FILE).into_os_string(),
+            ],
+            retain_env: &[],
+            env: vec![],
+            input: None,
+            by,
+        }
+    }
+}
+
+impl provider::Assets for Cloud {
+    fn holds(&self, _: &schema::ir::AssetPath) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn publish_asset<'a>(
+        &'a self,
+        _: &provider::AssetDigest,
+        _: &'a schema::ir::AssetFiles,
+        _: &dyn Fn() -> bool,
+    ) -> Result<provider::Publication<'a>, PublishError> {
+        Ok(provider::Publication::Fill(Box::new(self)))
+    }
+}
+
+impl provider::Fill for &Cloud {
+    fn operations(&self) -> &dyn Operations {
+        *self
+    }
+
+    fn start(
+        &self,
+        run: &RunTag,
+        name: &Name,
+        began: Duration,
+    ) -> Pending<'_, Result<provider::AssetRef, String>> {
+        assert_eq!(run.as_str(), RUN);
+        assert_eq!(name.as_str(), "fill-0");
+        let by = began.saturating_add(Duration::from_secs(2));
+        Box::new(Launch {
+            command: Some(self.probe(name, by)),
+            record: &self.record,
+            by,
+            name: name.clone(),
+            slot: "fills/0".into(),
+            completed: &self.completed,
+            success: (self.scenario == Scenario::FailFillDeletion)
+                .then(|| "image".to_owned().into()),
+            attempt: if self.scenario == Scenario::LostFill {
+                Attempt::Lost
+            } else {
+                Attempt::Assigned
+            },
+        })
+    }
+
+    fn cache(self: Box<Self>, _: &provider::AssetRef) -> Result<(), String> {
+        panic!("must not cache a failed fill")
+    }
+}
+
+struct Launch<'a, C> {
     slot: String,
     completed: &'a RefCell<BTreeSet<Name>>,
     command: Option<Command>,
@@ -207,12 +279,20 @@ struct Launch<'a> {
     by: Duration,
     name: Name,
     attempt: Attempt,
+    success: Option<C>,
 }
 
-impl<C> Job<Result<C, String>> for Launch<'_> {
+impl<C> Job<Result<C, String>> for Launch<'_, C> {
     fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<C, String>> {
         if let Some(command) = self.command.take() {
             return Step::Run(command);
+        }
+        if output.is_some()
+            && self.completed.borrow().contains(&self.name)
+            && let Some(image) = self.success.take()
+        {
+            assert!(matches!(output, Some(Ok(_))));
+            return Step::Done(Ok(image));
         }
         if let (Attempt::Assigned, Some(Err(error))) = (&self.attempt, &output) {
             assert!(self.completed.borrow().contains(&self.name));
@@ -243,7 +323,11 @@ impl<C> Job<Result<C, String>> for Launch<'_> {
                     json!({"state":"created","provider":"cloud","id":format!("id-{}", self.name)})
                 );
                 return Step::Setup(Command {
-                    program: "/dev/null/not-a-program",
+                    program: if self.success.is_some() {
+                        "/usr/bin/true"
+                    } else {
+                        "/dev/null/not-a-program"
+                    },
                     arguments: Vec::new(),
                     retain_env: &[],
                     env: Vec::new(),
@@ -271,6 +355,13 @@ fn expected() -> BTreeSet<String> {
 
 impl Operations for Cloud {
     fn locate(&self, _: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
+        if name.as_str() == "fill-0" {
+            return command::ready(if self.scenario == Scenario::LostFill {
+                Err("still hidden".into())
+            } else {
+                Ok("id-fill-0".to_owned().into())
+            });
+        }
         assert_eq!(name, &Name::from_static("agent-2"));
         let result = self
             .scenario
@@ -319,6 +410,14 @@ impl Operations for Cloud {
     fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
         let mut failed = Vec::new();
         for id in ids {
+            if matches!(
+                self.scenario,
+                Scenario::FailFill | Scenario::FailFillDeletion
+            ) {
+                assert_eq!(id.as_str(), "id-fill-0");
+                failed.push((id.clone(), "fill deletion failed".into()));
+                continue;
+            }
             if self.scenario == Scenario::InterruptConsole && id.as_str() == "id-job-0" {
                 assert!(matches!(
                     rustix::process::waitpid(None, rustix::process::WaitOptions::NOHANG),
@@ -401,6 +500,12 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         roles.insert(index, agent.clone());
         attempts.insert(Name::from_static(role), attempt);
     }
+    if scenario.fills() {
+        let (path, bytes, digest) = test_support::asset::B;
+        roles[0]["assets"] = json!([{"path":"/data", "files":[{
+            "path":path, "url":"https://example.invalid/b", "size":bytes.len(), "sha256":format!("sha256:{digest}")
+        }]}]);
+    }
     let workflow = Workflow::parse(&serde_json::from_value(ir).unwrap()).unwrap();
     let class = Class {
         offers: Offers {
@@ -410,7 +515,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
             cpu_features: BTreeSet::new(),
             cpu_model: None,
             companions: false,
-            assets: false,
+            assets: scenario.fills(),
         },
         startup_seconds: 30.try_into().unwrap(),
         usd_per_hour: None,
@@ -475,12 +580,31 @@ fn exercise_in(runs: &Path, scenario: Scenario) {
     );
     assert_eq!(cloud.judge.get(), scenario.visible(), "{result:?}");
     check_result(&cloud, result);
+    if scenario.fills() {
+        check_fill(cloud);
+        return;
+    }
     check_records(cloud);
 }
 
 fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stopped>) {
     let scenario = cloud.scenario;
     match scenario {
+        Scenario::FailFillDeletion => {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("fill deletion failed"), "{error}");
+            assert!(!error.contains("startup failed"), "{error}");
+        }
+        Scenario::FailFill | Scenario::LostFill => {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("startup failed"), "{error}");
+            let reason = if scenario == Scenario::FailFill {
+                "fill deletion failed"
+            } else {
+                "still hidden"
+            };
+            assert!(error.contains(reason), "{error}");
+        }
         Scenario::InterruptConsole => {
             assert_eq!(
                 result.unwrap_err(),
@@ -526,6 +650,49 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             assert!(error.contains("still hidden"), "{error}");
         }
     }
+}
+
+fn check_fill(mut cloud: Cloud) {
+    let record = Record::open(&cloud.record).unwrap();
+    assert!(!record.settled_copy().unwrap());
+    assert!(!cloud.record.join("log.jsonl").exists());
+    assert_eq!(
+        *cloud.completed.borrow(),
+        BTreeSet::from([Name::from_static("fill-0")])
+    );
+    let file = fs::File::open(cloud.record.join(ownership::FILE)).unwrap();
+    let snapshot = ownership::Snapshot::read(RUN, file).unwrap();
+    assert_eq!(snapshot.slots.len(), 1);
+    let expected = if cloud.scenario == Scenario::LostFill {
+        intent(&Name::from_static("fill-0"))
+    } else {
+        json!({"state":"created","provider":"cloud","id":"id-fill-0","delete":{"state":"failed"}})
+    };
+    assert_eq!(
+        serde_json::to_value(&snapshot.slots["fills/0"]).unwrap(),
+        expected
+    );
+    cloud.scenario = Scenario::Visible;
+    let service = provider::command::reaper(cloud);
+    let on = Name::from_static("cloud");
+    let reap = || record.reap(&[(&on, &service)]).unwrap();
+    let reaped = reap();
+    assert_eq!(reaped.failed, None);
+    assert_eq!(
+        reaped.sandboxes,
+        [(on.clone(), vec![SandboxId::from("id-fill-0".to_owned())])]
+    );
+    assert!(record.settled_copy().unwrap());
+    let repeated = reap();
+    assert_eq!(repeated.failed, None);
+    assert_eq!(repeated.sandboxes, Vec::new());
+}
+
+#[test]
+fn failed_fills_survive_empty_inventory_before_the_first_role() {
+    exercise(Scenario::FailFill);
+    exercise(Scenario::LostFill);
+    exercise(Scenario::FailFillDeletion);
 }
 
 fn check_records(mut cloud: Cloud) {

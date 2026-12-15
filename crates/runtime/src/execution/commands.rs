@@ -20,10 +20,10 @@ enum Phase {
     Withdrawn,
 }
 
-pub(super) enum Next<C> {
-    Run(Command, Option<Which>),
+pub(super) enum Next<T, K> {
+    Run(Command, Option<K>),
     Checkpoint(Checkpoint<'static>),
-    Done(ResultOf<C>),
+    Done(T),
 }
 
 enum Wait {
@@ -31,8 +31,8 @@ enum Wait {
     Running,
 }
 
-enum Purpose {
-    Launch { start: Start, phase: Phase },
+enum Purpose<S = Start> {
+    Launch { start: S, phase: Phase },
     Inspect,
     Console,
     Delete,
@@ -236,19 +236,11 @@ impl<'p, C: 'p> Job<'p, C> {
         )
     }
 
-    fn setting_up(&self) -> bool {
-        matches!(
-            self.purpose,
-            Purpose::Launch {
-                phase: Phase::SettingUp,
-                ..
-            }
-        )
-    }
-
     pub(super) fn due(&self) -> Option<Duration> {
         match self.wait {
-            Wait::At(_, None) if self.cancelled && self.setting_up() => Some(Duration::ZERO),
+            Wait::At(_, None) if self.cancelled && self.purpose.setting_up() => {
+                Some(Duration::ZERO)
+            }
             Wait::At(at, _) => Some(at),
             Wait::Running => None,
         }
@@ -256,7 +248,7 @@ impl<'p, C: 'p> Job<'p, C> {
 
     pub(super) fn cancel(&mut self, stop: impl FnOnce()) {
         self.cancelled = true;
-        if self.setting_up() && matches!(self.wait, Wait::Running) {
+        if self.purpose.setting_up() && matches!(self.wait, Wait::Running) {
             stop();
         }
     }
@@ -266,54 +258,76 @@ impl<'p, C: 'p> Job<'p, C> {
         self.wait = Wait::At(now, Some(output));
     }
 
-    fn setup(&mut self, command: Command) -> Next<C> {
-        let Purpose::Launch { start, phase } = &mut self.purpose else {
-            unreachable!("only a launch needs setup")
-        };
-        assert!(matches!(phase, Phase::Claimed | Phase::SettingUp));
-        if self.cancelled || !start.recorded() {
-            return Self::stopped();
-        }
-        *phase = Phase::SettingUp;
-        self.wait = Wait::Running;
-        Next::Run(command, None)
-    }
-
-    fn stopped() -> Next<C> {
-        Next::Done(ResultOf::Created(Err(
-            "the sandbox was stopped during setup".into(),
-        )))
-    }
-
     pub(super) fn advance(
         &mut self,
         now: Duration,
         issue: impl FnOnce(Which) -> Result<(), String>,
-    ) -> Option<Next<C>> {
-        if self.cancelled && self.setting_up() && matches!(self.wait, Wait::At(_, None)) {
-            return Some(Self::stopped());
-        }
-        let Wait::At(at, output) = &mut self.wait else {
-            return None;
+    ) -> Option<Next<ResultOf<C>, Which>> {
+        let allow_setup = !self.cancelled && self.start().is_some_and(Start::recorded);
+        let next = self.purpose.advance(
+            now,
+            &mut self.wait,
+            &mut self.step,
+            |start| {
+                issue(start.which)?;
+                Ok(start.which)
+            },
+            allow_setup,
+        );
+        next.unwrap_or_else(|why| Some(Next::Done(ResultOf::Created(Err(why)))))
+    }
+}
+
+impl<S> Purpose<S> {
+    fn setting_up(&self) -> bool {
+        matches!(
+            self,
+            Self::Launch {
+                phase: Phase::SettingUp,
+                ..
+            }
+        )
+    }
+
+    fn awaiting_id(&self) -> bool {
+        matches!(
+            self,
+            Self::Launch {
+                phase: Phase::Issued,
+                ..
+            }
+        )
+    }
+
+    fn advance<T, K>(
+        &mut self,
+        now: Duration,
+        wait: &mut Wait,
+        mut step: impl FnMut(Duration, Option<Output>) -> Step<T>,
+        issue: impl FnOnce(&S) -> Result<K, String>,
+        allow_setup: bool,
+    ) -> Result<Option<Next<T, K>>, String> {
+        let Wait::At(at, output) = wait else {
+            return Ok(None);
         };
-        if *at > now {
-            return None;
+        if !allow_setup && self.setting_up() && output.is_none() {
+            return Err("the sandbox was stopped during setup".into());
         }
-        if let Purpose::Launch {
-            phase: Phase::Issued,
-            ..
-        } = self.purpose
+        if *at > now {
+            return Ok(None);
+        }
+        if self.awaiting_id()
             && let Some(Err(failure)) = output
             && matches!(failure.cause, Cause::Unstarted | Cause::Expired)
         {
-            return Some(self.withdraw());
+            return Ok(Some(self.withdraw()));
         }
         let output = output.take();
         let replied = matches!(output, Some(Ok(_)));
-        Some(match (self.step)(now, output) {
+        Ok(Some(match step(now, output) {
             Step::Sleep(at) => {
-                self.wait = Wait::At(at, None);
-                return None;
+                *wait = Wait::At(at, None);
+                return Ok(None);
             }
             Step::Claim(id) => {
                 *self.issued() = Phase::Claimed;
@@ -323,16 +337,25 @@ impl<'p, C: 'p> Job<'p, C> {
                 assert!(replied, "only a reply can prove the launch was not sent");
                 self.withdraw()
             }
-            Step::Setup(command) => self.setup(command),
+            Step::Setup(command) => {
+                let Self::Launch { phase, .. } = self else {
+                    unreachable!("only a launch needs setup")
+                };
+                assert!(matches!(phase, Phase::Claimed | Phase::SettingUp));
+                if !allow_setup {
+                    return Err("the sandbox was stopped during setup".into());
+                }
+                *phase = Phase::SettingUp;
+                *wait = Wait::Running;
+                Next::Run(command, None)
+            }
             Step::Run(command) => {
-                let launch = match &mut self.purpose {
-                    Purpose::Launch { start, phase } => match phase {
+                let launch = match self {
+                    Self::Launch { start, phase } => match phase {
                         Phase::Queued => {
-                            if let Err(why) = issue(start.which) {
-                                return Some(Next::Done(ResultOf::Created(Err(why))));
-                            }
+                            let issued = issue(start)?;
                             *phase = Phase::Issued;
-                            Some(start.which)
+                            Some(issued)
                         }
                         Phase::Claimed => None,
                         Phase::SettingUp => unreachable!("setup can only issue setup commands"),
@@ -340,17 +363,17 @@ impl<'p, C: 'p> Job<'p, C> {
                             unreachable!("a launch must claim its ID before another command")
                         }
                     },
-                    _ => None,
+                    Self::Inspect | Self::Console | Self::Delete => None,
                 };
-                self.wait = Wait::Running;
+                *wait = Wait::Running;
                 Next::Run(command, launch)
             }
             Step::Done(result) => Next::Done(result),
-        })
+        }))
     }
 
     fn issued(&mut self) -> &mut Phase {
-        let Purpose::Launch { phase, .. } = &mut self.purpose else {
+        let Self::Launch { phase, .. } = self else {
             unreachable!("only a launch has an intent")
         };
         assert!(
@@ -360,8 +383,121 @@ impl<'p, C: 'p> Job<'p, C> {
         phase
     }
 
-    fn withdraw(&mut self) -> Next<C> {
+    fn withdraw<T, K>(&mut self) -> Next<T, K> {
         *self.issued() = Phase::Withdrawn;
         Next::Checkpoint(Checkpoint::Withdrawn)
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub(crate) fn fill(
+    run: &RunTag,
+    launch: crate::record::claim::Launch,
+    fill: &dyn provider::Fill,
+    journal: &mut crate::record::claim::Journal<impl crate::record::claim::Storage>,
+) -> Result<provider::AssetRef, crate::Stopped> {
+    use stdx::time::{Clock as _, Machine};
+
+    use crate::{failed_also, interruption};
+
+    let interrupted = || interruption::signal().is_some();
+    let mut job = fill.start(run, &launch.name, Machine.now());
+    let mut purpose = Purpose::Launch {
+        start: &launch,
+        phase: Phase::Queued,
+    };
+    let mut wait = Wait::At(Duration::ZERO, None);
+    let mut claim = None;
+    let mut recorded = Ok(());
+    let result = loop {
+        let next = purpose.advance(
+            Machine.now(),
+            &mut wait,
+            |now, output| job.step(now, output),
+            |intent| {
+                interruption::check().map_err(|why| why.to_string())?;
+                journal.issue(intent)
+            },
+            recorded.is_ok() && !interrupted(),
+        );
+        match next {
+            Err(why) => break Err(why),
+            Ok(Some(Next::Done(result))) => break result,
+            Ok(Some(Next::Checkpoint(at))) => {
+                recorded = Claim::checkpoint(
+                    &mut claim,
+                    &launch.provider,
+                    &launch.slot,
+                    at,
+                    |next, previous| journal.checkpoint(&launch.slot, next, previous),
+                );
+            }
+            Ok(Some(Next::Run(command, _))) => {
+                let output = run_fill_command(&command, &purpose);
+                wait = Wait::At(Machine.now(), Some(output));
+            }
+            Ok(None) => {
+                let Wait::At(at, _) = wait else {
+                    unreachable!("a synchronous command already has its output")
+                };
+                std::thread::sleep(at.saturating_sub(Machine.now()).min(crate::LOOK));
+            }
+        }
+    };
+    let result = interruption::check().and_then(|()| result.map_err(crate::Stopped::Failed));
+    let persist = claim.is_none() || recorded.is_err();
+    let mut result = failed_also(result, recorded);
+    let id = if let Some(claim) = claim {
+        claim.id
+    } else {
+        result = result.and_then(|_| Err("the fill did not claim its sandbox".to_owned().into()));
+        if !purpose.awaiting_id() {
+            return result;
+        }
+        match provider::command::finish(fill.operations().locate(run, &launch.name)) {
+            Ok(id) => id,
+            Err(why) => return failed_also(result, Err(why)),
+        }
+    };
+    let release = release_fill(run, launch, fill.operations(), &id, persist, journal);
+    failed_also(result, release)
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+fn release_fill(
+    run: &RunTag,
+    launch: crate::record::claim::Launch,
+    operations: &dyn Operations,
+    id: &SandboxId,
+    persist: bool,
+    journal: &mut crate::record::claim::Journal<impl crate::record::claim::Storage>,
+) -> Result<(), String> {
+    use provider::command::finish;
+    use stdx::Context as _;
+
+    let crate::record::claim::Launch { slot, provider, .. } = launch;
+    if persist {
+        journal
+            .known(&slot, &provider, id, None)
+            .context(format_args!("recording fill sandbox {}", id.as_str()))?;
+    }
+    let deleted = finish(operations.delete(run, std::slice::from_ref(id)));
+    let receipt = journal.known(&slot, &provider, id, Some(deleted.is_ok()));
+    crate::failed_also(deleted.context("deleting the asset fill sandbox"), receipt)
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+fn run_fill_command(command: &Command, purpose: &Purpose<&crate::record::claim::Launch>) -> Output {
+    use stdx::time::{Clock as _, Machine};
+    let interrupted = || crate::interruption::signal().is_some();
+    if purpose.awaiting_id() && interrupted() {
+        return Err(provider::command::Failure {
+            cause: Cause::Unstarted,
+            message: "the asset fill was stopped before creation".into(),
+        });
+    }
+    // As with a role, drain dispatched launches and shutdown safeguards to completion.
+    provider::command::execute_interruptible(command, Machine.now(), &|| {
+        purpose.setting_up() && interrupted()
+    })
 }

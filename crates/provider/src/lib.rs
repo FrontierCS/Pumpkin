@@ -6,7 +6,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::path::Path;
 
-use schema::ir::{AssetFiles, AssetPath, Image};
+use schema::ir::{AssetFiles, AssetPath, Image, Name};
 use schema::sandbox::{Attestation, PrivateDial};
 pub use values::{
     AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef,
@@ -163,19 +163,35 @@ pub trait Assets {
     /// could hold it. It reserves nothing.
     fn holds(&self, path: &AssetPath) -> Result<(), String>;
 
-    /// Publishes `files`, whose digest is `digest`, so that this provider's sandboxes can hold
-    /// them. It keeps them only if the bytes at each file's URL have the file's size and SHA-256.
-    /// Otherwise it fails, naming the first file that didn't. It then keeps none of the files. A
-    /// sandbox that it makes to fetch them carries `run`'s tag, so that `run`'s
-    /// [`list`](Sweep::list) finds one left behind. While waiting for another run to publish,
-    /// it returns [`PublishError::Interrupted`] if `interrupted` becomes true.
-    fn publish_asset(
+    /// Verify each file's size and SHA-256 before publishing it. On failure
+    /// keep none and name the first file that failed. Return [`PublishError::Interrupted`]
+    /// if asked to stop while waiting for another publisher. Return
+    /// [`Publication::Fill`] if fetching the files needs a sandbox.
+    fn publish_asset<'a>(
+        &'a self,
+        digest: &AssetDigest,
+        files: &'a AssetFiles,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Publication<'a>, PublishError>;
+}
+
+pub enum Publication<'a> {
+    Ready(PublishedAsset),
+    Fill(Box<dyn Fill + 'a>),
+}
+
+/// A temporary sandbox for an asset cache miss. Follow the same launch
+/// protocol as [`command::Service::start`], fetching only in [`command::Step::Setup`].
+pub trait Fill {
+    fn operations(&self) -> &dyn command::Operations;
+    fn start(
         &self,
         run: &RunTag,
-        digest: &AssetDigest,
-        files: &AssetFiles,
-        interrupted: &dyn Fn() -> bool,
-    ) -> Result<PublishedAsset, PublishError>;
+        name: &Name,
+        began: std::time::Duration,
+    ) -> command::Pending<'_, Result<AssetRef, String>>;
+    /// Called only after the driver has confirmed and recorded the sandbox's release.
+    fn cache(self: Box<Self>, reference: &AssetRef) -> Result<(), String>;
 }
 
 /// Checks whether an attestation from a peer IP belongs to the created sandbox.

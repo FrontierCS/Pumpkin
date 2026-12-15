@@ -1,11 +1,11 @@
-//! The assets that a run's roles declare, published on their providers before any sandbox starts.
+//! The assets that a run's roles declare, published on their providers before any role starts.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::time::Duration;
 
 use placement::{Placed, Placement};
-use provider::{AssetDigest, AssetRef, Assets, HeldAsset, PublishedAsset, RunTag};
+use provider::{AssetDigest, AssetRef, Assets, HeldAsset, Publication, PublishedAsset};
 use schema::ir::{Asset, AssetFiles, Name, Sha256Digest};
 use schema::workflow::RoleId;
 use sha2::{Digest as _, Sha256};
@@ -40,9 +40,9 @@ pub(super) fn publishers<'p>(
 }
 
 pub(crate) fn publish<'p>(
-    run: &RunTag,
     placed: &Placed,
     assets: impl Fn(RoleId) -> Option<&'p dyn Assets>,
+    mut fill: impl FnMut(crate::record::claim::Launch, &dyn provider::Fill) -> Result<AssetRef, Stopped>,
     now: impl Fn() -> Duration,
     signal: impl Fn() -> Option<Signal>,
 ) -> Result<(Held, Vec<AssetPublished>), Stopped> {
@@ -60,15 +60,41 @@ pub(crate) fn publish<'p>(
                 Entry::Vacant(entry) => {
                     let digest = &entry.key().1;
                     let began = now();
-                    let PublishedAsset { reference, fetched } = interruption::publish_with(
+                    let context = format!(
+                        "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` failed",
+                        sandbox.name
+                    );
+                    let publication = interruption::publish_with(
                         &signal,
-                        |interrupted| assets.publish_asset(run, digest, files, interrupted),
-                        format_args!(
-                            "publishing role `{}`'s asset at `{path}`, {digest}, on provider `{on}` \
-                             failed",
-                            sandbox.name
-                        ),
+                        |interrupted| assets.publish_asset(digest, files, interrupted),
+                        format_args!("{context}"),
                     )?;
+                    let PublishedAsset { reference, fetched } = match publication {
+                        Publication::Ready(asset) => asset,
+                        Publication::Fill(job) => {
+                            let index = logged.len();
+                            let launch = crate::record::claim::Launch {
+                                provider: on.clone(),
+                                name: Name::try_from(format!("fill-{index}"))?,
+                                slot: format!("fills/{index}"),
+                            };
+                            let reference = fill(launch, &*job).map_err(|why| match why {
+                                Stopped::Failed(why) => {
+                                    Stopped::Failed(format!("{context}: {why}"))
+                                }
+                                interrupted @ Stopped::Interrupted(_) => interrupted,
+                            })?;
+                            interruption::publish_with(
+                                &signal,
+                                |_| Ok(job.cache(&reference)?),
+                                format_args!("{context}"),
+                            )?;
+                            PublishedAsset {
+                                reference,
+                                fetched: true,
+                            }
+                        }
+                    };
                     logged.push(AssetPublished {
                         provider: on.clone(),
                         digest: digest.clone(),

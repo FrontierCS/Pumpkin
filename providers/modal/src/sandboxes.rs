@@ -64,7 +64,18 @@ impl Service<ListenDials, Listened> for Commands {
         let request = create::request(create, &dials, gpu, self.dials_from)?;
         let relayed = !dials.companions.is_empty();
         let by = time.create_by(create);
-        Ok(self.helper.launch(request, time.machine, by, relayed))
+        let setup = crate::helper::Role {
+            setup: request.setup,
+            began: time.machine,
+            relayed,
+        };
+        Ok(self.helper.start(
+            &Request::Create(&request.create),
+            time.machine,
+            by,
+            by,
+            setup,
+        ))
     }
 }
 

@@ -260,7 +260,9 @@ impl Modal {
             IMPORT_TIMEOUT.as_secs()
         );
         let by = Deadline::after(IMPORT_TIMEOUT);
-        self.commands.helper.call(&request, by, &expected)
+        self.commands
+            .helper
+            .call(&request, by, &expected, &|| false)
     }
 }
 

@@ -3,24 +3,27 @@
 //!
 //! Each machine fills its own images, rather than sharing one by a name on Modal. Anyone with the
 //! workspace's token could point such a name at an image of other files, and no create checks the
-//! files it mounts. The machine records each image's id ([`Fills`]), and reuses it while Modal
-//! holds the image. It fills a digest once, however many runs publish it at once.
+//! files it mounts. The machine records each image's id ([`Fills`]) and fills a digest once,
+//! however many runs publish it at once.
 
 use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use provider::{AssetDigest, AssetRef, Assets, PublishError, PublishedAsset, RunTag};
-use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
+use provider::command::{Operations, Output, Pending};
+use provider::{
+    AssetDigest, AssetRef, Assets, Created, Publication, PublishError, PublishedAsset, RunTag,
+};
+use schema::ir::{AssetFile, AssetFiles, AssetPath, Name, Sha256Digest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
 
 use crate::Modal;
 use crate::create::{self, ImageId};
-use crate::helper::{ASK_TIMEOUT, EXPECTED, Request};
+use crate::helper::{self, ASK_TIMEOUT, EXPECTED, Helper, Request};
 
 /// How long Modal lets a fill's sandbox run. One `ASK_TIMEOUT` covers its steps besides the fetch
 /// and the snapshot.
@@ -84,22 +87,38 @@ struct Record<'f> {
     _lock: File,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    id: String,
+    began: SystemTime,
+}
+
 impl Record<'_> {
-    /// The id that the fill recorded, if any. A record whose text is no image id counts as none.
     fn image(&self) -> Result<Option<ImageId>, String> {
         let path = self.dir.join(&self.name);
-        match fs::read_to_string(&path) {
-            Ok(text) => Ok(ImageId::try_from(text).ok()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("reading {} failed: {error}", path.display())),
-        }
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("reading {} failed: {error}", path.display())),
+        };
+        // Bare IDs refer to snapshots created without expiry.
+        let id = if let Ok(entry) = serde_json::from_str::<Cached>(&text) {
+            if !entry.began.elapsed().is_ok_and(|age| age < REFRESH_AFTER) {
+                return Ok(None);
+            }
+            entry.id
+        } else {
+            text
+        };
+        Ok(ImageId::try_from(id).ok())
     }
 
     // If the process dies, the rename leaves the earlier id or this one whole. Nothing syncs the
     // record, so a machine's crash can leave it empty or missing, which `image` counts as none.
-    fn record(&self, image: &ImageId) -> Result<(), String> {
+    fn record(&self, entry: &Cached) -> Result<(), String> {
+        let bytes = serde_json::to_vec(entry).context("encoding the cached asset")?;
         let part = self.dir.join(format!(".{}.part", self.name));
-        fs::write(&part, image.as_str()).context(part.display())?;
+        fs::write(&part, bytes).context(part.display())?;
         let path = self.dir.join(&self.name);
         fs::rename(&part, &path).context(format_args!("recording {}", path.display()))
     }
@@ -113,44 +132,107 @@ impl Assets for Modal {
     }
 
     /// Publishes `files` as [`Assets::publish_asset`] asks, once any other publish of `digest` on
-    /// the machine has ended. A fill that fails keeps nothing.
-    fn publish_asset(
-        &self,
-        run: &RunTag,
+    /// the machine has ended. A failed fill publishes no cache entry.
+    fn publish_asset<'a>(
+        &'a self,
         digest: &AssetDigest,
-        files: &AssetFiles,
+        files: &'a AssetFiles,
         interrupted: &dyn Fn() -> bool,
-    ) -> Result<PublishedAsset, PublishError> {
+    ) -> Result<Publication<'a>, PublishError> {
         let helper = &self.commands.helper;
-        let fill = fill(run, files);
-        let record = self.fills.lock(digest, &fill.how, interrupted)?;
+        let how = filling();
+        let record = self.fills.lock(digest, &how, interrupted)?;
         if let Some(image) = record.image()? {
             let request = Request::Held {
                 image: image.as_str(),
             };
-            if helper.call::<bool>(&request, Deadline::after(ASK_TIMEOUT), EXPECTED)? {
-                return Ok(PublishedAsset {
+            if helper.call::<bool>(
+                &request,
+                Deadline::after(ASK_TIMEOUT),
+                EXPECTED,
+                interrupted,
+            )? {
+                return Ok(Publication::Ready(PublishedAsset {
                     reference: AssetRef::from(image),
                     fetched: false,
-                });
+                }));
             }
         }
+        Ok(Publication::Fill(Box::new(Fill {
+            began: SystemTime::now(),
+            helper,
+            record,
+            how,
+            files: fetched(files),
+        })))
+    }
+}
+
+impl provider::Fill for Fill<'_> {
+    fn cache(self: Box<Self>, reference: &AssetRef) -> Result<(), String> {
+        self.record.record(&Cached {
+            id: reference.as_str().to_owned(),
+            began: self.began,
+        })
+    }
+
+    fn operations(&self) -> &dyn Operations {
+        self.helper
+    }
+
+    fn start(
+        &self,
+        run: &RunTag,
+        name: &Name,
+        began: Duration,
+    ) -> Pending<'_, Result<AssetRef, String>> {
+        let request = Request::StartFill {
+            run: run.as_str(),
+            name: name.as_str(),
+            sandbox: &self.how.sandbox,
+        };
+        self.helper.start(
+            &request,
+            began,
+            began.saturating_add(ASK_TIMEOUT),
+            began.saturating_add(CALL_TIMEOUT),
+            Fetch {
+                run: run.clone(),
+                name: name.clone(),
+                fill: self,
+            },
+        )
+    }
+}
+
+struct Fetch<'a> {
+    run: RunTag,
+    name: Name,
+    fill: &'a Fill<'a>,
+}
+
+impl helper::Setup for Fetch<'_> {
+    type Ready = AssetRef;
+
+    fn request<'a>(&'a self, id: &'a str) -> Request<'a> {
+        Request::Fill {
+            run: self.run.as_str(),
+            name: self.name.as_str(),
+            id,
+            download: &self.fill.how.download,
+            files: &self.fill.files,
+        }
+    }
+
+    fn finish(&self, _: Created, output: Output) -> Result<AssetRef, String> {
         let expected = format!(
             "expected the fill to end within {} s: a server that serves slowly can't finish its \
              fetch within {} s, so run it again later",
             CALL_TIMEOUT.as_secs(),
             FETCH_TIMEOUT.as_secs()
         );
-        let request = Request::Fill(&fill);
-        let filled = helper.call(&request, Deadline::after(CALL_TIMEOUT), &expected);
-        let Filled { id } = filled.map_err(|error| {
-            format!("{error}; a fill that fails keeps nothing, so a run again fills it anew")
-        })?;
-        record.record(&id)?;
-        Ok(PublishedAsset {
-            reference: AssetRef::from(id),
-            fetched: true,
-        })
+        let Filled { id } = helper::answer("fill", output, &expected)?;
+        Ok(AssetRef::from(id))
     }
 }
 
@@ -164,10 +246,12 @@ const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
 // https://github.com/rust-lang/cargo/blob/ecb9851afd3095e988daaa35a48bc7f3cb748e04/src/cargo/util/network/http.rs#L202-L226
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-// It turns a snapshot that hangs into a failure, and nothing else sizes it. A snapshot's time grows
-// with its files, and the SDK's default of 55 s leaves large files little room:
-// https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/sandbox/_sandbox.py#L863-L870
+// Large snapshots need longer than the SDK's 55 seconds. Keep its 30-day
+// retention, reserving the last day for a run. Measure age from before
+// the fetch so a slow release cannot make the image look newer.
+// https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/sandbox/_sandbox.py#L863-L877
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
+const REFRESH_AFTER: Duration = Duration::from_hours(29 * 24);
 
 /// The CPU and memory of a fill's sandbox, with room for the fetches that `FETCH` runs at once,
 /// and their hashes. Its files go to the mounted image, so memory doesn't cap an asset's size.
@@ -250,58 +334,70 @@ for dir in sorted(dirs, key=len, reverse=True):
     os.chmod(dir, 0o555)
 "#;
 
-/// What the helper's `fill` is asked: an image of an asset's `files`, made as `how` says, by a
-/// sandbox that carries the tag of `run`.
-#[derive(Serialize)]
-pub(crate) struct Fill<'a> {
-    #[serde(flatten)]
+struct Fill<'a> {
+    began: SystemTime,
     how: Filling,
-    run: &'a str,
+    record: Record<'a>,
+    helper: &'a Helper,
     files: Vec<Fetched<'a>>,
 }
 
-/// How a fill makes an image, whatever its files. Its sandbox runs `args`, on Modal's
-/// `debian_slim` with `python`, and has Internet access, `cpu_millis` and `memory_mib`. Modal ends
-/// it after `timeout_seconds`. It mounts an empty image at `at`, then runs `fetch` with the files
-/// as JSON on its standard input. Once that exits 0, the helper snapshots `at` within
-/// `snapshot_seconds`, as an image that expires after `ttl_seconds`, or never.
+// The trailing null preserves cache keys for permanent snapshots. Only
+// `sandbox` and `download` go to the helper.
 #[derive(Serialize)]
 struct Filling {
+    #[serde(flatten)]
+    sandbox: Sandbox,
+    #[serde(flatten)]
+    download: Download,
+    ttl_seconds: (),
+}
+
+#[derive(Serialize)]
+pub(super) struct Sandbox {
     args: [&'static str; 2],
     python: &'static str,
     cpu_millis: u64,
     memory_mib: u64,
     timeout_seconds: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct Download {
     at: &'static str,
     fetch: Vec<String>,
     snapshot_seconds: u64,
-    ttl_seconds: Option<u64>,
 }
 
 /// A file of an asset, as a fill's fetch takes it: its `sha256` is the hexadecimal digits alone.
 #[derive(Serialize)]
-struct Fetched<'a> {
+pub(super) struct Fetched<'a> {
     path: &'a str,
     url: &'a str,
     size: u64,
     sha256: &'a str,
 }
 
-fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles) -> Fill<'a> {
-    let files = (files.as_slice().iter()).map(|file| {
-        let AssetFile {
-            path,
-            url,
-            size,
-            sha256,
-        } = file;
-        Fetched {
-            path: path.as_str(),
-            url: url.as_str(),
-            size: *size,
-            sha256: sha256.hex(),
-        }
-    });
+fn fetched(files: &AssetFiles) -> Vec<Fetched<'_>> {
+    (files.as_slice().iter())
+        .map(|file| {
+            let AssetFile {
+                path,
+                url,
+                size,
+                sha256,
+            } = file;
+            Fetched {
+                path: path.as_str(),
+                url: url.as_str(),
+                size: *size,
+                sha256: sha256.hex(),
+            }
+        })
+        .collect()
+}
+
+fn filling() -> Filling {
     let fetch = [
         "python3",
         "-I",
@@ -311,23 +407,20 @@ fn fill<'a>(run: &'a RunTag, files: &'a AssetFiles) -> Fill<'a> {
         &FETCH_TIMEOUT.as_secs().to_string(),
         &STALL_TIMEOUT.as_secs().to_string(),
     ];
-    let how = Filling {
-        // The sandbox waits while its fetch runs and its directory is snapshot, until it is ended.
-        args: ["sleep", "infinity"],
-        python: FILL_PYTHON,
-        cpu_millis: FILL_CPU_MILLIS,
-        memory_mib: FILL_MEMORY_MIB,
-        timeout_seconds: FILL_TIMEOUT.as_secs(),
-        at: FILL_DIR,
-        fetch: fetch.map(str::to_owned).into(),
-        snapshot_seconds: SNAPSHOT_TIMEOUT.as_secs(),
-        // So that the image lasts as long as the machine's record of it.
-        ttl_seconds: None,
-    };
-    Fill {
-        how,
-        run: run.as_str(),
-        files: files.collect(),
+    Filling {
+        sandbox: Sandbox {
+            args: ["sleep", "infinity"],
+            python: FILL_PYTHON,
+            cpu_millis: FILL_CPU_MILLIS,
+            memory_mib: FILL_MEMORY_MIB,
+            timeout_seconds: FILL_TIMEOUT.as_secs(),
+        },
+        download: Download {
+            at: FILL_DIR,
+            fetch: fetch.map(str::to_owned).into(),
+            snapshot_seconds: SNAPSHOT_TIMEOUT.as_secs(),
+        },
+        ttl_seconds: (),
     }
 }
 

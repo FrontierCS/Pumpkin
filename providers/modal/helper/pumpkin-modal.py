@@ -10,7 +10,7 @@ It reads one request on standard input and prints one answer on standard output,
 the way to it, reports. Only a create that never reached Sandbox.create can answer
 `{"unsent": "…"}`. Unexpected failures go to standard error with a nonzero exit status.
 
-Every sandbox carries its run's tag and its role's (`RUN_TAG`, `ROLE_TAG`): a run's list finds its
+Every sandbox carries its run's tag and its launch name (`RUN_TAG`, `NAME_TAG`): a run's list finds its
 sandboxes by its tag, and a call on a sandbox that a request names refuses one of another run's.
 """
 
@@ -59,7 +59,7 @@ class Refused(Exception):
 
 def main() -> None:
     request = json.load(sys.stdin)
-    if request["call"] == "create":
+    if request["call"] in ("create", "start_fill"):
         # Import reads the configuration. On failure the SDK prints a banner
         # on stdout, and diagnostics can contain configuration values.
         with (
@@ -168,44 +168,23 @@ def unchanged(sandboxd: dict) -> None:
 
 
 def fill(modal, request: dict) -> dict:
-    """Returns the ID of an image of the request's `files`, or fails with what its `fetch` printed.
-    It ends its sandbox before it returns."""
-    app = pumpkin_app(modal, create=True)
-    cpu = cores(request["cpu_millis"])
-    sandbox = modal.Sandbox.create(
-        *request["args"],
-        app=app,
-        tags={RUN_TAG: request["run"]},
-        image=modal.Image.debian_slim(python_version=request["python"]),
-        cpu=cpu,
-        memory=request["memory_mib"],
-        timeout=request["timeout_seconds"],
-    )
-    try:
-        sandbox.mount_image(request["at"], modal.Image.from_scratch())
-        fetch = sandbox.exec(*request["fetch"])
-        files = json.dumps(request["files"]).encode()
-        for start in range(0, len(files), STDIN_CHUNK):
-            fetch.stdin.write(files[start : start + STDIN_CHUNK])
-            fetch.stdin.drain()
-        fetch.stdin.write_eof()
+    sandbox = owned(modal, request["run"], request["id"], request["name"])
+    sandbox.mount_image(request["at"], modal.Image.from_scratch())
+    fetch = sandbox.exec(*request["fetch"])
+    files = json.dumps(request["files"]).encode()
+    for start in range(0, len(files), STDIN_CHUNK):
+        fetch.stdin.write(files[start : start + STDIN_CHUNK])
         fetch.stdin.drain()
-        status = fetch.wait()
-        if status != 0:
-            said = fetch.stderr.read().strip()
-            raise Refused(
-                f"the fill's sandbox {sandbox.object_id} fetched the asset's files with status "
-                f"{status}: {said}"
-            )
-        image = sandbox.snapshot_directory(
-            request["at"], timeout=request["snapshot_seconds"], ttl=request["ttl_seconds"]
+    fetch.stdin.write_eof()
+    fetch.stdin.drain()
+    status = fetch.wait()
+    if status != 0:
+        said = fetch.stderr.read().strip()
+        raise Refused(
+            f"the fill's sandbox {sandbox.object_id} fetched the asset's files with status "
+            f"{status}: {said}"
         )
-    finally:
-        try:
-            end(modal, sandbox)
-        # Modal ends it at its timeout all the same, and the fill's own failure is the one to say.
-        except modal.exception.Error:
-            pass
+    image = sandbox.snapshot_directory(request["at"], timeout=request["snapshot_seconds"])
     return {"id": image.object_id}
 
 
@@ -228,33 +207,38 @@ def create(request: dict) -> dict:
     try:
         import modal
 
-        stage = "checking sandboxd"
-        sandboxd = request["sandboxd"]
-        unchanged(sandboxd)
+        filling = request["call"] == "start_fill"
+        if not filling:
+            stage = "checking sandboxd"
+            sandboxd = request["sandboxd"]
+            unchanged(sandboxd)
         stage = "looking up the Modal App"
         with timed(phases, "lookup"):
             app = pumpkin_app(modal, create=True)
         stage = "preparing the Modal sandbox"
-        image = modal.Image.from_id(request["image"])
-        for at in sandboxd["at"]:
-            image = image.add_local_file(sandboxd["path"], at, copy=False)
         cpu, memory = cores(request["cpu_millis"]), request["memory_mib"]
         launch = modal.Sandbox.create
         args = request["args"]
-        options = dict(
-            app=app,
-            tags={RUN_TAG: request["run"], ROLE_TAG: request["role"], NAME_TAG: request["name"]},
-            image=image,
-            env=request["env"],
-            gpu=request["gpu"],
-            cpu=(cpu, cpu),
-            memory=(memory, memory),
-            runtime="gvisor",
-            outbound_cidr_allowlist=[],
-            inbound_cidr_allowlist=[request["source"]],
-            encrypted_ports=request["ports"],
-        )
-        timeout = (request["hard_end_ns"] - time.time_ns()) // 10**9
+        tags = {RUN_TAG: request["run"], NAME_TAG: request["name"]}
+        options = dict(app=app, tags=tags, cpu=(cpu, cpu), memory=(memory, memory))
+        if filling:
+            options["image"] = modal.Image.debian_slim(python_version=request["python"])
+            timeout = request["timeout_seconds"]
+        else:
+            image = modal.Image.from_id(request["image"])
+            for at in sandboxd["at"]:
+                image = image.add_local_file(sandboxd["path"], at, copy=False)
+            tags[ROLE_TAG] = request["role"]
+            options.update(
+                image=image,
+                env=request["env"],
+                gpu=request["gpu"],
+                runtime="gvisor",
+                outbound_cidr_allowlist=[],
+                inbound_cidr_allowlist=[request["source"]],
+                encrypted_ports=request["ports"],
+            )
+            timeout = (request["hard_end_ns"] - time.time_ns()) // 10**9
         if not 1 <= timeout <= 86_400:
             raise Refused(
                 f"the sandbox has {timeout} whole seconds until its hard end: "

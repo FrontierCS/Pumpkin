@@ -115,7 +115,7 @@ impl<'r, H: Host> Run<'r, H> {
     }
 
     /// Writes `outcome.json` before releasing the providers' reservations and the record lock.
-    /// Calls `started` once before starting the clock or the first sandbox, and `used` once
+    /// Calls `started` once before starting the clock or the first role, and `used` once
     /// after the run's last act to record its usage.
     ///
     /// # Errors
@@ -165,8 +165,10 @@ impl<'r, H: Host> Run<'r, H> {
         let host = self.host;
         let provided = record::provided(&self.placed, &self.providers, &self.routes, self.prices);
         record::write_json(host, &self.dir, "provider.json", &provided)?;
+        let mut journal =
+            record::claim::Disk::open(host, &self.dir, ownership::Writer::new(self.id.as_str()))?;
         let (published, published_assets) = Published::create(
-            &self.id,
+            |launch, fill| execution::fill(&self.id, launch, fill, &mut journal),
             &self.providers,
             &self.placed,
             &self.capable,
@@ -181,8 +183,15 @@ impl<'r, H: Host> Run<'r, H> {
         started()?;
         let clock = host.start();
         let unix = UnixTime::of(clock.realtime())?;
-        let mut sandboxes =
-            Sandboxes::new(published, &self.id, &self.placed, &self.dir, host, dialer)?;
+        let mut sandboxes = Sandboxes::new(
+            published,
+            &self.id,
+            &self.placed,
+            &self.dir,
+            host,
+            dialer,
+            journal,
+        );
         let log = Log::create(host, clock.clone(), &self.dir, published_assets)?;
         let mut runtime = Runtime {
             host,
