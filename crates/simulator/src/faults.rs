@@ -10,6 +10,15 @@ impl Case {
         let mut scenario = Scenario::draw(b[17]);
         let cloud = cloud::Cloud::recovery(b[31]).is_some();
         let stop_on_launch = matches!(scenario, Scenario::Clean) && b[25] >= 236 && cloud;
+        if workload.agents == 2
+            && matches!(scenario, Scenario::Clean)
+            && (216..236).contains(&b[25])
+        {
+            return (
+                scenario,
+                Some(Fault::InterruptStalled(Duration::from_millis(15))),
+            );
+        }
         if workload.agents == 2 && stop_on_launch {
             return (
                 scenario,

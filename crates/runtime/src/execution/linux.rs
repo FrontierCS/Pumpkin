@@ -127,7 +127,6 @@ pub(super) fn with<H: Host, T>(
             live: BTreeMap::new(),
         };
         let outcome = run(&mut linux);
-        linux.provision.draining = true;
         let drained = linux.drain_providers();
         let cleanup = linux.finish_run();
         failed_also(failed_also(outcome, drained), cleanup)
@@ -436,8 +435,13 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 }
 
 impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
-    fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
+    fn begin_drain(&mut self) {
         self.provision.draining = true;
+        self.provision.active.retain(|_, job| job.drain());
+        self.cloud.begin_drain();
+    }
+
+    fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
         self.tunnels.retain(&mut self.poll, keep)?;
         for id in self.live.keys() {
             if !keep.contains(id) {
@@ -447,24 +451,29 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
         Ok(())
     }
 
-    fn wait_for_cleanup(&mut self, timeout: Duration) -> io::Result<Vec<u64>> {
+    fn wait_for_cleanup(
+        &mut self,
+        timeout: Duration,
+        completions: &mut Vec<Ready>,
+    ) -> Result<Vec<u64>, String> {
         let timeout = self
             .tunnels
-            .prepare(&mut self.poll, self.clock.now(), timeout)?;
-        let mut sockets = self
-            .poll
-            .wait(timeout.min(self.clock.look().unwrap_or(LOOK)))?;
+            .prepare(&mut self.poll, self.clock.now(), timeout)
+            .context("watching sandbox tunnels")?;
+        let mut sockets =
+            self.poll_providers(timeout.min(self.clock.look().unwrap_or(LOOK)), completions)?;
         let arrivals = self
             .tunnels
-            .advance(&mut self.poll, self.clock.now(), &mut sockets)?;
+            .advance(&mut self.poll, self.clock.now(), &mut sockets)
+            .context("advancing sandbox tunnels")?;
         for arrival in arrivals {
             if let Arrival::Socket(id) = arrival {
                 sockets.push(id);
             }
         }
-        // File completions and provider operations drain separately after the sockets.
+        // File completions drain separately after the sockets.
         for token in sockets.extract_if(.., |token| *token >= Poll::EXTERNAL.start) {
-            self.poll.close(token)?;
+            self.poll.close(token).context("closing an unused watch")?;
         }
         Ok(sockets)
     }

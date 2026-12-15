@@ -116,6 +116,8 @@ pub enum SimulationFault {
     FailWithdrawalSync,
     /// Interrupt the owner on the first poll after this observation.
     InterruptAfter(Duration),
+    /// Stall gateway writes and interrupt the owner at this time.
+    InterruptStalled(Duration),
     /// Interrupt with a submitted receipt still waiting for its append.
     InterruptAppend,
     /// Interrupt when the agent receives the first model data.

@@ -31,6 +31,23 @@ pub(super) enum Admission<T> {
     Sweep,
 }
 
+// Startup failures have no remaining caller. The sweep owns late allocations,
+// but every failed deletion must still reach the caller.
+pub(super) fn drained(completions: Vec<Ready>) -> Result<(), String> {
+    let mut settled = Ok(());
+    for item in completions {
+        match item {
+            Ready::Deleted(_, result) | Ready::WorkFinished(result) => {
+                settled = crate::failed_also(settled, result);
+            }
+            Ready::StartFailed(..) | Ready::ReleaseFailedStart(..) | Ready::AdmissionFailed(..) => {
+            }
+            _ => unreachable!("only provider completions can drain"),
+        }
+    }
+    settled
+}
+
 #[derive(Clone)]
 pub(super) struct Live {
     pub which: Which,

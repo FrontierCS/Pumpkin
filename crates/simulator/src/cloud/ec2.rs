@@ -227,8 +227,9 @@ impl Peer for Aws<'_> {
         let late = matches!(call, Call::RunInstances) && self.inject(Fault::LateLaunch);
         let first_list =
             self.case.visibility == Visibility::SlowList && self.state.borrow().lookup.lists == 0;
+        let mut delay = Duration::from_millis(1);
         let output = self
-            .answer(now, &call, &args)
+            .answer(now, &call, &args, &mut delay)
             .map(|value| value.to_string().into_bytes());
         Reply {
             delay: if late {
@@ -241,7 +242,7 @@ impl Peer for Aws<'_> {
                     Duration::from_millis(350)
                 }
             } else {
-                Duration::from_millis(1)
+                delay
             },
             output,
         }
@@ -249,7 +250,13 @@ impl Peer for Aws<'_> {
 }
 
 impl Aws<'_> {
-    fn answer(&self, now: Duration, call: &Call, args: &[&str]) -> Result<Value, Failure> {
+    fn answer(
+        &self,
+        now: Duration,
+        call: &Call,
+        args: &[&str],
+        delay: &mut Duration,
+    ) -> Result<Value, Failure> {
         let arg = |name: &str| args.windows(2).find(|pair| pair[0] == name).unwrap()[1];
         assert_eq!(arg("--region"), REGION);
         match call {
@@ -272,6 +279,7 @@ impl Aws<'_> {
                     arg("--user-data"),
                     arg("--tag-specifications"),
                     arg("--client-token"),
+                    delay,
                 );
                 if self.inject(Fault::LostLaunch) {
                     return Err(lost());
@@ -351,7 +359,14 @@ impl State {
         self.scheduled += 1;
     }
 
-    fn launch(&mut self, aws: &Aws<'_>, input: &str, specifications: &str, token: &str) -> String {
+    fn launch(
+        &mut self,
+        aws: &Aws<'_>,
+        input: &str,
+        specifications: &str,
+        token: &str,
+        delay: &mut Duration,
+    ) -> String {
         let boot = ec2_boot::start_in(input).unwrap();
         assert!(boot.pulls_by_unix_seconds <= boot.hard_end_unix_seconds);
         let specs: Vec<Resource> = serde_json::from_str(specifications).unwrap();
@@ -370,6 +385,9 @@ impl State {
                 .as_str()
         };
         let role = super::role(aws.task.placed.workflow(), tag("pumpkin:role"));
+        if aws.case.visibility == Visibility::Staggered && role.name != Name::from_static("board") {
+            *delay = Duration::from_secs(1);
+        }
         assert_eq!(boot.role_image, reference(&role.image).as_str());
         assert_eq!(boot.sandboxd_image, aws.sandboxd().as_str());
         assert_eq!(

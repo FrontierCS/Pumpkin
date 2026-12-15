@@ -166,8 +166,13 @@ trait Io {
 }
 
 trait Shutdown: Io {
+    fn begin_drain(&mut self);
     fn stop_work(&mut self, keep: &std::collections::BTreeSet<u64>) -> io::Result<()>;
-    fn wait_for_cleanup(&mut self, timeout: Duration) -> io::Result<Vec<u64>>;
+    fn wait_for_cleanup(
+        &mut self,
+        timeout: Duration,
+        completions: &mut Vec<Ready>,
+    ) -> Result<Vec<u64>, String>;
 }
 
 struct Owner<'w, D: Destination> {

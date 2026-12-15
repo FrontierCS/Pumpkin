@@ -196,8 +196,11 @@ impl<'w, D: Destination> Owner<'w, D> {
         let interrupted = matches!(result, Err(Stopped::Interrupted(_)));
         let result =
             crate::failed_also(result, self.abandon_models(io, None, route::Cut::Cancelled));
+        io.begin_drain();
         if interrupted {
-            return crate::failed_also(result, self.drain_work(io));
+            let mut completions = Vec::new();
+            let result = crate::failed_also(result, self.drain_work(io, &mut completions));
+            return crate::failed_also(result, super::provision::drained(completions));
         }
         result
     }

@@ -39,6 +39,7 @@ enum Visibility {
     DelayedLaunch,
     DelayedDelete,
     SlowList,
+    Staggered,
     HiddenList,
     MissOnce,
     NextSweep,
@@ -114,7 +115,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn check_claims(&self, report: &runtime::Simulation, agents: usize) {
+    fn check_claims(&self, report: &runtime::Simulation, work: usize) {
         let dispatched = report.trace.iter().filter_map(|(_, event)| match event {
             Observation::Dispatch(name) => Some(name),
             _ => None,
@@ -122,13 +123,18 @@ impl Stats {
         assert!(dispatched.eq(self.launches.iter().map(|launch| &launch.name)));
         // The peers assign IDs in dispatch order, which can differ from slot order.
         let inventory = super::record::inventory(report);
-        for launch in &self.launches[..agents] {
-            let index = task::ROLES
-                .iter()
-                .position(|role| *role == launch.role.as_str())
-                .unwrap();
-            assert_eq!(launch.name.as_str(), format!("agent-{index}"));
-            let slot = format!("agents/{}", launch.role);
+        for launch in &self.launches[..work] {
+            let slot = if launch.role == Name::from_static("board") {
+                assert_eq!(launch.name.as_str(), "shared-2");
+                "shared/board".to_owned()
+            } else {
+                let index = task::ROLES
+                    .iter()
+                    .position(|role| *role == launch.role.as_str())
+                    .unwrap();
+                assert_eq!(launch.name.as_str(), format!("agent-{index}"));
+                format!("agents/{}", launch.role)
+            };
             let receipt = &inventory.slots[&slot];
             let (provider, id) = super::record::assigned(receipt);
             assert_eq!(provider.as_str(), "sim");
@@ -151,6 +157,14 @@ pub(super) struct Cloud {
 }
 
 impl Cloud {
+    pub(super) fn staggered() -> Self {
+        Self {
+            service: Service::Ec2,
+            fault: Fault::Clean,
+            visibility: Visibility::Staggered,
+        }
+    }
+
     pub(super) fn recovery(draw: u8) -> Option<Self> {
         let service = match draw % 3 {
             0 => return None,
@@ -355,10 +369,6 @@ impl Cloud {
             assert_eq!(stats.lookup.attempts, 0, "unexpected launch lookup");
         }
         stats.lookup.check(self);
-    }
-
-    fn check(self, report: &runtime::Simulation, stats: &Stats, interrupted: usize, case: &Case) {
-        self.check_lookup(report, stats, case);
         if self.visibility == Visibility::SlowList {
             // The judge needs its own listing even if the work listing never replied.
             // Each phase also lists once during cleanup.
@@ -369,6 +379,10 @@ impl Cloud {
             });
             assert!(inspected.eq(0..=case.workload.agents as u64));
         }
+    }
+
+    fn check(self, report: &runtime::Simulation, stats: &Stats, interrupted: usize, case: &Case) {
+        self.check_lookup(report, stats, case);
         if !case.assigned() {
             assert!(!report.trace.iter().any(|(_, event)| matches!(
                 event,
@@ -383,9 +397,12 @@ impl Cloud {
         assert!(report.live.is_empty());
         assert_eq!(stats.live, 0);
         assert_eq!(stats.launches.len() as u64, stats.deleted);
-        let draining = matches!(case.fault, Some(SimulationFault::InterruptAfter(_)));
+        let draining = matches!(
+            case.fault,
+            Some(SimulationFault::InterruptAfter(_) | SimulationFault::InterruptStalled(_))
+        );
         if draining {
-            check_interrupted_launches(report);
+            check_interrupted_launches(report, case.work_target());
         }
         let judge = !draining
             && case.fault != Some(SimulationFault::FailWithdrawalSync)
@@ -399,7 +416,7 @@ impl Cloud {
                 case.fault,
                 Some(SimulationFault::CrashAfterReply | SimulationFault::CrashAfterFailedRepair)
             );
-        let agents = match case.fault {
+        let work = match case.fault {
             Some(SimulationFault::FailSpawn | SimulationFault::FailWithdrawalSync) => {
                 assert!(
                     !super::record::inventory(report)
@@ -412,13 +429,13 @@ impl Cloud {
                 0
             }
             _ if interrupted != 0 => interrupted,
-            _ => case.workload.agents,
+            _ => case.workload.agents + usize::from(case.work_target()),
         };
         assert_eq!(
             stats.launches.len(),
-            agents + case.runners + usize::from(judge)
+            work + case.runners + usize::from(judge)
         );
-        stats.check_claims(report, agents);
+        stats.check_claims(report, work);
         assert_eq!(
             report
                 .events
@@ -519,6 +536,15 @@ impl Cloud {
     }
 }
 
+fn observed_at(report: &runtime::Simulation, event: &Observation) -> Duration {
+    report
+        .trace
+        .iter()
+        .find(|(_, item)| item == event)
+        .unwrap()
+        .0
+}
+
 fn cancelled_setup(report: &runtime::Simulation, name: &Name, until: Duration) {
     let slot = report
         .trace
@@ -528,17 +554,9 @@ fn cancelled_setup(report: &runtime::Simulation, name: &Name, until: Duration) {
             _ => None,
         })
         .unwrap();
-    let at = |event: Observation| {
-        report
-            .trace
-            .iter()
-            .find(|(_, item)| *item == event)
-            .unwrap()
-            .0
-    };
-    let cancelled = at(Observation::CancelCreate(slot));
-    let deleted = at(Observation::Deleted(slot));
-    assert!(at(Observation::Checkpoint(slot)) < cancelled);
+    let cancelled = observed_at(report, &Observation::CancelCreate(slot));
+    let deleted = observed_at(report, &Observation::Deleted(slot));
+    assert!(observed_at(report, &Observation::Checkpoint(slot)) < cancelled);
     assert!(cancelled < deleted && deleted < until);
     assert!(deleted.saturating_sub(cancelled) < Duration::from_millis(100));
     assert!(
@@ -549,8 +567,17 @@ fn cancelled_setup(report: &runtime::Simulation, name: &Name, until: Duration) {
     );
 }
 
-fn check_interrupted_launches(report: &runtime::Simulation) {
+fn check_interrupted_launches(report: &runtime::Simulation, stalled: bool) {
     assert!(matches!(report.outcome, Err(Stopped::Interrupted(_))));
+    let launches = 2 + usize::from(stalled);
+    if stalled {
+        let close = observed_at(report, &Observation::Close(2));
+        let started = observed_at(report, &Observation::CancelCreate(0));
+        assert_eq!(close, started + Duration::from_secs(10));
+        for id in [0, 1] {
+            assert!(observed_at(report, &Observation::Checkpoint(id)) < close);
+        }
+    }
     let mut events = report.trace.iter().map(|(_, event)| event);
     assert_eq!(
         events
@@ -558,7 +585,7 @@ fn check_interrupted_launches(report: &runtime::Simulation) {
             .take_while(|event| !matches!(event, Observation::Injected(_)))
             .filter(|event| matches!(event, Observation::Dispatch(_)))
             .count(),
-        2
+        launches
     );
     for id in [0, 1] {
         assert!(
@@ -571,7 +598,7 @@ fn check_interrupted_launches(report: &runtime::Simulation) {
         event,
         Observation::Console(_) | Observation::Delete(_) | Observation::Accept(_)
     )));
-    assert_eq!(report.deleted.len(), 2);
+    assert_eq!(report.deleted.len(), launches);
     let inventory = super::record::inventory(report);
     assert!(
         inventory

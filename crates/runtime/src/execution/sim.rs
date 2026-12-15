@@ -500,6 +500,28 @@ impl<'w> World<'w> {
         }
     }
 
+    fn check_interrupt(&mut self, timeout: &mut Duration) -> Result<(), Stopped> {
+        if let Some(fault @ SimulationFault::InterruptAfter(at)) = self.storage.fault.get()
+            && self.now() > at
+        {
+            self.storage.interrupt(fault);
+        }
+        if let Some(fault @ SimulationFault::InterruptStalled(at)) = self.storage.fault.get() {
+            if self.now() >= at {
+                for peer in self.peers.values_mut() {
+                    peer.stall();
+                }
+                self.storage.interrupt(fault);
+            } else {
+                *timeout = (*timeout).min(at.saturating_sub(self.now()));
+            }
+        }
+        if self.storage.interrupted.get() {
+            return Err(Stopped::Interrupted(crate::Signal::Term));
+        }
+        Ok(())
+    }
+
     fn tick(&mut self) {
         // A compute-only turn must still move the clock towards pending deadlines.
         self.schedule = self
@@ -514,8 +536,11 @@ impl<'w> World<'w> {
 }
 
 impl Shutdown for World<'_> {
+    fn begin_drain(&mut self) {
+        self.cancel_providers();
+    }
+
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
-        self.provision.draining = true;
         for (&id, peer) in &mut self.peers {
             if !keep.contains(&id) {
                 peer.close();
@@ -524,11 +549,16 @@ impl Shutdown for World<'_> {
         Ok(())
     }
 
-    fn wait_for_cleanup(&mut self, timeout: Duration) -> io::Result<Vec<u64>> {
+    fn wait_for_cleanup(
+        &mut self,
+        timeout: Duration,
+        completions: &mut Vec<Ready>,
+    ) -> Result<Vec<u64>, String> {
         let until = self.now().saturating_add(timeout);
         self.tick();
         let mut left = until.saturating_sub(self.now());
-        self.guests(&mut left)?;
+        self.guests(&mut left).map_err(|why| why.to_string())?;
+        completions.extend(self.advance(&mut left)?);
         let mut ready = Vec::new();
         self.ready(&mut left, &mut ready);
         if ready.is_empty() {
@@ -693,14 +723,7 @@ impl Io for World<'_> {
         }
         self.tick();
         let [_, start, _, _, kind, ..] = self.schedule.to_be_bytes();
-        if let Some(fault @ SimulationFault::InterruptAfter(at)) = self.storage.fault.get()
-            && self.now() > at
-        {
-            self.storage.interrupt(fault);
-        }
-        if self.storage.interrupted.get() {
-            return Err(Stopped::Interrupted(crate::Signal::Term));
-        }
+        self.check_interrupt(&mut timeout)?;
         if let Some(fault @ SimulationFault::HardEndAfter(at)) = self.storage.fault.get()
             && self.now() > at
             && self.storage.inject(fault)

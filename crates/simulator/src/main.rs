@@ -334,6 +334,7 @@ impl Case {
             0
         };
         let cloud = match (scenario, fault) {
+            (_, Some(Fault::InterruptStalled(_))) => Some(cloud::Cloud::staggered()),
             (Scenario::Clean, Some(fault))
                 if crashes(fault)
                     || matches!(
@@ -384,8 +385,12 @@ impl Case {
             && self.answers[0].length <= self.workload.limit.min(4096)
     }
 
+    fn work_target(&self) -> bool {
+        self.shared() || matches!(self.fault, Some(Fault::InterruptStalled(_)))
+    }
+
     fn judge(&self) -> Judge {
-        let shared = u64::from(self.shared());
+        let shared = u64::from(self.work_target());
         Judge {
             slot: self.workload.agents as u64 + shared,
             job: 2 * shared,
@@ -420,7 +425,7 @@ impl Case {
             (self.runners > 0).then_some("leased=true"),
             self.relayed().then_some("relayed=true"),
             self.timed().then_some("timed=true"),
-            self.shared().then_some("shared=true"),
+            self.work_target().then_some("shared=true"),
             self.asset.then_some("asset=true"),
         ];
         let args = Args::parse(options.into_iter().flatten()).unwrap();
@@ -506,6 +511,7 @@ impl Case {
                 fault,
                 Fault::InterruptAsset
                     | Fault::InterruptAfter(_)
+                    | Fault::InterruptStalled(_)
                     | Fault::CrashAfterDispatch(_)
                     | Fault::CrashAfterFailedRepair
                     | Fault::CrashAfterTornAllocation

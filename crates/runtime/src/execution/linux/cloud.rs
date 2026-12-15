@@ -39,6 +39,12 @@ impl<'s> Cloud<'s> {
         }
     }
 
+    pub(super) fn begin_drain(&mut self) {
+        self.inspection = None;
+        self.jobs
+            .retain(|&handle, job| job.drain(|| self.tools.cancel(handle)));
+    }
+
     pub(super) fn timeout(&self, now: Duration, upper: Duration) -> Duration {
         let upper = self
             .jobs
@@ -269,13 +275,25 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         }
     }
 
+    pub(super) fn poll_providers(
+        &mut self,
+        upper: Duration,
+        completions: &mut Vec<Ready>,
+    ) -> Result<Vec<u64>, String> {
+        let timeout = self
+            .cloud
+            .timeout(self.clock.now(), self.provider_wait(upper));
+        let mut events = self
+            .poll
+            .wait(timeout)
+            .context("waiting for provider commands")?;
+        self.commands(&mut events, completions)?;
+        self.providers(&mut events, completions)?;
+        Ok(events)
+    }
+
     pub(super) fn drain_providers(&mut self) -> Result<(), String> {
-        self.provision.active.retain(|_, job| job.drain());
         let mut result = self.cancel_starts();
-        self.cloud.inspection = None;
-        self.cloud
-            .jobs
-            .retain(|&handle, job| job.drain(|| self.cloud.tools.cancel(handle)));
         if self.drained() {
             return result;
         }
@@ -289,20 +307,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .rearm(&mut self.poll)
             .context("watching unfinished provider commands")?;
         while !self.drained() {
-            let timeout = self
-                .cloud
-                .timeout(self.clock.now(), self.provider_wait(crate::LOOK));
-            let mut events = self
-                .poll
-                .wait(timeout)
-                .context("waiting for provider commands")?;
             let mut ready = Vec::new();
-            self.commands(&mut events, &mut ready)?;
-            self.providers(&mut events, &mut ready)?;
-            for item in ready {
-                if let Ready::Deleted(_, deleted) | Ready::WorkFinished(deleted) = item {
-                    result = crate::failed_also(result, deleted);
-                }
+            let polled = self.poll_providers(crate::LOOK, &mut ready);
+            result = crate::failed_also(result, crate::execution::provision::drained(ready));
+            if let Err(why) = polled {
+                return crate::failed_also(result, Err(why));
             }
         }
         result

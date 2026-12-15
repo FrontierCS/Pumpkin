@@ -106,11 +106,11 @@ impl<'p> World<'p> {
             return completed;
         }
         let stopped = owner.shutdown(self, completed);
-        self.provision.draining = true;
         crate::failed_also(stopped, self.sweep())
     }
 
-    fn sweep(&mut self) -> Result<(), String> {
+    pub(super) fn cancel_providers(&mut self) {
+        self.provision.draining = true;
         self.cloud.inspection = None;
         self.provision.active.retain(|&id, job| {
             if job.start().is_some() {
@@ -124,6 +124,9 @@ impl<'p> World<'p> {
             }
             active.drain()
         });
+    }
+
+    fn sweep(&mut self) -> Result<(), String> {
         let drained = self.drain();
         self.cleanup = None;
         self.provision.active.clear();
@@ -172,18 +175,7 @@ impl<'p> World<'p> {
             if ready.is_empty() {
                 self.storage.clock.elapse(timeout);
             }
-            for item in ready {
-                match item {
-                    Ready::Deleted(_, result) | Ready::WorkFinished(result) => {
-                        settled = crate::failed_also(settled, result);
-                    }
-                    // The sweep now owns any confirmed or still pending sandbox.
-                    Ready::StartFailed(..)
-                    | Ready::ReleaseFailedStart(..)
-                    | Ready::AdmissionFailed(..) => {}
-                    _ => unreachable!("only provider completions come from advance"),
-                }
-            }
+            settled = crate::failed_also(settled, crate::execution::provision::drained(ready));
         }
         settled
     }

@@ -168,7 +168,11 @@ impl Release {
 impl<D: Destination> Owner<'_, D> {
     // A signal stops decisions. Established work targets and runners can still supply logs
     // within one startup interval, as in the work phase's teardown budget.
-    pub(super) fn drain_work(&mut self, io: &mut dyn super::Shutdown) -> Result<(), String> {
+    pub(super) fn drain_work(
+        &mut self,
+        io: &mut dyn super::Shutdown,
+        completions: &mut Vec<super::Ready>,
+    ) -> Result<(), String> {
         use std::collections::BTreeSet;
 
         use stdx::Context as _;
@@ -226,7 +230,7 @@ impl<D: Destination> Owner<'_, D> {
                 continue;
             }
             for id in io
-                .wait_for_cleanup(wait)
+                .wait_for_cleanup(wait, completions)
                 .context("waiting for work target output")?
             {
                 if io.now() >= until {

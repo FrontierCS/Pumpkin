@@ -47,6 +47,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             let id = token - TOKENS.start;
             if self.provision.active.contains_key(&id) {
                 runnable.insert(id);
+            } else {
+                self.poll
+                    .close(token)
+                    .context("closing a cancelled provider watch")?;
             }
         }
         runnable.extend(

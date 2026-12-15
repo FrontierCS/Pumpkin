@@ -153,6 +153,10 @@ impl Sandbox {
         self.guest.files.contents()
     }
 
+    pub(super) fn stall(&mut self) {
+        self.guest.gateway.pause(Duration::MAX);
+    }
+
     pub(super) fn close(&mut self) {
         if let Input::Session(mut session) = std::mem::replace(&mut self.input, Input::Closed) {
             session.shutdown(&mut self.guest);

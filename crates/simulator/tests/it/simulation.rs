@@ -501,6 +501,14 @@ fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
 }
 
 #[test]
+fn a_stalled_work_target_does_not_delay_other_sandboxes_shutdown_timers() {
+    let batch = replay("165");
+    assert_eq!(batch["faults"], json!({"Ec2(Clean,Staggered)": 1}));
+    assert_eq!(batch["injected"], json!({"InterruptStalled(15ms)": 1}));
+    assert_eq!(batch["stopped"], 1);
+}
+
+#[test]
 fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
     for (seed, provider, commands) in [
         ("4848", "Modal", 8),
