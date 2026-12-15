@@ -1,11 +1,10 @@
 //! An ended run's files travel whole, one at a time. Each complete file moves into the copy by
 //! rename. A cut loses only the file in progress, and the next request names what is now held.
 
-use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Write as _};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use provider::RunTag;
@@ -15,8 +14,9 @@ use tempfile::NamedTempFile;
 
 use super::Reached;
 use super::linking::Build;
-use crate::link::copy::{CopiedRequest, CopyRequest, Item, Stamp, held};
-use crate::link::{Ask, Link, MAX_REQUEST_BODY_BYTES, Unanswered};
+use crate::link::MAX_REQUEST_BODY_BYTES;
+use crate::link::copy::{CopiedRequest, held};
+use crate::link::record::{Destination, Stamp};
 use crate::{next, say};
 
 // Match tempfile's default suffix so a copy recognizes scratch directories left by older copies.
@@ -47,16 +47,12 @@ impl Reached {
         lock.lock().context(scratch.path().display())?;
         drop(runs_lock);
         let what = format!("copying run {}'s record", id.as_str());
+        let mut disk = Disk {
+            root: &copy,
+            scratch: scratch.path(),
+        };
         let answer = self.carrying_on(build, &what, |reached, linked, _, progress| {
-            let held = held(&copy, MAX_REQUEST_BODY_BYTES);
-            let ask = Ask::Copy(CopyRequest {
-                id: id.as_str().to_owned(),
-                held_bytes: held.len(),
-            });
-            linked.stream(reached, |link| {
-                link.send(&ask, &held)?;
-                receive(link, &copy, scratch.path(), progress)
-            })
+            linked.stream(reached, |link| link.receive_copy(&id, &mut disk, progress))
         })?;
         let writer = answer.map_err(|message| {
             format!(
@@ -88,130 +84,62 @@ impl Reached {
     }
 }
 
-fn receive(
-    link: &mut Link,
-    copy: &Path,
-    scratch: &Path,
-    progress: &mut dyn FnMut(),
-) -> Result<Result<Option<String>, String>, Unanswered> {
-    let failed = |error| Unanswered::Failed(error);
-    let mut record = None;
-    loop {
-        let (item, body) = match link.item::<Item>()? {
-            Ok(item) => item,
-            Err(message) => return Ok(Err(message)),
+struct Disk<'a> {
+    root: &'a Path,
+    scratch: &'a Path,
+}
+
+impl Destination for Disk<'_> {
+    type File = NamedTempFile;
+
+    fn held(&self) -> Vec<u8> {
+        held(self.root, MAX_REQUEST_BODY_BYTES)
+    }
+
+    fn directory(&mut self, path: &Path) -> Result<(), String> {
+        directory(self.root, path).map(drop)
+    }
+
+    fn create(&mut self) -> Result<NamedTempFile, String> {
+        NamedTempFile::new_in(self.scratch).context(self.scratch.display())
+    }
+
+    fn has_record(&self) -> bool {
+        fs::symlink_metadata(self.root.join("record.json")).is_ok_and(|m| m.is_file())
+    }
+
+    fn place(
+        &mut self,
+        below: &Path,
+        file: NamedTempFile,
+        stamp: Stamp,
+        mode: Mode,
+    ) -> Result<Option<Stamp>, String> {
+        let delta = Duration::from_secs(stamp.modified_seconds.unsigned_abs());
+        let at = if stamp.modified_seconds >= 0 {
+            UNIX_EPOCH.checked_add(delta)
+        } else {
+            UNIX_EPOCH.checked_sub(delta)
         };
-        if !body.is_empty() || record.is_some() && !matches!(item, Item::Copied { .. }) {
-            return Err(failed(
-                "expected record.json last, then the end of the copy, and data only in file parts"
-                    .to_owned(),
-            ));
-        }
-        match item {
-            Item::Directory { path } => {
-                let path = relative(&path).map_err(failed)?;
-                directory(copy, path).map_err(failed)?;
-            }
-            Item::File { path, stamp, mode } => {
-                let path = relative(&path).map_err(failed)?;
-                let file = NamedTempFile::new_in(scratch)
-                    .context(scratch.display())
-                    .map_err(failed)?;
-                let file = match contents(link, file, stamp, mode)? {
-                    Ok(file) => file,
-                    Err(message) => return Ok(Err(message)),
-                };
-                if path == Path::new("record.json") {
-                    record = Some(file);
-                } else if place(file, copy, path).map_err(failed)? != Some(stamp) {
-                    progress();
-                }
-            }
-            Item::Data => {
-                return Err(failed(
-                    "file data arrived before its name and size".to_owned(),
-                ));
-            }
-            Item::Copied {
-                unread: Some(message),
-                ..
-            } => {
-                return Ok(Err(format!(
-                    "{message}: the copy keeps the files that came whole. Once the controller can read the record, copy it again"
-                )));
-            }
-            Item::Copied {
-                unread: None,
-                writer,
-            } => {
-                if let Some(file) = record {
-                    place(file, copy, Path::new("record.json")).map_err(failed)?;
-                } else if !fs::symlink_metadata(copy.join("record.json")).is_ok_and(|m| m.is_file())
-                {
-                    return Err(failed("the copy ended without its record.json".to_owned()));
-                }
-                return Ok(Ok(writer));
-            }
-        }
+        let at = at.ok_or_else(|| "the file's modification time is out of range".to_owned())?;
+        file.as_file()
+            .set_modified(at)
+            .and_then(|()| {
+                file.as_file()
+                    .set_permissions(fs::Permissions::from_mode(mode.bits()))
+            })
+            .context(file.path().display())?;
+        let parent = below.parent().unwrap_or(Path::new(""));
+        directory(self.root, parent)?;
+        let to = self.root.join(below);
+        let previous = fs::symlink_metadata(&to)
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .as_ref()
+            .map(Stamp::of);
+        file.persist(&to).context(to.display())?;
+        Ok(previous)
     }
-}
-
-fn contents(
-    link: &mut Link,
-    mut file: NamedTempFile,
-    stamp: Stamp,
-    mode: Mode,
-) -> Result<Result<NamedTempFile, String>, Unanswered> {
-    let mut left = stamp.size_bytes;
-    while left > 0 {
-        match link.item::<Item>()? {
-            Ok((Item::Data, body)) if !body.is_empty() && body.len() as u64 <= left => {
-                file.write_all(&body)
-                    .context(file.path().display())
-                    .map_err(Unanswered::Failed)?;
-                left -= body.len() as u64;
-            }
-            Ok(_) => {
-                return Err(Unanswered::Failed(format!(
-                    "expected 1 to {left} more bytes of the file being copied"
-                )));
-            }
-            Err(message) => return Ok(Err(message)),
-        }
-    }
-    let delta = Duration::from_secs(stamp.modified_seconds.unsigned_abs());
-    let at = if stamp.modified_seconds >= 0 {
-        UNIX_EPOCH.checked_add(delta)
-    } else {
-        UNIX_EPOCH.checked_sub(delta)
-    };
-    let at = at.ok_or_else(|| {
-        Unanswered::Failed("the file's modification time is out of range".to_owned())
-    })?;
-    file.as_file()
-        .set_modified(at)
-        .and_then(|()| {
-            file.as_file()
-                .set_permissions(fs::Permissions::from_mode(mode.bits()))
-        })
-        .context(file.path().display())
-        .map_err(Unanswered::Failed)?;
-    Ok(Ok(file))
-}
-
-fn relative(name: &OsStr) -> Result<&Path, String> {
-    let path = Path::new(name);
-    if name.is_empty()
-        || !path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err(format!(
-            "`{}` is not a path below the run's record",
-            name.display()
-        ));
-    }
-    Ok(path)
 }
 
 /// Creates the directories below `root`, refusing a link in their place.
@@ -236,19 +164,6 @@ fn directory(root: &Path, below: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(path)
-}
-
-fn place(file: NamedTempFile, copy: &Path, below: &Path) -> Result<Option<Stamp>, String> {
-    let parent = below.parent().unwrap_or(Path::new(""));
-    directory(copy, parent)?;
-    let to = copy.join(below);
-    let previous = fs::symlink_metadata(&to)
-        .ok()
-        .filter(fs::Metadata::is_file)
-        .as_ref()
-        .map(Stamp::of);
-    file.persist(&to).context(to.display())?;
-    Ok(previous)
 }
 
 /// Removes the scratch directories that earlier copies of run `id` left in `runs`, but not one

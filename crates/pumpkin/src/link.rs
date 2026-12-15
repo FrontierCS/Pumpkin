@@ -19,6 +19,7 @@
 
 pub(crate) mod copy;
 mod health;
+pub(crate) mod record;
 mod said;
 pub(crate) mod store;
 mod stream;
@@ -784,6 +785,22 @@ impl Link {
         &mut self,
     ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
         stream::item(&mut self.stdout)
+    }
+
+    pub(crate) fn receive_copy(
+        &mut self,
+        id: &provider::RunTag,
+        destination: &mut impl record::Destination,
+        progress: &mut dyn FnMut(),
+    ) -> Result<Result<Option<String>, String>, Unanswered> {
+        record::transfer(destination, progress, |held| {
+            let ask = Ask::Copy(copy::CopyRequest {
+                id: id.as_str().to_owned(),
+                held_bytes: held.len(),
+            });
+            self.send(&ask, held)?;
+            Ok(&mut self.stdout)
+        })
     }
 
     /// The next frame of a streamed answer, which has no body, or the peer's refusal at that

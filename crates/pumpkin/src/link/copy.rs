@@ -2,15 +2,14 @@
 //! Paths travel as Unix names, including ones that aren't UTF-8.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use schema::ir::Mode;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
+use super::record::Stamp;
 use super::{Ask, Link, Request, Unanswered};
 
 // Set from the largest controller record measured:
@@ -53,33 +52,6 @@ impl Request for CopiedRequest {
         let CopiedHead::Noted = head;
         Ok(())
     }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Item {
-    Directory {
-        path: OsString,
-    },
-    File {
-        path: OsString,
-        stamp: Stamp,
-        mode: Mode,
-    },
-    /// Bytes of the preceding file, up to the length it named.
-    Data,
-    Copied {
-        unread: Option<String>,
-        writer: Option<String>,
-    },
-}
-
-/// As in rsync's quick check, a file of the same size and modification time is already held.
-// https://github.com/RsyncProject/rsync/blob/6118037350efb253fdcc11139f1f58a2582d5fe7/generator.c#L666-L690
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Stamp {
-    pub(crate) size_bytes: u64,
-    pub(crate) modified_seconds: i64,
 }
 
 impl Stamp {
