@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use placement::Placed;
-use provider::{Created, Phase, SandboxId, Undeleted};
+use provider::{Checkpoint, Created, SandboxId, Undeleted};
 use schema::ir::Name;
 use stdx::Context as _;
 
@@ -58,7 +58,7 @@ impl Inventory {
         which: Which,
         placed: &Placed,
         claim: &mut Option<Claim>,
-        at: provider::Checkpoint<'_>,
+        at: Checkpoint<'_>,
         write: impl FnOnce(&str, Option<&Claim>, Option<&Claim>) -> Result<(), String>,
     ) -> Result<(), String> {
         let provider = &placed.placement(which.role()).provider;
@@ -71,12 +71,13 @@ impl Inventory {
         })
     }
 
-    fn assign(&mut self, which: Which, claim: Claim) {
-        self.assigned.push(Assignment {
+    fn assign(&mut self, which: Which, claim: Claim) -> &mut Claim {
+        let entry = self.assigned.push_mut(Assignment {
             which,
             claim,
             state: State::Outstanding,
         });
+        &mut entry.claim
     }
 
     fn assignment(&mut self, provider: &Name, id: &SandboxId) -> Option<&mut Assignment> {
@@ -100,6 +101,46 @@ impl Inventory {
     }
 }
 
+pub(crate) struct Start {
+    pub which: Which,
+    began: Duration,
+    pub by: Duration,
+    pub claim: Option<Claim>,
+    recorded: Result<(), String>,
+}
+
+impl Start {
+    pub(crate) fn new(which: Which, began: Duration, by: Duration) -> Self {
+        Self {
+            which,
+            began,
+            by,
+            claim: None,
+            recorded: Ok(()),
+        }
+    }
+
+    pub(crate) fn checkpoint(
+        &mut self,
+        at: Checkpoint<'_>,
+        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if matches!(at, Checkpoint::Allocated(_)) {
+            if self.claim.is_some() {
+                return Err("duplicate provider creation claim".into());
+            }
+            // After dispatch an error must not skip the provider's shutdown timer.
+            self.recorded = write(self.which, &mut self.claim, at);
+            return Ok(());
+        }
+        write(self.which, &mut self.claim, at)
+    }
+
+    pub(crate) fn recorded(&self) -> bool {
+        self.recorded.is_ok()
+    }
+}
+
 pub(crate) struct LiveReceipts<'a, S> {
     pub inventory: &'a mut Inventory,
     pub journal: &'a mut Journal<S>,
@@ -110,42 +151,52 @@ pub(crate) struct LiveReceipts<'a, S> {
 impl<S: Storage> LiveReceipts<'_, S> {
     pub(crate) fn created<T>(
         &mut self,
-        which: Which,
-        began: Duration,
+        start: Start,
         at: Duration,
-        claim: Option<Claim>,
         result: Result<(Created, T), String>,
     ) -> Result<Creation<T>, String> {
-        let on = &self.placed.placement(which.role()).provider;
-        let workflow = self.placed.workflow();
-        let name = which.name();
-        let issued = if claim.is_some() {
+        let name = start.which.name();
+        // Keep the claim for the sweep even if completion or its receipt fails.
+        let claim = start.claim.map(|claim| {
             self.inventory.issued.remove(&name);
-            true
-        } else {
-            self.inventory.issued.contains_key(&name)
-        };
-        let report = |phases| {
-            self.logged.push(log::Entry::Created {
-                sandbox: name,
-                began,
-                phases,
-                at,
-            });
-        };
-        let result = created(claim.as_ref(), issued, result, report, |id| {
-            let slot = which.record_dir(workflow);
-            self.journal.known(&slot, on, id, None)
+            self.inventory.assign(start.which, claim)
         });
-        if let Some(claim) = claim {
-            let claim = if matches!(&result, Ok(Creation::Assigned { .. })) {
-                Claim::known(on, &claim.id)
-            } else {
-                claim
-            };
-            self.inventory.assign(which, claim);
+        let retry = start.recorded.is_err();
+        let (claim, phases, connection) = match (claim, crate::failed_also(result, start.recorded))
+        {
+            (Some(claim), Ok((Created { id, phases }, connection))) if id == claim.id => {
+                (claim, phases, Ok(connection))
+            }
+            (_, Ok(_)) => return Err("provider returned an unclaimed sandbox".into()),
+            (Some(claim), Err(reason)) if claim.allocated() => (claim, Vec::new(), Err(reason)),
+            (claim, Err(reason)) => {
+                let pending = claim.is_some() || self.inventory.issued.contains_key(&name);
+                return Ok(Creation::Failed(if pending {
+                    StartFailure::Pending(reason)
+                } else {
+                    StartFailure::Released(reason)
+                }));
+            }
+        };
+        self.logged.push(log::Entry::Created {
+            sandbox: name,
+            began: start.began,
+            phases,
+            at,
+        });
+        if claim.operation().is_some() || retry {
+            self.journal
+                .persist(claim)
+                .map_err(|why| match &connection {
+                    Err(reason) => format!("{reason}; {why}"),
+                    Ok(_) => why,
+                })?;
         }
-        result
+        claim.mark_known();
+        Ok(Creation::Assigned {
+            id: claim.id.clone(),
+            connection,
+        })
     }
 
     pub(crate) fn after_delete(
@@ -166,7 +217,6 @@ impl<S: Storage> LiveReceipts<'_, S> {
 impl<S: Storage> Receipts for LiveReceipts<'_, S> {
     fn persist(&mut self, claim: &Claim) -> Result<(), String> {
         self.journal.persist(claim)?;
-        let known = Claim::known(&claim.provider, &claim.id);
         let inventory = &mut *self.inventory;
         let located = inventory
             .issued
@@ -174,14 +224,15 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
                 Some(launch.slot.as_str()) == claim.pending_slot()
             })
             .next();
-        if let Some((_, (which, _))) = located {
-            inventory.assign(which, known);
+        let assigned = if let Some((_, (which, _))) = located {
+            inventory.assign(which, claim.clone())
         } else {
             let pending = inventory
                 .assignment(&claim.provider, &claim.id)
                 .ok_or("missing claim for a persisted sandbox")?;
-            pending.claim = known;
-        }
+            &mut pending.claim
+        };
+        assigned.mark_known();
         Ok(())
     }
 
@@ -232,44 +283,4 @@ pub(crate) enum Creation<T> {
         id: SandboxId,
         connection: Result<T, String>,
     },
-}
-
-fn created<T>(
-    claim: Option<&Claim>,
-    issued: bool,
-    result: Result<(Created, T), String>,
-    report: impl FnOnce(Vec<Phase>),
-    record: impl FnOnce(&SandboxId) -> Result<(), String>,
-) -> Result<Creation<T>, String> {
-    match result {
-        Ok((Created { id, phases }, connection)) => {
-            let Some(claim) = claim.filter(|claim| claim.id == id) else {
-                return Err("provider returned an unclaimed sandbox".into());
-            };
-            report(phases);
-            if claim.operation().is_some() {
-                record(&id)?;
-            }
-            Ok(Creation::Assigned {
-                id,
-                connection: Ok(connection),
-            })
-        }
-        Err(reason) => {
-            let Some(claim) = claim.filter(|claim| claim.allocated()) else {
-                return Ok(Creation::Failed(if issued {
-                    StartFailure::Pending(reason)
-                } else {
-                    StartFailure::Released(reason)
-                }));
-            };
-            report(Vec::new());
-            // Retry a failed ID write before removing the provider's last link to it.
-            record(&claim.id).map_err(|why| format!("{reason}; {why}"))?;
-            Ok(Creation::Assigned {
-                id: claim.id.clone(),
-                connection: Err(reason),
-            })
-        }
-    }
 }

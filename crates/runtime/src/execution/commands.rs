@@ -9,8 +9,9 @@ use provider::{Checkpoint, Created, RunTag, SandboxId};
 
 use super::Which;
 use super::cleanup::{Reply, Request};
-use super::provision::{Live, ResultOf, Start};
+use super::provision::{Live, ResultOf};
 use crate::record::claim::Claim;
+use crate::sandbox::Start;
 
 enum Phase {
     Queued,

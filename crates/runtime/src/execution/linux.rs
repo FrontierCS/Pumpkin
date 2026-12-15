@@ -17,12 +17,12 @@ use tls::streams::{Dns, Watch as _};
 
 use super::cleanup::Cleanup;
 use super::commands::Job;
-use super::provision::{Admission, Live, Provision, Start};
+use super::provision::{Admission, Live, Provision};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
 use crate::log::Failure;
 use crate::log::uring::{Completion as FileReady, Files};
 use crate::model::{self, Written};
-use crate::sandbox::{Connection, Creation, Sandboxes};
+use crate::sandbox::{Connection, Creation, Sandboxes, Start};
 use crate::{Durable, Host, LOOK, Stopped, failed_also, interruption};
 
 mod cloud;
@@ -240,10 +240,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         result: Result<(provider::Created, Connection), String>,
     ) -> Result<Option<Ready>, String> {
         let which = start.which;
-        let made =
-            self.sandboxes
-                .created(which, start.began, self.clock.now(), start.claim, result);
-        let (sandbox, connection) = match made? {
+        let by = start.by;
+        let (sandbox, connection) = match self.sandboxes.created(start, self.clock.now(), result)? {
             Creation::Assigned { id, connection } => (id, connection),
             Creation::Failed(failure) => {
                 self.withdraw(id).context("retiring an uncreated sandbox")?;
@@ -271,7 +269,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if let Err(reason) = registered {
             return self.dispose(id, &reason);
         }
-        self.provision.watch(id, start.by, self.clock.now());
+        self.provision.watch(id, by, self.clock.now());
         Ok(None)
     }
 

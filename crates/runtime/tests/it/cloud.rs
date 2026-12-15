@@ -79,6 +79,7 @@ struct Cloud {
     deleted: RefCell<BTreeSet<String>>,
     judge: Cell<bool>,
     sync_failed: Cell<bool>,
+    judge_recorded: Cell<bool>,
     expiring: Cell<bool>,
     completed: RefCell<BTreeSet<Name>>,
     published: RefCell<Option<Value>>,
@@ -97,6 +98,13 @@ impl Host for Cloud {
             && file.metadata()?.ino() == meta.ino()
         {
             let snapshot = ownership::Snapshot::read(RUN, fs::File::open(&path)?)?;
+            // Only the judge is still running. Setup failure must reuse its durable ID.
+            if matches!(
+                snapshot.slots.get("jobs/0"),
+                Some(ownership::Receipt::Created { delete: None, .. })
+            ) {
+                assert!(!self.judge_recorded.replace(true));
+            }
             if self.scenario == Scenario::FailWithdrawal
                 && self
                     .expiring
@@ -531,6 +539,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         deleted: RefCell::default(),
         judge: Cell::new(false),
         sync_failed: Cell::new(false),
+        judge_recorded: Cell::new(false),
         expiring: Cell::new(false),
         completed: RefCell::default(),
         published: RefCell::default(),
@@ -698,6 +707,7 @@ fn failed_fills_survive_empty_inventory_before_the_first_role() {
 fn check_records(mut cloud: Cloud) {
     assert!(cloud.sync_failed.get());
     let judge = usize::from(cloud.scenario.assigns_judge());
+    assert_eq!(cloud.judge_recorded.get(), cloud.scenario.assigns_judge());
     assert_eq!(cloud.completed.borrow().len(), 5 + judge);
     assert!(!cloud.record.join("dispatched").exists());
     let mut deleted = expected();

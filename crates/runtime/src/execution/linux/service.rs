@@ -128,15 +128,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     }
                 }
             };
-            let mut job = job.into_start().ok_or("missing cancelled launch")?;
-            let made = job.finish(made);
+            let start = job.into_start().ok_or("missing cancelled launch")?;
             if let Err(reason)
             | Ok(Creation::Assigned {
                 connection: Err(reason),
                 ..
-            }) = self
-                .sandboxes
-                .created(job.which, job.began, self.clock.now(), job.claim, made)
+            }) = self.sandboxes.created(start, self.clock.now(), made)
             {
                 result = crate::failed_also(result, Err(reason));
             }

@@ -15,7 +15,7 @@ use stdx::reactor::Interest;
 use super::cleanup::{Reply, Request};
 use super::{Ready, Which};
 use crate::record::claim::Claim;
-use crate::sandbox::Plans;
+use crate::sandbox::{Plans, Start};
 
 pub(super) struct Provision<'p, C> {
     pub plans: Plans<'p>,
@@ -68,50 +68,6 @@ impl Watch {
             }
             _ => error.to_string(),
         }
-    }
-}
-
-pub(super) struct Start {
-    pub which: Which,
-    pub began: Duration,
-    pub by: Duration,
-    pub claim: Option<Claim>,
-    recorded: Result<(), String>,
-}
-
-impl Start {
-    pub(super) fn new(which: Which, began: Duration, by: Duration) -> Self {
-        Self {
-            which,
-            began,
-            by,
-            claim: None,
-            recorded: Ok(()),
-        }
-    }
-
-    pub(super) fn checkpoint(
-        &mut self,
-        at: Checkpoint<'_>,
-        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        if matches!(at, Checkpoint::Allocated(_)) {
-            if self.claim.is_some() {
-                return Err("duplicate provider creation claim".into());
-            }
-            // After dispatch an error must not skip the provider's shutdown timer.
-            self.recorded = write(self.which, &mut self.claim, at);
-            return Ok(());
-        }
-        write(self.which, &mut self.claim, at)
-    }
-
-    pub(super) fn recorded(&self) -> bool {
-        self.recorded.is_ok()
-    }
-
-    pub(super) fn finish<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
-        crate::failed_also(result, std::mem::replace(&mut self.recorded, Ok(())))
     }
 }
 

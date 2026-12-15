@@ -8,7 +8,7 @@ use stdx::Context as _;
 
 use super::{Published, Sandboxes, Which, provider_role};
 use crate::record::claim::Claim;
-use crate::sandbox::{Creation, Plans};
+use crate::sandbox::{Creation, Plans, Start};
 use crate::{Host, Stopped, interruption};
 
 impl<'p> Published<'p> {
@@ -78,12 +78,10 @@ impl<'p, H: Host> Sandboxes<'p, H> {
 
     pub(crate) fn created<T>(
         &mut self,
-        which: Which,
-        began: Duration,
+        start: Start,
         at: Duration,
-        claim: Option<Claim>,
         result: Result<(Created, T), String>,
     ) -> Result<Creation<T>, String> {
-        self.receipts().created(which, began, at, claim, result)
+        self.receipts().created(start, at, result)
     }
 }

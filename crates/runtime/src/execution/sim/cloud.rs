@@ -16,8 +16,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::{Claim, Memory, Observation, SimulationFault, Which, World};
 use crate::execution::commands::{Job, Next};
-use crate::execution::provision::{Provision, ResultOf, Start};
-use crate::sandbox::{Plans, tunnel};
+use crate::execution::provision::{Provision, ResultOf};
+use crate::sandbox::{Plans, Start, tunnel};
 
 pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + 'p>;
 

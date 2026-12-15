@@ -9,8 +9,8 @@ use super::tools::Tools;
 use super::{Connection, Host, Linux, Ready};
 use crate::execution::cleanup::Cleanup;
 use crate::execution::commands::{Job, Next};
-use crate::execution::provision::{ResultOf, Start};
-use crate::sandbox::Which;
+use crate::execution::provision::ResultOf;
+use crate::sandbox::{Start, Which};
 
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
@@ -228,9 +228,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         ready: &mut Vec<Ready>,
     ) -> Result<(), String> {
         match result {
-            ResultOf::Created(created) => {
-                let mut start = start.ok_or("missing launch state")?;
-                let result = start.finish(created);
+            ResultOf::Created(result) => {
+                let start = start.ok_or("missing launch state")?;
                 ready.extend(self.register(id, start, cancelled, result)?);
             }
             ResultOf::Inspected(listed) => {

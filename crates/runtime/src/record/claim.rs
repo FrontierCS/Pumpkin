@@ -116,12 +116,8 @@ impl Claim {
         }
     }
 
-    pub(crate) fn known(provider: &Name, id: &SandboxId) -> Self {
-        Self {
-            provider: provider.clone(),
-            id: id.clone(),
-            evidence: Evidence::Known,
-        }
+    pub(crate) fn mark_known(&mut self) {
+        self.evidence = Evidence::Known;
     }
 
     pub(crate) fn allocated(&self) -> bool {

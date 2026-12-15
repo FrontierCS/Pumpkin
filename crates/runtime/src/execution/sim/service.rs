@@ -12,9 +12,9 @@ use super::{
 };
 use crate::execution::cleanup::{Cleanup, Reply, Request};
 use crate::execution::commands;
-use crate::execution::provision::{Admission, Job, ResultOf, Start};
+use crate::execution::provision::{Admission, Job, ResultOf};
 use crate::record::claim::Ownership;
-use crate::sandbox::{Creation, LiveReceipts};
+use crate::sandbox::{Creation, LiveReceipts, Start};
 
 enum Pending<'a, 'p> {
     Socket(&'a mut Job<'p, Check<'p>>),
@@ -291,11 +291,12 @@ impl<'p> World<'p> {
         let which = start.which;
         let on = &self.placed.placement(which.role()).provider;
         let at = self.now();
+        let by = start.by;
         let allocated = start.claim.as_ref().is_some_and(Claim::allocated);
         let made = self
             .storage
             .receipts(self.placed, &mut self.logged, |receipts| {
-                receipts.created(which, start.began, at, start.claim, result)
+                receipts.created(start, at, result)
             });
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
@@ -314,7 +315,7 @@ impl<'p> World<'p> {
             Admission::Connect(check) => check,
         };
         let now = self.now();
-        self.provision.watch(id, start.by, now);
+        self.provision.watch(id, by, now);
         // The launch may have succeeded even though boot has failed. Keep
         // inspection armed so the driver discovers the exit itself.
         let sandbox = &self.live[&id].sandbox;
@@ -543,8 +544,7 @@ impl<'p> World<'p> {
                 }
             }
             ResultOf::Created(result) => {
-                let mut start = start.ok_or("missing launch state")?;
-                let result = start.finish(result);
+                let start = start.ok_or("missing launch state")?;
                 ready.extend(self.created(id, start, result, cancelled)?);
             }
             ResultOf::Deleted(request, deleted) => {
