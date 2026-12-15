@@ -559,45 +559,6 @@ impl<'w> World<'w> {
     }
 }
 
-impl Shutdown for World<'_> {
-    fn begin_drain(&mut self) {
-        self.cancel_providers();
-    }
-
-    fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
-        for (&id, peer) in &mut self.peers {
-            if !keep.contains(&id) {
-                peer.close();
-            }
-        }
-        Ok(())
-    }
-
-    fn wait_for_cleanup(
-        &mut self,
-        timeout: Duration,
-        completions: &mut Vec<Ready>,
-    ) -> Result<Vec<u64>, String> {
-        let until = self.now().saturating_add(timeout);
-        self.tick();
-        let mut left = until.saturating_sub(self.now());
-        self.guests(&mut left).map_err(|why| why.to_string())?;
-        completions.extend(self.advance(&mut left)?);
-        let mut ready = Vec::new();
-        self.ready(&mut left, &mut ready);
-        if ready.is_empty() {
-            self.delay = left;
-        }
-        Ok(ready
-            .into_iter()
-            .filter_map(|event| match event {
-                Ready::Socket(id) => Some(id),
-                _ => None,
-            })
-            .collect())
-    }
-}
-
 impl Io for World<'_> {
     fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured> {
         crate::model::simulated(

@@ -7,13 +7,12 @@ use placement::{ByProvider, Placed};
 use provider::{Reservation, RunTag, Simulated};
 use schema::workflow::RoleId;
 
-use super::service::{Reaping, Sweep};
+use super::service::Reaping;
 use super::{
     Files, OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationScript, Stopped, World,
 };
-use crate::execution::owner::Turns;
+use crate::execution::owner::Phase;
 use crate::execution::routing;
-use crate::execution::shared::Drain;
 use crate::task::Bodies;
 
 pub struct SimulationRun<'w> {
@@ -118,58 +117,6 @@ struct Driver<'w> {
     phase: Phase,
     record: Record,
     reserved: ByProvider<Reservation>,
-}
-
-enum Phase {
-    Run(Box<Turns>),
-    Drain(Drain),
-    Sweep {
-        completed: Result<(), Stopped>,
-        sweep: Sweep,
-    },
-}
-
-impl Phase {
-    fn advance(
-        self,
-        owner: &mut Owner<'_, Files>,
-        record: &mut Record,
-        world: &mut World<'_>,
-    ) -> ControlFlow<Result<(), Stopped>, Self> {
-        let shutdown = match self {
-            Self::Run(mut turns) => {
-                let completed = match owner.turn(world, record, &mut turns) {
-                    Ok(ControlFlow::Continue(())) => {
-                        return ControlFlow::Continue(Self::Run(turns));
-                    }
-                    Ok(ControlFlow::Break(())) => Ok(()),
-                    Err(why) => Err(why),
-                };
-                if world.restarted() {
-                    return ControlFlow::Break(completed);
-                }
-                owner.shutdown(world, completed)
-            }
-            Self::Drain(drain) => owner.drain(world, drain),
-            Self::Sweep { completed, sweep } => {
-                return match world.sweep(sweep) {
-                    ControlFlow::Continue(sweep) => {
-                        ControlFlow::Continue(Self::Sweep { completed, sweep })
-                    }
-                    ControlFlow::Break(done) => {
-                        ControlFlow::Break(crate::failed_also(completed, done))
-                    }
-                };
-            }
-        };
-        ControlFlow::Continue(match shutdown {
-            ControlFlow::Continue(drain) => Self::Drain(drain),
-            ControlFlow::Break(completed) => Self::Sweep {
-                completed,
-                sweep: Sweep::Drain(Ok(())),
-            },
-        })
-    }
 }
 
 fn drive(
@@ -277,10 +224,9 @@ impl<'w> Task<'w> {
             .unwrap_or_default();
         let routing = routing::Routing::new(&routes.tables, budgets);
         let owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
-        let turns = Box::new(Turns::new(actions));
         Ok(ControlFlow::Continue(Stage::Running(Box::new(Driver {
             owner,
-            phase: Phase::Run(turns),
+            phase: Phase::new(actions),
             record,
             reserved,
         }))))
@@ -300,6 +246,7 @@ impl<'w> Task<'w> {
                         .phase
                         .advance(&mut driver.owner, &mut driver.record, world)
                     {
+                        ControlFlow::Continue(Phase::Shutdown(done)) if world.restarted() => done,
                         ControlFlow::Continue(phase) => {
                             driver.phase = phase;
                             return Ok(ControlFlow::Continue(Stage::Running(driver)));

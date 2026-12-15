@@ -24,11 +24,11 @@ pub(super) struct Writer {
     limit: usize,
 }
 
-pub(super) fn with<T>(
+pub(super) fn with(
     placed: &Placed,
     mut journal: Journal<impl Storage + Send>,
-    run: impl FnOnce(Writer) -> Result<T, Stopped>,
-) -> Result<T, Stopped> {
+    run: impl FnOnce(Writer) -> Result<(), Stopped>,
+) -> Result<(), Stopped> {
     let wake = File::from(
         eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
             .context("opening the ownership notification")?,

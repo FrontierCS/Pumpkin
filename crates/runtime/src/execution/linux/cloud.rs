@@ -207,13 +207,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         Ok(())
     }
 
-    pub(super) fn finish_run(&mut self) -> Result<(), String> {
-        if let Some(done) = self.begin_sweep(0)? {
-            return done;
-        }
-        self.drain_providers()
-    }
-
     pub(super) fn commands(
         &mut self,
         events: &mut Vec<u64>,
@@ -363,7 +356,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         Ok(events)
     }
 
-    pub(super) fn drain_providers(&mut self) -> Result<(), String> {
+    pub(super) fn wait_for_providers(&mut self) -> Result<(), String> {
         let mut result = self.cancel_starts();
         if self.drained() {
             return result;

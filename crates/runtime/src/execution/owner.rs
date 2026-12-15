@@ -10,9 +10,11 @@ use schema::sandbox::op::OpReply;
 use schema::workflow::{AgentId, ContainerId, JobFunctionId, Workflow};
 use worker::Context;
 
+use super::cleanup::Sweep;
+use super::shared::Drain;
 use super::{
-    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session, Slot,
-    Stage, Stopped, Target, Verdict, Which, Work,
+    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
+    Shutdown, Slot, Stage, Stopped, Target, Verdict, Which, Work,
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
@@ -94,6 +96,61 @@ impl Decision {
     }
 }
 
+pub(super) enum Phase {
+    Run(Box<Turns>),
+    Shutdown(Result<(), Stopped>),
+    Drain(Drain),
+    Sweep {
+        completed: Result<(), Stopped>,
+        sweep: Sweep,
+    },
+}
+
+impl Phase {
+    pub(super) fn new(actions: Vec<Action>) -> Self {
+        Self::Run(Box::new(Turns::new(actions)))
+    }
+
+    pub(super) fn advance(
+        self,
+        owner: &mut Owner<'_, impl Destination>,
+        record: &mut impl Journal,
+        io: &mut dyn Shutdown,
+    ) -> ControlFlow<Result<(), Stopped>, Self> {
+        let shutdown = match self {
+            Self::Run(mut turns) => {
+                let completed = match owner.turn(io, record, &mut turns) {
+                    Ok(ControlFlow::Continue(())) => {
+                        return ControlFlow::Continue(Self::Run(turns));
+                    }
+                    Ok(ControlFlow::Break(())) => Ok(()),
+                    Err(why) => Err(why),
+                };
+                return ControlFlow::Continue(Self::Shutdown(completed));
+            }
+            Self::Shutdown(completed) => owner.shutdown(io, completed),
+            Self::Drain(drain) => owner.drain(io, drain),
+            Self::Sweep { completed, sweep } => {
+                return match sweep.advance(io) {
+                    ControlFlow::Continue(sweep) => {
+                        ControlFlow::Continue(Self::Sweep { completed, sweep })
+                    }
+                    ControlFlow::Break(done) => {
+                        ControlFlow::Break(crate::failed_also(completed, done))
+                    }
+                };
+            }
+        };
+        ControlFlow::Continue(match shutdown {
+            ControlFlow::Continue(drain) => Self::Drain(drain),
+            ControlFlow::Break(completed) => Self::Sweep {
+                completed,
+                sweep: Sweep::Drain(Ok(())),
+            },
+        })
+    }
+}
+
 pub(super) struct Turns {
     pending: Option<Effects>,
     appending: bool,
@@ -105,7 +162,7 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    pub(super) fn new(actions: Vec<Action>) -> Self {
+    fn new(actions: Vec<Action>) -> Self {
         Self {
             pending: Some(Effects {
                 actions,
@@ -122,7 +179,7 @@ impl Turns {
 }
 
 impl<'w, D: Destination> Owner<'w, D> {
-    pub(super) fn turn(
+    fn turn(
         &mut self,
         io: &mut dyn Io,
         log: &mut impl Journal,

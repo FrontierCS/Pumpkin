@@ -8,6 +8,7 @@ use decision::{Action, Outcome};
 use schema::sandbox::RESULT_MAX_BYTES;
 use stdx::Context;
 
+use super::owner::Phase;
 use super::{Destination, Owner, linux, routing};
 use crate::task::Bodies;
 use crate::{Host, Runtime, Stopped};
@@ -46,18 +47,10 @@ pub(crate) fn run<H: Host + Sync>(
         &file,
         &mut late,
         |io| {
-            let mut turns = super::owner::Turns::new(actions);
-            let result = loop {
-                match owner.turn(io, runtime, &mut turns) {
-                    Ok(ControlFlow::Continue(())) => {}
-                    Ok(ControlFlow::Break(())) => break Ok(()),
-                    Err(why) => break Err(why),
-                }
-            };
-            let mut shutdown = owner.shutdown(io, result);
+            let mut phase = Phase::new(actions);
             loop {
-                match shutdown {
-                    ControlFlow::Continue(drain) => shutdown = owner.drain(io, drain),
+                match phase.advance(&mut owner, runtime, io) {
+                    ControlFlow::Continue(next) => phase = next,
                     ControlFlow::Break(done) => break done,
                 }
             }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::io::Write as _;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use carrier::attested::{Admissions, Listener};
@@ -84,7 +85,7 @@ fn unavailable(error: &io::Error) -> bool {
     )
 }
 
-pub(super) fn with<H: Host + Sync, T>(
+pub(super) fn with<H: Host + Sync>(
     (sandboxes, plans, private): (
         &mut Sandboxes<'_, H>,
         crate::sandbox::Plans<'_>,
@@ -95,8 +96,8 @@ pub(super) fn with<H: Host + Sync, T>(
     origin: UnixTime,
     log: &File,
     late: &mut Option<Result<(), Failure>>,
-    run: impl FnOnce(&mut dyn Shutdown) -> Result<T, Stopped>,
-) -> Result<T, Stopped> {
+    run: impl FnOnce(&mut dyn Shutdown) -> Result<(), Stopped>,
+) -> Result<(), Stopped> {
     let kernel_log = sandboxes.host.kernel_data_sync().then_some(log);
     let (mut poll, mut ring) = devices(kernel_log).context("opening the execution poller")?;
     let workflow = sandboxes.workflow();
@@ -128,10 +129,7 @@ pub(super) fn with<H: Host + Sync, T>(
             late,
             live: BTreeMap::new(),
         };
-        let outcome = run(&mut linux);
-        let drained = linux.drain_providers();
-        let cleanup = linux.finish_run();
-        failed_also(failed_also(outcome, drained), cleanup)
+        run(&mut linux)
     });
     let settled = settle(sandboxes, ring, late, models.take());
     let outcome = failed_also(result, settled);
@@ -442,6 +440,17 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
         self.provision.draining = true;
         self.provision.active.retain(|_, job| job.drain());
         self.cloud.begin_drain();
+    }
+
+    fn drain_providers(
+        &mut self,
+        settled: Result<(), String>,
+    ) -> ControlFlow<Result<(), String>, Result<(), String>> {
+        ControlFlow::Break(failed_also(settled, self.wait_for_providers()))
+    }
+
+    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String> {
+        self.begin_sweep(0)
     }
 
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {

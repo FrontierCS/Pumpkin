@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use collect::{Collector, Destination};
@@ -170,6 +171,14 @@ trait Io {
 
 trait Shutdown: Io {
     fn begin_drain(&mut self);
+    fn drain_providers(
+        &mut self,
+        settled: Result<(), String>,
+    ) -> ControlFlow<Result<(), String>, Result<(), String>>;
+    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String>;
+    fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
+        cleanup
+    }
     fn stop_work(&mut self, keep: &std::collections::BTreeSet<u64>) -> io::Result<()>;
     fn wait_for_cleanup(
         &mut self,

@@ -1,5 +1,6 @@
 //! Drive the same release as reap, yielding on every external operation.
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use placement::Placed;
 use provider::{SandboxId, Undeleted};
@@ -134,4 +135,48 @@ pub(super) enum Progress {
     Waiting,
     Record,
     Done(Result<(), String>),
+}
+
+pub(super) enum Sweep {
+    Drain(Result<(), String>),
+    Verify {
+        drained: Result<(), String>,
+        cleanup: Result<(), String>,
+    },
+}
+
+impl Sweep {
+    pub(super) fn advance(
+        self,
+        io: &mut dyn super::Shutdown,
+    ) -> ControlFlow<Result<(), String>, Self> {
+        let (drained, cleanup) = match self {
+            Self::Drain(result) => {
+                let drained = match io.drain_providers(result) {
+                    ControlFlow::Continue(result) => {
+                        return ControlFlow::Continue(Self::Drain(result));
+                    }
+                    ControlFlow::Break(done) => done,
+                };
+                let cleanup = match io.start_sweep() {
+                    Ok(Some(done)) => done,
+                    Ok(None) => {
+                        return ControlFlow::Continue(Self::Verify {
+                            drained,
+                            cleanup: Ok(()),
+                        });
+                    }
+                    Err(why) => Err(why),
+                };
+                (drained, cleanup)
+            }
+            Self::Verify { drained, cleanup } => match io.drain_providers(cleanup) {
+                ControlFlow::Continue(cleanup) => {
+                    return ControlFlow::Continue(Self::Verify { drained, cleanup });
+                }
+                ControlFlow::Break(done) => (drained, done),
+            },
+        };
+        ControlFlow::Break(crate::failed_also(drained, io.finish_sweep(cleanup)))
+    }
 }

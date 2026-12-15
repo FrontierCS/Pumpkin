@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, btree_map};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::io;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -9,9 +10,10 @@ use schema::ir::Name;
 
 use super::cloud::{Active, Check};
 use super::{
-    Claim, Io, Live, Observation, Ready, ReapCrash, Sandbox, SimulationFault, Stopped, Which, World,
+    Claim, Io, Live, Observation, Ready, ReapCrash, Sandbox, Shutdown, SimulationFault, Stopped,
+    Which, World,
 };
-use crate::execution::cleanup::{Cleanup, Progress, Reply, Request};
+use crate::execution::cleanup::{Cleanup, Progress, Reply, Request, Sweep};
 use crate::execution::provision::{Advance, Job, ResultOf, Wait};
 use crate::execution::{commands, ledger};
 use crate::record::claim::Ownership;
@@ -66,20 +68,12 @@ fn observe_allocation(
     true
 }
 
-pub(super) enum Sweep {
-    Drain(Result<(), String>),
-    Verify {
-        drained: Result<(), String>,
-        cleanup: Result<(), String>,
-    },
-}
-
 pub(super) enum Reaping {
     Start(Option<ReapCrash>),
     Sweeping { durable: usize, sweep: Sweep },
 }
 
-impl<'p> World<'p> {
+impl World<'_> {
     pub(super) fn crash(&mut self, why: &str) -> Stopped {
         self.storage.crashed.set(true);
         why.to_owned().into()
@@ -130,7 +124,7 @@ impl<'p> World<'p> {
             }
             Reaping::Sweeping { durable, sweep } => (durable, sweep),
         };
-        match self.sweep(sweep) {
+        match sweep.advance(self) {
             ControlFlow::Continue(sweep) => {
                 return Ok(ControlFlow::Continue(Reaping::Sweeping { durable, sweep }));
             }
@@ -153,8 +147,10 @@ impl<'p> World<'p> {
         self.storage.observe(Observation::Reaped);
         Ok(ControlFlow::Break(()))
     }
+}
 
-    pub(super) fn cancel_providers(&mut self) {
+impl Shutdown for World<'_> {
+    fn begin_drain(&mut self) {
         self.provision.draining = true;
         self.cloud.inspection = None;
         self.provision.active.retain(|&id, job| {
@@ -171,41 +167,36 @@ impl<'p> World<'p> {
         });
     }
 
-    pub(super) fn sweep(&mut self, sweep: Sweep) -> ControlFlow<Result<(), String>, Sweep> {
-        let (drained, cleanup) = match sweep {
-            Sweep::Drain(result) => {
-                let drained = match self.drain(result) {
-                    ControlFlow::Continue(result) => {
-                        return ControlFlow::Continue(Sweep::Drain(result));
-                    }
-                    ControlFlow::Break(done) => done,
-                };
-                self.cleanup = None;
-                self.provision.active.clear();
-                self.cloud.jobs.clear();
-                let cleanup = match self.verify(0) {
-                    Ok(Some(done)) => done,
-                    Ok(None) => {
-                        return ControlFlow::Continue(Sweep::Verify {
-                            drained,
-                            cleanup: Ok(()),
-                        });
-                    }
-                    Err(why) => Err(why),
-                };
-                (drained, cleanup)
-            }
-            Sweep::Verify { drained, cleanup } => match self.drain(cleanup) {
-                ControlFlow::Continue(cleanup) => {
-                    return ControlFlow::Continue(Sweep::Verify { drained, cleanup });
-                }
-                ControlFlow::Break(done) => (drained, done),
-            },
+    // Finish deletes under their original deadlines. An interrupted create
+    // may still need to roll back a checkpoint for an unsent request.
+    fn drain_providers(
+        &mut self,
+        settled: Result<(), String>,
+    ) -> ControlFlow<Result<(), String>, Result<(), String>> {
+        if self.provision.active.is_empty() && self.cloud.jobs.is_empty() && self.writes.is_empty()
+        {
+            return ControlFlow::Break(settled);
+        }
+        self.tick();
+        let mut timeout = Duration::MAX;
+        let ready = match self.advance(&mut timeout) {
+            Ok(ready) => ready,
+            Err(why) => return ControlFlow::Break(crate::failed_also(settled, Err(why))),
         };
-        ControlFlow::Break(crate::failed_also(drained, self.checked(cleanup)))
+        if ready.is_empty() {
+            self.delay = timeout;
+        }
+        ControlFlow::Continue(crate::failed_also(
+            settled,
+            crate::execution::provision::drained(ready),
+        ))
     }
 
-    fn checked(&self, cleanup: Result<(), String>) -> Result<(), String> {
+    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String> {
+        self.verify(0)
+    }
+
+    fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
         let disk = self.storage.disk.borrow();
         if disk.poisoned() {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
@@ -236,31 +227,41 @@ impl<'p> World<'p> {
         cleanup
     }
 
-    // Finish deletes under their original deadlines. An interrupted create
-    // may still need to roll back a checkpoint for an unsent request.
-    fn drain(
-        &mut self,
-        settled: Result<(), String>,
-    ) -> ControlFlow<Result<(), String>, Result<(), String>> {
-        if self.provision.active.is_empty() && self.cloud.jobs.is_empty() && self.writes.is_empty()
-        {
-            return ControlFlow::Break(settled);
+    fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
+        for (&id, peer) in &mut self.peers {
+            if !keep.contains(&id) {
+                peer.close();
+            }
         }
-        self.tick();
-        let mut timeout = Duration::MAX;
-        let ready = match self.advance(&mut timeout) {
-            Ok(ready) => ready,
-            Err(why) => return ControlFlow::Break(crate::failed_also(settled, Err(why))),
-        };
-        if ready.is_empty() {
-            self.delay = timeout;
-        }
-        ControlFlow::Continue(crate::failed_also(
-            settled,
-            crate::execution::provision::drained(ready),
-        ))
+        Ok(())
     }
 
+    fn wait_for_cleanup(
+        &mut self,
+        timeout: Duration,
+        completions: &mut Vec<Ready>,
+    ) -> Result<Vec<u64>, String> {
+        let until = self.now().saturating_add(timeout);
+        self.tick();
+        let mut left = until.saturating_sub(self.now());
+        self.guests(&mut left).map_err(|why| why.to_string())?;
+        completions.extend(self.advance(&mut left)?);
+        let mut ready = Vec::new();
+        self.ready(&mut left, &mut ready);
+        if ready.is_empty() {
+            self.delay = left;
+        }
+        Ok(ready
+            .into_iter()
+            .filter_map(|event| match event {
+                Ready::Socket(id) => Some(id),
+                _ => None,
+            })
+            .collect())
+    }
+}
+
+impl<'p> World<'p> {
     pub(super) fn verify(&mut self, id: u64) -> Result<Option<Result<(), String>>, String> {
         if !self.provision.active.is_empty()
             || !self.cloud.jobs.is_empty()
