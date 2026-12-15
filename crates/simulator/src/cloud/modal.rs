@@ -169,7 +169,11 @@ impl<'w> Modal<'w> {
         let settings = settings();
         Self {
             task,
-            service: settings.commands(Path::new("/tools/pumpkin-modal.py"), Path::new("/cache")),
+            service: settings.commands(
+                Path::new("/tools/pumpkin-modal.py"),
+                Path::new("/cache"),
+                serde_json::from_value(json!({"name":"work","id":"en-work"})).unwrap(),
+            ),
             clock: Virtual::default(),
             workspace: RefCell::new(Workspace {
                 case,

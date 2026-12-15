@@ -21,7 +21,11 @@ fn commands() -> Commands {
         "classes":{"cpu":{"cpu_millis":1000,"memory_bytes":1_073_741_824,"startup_seconds":10}}
     }))
     .unwrap();
-    settings.commands(Path::new("/tools/helper.py"), Path::new("/cache"))
+    settings.commands(
+        Path::new("/tools/helper.py"),
+        Path::new("/cache"),
+        serde_json::from_value(json!({"name":"work","id":"en-work"})).unwrap(),
+    )
 }
 
 fn run() -> RunTag {
@@ -101,6 +105,16 @@ fn input(command: Command, by: Duration) -> Value {
         command
             .env
             .contains(&("MODAL_CONFIG_PATH".into(), "/settings/modal.toml".into()))
+    );
+    assert!(
+        command
+            .env
+            .contains(&("MODAL_ENVIRONMENT".into(), "work".into()))
+    );
+    assert!(
+        command
+            .env
+            .contains(&("PUMPKIN_MODAL_ENVIRONMENT_ID".into(), "en-work".into()))
     );
     serde_json::from_slice(&command.input.unwrap()).unwrap()
 }
@@ -360,5 +374,29 @@ fn lost_launch_lookup_retries_only_an_empty_result_within_one_deadline() {
         request(&mut job, by);
         let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
         assert!(matches!(job.step(NOW, output), Step::Done(Err(_))));
+    }
+}
+
+#[test]
+fn cleanup_distinguishes_environment_changes_from_older_records() {
+    let report = |environment| {
+        serde_json::from_value::<modal::Report>(json!({
+            "workspace": "team",
+            "environment": environment
+        }))
+    };
+    let legacy = serde_json::from_value::<modal::Report>(json!({"workspace":"team"})).unwrap();
+    let original = report(json!({"name":"work","id":"en-work"})).unwrap();
+    let replacement = report(json!({"name":"work","id":"en-replacement"})).unwrap();
+    assert!(legacy != original);
+    assert!(original != replacement);
+    for malformed in [
+        Value::Null,
+        json!({"name":"work"}),
+        json!({"id":"en-work"}),
+        json!({"name":"work","id":""}),
+        json!({"name":"","id":"en-work"}),
+    ] {
+        assert!(report(malformed).is_err());
     }
 }

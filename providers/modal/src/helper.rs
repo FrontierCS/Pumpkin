@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(target_os = "linux", feature = "live"))]
 use stdx::{Context as _, Deadline};
 
-use crate::create;
+use crate::{Settings, create};
 
 // `HOME` is where Modal's own configuration lies, and `PATH` where `uv` is. No variable of Modal's
 // or of `uv`'s, such as `MODAL_TOKEN_ID` or `UV_INDEX`, steers the helper to another workspace or
@@ -80,7 +80,7 @@ impl TryFrom<PathBuf> for ConfigFile {
 #[derive(Serialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
 pub(crate) enum Request<'a> {
-    /// Reaches the workspace that the profile names.
+    /// Resolves the workspace and effective environment without creating an App.
     #[cfg(all(target_os = "linux", feature = "live"))]
     Ready,
     /// Imports the image at each of `references`, a reference by digest, using the named Modal
@@ -143,36 +143,43 @@ enum Answer<T> {
 /// not Modal's default. What `uv` fetches, its cache and the Pythons it downloads, and the
 /// temporary files of `uv` and the helper, go under `dir`.
 #[derive(Debug)]
-pub(crate) struct Helper {
-    script: PathBuf,
+pub(super) struct Script {
+    path: PathBuf,
     dir: PathBuf,
     profile: Profile,
     config: Option<ConfigFile>,
 }
 
-impl Helper {
-    pub(crate) fn new(
+impl Script {
+    pub(super) fn new(
+        settings: &Settings,
         script: &Path,
         dir: &Path,
-        profile: Profile,
         config: Option<ConfigFile>,
     ) -> Self {
         Self {
-            script: script.to_owned(),
+            path: script.to_owned(),
             dir: dir.to_owned(),
-            profile,
-            config,
+            profile: settings.profile.clone(),
+            config: config.or_else(|| settings.config.clone()),
         }
     }
 
     #[cfg(all(target_os = "linux", feature = "live"))]
-    pub(crate) fn prepare(&self) -> Result<(), String> {
+    pub(super) fn identify(&self, recorded: Option<&Environment>) -> Result<Identity, String> {
         // Python's tempfile silently falls back to another directory if TMPDIR is missing.
         let temp = self.dir.join("tmp");
-        std::fs::create_dir_all(&temp).context(temp.display())
+        std::fs::create_dir_all(&temp).context(temp.display())?;
+        let request = Request::Ready;
+        let command = self.command(request.encode(), ASK_TIMEOUT, recorded);
+        answer(
+            request.name(),
+            command::execute(&command, Duration::ZERO),
+            EXPECTED,
+        )
     }
 
-    fn command(&self, input: Vec<u8>, by: Duration) -> Command {
+    fn command(&self, input: Vec<u8>, by: Duration, environment: Option<&Environment>) -> Command {
         let mut env = vec![
             ("UV_CACHE_DIR".into(), self.dir.join("uv").into_os_string()),
             (
@@ -185,10 +192,18 @@ impl Helper {
         if let Some(ConfigFile(config)) = &self.config {
             env.push(("MODAL_CONFIG_PATH".into(), config.into()));
         }
+        if let Some(environment) = environment {
+            // The SDK also reads this setting for Sandbox.list and named secrets.
+            env.push(("MODAL_ENVIRONMENT".into(), environment.name.clone().into()));
+            env.push((
+                "PUMPKIN_MODAL_ENVIRONMENT_ID".into(),
+                environment.id.clone().into(),
+            ));
+        }
         let mut arguments = ["run", "--frozen", "--quiet", "--no-config", "--script"]
             .map(OsString::from)
             .to_vec();
-        arguments.push(self.script.clone().into_os_string());
+        arguments.push(self.path.clone().into_os_string());
         Command {
             program: "uv",
             arguments,
@@ -197,6 +212,46 @@ impl Helper {
             input: Some(input),
             by,
         }
+    }
+}
+
+/// The SDK resolves names within a workspace. A replacement environment
+/// with the same name must not inherit a run's inventory.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    #[serde(deserialize_with = "required")]
+    name: String,
+    #[serde(deserialize_with = "required")]
+    id: String,
+}
+
+fn required<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = String::deserialize(input)?;
+    if value.trim().is_empty() {
+        return Err(serde::de::Error::custom("missing Modal identity"));
+    }
+    Ok(value)
+}
+
+#[cfg(all(target_os = "linux", feature = "live"))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Identity {
+    #[serde(deserialize_with = "required")]
+    pub(super) workspace: String,
+    pub(super) environment: Environment,
+}
+
+#[derive(Debug)]
+pub(crate) struct Helper {
+    pub(super) script: Script,
+    pub(super) environment: Environment,
+}
+
+impl Helper {
+    fn command(&self, input: Vec<u8>, by: Duration) -> Command {
+        self.script.command(input, by, Some(&self.environment))
     }
 
     #[cfg(all(target_os = "linux", feature = "live"))]

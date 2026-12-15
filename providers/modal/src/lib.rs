@@ -30,7 +30,7 @@ use schema::ir::{self, GpuModel, Name};
 use schema::workflow::{Class, Offers, UsdPerHour};
 use serde::{Deserialize, Serialize};
 
-use crate::helper::{ConfigFile, Helper, Profile};
+use crate::helper::{ConfigFile, Helper, Profile, Script};
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod assets;
@@ -42,8 +42,9 @@ mod images;
 mod linux;
 mod sandboxes;
 
+pub use helper::Environment;
 #[cfg(all(target_os = "linux", feature = "live"))]
-pub use linux::{Images, Modal, SecretName};
+pub use linux::{Images, Modal, Report, SecretName};
 
 /// The provider's settings, in a table such as [the crate's](crate#settings).
 // Without `deny_unknown_fields`, so that a reader of settings may ignore a key that a later
@@ -73,9 +74,16 @@ pub const POLICY: placement::Policy = placement::Policy {
 
 impl Settings {
     /// Describe calls to the helper without accessing the filesystem or the workspace.
-    pub fn commands(&self, script: &Path, dir: &Path) -> Commands {
+    pub fn commands(&self, script: &Path, dir: &Path, environment: Environment) -> Commands {
+        self.bind(Helper {
+            script: Script::new(self, script, dir, None),
+            environment,
+        })
+    }
+
+    fn bind(&self, helper: Helper) -> Commands {
         Commands {
-            helper: Helper::new(script, dir, self.profile.clone(), self.config.clone()),
+            helper,
             dials_from: self.dials_from,
             classes: self.classes.clone(),
         }

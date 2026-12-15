@@ -368,9 +368,7 @@ enum Report {
         region: String,
         timer: Timer,
     },
-    Modal {
-        workspace: String,
-    },
+    Modal(modal::Report),
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -396,10 +394,10 @@ impl Report {
                 let reached = Ec2::reach(settings, &account, &region, &timer.group)?;
                 Ok(Box::new(reached))
             }
-            (Self::Modal { workspace }, config::RemoteKind::Modal { settings, .. }) => {
+            (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
                 let script = modal_helper()?;
                 let dir = Workspace::find()?.modal();
-                let reached = Modal::reach(settings, modal_config, &script, &dir, &workspace)?;
+                let reached = Modal::reach(settings, modal_config, &script, &dir, report)?;
                 Ok(Box::new(reached))
             }
             _ => Err(

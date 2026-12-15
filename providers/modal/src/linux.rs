@@ -16,7 +16,7 @@ use stdx::Deadline;
 
 use crate::assets::Fills;
 use crate::create::Sandboxd;
-use crate::helper::{ASK_TIMEOUT, ConfigFile, EXPECTED, Helper, Request};
+use crate::helper::{ConfigFile, Environment, Helper, Request, Script};
 use crate::images::Batch;
 use crate::{Commands, Settings, images};
 
@@ -80,22 +80,17 @@ pub struct Modal {
     pub(super) fills: Fills,
 }
 
-fn workspace_name(helper: &Helper) -> Result<String, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Described {
-        workspace: Option<String>,
-    }
+/// The identity needed to reopen a run's inventory. Older reports
+/// recorded only the workspace, so only an omitted environment is valid there.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+pub struct Report {
+    workspace: String,
+    #[serde(default, deserialize_with = "recorded")]
+    environment: Option<Environment>,
+}
 
-    helper.prepare()?;
-    let reply: Described = helper.call(&Request::Ready, Deadline::after(ASK_TIMEOUT), EXPECTED)?;
-    reply
-        .workspace
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| {
-            "Modal returned no workspace name: use a profile with a named workspace for cleanup"
-                .to_owned()
-        })
+fn recorded<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Environment>, D::Error> {
+    Environment::deserialize(input).map(Some)
 }
 
 impl Modal {
@@ -107,15 +102,16 @@ impl Modal {
         script: &Path,
         dir: &Path,
     ) -> Result<Self, String> {
-        let commands = settings.commands(script, dir);
-        let workspace = workspace_name(&commands.helper)?;
+        let script = Script::new(settings, script, dir, None);
+        let identity = script.identify(None)?;
         let images = &settings.images;
         registry.check_repository(&images.repository)?;
         let ready = Ready {
             report: json!({
                 "runtime": "modal",
                 "profile": settings.profile,
-                "workspace": workspace,
+                "workspace": identity.workspace,
+                "environment": identity.environment,
                 "images": { "secret": images.secret },
                 "repository": format!("{}/{}", registry.address(), images.repository),
                 "dials_from": settings.dials_from,
@@ -123,7 +119,10 @@ impl Modal {
             classes: settings.classes(),
         };
         Ok(Self {
-            commands,
+            commands: settings.bind(Helper {
+                script,
+                environment: identity.environment,
+            }),
             registry,
             images: images.clone(),
             ready,
@@ -131,27 +130,36 @@ impl Modal {
         })
     }
 
-    /// Modal's helper supplies a workspace name. A renamed workspace cannot be verified from it.
+    /// Reopen the recorded environment even if the profile now defaults to another one.
     pub fn reach(
         settings: &Settings,
         config: Option<&Path>,
         script: &Path,
         dir: &Path,
-        workspace: &str,
+        report: Report,
     ) -> Result<impl Sweep + use<>, String> {
-        let config = match config {
-            Some(config) => Some(ConfigFile::try_from(config.to_owned())?),
-            None => settings.config.clone(),
-        };
-        let helper = Helper::new(script, dir, settings.profile.clone(), config);
-        if workspace_name(&helper)? != workspace {
+        let config = config
+            .map(|path| ConfigFile::try_from(path.to_owned()))
+            .transpose()?;
+        let script = Script::new(settings, script, dir, config);
+        let identity = script.identify(report.environment.as_ref())?;
+        if identity.workspace != report.workspace {
             return Err(
                 "the Modal profile does not reach the run's recorded workspace: use a \
                         profile for that workspace"
                     .into(),
             );
         }
-        Ok(provider::command::reaper(helper))
+        if report
+            .environment
+            .is_some_and(|recorded| recorded != identity.environment)
+        {
+            return Err("the Modal profile does not reach the run's recorded environment".into());
+        }
+        Ok(provider::command::reaper(Helper {
+            script,
+            environment: identity.environment,
+        }))
     }
 }
 

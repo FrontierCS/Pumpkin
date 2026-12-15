@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -84,9 +85,29 @@ def main() -> None:
 
 
 def ready(modal, request: dict) -> dict:
-    workspace = modal.Workspace.from_context()
-    workspace.hydrate()
-    return {"workspace": workspace.name}
+    workspace = modal.Workspace.from_context().hydrate()
+    environment = modal.Environment.from_context().hydrate()
+    return {
+        "workspace": workspace.name,
+        "environment": {"name": environment.name, "id": environment.object_id},
+    }
+
+
+def pumpkin_app(modal, *, create=False):
+    # A new helper can read changed credentials or a reused environment name.
+    # Check before the App lookup: a missing environment is not an empty App.
+    environment = modal.Environment.from_context().hydrate()
+    if (
+        environment.name != os.environ["MODAL_ENVIRONMENT"]
+        or environment.object_id != os.environ["PUMPKIN_MODAL_ENVIRONMENT_ID"]
+    ):
+        raise Refused("the Modal profile no longer reaches the run's environment")
+    try:
+        return modal.App.lookup(APP, create_if_missing=create)
+    except modal.exception.NotFoundError:
+        if create:
+            raise
+        return None
 
 
 def imported(modal, request: dict) -> list[str]:
@@ -96,7 +117,7 @@ def imported(modal, request: dict) -> list[str]:
     sandboxd = request["sandboxd"]
     if sandboxd is not None:
         unchanged(sandboxd)
-    app = modal.App.lookup(APP, create_if_missing=True)
+    app = pumpkin_app(modal, create=True)
 
     def build(reference: str) -> str:
         secret = (
@@ -137,7 +158,7 @@ def unchanged(sandboxd: dict) -> None:
 def fill(modal, request: dict) -> dict:
     """Returns the ID of an image of the request's `files`, or fails with what its `fetch` printed.
     It ends its sandbox before it returns."""
-    app = modal.App.lookup(APP, create_if_missing=True)
+    app = pumpkin_app(modal, create=True)
     cpu = cores(request["cpu_millis"])
     sandbox = modal.Sandbox.create(
         *request["args"],
@@ -178,7 +199,9 @@ def fill(modal, request: dict) -> dict:
 
 def held(modal, request: dict) -> bool:
     """Whether Modal holds the request's `image`: false once it is deleted."""
-    app = modal.App.lookup(APP, create_if_missing=True)
+    app = pumpkin_app(modal)
+    if app is None:
+        return False
     try:
         modal.Image.from_id(request["image"]).build(app)
     except modal.exception.NotFoundError:
@@ -193,7 +216,7 @@ def create(modal, request: dict) -> dict:
     run = request["run"]
     phases = []
     with timed(phases, "lookup"):
-        app = modal.App.lookup(APP, create_if_missing=True)
+        app = pumpkin_app(modal, create=True)
     image = modal.Image.from_id(request["image"])
     for at in sandboxd["at"]:
         image = image.add_local_file(sandboxd["path"], at, copy=False)
@@ -299,9 +322,8 @@ def cores(millis: int) -> float:
 
 
 def matching(modal, tags: dict):
-    try:
-        app = modal.App.lookup(APP)
-    except modal.exception.NotFoundError:
+    app = pumpkin_app(modal)
+    if app is None:
         # A create or an import makes Pumpkin's App, so before one there are no sandboxes.
         return []
     return modal.Sandbox.list(app_id=app.app_id, tags=tags)
