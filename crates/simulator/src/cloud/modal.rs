@@ -363,6 +363,9 @@ impl TunnelPeer for Modal<'_> {
         assert_eq!(endpoint, &relay.endpoint);
         assert_eq!(grant, &issued);
         assert_eq!(certificate, identity.certificate());
+        if relay.members.is_empty() && workspace.inject(Fault::RejectCompanion) {
+            return Err("the last companion rejected admission".into());
+        }
         Ok(())
     }
 

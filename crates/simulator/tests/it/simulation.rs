@@ -467,6 +467,17 @@ fn output_histories_reach_replacement_refusal_and_both_race_orders() {
 }
 
 #[test]
+fn a_rejected_second_companion_releases_one_runner() {
+    let batch = replay("944");
+    assert_eq!(
+        batch["faults"],
+        json!({"Modal(RejectCompanion,Immediate)": 1})
+    );
+    assert_eq!(batch["judged"], 1);
+    assert_eq!(batch["companion_sessions"], 0);
+}
+
+#[test]
 fn one_listing_spans_admission_or_the_cleanup_barrier() {
     for (seed, agents) in [("274", 3), ("507", 2)] {
         let batch = replay(seed);

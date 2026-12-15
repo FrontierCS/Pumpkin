@@ -180,7 +180,8 @@ impl Answer {
         bytes
     }
 
-    fn check(self, report: &Simulation, name: &Name, ordinal: usize, judge: Judge) -> PayloadRef {
+    fn check(self, report: &Simulation, name: &Name, ordinal: usize, case: &Case) -> PayloadRef {
+        let judge = case.judge();
         let bytes = self.bytes();
         let digest = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(&bytes)));
         let put = Path::new("/workspace").join(name.as_str());
@@ -193,8 +194,10 @@ impl Answer {
             report.sandboxes[&judge.slot].get(&put) == Some(&bytes),
             "judge input for {name}"
         );
-        assert!(
-            report.files[Path::new(&got)] == bytes,
+        let expected = (!case.rejects_companion()).then_some(&bytes);
+        assert_eq!(
+            report.files.get(Path::new(&got)),
+            expected,
             "collected bytes for {name}"
         );
         PayloadRef {
@@ -344,7 +347,7 @@ impl Case {
                 cloud::Cloud::recovery(b[31])
             }
             (Scenario::Clean, None) => {
-                cloud::Cloud::draw(b[31], b[15], workload, model.is_none() && runners == 0)
+                cloud::Cloud::draw(b[31], b[15], workload, model.is_some(), runners)
             }
             _ => None,
         };
@@ -391,6 +394,10 @@ impl Case {
 
     fn relayed(&self) -> bool {
         self.runners > 0 && matches!(self.platform, Platform::Cloud(cloud) if cloud.companions())
+    }
+
+    fn rejects_companion(&self) -> bool {
+        matches!(self.platform, Platform::Cloud(cloud) if cloud.rejects_companion())
     }
 
     fn timed(&self) -> bool {
@@ -593,6 +600,20 @@ impl Case {
         ) = self.fault
         {
             self.interrupted(report, fault);
+        } else if self.rejects_companion() {
+            let mut leases = report
+                .events
+                .iter()
+                .filter_map(|(_, event, _)| match event {
+                    Event::LeaseFailed { .. }
+                    | Event::LeaseReady { .. }
+                    | Event::LeaseEnded { .. } => Some(event),
+                    _ => None,
+                });
+            assert!(
+                matches!(leases.next(), Some(Event::LeaseFailed { lease: LeaseId(0), reason }) if reason.contains("last companion rejected admission"))
+            );
+            assert!(leases.next().is_none());
         } else if self.runners > 0 {
             self.check_runners(report, batch);
         }
@@ -793,7 +814,7 @@ impl Case {
                 }
                 if let Some(answer) = expected.selected {
                     selected += 1;
-                    let payload = answer.check(report, &name, selected, judge);
+                    let payload = answer.check(report, &name, selected, self);
                     payloads.insert(payload.digest.clone());
                     assert_eq!(
                         actual.output,
@@ -812,7 +833,11 @@ impl Case {
             verdict.push((name, json!(score)));
         }
         assert!(report.payloads.keys().eq(&checked.stored));
-        assert_eq!(outcome.result.as_ref().unwrap().values(), verdict);
+        if self.rejects_companion() {
+            assert!(matches!(&outcome.result, Err(decision::Failure::Error(_))));
+        } else {
+            assert_eq!(outcome.result.as_ref().unwrap().values(), verdict);
+        }
         *batch.selected_by_workload.entry(work.profile).or_default() += selected as u64;
         batch.distinct_outputs += u64::from(payloads.len() > 1);
         batch.duplicate_outputs += u64::from(selected > payloads.len());

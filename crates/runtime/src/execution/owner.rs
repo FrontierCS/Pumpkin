@@ -728,6 +728,10 @@ impl<'w, D: Destination> Owner<'w, D> {
                 let which = slot.cancel_start(self.hard_end)?;
                 self.fail_setup(io, which, reason)?;
             }
+            Ready::AdmissionFailed(id, reason) => {
+                self.report_failed_start(io, id, reason)?;
+                self.delete(io, id)?;
+            }
             Ready::StartFailed(id, failure) => self.start_failed(io, id, failure)?,
             Ready::Connected(id) => self.connected(io, id)?,
             Ready::WorkFinished(result) => {
@@ -773,7 +777,7 @@ impl<'w, D: Destination> Owner<'w, D> {
     ) -> Result<(), String> {
         use crate::sandbox::StartFailure;
 
-        let slot = self.slots.remove(&id).ok_or("unknown failed sandbox")?;
+        let slot = self.slots.get(&id).ok_or("unknown failed sandbox")?;
         let which = slot.which;
         let reason = match failure {
             StartFailure::Released(why) => why,
@@ -781,8 +785,10 @@ impl<'w, D: Destination> Owner<'w, D> {
                 // Neither the final target nor its instance can be reused. Preserve
                 // the verdict while the sweep resolves the outstanding launch.
                 Which::Call(job, ..) if slot.owner.is_none() => {
+                    let cancelled = matches!(slot.stage, Stage::Cancelled);
+                    self.slots.remove(&id);
                     self.callers.remove(&Caller::Job(job));
-                    if matches!(slot.stage, Stage::Cancelled) {
+                    if cancelled {
                         return Ok(());
                     }
                     return self.failure(io, which, why);
@@ -796,13 +802,21 @@ impl<'w, D: Destination> Owner<'w, D> {
                 Which::Agent(_) | Which::Shared(_) => why,
             },
         };
+        self.report_failed_start(io, id, reason)?;
+        self.slots.remove(&id);
+        self.torn_down(io, which)
+    }
+
+    fn report_failed_start(&mut self, io: &dyn Io, id: u64, reason: String) -> Result<(), String> {
+        let slot = self.slots.get(&id).ok_or("unknown failed sandbox")?;
+        let which = slot.which;
         if matches!(slot.stage, Stage::Cancelled) {
             self.entries
                 .push(super::Entry::Note(format!("{}: {reason}", which.name())));
+            Ok(())
         } else {
-            self.fail_setup(io, which, reason)?;
+            self.fail_setup(io, which, reason)
         }
-        self.torn_down(io, which)
     }
 
     fn connected(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
@@ -813,8 +827,12 @@ impl<'w, D: Destination> Owner<'w, D> {
         let which = slot.which;
         let by = slot.by;
         if let Which::Lease(lease, runner, _) = which {
-            let active = &self.leases[&lease];
-            for (member, companion) in self.workflow().runner(runner).companions() {
+            let workflow = self.workflow();
+            let active = self
+                .leases
+                .get_mut(&lease)
+                .ok_or("unknown admitted lease")?;
+            for (member, companion) in workflow.runner(runner).companions() {
                 let id = active.slot_for(ContainerId::Companion(member));
                 let slot = Slot {
                     owner: None,
@@ -823,10 +841,11 @@ impl<'w, D: Destination> Owner<'w, D> {
                     by,
                     session: Session::new(id, None, false),
                     writes: false,
-                    collector: Collector::new(self.destinations.clone(), which, self.workflow()),
+                    collector: Collector::new(self.destinations.clone(), which, workflow),
                     stage: Stage::Hello,
                 };
                 super::register(&mut self.slots, id, slot);
+                active.admit_companion();
             }
             if cancelled {
                 return self.close_lease(io, lease);

@@ -240,9 +240,14 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 let result = self
                     .sandboxes
                     .after_delete(live.which, &live.sandbox, deleted);
-                ready.push(self.removed(id, result)?);
+                ready.push(Ready::Deleted(id, result));
             }
-            ResultOf::Console(console) => self.startup_console(id, console)?,
+            ResultOf::Console(console) => {
+                ready.push(
+                    self.provision
+                        .reported(id, &self.live[&id].sandbox, console)?,
+                );
+            }
         }
         Ok(())
     }

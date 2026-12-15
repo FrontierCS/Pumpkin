@@ -523,9 +523,12 @@ pub(super) fn lifecycle(
             matches!(events.next(), Some((_, Event::CallTornDown { .. }, actions)) if actions.is_empty())
         );
     }
-    assert!(
-        matches!(events.next(), Some((_, Event::CallReturned { .. }, actions)) if matches!(&actions[..], [Action::Finish { .. }]))
-    );
+    let (_, event, actions) = events.next().unwrap();
+    assert!(matches!(&actions[..], [Action::Finish { .. }]));
+    match &report.outcome.as_ref().unwrap().result {
+        Ok(_) => assert!(matches!(event, Event::CallReturned { .. })),
+        Err(_) => assert!(matches!(event, Event::CallFailed { .. })),
+    }
 }
 
 pub(super) fn publication(report: &Simulation, prefix: &[u8], expected_job: u64) {
@@ -538,6 +541,7 @@ pub(super) fn publication(report: &Simulation, prefix: &[u8], expected_job: u64)
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum Returned {
         CallReturned { job: u64, returned: Value },
+        CallFailed { job: u64, reason: String },
     }
     let line = prefix
         .strip_suffix(b"\n")
@@ -546,20 +550,26 @@ pub(super) fn publication(report: &Simulation, prefix: &[u8], expected_job: u64)
         .next()
         .unwrap();
     let decision: Decision = serde_json::from_slice(line).unwrap();
-    let Returned::CallReturned { job, returned } = decision.event;
-    assert_eq!(job, expected_job);
     assert_eq!(decision.actions, [json!({"kind":"finish"})]);
-    assert_eq!(
-        runtime::returned_values(&returned).unwrap(),
-        report
-            .outcome
-            .as_ref()
-            .unwrap()
-            .result
-            .as_ref()
-            .unwrap()
-            .values()
-    );
+    let result = &report.outcome.as_ref().unwrap().result;
+    let verdict = match decision.event {
+        Returned::CallReturned { job, returned } => {
+            assert_eq!(job, expected_job);
+            assert_eq!(
+                runtime::returned_values(&returned).unwrap(),
+                result.as_ref().unwrap().values()
+            );
+            json!({"kind":"returned","result":{"values":returned}})
+        }
+        Returned::CallFailed { job, reason } => {
+            assert_eq!(job, expected_job);
+            assert_eq!(
+                result.as_ref().unwrap_err(),
+                &decision::Failure::Error(reason.clone())
+            );
+            json!({"kind":"no_result","failure":{"kind":"error","reason":reason}})
+        }
+    };
     let agents: Vec<_> = report
         .outcome
         .as_ref()
@@ -584,7 +594,7 @@ pub(super) fn publication(report: &Simulation, prefix: &[u8], expected_job: u64)
     let mut expected = json!({
         "state":"finished",
         "agents":agents,
-        "verdict":{"kind":"returned","result":{"values":returned}},
+        "verdict":verdict,
     });
     if let Some(Stopped::Failed(why)) = &report.cleanup_error {
         expected["cleanup"] = json!("pending");

@@ -21,7 +21,7 @@ pub(super) struct Provision<'p, C> {
     pub plans: Plans<'p>,
     pub active: BTreeMap<u64, Job<'p, C>>,
     pub waiting: BTreeMap<u64, Watch>,
-    pub failed: BTreeMap<u64, String>,
+    failed: BTreeMap<u64, String>,
     pub draining: bool,
     between: Duration,
 }
@@ -241,23 +241,14 @@ impl<'p, C> Provision<'p, C> {
         id: u64,
         sandbox: &SandboxId,
         console: Result<provider::Console, String>,
-    ) -> Result<(), String> {
+    ) -> Result<Ready, String> {
         let reason = self
             .failed
-            .get_mut(&id)
+            .remove(&id)
             .ok_or("unexpected startup console")?;
-        *reason = crate::sandbox::startup_error(sandbox, reason, console);
-        Ok(())
-    }
-
-    pub(super) fn removed(&mut self, id: u64, result: Result<(), String>) -> Result<Ready, String> {
-        let Some(reason) = self.failed.remove(&id) else {
-            return Ok(Ready::Deleted(id, result));
-        };
-        result.map_err(|error| format!("{reason}; {error}"))?;
-        Ok(Ready::StartFailed(
+        Ok(Ready::AdmissionFailed(
             id,
-            crate::sandbox::StartFailure::Released(reason),
+            crate::sandbox::startup_error(sandbox, &reason, console),
         ))
     }
 

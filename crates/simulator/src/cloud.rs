@@ -30,6 +30,7 @@ enum Fault {
     LostDelete,
     RejectIdentity,
     MissingTunnel,
+    RejectCompanion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -170,13 +171,20 @@ impl Cloud {
         }
     }
 
-    pub(super) fn draw(draw: u8, network: u8, work: Workload, simple: bool) -> Option<Self> {
+    pub(super) fn draw(
+        draw: u8,
+        network: u8,
+        work: Workload,
+        routed: bool,
+        runners: usize,
+    ) -> Option<Self> {
         use Fault::{Clean, LateLaunch, LostDelete, LostLaunch, MissingTunnel, RejectIdentity};
         use Service::{Ec2, Modal};
         use Visibility::{
             DelayedDelete, DelayedLaunch, HiddenList, Immediate, MissOnce, NextSweep,
         };
 
+        let simple = !routed && runners == 0;
         let first = simple && work.agents == 1;
         let service = if draw & 1 == 0 { Ec2 } else { Modal };
         let (service, fault, visibility) = match draw {
@@ -221,6 +229,7 @@ impl Cloud {
             }
             176..=223 if first => (service, RejectIdentity, Immediate),
             224..=255 if first => (Modal, MissingTunnel, Immediate),
+            224..=255 if !routed && runners == 1 => (Modal, Fault::RejectCompanion, Immediate),
             _ => return None,
         };
         Some(Self {
@@ -252,6 +261,10 @@ impl Cloud {
 
     pub(super) fn companions(self) -> bool {
         matches!(self.service, Service::Modal)
+    }
+
+    pub(super) fn rejects_companion(self) -> bool {
+        self.fault == Fault::RejectCompanion
     }
 
     pub(super) fn run(
@@ -466,36 +479,38 @@ impl Cloud {
                 batch.cleanup_failed += 1;
                 None
             }
+            Fault::RejectCompanion => {
+                self.check_disposal(report, case.runner_ids().next().unwrap(), true);
+                None
+            }
             Fault::Clean => None,
         };
         failure.map(|expected| {
-            self.check_failure(report, expected, case.assigned());
+            let agent = &report.outcome.as_ref().unwrap().agents[0];
+            assert!(
+                matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains(expected)),
+                "{agent:?}"
+            );
+            self.check_disposal(report, 0, case.assigned());
             *batch.faulted_agents.entry(0).or_default() += 1;
             0
         })
     }
 
-    fn check_failure(self, report: &runtime::Simulation, expected: &str, assigned: bool) {
-        let agent = &report.outcome.as_ref().unwrap().agents[0];
-        assert!(
-            matches!(&agent.work_end, WorkEnd::AgentFailed(why) if why.contains(expected)),
-            "{agent:?}"
-        );
+    fn check_disposal(self, report: &runtime::Simulation, slot: u64, assigned: bool) {
+        use Observation::{Accept, Console, Delete, Deleted};
         let mut actions = report.trace.iter().filter_map(|(_, event)| match event {
-            Observation::Accept(0)
-            | Observation::Console(0)
-            | Observation::Delete(0)
-            | Observation::Deleted(0) => Some(event),
+            Accept(id) | Console(id) | Delete(id) | Deleted(id) if *id == slot => Some(event),
             _ => None,
         });
         if assigned {
             if matches!(self.fault, Fault::RejectIdentity | Fault::Pull)
                 || matches!(self.service, Service::Modal)
             {
-                assert_eq!(actions.next(), Some(&Observation::Console(0)));
-                assert_eq!(actions.next(), Some(&Observation::Delete(0)));
+                assert_eq!(actions.next(), Some(&Console(slot)));
+                assert_eq!(actions.next(), Some(&Delete(slot)));
             }
-            assert_eq!(actions.next(), Some(&Observation::Deleted(0)));
+            assert_eq!(actions.next(), Some(&Deleted(slot)));
         }
         assert_eq!(actions.next(), None);
     }

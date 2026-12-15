@@ -46,11 +46,12 @@ enum Scenario {
     Visible,
     Relisted,
     FailWithdrawal,
+    FailFinal,
 }
 
 impl Scenario {
     fn visible(self) -> bool {
-        matches!(self, Self::Visible | Self::Relisted)
+        matches!(self, Self::Visible | Self::Relisted | Self::FailFinal)
     }
 }
 
@@ -66,6 +67,7 @@ struct Cloud {
     sync_failed: Cell<bool>,
     expiring: Cell<bool>,
     completed: RefCell<BTreeSet<Name>>,
+    published: RefCell<Option<Value>>,
 }
 
 impl Host for Cloud {
@@ -143,12 +145,16 @@ impl<D, C> Service<D, C> for Cloud {
         time: Time,
     ) -> Result<Pending<'_, Result<C, String>>, String> {
         let role = &create.role.name;
-        if role == &Name::from_static("final_judge") {
+        let (attempt, slot) = if role == &Name::from_static("final_judge") {
             assert!(!self.judge.replace(true));
             assert_eq!(*self.deleted.borrow(), expected());
-            return Err("stop at judge startup".into());
-        }
-        let attempt = self.attempts[role];
+            if self.scenario != Scenario::FailFinal {
+                return Err("stop at judge startup".into());
+            }
+            (Attempt::Assigned, "jobs/0".into())
+        } else {
+            (self.attempts[role], format!("agents/{role}"))
+        };
         let mut command = Command {
             program: "/usr/bin/grep",
             arguments: vec![
@@ -174,7 +180,7 @@ impl<D, C> Service<D, C> for Cloud {
         Ok(Box::new(Launch {
             command: Some(command),
             name: create.name.clone(),
-            slot: format!("agents/{role}"),
+            slot,
             completed: &self.completed,
             attempt,
         }))
@@ -263,6 +269,26 @@ impl Operations for Cloud {
     fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
         let mut failed = Vec::new();
         for id in ids {
+            if self.scenario == Scenario::FailFinal && id.as_str() == "id-job-0" {
+                let outcome = self.outcome();
+                assert_eq!(outcome["state"], "finished");
+                assert_eq!(outcome["cleanup"], "pending");
+                assert_eq!(outcome["agents"].as_array().unwrap().len(), 6);
+                assert_eq!(outcome["verdict"]["kind"], "no_result");
+                let failure = &outcome["verdict"]["failure"];
+                assert_eq!(failure["kind"], "error");
+                assert!(
+                    failure["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("startup failed")
+                );
+                if let Some(previous) = self.published.replace(Some(outcome.clone())) {
+                    assert_eq!(previous, outcome);
+                }
+                failed.push((id.clone(), "judge deletion failed".into()));
+                continue;
+            }
             assert!(self.deleted.borrow_mut().insert(id.as_str().to_owned()));
             if self.scenario == Scenario::Relisted
                 && self.judge.get()
@@ -272,6 +298,27 @@ impl Operations for Cloud {
             }
         }
         command::ready(Undeleted::of(failed))
+    }
+}
+
+impl Cloud {
+    fn outcome(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.record.join("outcome.json")).unwrap()).unwrap()
+    }
+
+    fn check_failed_final(&self) {
+        let published = self.published.take().unwrap();
+        let outcome = self.outcome();
+        assert_eq!(outcome["state"], "finished");
+        assert_eq!(outcome["agents"], published["agents"]);
+        assert_eq!(outcome["verdict"], published["verdict"]);
+        assert_eq!(outcome["cleanup"], "pending");
+        assert!(
+            outcome["cleanup_error"]
+                .as_str()
+                .unwrap()
+                .contains("judge deletion failed")
+        );
     }
 }
 
@@ -322,6 +369,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
         sync_failed: Cell::new(false),
         expiring: Cell::new(false),
         completed: RefCell::default(),
+        published: RefCell::default(),
     };
     (cloud, workflow)
 }
@@ -364,7 +412,22 @@ fn exercise(scenario: Scenario) {
         },
     );
     assert_eq!(cloud.judge.get(), scenario.visible(), "{result:?}");
+    check_result(&cloud, result);
+    check_records(cloud);
+}
+
+fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stopped>) {
+    let scenario = cloud.scenario;
     match scenario {
+        Scenario::FailFinal => {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("judge deletion failed")
+            );
+            cloud.check_failed_final();
+        }
         Scenario::Visible => assert_eq!(
             result.unwrap().result,
             Err(decision::Failure::Error("stop at judge startup".into()))
@@ -395,12 +458,12 @@ fn exercise(scenario: Scenario) {
             assert!(error.contains("still hidden"), "{error}");
         }
     }
-    check_records(cloud);
 }
 
 fn check_records(mut cloud: Cloud) {
     assert!(cloud.sync_failed.get());
-    assert_eq!(cloud.completed.borrow().len(), 5);
+    let judge = usize::from(cloud.scenario == Scenario::FailFinal);
+    assert_eq!(cloud.completed.borrow().len(), 5 + judge);
     assert!(!cloud.record.join("dispatched").exists());
     let mut deleted = expected();
     if !cloud.scenario.visible() {
@@ -409,7 +472,13 @@ fn check_records(mut cloud: Cloud) {
     assert_eq!(*cloud.deleted.borrow(), deleted);
     let file = fs::File::open(cloud.record.join(ownership::FILE)).unwrap();
     let slots = ownership::Snapshot::read(RUN, file).unwrap().slots;
-    assert_eq!(slots.len(), 3);
+    assert_eq!(slots.len(), 3 + judge);
+    if cloud.scenario == Scenario::FailFinal {
+        assert_eq!(
+            serde_json::to_value(&slots["jobs/0"]).unwrap(),
+            json!({"state":"created","provider":"cloud","id":"id-job-0","delete":{"state":"failed"}})
+        );
+    }
     for (index, role) in ["first", "second", "lost"].into_iter().enumerate() {
         let id = format!("id-agent-{index}");
         let expected = if cloud.scenario == Scenario::Relisted && index == 1 {
@@ -463,4 +532,9 @@ fn a_failed_withdrawal_sync_does_not_trigger_lookup_of_an_unsent_launch() {
 #[test]
 fn a_stale_listing_keeps_the_sandbox_name_and_updates_the_receipt() {
     exercise(Scenario::Relisted);
+}
+
+#[test]
+fn a_failed_judge_start_is_published_before_deletion() {
+    exercise(Scenario::FailFinal);
 }

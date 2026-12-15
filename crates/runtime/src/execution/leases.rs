@@ -46,6 +46,10 @@ impl Lease {
             }
     }
 
+    pub(super) fn admit_companion(&mut self) {
+        self.live += 1;
+    }
+
     pub(super) fn met(
         &mut self,
         id: u64,
@@ -334,7 +338,8 @@ impl<D: Destination> Owner<'_, D> {
                 members: slot..self.next_id,
                 waiting: count,
                 met: Vec::new(),
-                live: count,
+                // Only the main slot exists until admission.
+                live: 1,
                 collect,
                 start,
                 end: End::Open,

@@ -414,19 +414,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             self.provision
                 .console(id, live, self.sandboxes.run, self.clock.now())
         {
-            self.startup_console(id, Err(error))?;
+            return self
+                .provision
+                .reported(id, &live.sandbox, Err(error))
+                .map(Some);
         }
         Ok(failed)
-    }
-
-    fn startup_console(
-        &mut self,
-        id: u64,
-        console: Result<provider::Console, String>,
-    ) -> Result<(), String> {
-        self.provision
-            .reported(id, &self.live[&id].sandbox, console)?;
-        self.remove(id)
     }
 
     fn remove(&mut self, id: u64) -> Result<(), String> {
@@ -442,13 +435,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             self.provision
                 .delete(id, live, self.sandboxes.run, self.clock.now())
         }
-    }
-
-    fn removed(&mut self, id: u64, result: Result<(), String>) -> Result<Ready, String> {
-        if self.provision.failed.contains_key(&id) {
-            self.withdraw(id).context("closing failed admission")?;
-        }
-        self.provision.removed(id, result)
     }
 }
 

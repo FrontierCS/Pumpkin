@@ -184,7 +184,9 @@ impl<'p> World<'p> {
                         settled = crate::failed_also(settled, result);
                     }
                     // The sweep now owns any confirmed or still pending sandbox.
-                    Ready::StartFailed(..) | Ready::ReleaseFailedStart(..) => {}
+                    Ready::StartFailed(..)
+                    | Ready::ReleaseFailedStart(..)
+                    | Ready::AdmissionFailed(..) => {}
                     _ => unreachable!("only provider completions come from advance"),
                 }
             }
@@ -422,19 +424,12 @@ impl<'p> World<'p> {
                 &live.sandbox,
             ))?;
         } else if let Err(error) = self.provision.console(id, live, &self.run, self.now()) {
-            self.startup_console(id, Err(error))?;
+            return self
+                .provision
+                .reported(id, &live.sandbox, Err(error))
+                .map(Some);
         }
         Ok(failed)
-    }
-
-    fn startup_console(
-        &mut self,
-        id: u64,
-        console: Result<provider::Console, String>,
-    ) -> Result<(), String> {
-        self.provision
-            .reported(id, &self.live[&id].sandbox, console)?;
-        self.delete(id)
     }
 
     pub(super) fn delete(&mut self, id: u64) -> Result<(), String> {
@@ -557,7 +552,12 @@ impl<'p> World<'p> {
                 cleanup.complete(reply);
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
-            ResultOf::Console(console) => self.startup_console(id, console)?,
+            ResultOf::Console(console) => {
+                ready.push(
+                    self.provision
+                        .reported(id, &self.live[&id].sandbox, console)?,
+                );
+            }
             ResultOf::Inspected(listed) => {
                 for (slot, ended) in listed {
                     if let Some(reason) = self.provision.looked(slot, self.now(), ended) {
@@ -588,7 +588,7 @@ impl<'p> World<'p> {
                     .receipts(self.placed, &mut self.logged, |receipts| {
                         receipts.after_delete(which, &key, deleted)
                     });
-                ready.push(self.provision.removed(id, result)?);
+                ready.push(Ready::Deleted(id, result));
             }
         }
         Ok(ready)
