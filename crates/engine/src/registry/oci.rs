@@ -130,11 +130,11 @@ impl Registry {
     }
 
     /// Obtains fresh credentials from the configured credential helper, if any.
-    pub fn login(&self) -> Result<Option<Login>, String> {
+    pub fn login(&self, by: Deadline) -> Result<Option<Login>, String> {
         self.config
             .credential_helper
             .as_ref()
-            .map(|h| helper::get(h, &self.config.address))
+            .map(|h| helper::get(h, &self.config.address, by))
             .transpose()
     }
 
@@ -142,13 +142,10 @@ impl Registry {
     pub fn check_repository(&self, repository: &RepositoryName) -> Result<(), String> {
         // Verify the credential helper up front before any long build, even if the repository
         // allows anonymous reads.
-        let initial_login = self.login()?;
-        let (response, _) = self.get_manifest(
-            repository,
-            PROBE_DIGEST,
-            initial_login.as_ref(),
-            Deadline::after(OPERATION_TIMEOUT),
-        )?;
+        let by = Deadline::after(OPERATION_TIMEOUT);
+        let initial_login = self.login(by)?;
+        let (response, _) =
+            self.get_manifest(repository, PROBE_DIGEST, initial_login.as_ref(), by)?;
         let status = response.status().as_u16();
         match status {
             200 => Ok(()),
@@ -299,7 +296,7 @@ impl Registry {
         let login = if let Some(login) = prefetched_login {
             Some(login)
         } else {
-            fetched = self.login()?;
+            fetched = self.login(by)?;
             fetched.as_ref()
         };
         let auth_header = match challenge {

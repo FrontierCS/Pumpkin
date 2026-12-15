@@ -164,6 +164,13 @@ pub(super) struct Script {
     config: Option<ConfigFile>,
 }
 
+#[cfg(all(target_os = "linux", feature = "live"))]
+#[derive(Clone, Copy)]
+pub(super) enum Workspace<'a> {
+    Current,
+    Recorded(Option<&'a Environment>),
+}
+
 impl Script {
     pub(super) fn new(
         settings: &Settings,
@@ -180,17 +187,22 @@ impl Script {
     }
 
     #[cfg(all(target_os = "linux", feature = "live"))]
-    pub(super) fn identify(&self, recorded: Option<&Environment>) -> Result<Identity, String> {
+    pub(super) fn identify(&self, workspace: Workspace<'_>) -> Result<Identity, String> {
         // Python's tempfile silently falls back to another directory if TMPDIR is missing.
         let temp = self.dir.join("tmp");
         std::fs::create_dir_all(&temp).context(temp.display())?;
         let request = Request::Ready;
-        let command = self.command(request.encode(), ASK_TIMEOUT, recorded);
-        answer(
-            request.name(),
-            command::execute(&command, Duration::ZERO),
-            EXPECTED,
-        )
+        let command = |env| self.command(request.encode(), ASK_TIMEOUT, env);
+        let output = match workspace {
+            Workspace::Current => {
+                command::execute_interruptible(&command(None), Duration::ZERO, &|| {
+                    stdx::signal::caught().is_some()
+                })
+                .ok_or("checking the Modal workspace was interrupted")?
+            }
+            Workspace::Recorded(env) => command::execute(&command(env), Duration::ZERO),
+        };
+        answer(request.name(), output, EXPECTED)
     }
 
     fn command(&self, input: Vec<u8>, by: Duration, environment: Option<&Environment>) -> Command {

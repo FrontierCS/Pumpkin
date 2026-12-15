@@ -60,8 +60,8 @@ impl<'e> Ec2<'e> {
             images,
             timer,
         } = settings;
-        let cli = Cli::connect(region.clone())?;
-        let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Call)?;
+        let cli = Cli::connect_bounded(region.clone(), Bound::Interruptible)?;
+        let Identity { account, arn } = cli.json(&CALLS.identity, &[], Bound::Interruptible)?;
         let instances = settings.instances(account.clone(), registry.credential_helper())?;
         registry.check_repository(&images.roles)?;
         registry.check_repository(&images.sandboxd)?;

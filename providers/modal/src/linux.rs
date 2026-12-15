@@ -16,7 +16,7 @@ use stdx::Deadline;
 
 use crate::assets::Fills;
 use crate::create::Sandboxd;
-use crate::helper::{ConfigFile, Environment, Helper, Request, Script};
+use crate::helper::{ConfigFile, Environment, Helper, Request, Script, Workspace};
 use crate::images::Batch;
 use crate::{Commands, Settings, images};
 
@@ -103,7 +103,7 @@ impl Modal {
         dir: &Path,
     ) -> Result<Self, String> {
         let script = Script::new(settings, script, dir, None);
-        let identity = script.identify(None)?;
+        let identity = script.identify(Workspace::Current)?;
         let images = &settings.images;
         registry.check_repository(&images.repository)?;
         let ready = Ready {
@@ -142,7 +142,7 @@ impl Modal {
             .map(|path| ConfigFile::try_from(path.to_owned()))
             .transpose()?;
         let script = Script::new(settings, script, dir, config);
-        let identity = script.identify(report.environment.as_ref())?;
+        let identity = script.identify(Workspace::Recorded(report.environment.as_ref()))?;
         if identity.workspace != report.workspace {
             return Err(
                 "the Modal profile does not reach the run's recorded workspace: use a \

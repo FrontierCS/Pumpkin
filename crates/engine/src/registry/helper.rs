@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
 
 use super::{CredentialHelper, Login, RegistryAddress};
@@ -32,14 +33,21 @@ pub(crate) fn docker_credential_key(address: &RegistryAddress) -> &str {
     }
 }
 
-pub(super) fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Result<Login, String> {
+pub(super) fn get(
+    helper: &CredentialHelper,
+    address: &RegistryAddress,
+    by: Deadline,
+) -> Result<Login, String> {
     let program = helper.program();
     let mut command = process::command(&program, Environment::Inherited);
     command.arg("get");
+    let by = by.earlier(Deadline::after(HELPER_TIMEOUT));
     // Docker's credential helper client sends the server URL without a trailing newline.
-    let run = Run::new(Bound::Within(HELPER_TIMEOUT), Echo::Silent)
-        .input(docker_credential_key(address).as_bytes());
-    let output = process::run(&mut command, run).map_err(|failure| match failure {
+    let run =
+        Run::new(Bound::By(by), Echo::Silent).input(docker_credential_key(address).as_bytes());
+    let result =
+        process::run_interruptible(&mut command, run, &|| stdx::signal::caught().is_some());
+    let output = result.map_err(|failure| match failure {
         Failure::Unstarted { name, error, .. } => Failure::Unstarted {
             name,
             error,
@@ -61,6 +69,8 @@ pub(super) fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Resul
         }
         failure => format!("`{program} get` for `{address}` failed: {failure}"),
     })?;
+    let output =
+        output.ok_or_else(|| format!("`{program} get` for `{address}` was interrupted"))?;
     let parsed: HelperOutput = serde_json::from_slice(&output.stdout).map_err(|error| {
         format!("`{program} get` for `{address}` did not return valid credential JSON: {error}")
     })?;

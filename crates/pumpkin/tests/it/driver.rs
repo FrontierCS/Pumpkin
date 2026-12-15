@@ -369,10 +369,21 @@ fn start_stub_registry() -> String {
     format!("{}:{port}", test_support::edge::NAME)
 }
 
+const BUILD_EC2: &str = r#"[providers.aws.ec2]
+region = "us-west-1"
+classes = { cpu = { template = "lt-0aaaaaaaaaaaaaaaa", version = 1, vcpus = 4, memory_mib = 8192 } }
+images = { registry = "local", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }
+timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
+
+[gateway]
+private = "127.0.0.1:0"
+"#;
+
 fn setup_fake_buildkit_build(
     scratch: &Scratch,
     registry_addr: &str,
-) -> (PathBuf, PathBuf, PathBuf) {
+    provider: &str,
+) -> std::process::Command {
     scratch.write("PUMPKIN.star", "");
     scratch.write("build/Dockerfile", "FROM scratch\n");
     scratch.write(
@@ -382,20 +393,12 @@ fn setup_fake_buildkit_build(
     scratch.write("build/task.star", BUILD_CANCEL_TASK);
     scratch.write_sandboxd("sandboxd");
     scratch.write("ca.pem", test_support::edge::root_pem());
-    let ca_pem = scratch.0.join("ca.pem");
     let config = format!(
         r#"{BUILDKIT}
 [registries.local]
 address = "{registry_addr}"
 
-[providers.aws.ec2]
-region = "us-west-1"
-classes = {{ cpu = {{ template = "lt-0aaaaaaaaaaaaaaaa", version = 1, vcpus = 4, memory_mib = 8192 }} }}
-images = {{ registry = "local", roles = "pumpkin/roles", sandboxd = "pumpkin/sandboxd" }}
-timer = {{ group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }}
-
-[gateway]
-private = "127.0.0.1:0"
+{provider}
 "#
     );
     scratch.write("pumpkin.toml", &config);
@@ -406,31 +409,76 @@ case "$1" in
 esac
 "#;
     scratch.write_executable("bin/aws", fake_aws.as_bytes());
-    let child_pid = scratch.0.join("build-child.pid");
-    let grandchild_pid = scratch.0.join("build-grandchild.pid");
-    let fake_buildctl = format!(
-        r#"#!/bin/sh
+    let fake_buildctl = r#"#!/bin/sh
 if [ "$1" = --addr ]; then
     shift 2
 fi
 case "$1" in
     debug)
-        printf '[{{"id":"stub","platforms":[{{"os":"linux","architecture":"amd64"}}]}}]\n'
+        printf '[{"id":"stub","platforms":[{"os":"linux","architecture":"amd64"}]}]\n'
         ;;
     build)
-        sleep 30 &
-        printf '%s\n' "$!" > "{grandchild}"
-        printf '%s\n' "$$" > "{child}"
+        /bin/sleep 30 &
+        printf '%s\n' "$!" > build-grandchild.pid
+        printf '%s\n' "$$" > build-child.pid
         wait
         ;;
     *) exit 1 ;;
 esac
-"#,
-        child = child_pid.display(),
-        grandchild = grandchild_pid.display(),
-    );
+"#;
     scratch.write_executable("bin/buildctl", fake_buildctl.as_bytes());
-    (child_pid, grandchild_pid, ca_pem)
+    let mut cmd = scratch.pumpkin(&[
+        "run",
+        "build/task.star",
+        "--sandboxd",
+        "sandboxd",
+        "--runs",
+        "runs",
+        "--config",
+        "pumpkin.toml",
+    ]);
+    cmd.env("PATH", scratch.0.join("bin"))
+        .env("SSL_CERT_FILE", scratch.0.join("ca.pem"));
+    cmd
+}
+
+#[test]
+fn signal_during_provider_setup_stops_the_helper_before_recording() {
+    let modal = r#"[providers.test.modal]
+profile = "sample"
+images = { registry = "local", repository = "pumpkin/roles" }
+dials_from = "192.0.2.8"
+classes = { cpu = { cpu_millis = 1000, memory_bytes = 1073741824, startup_seconds = 10 } }
+"#;
+    let get = format!("credential_helper = \"stub\"\n{BUILD_EC2}");
+    let version = r#"if [ "$1" = --version ]; then echo aws-cli/2; exit; fi"#;
+    for (config, helper, before) in [
+        (BUILD_EC2, "aws", ""),
+        (BUILD_EC2, "aws", version),
+        (modal, "uv", ""),
+        (&get, "docker-credential-stub", ""),
+    ] {
+        let scratch = Scratch::new();
+        let mut cmd = setup_fake_buildkit_build(&scratch, "127.0.0.1:1", config);
+        scratch.write(".pumpkin/bin/pumpkin-modal.py", "");
+        scratch.write(".pumpkin/bin/pumpkin-modal.py.lock", "");
+        let script = format!(
+            r#"#!/bin/sh
+{before}
+echo "$$" > helper.pid
+kill -TERM "$PPID"
+exec /bin/sleep 3
+"#
+        );
+        scratch.write_executable(&format!("bin/{helper}"), script.as_bytes());
+        let output = cmd.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{helper}: {stderr}");
+        assert!(stderr.contains("was interrupted"), "{helper}: {stderr}");
+        let pid = fs::read_to_string(scratch.0.join("helper.pid")).unwrap();
+        assert!(!Path::new("/proc").join(pid.trim()).exists());
+        assert!(!scratch.0.join("runs").exists());
+    }
 }
 
 #[test]
@@ -438,24 +486,7 @@ fn signal_to_run_during_build_terminates_build_process_group() {
     let registry_addr = start_stub_registry();
     for (sig_name, expect_clean_exit) in [("INT", true), ("TERM", true), ("KILL", false)] {
         let scratch = Scratch::new();
-        let (child_pid_file, grandchild_pid_file, ca_pem) =
-            setup_fake_buildkit_build(&scratch, &registry_addr);
-        let mut path = vec![scratch.0.join("bin")];
-        if let Some(existing) = std::env::var_os("PATH") {
-            path.extend(std::env::split_paths(&existing));
-        }
-        let mut cmd = scratch.pumpkin(&[
-            "run",
-            "build/task.star",
-            "--sandboxd",
-            "sandboxd",
-            "--runs",
-            "runs",
-            "--config",
-            "pumpkin.toml",
-        ]);
-        cmd.env("PATH", std::env::join_paths(path).unwrap())
-            .env("SSL_CERT_FILE", &ca_pem);
+        let mut cmd = setup_fake_buildkit_build(&scratch, &registry_addr, BUILD_EC2);
         let child = stdx::process::spawn(
             &mut cmd,
             std::process::Stdio::null(),
@@ -470,8 +501,8 @@ fn signal_to_run_during_build_terminates_build_process_group() {
                 .ok()
                 .and_then(|s| s.trim().parse::<u32>().ok())
         };
-        let build_pid = poll(|| read_pid(&child_pid_file));
-        let grandchild_pid = poll(|| read_pid(&grandchild_pid_file));
+        let build_pid = poll(|| read_pid(&scratch.0.join("build-child.pid")));
+        let grandchild_pid = poll(|| read_pid(&scratch.0.join("build-grandchild.pid")));
 
         assert!(
             signal(sig_name, run_pid),

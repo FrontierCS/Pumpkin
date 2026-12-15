@@ -375,7 +375,10 @@ fn oauth2_identity_token_and_docker_hub_key() {
 
     // Docker Hub v2 host maps to `https://index.docker.io/v1/` on helper stdin.
     let hub = Registry::new(cfg(addr("registry-1.docker.io"), Some(helper.clone()))).unwrap();
-    hub.login().unwrap();
+    let expired = hub.login(Deadline::after(Duration::ZERO)).unwrap_err();
+    assert!(expired.contains("deadline had passed"), "{expired}");
+    assert!(!stdin_f.exists());
+    hub.login(Deadline::after(Duration::from_secs(10))).unwrap();
     let hub_in = fs::read_to_string(&stdin_f).unwrap();
     assert_eq!(hub_in, "https://index.docker.io/v1/");
 
@@ -447,7 +450,10 @@ fn basic_auth_and_credential_helper_errors() {
             || CredentialHelper::try_from(name.to_owned()).unwrap(),
             |b| install_helper(dir.path(), name, b),
         );
-        let err = srv.reg(Some(h)).login().unwrap_err();
+        let err = srv
+            .reg(Some(h))
+            .login(Deadline::after(Duration::from_secs(10)))
+            .unwrap_err();
         assert!(err.contains(needle), "expected `{needle}` in `{err}`");
     }
 
