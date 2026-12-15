@@ -227,7 +227,6 @@ impl<'p> Active<'p> {
 
     pub(super) fn step(
         &mut self,
-        now: Duration,
         placed: &Placed,
         storage: &Memory,
         provider: &dyn provider::Simulated,
@@ -247,6 +246,7 @@ impl<'p> Active<'p> {
                 "the sandbox was stopped before creation".into(),
             ))));
         }
+        let now = storage.clock.now();
         if let Some(running) = &self.running
             && now < running.ready
         {
@@ -274,6 +274,8 @@ impl<'p> Active<'p> {
                     storage.disk.borrow_mut().journal.issue(launch)
                 })
         });
+        // Preparing the command can use up its remaining time.
+        let now = storage.clock.now();
         self.wake = self.job.due().unwrap_or(now);
         match next {
             Some(Next::Run(command, launch)) => {

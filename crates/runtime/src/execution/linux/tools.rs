@@ -9,6 +9,7 @@ use std::time::Duration;
 use carrier::socket::Poll;
 use provider::command::{Command, Output};
 use stdx::process::{Channel, Running};
+use stdx::time::Clock;
 use tls::streams::Watch as _;
 
 pub(super) const TOKENS: Range<u64> =
@@ -69,7 +70,7 @@ impl Tools {
         poll: &mut Poll,
         id: u64,
         command: Command,
-        now: Duration,
+        clock: &impl Clock,
     ) -> io::Result<()> {
         if id >= (TOKENS.end - TOKENS.start) / CHANNELS as u64 {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -78,13 +79,13 @@ impl Tools {
             return Err(io::ErrorKind::AlreadyExists.into());
         };
         let mut child = command.process();
-        match Running::start(&mut child, command.input, now, command.by) {
+        match Running::start(&mut child, command.input, || clock.now(), command.by) {
             Ok(process) => {
                 slot.insert(Tool {
                     process,
                     watched: [false; CHANNELS],
                 });
-                self.step(poll, id, now)
+                self.step(poll, id, clock)
             }
             Err(why) => {
                 self.completed.push((id, Err(why.into())));
@@ -121,7 +122,7 @@ impl Tools {
     pub(super) fn advance(
         &mut self,
         poll: &mut Poll,
-        now: Duration,
+        clock: &impl Clock,
         events: &mut Vec<u64>,
     ) -> io::Result<Vec<(u64, Output)>> {
         // One step pumps every pipe, even if several channels woke together.
@@ -130,6 +131,7 @@ impl Tools {
                 .extract_if(.., |token| TOKENS.contains(token))
                 .map(|token| (token - TOKENS.start) / CHANNELS as u64),
         );
+        let now = clock.now();
         self.ready
             .extend(self.active.iter().filter_map(|(&id, tool)| {
                 tool.process
@@ -138,16 +140,16 @@ impl Tools {
                     .then_some(id)
             }));
         while let Some(id) = self.ready.pop_first() {
-            self.step(poll, id, now)?;
+            self.step(poll, id, clock)?;
         }
         Ok(std::mem::take(&mut self.completed))
     }
 
-    fn step(&mut self, poll: &mut Poll, id: u64, now: Duration) -> io::Result<()> {
+    fn step(&mut self, poll: &mut Poll, id: u64, clock: &impl Clock) -> io::Result<()> {
         let Some(tool) = self.active.get_mut(&id) else {
             return Ok(());
         };
-        let result = tool.process.step(now);
+        let result = tool.process.step(|| clock.now());
         let watch = tool.observe(poll, id);
         if let Some(result) = result {
             self.active.remove(&id);

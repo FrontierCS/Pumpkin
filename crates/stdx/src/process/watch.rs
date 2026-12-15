@@ -12,6 +12,7 @@
 use std::borrow::Borrow;
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::os::fd::OwnedFd;
 use std::process::{Child, ExitStatus, Output};
 use std::time::Duration;
@@ -124,21 +125,12 @@ pub(super) fn wait_one<T, I: AsRef<[u8]>>(
         }
         let mut timeout = pause;
         for (index, (_, run)) in runs.iter_mut().enumerate() {
-            // Check before sending input and again after observing an exit.
-            if run.by.remaining().is_none() {
-                return (index, Ok(Waited::Bound));
-            }
-            let ended = match run.pipes.advance(&run.child) {
-                Ok(ended) => ended,
+            let left = || run.by.remaining().unwrap_or_default();
+            match run.pipes.advance(&run.child, left) {
+                Ok(Continue(left)) => timeout = timeout.min(left),
+                Ok(Break(waited)) => return (index, Ok(waited)),
                 Err(error) => return (index, Err(error)),
-            };
-            let Some(left) = run.by.remaining() else {
-                return (index, Ok(Waited::Bound));
-            };
-            if ended {
-                return (index, Ok(Waited::Ended));
             }
-            timeout = timeout.min(left);
         }
         let mut pipes: Vec<_> = runs.iter().flat_map(|(_, run)| run.pipes()).collect();
         if let Err(error) = wait(&mut pipes, timeout) {
@@ -219,11 +211,24 @@ impl<I: AsRef<[u8]>, F: From<File> + Borrow<File>> Pipes<I, F> {
         .filter_map(|(channel, pipe)| pipe.map(|pipe| (channel, pipe)))
     }
 
-    pub(super) fn advance(&mut self, child: &Child) -> io::Result<bool> {
+    pub(super) fn advance(
+        &mut self,
+        child: &Child,
+        left: impl Fn() -> Duration,
+    ) -> io::Result<ControlFlow<Waited, Duration>> {
+        if left().is_zero() {
+            return Ok(Break(Waited::Bound));
+        }
         self.stdout.read()?;
         self.stderr.read()?;
-        self.stdin.write()?;
-        Ok(self.open().next().is_none() && waitid_exited_nowait(Pid::from_child(child))?)
+        self.stdin.write(&left)?;
+        let ended = self.open().next().is_none() && waitid_exited_nowait(Pid::from_child(child))?;
+        // The caller must observe both the exit and closed pipes in time.
+        Ok(match left() {
+            Duration::ZERO => Break(Waited::Bound),
+            _ if ended => Break(Waited::Ended),
+            remaining => Continue(remaining),
+        })
     }
 
     pub(super) fn close(&mut self) {
@@ -301,12 +306,15 @@ struct Feeding<I, F> {
 
 impl<I: AsRef<[u8]>, F: Borrow<File>> Feeding<I, F> {
     /// Writes what the pipe takes, and closes it once it has taken all.
-    fn write(&mut self) -> io::Result<()> {
+    fn write(&mut self, left: impl Fn() -> Duration) -> io::Result<()> {
         let Some(pipe) = &self.pipe else {
             return Ok(());
         };
         let input = self.input.as_ref();
         while self.written < input.len() {
+            if left().is_zero() {
+                return Ok(());
+            }
             match pipe.borrow().write(&input[self.written..]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(written) => {

@@ -25,6 +25,18 @@ fn commands_distinguish_cancellation_expiry_and_failed_exits() {
             ..
         }))
     ));
+    let left = Duration::from_millis(1);
+    let delayed_check = || {
+        assert!(stdx::time::wait_until(stdx::Deadline::after(left)).is_ok());
+        false
+    };
+    assert!(matches!(
+        execute_interruptible(&command, command.by.saturating_sub(left), &delayed_check),
+        Some(Err(Failure {
+            cause: Cause::Expired,
+            ..
+        }))
+    ));
     assert!(matches!(
         execute(&command, Duration::ZERO),
         Err(Failure { cause: Cause::Exited { code: Some(17), stderr }, .. }) if stderr == bytes

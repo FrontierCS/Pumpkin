@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
+use std::ops::ControlFlow::{Break, Continue};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Output, Stdio};
@@ -262,14 +263,15 @@ pub struct Source {
 }
 
 impl Running {
-    /// Starts a silent command. `now` and `by` are readings of the same monotonic clock.
+    /// Starts a silent command. `now` reads the monotonic clock that sets `by`.
     pub fn start(
         command: &mut Command,
         input: Option<Vec<u8>>,
-        now: Duration,
+        now: impl Fn() -> Duration,
         by: Duration,
     ) -> Result<Self, Failure> {
         let name = name(command);
+        let now = now();
         let bound = Bound::Within(by.saturating_sub(now));
         if now >= by {
             return Err(Failure::Unended {
@@ -354,22 +356,18 @@ impl Running {
     }
 
     /// Pump the pipes once and return the result when the child has been reaped
-    /// or the system prevents stopping or reaping it.
-    pub fn step(&mut self, now: Duration) -> Option<Result<Output, Failure>> {
+    /// or the system prevents stopping or reaping it. Read the same clock as
+    /// [`Self::start`] before sending input and after observing an exit.
+    pub fn step(&mut self, now: impl Fn() -> Duration) -> Option<Result<Output, Failure>> {
         if let Exit::Retry(at) = &mut self.exit {
-            *at = now.saturating_add(MAX_PAUSE);
+            *at = now().saturating_add(MAX_PAUSE);
         }
         if let Phase::Active { by, .. } = self.phase {
-            let result = if now >= by {
-                Ok(Waited::Bound)
-            } else {
-                match self.pipes.advance(&self.child) {
-                    Ok(false) => return None,
-                    Ok(true) => Ok(Waited::Ended),
-                    Err(error) => Err(error),
-                }
-            };
-            self.stop(result);
+            match self.pipes.advance(&self.child, || by.saturating_sub(now())) {
+                Ok(Continue(_)) => return None,
+                Ok(Break(waited)) => self.stop(Ok(waited)),
+                Err(error) => self.stop(Err(error)),
+            }
         }
         match std::mem::replace(&mut self.phase, Phase::Done) {
             Phase::Reaping { report, result } => {

@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use schema::ir::Name;
+use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use super::{Cause, Command, Failure, List, Operations, Output, Pending, Step};
@@ -16,7 +17,8 @@ impl Command {
     }
 
     fn options(&self, now: Duration) -> Run<'_> {
-        let how = Run::new(Bound::Within(self.by.saturating_sub(now)), Echo::Silent);
+        let by = Deadline::after(self.by.saturating_sub(now));
+        let how = Run::new(Bound::By(by), Echo::Silent);
         self.input.as_deref().map_or(how, |input| how.input(input))
     }
 }
@@ -42,7 +44,8 @@ impl From<process::Failure> for Failure {
 }
 
 pub fn execute(command: &Command, now: Duration) -> Output {
-    Ok(process::run(&mut command.process(), command.options(now))?.stdout)
+    let how = command.options(now);
+    Ok(process::run(&mut command.process(), how)?.stdout)
 }
 
 /// Cancellation returns `None` whether it prevented a spawn or stopped a running process.
@@ -51,7 +54,8 @@ pub fn execute_interruptible(
     now: Duration,
     interrupted: &dyn Fn() -> bool,
 ) -> Option<Output> {
-    match process::run_interruptible(&mut command.process(), command.options(now), interrupted) {
+    let how = command.options(now);
+    match process::run_interruptible(&mut command.process(), how, interrupted) {
         Ok(output) => output.map(|output| Ok(output.stdout)),
         Err(error) => Some(Err(error.into())),
     }

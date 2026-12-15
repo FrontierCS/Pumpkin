@@ -443,7 +443,6 @@ impl<'p> World<'p> {
         if count == 0 {
             return Ok(Vec::new());
         }
-        let now = self.now();
         let [.., high, low, batch] = self.schedule.to_be_bytes();
         let first = usize::from(u16::from_be_bytes([high, low])) % count;
         let mut budget = 1 + usize::from(batch) % count;
@@ -461,6 +460,7 @@ impl<'p> World<'p> {
                 .chain(&mut self.cloud.inspection)
                 .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
+                let now = self.storage.clock.now();
                 if let Some(by) = pending.wait(now)? {
                     *timeout = (*timeout).min(by.saturating_sub(now));
                     continue;
@@ -488,7 +488,7 @@ impl<'p> World<'p> {
                 let result = match pending {
                     Pending::Socket(job) => job.step(id, now, checkpoint),
                     Pending::Command(active) => {
-                        active.step(now, self.placed, &self.storage, self.provider, checkpoint)?
+                        active.step(self.placed, &self.storage, self.provider, checkpoint)?
                     }
                 };
                 if let Some(result) = result {

@@ -163,12 +163,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         events: &mut Vec<u64>,
         ready: &mut Vec<Ready>,
     ) -> Result<(), String> {
-        let now = self.clock.now();
         let completed = self
             .cloud
             .tools
-            .advance(&mut self.poll, now, events)
+            .advance(&mut self.poll, self.clock, events)
             .context("polling provider commands")?;
+        let now = self.clock.now();
         for (handle, output) in completed {
             // A diagnostic may have been cancelled while its command was running.
             if let Some(job) = self.cloud.jobs.get_mut(&handle) {
@@ -189,14 +189,15 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .jobs
                 .get_mut(&handle)
                 .ok_or("missing provider command")?;
-            let Some(next) = job.advance(now, |which| self.sandboxes.issue(which)) else {
+            let Some(next) = job.advance(self.clock.now(), |which| self.sandboxes.issue(which))
+            else {
                 continue;
             };
             let result = match next {
                 Next::Run(command, _) => self
                     .cloud
                     .tools
-                    .start(&mut self.poll, handle, command, self.clock.now())
+                    .start(&mut self.poll, handle, command, self.clock)
                     .context("starting a provider command"),
                 Next::Checkpoint(at) => job.checkpoint(at, |which, claim, at| {
                     self.sandboxes.checkpoint(which, claim, at)
