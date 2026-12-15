@@ -501,6 +501,24 @@ fn shutdown_sweeps_cloud_allocations_that_arrive_after_the_signal() {
 }
 
 #[test]
+fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
+    for (seed, provider, commands) in [
+        ("4848", "Modal", 8),
+        ("12426", "Ec2", 15),
+        ("24569", "Ec2", 22),
+    ] {
+        let batch = replay(seed);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("{provider}(LostDelete,DelayedLaunch)"): 1})
+        );
+        assert_eq!(batch["reached"], json!({provider: commands}));
+        assert_eq!(batch["cleanup_failed"], 1);
+        assert_eq!(batch["stopped"], 1);
+    }
+}
+
+#[test]
 fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
     for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
         let batch = replay(seed);

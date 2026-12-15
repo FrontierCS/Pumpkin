@@ -8,7 +8,7 @@
 //! tunnel, which takes connections from the settings' `dials_from` address alone. The sandbox has
 //! no connection out, though Modal's resolver still answers its DNS queries; it runs under gVisor
 //! with its class's GPU, if any, and its role's CPU and memory as both its request and its limit;
-//! and Modal ends it at its hard end, if nothing ends it first.
+//! and its timeout is the time left when the helper calls the SDK.
 //!
 //! A runner's companions are the sandbox's sidecars, which share its CPU, memory, tag and end.
 //! A sidecar has no tunnel and no connection out. The sandbox's containers reach one another by
@@ -17,15 +17,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use provider::command::{self, Completed, Limit, List, Pending, Service};
+use provider::command::{self, List, Pending, Service};
 use provider::operation::Time;
 use provider::{Console, Create, ListenDials, Listened, RunTag, SandboxId, Undeleted};
 use schema::ir::Name;
 use serde::Deserialize;
 
-use crate::Commands;
-use crate::create::{self, Made};
-use crate::helper::{ASK_TIMEOUT, Helper, ID_PREFIX, Request};
+use crate::helper::{ASK_TIMEOUT, Helper, Id, Request};
+use crate::{Commands, create};
 
 /// How long a delete may run before it is killed: Modal stops a sandbox in seconds, and the
 /// helper waits for each of the delete's in turn.
@@ -59,19 +58,7 @@ impl Service<ListenDials, Listened> for Commands {
         let request = create::request(create, &dials, gpu, self.dials_from)?;
         let relayed = !dials.companions.is_empty();
         let by = time.create_by(create);
-        Ok(self.helper.pending(
-            &Request::Create(&request),
-            Limit::By(by),
-            move |answer: Result<Made, String>| match answer {
-                Err(error) => Completed::Done(Err(format!(
-                    "{error}; what Modal made by then, if anything, the run's list finds"
-                ))),
-                Ok(made) => {
-                    let id = SandboxId::from(made.id.clone());
-                    Completed::Claim(id, made.listened(time.machine, relayed))
-                }
-            },
-        ))
+        Ok(self.helper.launch(request, time.machine, by, relayed))
     }
 }
 
@@ -89,17 +76,13 @@ impl command::Operations for Helper {
                 ids: ids.iter().map(SandboxId::as_str).collect(),
             },
         };
-        self.pending(
-            &request,
-            Limit::Within(ASK_TIMEOUT),
-            |answer: Result<Vec<String>, String>| {
-                Completed::Done(answer.map(|ids| ids.into_iter().map(SandboxId::from).collect()))
-            },
-        )
+        self.pending(&request, ASK_TIMEOUT, |answer: Result<Vec<Id>, String>| {
+            answer.map(|ids| ids.into_iter().map(|id| id.0).collect())
+        })
     }
 
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
-        let ids = ids.iter().filter(|id| id.as_str().starts_with(ID_PREFIX));
+        let ids = ids.iter().filter(|id| Id::accepts(id.as_str()));
         let requested: Vec<_> = ids.clone().cloned().collect();
         if requested.is_empty() {
             return command::ready(Ok(()));
@@ -108,13 +91,13 @@ impl command::Operations for Helper {
             run: run.as_str(),
             ids: ids.map(SandboxId::as_str).collect(),
         };
-        self.pending(&request, Limit::Within(DELETE_TIMEOUT), move |answer| {
-            Completed::Done(deleted(requested, answer))
+        self.pending(&request, DELETE_TIMEOUT, move |answer| {
+            deleted(requested, answer)
         })
     }
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Pending<'_, Result<Console, String>> {
-        if !id.as_str().starts_with(ID_PREFIX) {
+        if !Id::accepts(id.as_str()) {
             return command::ready(Err(format!(
                 "`{}` is not a Modal sandbox's id: expected one of run {}'s",
                 id.as_str(),
@@ -125,8 +108,8 @@ impl command::Operations for Helper {
             run: run.as_str(),
             id: id.as_str(),
         };
-        self.pending(&request, Limit::Within(ASK_TIMEOUT), |answer| {
-            Completed::Done(answer.map(|text| Console { text }))
+        self.pending(&request, ASK_TIMEOUT, |answer| {
+            answer.map(|text| Console { text })
         })
     }
 }

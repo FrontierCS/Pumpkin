@@ -80,7 +80,7 @@ fn finish<T>(mut job: Pending<'_, T>) -> T {
     let mut response = None;
     loop {
         match job.step(began.elapsed(), response.take()) {
-            Step::Claim(_) => unreachable!("a sweep never creates a sandbox"),
+            Step::Claim(_) | Step::Setup(_) => unreachable!("a sweep never creates a sandbox"),
             Step::Run(command) => response = Some(execute(&command, began.elapsed())),
             Step::Sleep(until) => std::thread::sleep(until.saturating_sub(began.elapsed())),
             Step::Done(value) => return value,

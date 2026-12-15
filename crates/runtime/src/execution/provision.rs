@@ -90,6 +90,10 @@ impl Start {
         write(self.which, &mut self.claim, at)
     }
 
+    pub(super) fn recorded(&self) -> bool {
+        self.recorded.is_ok()
+    }
+
     pub(super) fn finish<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
         crate::failed_also(result, std::mem::replace(&mut self.recorded, Ok(())))
     }

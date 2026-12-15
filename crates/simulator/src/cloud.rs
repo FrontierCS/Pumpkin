@@ -221,6 +221,9 @@ impl Cloud {
             }
             128..=175 if simple => {
                 let visibility = match service {
+                    Modal if work.agents == 2 && work.missing_workspace && network < 64 => {
+                        DelayedLaunch
+                    }
                     Ec2 if work.deadline > 10 && network < 64 => DelayedLaunch,
                     Ec2 if work.deadline > 10 && network < 128 => DelayedDelete,
                     _ => Immediate,
@@ -284,11 +287,15 @@ impl Cloud {
         let (report, stats) = match self.service {
             Service::Ec2 => {
                 let aws = ec2::Aws::new(self, task);
-                (case.simulate(task, bodies, &aws), aws.check(interrupted))
+                let report = case.simulate(task, bodies, &aws);
+                let stats = aws.check(interrupted, &report);
+                (report, stats)
             }
             Service::Modal => {
                 let modal = modal::Modal::new(self, task);
-                (case.simulate(task, bodies, &modal), modal.check())
+                let report = case.simulate(task, bodies, &modal);
+                let stats = modal.check(case.fault, &report);
+                (report, stats)
             }
         };
         let label = format!("{:?}({:?},{:?})", self.service, self.fault, self.visibility);
@@ -510,6 +517,36 @@ impl Cloud {
         }
         assert_eq!(actions.next(), None);
     }
+}
+
+fn cancelled_setup(report: &runtime::Simulation, name: &Name, until: Duration) {
+    let slot = report
+        .trace
+        .iter()
+        .find_map(|(_, event)| match event {
+            Observation::Create { id, sandbox, .. } if sandbox == name => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let at = |event: Observation| {
+        report
+            .trace
+            .iter()
+            .find(|(_, item)| *item == event)
+            .unwrap()
+            .0
+    };
+    let cancelled = at(Observation::CancelCreate(slot));
+    let deleted = at(Observation::Deleted(slot));
+    assert!(at(Observation::Checkpoint(slot)) < cancelled);
+    assert!(cancelled < deleted && deleted < until);
+    assert!(deleted.saturating_sub(cancelled) < Duration::from_millis(100));
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::Accept(slot))
+    );
 }
 
 fn check_interrupted_launches(report: &runtime::Simulation) {

@@ -11,7 +11,7 @@ use std::time::Duration;
 use placement::CompanionLimit;
 use provider::{
     AssetRef, CompanionDial, Create, Created, HeldAsset, ImageRef, ListenDials, Listened, Phase,
-    SandboxId, SandboxdRef, UnixTime,
+    SandboxdRef, UnixTime,
 };
 use schema::ir::{AssetPath, User};
 use schema::sandbox::{
@@ -176,6 +176,11 @@ impl<'a> Sandboxd<'a> {
     }
 }
 
+pub(super) struct Requests<'a> {
+    pub create: Request<'a>,
+    pub setup: Setup,
+}
+
 /// What the helper's `create` is asked: a sandbox of `run`, for `role`. Its `main` runs `image`,
 /// by its id in Modal, with `sandboxd` attached, and starts as `main` says.
 #[derive(Serialize)]
@@ -187,28 +192,33 @@ pub(crate) struct Request<'a> {
     sandboxd: Sandboxd<'a>,
     #[serde(flatten)]
     main: Start,
-    /// The ports of `main` that each get a tunnel. The answer gives the tunnels in this order.
+    /// Setup returns the tunnels in this order.
     ports: Vec<u16>,
     cpu_millis: u64,
     memory_mib: u64,
     gpu: Option<&'a str>,
-    /// The sandbox's hard end, in whole seconds since the Unix epoch. The helper takes the
-    /// sandbox's timeout from it as it creates it, as Modal counts that from then.
-    hard_end: u64,
+    hard_end_ns: u128,
     /// The only source, a CIDR, that the sandbox's tunnels take connections from.
     source: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct Setup {
+    run: String,
+    name: String,
+    ports: Vec<u16>,
     /// The sandbox's companions, in their declared order.
-    sidecars: Vec<Sidecar<'a>>,
+    sidecars: Vec<Sidecar>,
     /// The images that `main` mounts, in their role's order.
-    assets: Vec<Mount<'a>>,
+    assets: Vec<Mount>,
 }
 
 /// An image that `main` mounts at `path`. Its `image` is a bare id in Modal, `im-…`, with no
 /// `@sha256:` digest.
 #[derive(Serialize)]
-struct Mount<'a> {
-    path: &'a str,
-    image: &'a str,
+struct Mount {
+    path: String,
+    image: String,
 }
 
 /// What a container starts with: its command, which is `sandboxd`'s, and the variables of its
@@ -222,9 +232,9 @@ struct Start {
 /// A companion, as the sidecar that the helper makes for it. It has its name in the sandbox, and
 /// what it starts with. Its `image`, by its id in Modal, holds `sandboxd`.
 #[derive(Serialize)]
-struct Sidecar<'a> {
-    name: &'a str,
-    image: &'a str,
+struct Sidecar {
+    name: String,
+    image: String,
     #[serde(flatten)]
     start: Start,
 }
@@ -235,10 +245,10 @@ struct Sidecar<'a> {
 /// it names.
 pub(crate) fn request<'a>(
     create: &'a Create,
-    dials: &'a ListenDials,
+    dials: &ListenDials,
     gpu: Option<&'a str>,
     source: Ipv4Addr,
-) -> Result<Request<'a>, String> {
+) -> Result<Requests<'a>, String> {
     let Create {
         run,
         name,
@@ -278,15 +288,15 @@ pub(crate) fn request<'a>(
     let sidecars = companions.iter().map(|companion| sidecar(companion, *by));
     let mounts = (assets.iter()).map(|HeldAsset { path, reference }| {
         Ok(Mount {
-            path: path.as_str(),
-            image: asset_image(reference)?,
+            path: path.as_str().to_owned(),
+            image: asset_image(reference)?.to_owned(),
         })
     });
     let Resources {
         cpu_millis,
         memory_bytes,
     } = role.resources;
-    Ok(Request {
+    let create = Request {
         run: run.as_str(),
         name: name.as_str(),
         role: role.name.as_str(),
@@ -296,20 +306,26 @@ pub(crate) fn request<'a>(
             args,
             env: BTreeMap::from([(SANDBOXD_GRANT, grant.digits())]),
         },
-        ports,
+        ports: ports.clone(),
         cpu_millis: cpu_millis.get(),
         memory_mib: memory_bytes.mib(),
         gpu,
-        hard_end: hard_end.since_epoch().as_secs(),
+        hard_end_ns: hard_end.since_epoch().as_nanos(),
         source: format!("{source}/32"),
+    };
+    let setup = Setup {
+        run: run.as_str().to_owned(),
+        name: name.to_string(),
+        ports,
         sidecars: sidecars.collect::<Result<_, _>>()?,
         assets: mounts.collect::<Result<_, String>>()?,
-    })
+    };
+    Ok(Requests { create, setup })
 }
 
 /// The sidecar of the companion that `companion` describes, in a sandbox whose start is due by
 /// `by`.
-fn sidecar(companion: &CompanionDial, by: UnixTime) -> Result<Sidecar<'_>, String> {
+fn sidecar(companion: &CompanionDial, by: UnixTime) -> Result<Sidecar, String> {
     let CompanionDial {
         name,
         image,
@@ -324,8 +340,8 @@ fn sidecar(companion: &CompanionDial, by: UnixTime) -> Result<Sidecar<'_>, Strin
         (SANDBOXD_TLS_KEY, identity.key_digits()),
     ]);
     Ok(Sidecar {
-        name: name.as_str(),
-        image: imported(image)?,
+        name: name.to_string(),
+        image: imported(image)?.to_owned(),
         start: Start { args, env },
     })
 }
@@ -349,24 +365,25 @@ fn listening(by: UnixTime, user: User) -> Vec<String> {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Made {
-    pub(crate) id: String,
+pub(super) struct Made {
+    pub id: crate::helper::Id,
     #[serde(flatten)]
-    details: Details,
+    timings: Timings,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Details {
-    Ready {
-        tunnels: Vec<Tunnel>,
-        phases: Vec<Timed>,
-    },
-    Failed {
-        error: String,
-    },
-    // Even a malformed reply can identify the sandbox the driver must release.
+enum Timings {
+    Measured { phases: Vec<Timed> },
+    // A bad measurement must not hide a sandbox ID from cleanup.
     Invalid(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ready {
+    tunnels: Vec<Tunnel>,
+    phases: Vec<Timed>,
 }
 
 #[derive(Deserialize)]
@@ -405,24 +422,30 @@ impl Timed {
 }
 
 impl Made {
-    /// The sandbox as its create returns it. The create began at `began`, by the machine's
-    /// monotonic clock, and its request had a relay if `relayed`.
-    pub(crate) fn listened(self, began: Duration, relayed: bool) -> Result<Listened, String> {
-        let Self { id, details } = self;
-        let (tunnels, phases) = match details {
-            Details::Ready { tunnels, phases } => (tunnels, phases),
-            Details::Failed { error } => {
-                return Err(format!("setting up Modal sandbox {id} failed: {error}"));
-            }
-            Details::Invalid(_) => {
-                return Err(format!(
-                    "the Modal helper's `create` gave an invalid reply for sandbox {id}"
-                ));
-            }
+    pub(super) fn created(self, began: Duration) -> Result<Created, String> {
+        let id = self.id.0;
+        let Timings::Measured { phases } = self.timings else {
+            return Err(format!("invalid timings for Modal sandbox {}", id.as_str()));
         };
+        Ok(Created {
+            id,
+            phases: phases.into_iter().map(|timed| timed.phase(began)).collect(),
+        })
+    }
+}
+
+impl Ready {
+    pub(super) fn listened(
+        self,
+        mut created: Created,
+        began: Duration,
+        relayed: bool,
+    ) -> Result<Listened, String> {
+        let Self { tunnels, phases } = self;
+        let id = created.id.as_str();
         let miscounted = |tunnels: Vec<Tunnel>| {
             format!(
-                "the Modal helper's `create` gave sandbox {id}'s tunnels as a list of {}: \
+                "the Modal helper's `setup` gave sandbox {id}'s tunnels as a list of {}: \
                  expected one for each port that it was asked for",
                 tunnels.len()
             )
@@ -440,11 +463,9 @@ impl Made {
             (main, None)
         };
         let main = endpoint("`main`", main)?;
-        let phases = phases.into_iter().map(|timed| timed.phase(began));
-        let created = Created {
-            phases: phases.collect(),
-            id: SandboxId::from(id),
-        };
+        created
+            .phases
+            .extend(phases.into_iter().map(|timed| timed.phase(began)));
         Ok(Listened {
             created,
             main,

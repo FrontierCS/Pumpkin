@@ -16,6 +16,7 @@ enum Phase {
     Queued,
     Issued,
     Claimed,
+    SettingUp,
     Withdrawn,
 }
 
@@ -62,6 +63,7 @@ impl<'p, C: 'p> Job<'p, C> {
             wait: Wait::At(Duration::ZERO, None),
             step: Box::new(move |now, output| match job.step(now, output) {
                 Step::Run(command) => Step::Run(command),
+                Step::Setup(command) => Step::Setup(command),
                 Step::Sleep(at) => Step::Sleep(at),
                 Step::Claim(id) => Step::Claim(id),
                 Step::Done(value) => {
@@ -214,10 +216,28 @@ impl<'p, C: 'p> Job<'p, C> {
         )
     }
 
+    fn setting_up(&self) -> bool {
+        matches!(
+            self.purpose,
+            Purpose::Launch {
+                phase: Phase::SettingUp,
+                ..
+            }
+        )
+    }
+
     pub(super) fn due(&self) -> Option<Duration> {
         match self.wait {
+            Wait::At(_, None) if self.cancelled && self.setting_up() => Some(Duration::ZERO),
             Wait::At(at, _) => Some(at),
             Wait::Running => None,
+        }
+    }
+
+    pub(super) fn cancel(&mut self, stop: impl FnOnce()) {
+        self.cancelled = true;
+        if self.setting_up() && matches!(self.wait, Wait::Running) {
+            stop();
         }
     }
 
@@ -226,11 +246,33 @@ impl<'p, C: 'p> Job<'p, C> {
         self.wait = Wait::At(now, Some(output));
     }
 
+    fn setup(&mut self, command: Command) -> Next<C> {
+        let Purpose::Launch { start, phase } = &mut self.purpose else {
+            unreachable!("only a launch needs setup")
+        };
+        assert!(matches!(phase, Phase::Claimed | Phase::SettingUp));
+        if self.cancelled || !start.recorded() {
+            return Self::stopped();
+        }
+        *phase = Phase::SettingUp;
+        self.wait = Wait::Running;
+        Next::Run(command, None)
+    }
+
+    fn stopped() -> Next<C> {
+        Next::Done(ResultOf::Created(Err(
+            "the sandbox was stopped during setup".into(),
+        )))
+    }
+
     pub(super) fn advance(
         &mut self,
         now: Duration,
         issue: impl FnOnce(Which) -> Result<(), String>,
     ) -> Option<Next<C>> {
+        if self.cancelled && self.setting_up() && matches!(self.wait, Wait::At(_, None)) {
+            return Some(Self::stopped());
+        }
         let Wait::At(at, output) = &mut self.wait else {
             return None;
         };
@@ -263,6 +305,7 @@ impl<'p, C: 'p> Job<'p, C> {
                 self.wait = Wait::At(now, None);
                 Next::Checkpoint(Checkpoint::Allocated(id))
             }
+            Step::Setup(command) => self.setup(command),
             Step::Run(command) => {
                 let launch = match &mut self.purpose {
                     Purpose::Launch { start, phase } => match phase {
@@ -274,6 +317,7 @@ impl<'p, C: 'p> Job<'p, C> {
                             Some(start.which)
                         }
                         Phase::Claimed => None,
+                        Phase::SettingUp => unreachable!("setup can only issue setup commands"),
                         Phase::Issued | Phase::Withdrawn => {
                             unreachable!("a launch must claim its ID before another command")
                         }

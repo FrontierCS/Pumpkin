@@ -8,7 +8,7 @@ use crate::operation::Time;
 use crate::{Console, Create, RunTag, SandboxId, Undeleted};
 
 mod jobs;
-pub use jobs::{Completed, Limit, Lookup, call, locate, ready};
+pub use jobs::{Lookup, call, locate, ready};
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod linux;
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -44,14 +44,19 @@ pub type Pending<'a, T> = Box<dyn Job<T> + 'a>;
 pub enum Step<T> {
     Claim(SandboxId),
     Run(Command),
+    /// Begin or continue admission after claiming an ID. The driver can skip
+    /// this stage, cancel its commands or stop during a retry delay. Finish
+    /// all safeguards with `Run` before yielding the first `Setup`.
+    Setup(Command),
     Sleep(Duration),
     Done(T),
 }
 
-/// For a single command use [`call`]. For a launch lookup with retries use [`locate`].
+/// Implement a job for every launch. Use [`call`] for a single command
+/// without a claim, or [`locate`] for a launch lookup with retries.
 ///
-/// Only a `Run` step receives an output. Resume it exactly once with the
-/// result, including a failure to spawn. All other steps resume with `None`.
+/// Resume a dispatched `Run` or `Setup` exactly once with its result,
+/// including a failure to spawn. All other steps resume with `None`.
 pub trait Job<T> {
     fn step(&mut self, now: Duration, output: Option<Output>) -> Step<T>;
 }

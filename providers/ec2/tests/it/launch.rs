@@ -72,6 +72,18 @@ fn command<T>(step: Step<T>, service: &str, operation: &str) -> Command {
     let Step::Run(command) = step else {
         panic!("expected {operation}")
     };
+    checked(command, service, operation)
+}
+
+#[expect(clippy::panic, reason = "launch visibility must be cancellable")]
+fn visibility<T>(step: Step<T>) -> Command {
+    let Step::Setup(command) = step else {
+        panic!("expected a cancellable lookup")
+    };
+    checked(command, "ec2", "describe-instances")
+}
+
+fn checked(command: Command, service: &str, operation: &str) -> Command {
     assert_eq!(command.program, "aws");
     assert_eq!(command.arguments[0], service);
     assert_eq!(command.arguments[1], operation);
@@ -196,17 +208,13 @@ fn launch_claims_before_scheduling_and_requires_visibility() {
             "at(1970-01-01T00:31:00)"
         );
         assert_eq!(argument(&timer, "--action-after-completion"), "DELETE");
-        let query = command(
-            job.step(NOW, Some(Ok(Vec::new()))),
-            "ec2",
-            "describe-instances",
-        );
+        let query = visibility(job.step(NOW, Some(Ok(Vec::new()))));
         assert_eq!(query.by, NOW + Duration::from_secs(200));
         let Step::Sleep(at) = job.step(NOW, Some(Ok(described(&[])))) else {
             panic!("not visible yet")
         };
         assert_eq!(at, NOW + Duration::from_secs(5));
-        let retry = command(job.step(at, None), "ec2", "describe-instances");
+        let retry = visibility(job.step(at, None));
         assert_eq!(retry.by, query.by);
         let seen = described(&[(INSTANCE, "pending", "ours")]);
         let Step::Done(Ok((made, _))) = job.step(at, Some(Ok(seen))) else {
@@ -229,11 +237,7 @@ fn a_silent_listing_or_failed_timer_leaves_the_claim_for_cleanup() {
             let result = job.step(NOW, Some(Err(failure("refused"))));
             assert!(matches!(result, Step::Done(Err(why)) if why.contains(INSTANCE)));
         } else {
-            let describe = command(
-                job.step(NOW, Some(Ok(Vec::new()))),
-                "ec2",
-                "describe-instances",
-            );
+            let describe = visibility(job.step(NOW, Some(Ok(Vec::new()))));
             assert!(matches!(
                 job.step(NOW, Some(Ok(described(&[(INSTANCE, "running", "theirs")])))),
                 Step::Sleep(_)

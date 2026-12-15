@@ -9,8 +9,7 @@ use aws::iam::Call;
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
 use provider::command::{
-    self, Cause, Command, Completed, Failure, Job, Limit, List, Lookup, Output, Pending, Service,
-    Step,
+    self, Cause, Command, Failure, Job, List, Lookup, Output, Pending, Service, Step,
 };
 use provider::operation::Time;
 use provider::{Admits, Console, Create, Created, RunTag, SandboxId, Undeleted, UnixTime};
@@ -165,10 +164,10 @@ impl command::Operations for Reached {
         let id = InstanceId::try_from(id.as_str().to_owned())?;
         let filter = ids_filter([&id]);
         Ok(command::call(
-            Limit::Within(aws::CALL_TIMEOUT),
+            aws::CALL_TIMEOUT,
             move |by| self.describe(&[filter], by),
             move |output| {
-                Completed::Done(described(output, &run).and_then(|found| {
+                described(output, &run).and_then(|found| {
                     if found.get(&id).is_some_and(Instance::can_release) {
                         Ok(())
                     } else {
@@ -177,7 +176,7 @@ impl command::Operations for Reached {
                             run.as_str()
                         ))
                     }
-                }))
+                })
             },
         ))
     }
@@ -187,9 +186,9 @@ impl command::Operations for Reached {
         let filter = run_filter(run);
         let run = run.clone();
         command::call(
-            Limit::Within(aws::CALL_TIMEOUT),
+            aws::CALL_TIMEOUT,
             move |by| self.describe(&[filter], by),
-            move |output| Completed::Done(listed(output, &run, inspecting)),
+            move |output| listed(output, &run, inspecting),
         )
     }
 
@@ -288,7 +287,7 @@ impl Launch<'_> {
         }
         let command = reached.describe(&[run_filter(&self.run), ids_filter([&id])], until);
         self.phase = Phase::Listing { id, until };
-        Ok(Step::Run(command))
+        Ok(Step::Setup(command))
     }
 }
 

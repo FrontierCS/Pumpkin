@@ -204,7 +204,15 @@ struct Running {
 
 impl<'p> Active<'p> {
     pub(super) fn cancel(&mut self) {
-        self.job.cancelled = true;
+        self.job.cancel(|| {
+            if let Some(running) = &mut self.running {
+                running.ready = Duration::ZERO;
+                running.output = Err(Failure {
+                    cause: Cause::Unwatched,
+                    message: "command cancelled".into(),
+                });
+            }
+        });
         self.wake = Duration::ZERO;
     }
 

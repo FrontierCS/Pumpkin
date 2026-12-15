@@ -23,28 +23,16 @@ pub fn ready<'a, T: 'a>(result: T) -> Pending<'a, T> {
     }))
 }
 
-pub enum Limit {
-    By(Duration),
-    Within(Duration),
-}
-
-pub enum Completed<T> {
-    Done(T),
-    /// Record the allocation before returning even a failed launch.
-    Claim(SandboxId, T),
-}
-
 /// Run one command. `send` receives its absolute deadline and `finish`
 /// receives its result even if the process could not be started.
 pub fn call<'a, T: 'a>(
-    limit: Limit,
+    timeout: Duration,
     send: impl FnOnce(Duration) -> Command + 'a,
-    finish: impl FnOnce(Output) -> Completed<T> + 'a,
+    finish: impl FnOnce(Output) -> T + 'a,
 ) -> Pending<'a, T> {
-    enum Call<S, F, T> {
+    enum Call<S, F> {
         Send(S, F),
         Await(F),
-        Return(T),
         Finished,
     }
     let mut call = Call::Send(send, finish);
@@ -52,20 +40,9 @@ pub fn call<'a, T: 'a>(
         match (std::mem::replace(&mut call, Call::Finished), output) {
             (Call::Send(send, finish), None) => {
                 call = Call::Await(finish);
-                let by = match limit {
-                    Limit::By(by) => by,
-                    Limit::Within(timeout) => now.saturating_add(timeout),
-                };
-                Step::Run(send(by))
+                Step::Run(send(now.saturating_add(timeout)))
             }
-            (Call::Await(finish), Some(output)) => match finish(output) {
-                Completed::Claim(id, result) => {
-                    call = Call::Return(result);
-                    Step::Claim(id)
-                }
-                Completed::Done(result) => Step::Done(result),
-            },
-            (Call::Return(result), None) => Step::Done(result),
+            (Call::Await(finish), Some(output)) => Step::Done(finish(output)),
             _ => unreachable!("only a pending command takes one response"),
         }
     }))

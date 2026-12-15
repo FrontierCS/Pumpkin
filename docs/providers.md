@@ -42,7 +42,7 @@ If the launch reply is lost, Pumpkin looks up the client token derived from the 
 
 Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel and presents a registration grant. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
 
-If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags. If Modal cannot find a recorded ID, Pumpkin leaves cleanup pending because a failed lookup cannot confirm release.
+Pumpkin records the sandbox ID before waiting for tunnels, mounting assets or starting companions. If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags. If Modal cannot find a recorded ID, Pumpkin leaves cleanup pending because a failed lookup cannot confirm release.
 
 A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
 
@@ -60,7 +60,7 @@ The run clock starts after image and asset publication. To calculate the [hard e
 - The workflow's `deadline_seconds` and the longest agent `finalize_grace_seconds`.
 - The final call's `timeout_seconds` and its class's `startup_seconds`.
 
-The driver abandons an unfinished run at the hard end. Cleanup can take longer. Containerd sets no timer. A connected container loses its session when the driver exits. An EC2 instance is configured to power off at its deadline. The driver requests a backup termination schedule once it has the instance ID. A crash can precede that request. Modal sets a sandbox timeout from the time left.
+The driver abandons an unfinished run at the hard end. Cleanup can take longer. Containerd sets no timer. A connected container loses its session when the driver exits. An EC2 instance is configured to power off at its deadline. The driver requests a backup termination schedule once it has the instance ID. A crash can precede that request. Pumpkin requests a Modal timeout in whole seconds from the time left when it calls the SDK. The SDK and service can take time to launch the sandbox, so that timeout can expire after the hard end.
 
 The driver starts the final call only after it confirms release of the work sandboxes. If a launch reply was lost, an empty list alone cannot establish that nothing started. When the driver cannot confirm cleanup, the run stops. Retry cleanup with `pumpkin reap`.
 

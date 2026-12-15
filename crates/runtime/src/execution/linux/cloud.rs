@@ -270,13 +270,18 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 ),
             ));
         } else {
-            launch.cancelled = true;
+            launch.cancel(|| self.cloud.tools.cancel(handle));
         }
     }
 
     pub(super) fn drain_providers(&mut self) -> Result<(), String> {
         let mut result = self.cancel_starts();
-        self.cloud.jobs.retain(|_, job| !job.unsent());
+        self.cloud.jobs.retain(|&handle, job| {
+            if job.start().is_some() {
+                job.cancel(|| self.cloud.tools.cancel(handle));
+            }
+            !job.unsent()
+        });
 
         self.cloud.cancel_inspection();
         if self.drained() {

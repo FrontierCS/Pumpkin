@@ -67,6 +67,7 @@ def main() -> None:
         "fill": fill,
         "held": held,
         "create": create,
+        "setup": setup,
         "locate": locate,
         "list": listed,
         "ended": ended,
@@ -186,20 +187,7 @@ def held(modal, request: dict) -> bool:
 
 
 def create(modal, request: dict) -> dict:
-    """Returns the sandbox's ID with either its tunnels and timings or a setup error.
-    Let the driver record the ID before terminating the sandbox. Modal's list omits
-    finished sandboxes, so terminating it here could leave the launch unresolved.
-
-    Each container starts with the `args` and `env` that the request gives it, which this passes
-    on as they are. `main` has the request's `sandboxd` attached at each path of its `at`, and
-    mounts each of its `assets`, an image by its ID, at its path.
-
-    Modal ends the sandbox at its `hard_end`, in seconds since the Unix epoch, if nothing ends it
-    first, and its sidecars with it."""
-    # Modal counts the timeout from its create, which this is just before.
-    timeout = request["hard_end"] - int(time.time())
-    if timeout <= 0:
-        raise Refused("the create's hard end has passed: expected one to come")
+    """Return the ID before setup. Modal's list can omit a sandbox that exits during setup."""
     sandboxd = request["sandboxd"]
     unchanged(sandboxd)
     run = request["run"]
@@ -211,6 +199,10 @@ def create(modal, request: dict) -> dict:
         image = image.add_local_file(sandboxd["path"], at, copy=False)
     cpu, memory = cores(request["cpu_millis"]), request["memory_mib"]
     with timed(phases, "create"):
+        # The SDK accepts a relative timeout in whole seconds.
+        timeout = (request["hard_end_ns"] - time.time_ns()) // 10**9
+        if timeout <= 0:
+            raise Refused("less than one second remains before the sandbox's hard end")
         sandbox = modal.Sandbox.create(
             *request["args"],
             app=app,
@@ -226,24 +218,25 @@ def create(modal, request: dict) -> dict:
             inbound_cidr_allowlist=[request["source"]],
             encrypted_ports=request["ports"],
         )
-    try:
-        with timed(phases, "tunnels"):
-            tunnels = sandbox.tunnels()
-            endpoints = [
-                {"host": tunnels[port].host, "port": tunnels[port].port}
-                for port in request["ports"]
-            ]
-        if request["assets"]:
-            with timed(phases, "assets"):
-                mount(modal, sandbox, request["assets"])
-        if request["sidecars"]:
-            with timed(phases, "companions"):
-                accompany(modal, sandbox, request["sidecars"])
-    except Refused as error:
-        return {"id": sandbox.object_id, "error": str(error)}
-    except Exception as error:
-        return {"id": sandbox.object_id, "error": f"{type(error).__name__}: {error}"}
-    return {"id": sandbox.object_id, "tunnels": endpoints, "phases": phases}
+    return {"id": sandbox.object_id, "phases": phases}
+
+
+def setup(modal, request: dict) -> dict:
+    phases = []
+    with timed(phases, "tunnels"):
+        sandbox = owned(modal, request["run"], request["id"], request["name"])
+        tunnels = sandbox.tunnels()
+        endpoints = [
+            {"host": tunnels[port].host, "port": tunnels[port].port}
+            for port in request["ports"]
+        ]
+    if request["assets"]:
+        with timed(phases, "assets"):
+            mount(modal, sandbox, request["assets"])
+    if request["sidecars"]:
+        with timed(phases, "companions"):
+            accompany(modal, sandbox, request["sidecars"])
+    return {"tunnels": endpoints, "phases": phases}
 
 
 def mount(modal, sandbox, assets: list[dict]) -> None:
@@ -336,11 +329,13 @@ def ended(modal, request: dict) -> list[str]:
     return result
 
 
-def owned(modal, run: str, id: str):
+def owned(modal, run: str, id: str, name: str | None = None):
     sandbox = modal.Sandbox.from_id(id)
     tags = sandbox.get_tags()
     if tags.get(RUN_TAG) != run:
         raise Refused(f"sandbox {id} is not run {run}'s: expected one of its own")
+    if name is not None and tags.get(NAME_TAG) != name:
+        raise Refused(f"sandbox {id} does not belong to launch {name}")
     return sandbox
 
 

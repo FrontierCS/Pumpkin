@@ -51,9 +51,50 @@ struct State {
     schedules: BTreeMap<String, String>,
     scheduled: u64,
     commands: u64,
-    retry_at: Option<Duration>,
-    hidden: bool,
+    delay: Delay,
     lookup: Lookup,
+}
+
+#[derive(Default, Clone, Copy)]
+enum Delay {
+    #[default]
+    Unused,
+    Hidden(Duration),
+    Retried,
+    Releasing(Duration),
+    Released(Duration),
+}
+
+impl Delay {
+    fn hide(&mut self, now: Duration) -> bool {
+        match *self {
+            Self::Unused => {
+                *self = Self::Hidden(now + Duration::from_secs(5));
+                true
+            }
+            Self::Hidden(at) => {
+                assert!(now >= at);
+                *self = Self::Retried;
+                false
+            }
+            Self::Retried => false,
+            Self::Releasing(_) | Self::Released(_) => unreachable!("setup resumed after cleanup"),
+        }
+    }
+
+    fn cleanup(&mut self, instance: &Instance, aws: &Aws<'_>) {
+        match *self {
+            Self::Hidden(at) => {
+                assert_eq!(aws.case.fault, Fault::LostDelete);
+                assert!(aws.injected.get());
+                assert_eq!(instance.owner, "simulation");
+                assert!(!instance.terminated);
+                *self = Self::Releasing(at);
+            }
+            Self::Releasing(at) if instance.terminated => *self = Self::Released(at),
+            _ => {}
+        }
+    }
 }
 
 struct Instance {
@@ -84,7 +125,7 @@ impl<'w> Aws<'w> {
         self.case.fault == fault && !self.injected.replace(true)
     }
 
-    pub(super) fn check(self, interrupted: usize) -> Stats {
+    pub(super) fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
         let mut state = self.state.into_inner();
         if !state.instances.is_empty() {
             let other = state.instances.remove(FOREIGN).unwrap();
@@ -99,16 +140,19 @@ impl<'w> Aws<'w> {
             created
         );
         assert_eq!(
-            state.hidden,
+            !matches!(state.delay, Delay::Unused),
             matches!(
                 self.case.visibility,
                 Visibility::DelayedLaunch | Visibility::DelayedDelete
             )
         );
-        assert!(
-            state.retry_at.is_none(),
-            "the hidden instance was never checked again"
-        );
+        match state.delay {
+            Delay::Unused | Delay::Retried => {}
+            Delay::Released(at) => super::cancelled_setup(report, &state.instances[FIRST].name, at),
+            Delay::Hidden(_) | Delay::Releasing(_) => {
+                unreachable!("the hidden instance was never checked again")
+            }
+        }
         assert_eq!(state.schedules, BTreeMap::new());
         Stats {
             launches: state
@@ -387,18 +431,6 @@ impl State {
         id
     }
 
-    fn delay(&mut self, now: Duration) -> bool {
-        if !self.hidden {
-            self.hidden = true;
-            self.retry_at = Some(now + Duration::from_secs(5));
-            return true;
-        }
-        if let Some(at) = self.retry_at.take() {
-            assert!(now >= at);
-        }
-        false
-    }
-
     fn describe(&mut self, aws: &Aws<'_>, now: Duration, args: &[&str]) -> Value {
         let mut owner = None;
         let mut ids = None;
@@ -425,9 +457,15 @@ impl State {
                 self.lookup.hide_name(visibility, now)
             }
             (Some("simulation"), Some(FIRST), None) if visibility == Visibility::DelayedLaunch => {
-                self.delay(now)
+                assert!(
+                    aws.case.fault != Fault::LostDelete || !aws.injected.get(),
+                    "a cancelled launch retried admission"
+                );
+                self.delay.hide(now)
             }
-            (None, Some(FIRST), None) if visibility == Visibility::DelayedDelete => self.delay(now),
+            (None, Some(FIRST), None) if visibility == Visibility::DelayedDelete => {
+                self.delay.hide(now)
+            }
             (_, Some(_), None) => false,
             _ => unreachable!("unexpected EC2 ownership filters"),
         };
@@ -442,6 +480,13 @@ impl State {
                 || ids.is_some_and(|ids| !ids.split(',').any(|asked| asked == id))
             {
                 continue;
+            }
+            if id == FIRST
+                && owner.is_none()
+                && ids.is_some()
+                && visibility == Visibility::DelayedLaunch
+            {
+                self.delay.cleanup(instance, aws);
             }
             let ended =
                 instance.terminated || (stale && instance.name == Name::from_static("agent-0"));

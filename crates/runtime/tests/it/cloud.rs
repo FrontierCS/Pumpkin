@@ -177,6 +177,8 @@ impl<D, C> Service<D, C> for Cloud {
         }
         Ok(Box::new(Launch {
             command: Some(command),
+            record: &self.record,
+            by: time.by,
             name: create.name.clone(),
             slot,
             completed: &self.completed,
@@ -189,6 +191,8 @@ struct Launch<'a> {
     slot: String,
     completed: &'a RefCell<BTreeSet<Name>>,
     command: Option<Command>,
+    record: &'a Path,
+    by: Duration,
     name: Name,
     attempt: Attempt,
 }
@@ -197,6 +201,11 @@ impl<C> Job<Result<C, String>> for Launch<'_> {
     fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<C, String>> {
         if let Some(command) = self.command.take() {
             return Step::Run(command);
+        }
+        if let (Attempt::Assigned, Some(Err(error))) = (&self.attempt, &output) {
+            assert!(self.completed.borrow().contains(&self.name));
+            assert!(matches!(error.cause, Cause::Unstarted));
+            return Step::Done(Err("startup failed".into()));
         }
         if output.is_some() {
             assert!(self.completed.borrow_mut().insert(self.name.clone()));
@@ -214,7 +223,22 @@ impl<C> Job<Result<C, String>> for Launch<'_> {
                     return Step::Claim(format!("id-{}", self.name).into());
                 }
             }
-            (Attempt::Assigned, None) => {}
+            (Attempt::Assigned, None) => {
+                let journal = fs::File::open(self.record.join(ownership::FILE)).unwrap();
+                let snapshot = ownership::Snapshot::read(RUN, journal).unwrap();
+                assert_eq!(
+                    serde_json::to_value(&snapshot.slots[&self.slot]).unwrap(),
+                    json!({"state":"created","provider":"cloud","id":format!("id-{}", self.name)})
+                );
+                return Step::Setup(Command {
+                    program: "/dev/null/not-a-program",
+                    arguments: Vec::new(),
+                    retain_env: &[],
+                    env: Vec::new(),
+                    input: None,
+                    by: self.by,
+                });
+            }
             _ => panic!("unexpected command outcome"),
         }
         Step::Done(Err("startup failed".into()))

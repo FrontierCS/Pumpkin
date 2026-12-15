@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stdx::time::Virtual;
 
-use super::{Allocation, Cloud, Fault, Stats};
+use super::{Allocation, Cloud, Fault, Stats, Visibility};
 use crate::task::Task;
 
 pub(super) fn settings() -> Settings {
@@ -43,14 +43,28 @@ struct Workspace {
     case: Cloud,
     stats: Stats,
     live: BTreeMap<String, Tunnel>,
+    setups: Vec<Name>,
+    stalled: Option<Duration>,
 }
 
 struct Tunnel {
     name: Name,
-    endpoint: Endpoint,
     grant: RegistrationGrant,
-    relay: Option<Relay>,
     first: bool,
+    stage: Stage,
+}
+
+enum Stage {
+    Allocated {
+        role: Name,
+        ports: Vec<u16>,
+        args: Vec<String>,
+        by: Duration,
+    },
+    Ready {
+        endpoint: Endpoint,
+        relay: Option<Relay>,
+    },
 }
 
 struct Relay {
@@ -123,6 +137,7 @@ struct Request {
 #[serde(tag = "call", rename_all = "snake_case")]
 enum Call {
     Create(Launch),
+    Setup(Setup),
     List,
     Ended { ids: Vec<String> },
     Locate { name: Name },
@@ -137,9 +152,16 @@ struct Launch {
     role: Name,
     ports: Vec<u16>,
     args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    id: String,
+    name: Name,
+    ports: Vec<u16>,
     #[serde(rename = "sidecars")]
     companions: Vec<Companion>,
-    env: BTreeMap<String, String>,
 }
 
 impl<'w> Modal<'w> {
@@ -153,26 +175,80 @@ impl<'w> Modal<'w> {
                 case,
                 stats: Stats::default(),
                 live: BTreeMap::new(),
+                setups: Vec::new(),
+                stalled: None,
             }),
         }
     }
 
-    fn check_images(&self, launch: &Launch) {
-        let role = super::role(self.task.placed.workflow(), launch.role.as_str());
-        assert_eq!(launch.image, format!("im-{}", role.image.hex()));
+    fn setup(&self, workspace: &mut Workspace, setup: Setup, by: Duration) -> Value {
+        let tunnel = workspace.live.get_mut(&setup.id).unwrap();
+        assert_eq!(tunnel.name, setup.name);
+        workspace.setups.push(setup.name);
+        let Stage::Allocated {
+            role,
+            ports,
+            args,
+            by: deadline,
+        } = &tunnel.stage
+        else {
+            unreachable!("the provider must issue setup only once")
+        };
+        assert_eq!(by, *deadline);
+        assert_eq!(setup.ports, *ports);
+        let role = super::role(self.task.placed.workflow(), role.as_str());
         let companions = match &role.runtime {
             Runtime::Runner(runner) => runner.companions.as_slice(),
             _ => &[],
         };
-        assert_eq!(launch.companions.len(), companions.len());
-        for (request, built) in launch.companions.iter().zip(companions) {
+        assert_eq!(setup.companions.len(), companions.len());
+        for (request, built) in setup.companions.iter().zip(companions) {
             assert_eq!(request.name, built.name);
             assert_eq!(request.image, format!("im-{}", built.image.hex()));
         }
+        let endpoint = Endpoint::new(format!("{}.modal.test", setup.id), 443).unwrap();
+        let relay = Relay::open(&setup.id, ports, args, setup.companions, &tunnel.grant);
+        let mut tunnels: Vec<_> = std::iter::once(&endpoint)
+            .chain(relay.as_ref().map(|r| &r.endpoint))
+            .map(|ep| json!({"host": ep.host(), "port": ep.port()}))
+            .collect();
+        tunnel.stage = Stage::Ready { endpoint, relay };
+        if workspace.inject(Fault::MissingTunnel) {
+            tunnels.clear();
+        }
+        json!({"ok": {"tunnels": tunnels, "phases": []}})
     }
 
-    pub(super) fn check(self) -> Stats {
+    pub(super) fn check(
+        self,
+        fault: Option<runtime::SimulationFault>,
+        report: &runtime::Simulation,
+    ) -> Stats {
+        use runtime::SimulationFault;
+
         let workspace = self.workspace.into_inner();
+        match fault {
+            Some(
+                SimulationFault::InterruptAfter(_)
+                | SimulationFault::CrashAfterTornAllocation
+                | SimulationFault::CrashAfterFailedRepair
+                | SimulationFault::CrashAfterDispatch(_),
+            ) => {
+                assert_eq!(workspace.setups, Vec::new());
+            }
+            Some(SimulationFault::FailAllocationWrite) => {
+                assert!(!workspace.setups.contains(&workspace.stats.launches[0].name));
+            }
+            _ => {}
+        }
+        if workspace.case.visibility == Visibility::DelayedLaunch {
+            assert_eq!(workspace.setups.len(), 2);
+            super::cancelled_setup(
+                report,
+                &Name::from_static("agent-0"),
+                workspace.stalled.unwrap(),
+            );
+        }
         let live = workspace.live.len() as u64;
         assert_eq!(
             workspace.stats.launches.len() as u64,
@@ -205,14 +281,19 @@ impl Workspace {
         hit
     }
 
-    fn launch(&mut self, launch: Launch, now: Duration, delay: Duration) -> Option<Value> {
+    fn launch(
+        &mut self,
+        launch: Launch,
+        now: Duration,
+        delay: Duration,
+        by: Duration,
+    ) -> Option<Value> {
         let Launch {
             name,
             role,
             ports,
             mut env,
             args,
-            companions,
             ..
         } = launch;
         if role == Name::from_static("final_judge") {
@@ -225,31 +306,26 @@ impl Workspace {
         let id = format!("sb-{}", self.stats.launches.len() + 1);
         self.stats.launches.push(Allocation {
             name: name.clone(),
-            role,
+            role: role.clone(),
             id: id.clone(),
         });
-        let endpoint = Endpoint::new(format!("{id}.modal.test"), 443).unwrap();
-        let relay = Relay::open(&id, &ports, &args, companions, &grant);
-        let mut tunnels: Vec<_> = std::iter::once(&endpoint)
-            .chain(relay.as_ref().map(|r| &r.endpoint))
-            .map(|ep| json!({"host": ep.host(), "port": ep.port()}))
-            .collect();
         let first = self.stats.launches.len() == 1;
         self.live.insert(
             id.clone(),
             Tunnel {
                 name,
-                endpoint,
                 grant,
-                relay,
                 first,
+                stage: Stage::Allocated {
+                    role,
+                    ports,
+                    args,
+                    by,
+                },
             },
         );
-        if self.inject(Fault::MissingTunnel) {
-            tunnels.clear();
-        }
         (!self.inject(Fault::LostLaunch)).then(|| json!({"ok": {
-                    "id": id, "tunnels": tunnels,
+                    "id": id,
                     "phases": [{"name": "create", "began_ns": now.as_nanos(), "took_ns": delay.as_nanos()}]
                 }}))
     }
@@ -259,7 +335,10 @@ impl Workspace {
         for id in ids {
             assert!(self.stats.launches.iter().any(|launch| launch.id == id));
             if let Some(tunnel) = self.live.remove(&id) {
-                if let Some(relay) = tunnel.relay {
+                if let Stage::Ready {
+                    relay: Some(relay), ..
+                } = tunnel.stage
+                {
                     assert!(relay.members.is_empty(), "a companion was never admitted");
                 }
                 self.stats.deleted += 1;
@@ -292,16 +371,23 @@ impl Peer for Modal<'_> {
         workspace.stats.commands += 1;
         let visibility = workspace.case.visibility;
         let late = matches!(request.call, Call::Create(_)) && workspace.inject(Fault::LateLaunch);
-        let delay = if late {
+        let stalled = visibility == Visibility::DelayedLaunch
+            && matches!(&request.call, Call::Setup(setup) if setup.name == Name::from_static("agent-0"));
+        if stalled {
+            assert!(workspace.stalled.replace(command.by).is_none());
+        }
+        let delay = if late || stalled {
             command.by.saturating_sub(now)
         } else {
             Duration::from_millis(1)
         };
         let answer = match request.call {
             Call::Create(launch) => {
-                self.check_images(&launch);
-                workspace.launch(launch, now, delay)
+                let role = super::role(self.task.placed.workflow(), launch.role.as_str());
+                assert_eq!(launch.image, format!("im-{}", role.image.hex()));
+                workspace.launch(launch, now, delay, command.by)
             }
+            Call::Setup(setup) => Some(self.setup(&mut workspace, setup, command.by)),
             Call::Locate { name } => {
                 let hidden = workspace.stats.lookup.hide_name(visibility, now);
                 let ids = workspace
@@ -351,11 +437,16 @@ impl TunnelPeer for Modal<'_> {
         certificate: &[u8],
     ) -> Result<(), String> {
         let mut workspace = self.workspace.borrow_mut();
-        let relay = workspace
+        let tunnel = workspace
             .live
             .get_mut(id.as_str())
-            .and_then(|tunnel| tunnel.relay.as_mut())
-            .ok_or("missing relay")?;
+            .ok_or("unknown sandbox")?;
+        let Stage::Ready {
+            relay: Some(relay), ..
+        } = &mut tunnel.stage
+        else {
+            return Err("missing relay".into());
+        };
         let (issued, identity) = relay
             .members
             .remove(name)
@@ -377,7 +468,13 @@ impl TunnelPeer for Modal<'_> {
     ) -> Result<(), String> {
         let mut workspace = self.workspace.borrow_mut();
         let tunnel = workspace.live.get(id.as_str()).ok_or("unknown sandbox")?;
-        assert_eq!(endpoint, &tunnel.endpoint);
+        let Stage::Ready {
+            endpoint: expected, ..
+        } = &tunnel.stage
+        else {
+            unreachable!("the provider cannot return an endpoint before setup")
+        };
+        assert_eq!(endpoint, expected);
         assert_eq!(grant, &tunnel.grant);
         if tunnel.first && workspace.inject(Fault::RejectIdentity) {
             return Err("the sandbox rejected the registration grant".into());

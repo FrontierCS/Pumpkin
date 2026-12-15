@@ -10,8 +10,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use provider::command::{self, Cause, Command, Completed, Limit, Lookup, Output, Pending};
-use provider::{RunTag, SandboxId};
+use provider::command::{self, Cause, Command, Job, Lookup, Output, Pending, Step};
+use provider::{Created, Listened, RunTag, SandboxId};
 use schema::ir::Name;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,27 @@ const CALL_ENVIRONMENT: &[&str] = &["HOME", "PATH"];
 // https://github.com/modal-labs/modal-client/blob/dbb24aba92e2c6c4fa8a123234813cfa48e09b0b/py/modal/_utils/grpc_utils.py#L427-L428
 pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(2);
 
-pub(super) const ID_PREFIX: &str = "sb-";
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct Id(pub SandboxId);
+
+impl Id {
+    pub(super) fn accepts(id: &str) -> bool {
+        id.strip_prefix("sb-")
+            .is_some_and(|suffix| !suffix.is_empty())
+    }
+}
+
+impl TryFrom<String> for Id {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        if !Self::accepts(&id) {
+            return Err("Modal returned an invalid sandbox ID".into());
+        }
+        Ok(Self(id.into()))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 // The name of a profile in Modal's configuration file, which Modal refuses if the file lacks it.
@@ -72,24 +92,44 @@ pub(crate) enum Request<'a> {
         secret: Option<&'a str>,
         sandboxd: Option<create::Sandboxd<'a>>,
     },
-    /// Returns the sandbox ID even if setup fails after creation.
     Create(&'a create::Request<'a>),
+    Setup {
+        id: &'a str,
+        #[serde(flatten)]
+        setup: &'a create::Setup,
+    },
     /// IDs matching both tags used at launch. The name is only unique within the run.
-    Locate { run: &'a str, name: &'a str },
+    Locate {
+        run: &'a str,
+        name: &'a str,
+    },
     /// Fills an image with an asset's files, and answers its id.
     #[cfg(all(target_os = "linux", feature = "live"))]
     Fill(&'a crate::assets::Fill<'a>),
     /// Whether Modal holds the image whose id is `image`: false once it is deleted.
     #[cfg(all(target_os = "linux", feature = "live"))]
-    Held { image: &'a str },
+    Held {
+        image: &'a str,
+    },
     /// IDs still listed for this run.
-    List { run: &'a str },
+    List {
+        run: &'a str,
+    },
     /// Watched IDs with a confirmed exit.
-    Ended { run: &'a str, ids: Vec<&'a str> },
+    Ended {
+        run: &'a str,
+        ids: Vec<&'a str>,
+    },
     /// Terminates each of `run`'s sandboxes that `ids` name, and answers why each that failed did.
-    Delete { run: &'a str, ids: Vec<&'a str> },
+    Delete {
+        run: &'a str,
+        ids: Vec<&'a str>,
+    },
     /// The end of what sandbox `id` of `run` has printed.
-    Console { run: &'a str, id: &'a str },
+    Console {
+        run: &'a str,
+        id: &'a str,
+    },
 }
 
 #[derive(Deserialize)]
@@ -178,16 +218,33 @@ impl Helper {
     pub(crate) fn pending<T: DeserializeOwned, U: 'static>(
         &self,
         request: &Request<'_>,
-        by: Limit,
-        finish: impl FnOnce(Result<T, String>) -> Completed<U> + 'static,
+        timeout: Duration,
+        finish: impl FnOnce(Result<T, String>) -> U + 'static,
     ) -> Pending<'_, U> {
         let call = request.name();
         let input = request.encode();
         command::call(
-            by,
+            timeout,
             move |by| self.command(input, by),
             move |output| finish(answer(call, output, EXPECTED)),
         )
+    }
+
+    pub(super) fn launch(
+        &self,
+        requests: create::Requests<'_>,
+        began: Duration,
+        by: Duration,
+        relayed: bool,
+    ) -> Pending<'_, Result<Listened, String>> {
+        let input = Request::Create(&requests.create).encode();
+        Box::new(Launch {
+            helper: self,
+            began,
+            by,
+            relayed,
+            phase: Phase::Create(input, requests.setup),
+        })
     }
 
     pub(super) fn locating(
@@ -210,17 +267,84 @@ impl Helper {
             expired,
             move |by| self.command(input.clone(), by),
             move |output| {
-                let ids: Vec<String> = answer(call, output, EXPECTED)?;
+                let ids: Vec<Id> = answer(call, output, EXPECTED)?;
                 match ids.as_slice() {
                     [] => Ok(Lookup::RetryAfter(Duration::from_secs(2))),
-                    [id] if id.starts_with(ID_PREFIX) && id != ID_PREFIX => {
-                        Ok(Lookup::Found(SandboxId::from(id.clone())))
-                    }
-                    [_] => Err("Modal returned an invalid sandbox ID".into()),
+                    [id] => Ok(Lookup::Found(id.0.clone())),
                     _ => Err(std::mem::take(&mut ambiguous)),
                 }
             },
         )
+    }
+}
+
+struct Launch<'a> {
+    helper: &'a Helper,
+    began: Duration,
+    by: Duration,
+    relayed: bool,
+    phase: Phase,
+}
+
+enum Phase {
+    Create(Vec<u8>, create::Setup),
+    Creating(create::Setup),
+    Claimed(create::Made, create::Setup),
+    SettingUp(Created),
+    Finished,
+}
+
+impl Job<Result<Listened, String>> for Launch<'_> {
+    fn step(&mut self, _: Duration, output: Option<Output>) -> Step<Result<Listened, String>> {
+        self.advance(output)
+            .unwrap_or_else(|why| Step::Done(Err(why)))
+    }
+}
+
+impl Launch<'_> {
+    fn advance(
+        &mut self,
+        output: Option<Output>,
+    ) -> Result<Step<Result<Listened, String>>, String> {
+        let phase = std::mem::replace(&mut self.phase, Phase::Finished);
+        let next = match (phase, output) {
+            (Phase::Create(input, setup), None) => {
+                self.phase = Phase::Creating(setup);
+                Step::Run(self.helper.command(input, self.by))
+            }
+            (Phase::Creating(setup), Some(output)) => {
+                let made: create::Made = answer("create", output, EXPECTED).map_err(|error| {
+                    format!(
+                        "{error}. A lost reply can leave cleanup pending if Modal cannot \
+                         find the sandbox by its run and launch tags"
+                    )
+                })?;
+                let id = made.id.0.clone();
+                self.phase = Phase::Claimed(made, setup);
+                Step::Claim(id)
+            }
+            (Phase::Claimed(made, setup), None) => {
+                let created = made.created(self.began)?;
+                let input = Request::Setup {
+                    id: created.id.as_str(),
+                    setup: &setup,
+                }
+                .encode();
+                self.phase = Phase::SettingUp(created);
+                Step::Setup(self.helper.command(input, self.by))
+            }
+            (Phase::SettingUp(created), Some(output)) => {
+                let ready: create::Ready = answer("setup", output, EXPECTED).map_err(|why| {
+                    format!(
+                        "setting up Modal sandbox {} failed: {why}",
+                        created.id.as_str()
+                    )
+                })?;
+                Step::Done(ready.listened(created, self.began, self.relayed))
+            }
+            _ => unreachable!("only dispatched commands take one reply"),
+        };
+        Ok(next)
     }
 }
 
@@ -232,6 +356,7 @@ impl Request<'_> {
             #[cfg(all(target_os = "linux", feature = "live"))]
             Self::Import { .. } => "import",
             Self::Create(_) => "create",
+            Self::Setup { .. } => "setup",
             Self::Locate { .. } => "locate",
             #[cfg(all(target_os = "linux", feature = "live"))]
             Self::Fill(_) => "fill",

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use modal::{Commands, Settings};
-use provider::command::{Cause, Failure, List, Pending, Service, Step};
+use provider::command::{Cause, Command, Failure, List, Pending, Service, Step};
 use provider::operation::Time;
 use provider::{Create, ListenDials, Listened, Role, RunTag, SandboxId, UnixTime};
 use schema::ir::{Name, User};
@@ -58,7 +58,7 @@ fn start(commands: &Commands) -> Pending<'_, Result<Listened, String>> {
         assets: vec![],
         ops: true,
         model: false,
-        hard_end: time.unix.saturating_add(Duration::from_secs(120)),
+        hard_end: time.unix.saturating_add(Duration::new(120, 123)),
         by: time.unix.saturating_add(BY.checked_sub(NOW).unwrap()),
     };
     let dials = ListenDials {
@@ -74,6 +74,10 @@ fn request<T>(job: &mut Pending<'_, T>, by: Duration) -> Value {
     let Step::Run(command) = job.step(NOW, None) else {
         panic!("expected a helper invocation")
     };
+    input(command, by)
+}
+
+fn input(command: Command, by: Duration) -> Value {
     assert_eq!(command.by, by);
     assert_eq!(command.program, "uv");
     assert_eq!(
@@ -101,6 +105,26 @@ fn request<T>(job: &mut Pending<'_, T>, by: Duration) -> Value {
     serde_json::from_slice(&command.input.unwrap()).unwrap()
 }
 
+fn setup(job: &mut Pending<'_, Result<Listened, String>>) {
+    let reply = json!({"ok":{
+        "id":"sb-1",
+        "phases":[{"name":"lookup","began_ns":9_010_000_000_u64,"took_ns":500}]
+    }});
+    let later = NOW + Duration::from_secs(3);
+    let step = job.step(later, Some(Ok(serde_json::to_vec(&reply).unwrap())));
+    assert!(matches!(step, Step::Claim(id) if id.as_str() == "sb-1"));
+    let Step::Setup(command) = job.step(later, None) else {
+        panic!("expected setup after recording the sandbox ID")
+    };
+    assert_eq!(
+        input(command, BY),
+        json!({
+            "call":"setup", "id":"sb-1", "run":"run-1", "name":"agent-0",
+            "ports":[LISTEN_PORT], "assets":[], "sidecars":[]
+        })
+    );
+}
+
 #[test]
 fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
     let commands = commands();
@@ -111,18 +135,17 @@ fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
         assert_eq!(sent["run"], "run-1");
         assert_eq!(sent["source"], "192.0.2.8/32");
         assert_eq!(sent["ports"], json!([LISTEN_PORT]));
-        assert_eq!(sent["hard_end"], 1120);
+        assert_eq!(sent["hard_end_ns"], 1_120_000_000_123_u64);
         assert_eq!(sent["env"][SANDBOXD_GRANT], "ab".repeat(16));
+        assert!(sent.get("sidecars").is_none());
+        assert!(sent.get("assets").is_none());
+        setup(&mut job);
         let reply = json!({"ok":{
-            "id":"sb-1", "tunnels":[{"host":"example.org","port":port}],
-            "phases":[{"name":"lookup","began_ns":9_010_000_000_u64,"took_ns":500}]
+            "tunnels":[{"host":"example.org","port":port}],
+            "phases":[{"name":"tunnels","began_ns":12_010_000_000_u64,"took_ns":200}]
         }});
-        let step = job.step(NOW, Some(Ok(serde_json::to_vec(&reply).unwrap())));
-        assert!(matches!(
-            step,
-            Step::Claim(id) if id.as_str() == "sb-1"
-        ));
-        let Step::Done(result) = job.step(NOW, None) else {
+        let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
+        let Step::Done(result) = job.step(NOW + Duration::from_secs(4), output) else {
             panic!("expected a completed create")
         };
         if port == 443 {
@@ -131,6 +154,8 @@ fn create_claims_the_id_even_if_the_tunnel_is_unusable() {
             assert_eq!(u32::from(made.main.port()), port);
             assert_eq!(made.created.phases[0].began, Duration::from_millis(10));
             assert_eq!(made.created.phases[0].took, Duration::from_nanos(500));
+            assert_eq!(made.created.phases[1].began, Duration::from_millis(3010));
+            assert_eq!(made.created.phases[1].took, Duration::from_nanos(200));
         } else {
             assert!(result.unwrap_err().contains("sandbox sb-1"));
         }
@@ -142,12 +167,9 @@ fn setup_failure_claims_the_sandbox_before_reporting_the_error() {
     let commands = commands();
     let mut job = start(&commands);
     request(&mut job, BY);
-    let reply = br#"{"ok":{"id":"sb-1","error":"the asset at /data wasn't mounted: RuntimeError: mount failed"}}"#;
-    assert!(matches!(
-        job.step(NOW, Some(Ok(reply.to_vec()))),
-        Step::Claim(id) if id.as_str() == "sb-1"
-    ));
-    let Step::Done(Err(why)) = job.step(NOW, None) else {
+    setup(&mut job);
+    let reply = br#"{"error":"the asset at /data wasn't mounted: RuntimeError: mount failed"}"#;
+    let Step::Done(Err(why)) = job.step(BY, Some(Ok(reply.to_vec()))) else {
         panic!("expected a setup failure")
     };
     assert!(why.contains("sandbox sb-1"));
@@ -163,6 +185,60 @@ fn setup_failure_claims_the_sandbox_before_reporting_the_error() {
 }
 
 #[test]
+fn setup_command_failure_never_restarts_creation() {
+    let commands = commands();
+    for cause in [
+        Cause::Expired,
+        Cause::TimedOut,
+        Cause::Unstarted,
+        Cause::Unwatched,
+    ] {
+        let mut job = start(&commands);
+        request(&mut job, BY);
+        setup(&mut job);
+        let failure = Failure {
+            cause,
+            message: "failed helper".into(),
+        };
+        let Step::Done(Err(why)) = job.step(BY, Some(Err(failure))) else {
+            panic!("expected a failed setup")
+        };
+        assert!(why.contains("sandbox sb-1"));
+        assert!(why.contains("failed helper"));
+    }
+}
+
+#[test]
+fn an_invalid_id_can_neither_replace_a_launch_nor_enter_the_inventory() {
+    let commands = commands();
+    for id in ["sb-", "im-123", ""] {
+        let mut job = start(&commands);
+        request(&mut job, BY);
+        let reply = json!({"ok":{"id":id,"phases":[]}});
+        let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
+        assert!(matches!(job.step(NOW, output), Step::Done(Err(_))));
+        let mut list = commands.operations().list(&run(), List::Inventory);
+        request(&mut list, NOW + Duration::from_mins(2));
+        let reply = json!({"ok":["sb-valid",id]});
+        let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
+        assert!(matches!(list.step(NOW, output), Step::Done(Err(_))));
+    }
+}
+
+#[test]
+fn a_bad_timing_does_not_hide_an_assigned_id() {
+    let commands = commands();
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    let reply = br#"{"ok":{"id":"sb-1","phases":1}}"#;
+    assert!(matches!(
+        job.step(NOW, Some(Ok(reply.to_vec()))),
+        Step::Claim(id) if id.as_str() == "sb-1"
+    ));
+    assert!(matches!(job.step(NOW, None), Step::Done(Err(why)) if why.contains("sandbox sb-1")));
+}
+
+#[test]
 fn a_lost_create_reply_leaves_cleanup_to_the_run_tag() {
     let commands = commands();
     let mut job = start(&commands);
@@ -174,8 +250,11 @@ fn a_lost_create_reply_leaves_cleanup_to_the_run_tag() {
     let Step::Done(Err(why)) = job.step(BY, Some(Err(timeout))) else {
         panic!("expected an uncertain create")
     };
-    assert!(why.contains("the helper timed out: expected Modal to answer by then"));
-    assert!(why.contains("the run's list finds"));
+    assert_eq!(
+        why,
+        "the Modal helper's `create`: the helper timed out: expected Modal to answer by then. \
+         A lost reply can leave cleanup pending if Modal cannot find the sandbox by its run and launch tags"
+    );
     let mut list = commands.operations().list(&run(), List::Inventory);
     assert_eq!(
         request(&mut list, NOW + Duration::from_mins(2)),
