@@ -711,3 +711,26 @@ fn large_deletes_keep_checking_later_instances_after_a_failed_batch() {
     }
     assert_eq!(failed.why(&last[0]), None);
 }
+
+#[test]
+fn only_pinned_assets_reach_user_data() {
+    let service = instances(None);
+    let mut create = create();
+    let digest = schema::ir::Sha256Digest::from([1; 32]);
+    let image = schema::ir::Image::try_from(format!("sha256:{}", "ab".repeat(32))).unwrap();
+    let published = ec2::published_asset(&digest.clone().into(), &image, false);
+    let path = "/opt/--pumpkin-ec2-part/model data";
+    create.assets.push(provider::HeldAsset {
+        path: path.to_owned().try_into().unwrap(),
+        reference: published.reference,
+    });
+    let mut job = service.start(&create, dial(), time()).unwrap();
+    let launch = command(job.step(NOW, None), "ec2", "run-instances");
+    let start = ec2_boot::start_in(argument(&launch, "--user-data")).unwrap();
+    assert_eq!(start.assets.len(), 1);
+    assert_eq!(start.assets[0].digest, digest);
+    assert_eq!(start.assets[0].image, image);
+    assert_eq!(start.assets[0].path.as_str(), path);
+    create.assets[0].reference = format!("{digest}@mutable").into();
+    assert!(service.start(&create, dial(), time()).is_err());
+}

@@ -200,6 +200,18 @@ fn companions_and_asset_paths() {
     write_example(&scratch, "assets", &files, "test=placement");
     let assets = "examples/assets/task.star";
     let task = fs::read_to_string(scratch.0.join(assets)).unwrap();
+    scratch.write(
+        "ec2.toml",
+        &format!("{BUILDKIT}\n{EC2}\n[gateway]\nprivate = \"172.31.0.10:7433\""),
+    );
+    accepted(offline(&scratch, "check", assets, "ec2.toml"));
+    let stderr = refused(offline(&scratch, "check", companions, "ec2.toml"));
+    assert!(stderr.contains("holds no companions"), "{stderr}");
+    for path in ["/tmp", "/etc", "/etc/hosts", "/etc/resolv.conf/subdir"] {
+        scratch.write(assets, &task.replace("/opt/model", path));
+        let stderr = refused(offline(&scratch, "check", assets, "ec2.toml"));
+        assert!(stderr.contains("holds no asset at"), "{stderr}");
+    }
     scratch.write(assets, &task.replace("/opt/model", "/__modal/weights"));
     let stderr = refused(offline(&scratch, "check", assets, "modal.toml"));
     assert!(

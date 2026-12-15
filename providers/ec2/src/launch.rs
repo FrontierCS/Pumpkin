@@ -34,6 +34,20 @@ const LISTED_TIMEOUT: Duration = Duration::from_secs(200);
 const LOCATE_TIMEOUT: Duration = Duration::from_secs(30);
 const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
 
+fn mount(asset: &provider::HeldAsset) -> Result<ec2_boot::asset::Mount, String> {
+    ec2_boot::asset::asset_path(&asset.path)?;
+    let (digest, image) = asset
+        .reference
+        .as_str()
+        .split_once('@')
+        .ok_or("expected an asset digest and pinned image")?;
+    Ok(ec2_boot::asset::Mount {
+        path: asset.path.clone(),
+        digest: Sha256Digest::try_from(digest.to_owned())?,
+        image: schema::ir::Image::try_from(image.to_owned())?,
+    })
+}
+
 type Started = Result<(Created, Admits), String>;
 
 impl Service<PrivateDial, (Created, Admits)> for Instances {
@@ -63,6 +77,7 @@ impl Service<PrivateDial, (Created, Admits)> for Instances {
             hard_end_unix_seconds: hard_end.0,
             pulls_by_unix_seconds: create.by.since_epoch().as_secs(),
             role_image: create.image.as_str().to_owned(),
+            assets: create.assets.iter().map(mount).collect::<Result<_, _>>()?,
             sandboxd_image: create.sandboxd.as_str().to_owned(),
             user: create.role.user,
             resources: create.role.resources,

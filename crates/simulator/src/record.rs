@@ -59,7 +59,7 @@ pub(super) fn timed_out(report: &Simulation, lease: LeaseId, runner: u64) -> Eve
     }
 }
 
-pub(super) fn asset(report: &Simulation) {
+pub(super) fn asset(report: &Simulation, fetched: bool) {
     let log = &report.files[Path::new("log.jsonl")];
     let line = log.split(|&b| b == b'\n').nth(1).unwrap();
     let receipt: Value = serde_json::from_slice(line).unwrap();
@@ -69,7 +69,7 @@ pub(super) fn asset(report: &Simulation) {
             "kind": "asset_published",
             "provider": "sim",
             "digest": "sha256:f2fcc3eadaeb58d104d41c3da9fa072d6bb68ff503db72a67d474ecb3fbf4814",
-            "fetched": true,
+            "fetched": fetched,
             "took_ns": "0",
         })
     );

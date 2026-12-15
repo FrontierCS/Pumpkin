@@ -11,7 +11,7 @@ doctest = false
 
 [features]
 default = ["live"]
-live = ["containerd/live", "provider/live", "stdx/live", "dep:http-client", "dep:sha2", "dep:tls"]
+live = ["containerd/live", "provider/live", "stdx/live", "dep:sha2", "dep:tls"]
 
 [dependencies]
 containerd = { path = "../../crates/containerd", default-features = false }
@@ -24,7 +24,6 @@ serde_json.workspace = true
 jiff.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-http-client = { path = "../../crates/http-client", default-features = false, features = ["live"], optional = true }
 sha2 = { workspace = true, optional = true }
 tls = { path = "../../crates/tls", optional = true }
 

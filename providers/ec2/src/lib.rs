@@ -58,12 +58,23 @@ pub struct Settings {
 
 pub const POLICY: placement::Policy = placement::Policy {
     classes: placement::Classes::Configurable(|sandbox, companions| {
-        sandbox.needs.gpu.is_none() && companions == 0 && sandbox.assets.is_empty()
+        sandbox.needs.gpu.is_none() && companions == 0
     }),
     resources: None,
     companions: None,
-    asset_path: None,
+    asset_path: Some(ec2_boot::asset::asset_path),
 };
+
+pub fn published_asset(
+    digest: &provider::AssetDigest,
+    image: &schema::ir::Image,
+    fetched: bool,
+) -> provider::PublishedAsset {
+    provider::PublishedAsset {
+        reference: format!("{digest}@{image}").into(),
+        fetched,
+    }
+}
 
 impl Settings {
     /// Classes offered by this envelope.
@@ -77,7 +88,7 @@ impl Settings {
                 cpu_features: class.cpu_features.clone(),
                 cpu_model: class.cpu_model.clone(),
                 companions: false,
-                assets: false,
+                assets: true,
             };
             let class = Class {
                 offers,

@@ -276,7 +276,6 @@ dependencies = [
  "engine",
  "expect-test",
  "gateway",
- "http-client",
  "jiff",
  "placement",
  "provider",
@@ -403,6 +402,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "tls",
 ]
 
 [[package]]
@@ -414,6 +414,7 @@ dependencies = [
  "schema",
  "serde",
  "serde_json",
+ "sha2",
  "stdx",
  "test-support",
 ]
@@ -911,10 +912,13 @@ name = "provider"
 version = "0.0.0"
 dependencies = [
  "expect-test",
+ "http-client",
  "schema",
  "serde",
  "serde_json",
+ "sha2",
  "stdx",
+ "tls",
 ]
 
 [[package]]

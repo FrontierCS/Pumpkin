@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, BufReader, Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::SocketAddrV4;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{self, Path, PathBuf};
@@ -84,6 +84,7 @@ fn start(started_container: &mut bool) -> Result<(), String> {
         hard_end_unix_seconds,
         pulls_by_unix_seconds,
         role_image,
+        assets,
         sandboxd_image: _,
         user,
         resources,
@@ -104,7 +105,9 @@ fn start(started_container: &mut bool) -> Result<(), String> {
     check_seccomp()?;
     let client = Client::connect(Path::new(DEFAULT_SOCKET), CONTAINERD_NAMESPACE)?;
     say(format_args!("containerd {}", client.version().version));
-    let info = pull_role_image(&client, &role_image, credential_helper, pulls_by)?;
+    let auth = credential_helper.map(PullAuth::CredentialHelper);
+    let info = pull(&client, &role_image, auth.as_ref(), pulls_by)?;
+    let mut mounts = asset_mounts(&client, &role_image, &assets, auth.as_ref(), pulls_by)?;
 
     let sandboxd = absolute(&host_sandboxd())?;
     if !Path::new(sandboxd.as_str()).is_file() {
@@ -116,14 +119,13 @@ fn start(started_container: &mut bool) -> Result<(), String> {
     let timeout = pulls_by
         .remaining()
         .ok_or_else(|| "boot deadline passed before starting container".to_owned())?;
+    mounts.extend(build_mounts(&sandboxd, resolv_conf, hosts_file, ops));
     let config = build_run_config(ContainerLaunch {
         info,
         identity: &identity,
         user: &user,
         resources: &resources,
-        sandboxd: &sandboxd,
-        resolv_conf,
-        hosts_file,
+        mounts,
         gateway,
         ops,
         model,
@@ -145,32 +147,86 @@ fn start(started_container: &mut bool) -> Result<(), String> {
     Ok(())
 }
 
-fn pull_role_image(
+fn pull(
     client: &Client,
-    role_image: &str,
-    credential_helper: Option<String>,
+    reference: &str,
+    auth: Option<&PullAuth>,
     pulls_by: Deadline,
 ) -> Result<containerd::ImageInfo, String> {
     let expected_platform = Platform::linux_amd64();
-    let auth = credential_helper.map(PullAuth::CredentialHelper);
     let pull_timeout = pulls_by
         .remaining()
-        .ok_or_else(|| "pull deadline passed before pulling role image".to_owned())?;
-    let info = client.pull_image(
-        role_image,
-        &expected_platform,
-        auth.as_ref(),
-        false,
-        pull_timeout,
-    )?;
+        .ok_or_else(|| "pull deadline passed before pulling image".to_owned())?;
+    let info = client.pull_image(reference, &expected_platform, auth, false, pull_timeout)?;
     if info.platform != expected_platform {
         return Err(format!(
-            "{role_image} is an image for {}, expected {expected_platform}",
+            "{reference} is an image for {}, expected {expected_platform}",
             info.platform
         ));
     }
-    say(format_args!("pulled {role_image}: {}", info.digest));
+    if !reference.ends_with(&format!("@{}", info.digest)) {
+        return Err(format!(
+            "image {reference} resolved to unexpected digest {}",
+            info.digest
+        ));
+    }
+    say(format_args!("pulled {reference}: {}", info.digest));
     Ok(info)
+}
+
+fn asset_mounts(
+    client: &Client,
+    role: &str,
+    assets: &[ec2_boot::asset::Mount],
+    auth: Option<&PullAuth>,
+    by: Deadline,
+) -> Result<Vec<BindMount>, String> {
+    ec2_boot::asset::mounts(role, assets, |image, digest| {
+        pull(client, image, auth, by)?;
+        let dir = Path::new(HOST_DIR).join(digest.hex());
+        fs::create_dir(&dir).context(dir.display())?;
+        let mount = run_dir().join(digest.hex());
+        fs::create_dir_all(&mount).context(mount.display())?;
+        let target = absolute(&mount)?;
+        let ctr = |args: &[&str]| {
+            let mut ctr = command("/usr/bin/ctr", Environment::Inherited);
+            ctr.args(["--namespace", CONTAINERD_NAMESPACE, "images"]);
+            stdout(ctr.args(args), silently(by).named("ctr images")).map(drop)
+        };
+        ctr(&["mount", "--platform", "linux/amd64", image, target.as_str()])?;
+        let result = extract(&mount.join("payload"), &dir, digest, by);
+        let removed = ctr(&["unmount", "--rm", target.as_str()]);
+        result?;
+        removed?;
+        absolute(&dir)
+    })
+}
+
+fn extract(
+    payload: &Path,
+    dir: &Path,
+    digest: &schema::ir::Sha256Digest,
+    by: Deadline,
+) -> Result<(), String> {
+    // The image is mounted read-only. Never follow a link from it into the instance.
+    if !fs::symlink_metadata(payload)
+        .context(payload.display())?
+        .is_file()
+    {
+        return Err("the asset payload must be a regular file".into());
+    }
+    let input = File::open(payload).context(payload.display())?;
+    ec2_boot::asset::unpack(BufReader::new(input), digest, |path| {
+        by.remaining()
+            .ok_or("the pull deadline passed while preparing assets")?;
+        let path = dir.join(path.as_str());
+        let parent = path.parent().unwrap_or(dir);
+        fs::create_dir_all(parent).context(parent.display())?;
+        let file = File::create_new(&path).context(path.display())?;
+        file.set_permissions(Permissions::from_mode(0o444))
+            .context(path.display())?;
+        Ok(file)
+    })
 }
 
 struct ContainerLaunch<'a> {
@@ -178,9 +234,7 @@ struct ContainerLaunch<'a> {
     identity: &'a Identity,
     user: &'a schema::ir::User,
     resources: &'a schema::workflow::Resources,
-    sandboxd: &'a AbsolutePath,
-    resolv_conf: AbsolutePath,
-    hosts_file: AbsolutePath,
+    mounts: Vec<BindMount>,
     gateway: SocketAddrV4,
     ops: bool,
     model: bool,
@@ -193,9 +247,7 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
         identity,
         user,
         resources,
-        sandboxd,
-        resolv_conf,
-        hosts_file,
+        mounts,
         gateway,
         ops,
         model,
@@ -209,7 +261,6 @@ fn build_run_config(launch: ContainerLaunch<'_>) -> Result<RunConfig, String> {
     }
     env.push(format!("{SANDBOXD_ATTESTATION}={attestation_json}"));
 
-    let mounts = build_mounts(sandboxd, resolv_conf, hosts_file, ops);
     let mut command = vec![SANDBOXD_PATH.to_owned(), gateway.to_string()];
     // The containerd seccomp profile excludes io_uring.
     command.push("--epoll".to_owned());

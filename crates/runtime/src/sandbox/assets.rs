@@ -114,12 +114,9 @@ pub(crate) fn publish<'p>(
 
 /// The digest of `files`, as [`AssetFiles`] defines it.
 fn digest(files: &AssetFiles) -> AssetDigest {
-    let mut files: Vec<_> = files.as_slice().iter().collect();
-    // Bytewise, as `str` orders.
-    files.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     let mut lines = Sha256::new();
-    for file in files {
-        lines.update(format!("{}  {}\n", file.sha256.hex(), file.path));
+    for (_, line) in files.manifest() {
+        lines.update(line);
     }
     AssetDigest::from(Sha256Digest::from(<[u8; 32]>::from(lines.finalize())))
 }

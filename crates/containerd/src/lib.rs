@@ -34,6 +34,15 @@ pub const DEFAULT_NAMESPACE: &str = "pumpkin";
 pub const SNAPSHOTTER: &str = "overlayfs";
 pub const RUNTIME: &str = "io.containerd.runc.v2";
 
+pub fn asset_path(path: &schema::ir::AssetPath) -> Result<(), String> {
+    if path.as_str() == READ_ONLY_TMP {
+        return Err(format!(
+            "each sandbox has an empty read-only tmpfs at `{READ_ONLY_TMP}`"
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_namespace(namespace: &str) -> Result<(), String> {
     transport::parse_namespace(namespace).map(|_| ())
 }

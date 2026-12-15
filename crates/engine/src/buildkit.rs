@@ -16,9 +16,7 @@ use sha2::{Digest as _, Sha256};
 use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
-use crate::build::{
-    BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, in_scratch, set_build_time,
-};
+use crate::build::{BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, set_build_time};
 use crate::registry::{
     CredentialHelper, ManifestRef, Registry, RegistryAddress, RepositoryName, Tag,
 };
@@ -367,40 +365,82 @@ impl BuildKit {
         if interrupted() {
             return Err(WaitError::Interrupted);
         }
-        let platform = Platform::sandboxd();
-        self.check_platform_supported(&platform)
-            .map_err(WaitError::Failed)?;
-        let tag = sandboxd_tag(binaries).map_err(WaitError::Failed)?;
+        let tag = sandboxd_tag(binaries)?;
+        let image = self.publish(&tag, target, interrupted, |stage| {
+            stage_sandboxd(stage, binaries)
+        })?;
+        Ok(target.registry.reference(&target.repository, &image))
+    }
+
+    /// Publishes one file as /payload in a scratch image. The caller's tag must identify
+    /// the entire payload, since a hit skips the writer.
+    pub fn publish_payload(
+        &self,
+        tag: &Tag,
+        target: &RegistryTarget,
+        interrupted: &dyn Fn() -> bool,
+        write: impl FnOnce(&mut File) -> Result<(), String>,
+    ) -> Result<Image, WaitError> {
+        self.publish(tag, target, interrupted, |stage| {
+            fs::create_dir(stage).context(stage.display())?;
+            let payload = stage.join("payload");
+            let mut file = File::create_new(&payload).context(payload.display())?;
+            write(&mut file)?;
+            set_build_time(&payload)?;
+            let dockerfile = stage.join("Dockerfile");
+            fs::write(&dockerfile, "FROM scratch\nCOPY payload /payload\n")
+                .context(dockerfile.display())?;
+            set_build_time(&dockerfile)?;
+            set_build_time(stage)
+        })
+    }
+
+    fn publish(
+        &self,
+        tag: &Tag,
+        target: &RegistryTarget,
+        interrupted: &dyn Fn() -> bool,
+        prepare: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<Image, WaitError> {
+        if interrupted() {
+            return Err(WaitError::Interrupted);
+        }
+        self.check_platform_supported(&Platform::sandboxd())?;
         if let Some(found) = target
             .registry
-            .manifest_digest(&target.repository, ManifestRef::Tag(&tag))
-            .map_err(WaitError::Failed)?
+            .manifest_digest(&target.repository, ManifestRef::Tag(tag))?
         {
-            return Ok(target.registry.reference(&target.repository, &found));
+            return Ok(found);
         }
         if interrupted() {
             return Err(WaitError::Interrupted);
         }
-        in_scratch(&self.dir, "sandboxd", |scratch| {
-            self.build_sandboxd_in(scratch, binaries, target, &tag, interrupted)
-        })?
-        .ok_or(WaitError::Interrupted)
+        let scratch = Scratch::make(&self.dir, &self.staging)?;
+        // Separate filesync cache entries even for equal sizes and BUILD_TIME mtimes.
+        let stage = scratch.stage_dir().join(tag.as_str());
+        let result = prepare(&stage).and_then(|()| {
+            if interrupted() {
+                return Ok(None);
+            }
+            self.build_in(scratch.build_dir(), &stage, target, tag, interrupted)
+        });
+        let result = scratch.remove(result);
+        if interrupted() {
+            return Err(WaitError::Interrupted);
+        }
+        result?.ok_or(WaitError::Interrupted)
     }
 
-    fn build_sandboxd_in(
+    fn build_in(
         &self,
         scratch: &Path,
-        binaries: &[(&str, &Path)],
+        stage: &Path,
         target: &RegistryTarget,
         tag: &Tag,
         interrupted: &dyn Fn() -> bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<Image>, String> {
         let targets = RegistryTargets::single(target.clone());
         let helpers = collect_target_helpers(&targets);
-        // Named by tag so BuildKit's filesync cache never mistakes different binaries with
-        // identical size and BUILD_TIME mtime for unchanged files.
-        let stage = scratch.join(tag.as_str());
-        stage_sandboxd(&stage, binaries)?;
         let docker_cfg = scratch.join("docker");
         write_docker_config(&docker_cfg, &helpers)?;
         let metadata = scratch.join("metadata.json");
@@ -408,8 +448,8 @@ impl BuildKit {
         let output_spec = registry_output_spec(&targets, tag);
         let time = format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs());
         let platform = format!("platform={}", Platform::sandboxd());
-        let context_mount = local_mount("context", &stage);
-        let dockerfile_mount = local_mount("dockerfile", &stage);
+        let context_mount = local_mount("context", stage);
+        let dockerfile_mount = local_mount("dockerfile", stage);
         let mut command = buildctl_command(
             &self.host,
             &docker_cfg,
@@ -442,7 +482,7 @@ impl BuildKit {
             Ok(Some(_)) => {
                 let bytes = fs::read(&metadata).context(metadata.display())?;
                 let image = oci::build::parse_metadata_digest(&bytes, metadata.display())?;
-                Ok(Some(target.registry.reference(&target.repository, &image)))
+                Ok(Some(image))
             }
             Err(error) => {
                 if !interrupted()
@@ -450,10 +490,10 @@ impl BuildKit {
                         .registry
                         .manifest_digest(&target.repository, ManifestRef::Tag(tag))
                 {
-                    return Ok(Some(target.registry.reference(&target.repository, &found)));
+                    return Ok(Some(found));
                 }
                 Err(format!(
-                    "building and pushing sandboxd image `{target_ref}` failed: {}",
+                    "building and pushing image `{target_ref}` failed: {}",
                     fix_reported(&error)
                 ))
             }

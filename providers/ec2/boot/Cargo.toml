@@ -17,12 +17,13 @@ required-features = ["live"]
 
 [features]
 default = ["live"]
-live = ["dep:containerd", "dep:stdx"]
+live = ["containerd/live", "dep:stdx"]
 
 [dependencies]
-containerd = { path = "../../../crates/containerd", optional = true }
+containerd = { path = "../../../crates/containerd", default-features = false }
 schema = { path = "../../../crates/schema" }
 stdx = { path = "../../../crates/stdx", optional = true }
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

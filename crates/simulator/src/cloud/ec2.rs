@@ -7,15 +7,17 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use provider::command::{Cause, Command, Failure};
 use provider::simulation::{Backend, Peer, PrivatePeer, Reply};
-use provider::{ImageRef, SandboxId, SandboxdRef, Simulated};
-use schema::ir::{Image, Name, Sha256Digest};
+use provider::{
+    AssetDigest, Assets, ImageRef, Publication, PublishError, SandboxId, SandboxdRef, Simulated,
+};
+use schema::ir::{AbsolutePath, AssetFiles, AssetPath, Image, Name, Sha256Digest};
 use schema::sandbox::Attestation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stdx::time::Virtual;
 
-use super::{Allocation, Cloud, Fault, Lookup, Stats, Visibility};
+use super::{Allocation, Batch, Case, Cloud, Fault, Lookup, Stats, Visibility};
 use crate::task::Task;
 
 const REGION: &str = "us-west-1";
@@ -36,7 +38,49 @@ pub(super) fn settings() -> ec2::Settings {
     .unwrap()
 }
 
-pub(super) struct Aws<'w> {
+pub(super) fn run(
+    cloud: Cloud,
+    case: &Case,
+    task: &Task,
+    bodies: &runtime::task::Bodies<'_>,
+    batch: &mut Batch,
+    interrupted: usize,
+) -> (runtime::Simulation, Stats) {
+    let mut aws = Aws::new(cloud, task);
+    let retry = case.asset && case.fault.is_none() && cloud.fault == Fault::Clean;
+    if retry {
+        let cancelled = Case {
+            fault: Some(runtime::SimulationFault::InterruptAsset),
+            ..case.clone()
+        };
+        let mut first = Aws::new(cloud, task);
+        let report = cancelled.simulate(task, bodies, &first);
+        crate::record::log(&report, cancelled.fault);
+        let state = first.state.get_mut();
+        assert!(
+            state.assets.is_empty() && state.instances.is_empty() && state.schedules.is_empty()
+        );
+        assert_eq!(state.commands, 0);
+        aws.state.get_mut().assets = std::mem::take(&mut state.assets);
+    }
+    let report = case.simulate(task, bodies, &aws);
+    if retry {
+        let mut next = Aws::new(cloud, task);
+        let cache = &mut aws.state.get_mut().assets;
+        assert_eq!(cache.len(), 1);
+        next.state.get_mut().assets = std::mem::take(cache);
+        let warm = case.simulate(task, bodies, &next);
+        let stats = next.check(0, &warm);
+        cloud.check(&warm, &stats, 0, case);
+        crate::record::asset(&warm, false);
+        assert_eq!(report.outcome, warm.outcome);
+        batch.ec2_asset_retries += 1;
+    }
+    let stats = aws.check(interrupted, &report);
+    (report, stats)
+}
+
+struct Aws<'w> {
     task: &'w Task,
     service: ec2::Instances,
     clock: Virtual,
@@ -48,6 +92,7 @@ pub(super) struct Aws<'w> {
 #[derive(Default)]
 struct State {
     instances: BTreeMap<String, Instance>,
+    assets: BTreeMap<AssetDigest, Cached>,
     schedules: BTreeMap<String, String>,
     scheduled: u64,
     commands: u64,
@@ -88,26 +133,44 @@ impl Delay {
                 assert_eq!(aws.case.fault, Fault::LostDelete);
                 assert!(aws.injected.get());
                 assert_eq!(instance.owner, "simulation");
-                assert!(!instance.terminated);
+                assert!(!instance.terminated());
                 *self = Self::Releasing(at);
             }
-            Self::Releasing(at) if instance.terminated => *self = Self::Released(at),
+            Self::Releasing(at) if instance.terminated() => *self = Self::Released(at),
             _ => {}
         }
     }
 }
 
+struct Cached {
+    image: Image,
+    payload: Vec<u8>,
+}
+
+enum Guest {
+    Starting(Box<ec2_boot::Start>),
+    Running(Vec<containerd::BindMount>),
+    Failed(String),
+    Deleted,
+}
+
 struct Instance {
+    guest: Guest,
     name: Name,
     role: Name,
     owner: String,
     token: String,
     address: IpAddr,
-    terminated: bool,
+}
+
+impl Instance {
+    fn terminated(&self) -> bool {
+        matches!(self.guest, Guest::Failed(_) | Guest::Deleted)
+    }
 }
 
 impl<'w> Aws<'w> {
-    pub(super) fn new(case: Cloud, task: &'w Task) -> Self {
+    fn new(case: Cloud, task: &'w Task) -> Self {
         let settings = settings();
         Self {
             task,
@@ -125,15 +188,15 @@ impl<'w> Aws<'w> {
         self.case.fault == fault && !self.injected.replace(true)
     }
 
-    pub(super) fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
+    fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
         let mut state = self.state.into_inner();
         if !state.instances.is_empty() {
             let other = state.instances.remove(FOREIGN).unwrap();
-            assert!(!other.terminated);
+            assert!(!other.terminated());
             assert_eq!(other.name, state.instances[FIRST].name);
         }
         let created = state.instances.len() as u64;
-        let deleted = state.instances.values().filter(|i| i.terminated).count() as u64;
+        let deleted = state.instances.values().filter(|i| i.terminated()).count() as u64;
         let injected = self.injected.get();
         assert_eq!(
             state.scheduled + interrupted as u64 + u64::from(self.case.lost_launch()),
@@ -173,7 +236,51 @@ impl<'w> Aws<'w> {
     }
 }
 
+impl Assets for Aws<'_> {
+    fn holds(&self, path: &AssetPath) -> Result<(), String> {
+        ec2_boot::asset::asset_path(path)
+    }
+
+    fn publish_asset<'a>(
+        &'a self,
+        digest: &AssetDigest,
+        files: &'a AssetFiles,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Publication<'a>, PublishError> {
+        use std::collections::btree_map::Entry;
+        let mut state = self.state.borrow_mut();
+        let entry = state.assets.entry(digest.clone());
+        let fetched = matches!(entry, Entry::Vacant(_));
+        let cached = match entry {
+            Entry::Occupied(hit) => hit.into_mut(),
+            Entry::Vacant(miss) => {
+                let mut payload = Vec::new();
+                ec2_boot::asset::pack(files, &mut payload, |file, out| {
+                    assert_eq!(file.url.as_str(), "https://assets.invalid/weights");
+                    out.extend_from_slice(b"hel");
+                    if interrupted() {
+                        return Err("asset transfer interrupted".into());
+                    }
+                    out.extend_from_slice(b"lo\n");
+                    Ok(())
+                })?;
+                let image = crate::registry::digest(&payload);
+                miss.insert(Cached { image, payload })
+            }
+        };
+        Ok(Publication::Ready(ec2::published_asset(
+            digest,
+            &cached.image,
+            fetched,
+        )))
+    }
+}
+
 impl Simulated for Aws<'_> {
+    fn assets(&self) -> Option<&dyn Assets> {
+        Some(self)
+    }
+
     fn backend(&self) -> Backend<'_> {
         Backend::Private {
             service: &self.service,
@@ -294,18 +401,18 @@ impl Aws<'_> {
                 state.lookup.check(self.case);
                 let instance = state.instances.get_mut(arg("--instance-ids")).unwrap();
                 assert_eq!(instance.owner, "simulation");
-                instance.terminated = true;
+                instance.guest = Guest::Deleted;
                 if self.inject(Fault::LostDelete) {
                     return Err(lost());
                 }
                 Ok(json!({}))
             }
             Call::GetConsoleOutput => {
-                assert_eq!(state.instances[arg("--instance-id")].owner, "simulation");
-                let message = if self.case.fault == Fault::Pull && arg("--instance-id") == FIRST {
-                    "image pull failed"
-                } else {
-                    "started"
+                let instance = &state.instances[arg("--instance-id")];
+                assert_eq!(instance.owner, "simulation");
+                let message = match &instance.guest {
+                    Guest::Failed(why) => why.as_str(),
+                    Guest::Starting(_) | Guest::Running(_) | Guest::Deleted => "started",
                 };
                 Ok(json!({"Output": format!("{} {message}", ec2_boot::CONSOLE_PREFIX)}))
             }
@@ -323,7 +430,7 @@ impl Aws<'_> {
                         },
                     });
                 };
-                assert!(state.instances[&id].terminated);
+                assert!(state.instances[&id].terminated());
                 Ok(json!({}))
             }
         }
@@ -353,7 +460,7 @@ impl State {
         let target: Value = serde_json::from_str(target).unwrap();
         let input: Value = serde_json::from_str(target["Input"].as_str().unwrap()).unwrap();
         let id = input["InstanceIds"][0].as_str().unwrap();
-        assert!(!self.instances[id].terminated);
+        assert!(!self.instances[id].terminated());
         assert!(!self.schedules.values().any(|target| target == id));
         assert!(self.schedules.insert(name.into(), id.into()).is_none());
         self.scheduled += 1;
@@ -389,6 +496,8 @@ impl State {
             *delay = Duration::from_secs(1);
         }
         assert_eq!(boot.role_image, reference(&role.image).as_str());
+        assert!(!input.contains("assets.invalid"));
+        assert_eq!(boot.assets.len(), role.assets.len());
         assert_eq!(boot.sandboxd_image, aws.sandboxd().as_str());
         assert_eq!(
             boot.gateway,
@@ -406,7 +515,7 @@ impl State {
             assert!(
                 self.instances
                     .iter()
-                    .all(|(id, instance)| id == FOREIGN || instance.terminated),
+                    .all(|(id, instance)| id == FOREIGN || instance.terminated()),
                 "the judge started before work cleanup"
             );
             assert!(self.schedules.is_empty());
@@ -417,33 +526,64 @@ impl State {
             name.to_owned().try_into().unwrap(),
             role.name.clone(),
             token,
+            boot,
         )
     }
 
-    fn allocate(&mut self, owner: &str, name: Name, role: Name, token: &str) -> String {
+    fn mounts(
+        assets: &BTreeMap<AssetDigest, Cached>,
+        boot: &ec2_boot::Start,
+        aws: &Aws<'_>,
+    ) -> Result<Vec<containerd::BindMount>, String> {
+        if aws.inject(Fault::Pull) {
+            return Err("image pull failed".into());
+        }
+        ec2_boot::asset::mounts(&boot.role_image, &boot.assets, |image, digest| {
+            let cached = &assets[&AssetDigest::from(digest.clone())];
+            assert_eq!(reference(&cached.image).as_str(), image);
+            let mut payload = cached.payload.clone();
+            if aws.inject(Fault::CorruptAsset) {
+                *payload.last_mut().unwrap() ^= 1;
+            }
+            ec2_boot::asset::unpack(payload.as_slice(), digest, |path| {
+                assert_eq!(path.as_str(), "weights");
+                Ok(std::io::sink())
+            })?;
+            Ok(AbsolutePath::from_static("/opt/pumpkin/verified"))
+        })
+    }
+
+    fn allocate(
+        &mut self,
+        owner: &str,
+        name: Name,
+        role: Name,
+        token: &str,
+        boot: ec2_boot::Start,
+    ) -> String {
         // Another run can use the same launch name in this account.
         if self.instances.is_empty() {
             self.instances.insert(
                 FOREIGN.into(),
                 Instance {
                     owner: "other-run".into(),
+                    guest: Guest::Running(Vec::new()),
                     name: name.clone(),
                     role: role.clone(),
                     token: "f".repeat(64),
                     address: IpAddr::from([10, 1, 1, 2]),
-                    terminated: false,
                 },
             );
         }
         let next = u32::try_from(self.instances.len()).unwrap();
         let id = format!("i-{next:08x}");
         let instance = Instance {
+            guest: Guest::Starting(Box::new(boot)),
             name,
             role,
             owner: owner.to_owned(),
             token: token.to_owned(),
             address: IpAddr::from((0x0a00_0000 + next).to_be_bytes()),
-            terminated: false,
         };
         self.instances.insert(id.clone(), instance);
         id
@@ -507,7 +647,7 @@ impl State {
                 self.delay.cleanup(instance, aws);
             }
             let ended =
-                instance.terminated || (stale && instance.name == Name::from_static("agent-0"));
+                instance.terminated() || (stale && instance.name == Name::from_static("agent-0"));
             found.push(json!({
                 "InstanceId": id,
                 "ClientToken": instance.token,
@@ -522,11 +662,17 @@ impl State {
 impl PrivatePeer for Aws<'_> {
     fn boot(&self, id: &SandboxId) -> Option<Duration> {
         let mut state = self.state.borrow_mut();
-        let instance = state.instances.get_mut(id.as_str()).unwrap();
-        if self.inject(Fault::Pull) {
-            instance.terminated = true;
+        let State {
+            instances, assets, ..
+        } = &mut *state;
+        let instance = instances.get_mut(id.as_str()).unwrap();
+        if let Guest::Starting(boot) = &instance.guest {
+            instance.guest = match State::mounts(assets, boot, self) {
+                Ok(mounts) => Guest::Running(mounts),
+                Err(why) => Guest::Failed(why),
+            };
         }
-        if instance.terminated {
+        if instance.terminated() {
             return None;
         }
         if self.case.visibility != Visibility::SlowList {
@@ -545,8 +691,17 @@ impl PrivatePeer for Aws<'_> {
     fn identity(&self, id: &SandboxId) -> Result<(Attestation, IpAddr), String> {
         let state = self.state.borrow();
         let instance = &state.instances[id.as_str()];
-        assert!(!instance.terminated);
+        assert!(!instance.terminated());
         assert!(state.schedules.values().any(|target| target == id.as_str()));
+        let role = super::role(self.task.placed.workflow(), instance.role.as_str());
+        let Guest::Running(mounts) = &instance.guest else {
+            unreachable!("the guest must have mounted its assets before admission")
+        };
+        assert_eq!(mounts.len(), role.assets.len());
+        for (mount, expected) in mounts.iter().zip(&role.assets) {
+            assert!(mount.read_only);
+            assert_eq!(mount.destination.as_str(), expected.path.as_str());
+        }
         let wrong = id.as_str() == FIRST && self.inject(Fault::RejectIdentity);
         let document = json!({
             "accountId": ACCOUNT, "region": REGION, "privateIp": instance.address,

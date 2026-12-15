@@ -15,7 +15,7 @@ pub(super) struct Store {
     manifests: BTreeMap<Image, Vec<u8>>,
 }
 
-fn digest(bytes: &[u8]) -> Image {
+pub(super) fn digest(bytes: &[u8]) -> Image {
     let hash = Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)));
     Image::try_from(hash.as_str().to_owned()).unwrap()
 }

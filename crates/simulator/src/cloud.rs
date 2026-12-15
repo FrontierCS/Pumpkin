@@ -25,6 +25,7 @@ enum Fault {
     Clean,
     Registry(registry::Fault),
     Pull,
+    CorruptAsset,
     Unsent,
     LostLaunch,
     LateLaunch,
@@ -195,6 +196,7 @@ impl Cloud {
         work: Workload,
         routed: bool,
         runners: usize,
+        assets: bool,
     ) -> Option<Self> {
         use Fault::{Clean, LateLaunch, LostDelete, LostLaunch, MissingTunnel, RejectIdentity};
         use Service::{Ec2, Modal};
@@ -214,7 +216,14 @@ impl Cloud {
                 };
                 (service, Fault::Registry(fault), Immediate)
             }
-            8..=11 if first && work.deadline > 10 => (Ec2, Fault::Pull, Immediate),
+            8..=11 if first && work.deadline > 10 => {
+                let fault = if assets {
+                    Fault::CorruptAsset
+                } else {
+                    Fault::Pull
+                };
+                (Ec2, fault, Immediate)
+            }
             12..=18
                 if matches!(service, Ec2) && simple && work.agents > 1 && work.deadline > 10 =>
             {
@@ -285,6 +294,10 @@ impl Cloud {
         matches!(self.fault, Fault::LostLaunch | Fault::LateLaunch)
     }
 
+    pub(super) fn simulates_assets(self) -> bool {
+        matches!(self.service, Service::Ec2)
+    }
+
     pub(super) fn companions(self) -> bool {
         matches!(self.service, Service::Modal)
     }
@@ -308,12 +321,7 @@ impl Cloud {
             _ => 0,
         };
         let (report, stats) = match self.service {
-            Service::Ec2 => {
-                let aws = ec2::Aws::new(self, task);
-                let report = case.simulate(task, bodies, &aws);
-                let stats = aws.check(interrupted, &report);
-                (report, stats)
-            }
+            Service::Ec2 => ec2::run(self, case, task, bodies, batch, interrupted),
             Service::Modal => {
                 let modal = modal::Modal::new(self, task);
                 let report = case.simulate(task, bodies, &modal);
@@ -478,7 +486,7 @@ impl Cloud {
         }
         let failure = match self.fault {
             Fault::Registry(_) => unreachable!("a rejected image stops setup before any launch"),
-            Fault::Pull => {
+            Fault::Pull | Fault::CorruptAsset => {
                 assert!(
                     report
                         .trace
@@ -486,11 +494,12 @@ impl Cloud {
                         .any(|(_, item)| *item == Observation::Inspect(0))
                 );
                 let log = &report.files[Path::new("log.jsonl")];
-                assert!(
-                    std::str::from_utf8(log)
-                        .unwrap()
-                        .contains("image pull failed")
-                );
+                let expected = if self.fault == Fault::Pull {
+                    "image pull failed"
+                } else {
+                    "does not match its pinned SHA-256"
+                };
+                assert!(std::str::from_utf8(log).unwrap().contains(expected));
                 Some("ended before it met the gateway")
             }
             Fault::Unsent => Some("sandboxd file has changed"),

@@ -804,9 +804,34 @@ fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
 }
 
 #[test]
+fn failed_ec2_pulls_and_changed_asset_bytes_both_prevent_admission() {
+    for (seed, fault, assets) in [("17001", "Pull", 0), ("1678", "CorruptAsset", 1)] {
+        let batch = replay(seed);
+        assert_eq!(batch["asset_runs"], assets);
+        assert_eq!(
+            batch["faults"],
+            json!({format!("Ec2({fault},Immediate)"): 1})
+        );
+        assert_eq!(batch["faulted_agents"], json!({"0": 1}));
+        assert_eq!(batch["judged"], 1);
+    }
+}
+
+#[test]
+fn cancelled_ec2_publication_retries_then_reuses_one_image_for_two_agents() {
+    let batch = replay("200");
+    assert_eq!(batch["ec2_asset_retries"], 1);
+    assert_eq!(batch["widths"], json!({"2": 1}));
+    assert_eq!(batch["judged"], 1);
+}
+
+#[test]
 fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
     for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
         let batch = replay(seed);
+        if provider == "Ec2" {
+            assert_eq!(batch["asset_runs"], 1);
+        }
         assert_eq!(batch["widths"], json!({"3": 1}));
         assert_eq!(
             batch["recovered"],

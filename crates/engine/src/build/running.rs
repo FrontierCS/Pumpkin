@@ -282,16 +282,6 @@ impl Building {
     }
 }
 
-pub(crate) fn in_scratch<T>(
-    dir: &Path,
-    task: &str,
-    run: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, String> {
-    let scratch = make_scratch(dir, task)?;
-    let done = run(scratch.path());
-    removed(scratch, task, done)
-}
-
 fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {
     fs::create_dir_all(dir).context(dir.display())?;
     sweep_dir(dir);

@@ -35,7 +35,7 @@ use crate::registry::{CredentialHelper, RegistryAddress, Tag};
 
 mod running;
 
-pub(crate) use running::{BuildOutput, ChildGroup, Scratch, in_scratch};
+pub(crate) use running::{BuildOutput, ChildGroup, Scratch};
 pub use running::{Building, cancel_all, finish, sweep_dir, try_finish};
 
 // Normalize modes to Git's 0755/0644 so checkout umask does not change image tags.

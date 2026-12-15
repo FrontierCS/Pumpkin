@@ -2,7 +2,7 @@ use provider::simulation::Backend;
 use provider::{AssetDigest, Assets, Publication, PublishError, PublishedAsset};
 use schema::ir::{AssetFiles, AssetPath};
 
-use super::{Memory, SimulationFault, World};
+use super::{SimulationFault, World};
 use crate::log::AssetPublished;
 use crate::sandbox::assets;
 use crate::{Signal, Stopped};
@@ -12,7 +12,7 @@ impl World<'_> {
         let storage = &*self.storage;
         let (held, logged) = assets::publish(
             self.placed,
-            |_| Some(storage),
+            |_| Some(&*self),
             |_, _| {
                 Err(Stopped::Failed(
                     "simulated storage never launches sandboxes".into(),
@@ -39,19 +39,27 @@ impl World<'_> {
     }
 }
 
-impl Assets for Memory {
-    fn holds(&self, _: &AssetPath) -> Result<(), String> {
-        Ok(())
+impl Assets for World<'_> {
+    fn holds(&self, path: &AssetPath) -> Result<(), String> {
+        self.provider
+            .assets()
+            .map_or(Ok(()), |assets| assets.holds(path))
     }
 
     fn publish_asset<'a>(
         &'a self,
         digest: &AssetDigest,
-        _: &'a AssetFiles,
+        files: &'a AssetFiles,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Publication<'a>, PublishError> {
         assert!(!interrupted());
-        self.interrupt(SimulationFault::InterruptAsset);
+        if let Some(provider) = self.provider.assets() {
+            return provider.publish_asset(digest, files, &|| {
+                self.storage.interrupt(SimulationFault::InterruptAsset);
+                interrupted()
+            });
+        }
+        self.storage.interrupt(SimulationFault::InterruptAsset);
         if interrupted() {
             // A transport can fail before the publisher translates a signal.
             return Err(PublishError::Failed("asset transfer interrupted".into()));

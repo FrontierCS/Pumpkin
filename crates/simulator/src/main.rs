@@ -100,6 +100,7 @@ struct Batch {
     copies: copy::Stats,
     outputs: output::Stats,
     asset_runs: u64,
+    ec2_asset_retries: u64,
     shared_jobs: u64,
     busy_retries: u64,
     runner_leases: u64,
@@ -232,7 +233,7 @@ struct Judge {
     job: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Case {
     driver_seed: u64,
     workload: Workload,
@@ -334,6 +335,7 @@ impl Case {
         } else {
             0
         };
+        let assets = b[10] < 128;
         let cloud = match (scenario, fault) {
             (_, Some(Fault::InterruptStalled(_))) => Some(cloud::Cloud::staggered()),
             (Scenario::Clean, Some(fault))
@@ -349,7 +351,7 @@ impl Case {
                 cloud::Cloud::recovery(b[31])
             }
             (Scenario::Clean, None) => {
-                cloud::Cloud::draw(b[31], b[15], workload, model.is_some(), runners)
+                cloud::Cloud::draw(b[31], b[15], workload, model.is_some(), runners, assets)
             }
             _ => None,
         };
@@ -360,7 +362,7 @@ impl Case {
             fault: fault.or_else(|| model.and_then(model::Model::fault)),
             model,
             runners,
-            asset: false,
+            asset: assets && cloud.is_some_and(cloud::Cloud::simulates_assets),
             answers,
         };
         if case.simple() && workload.agents == 1 && !case.shared() && b[10] < 64 {
@@ -464,7 +466,7 @@ impl Case {
         *batch.widths.entry(self.workload.agents).or_default() += 1;
         self.check_faults(&task, injected, &report, batch);
         if self.asset && report.outcome.is_ok() {
-            record::asset(&report);
+            record::asset(&report, true);
         }
         batch.asset_runs += u64::from(self.asset);
         let replies = self.replies(&report.replies);
@@ -920,7 +922,7 @@ impl Batch {
         assert!(report.events.is_sorted_by_key(|e| e.0));
         self.events += report.events.len() as u64;
         let mut elapsed = Duration::ZERO;
-        let mut written = 0;
+        let mut written = Vec::new();
         let mut pending = None;
         let mut durable = 0;
         let mut published = false;
@@ -941,18 +943,19 @@ impl Batch {
                 }
                 Observation::Appended | Observation::SyncFailed { .. } => {
                     let (sync, line) = pending.take().unwrap();
-                    assert_eq!(log[written..written + line.len()], **line);
-                    written += line.len();
+                    written.extend_from_slice(line);
                     if let Observation::SyncFailed { durable: before } = observation {
                         assert!(sync && fault == Some(Fault::Sync));
                         assert_eq!(*before, durable);
                     } else if sync {
-                        durable = written;
+                        durable = written.len();
                     }
                 }
-                Observation::Synced => durable = written,
+                Observation::Synced => durable = written.len(),
+                // Recovery discards completed but unsynced writes such as an asset receipt.
+                Observation::Recovered { .. } => written.truncate(durable),
                 Observation::Published => {
-                    assert!(!published && pending.is_none() && durable == written);
+                    assert!(!published && pending.is_none() && durable == written.len());
                     record::publication(report, &log[..durable], judge.job);
                     published = true;
                 }
@@ -981,7 +984,7 @@ impl Batch {
             assert!(report.outcome.is_err());
             assert_ne!(fault, Some(Fault::Sync));
         }
-        assert_eq!(log.len(), written);
+        assert_eq!(log, written);
         self.finish_trace(report);
     }
 }

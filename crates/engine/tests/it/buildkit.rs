@@ -1130,3 +1130,64 @@ fn buildkit_parent_tag_drift_recomputes_child_digest_before_locking() {
     shutdown(&addr);
     server.join().unwrap();
 }
+
+#[test]
+fn payload_publication_uses_the_staging_volume_and_reuses_the_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    let expected = sha256_image(b"manifest");
+    let body = format!(r#"printf '{{"containerimage.digest":"{expected}"}}\n' > "$METADATA""#);
+    let _guard = install_fake_buildctl(dir.path(), &body);
+    let buildkit = connect_fake_buildkit(dir.path()).with_staging_dir(stage.clone());
+    let (addr, routes, _, server) = spawn_dynamic_registry();
+    let targets = loopback_targets(&addr);
+    let tag = Tag::try_from("payload-v1".to_owned()).unwrap();
+    let clean = || {
+        assert_eq!(
+            fs::read_dir(dir.path().join("buildkit")).unwrap().count(),
+            0
+        );
+        assert_eq!(fs::read_dir(&stage).unwrap().count(), 0);
+    };
+    let write = |file: &mut File| {
+        file.write_all(b"partial").unwrap();
+        let scratch = fs::read_dir(&stage)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::read(scratch.join(tag.as_str()).join("payload")).unwrap(),
+            b"partial"
+        );
+    };
+    let failed = buildkit.publish_payload(&tag, targets.primary(), &|| false, |file| {
+        write(file);
+        Err("download failed".to_owned())
+    });
+    assert!(failed.unwrap_err().to_string().contains("download failed"));
+    clean();
+    let stopped = std::cell::Cell::new(false);
+    let cancelled = buildkit.publish_payload(&tag, targets.primary(), &|| stopped.get(), |file| {
+        write(file);
+        stopped.set(true);
+        Ok(())
+    });
+    assert!(matches!(cancelled, Err(stdx::WaitError::Interrupted)));
+    clean();
+    let published = buildkit.publish_payload(&tag, targets.primary(), &|| false, |file| {
+        write(file);
+        Ok(())
+    });
+    assert_eq!(published.unwrap(), expected);
+    clean();
+    publish_mock_tag(&routes, tag.as_str(), &expected, b"manifest".to_vec());
+    let cached = buildkit.publish_payload(&tag, targets.primary(), &|| false, |_| {
+        Err("a cache hit should skip the download".into())
+    });
+    assert_eq!(cached.unwrap(), expected);
+    clean();
+    shutdown(&addr);
+    server.join().unwrap();
+}

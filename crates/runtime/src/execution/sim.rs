@@ -337,12 +337,17 @@ impl<'w> World<'w> {
         // Production writes and syncs run_started before handing off to the owner.
         let epoch = UnixTime::after_epoch(self.origin);
         log.start(self.placed.workflow(), epoch, self.hard_end, actions)?;
-        let line = self.storage.bytes.borrow().clone();
-        self.storage.observe(Observation::Append {
-            line,
-            durable: self.storage.durable.get() != 0,
-        });
-        self.storage.observe(Observation::Appended);
+        let bytes = self.storage.bytes.borrow();
+        let (synced, pending) = bytes.split_at(self.storage.durable.get());
+        for (line, durable) in [(synced, true), (pending, false)] {
+            if !line.is_empty() {
+                self.storage.observe(Observation::Append {
+                    line: line.to_vec(),
+                    durable,
+                });
+                self.storage.observe(Observation::Appended);
+            }
+        }
         Ok(Record {
             storage: Rc::clone(&self.storage),
             log,

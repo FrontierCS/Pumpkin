@@ -38,11 +38,19 @@ pub struct AssetFile {
     pub sha256: Sha256Digest,
 }
 
-// The same number as `runtime`'s `ENTRIES`, the most files and directories that the host
-// collects from a sandbox in one tree.
-const MAX_ASSET_FILES: usize = 100_000;
-
 impl AssetFiles {
+    // Same limit as runtime's ENTRIES for collecting one tree.
+    pub const MAX_FILES: usize = 100_000;
+
+    /// Each file with the corresponding line of the manifest hashed for the asset digest.
+    pub fn manifest(&self) -> impl Iterator<Item = (&AssetFile, String)> {
+        let mut files: Vec<_> = self.0.iter().collect();
+        files.sort_unstable_by_key(|file| file.path.as_str());
+        files
+            .into_iter()
+            .map(|file| (file, format!("{}  {}\n", file.sha256.hex(), file.path)))
+    }
+
     /// Each file, in the IR's order.
     pub fn as_slice(&self) -> &[AssetFile] {
         &self.0
@@ -56,10 +64,11 @@ impl TryFrom<Vec<AssetFile>> for AssetFiles {
         if files.is_empty() {
             return Err("the asset holds no file: give one at least".to_owned());
         }
-        if files.len() > MAX_ASSET_FILES {
+        if files.len() > Self::MAX_FILES {
             return Err(format!(
-                "the asset holds {} files: give at most {MAX_ASSET_FILES}",
-                files.len()
+                "the asset holds {} files: give at most {}",
+                files.len(),
+                Self::MAX_FILES
             ));
         }
         let mut paths = BTreeSet::new();

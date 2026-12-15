@@ -16,6 +16,10 @@ pub use values::{
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod assets;
+#[cfg(all(target_os = "linux", feature = "live"))]
+mod download;
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub use download::Download;
 pub mod command;
 pub mod operation;
 pub mod simulation;
@@ -30,6 +34,10 @@ pub use stdx::WaitError as PublishError;
 pub trait Simulated {
     fn backend(&self) -> simulation::Backend<'_>;
     fn clock(&self) -> stdx::time::Virtual;
+
+    fn assets(&self) -> Option<&dyn Assets> {
+        None
+    }
 
     fn reserve(&self, _run: &RunTag, _phases: &[Vec<Role>]) -> Result<Reservation, String> {
         Ok(Reservation::new(()))

@@ -7,7 +7,7 @@ The driver runs on the operator's machine or a controller. BuildKit exports loca
 | Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | Protection if the driver dies      |
 | ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | ---------------------------------- |
 | Containerd | a local containerd container    | loopback only              | no   | yes    | no         | session closure                    |
-| EC2        | a container on its own instance | the gateway only           | no   | no     | no         | shutdown and scheduled termination |
+| EC2        | a container on its own instance | the gateway only           | no   | yes    | no         | shutdown and scheduled termination |
 | Modal      | a Modal sandbox                 | peers, DNS from companions | yes  | yes    | yes        | sandbox timeout                    |
 
 ## Placing a run
@@ -34,6 +34,8 @@ Each container dials a Unix socket that the driver exposes to that sandbox alone
 ## The EC2 provider
 
 Each sandbox runs in a container on its own EC2 instance, launched from its class's template in the [AWS deployment](../deploy/aws/README.md). Images go to the configured registry, and each instance pulls into its local containerd using that registry's `docker-credential-<name>` helper. In `deploy/aws`, that is private ECR with `ecr-login` and the sandbox IAM role, so no login is stored.
+
+For a new asset, the driver downloads the files over HTTPS, checks each size and SHA-256, and publishes an image in the roles repository. Other runs can reuse it by the asset digest. Anyone with pull access to that repository can read these assets, including the deployment's authorized Modal workspaces. The instance pulls the image by manifest digest and verifies the files and paths before mounting them read-only. Allow space on the instance for both the image and its unpacked files. EC2 reserves `/tmp` itself and the mounts at `/etc/hosts` and `/etc/resolv.conf`.
 
 The firewall lets the container reach only the gateway. The gateway checks the AWS-signed identity document against the instance, account, region and peer address. Pumpkin carries a signing certificate for each supported region.
 

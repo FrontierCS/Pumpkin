@@ -100,6 +100,7 @@ fn start() -> Start {
     Start {
         hard_end_unix_seconds: LATER,
         pulls_by_unix_seconds: LATER - 3600,
+        assets: Vec::new(),
         role_image: "123456789012.dkr.ecr.us-west-1.amazonaws.com/pumpkin/roles@sha256:aa"
             .to_owned(),
         sandboxd_image: "123456789012.dkr.ecr.us-west-1.amazonaws.com/pumpkin/sandboxd@sha256:bb"
@@ -139,6 +140,7 @@ fn ec2_boot_user_data() {
     let start = Start {
         hard_end_unix_seconds: 2,
         pulls_by_unix_seconds: 1,
+        assets: Vec::new(),
         role_image: "roles@sha256:aa".to_owned(),
         sandboxd_image: "sandboxd@sha256:bb".to_owned(),
         user: User {
@@ -205,4 +207,94 @@ fn ec2_boot_console() {
         "pumpkin-ec2: containerd v2.0.5\n[  OK  ] Started containerd.service.\n": pumpkin-ec2: containerd v2.0.5
         "ip-172-31-0-9 login: pumpkin-ec2: the boot's unit ended: success exited 0": pumpkin-ec2: the boot's unit ended: success exited 0"#]]
     .assert_eq(&outcomes.join("\n"));
+}
+
+#[test]
+fn verifies_every_file_and_its_name_before_mounting() {
+    use ec2_boot::asset::{pack, unpack};
+    use schema::ir::{AssetFiles, Sha256Digest};
+    use sha2::{Digest as _, Sha256};
+
+    let names = [
+        ".dockerignore",
+        ".wh.data",
+        "  words/nested file",
+        "Dockerfile",
+        "subdir/a\rb",
+    ];
+    let files: AssetFiles = serde_json::from_value(names.iter().map(|name| {
+        serde_json::json!({
+            "path": name,
+            "url": "https://example.org/private",
+            "size": 6,
+            "sha256": "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+        })
+    }).collect()).unwrap();
+    let mut manifest = Sha256::new();
+    for (_, line) in files.manifest() {
+        manifest.update(line);
+    }
+    let digest = Sha256Digest::from(<[u8; 32]>::from(manifest.finalize()));
+    let mut payload = Vec::new();
+    pack(&files, &mut payload, |_, out| {
+        out.extend_from_slice(b"hello\n");
+        Ok(())
+    })
+    .unwrap();
+    assert!(!payload.windows(7).any(|bytes| bytes == b"private"));
+    let dir = TestDir::new();
+    unpack(payload.as_slice(), &digest, |path| {
+        let to = dir.path().join(path.as_str());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        Ok(fs::File::create_new(to).unwrap())
+    })
+    .unwrap();
+    for name in names {
+        assert_eq!(fs::read(dir.path().join(name)).unwrap(), b"hello\n");
+    }
+
+    let verify = |bytes: &[u8]| unpack(bytes, &digest, |_| Ok(std::io::sink()));
+    assert!(verify(&payload[..payload.len() - 1]).is_err());
+    *payload.last_mut().unwrap() ^= 1;
+    assert!(verify(&payload).unwrap_err().contains("pinned SHA-256"));
+    *payload.last_mut().unwrap() ^= 1;
+    payload[66] = b'x';
+    assert!(verify(&payload).unwrap_err().contains("manifest"));
+    payload[66..69].copy_from_slice(b"../");
+    let mut created = false;
+    assert!(
+        unpack(payload.as_slice(), &digest, |_| {
+            created = true;
+            Ok(std::io::sink())
+        })
+        .is_err()
+    );
+    assert!(!created);
+}
+
+#[test]
+fn repeated_mounts_pull_once_and_share_only_the_verified_directory() {
+    let mounts: Vec<_> = ["/opt/model", "/tmp/another model"]
+        .map(|dest| ec2_boot::asset::Mount {
+            path: dest.to_owned().try_into().unwrap(),
+            digest: schema::ir::Sha256Digest::from([3; 32]),
+            image: format!("sha256:{}", "ab".repeat(32)).try_into().unwrap(),
+        })
+        .into();
+    let mut pulls = Vec::new();
+    let prepared = ec2_boot::asset::mounts("registry/roles@sha256:aa", &mounts, |image, _| {
+        pulls.push(image.to_owned());
+        Ok(schema::ir::AbsolutePath::from_static("/verified"))
+    })
+    .unwrap();
+    assert_eq!(
+        pulls,
+        [format!("registry/roles@sha256:{}", "ab".repeat(32))]
+    );
+    assert_eq!(prepared.len(), 2);
+    for (mount, request) in prepared.iter().zip(&mounts) {
+        assert_eq!(mount.destination.as_str(), request.path.as_str());
+        assert_eq!(mount.source.as_str(), "/verified");
+        assert!(mount.read_only);
+    }
 }

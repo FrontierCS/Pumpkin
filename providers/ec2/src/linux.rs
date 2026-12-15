@@ -158,8 +158,43 @@ impl Provider for Ec2<'_> {
         Ok(SandboxdRef::from(reference))
     }
 
+    fn assets(&self) -> Option<&dyn provider::Assets> {
+        Some(self)
+    }
+
     fn meeting(&self) -> Meeting<'_> {
         Meeting::Private(&self.instances)
+    }
+}
+
+impl provider::Assets for Ec2<'_> {
+    fn holds(&self, path: &schema::ir::AssetPath) -> Result<(), String> {
+        ec2_boot::asset::asset_path(path)
+    }
+
+    fn publish_asset<'a>(
+        &'a self,
+        digest: &provider::AssetDigest,
+        files: &'a schema::ir::AssetFiles,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<provider::Publication<'a>, PublishError> {
+        let tag = engine::Tag::try_from(format!("asset-v1-{}", digest.hex()))?;
+        let target = RegistryTarget {
+            registry: self.registry.clone(),
+            repository: self.images.roles.clone(),
+        };
+        let mut fetched = false;
+        let image = self
+            .buildkit
+            .publish_payload(&tag, &target, interrupted, |out| {
+                fetched = true;
+                let tls = tls::Client::web_pki();
+                let download = provider::Download::new(&tls, interrupted);
+                ec2_boot::asset::pack(files, out, |file, out| download.fetch(file, out))
+            })?;
+        Ok(provider::Publication::Ready(crate::published_asset(
+            digest, &image, fetched,
+        )))
     }
 }
 

@@ -11,13 +11,13 @@ use std::time::Duration;
 use containerd::simulation::Daemon;
 use containerd::{
     BindMount, Confinement, ContainerSpec, ContainerSummary, Creation, DEFAULT_PIDS_LIMIT,
-    NetworkMode, READ_ONLY_TMP, RunConfig,
+    NetworkMode, RunConfig,
 };
 use provider::{
     Console, Create, Created, HeldAsset, ImageRef, Reservation, Role, RunTag, SandboxId, Sweep,
     Undeleted,
 };
-use schema::ir::{AbsolutePath, Argv, AssetPath, Name};
+use schema::ir::{AbsolutePath, Argv, Name};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
 use schema::workflow::Class;
 use serde::Deserialize as _;
@@ -46,20 +46,11 @@ pub const HOST: placement::Host = placement::Host {
         ),
         resources: None,
         companions: None,
-        asset_path: Some(asset_held),
+        asset_path: Some(containerd::asset_path),
     },
     companions: false,
     assets: true,
 };
-
-fn asset_held(path: &AssetPath) -> Result<(), String> {
-    if path.as_str() == READ_ONLY_TMP {
-        return Err(format!(
-            "each sandbox has an empty read-only tmpfs at `{READ_ONLY_TMP}`"
-        ));
-    }
-    Ok(())
-}
 
 const GATEWAY_DIR: &str = "/.pumpkin/gateway";
 

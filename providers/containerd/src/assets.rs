@@ -1,26 +1,13 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use containerd::READ_ONLY_TMP;
-use http_client::http::uri::Scheme;
-use http_client::http::{Request, StatusCode, Uri, header};
-use http_client::live::{Body, send};
-use http_client::redirect;
 use provider::{AssetDigest, AssetRef, Assets, Publication, PublishError, PublishedAsset};
-use schema::ir::{AssetFile, AssetFiles, AssetPath, Sha256Digest};
-use sha2::{Digest as _, Sha256};
-use stdx::{Context as _, Deadline};
-
-const STALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-// Bounds a trickling server while admitting ~70 GiB at 10 MiB/s.
-const FETCH_TIMEOUT: Duration = Duration::from_hours(2);
-
-const MAX_REDIRECTS: u32 = 40;
+use schema::ir::{AssetFiles, AssetPath};
+use stdx::Context as _;
 
 /// Content-addressed local cache of verified, read-only asset directories shared across processes.
 #[derive(Debug)]
@@ -45,94 +32,11 @@ impl AssetCache {
             tls: tls::Client::trusting_der([root])?,
         })
     }
-
-    fn get(&self, url: &str, by: Deadline) -> io::Result<Body> {
-        let mut uri: Uri = url.parse().map_err(io::Error::other)?;
-        for _ in 0..=MAX_REDIRECTS {
-            if uri.scheme() != Some(&Scheme::HTTPS) {
-                return Err(io::Error::other("asset downloads require HTTPS"));
-            }
-            let left = by.remaining().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("the fetch took over {FETCH_TIMEOUT:?}"),
-                )
-            })?;
-            let request = Request::get(uri.clone())
-                .body(Vec::new())
-                .map_err(io::Error::other)?;
-            let response = send(request, &self.tls, left, STALL_TIMEOUT)?;
-            match response.status() {
-                status if status.is_success() => return Ok(response.into_body()),
-                StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT => {
-                    let location = response
-                        .headers()
-                        .get(header::LOCATION)
-                        .and_then(|header| header.to_str().ok())
-                        .ok_or_else(|| io::Error::other("asset redirect lacks a valid Location"))?;
-                    uri = redirect(&uri, location)?;
-                }
-                status => return Err(io::Error::other(format!("HTTP {status}"))),
-            }
-        }
-        Err(io::Error::other(format!(
-            "exceeded {MAX_REDIRECTS} asset redirects"
-        )))
-    }
-
-    fn fetch(&self, staging: &Path, file: &AssetFile, by: Deadline) -> Result<(), String> {
-        let AssetFile {
-            path,
-            url,
-            size,
-            sha256,
-        } = file;
-        let to = staging.join(path.as_str());
-        let dir = to.parent().unwrap_or(staging);
-        fs::create_dir_all(dir).context(dir.display())?;
-        let failed =
-            |error: &dyn std::fmt::Display| format!("fetching `{path}` from {url} failed: {error}");
-        let body = self.get(url.as_str(), by).map_err(|error| failed(&error))?;
-        let mut written = File::create_new(&to).context(to.display())?;
-        let mut hashed = Hashed {
-            to: &mut written,
-            sha256: Sha256::new(),
-        };
-        // Read one extra byte to detect oversized responses.
-        let fetched = body
-            .copy_to(&mut hashed, size.saturating_add(1))
-            .map_err(|error| failed(&error))?;
-        if fetched != *size {
-            let held = if fetched > *size {
-                format!("holds more than its {size} bytes")
-            } else {
-                format!("ends after {fetched} of its {size} bytes")
-            };
-            return Err(format!(
-                "`{path}` from {url} {held}: give the size of the file that the URL serves"
-            ));
-        }
-        let found = Sha256Digest::from(<[u8; 32]>::from(hashed.sha256.finalize()));
-        if found != *sha256 {
-            return Err(format!(
-                "`{path}` from {url} has the SHA-256 {found}, not the pinned {sha256}: give the \
-                 SHA-256 of the file that the URL serves"
-            ));
-        }
-        written.sync_all().context(to.display())?;
-        // Defense-in-depth alongside the read-only bind mount.
-        let read_only = fs::set_permissions(&to, Permissions::from_mode(0o444));
-        read_only.context(to.display())
-    }
 }
 
 impl Assets for AssetCache {
     fn holds(&self, path: &AssetPath) -> Result<(), String> {
-        super::asset_held(path).map_err(|reason| {
+        containerd::asset_path(path).map_err(|reason| {
             format!("{reason}: hold the asset at another path, such as one below `{READ_ONLY_TMP}`")
         })
     }
@@ -175,10 +79,16 @@ impl Assets for AssetCache {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             removed => removed.context(format_args!("removing {}", staging.dir.display()))?,
         }
-        let by = Deadline::after(FETCH_TIMEOUT);
+        let download = provider::Download::new(&self.tls, interrupted);
         let mut dirs = BTreeSet::new();
         for file in files.as_slice() {
-            self.fetch(&staging.dir, file, by)?;
+            let to = staging.dir.join(file.path.as_str());
+            let dir = to.parent().unwrap_or(&staging.dir);
+            fs::create_dir_all(dir).context(dir.display())?;
+            let mut written = File::create_new(&to).context(to.display())?;
+            download.fetch(file, &mut written)?;
+            written.sync_all().context(to.display())?;
+            fs::set_permissions(&to, Permissions::from_mode(0o444)).context(to.display())?;
             let below = Path::new(file.path.as_str()).ancestors().skip(1);
             dirs.extend(below.map(|dir| staging.dir.join(dir)));
         }
@@ -231,21 +141,4 @@ fn remove(root: &Path) -> io::Result<()> {
 fn sync(dir: &Path) -> Result<(), String> {
     let synced = File::open(dir).and_then(|dir| dir.sync_all());
     synced.context(format_args!("syncing {}", dir.display()))
-}
-
-struct Hashed<'f> {
-    to: &'f mut File,
-    sha256: Sha256,
-}
-
-impl Write for Hashed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = self.to.write(bytes)?;
-        self.sha256.update(&bytes[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.to.flush()
-    }
 }

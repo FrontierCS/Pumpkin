@@ -5,6 +5,8 @@
 
 use std::net::SocketAddrV4;
 
+pub mod asset;
+
 use schema::ir::User;
 use schema::workflow::Resources;
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,8 @@ pub struct Start {
     /// Create-deadline Unix timestamp (seconds); bounds image pulls and boot commands before start.
     pub pulls_by_unix_seconds: u64,
     pub role_image: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<asset::Mount>,
     pub sandboxd_image: String,
     pub user: User,
     pub resources: Resources,
@@ -69,13 +73,13 @@ pub fn user_data(cloud_config: &str, start: &Start) -> Result<String, String> {
         )
     };
     let delimiter = format!("--{BOUNDARY}");
-    for (part, text) in [("cloud-config", cloud_config), ("start", &start)] {
-        if text.contains(&delimiter) {
-            return Err(format!(
-                "the user data's {part} holds `{delimiter}`, the parts' boundary: expected none"
-            ));
-        }
+    if cloud_config.contains(&delimiter) {
+        return Err(format!(
+            "the user data's cloud-config holds `{delimiter}`, the parts' boundary: expected none"
+        ));
     }
+    // A workflow's mount path can contain the delimiter. Escape it inside the JSON string.
+    let start = start.replace(&delimiter, &format!(r"\u002d-{BOUNDARY}"));
     Ok(format!(
         "{}{cloud_config}\n{}{start}\n--{BOUNDARY}--\n",
         header(),

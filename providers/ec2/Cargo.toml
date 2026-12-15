@@ -11,7 +11,7 @@ doctest = false
 
 [features]
 default = ["live"]
-live = ["aws/live", "provider/live", "stdx/live", "dep:engine", "dep:ring"]
+live = ["aws/live", "provider/live", "stdx/live", "dep:engine", "dep:ring", "dep:tls"]
 simulation = []
 
 [dependencies]
@@ -28,6 +28,7 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tls = { path = "../../crates/tls", optional = true }
 engine = { path = "../../crates/engine", optional = true }
 ring = { workspace = true, optional = true }
 
