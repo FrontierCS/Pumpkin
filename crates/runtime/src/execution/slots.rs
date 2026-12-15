@@ -648,6 +648,8 @@ impl<D: Destination> Owner<'_, D> {
             && slot.owner.is_none()
             && !self.verdict.published()
         {
+            // EOF remains readable until the socket is deregistered.
+            io.hold_judge(id).context("pausing the judge connection")?;
             slot.stage = Stage::AwaitingPublication;
             return Ok(());
         }

@@ -189,7 +189,6 @@ impl<H: Host + Sync> Run<'_, H> {
             Sandboxes::new(published, &self.id, &self.placed, &self.dir, host, dialer);
         let log = Log::create(host, clock.clone(), &self.dir, published_assets)?;
         let mut runtime = Runtime {
-            host,
             placed: &self.placed,
             routes: &self.routes,
             budgets: self.budgets.unspent(),
@@ -220,7 +219,6 @@ impl<H: Host + Sync> Run<'_, H> {
 }
 
 pub(crate) struct Runtime<'r, H: Host> {
-    pub(crate) host: &'r H,
     pub(crate) placed: &'r Placed,
     pub(crate) routes: &'r ByRole<Vec<Serving>>,
     pub(crate) budgets: BTreeMap<RoleId, Budget<'r>>,

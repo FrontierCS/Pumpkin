@@ -186,12 +186,12 @@ impl Batch {
                 self.frame("upstream-read", *id, &(*size as u64).to_le_bytes());
             }
             Observation::UpstreamClose(id) => self.frame("upstream-close", *id, &[]),
-            Observation::Append { line, durable } => {
-                self.frame("append", u64::from(*durable), line);
-            }
+            Observation::Append { line, durable } => self.frame("append", (*durable).into(), line),
             Observation::Appended => self.frame("appended", 0, &[]),
             Observation::SyncFailed { durable } => self.record("sync-failed", durable),
             Observation::Synced => self.frame("synced", 0, &[]),
+            Observation::Publishing => self.frame("publishing", 0, &[]),
+            Observation::VerdictLinked => self.frame("linked", 0, &[]),
             Observation::Published => self.frame("published", 0, &[]),
             Observation::Close(id) => self.frame("close", *id, &[]),
             Observation::Delete(id) => self.frame("delete", *id, &[]),

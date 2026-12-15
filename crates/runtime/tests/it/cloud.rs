@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use std::{fs, io};
 
@@ -120,16 +120,71 @@ struct Disk {
     sync_failed: AtomicBool,
     judge_recorded: AtomicBool,
     sync_probe: AtomicBool,
+    verdict_syncs: AtomicUsize,
+    waiting: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+}
+
+#[derive(Clone)]
+struct Clock {
+    system: <System as Host>::Clock,
+    owner: std::thread::ThreadId,
+    waiting: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+}
+
+impl stdx::time::Clock for Clock {
+    fn now(&self) -> Duration {
+        if std::thread::current().id() == self.owner
+            && let Some(resume) = self.waiting.lock().unwrap().take()
+        {
+            resume.send(()).unwrap();
+        }
+        self.system.now()
+    }
+
+    fn realtime(&self) -> std::time::SystemTime {
+        self.system.realtime()
+    }
+
+    fn look(&self) -> Option<Duration> {
+        Some(Duration::from_millis(15))
+    }
+}
+
+impl Disk {
+    fn hold_verdict_sync(&self, file: &fs::File) -> io::Result<()> {
+        let path = match self.verdict_syncs.load(Ordering::Relaxed) {
+            0 => self.record.join(".verdict.partial"),
+            1 => self.record.clone(),
+            _ => return Ok(()),
+        };
+        if let Ok(meta) = fs::metadata(path)
+            && meta.ino() == file.metadata()?.ino()
+        {
+            // The owner must keep polling the clock on both sides of the link.
+            let (resume, tick) = mpsc::channel();
+            *self.waiting.lock().unwrap() = Some(resume);
+            tick.recv_timeout(Duration::from_secs(2)).unwrap();
+            self.verdict_syncs.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
 }
 
 impl Host for Disk {
-    type Clock = <System as Host>::Clock;
+    type Clock = Clock;
 
     fn start(&self) -> Self::Clock {
-        System.start()
+        Clock {
+            system: System.start(),
+            owner: std::thread::current().id(),
+            waiting: Arc::clone(&self.waiting),
+        }
     }
 
     fn sync(&self, file: &fs::File, durable: Durable) -> io::Result<()> {
+        if self.scenario == Scenario::FailFinal {
+            self.hold_verdict_sync(file)?;
+        }
         let path = self.record.join(ownership::FILE);
         if let Ok(meta) = fs::metadata(&path)
             && file.metadata()?.ino() == meta.ino()
@@ -639,6 +694,7 @@ impl Operations for Cloud {
                 ));
             }
             if self.scenario == Scenario::FailFinal && id.as_str() == "id-job-0" {
+                assert_eq!(self.disk.verdict_syncs.load(Ordering::Relaxed), 2);
                 let outcome = self.outcome();
                 assert_eq!(outcome["state"], "finished");
                 assert_eq!(outcome["cleanup"], "pending");
@@ -748,6 +804,8 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
             sync_failed: AtomicBool::default(),
             judge_recorded: AtomicBool::default(),
             sync_probe: AtomicBool::default(),
+            verdict_syncs: AtomicUsize::default(),
+            waiting: Arc::default(),
         },
         record,
         ready: Ready {

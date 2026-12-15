@@ -632,7 +632,7 @@ fn duplicate_run_tags_are_rejected_before_launch() {
 
 #[test]
 fn invalid_submissions_do_not_abandon_an_admitted_run() {
-    use runtime::SimulationFault::DelayAdmission;
+    use runtime::SimulationFault::{DelayAdmission, DelayVerdictFile};
 
     #[derive(Clone, Copy, Debug)]
     enum Invalid {
@@ -640,6 +640,7 @@ fn invalid_submissions_do_not_abandon_an_admitted_run() {
         OverCapacity,
         MissingOutputs,
         LateStart,
+        RecordDelay,
         PastPoll,
         RepeatedPoll,
     }
@@ -650,6 +651,7 @@ fn invalid_submissions_do_not_abandon_an_admitted_run() {
             Invalid::OverCapacity,
             Invalid::MissingOutputs,
             Invalid::LateStart,
+            Invalid::RecordDelay,
             Invalid::PastPoll,
             Invalid::RepeatedPoll,
         ] {
@@ -670,13 +672,8 @@ fn invalid_submissions_do_not_abandon_an_admitted_run() {
                     return Some(Duration::from_millis(12));
                 }
                 assert_eq!(polls, 2);
-                assert!(
-                    model
-                        .daemon
-                        .inventory()
-                        .tasks
-                        .contains_key("running.agent-0")
-                );
+                let running = model.daemon.inventory();
+                assert!(running.tasks.contains_key("running.agent-0"));
                 batch.push(request(placed, bodies, "pending", now));
                 match invalid {
                     Invalid::Duplicate => batch.push(request(placed, bodies, "running", now)),
@@ -688,6 +685,11 @@ fn invalid_submissions_do_not_abandon_an_admitted_run() {
                     }
                     Invalid::LateStart => {
                         batch.push(request(placed, bodies, "late", Duration::ZERO));
+                    }
+                    Invalid::RecordDelay => {
+                        let mut run = request(placed, bodies, "overflow", now);
+                        run.schedule.fault = Some(DelayVerdictFile(Duration::MAX));
+                        batch.push(run);
                     }
                     Invalid::PastPoll => return Some(Duration::from_millis(1)),
                     Invalid::RepeatedPoll => return Some(now),

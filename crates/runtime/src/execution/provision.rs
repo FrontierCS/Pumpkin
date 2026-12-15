@@ -31,12 +31,12 @@ pub(super) fn drained(completions: Vec<Ready>) -> Result<(), String> {
     let mut settled = Ok(());
     for item in completions {
         match item {
-            Ready::Deleted(_, result) | Ready::WorkFinished(result) => {
+            Ready::Deleted(_, result) | Ready::WorkFinished(result) | Ready::Published(result) => {
                 settled = crate::failed_also(settled, result);
             }
             Ready::StartFailed(..) | Ready::ReleaseFailedStart(..) | Ready::AdmissionFailed(..) => {
             }
-            _ => unreachable!("only provider completions can drain"),
+            _ => unreachable!("only provider and record completions can drain"),
         }
     }
     settled

@@ -134,6 +134,8 @@ pub enum Observation {
         durable: usize,
     },
     Synced,
+    Publishing,
+    VerdictLinked,
     Published,
     Close(u64),
     Delete(u64),
@@ -190,6 +192,7 @@ struct World<'w> {
     arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
     schedule: u64,
+    disk: disk::Disk,
     storage: Rc<Memory>,
     scripts: BTreeMap<u64, Script>,
     model_files: Rc<RefCell<crate::model::Memory>>,
@@ -224,7 +227,6 @@ impl<'w> World<'w> {
         }
         let providers = installation.select(placed)?;
         let storage = Rc::new(Memory {
-            disk: RefCell::new(disk::Disk::new(&run)),
             clock: installation.clock.since(origin),
             fault: Cell::new(schedule.fault),
             dispatched: Cell::default(),
@@ -263,6 +265,7 @@ impl<'w> World<'w> {
             reap: None,
             before_reap: None,
             provision: Provision::new(BTreeMap::new()),
+            disk: disk::Disk::new(&run),
             run,
             live: BTreeMap::new(),
             arrivals: BTreeMap::new(),
@@ -367,6 +370,16 @@ impl<'w> World<'w> {
         self.storage.crashed.get()
     }
 
+    // A signal, failed directory sync or lost reply can leave a linked
+    // verdict the owner never acknowledged. Disk::complete checks its bytes.
+    fn observed(&self, owner: Owner<'_, Files>) -> Option<Outcome> {
+        if let super::Verdict::Publishing(_, outcome) = owner.verdict {
+            self.disk.verdict().map(|_| outcome)
+        } else {
+            owner.outcome()
+        }
+    }
+
     fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_, Files>) -> Result<(), String> {
         let mut late = None;
         while let Some(work) = self.pending.pop_front() {
@@ -407,14 +420,13 @@ impl<'w> World<'w> {
         );
         let storage = Rc::into_inner(self.storage)
             .ok_or_else(|| "a simulated client still owns the record".to_owned())?;
-        let mut disk = storage.disk.into_inner();
-        disk.complete(
+        self.disk.complete(
             self.placed.workflow(),
             outcome.as_ref(),
             cleanup_error.as_ref(),
             crashed,
         )?;
-        files.extend(disk.into_files());
+        files.extend(self.disk.into_files());
         Ok(Report {
             outcome,
             cleanup_error,
@@ -641,6 +653,11 @@ impl Io for World<'_> {
 
     fn submit(&mut self, work: Work) -> Result<(), String> {
         let pending = match work {
+            Work::Publish(publication) => {
+                self.storage.observe(Observation::Publishing);
+                self.enqueue(super::ledger::Request::Publish(publication));
+                return Ok(());
+            }
             Work::Load { job, payload } => {
                 self.storage.observe(Observation::Load {
                     id: job.0,
@@ -699,9 +716,7 @@ impl Io for World<'_> {
     }
 
     fn wait(&mut self, mut timeout: Duration, ready: &mut Vec<Ready>) -> Result<(), Stopped> {
-        if self.storage.disk.borrow().verdict().is_some()
-            && self.storage.inject(SimulationFault::CrashAfterVerdict)
-        {
+        if self.disk.published() && self.storage.inject(SimulationFault::CrashAfterVerdict) {
             return Err(self.crash("the driver stopped after publishing its verdict"));
         }
         if !self.replies.is_empty() && self.storage.inject(SimulationFault::CrashAfterReply) {
@@ -786,13 +801,20 @@ impl Io for World<'_> {
     }
 
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
-        self.peer(id)?.interest = interest;
+        self.peer(id)?.interest = Some(interest);
         Ok(())
     }
 
     fn cancel_load(&mut self, job: JobId) {
         self.pending
             .retain(|work| !matches!(work, Pending::Load(other,_) if *other==job));
+    }
+
+    fn hold_judge(&mut self, id: u64) -> io::Result<()> {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.interest = None;
+        }
+        Ok(())
     }
 
     fn close(&mut self, id: u64) -> io::Result<()> {
@@ -815,7 +837,6 @@ impl Io for World<'_> {
 }
 
 struct Memory {
-    disk: RefCell<disk::Disk>,
     dispatched: Cell<usize>,
     crashed: Cell<bool>,
     interrupted: Cell<bool>,
@@ -914,20 +935,6 @@ struct Record {
 }
 
 impl Journal for Record {
-    fn publish(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        if self.storage.inject(SimulationFault::Publish) {
-            return Err("the verdict could not be published".to_owned());
-        }
-        self.storage.disk.borrow_mut().publish(&bytes, || {
-            let lost = self.storage.inject(SimulationFault::LoseLinkedVerdict);
-            self.storage.crashed.set(lost);
-            lost
-        })?;
-        assert_eq!(self.storage.disk.borrow().verdict(), Some(bytes.as_slice()));
-        self.storage.observe(Observation::Published);
-        Ok(())
-    }
-
     fn store(&mut self, bytes: Vec<u8>, payload: &PayloadRef) -> Result<(), String> {
         if reference(&bytes) != *payload {
             return Err("the stored output does not match its reference".into());

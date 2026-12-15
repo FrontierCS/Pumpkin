@@ -23,7 +23,7 @@ mod wire;
 const WINDOW: usize = 64 * 1024;
 
 pub(super) struct Sandbox {
-    pub(super) interest: Interest,
+    pub(super) interest: Option<Interest>,
     input: Input,
     guest: Guest,
 }
@@ -127,7 +127,7 @@ impl Sandbox {
             }
         }
         Ok(Self {
-            interest: Interest::Read,
+            interest: Some(Interest::Read),
             input: Input::Hello(Decoder::default()),
             guest: Guest {
                 id,
@@ -237,7 +237,7 @@ impl Sandbox {
         if matches!(self.input, Input::Closed) {
             None
         } else {
-            self.guest.gateway.wake(self.interest)
+            self.guest.gateway.wake(self.interest?)
         }
     }
 

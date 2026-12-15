@@ -1,16 +1,17 @@
-//! Recovery sees only files whose data and directory entry both survived.
+//! A driver crash preserves visible names. A machine crash can lose an unsynced link.
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use ownership::{Receipt, Snapshot};
 use provider::{SandboxId, Undeleted};
 use schema::ir::Name;
 use stdx::Context as _;
 
-use super::Memory;
+use super::{Memory, Observation, SimulationFault, World};
 use crate::execution::cleanup::Receipts;
+use crate::execution::ledger;
 use crate::record::claim::{Claim, Journal, Ownership, Storage};
 use crate::record::reaps::{self, REAPS};
 use crate::record::replace::{self, OUTCOME, Step};
@@ -19,11 +20,12 @@ use crate::{Stopped, record};
 pub(super) struct Disk {
     run: provider::RunTag,
     files: BTreeMap<PathBuf, Vec<u8>>,
-    pub(super) journal: Journal<Buffer>,
+    journal: Journal<Buffer>,
     fail_sync: Option<String>,
+    publication: Write,
 }
 
-pub(super) struct Buffer {
+struct Buffer {
     redo: Vec<u8>,
     bytes: Vec<u8>,
     pending: Option<(usize, Vec<u8>)>,
@@ -102,6 +104,7 @@ impl Disk {
                 writer: ownership::Writer::new(run.as_str()),
             },
             fail_sync: None,
+            publication: Write::New,
         }
     }
 }
@@ -110,57 +113,52 @@ enum Write {
     New,
     Dirty(PathBuf, Vec<u8>),
     Synced(PathBuf, Vec<u8>),
-    Linked(PathBuf, PathBuf, Vec<u8>),
-    Installed(PathBuf, Vec<u8>),
+    Linked(PathBuf, PathBuf),
+    Installed(PathBuf),
     Durable,
 }
 
 impl Disk {
-    fn steps(
-        &mut self,
-        mut lose_link: impl FnMut() -> bool,
-    ) -> impl FnMut(Step<'_>) -> Result<(), String> {
-        let mut pending = Write::New;
-        move |step| {
-            pending = match (std::mem::replace(&mut pending, Write::New), step) {
-                (Write::New, Step::CreateNew(path, _)) if self.files.contains_key(path) => {
-                    return Err("the temporary verdict already exists".into());
+    fn step(
+        files: &mut BTreeMap<PathBuf, Vec<u8>>,
+        pending: &mut Write,
+        step: Step<'_>,
+    ) -> Result<(), String> {
+        *pending = match (std::mem::replace(pending, Write::New), step) {
+            (Write::New, Step::CreateNew(path, _)) if files.contains_key(path) => {
+                return Err("the temporary verdict already exists".into());
+            }
+            (Write::New, Step::Write(path, bytes) | Step::CreateNew(path, bytes)) => {
+                Write::Dirty(path.to_owned(), bytes.to_vec())
+            }
+            (Write::Dirty(path, bytes), Step::SyncFile(sync)) if path == sync => {
+                Write::Synced(path, bytes)
+            }
+            (Write::Synced(path, bytes), Step::Link(from, to)) if path == from => {
+                if files.contains_key(to) {
+                    return Err("the verdict was already published".into());
                 }
-                (Write::New, Step::Write(path, bytes) | Step::CreateNew(path, bytes)) => {
-                    Write::Dirty(path.to_owned(), bytes.to_vec())
-                }
-                (Write::Dirty(path, bytes), Step::SyncFile(sync)) if path == sync => {
-                    Write::Synced(path, bytes)
-                }
-                (Write::Synced(path, bytes), Step::Link(from, to)) if path == from => {
-                    if self.files.contains_key(to) {
-                        return Err("the verdict was already published".into());
-                    }
-                    if lose_link() {
-                        return Err("the machine stopped before syncing the directory".into());
-                    }
-                    Write::Linked(path, to.to_owned(), bytes)
-                }
-                (Write::Linked(path, to, bytes), Step::Remove(from)) if path == from => {
-                    Write::Installed(to, bytes)
-                }
-                (Write::Synced(path, bytes), Step::Rename(from, to)) if path == from => {
-                    Write::Installed(to.to_owned(), bytes)
-                }
-                (Write::Installed(path, bytes), Step::SyncDir(parent))
-                    if path.parent() == Some(parent) =>
-                {
-                    self.files.insert(path, bytes);
-                    Write::Durable
-                }
-                _ => return Err("invalid record write order".into()),
-            };
-            Ok(())
-        }
+                files.insert(to.to_owned(), bytes);
+                Write::Linked(path, to.to_owned())
+            }
+            (Write::Linked(path, to), Step::Remove(from)) if path == from => Write::Installed(to),
+            (Write::Synced(path, bytes), Step::Rename(from, to)) if path == from => {
+                files.insert(to.to_owned(), bytes);
+                Write::Installed(to.to_owned())
+            }
+            (Write::Installed(path), Step::SyncDir(parent)) if path.parent() == Some(parent) => {
+                Write::Durable
+            }
+            _ => return Err("invalid record write order".into()),
+        };
+        Ok(())
     }
 
     fn replace(&mut self, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-        replace::replace(dir, name, bytes, self.steps(|| false))
+        let mut pending = Write::New;
+        replace::replace(dir, name, bytes, |step| {
+            Self::step(&mut self.files, &mut pending, step)
+        })
     }
 
     fn snapshot(&self) -> Result<Snapshot, String> {
@@ -168,6 +166,7 @@ impl Disk {
     }
 
     pub(super) fn restart(&mut self) -> Result<(), String> {
+        self.publication = Write::New;
         self.journal.storage.pending = None;
         assert!(matches!(
             self.journal.storage.fault.take(),
@@ -242,12 +241,55 @@ impl Disk {
         self.files.get(Path::new(REAPS)).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn publish(
+    pub(super) fn write(
         &mut self,
-        bytes: &[u8],
-        lose_link: impl FnMut() -> bool,
-    ) -> Result<(), String> {
-        replace::publish(Path::new(""), bytes, self.steps(lose_link))
+        request: ledger::Request,
+        placed: &placement::Placed,
+        logged: &mut Vec<crate::Entry>,
+        storage: &Memory,
+    ) -> ControlFlow<ledger::Reply, replace::Publication> {
+        request.write(&mut self.journal, placed, logged, Path::new(""), |step| {
+            match step {
+                Step::SyncFile(_) if storage.inject(SimulationFault::Publish) => {
+                    return Err("the verdict could not be published".into());
+                }
+                Step::Link(..) if storage.inject(SimulationFault::LoseVerdictFile) => {
+                    storage.crashed.set(true);
+                    return Err("the driver stopped before linking the verdict".into());
+                }
+                Step::SyncDir(_) if storage.inject(SimulationFault::CrashBeforeVerdictSync) => {
+                    storage.crashed.set(true);
+                    return Err("the driver stopped before syncing the directory".into());
+                }
+                Step::SyncDir(_) if storage.inject(SimulationFault::FailVerdictDirectory) => {
+                    return Err("the verdict directory could not be synced".into());
+                }
+                _ => {}
+            }
+            Self::step(&mut self.files, &mut self.publication, step)?;
+            match &self.publication {
+                Write::Linked(_, to) => {
+                    storage.observe(Observation::VerdictLinked);
+                    if storage.inject(SimulationFault::LoseLinkedVerdict) {
+                        assert!(self.files.remove(to).is_some());
+                        storage.crashed.set(true);
+                        return Err("the machine stopped before syncing the directory".into());
+                    }
+                }
+                Write::Durable => {
+                    storage.observe(Observation::Published);
+                    if storage.inject(SimulationFault::LoseVerdictDirectory) {
+                        storage.crashed.set(true);
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn published(&self) -> bool {
+        matches!(self.publication, Write::Durable)
     }
 
     pub(super) fn verdict(&self) -> Option<&[u8]> {
@@ -266,10 +308,11 @@ impl Disk {
         crashed: bool,
     ) -> Result<(), String> {
         let path = Path::new(record::replace::OUTCOME);
-        if let Some(bytes) = self.verdict()
-            && let Ok(value) = outcome
-        {
-            assert_eq!(bytes, record::publication(workflow, value)?);
+        if let Ok(value) = outcome {
+            assert_eq!(
+                self.verdict(),
+                Some(record::publication(workflow, value)?.as_slice())
+            );
         }
         let saved = self
             .verdict()
@@ -326,9 +369,9 @@ fn with_journal(
     files
 }
 
-impl Receipts for Rc<Memory> {
+impl Receipts for World<'_> {
     fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        self.disk.borrow_mut().journal.persist(claim)
+        self.disk.journal.persist(claim)
     }
 
     fn record(
@@ -337,13 +380,13 @@ impl Receipts for Rc<Memory> {
         ids: &[SandboxId],
         result: &Result<(), Undeleted>,
     ) -> Result<(), String> {
-        let mut disk = self.disk.borrow_mut();
+        let disk = &mut self.disk;
         let previous = disk.receipts().to_vec();
         let run = disk.run.clone();
         reaps::append(
             run.as_str(),
             previous,
-            self.clock.now(),
+            self.storage.clock.now(),
             name,
             ids,
             result,

@@ -41,7 +41,7 @@ mod used;
 mod writer;
 
 pub use ending::Ending;
-pub(crate) use ending::{finish, publish};
+pub(crate) use ending::finish;
 pub use reap::Reaped;
 pub use writer::{Writer, writer};
 use writer::{read_record_json, writer_of};
@@ -825,7 +825,7 @@ fn replace(host: &impl Host, dir: &Path, name: &str, bytes: &[u8]) -> Result<(),
     atomic::replace(dir, name, bytes, disk_steps(host))
 }
 
-pub(super) fn disk_steps(host: &impl Host) -> impl FnMut(Step<'_>) -> Result<(), String> {
+pub(crate) fn disk_steps(host: &impl Host) -> impl FnMut(Step<'_>) -> Result<(), String> {
     let mut written = None;
     move |step| {
         let (temporary, result) = match step {

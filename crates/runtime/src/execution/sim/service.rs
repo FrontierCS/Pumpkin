@@ -17,6 +17,7 @@ use crate::execution::cleanup::{Cleanup, Progress, Reply, Request, Sweep};
 use crate::execution::provision::{Advance, Job, ResultOf, Wait};
 use crate::execution::{commands, ledger};
 use crate::record::claim::Ownership;
+use crate::record::replace::Publication;
 
 enum Pending<'a, 'p> {
     Socket(&'a mut Job<'p, Check<'p>>),
@@ -88,7 +89,7 @@ impl World<'_> {
         self.cleanup = None;
         self.writes.clear();
         self.live.clear();
-        self.storage.disk.borrow_mut().restart()?;
+        self.disk.restart()?;
         for (id, peer) in std::mem::take(&mut self.peers) {
             self.snapshots.insert(id, peer.contents());
         }
@@ -97,15 +98,12 @@ impl World<'_> {
         self.arrivals.clear();
         self.upstreams.clear();
         self.pending.clear();
-        let published = self.storage.disk.borrow().verdict().is_some();
+        let published = self.disk.verdict().is_some();
         if !published {
-            self.storage
-                .disk
-                .borrow_mut()
-                .finish(&crate::record::lost())?;
+            self.disk.finish(&crate::record::lost())?;
         }
         self.replan()?;
-        let claims = self.storage.disk.borrow().claims()?.len();
+        let claims = self.disk.claims()?.len();
         self.storage
             .observe(Observation::Recovered { claims, published });
         Ok(())
@@ -114,13 +112,10 @@ impl World<'_> {
     pub(super) fn recover(&mut self, state: Reaping) -> Result<ControlFlow<(), Reaping>, String> {
         let (durable, sweep) = match state {
             Reaping::Start(reap) => {
-                self.before_reap = Some(self.storage.disk.borrow().before_reap());
+                self.before_reap = Some(self.disk.before_reap());
                 self.restart()?;
                 self.reap = reap;
-                (
-                    self.storage.disk.borrow().receipts().len(),
-                    Sweep::Drain(Ok(())),
-                )
+                (self.disk.receipts().len(), Sweep::Drain(Ok(())))
             }
             Reaping::Sweeping { durable, sweep } => (durable, sweep),
         };
@@ -132,7 +127,7 @@ impl World<'_> {
         }
         if let Some(crash) = self.reap.take() {
             assert_eq!(crash, ReapCrash::AfterReceipt);
-            assert!(self.storage.disk.borrow().receipts().len() > durable);
+            assert!(self.disk.receipts().len() > durable);
             self.storage.observe(Observation::ReapCrash(crash));
             self.restart()?;
             return Ok(ControlFlow::Continue(Reaping::Sweeping {
@@ -141,7 +136,7 @@ impl World<'_> {
             }));
         }
         assert!(
-            self.storage.disk.borrow().claims()?.is_empty(),
+            self.disk.claims()?.is_empty(),
             "the reap left an outstanding sandbox claim"
         );
         self.storage.observe(Observation::Reaped);
@@ -197,7 +192,7 @@ impl Shutdown for World<'_> {
     }
 
     fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
-        let disk = self.storage.disk.borrow();
+        let disk = &self.disk;
         if disk.poisoned() {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
             let remaining = disk.claims()?;
@@ -271,7 +266,7 @@ impl<'p> World<'p> {
         }
         self.cloud.inspections.clear();
         let known = if self.restarted() {
-            self.storage.disk.borrow().claims()?
+            self.disk.claims()?
         } else {
             self.provision.admissions.inventory.outstanding().collect()
         };
@@ -298,7 +293,7 @@ impl<'p> World<'p> {
                     self.cleanup = Some(cleanup);
                     return None;
                 }
-                Progress::Record if restarted => cleanup.record(&mut self.storage),
+                Progress::Record if restarted => cleanup.record(self),
                 Progress::Record => {
                     let inventory = std::mem::take(&mut self.provision.admissions.inventory);
                     self.enqueue(ledger::Request::Receipt(cleanup, inventory));
@@ -571,6 +566,7 @@ impl<'p> World<'p> {
                     Pending::Command(active) => active.step(
                         self.placed,
                         &self.storage,
+                        &mut self.disk,
                         &mut self.provision.admissions.inventory,
                     ),
                 };
@@ -598,22 +594,41 @@ impl<'p> World<'p> {
     fn flush_writes(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
         let mut ready = Vec::new();
         while let Some((at, request)) = self.writes.front_mut() {
-            if matches!(
-                request,
-                ledger::Request::Command(..) | ledger::Request::Socket(..)
-            ) && let Some(fault @ SimulationFault::DelayCheckpoint(delay)) =
-                self.storage.fault.get()
-                && self.storage.inject(fault)
-            {
-                *at = at.saturating_add(delay);
+            let fault = self.storage.fault.get();
+            let delay = match (&*request, fault) {
+                (
+                    ledger::Request::Command(..) | ledger::Request::Socket(..),
+                    Some(SimulationFault::DelayCheckpoint(delay)),
+                )
+                | (
+                    ledger::Request::Publish(Publication::File(_)),
+                    Some(SimulationFault::DelayVerdictFile(delay)),
+                )
+                | (
+                    ledger::Request::Publish(Publication::Directory(_)),
+                    Some(SimulationFault::DelayVerdictDirectory(delay)),
+                ) => Some(delay),
+                _ => None,
+            };
+            if let (Some(delay), Some(fault)) = (delay, fault) {
+                assert!(self.storage.inject(fault));
+                // The driver may have used up the remaining headroom since admission.
+                *at = at
+                    .checked_add(delay)
+                    .filter(|at| self.origin.checked_add(*at).is_some())
+                    .ok_or("the record delay overflows the host clock")?;
             }
             let left = at.saturating_sub(self.storage.clock.now());
             *timeout = (*timeout).min(left);
             if !left.is_zero() {
                 break;
             }
-            let (_, request) = self.writes.pop_front().ok_or("missing ownership request")?;
-            ready.extend(self.write(request)?);
+            let (_, request) = self.writes.pop_front().ok_or("missing record request")?;
+            if let Some(next) = self.write(request, &mut ready)? {
+                self.writes
+                    .push_front((self.now(), ledger::Request::Publish(next)));
+                break;
+            }
             if self.restarted() {
                 break;
             }
@@ -715,12 +730,16 @@ impl<'p> World<'p> {
         Ok(())
     }
 
-    fn enqueue(&mut self, request: ledger::Request) {
+    pub(super) fn enqueue(&mut self, request: ledger::Request) {
         self.writes.push_back((self.now(), request));
     }
 
-    fn write(&mut self, request: ledger::Request) -> Result<Vec<Ready>, String> {
-        let mut disk = self.storage.disk.borrow_mut();
+    fn write(
+        &mut self,
+        request: ledger::Request,
+        ready: &mut Vec<Ready>,
+    ) -> Result<Option<Publication>, String> {
+        let disk = &mut self.disk;
         let mut torn = false;
         if let ledger::Request::Command(_, update) | ledger::Request::Socket(_, update) = &request {
             if update.next.is_none() {
@@ -738,7 +757,10 @@ impl<'p> World<'p> {
                 }
             }
         }
-        let mut reply = request.write(&mut disk.journal, self.placed, &mut self.logged);
+        let mut reply = match disk.write(request, self.placed, &mut self.logged, &self.storage) {
+            ControlFlow::Continue(next) => return Ok(Some(next)),
+            ControlFlow::Break(reply) => reply,
+        };
         reply.apply(&mut self.provision.admissions.inventory);
         if let ledger::Reply::Command(id, saved) | ledger::Reply::Socket(id, saved) = &reply {
             if let Some(claim) = saved.claim.as_ref().filter(|c| c.allocated()) {
@@ -760,17 +782,21 @@ impl<'p> World<'p> {
                 self.storage.observe(Observation::Checkpoint(*id));
                 if self.storage.inject(SimulationFault::LoseCheckpoint) {
                     self.storage.crashed.set(true);
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
             }
         }
-        drop(disk);
-        self.received(reply)
+        self.received(reply, ready)?;
+        Ok(None)
     }
 
-    fn received(&mut self, reply: ledger::Reply) -> Result<Vec<Ready>, String> {
-        let mut ready = Vec::new();
+    fn received(&mut self, reply: ledger::Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
         match reply {
+            ledger::Reply::Published(result) if self.restarted() => {
+                result?;
+                return Err("the driver stopped after syncing the verdict directory".into());
+            }
+            ledger::Reply::Published(result) => ready.push(Ready::Published(result)),
             ledger::Reply::Issued(id, result) => {
                 let active = self
                     .cloud
@@ -781,6 +807,7 @@ impl<'p> World<'p> {
                 match active.step(
                     self.placed,
                     &self.storage,
+                    &mut self.disk,
                     &mut self.provision.admissions.inventory,
                 ) {
                     Some(Advance::Write(write)) => self.enqueue(write),
@@ -810,6 +837,6 @@ impl<'p> World<'p> {
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
         }
-        Ok(ready)
+        Ok(())
     }
 }

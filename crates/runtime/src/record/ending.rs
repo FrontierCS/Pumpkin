@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::atomic::OUTCOME;
-use super::{Record, atomic, disk_steps, write_json};
+use super::{Record, write_json};
 use crate::log::{self, outcome};
 use crate::read_error::{ReadError, form, read_optional};
 pub(super) use crate::record::{Cleanup, State};
@@ -53,10 +53,6 @@ impl Record {
             ),
         })
     }
-}
-
-pub(crate) fn publish(host: &impl Host, dir: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic::publish(dir, bytes, disk_steps(host))
 }
 
 pub(crate) fn finish(host: &impl Host, dir: &Path, recorded: Value) -> Result<(), String> {

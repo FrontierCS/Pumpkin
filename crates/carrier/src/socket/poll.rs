@@ -117,6 +117,18 @@ impl Poll {
         self.session(id, Source::Connected(Carried::unix(stream)))
     }
 
+    /// Stop polling a connected session without closing it. A failed
+    /// admission may have left no stream to detach.
+    pub fn detach(&mut self, id: u64) -> io::Result<Option<Carried>> {
+        if !matches!(self.sources.get(id), Some(Source::Connected(_))) {
+            return Ok(None);
+        }
+        let Some(Source::Connected(stream)) = self.sources.remove(id)? else {
+            unreachable!("the session was connected at removal");
+        };
+        Ok(Some(stream))
+    }
+
     pub fn read(&self, id: u64, buf: &mut [u8]) -> io::Result<usize> {
         self.stream(id)?.try_read(buf)
     }

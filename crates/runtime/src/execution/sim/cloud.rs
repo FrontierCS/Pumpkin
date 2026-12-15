@@ -15,6 +15,7 @@ use schema::sandbox::{
 use schema::workflow::RoleId;
 use sha2::{Digest as _, Sha256};
 
+use super::disk::Disk;
 use super::{Memory, Observation, SimulationFault, Which, World};
 use crate::execution::commands::{Action, Dispatch, Job};
 use crate::execution::provision::{Advance, Provision, ResultOf};
@@ -256,6 +257,7 @@ impl<'p> Active<'p> {
         &mut self,
         placed: &Placed,
         storage: &Memory,
+        disk: &mut Disk,
         inventory: &mut crate::sandbox::Inventory,
     ) -> Option<Advance<Check<'p>>> {
         if self.job.cancelled && self.job.unsent() {
@@ -293,7 +295,7 @@ impl<'p> Active<'p> {
                     Dispatch::Launch(which) => Some(which),
                     Dispatch::Setup | Dispatch::Run => None,
                 };
-                match execute(storage, placed, self.peer, now, &command, launch) {
+                match execute(storage, disk, placed, self.peer, now, &command, launch) {
                     Ok(running) => {
                         self.wake = running.ready;
                         self.running = Some(running);
@@ -314,6 +316,7 @@ impl<'p> Active<'p> {
 
 fn execute(
     storage: &Memory,
+    disk: &mut Disk,
     placed: &Placed,
     peer: &dyn Peer,
     now: Duration,
@@ -330,7 +333,7 @@ fn execute(
         let fail_sync = storage.inject(SimulationFault::FailWithdrawalSync);
         if fail_sync {
             let dir = which.record_dir(placed.workflow());
-            storage.disk.borrow_mut().fail_removal_sync(dir);
+            disk.fail_removal_sync(dir);
         }
         if fail_sync || storage.inject(SimulationFault::FailSpawn) {
             return Err(Failure {
@@ -338,7 +341,7 @@ fn execute(
                 message: "the command failed to spawn".into(),
             });
         }
-        storage.disk.borrow().check_dispatch(which, placed);
+        disk.check_dispatch(which, placed);
         storage.observe(Observation::Dispatch(which.name()));
     }
     let reply = peer.execute(now, command);

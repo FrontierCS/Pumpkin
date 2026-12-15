@@ -61,6 +61,28 @@ fn each_poll(check: impl Fn(Poll) -> io::Result<()>) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_detached_session_keeps_its_connection_without_hangup_wakeups() -> io::Result<()> {
+    each_poll(|mut poll| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut peer = TcpStream::connect(listener.local_addr()?)?;
+        poll.connect(1, listener.accept()?.0)?;
+        peer.shutdown(Shutdown::Write)?;
+        assert_eq!(poll.wait(HUNG)?, [1]);
+        assert_eq!(poll.read(1, &mut [0])?, 0);
+        let stream = poll.detach(1)?.unwrap();
+        assert_eq!(poll.wait(Duration::ZERO)?, [] as [u64; 0]);
+        (&stream).write_all(b"x")?;
+        let mut byte = [0];
+        peer.read_exact(&mut byte)?;
+        assert_eq!(&byte, b"x");
+        drop(peer);
+        assert_eq!(poll.wait(Duration::ZERO)?, [] as [u64; 0]);
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn socket_poll_serves_another_peer_while_a_write_is_blocked() -> io::Result<()> {
     each_poll(blocked_writer)
 }

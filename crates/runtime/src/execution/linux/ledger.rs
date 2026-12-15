@@ -1,7 +1,9 @@
-//! The writer serializes access to the redo file. Only the driver owns
-//! provider jobs, and each job waits for its own reply before writing again.
+//! The writer serializes the ownership journal and verdict publication.
+//! Each provider job waits for its own reply before writing again.
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
+use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
@@ -26,18 +28,20 @@ pub(super) struct Writer {
 
 pub(super) fn with(
     placed: &Placed,
+    host: &(impl crate::Host + Sync),
+    dir: &Path,
     mut journal: Journal<impl Storage + Send>,
     run: impl FnOnce(Writer) -> Result<(), Stopped>,
 ) -> Result<(), Stopped> {
     let wake = File::from(
         eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
-            .context("opening the ownership notification")?,
+            .context("opening the record notification")?,
     );
     let mut signal = wake
         .try_clone()
-        .context("sharing the ownership notification")?;
+        .context("sharing the record notification")?;
     // Do not preallocate for the declared capacity. A slot can have
-    // one write outstanding and a sweep can have one receipt.
+    // one write outstanding, plus one sweep receipt or verdict per run.
     let limit = placed
         .workflow()
         .capacity()
@@ -54,11 +58,22 @@ pub(super) fn with(
     let (completed, replies) = mpsc::channel();
     thread::scope(|scope| {
         thread::Builder::new()
-            .name("ownership".into())
+            .name("record".into())
             .spawn_scoped(scope, move || {
-                for request in operations {
+                for mut request in operations {
                     let mut logged = Vec::new();
-                    let reply = request.write(&mut journal, placed, &mut logged);
+                    let reply = loop {
+                        match request.write(
+                            &mut journal,
+                            placed,
+                            &mut logged,
+                            dir,
+                            crate::record::disk_steps(host),
+                        ) {
+                            ControlFlow::Continue(next) => request = Request::Publish(next),
+                            ControlFlow::Break(reply) => break reply,
+                        }
+                    };
                     if completed.send((reply, logged)).is_err()
                         || signal.write_all(&1u64.to_ne_bytes()).is_err()
                     {
@@ -66,7 +81,7 @@ pub(super) fn with(
                     }
                 }
             })
-            .context("starting the ownership writer")?;
+            .context("starting the record writer")?;
         run(Writer {
             requests,
             replies,
@@ -80,14 +95,14 @@ pub(super) fn with(
 impl Writer {
     pub(super) fn watch(&self, poll: &mut Poll) -> Result<(), String> {
         poll.watch(WAKE, &self.wake)
-            .context("watching the ownership writer")
+            .context("watching the record writer")
     }
 
     pub(super) fn submit(&mut self, request: Request) -> Result<(), String> {
         assert!(self.pending < self.limit);
         self.requests
             .send(request)
-            .map_err(|_| "ownership writer stopped")?;
+            .map_err(|_| "record writer stopped")?;
         self.pending += 1;
         Ok(())
     }
@@ -104,7 +119,7 @@ impl Writer {
         if events.extract_if(.., |id| *id == WAKE).count() != 0 {
             match self.wake.read_exact(&mut [0; 8]) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                result => result.context("reading the ownership notification")?,
+                result => result.context("reading the record notification")?,
             }
         }
         let mut replies = Vec::new();
@@ -116,7 +131,7 @@ impl Writer {
                     replies.push(reply);
                 }
                 Err(TryRecvError::Empty) => return Ok(replies),
-                Err(TryRecvError::Disconnected) => return Err("ownership writer stopped".into()),
+                Err(TryRecvError::Disconnected) => return Err("record writer stopped".into()),
             }
         }
     }

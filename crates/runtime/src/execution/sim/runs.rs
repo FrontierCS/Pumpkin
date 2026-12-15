@@ -11,7 +11,8 @@ use stdx::time::Virtual;
 
 use super::service::Reaping;
 use super::{
-    Files, OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationScript, Stopped, World,
+    Files, OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationFault,
+    SimulationScript, Stopped, World,
 };
 use crate::execution::owner::Phase;
 use crate::execution::routing;
@@ -245,9 +246,11 @@ fn schedule<'w>(
         task.world.delay = Duration::ZERO;
         let result = match task.step(stage) {
             Ok(ControlFlow::Continue(stage)) => {
-                let wake = clock.now().saturating_add(task.world.delay);
-                queue.insert((wake, index), (task, stage));
-                continue;
+                if let Some(wake) = clock.now().checked_add(task.world.delay) {
+                    queue.insert((wake, index), (task, stage));
+                    continue;
+                }
+                task.overflow(stage)
             }
             Ok(ControlFlow::Break(done)) => {
                 task.world
@@ -286,8 +289,27 @@ impl<'w> Task<'w> {
             run.run,
             sockets,
         )?;
-        if run.start.checked_add(world.hard_end).is_none() {
-            return Err("the run's hard end overflows the host clock"
+        let hard_end = run
+            .start
+            .checked_add(world.hard_end)
+            .ok_or_else(|| "the run's hard end overflows the host clock".to_owned())?;
+        // A crash or a verdict write can start at the hard end. Reserve
+        // time for its delay and leave room to observe completion.
+        let room = Duration::MAX.saturating_sub(hard_end);
+        if !run.reap_after.is_zero() && run.reap_after >= room {
+            return Err("the recovery delay overflows the host clock"
+                .to_owned()
+                .into());
+        }
+        if let Some(
+            SimulationFault::DelayCheckpoint(delay)
+            | SimulationFault::DelayVerdictFile(delay)
+            | SimulationFault::DelayVerdictDirectory(delay),
+        ) = run.schedule.fault
+            && !delay.is_zero()
+            && delay >= room
+        {
+            return Err("the record delay overflows the host clock"
                 .to_owned()
                 .into());
         }
@@ -298,6 +320,21 @@ impl<'w> Task<'w> {
             reap: run.schedule.reap,
             reap_after: run.reap_after,
         }))
+    }
+
+    // Provider operations can outlast the hard end. If no further turn fits,
+    // leave the record and outstanding claims as they stood at driver loss.
+    fn overflow(mut self, stage: Stage<'_>) -> Result<Report, Stopped> {
+        let why = self
+            .world
+            .crash("the driver's next wakeup overflows the host clock");
+        let (record, outcome) = match stage {
+            Stage::Start(_) => return Err(why),
+            Stage::Running(driver) => (driver.record, self.world.observed(driver.owner)),
+            Stage::Reap(recovery) => (recovery.record, recovery.outcome),
+        };
+        self.world
+            .report(Some(record), outcome.ok_or_else(|| why.clone()), Some(why))
     }
 
     fn start(&mut self, bodies: &'w Bodies<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
@@ -358,7 +395,7 @@ impl<'w> Task<'w> {
                     ..
                 } = *driver;
                 if world.restarted() {
-                    let outcome = owner.outcome();
+                    let outcome = world.observed(owner);
                     drop(reserved);
                     world.delay = self.reap_after;
                     return Ok(ControlFlow::Continue(Stage::Reap(Box::new(Recovery {
@@ -369,7 +406,7 @@ impl<'w> Task<'w> {
                     }))));
                 }
                 let result = crate::failed_also(completed, world.settle(&mut record, &mut owner));
-                (record, owner.outcome(), result)
+                (record, world.observed(owner), result)
             }
             Stage::Reap(mut recovery) => {
                 let released = match world.recover(recovery.state) {

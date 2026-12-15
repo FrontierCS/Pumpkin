@@ -1,6 +1,8 @@
 //! A slot has at most one write in flight. Keep the inventory with
 //! the driver so unrelated receipts cannot delay an already known ID.
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
+use std::path::Path;
 use std::time::Duration;
 
 use placement::Placed;
@@ -10,9 +12,11 @@ use super::cleanup::Cleanup;
 use super::provision::Live;
 use crate::Entry;
 use crate::record::claim::{Claim, Journal, Launch, Storage};
+use crate::record::replace::{Publication, Step};
 use crate::sandbox::{Creation, Inventory, LiveReceipts, Removals, Saved, Start, Update};
 
 pub(super) enum Request {
+    Publish(Publication),
     Issue(u64, Launch),
     Command(u64, Update),
     Socket(u64, Update),
@@ -22,6 +26,7 @@ pub(super) enum Request {
 }
 
 pub(super) enum Reply {
+    Published(Result<(), String>),
     Issued(u64, Result<Launch, String>),
     Command(u64, Saved),
     Socket(u64, Saved),
@@ -36,8 +41,14 @@ impl Request {
         journal: &mut Journal<impl Storage>,
         placed: &Placed,
         logged: &mut Vec<Entry>,
-    ) -> Reply {
-        match self {
+        dir: &Path,
+        apply: impl FnMut(Step<'_>) -> Result<(), String>,
+    ) -> ControlFlow<Reply, Publication> {
+        ControlFlow::Break(match self {
+            Self::Publish(publication) => match publication.advance(dir, apply) {
+                Ok(Some(next)) => return ControlFlow::Continue(next),
+                result => Reply::Published(result.map(drop)),
+            },
             Self::Issue(handle, launch) => {
                 Reply::Issued(handle, journal.issue(&launch).map(|()| launch))
             }
@@ -57,7 +68,7 @@ impl Request {
                 });
                 Reply::Sweep(cleanup, inventory)
             }
-        }
+        })
     }
 }
 
@@ -66,7 +77,7 @@ impl Reply {
         match self {
             Self::Command(_, saved) | Self::Socket(_, saved) => inventory.checked(saved),
             Self::Sweep(_, state) => *inventory = std::mem::take(state),
-            Self::Issued(..) | Self::Persisted(..) | Self::Deleted(..) => {}
+            Self::Issued(..) | Self::Persisted(..) | Self::Deleted(..) | Self::Published(_) => {}
         }
     }
 }

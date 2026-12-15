@@ -18,6 +18,7 @@ use super::{
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
+use crate::record::replace::Publication;
 use crate::scoped;
 
 struct Effects {
@@ -200,18 +201,18 @@ impl<'w, D: Destination> Owner<'w, D> {
         } else {
             self.abandon_models(io, None, route::Cut::Deadline)?;
         }
-        if !*appending {
-            if let Some(effects) = pending.take() {
-                self.deliver(io, log, effects)?;
-                for id in held_starts.drain(..) {
-                    if let Some(slot) = self.slots.get_mut(&id)
-                        && !matches!(slot.stage, Stage::Deleting | Stage::AwaitingPublication)
-                    {
-                        slot.session.hold_start(false);
-                        slot.interest(io, id)?;
-                    }
+        if !*appending && let Some(effects) = pending.take() {
+            self.deliver(io, effects)?;
+            for id in held_starts.drain(..) {
+                if let Some(slot) = self.slots.get_mut(&id)
+                    && !matches!(slot.stage, Stage::Deleting | Stage::AwaitingPublication)
+                {
+                    slot.session.hold_start(false);
+                    slot.interest(io, id)?;
                 }
             }
+        }
+        if !*appending && !matches!(self.verdict, Verdict::Publishing(..)) {
             if self.drained() {
                 return Ok(ControlFlow::Break(()));
             }
@@ -302,18 +303,23 @@ impl<'w, D: Destination> Owner<'w, D> {
             && self.entries.is_empty()
     }
 
-    fn publish(
-        &mut self,
-        io: &mut dyn Io,
-        log: &mut impl Journal,
-        mut outcome: Outcome,
-    ) -> Result<(), String> {
+    fn publish(&mut self, io: &mut dyn Io, mut outcome: Outcome) -> Result<(), String> {
         let Verdict::Judging(job) = self.verdict else {
             unreachable!("only a final call can publish a verdict");
         };
         assert!(self.leases.is_empty());
         self.routing.failures.apply(&mut outcome)?;
-        log.publish(crate::record::publication(self.workflow(), &outcome)?)?;
+        let bytes = crate::record::publication(self.workflow(), &outcome)?;
+        io.submit(Work::Publish(Publication::File(bytes)))?;
+        self.verdict = Verdict::Publishing(job, outcome);
+        Ok(())
+    }
+
+    fn published(&mut self, io: &mut dyn Io) -> Result<(), String> {
+        let Verdict::Publishing(job, outcome) = std::mem::replace(&mut self.verdict, Verdict::Work)
+        else {
+            return Err("unexpected verdict acknowledgement".into());
+        };
         self.verdict = Verdict::Published(outcome);
         if let Some(id) = self.caller(Caller::Job(job))
             && matches!(self.slots[&id].stage, Stage::AwaitingPublication)
@@ -439,6 +445,10 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 
     fn wait_time(&self, now: Duration, appending: bool, pending: bool) -> Duration {
+        if matches!(self.verdict, Verdict::Publishing(..)) {
+            // Only the writer can release the judge. Linux also wakes for signals.
+            return Duration::MAX;
+        }
         if appending && now >= self.core.hard_end() {
             return crate::LOOK;
         }
@@ -500,18 +510,13 @@ impl<'w, D: Destination> Owner<'w, D> {
         Ok(true)
     }
 
-    fn deliver(
-        &mut self,
-        io: &mut dyn Io,
-        log: &mut impl Journal,
-        effects: Effects,
-    ) -> Result<(), String> {
+    fn deliver(&mut self, io: &mut dyn Io, effects: Effects) -> Result<(), String> {
         let mut answer = self.receipt(io, effects.receipt)?;
         for action in effects.actions {
             match action {
                 Action::Finish { outcome } => {
                     let outcome = self.results.finish(outcome)?;
-                    return self.publish(io, log, outcome);
+                    return self.publish(io, outcome);
                 }
                 Action::Abandon => return Err("the run reached its hard end".into()),
                 _ if io.now() >= self.core.hard_end() => {}
@@ -787,6 +792,10 @@ impl<'w, D: Destination> Owner<'w, D> {
             return Ok(());
         }
         match event {
+            Ready::Published(result) => {
+                result?;
+                self.published(io)?;
+            }
             Ready::Loaded(job, data) => {
                 self.compute_target(io, job, Some(Reply::Loaded(data)))?;
             }

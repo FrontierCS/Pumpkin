@@ -102,9 +102,20 @@ pub enum SimulationFault {
     Append,
     /// Fail the data sync of the output receipt after writing the whole batch.
     Sync,
+    /// Fail to sync the verdict file before linking it.
     Publish,
+    DelayVerdictFile(Duration),
+    DelayVerdictDirectory(Duration),
+    FailVerdictDirectory,
+    /// Lose the driver after the file sync, before linking it.
+    LoseVerdictFile,
+    /// Lose the driver after the directory sync, before delivery.
+    LoseVerdictDirectory,
     CrashAfterReply,
+    /// Lose the unsynced directory entry on a machine crash.
     LoseLinkedVerdict,
+    /// Only the driver dies, leaving the unsynced directory entry visible.
+    CrashBeforeVerdictSync,
     CrashAfterVerdict,
     /// Short-write the first assigned ID, then let the repair succeed.
     FailAllocationWrite,

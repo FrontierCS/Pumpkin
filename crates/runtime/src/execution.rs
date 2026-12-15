@@ -117,6 +117,7 @@ enum Work {
         line: Vec<u8>,
         durable: bool,
     },
+    Publish(crate::record::replace::Publication),
     Create {
         id: u64,
         which: Which,
@@ -142,6 +143,7 @@ enum Ready {
     Upstream(u64, io::Result<()>),
     Loaded(JobId, Result<Bytes, String>),
     Appended(Result<(), crate::log::Failure>),
+    Published(Result<(), String>),
     Socket(u64),
     ReleaseFailedStart(u64, String),
     AdmissionFailed(u64, String),
@@ -166,6 +168,7 @@ trait Io {
     fn read(&mut self, id: u64, buf: &mut [u8]) -> io::Result<usize>;
     fn write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize>;
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()>;
+    fn hold_judge(&mut self, id: u64) -> io::Result<()>;
     fn close(&mut self, id: u64) -> io::Result<()>;
 }
 
@@ -216,6 +219,7 @@ enum Verdict<'w> {
     Work,
     Verifying(Box<Call<'w>>),
     Judging(JobId),
+    Publishing(JobId, Outcome),
     Published(Outcome),
 }
 

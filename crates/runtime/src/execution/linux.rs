@@ -42,6 +42,7 @@ struct Linux<'a, 's, 'p, H: Host> {
     clock: &'a H::Clock,
     models: model::Pending,
     poll: Poll,
+    judge: Option<(u64, carrier::Carried)>,
     upstreams: Upstreams,
     tunnels: Tunnels,
     origin: UnixTime,
@@ -103,7 +104,9 @@ pub(super) fn with<H: Host + Sync>(
     let workflow = sandboxes.workflow();
     let provision = Provision::new(plans);
     let models = model::Pending::default();
-    let result = ledger::with(sandboxes.placed, journal, |ledger| {
+    let host = sandboxes.host;
+    let dir = sandboxes.record;
+    let result = ledger::with(sandboxes.placed, host, dir, journal, |ledger| {
         ledger.watch(&mut poll)?;
         let dns = Dns::default();
         let mut linux = Linux {
@@ -124,6 +127,7 @@ pub(super) fn with<H: Host + Sync>(
                 .context("loading the upstream resolver")?,
             tunnels: Tunnels::new(dns),
             poll,
+            judge: None,
             log,
             ring: ring.as_mut(),
             late,
@@ -516,6 +520,9 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
                 Ok(())
             }
             Work::Load { job, payload } => self.load(job, payload),
+            Work::Publish(publication) => self
+                .ledger
+                .submit(super::ledger::Request::Publish(publication)),
             Work::Create {
                 id,
                 which,
@@ -640,7 +647,17 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         }
     }
 
+    fn hold_judge(&mut self, id: u64) -> io::Result<()> {
+        if self.tunnels.contains(id) {
+            self.tunnels.hold(id)?;
+        } else if let Some(stream) = self.poll.detach(id)? {
+            assert!(self.judge.replace((id, stream)).is_none());
+        }
+        Ok(())
+    }
+
     fn close(&mut self, id: u64) -> io::Result<()> {
+        self.judge.take_if(|(judge, _)| *judge == id);
         self.withdraw(id)?;
         self.provision.admissions.cancel(id);
         self.cancel_inspection(id)?;

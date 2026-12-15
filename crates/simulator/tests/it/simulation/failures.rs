@@ -50,7 +50,10 @@ fn inject(fault: Fault) -> Simulation {
             serde_json::from_slice(&attempt.files[Path::new("outcome.json")]).unwrap();
         let expected = match (fault, stopped) {
             (
-                Fault::CrashAfterReply | Fault::LoseLinkedVerdict | Fault::CrashAfterCheckpoint,
+                Fault::CrashAfterReply
+                | Fault::LoseLinkedVerdict
+                | Fault::LoseVerdictFile
+                | Fault::CrashAfterCheckpoint,
                 _,
             ) => {
                 serde_json::json!({"state": "failed", "reason": "its driver ended without an outcome"})
@@ -338,7 +341,7 @@ fn hard_end_preserves_a_timely_final_return() {
         .iter()
         .position(|(_, event)| *event == Observation::Published)
         .unwrap();
-    let sequence = &timely.trace[published - 3..=published];
+    let sequence = &timely.trace[published - 5..=published];
     let [
         (
             issued,
@@ -349,6 +352,8 @@ fn hard_end_preserves_a_timely_final_return() {
         ),
         (jump, Observation::Injected(Fault::HardEndAfter(after))),
         (ack, Observation::Appended),
+        (requested, Observation::Publishing),
+        (linked, Observation::VerdictLinked),
         (published, Observation::Published),
     ] = sequence
     else {
@@ -357,7 +362,8 @@ fn hard_end_preserves_a_timely_final_return() {
     assert_eq!(*issued, at);
     assert_eq!(*after, at);
     assert!(issued < jump && jump < ack);
-    assert_eq!(ack, published);
+    assert_eq!(ack, requested);
+    assert!(requested < linked && linked < published);
     assert!(
         timely.files[Path::new("log.jsonl")][..timely.durable]
             .windows(line.len())
@@ -418,6 +424,223 @@ fn failed_publication_stops_before_judge_deletion() {
             &Observation::Deleted(1)
         ]
     );
+}
+
+#[test]
+fn directory_sync_failure_keeps_the_linked_verdict() {
+    let report = inject(Fault::FailVerdictDirectory);
+    let baseline = super::run(7, Setup::Complete);
+    assert_eq!(report.outcome, baseline.outcome);
+    let saved: Value = serde_json::from_slice(&report.files[Path::new("outcome.json")]).unwrap();
+    let expected: Value =
+        serde_json::from_slice(&baseline.files[Path::new("outcome.json")]).unwrap();
+    assert_eq!(saved["verdict"], expected["verdict"]);
+    assert_eq!(saved["agents"], expected["agents"]);
+    assert_eq!(saved["cleanup"], "pending");
+    let Some(runtime::Stopped::Failed(why)) = report.cleanup_error else {
+        panic!("missing directory sync failure");
+    };
+    assert!(why.contains("directory"));
+    assert_eq!(saved["cleanup_error"], why);
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Delete(1) | Observation::Published))
+    );
+    assert_eq!(report.deleted, [0, 1]);
+}
+
+#[test]
+fn recovery_preserves_the_verdict_if_its_link_survived() {
+    for (fault, failure) in [
+        (
+            Fault::LoseVerdictFile,
+            Some("the driver stopped before linking the verdict"),
+        ),
+        (
+            Fault::LoseLinkedVerdict,
+            Some("the machine stopped before syncing the directory"),
+        ),
+        (Fault::CrashBeforeVerdictSync, None),
+        (Fault::LoseVerdictDirectory, None),
+    ] {
+        let report = inject(fault);
+        let survived = failure.is_none();
+        if let Some(reason) = failure {
+            assert_eq!(
+                report.outcome,
+                Err(runtime::Stopped::Failed(reason.to_owned()))
+            );
+        }
+        let path = Path::new("outcome.json");
+        let before = report.before_reap.as_ref().unwrap();
+        assert_eq!(before.contains_key(path), survived);
+        assert_eq!(report.outcome.is_ok(), survived);
+        assert_eq!(report.cleanup_error, None);
+        let events: Vec<_> = report
+            .trace
+            .iter()
+            .filter_map(|(_, event)| match event {
+                Observation::Publishing
+                | Observation::VerdictLinked
+                | Observation::Published
+                | Observation::Injected(_)
+                | Observation::Recovered { .. }
+                | Observation::Delete(1)
+                | Observation::Deleted(1)
+                | Observation::Reaped => Some(event),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![Observation::Publishing];
+        if fault != Fault::LoseVerdictFile {
+            expected.push(Observation::VerdictLinked);
+        }
+        if fault == Fault::LoseVerdictDirectory {
+            expected.push(Observation::Published);
+        }
+        if survived {
+            let mut saved: Value = serde_json::from_slice(&before[path]).unwrap();
+            assert_eq!(saved["cleanup"], "pending");
+            saved.as_object_mut().unwrap().remove("cleanup");
+            assert_eq!(
+                saved,
+                serde_json::from_slice::<Value>(&report.files[path]).unwrap()
+            );
+        }
+        expected.extend([
+            Observation::Injected(fault),
+            Observation::Recovered {
+                claims: 1,
+                published: survived,
+            },
+            Observation::Deleted(1),
+            Observation::Reaped,
+        ]);
+        assert_eq!(events, expected.iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn an_interrupt_drains_each_submitted_verdict_before_the_sweep() {
+    let baseline = super::run(7, Setup::Complete);
+    for event in [Observation::Publishing, Observation::VerdictLinked] {
+        let at = baseline.trace.iter().find(|(_, e)| *e == event).unwrap().0;
+        let fault = Fault::InterruptAfter(at);
+        let report = inject(fault);
+        assert_eq!(report.outcome, baseline.outcome);
+        assert_eq!(
+            report.cleanup_error,
+            Some(runtime::Stopped::Interrupted(runtime::Signal::Term))
+        );
+        let events = report
+            .trace
+            .iter()
+            .map(|(_, event)| event)
+            .collect::<Vec<_>>();
+        let index = events.iter().position(|e| **e == event).unwrap();
+        assert_eq!(*events[index + 1], Observation::Injected(fault));
+        assert!(events[index + 2..].contains(&&Observation::Published));
+        assert!(!events.contains(&&Observation::Delete(1)));
+        assert_eq!(report.deleted, [0, 1]);
+    }
+}
+
+#[test]
+fn another_run_can_finish_during_either_verdict_sync() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        // The final return is timely even if the sync runs past the hard end.
+        let delay = decision::lasts(placed);
+        for fault in [
+            Fault::DelayVerdictFile(delay),
+            Fault::DelayVerdictDirectory(delay),
+        ] {
+            let model = provider();
+            let mut held = super::request(placed, bodies, "held", Duration::ZERO);
+            held.schedule.fault = Some(fault);
+            let start = Duration::from_secs(1);
+            let other = super::request(placed, bodies, "other", start);
+            let runs =
+                runtime::simulate_runs(&super::task::single(&model), vec![held, other]).unwrap();
+            let held = runs[0].as_ref().unwrap();
+            let other = runs[1].as_ref().unwrap();
+            for (run, name) in [(held, "held"), (other, "other")] {
+                let outcome = run.outcome.as_ref().unwrap();
+                assert_eq!(
+                    outcome.result.as_ref().unwrap().values(),
+                    [(Name::from_static("agent"), serde_json::json!(name))]
+                );
+                assert_eq!(run.cleanup_error, None);
+                assert_eq!(run.deleted, [0, 1]);
+            }
+            let time = |event| held.trace.iter().find(|(_, e)| *e == event).unwrap().0;
+            let began = time(Observation::Injected(fault));
+            let linked = time(Observation::VerdictLinked);
+            let published = time(Observation::Published);
+            let finished = start + other.trace.last().unwrap().0;
+            assert!(began < start && finished < published);
+            assert!(published > decision::lasts(placed));
+            if fault == Fault::DelayVerdictFile(delay) {
+                assert!(finished < linked && linked >= time(Observation::Publishing) + delay);
+            } else {
+                assert!(linked < began && published >= linked + delay);
+            }
+            let closed = time(Observation::Close(1));
+            assert!(published <= closed && closed <= time(Observation::Delete(1)));
+            assert_clean(&model.daemon.inventory());
+        }
+    });
+}
+
+#[test]
+fn record_and_recovery_delays_must_fit_on_the_host_clock() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let day = Duration::from_hours(24);
+        let late = Duration::from_secs(u64::MAX).checked_sub(5 * day).unwrap();
+        for (start, delay) in [
+            (late, 6 * day),
+            (late, 5 * day + Duration::from_nanos(999_999_998)),
+            (Duration::from_secs(1), Duration::MAX),
+            (Duration::ZERO, Duration::MAX),
+        ] {
+            for fault in [
+                Fault::CrashAfterReply,
+                Fault::DelayVerdictDirectory(delay),
+                Fault::DelayVerdictFile(delay),
+                Fault::DelayCheckpoint(delay),
+            ] {
+                let model = provider();
+                let mut run = super::request(placed, bodies, "late", start);
+                run.schedule.fault = Some(fault);
+                if fault == Fault::CrashAfterReply {
+                    run.reap_after = delay;
+                }
+                let error =
+                    runtime::simulate_runs(&super::task::single(&model), vec![run]).unwrap_err();
+                assert!(
+                    error.to_string().contains("overflows the host clock"),
+                    "{error}"
+                );
+                assert!(model.daemon.inventory().reached.is_empty());
+            }
+        }
+        let model = provider();
+        let mut run = super::request(placed, bodies, "late", late);
+        let fault = Fault::DelayVerdictDirectory(Duration::from_secs(20));
+        run.schedule.fault = Some(fault);
+        let runs = runtime::simulate_runs(&super::task::single(&model), vec![run]).unwrap();
+        let report = runs[0].as_ref().unwrap();
+        assert!(report.outcome.is_ok());
+        assert_eq!(report.cleanup_error, None);
+        assert!(
+            report
+                .trace
+                .iter()
+                .any(|(_, event)| *event == Observation::Injected(fault))
+        );
+        assert_clean(&model.daemon.inventory());
+    });
 }
 
 #[test]

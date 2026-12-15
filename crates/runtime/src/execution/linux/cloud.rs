@@ -179,6 +179,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     fn receive(&mut self, mut reply: Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
         reply.apply(&mut self.provision.admissions.inventory);
         match reply {
+            Reply::Published(result) => ready.push(Ready::Published(result)),
             Reply::Issued(handle, result) => self
                 .cloud
                 .jobs

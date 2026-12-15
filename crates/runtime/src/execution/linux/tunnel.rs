@@ -162,6 +162,14 @@ impl Tunnels {
         self.streams.watch(id, Some(interest))
     }
 
+    pub(super) fn hold(&mut self, id: u64) -> io::Result<()> {
+        if let Some(Slot::Open(prefix)) = self.slots.get_mut(&id) {
+            prefix.clear();
+            self.streams.watch(id, None)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare(
         &mut self,
         poll: &mut Poll,

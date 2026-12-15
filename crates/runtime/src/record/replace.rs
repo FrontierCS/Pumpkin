@@ -27,15 +27,29 @@ pub(crate) fn replace(
 
 // A crash can leave both names pointing at the same inode. Never truncate
 // the temporary file, or reuse it to replace the final cleanup report.
-pub(crate) fn publish(
-    dir: &Path,
-    bytes: &[u8],
-    mut apply: impl FnMut(Step<'_>) -> Result<(), String>,
-) -> Result<(), String> {
-    let temporary = dir.join(".verdict.partial");
-    apply(Step::CreateNew(&temporary, bytes))?;
-    apply(Step::SyncFile(&temporary))?;
-    apply(Step::Link(&temporary, &dir.join(OUTCOME)))?;
-    let removed = apply(Step::Remove(&temporary));
-    crate::failed_also(apply(Step::SyncDir(dir)), removed)
+pub(crate) enum Publication {
+    File(Vec<u8>),
+    Directory(Result<(), String>),
+}
+
+impl Publication {
+    pub(crate) fn advance(
+        self,
+        dir: &Path,
+        mut apply: impl FnMut(Step<'_>) -> Result<(), String>,
+    ) -> Result<Option<Self>, String> {
+        match self {
+            Self::File(bytes) => {
+                let temporary = dir.join(".verdict.partial");
+                apply(Step::CreateNew(&temporary, &bytes))?;
+                apply(Step::SyncFile(&temporary))?;
+                apply(Step::Link(&temporary, &dir.join(OUTCOME)))?;
+                Ok(Some(Self::Directory(apply(Step::Remove(&temporary)))))
+            }
+            Self::Directory(removed) => {
+                crate::failed_also(apply(Step::SyncDir(dir)), removed)?;
+                Ok(None)
+            }
+        }
+    }
 }
