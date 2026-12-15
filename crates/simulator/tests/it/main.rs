@@ -4,4 +4,5 @@
     reason = "failed invariants stop a simulation"
 )]
 
+mod record_copy;
 mod simulation;

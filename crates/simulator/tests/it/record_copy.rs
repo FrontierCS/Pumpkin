@@ -2,61 +2,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use controller_link::record::{Destination, Item, Stamp, changes, decode_held, transfer};
+use controller_link::record::{Destination, Item, changes, decode_held, transfer};
 use controller_link::retry::{self, Attempt};
 use controller_link::stream::{Head, Unanswered};
 use schema::frame;
-use schema::ir::Mode;
 use schema::sandbox::tree_mode;
 
-#[derive(Default)]
-struct Memory(BTreeMap<PathBuf, (Stamp, Vec<u8>)>);
-
-impl Destination for Memory {
-    type File = Vec<u8>;
-
-    fn held(&self) -> Vec<u8> {
-        let mut body = Vec::new();
-        for (path, (stamp, _)) in &self.0 {
-            serde_json::to_writer(&mut body, &(path.as_os_str(), stamp)).unwrap();
-        }
-        body
-    }
-
-    fn directory(&mut self, _: &Path) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn create(&mut self) -> Result<Self::File, String> {
-        Ok(Vec::new())
-    }
-
-    fn place(
-        &mut self,
-        path: &Path,
-        file: Self::File,
-        stamp: Stamp,
-        mode: Mode,
-    ) -> Result<Option<Stamp>, String> {
-        assert_eq!(mode.bits(), 0o644);
-        assert_eq!(stamp.size_bytes, file.len() as u64);
-        Ok(self
-            .0
-            .insert(path.to_owned(), (stamp, file))
-            .map(|(old, _)| old))
-    }
-
-    fn has_record(&self) -> bool {
-        self.0.contains_key(Path::new("record.json"))
-    }
-}
-
-fn stamp(bytes: &[u8]) -> Stamp {
-    Stamp {
-        size_bytes: bytes.len() as u64,
-        modified_seconds: 1,
-    }
-}
+#[path = "../../src/copy/memory.rs"]
+mod memory;
+use memory::{Memory, stamp};
 
 fn file(wire: &mut Vec<u8>, name: &str, bytes: &[u8]) {
     let item = Item::File {
@@ -148,7 +102,7 @@ fn retry_at_every_byte_boundary() {
         copy_record(&mut copy, respond, &mut delays).unwrap();
         assert_eq!(delays, [Duration::ZERO]);
         for (name, bytes) in files {
-            assert_eq!(copy.0[Path::new(name)].1, bytes);
+            assert_eq!(copy.0[Path::new(name)], bytes);
         }
     }
 }
@@ -188,7 +142,7 @@ fn refresh_resends_cleanup_before_the_outcome() {
     file(&mut wire, "outcome.json", b"new");
     finish(&mut wire);
     publish(&mut copy, &wire);
-    assert_eq!(copy.0[Path::new("outcome.json")].1, b"new");
+    assert_eq!(copy.0[Path::new("outcome.json")], b"new");
 }
 
 #[test]
@@ -237,7 +191,7 @@ fn refusal_after_a_cut_preserves_files_without_publishing_the_record() {
     );
     assert_eq!(delays, [Duration::ZERO]);
     assert!(!copy.has_record());
-    assert_eq!(copy.0[Path::new("a")].1, b"ok");
+    assert_eq!(copy.0[Path::new("a")], b"ok");
 
     file(&mut wire, "unexpected", b"");
     delays.clear();

@@ -319,6 +319,33 @@ pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
     (provider, id)
 }
 
+pub(super) fn released(report: &Simulation) -> bool {
+    if !report.live.is_empty() || report.cleanup_error.is_some() {
+        return false;
+    }
+    let mut removed = BTreeSet::new();
+    if let Some(receipts) = report.files.get(Path::new("reaps.jsonl")) {
+        for line in std::str::from_utf8(receipts).unwrap().lines() {
+            let receipt: Value = serde_json::from_str(line).unwrap();
+            removed.insert(resource(&receipt));
+        }
+    }
+    inventory(report)
+        .slots
+        .into_values()
+        .all(|slot| match slot {
+            ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
+            ownership::Receipt::Created {
+                provider,
+                id,
+                delete,
+            } => {
+                delete == Some(ownership::Deletion::Deleted)
+                    || removed.contains(&(provider.to_string(), id))
+            }
+        })
+}
+
 fn outstanding(report: &Simulation) -> BTreeSet<(String, String)> {
     let mut outstanding = BTreeSet::new();
     for receipt in inventory(report).slots.into_values() {

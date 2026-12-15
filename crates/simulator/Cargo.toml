@@ -11,6 +11,8 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+controller-link = { path = "../controller-link" }
+retention = { path = "../retention" }
 ownership = { path = "../ownership" }
 base64.workspace = true
 ec2 = { path = "../../providers/ec2", default-features = false, features = ["simulation"] }

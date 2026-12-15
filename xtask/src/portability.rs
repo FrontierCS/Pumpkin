@@ -46,6 +46,8 @@ pub(super) fn run(mut args: Portability) -> Result<()> {
         "stdx",
         "schema",
         "ownership",
+        "controller-link",
+        "retention",
         "oci",
         "placement",
         "decision",

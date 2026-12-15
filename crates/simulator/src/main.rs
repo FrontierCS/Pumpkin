@@ -31,6 +31,7 @@ use stdx::reactor::Interest;
 use task::{Profile, ROLES, Workload};
 mod builder;
 mod cloud;
+mod copy;
 mod daemon;
 mod faults;
 mod incident;
@@ -95,6 +96,7 @@ struct Batch {
     build_cache_hits: u64,
     contended_locks: u64,
     models: model::Stats,
+    copies: copy::Stats,
     outputs: output::Stats,
     asset_runs: u64,
     shared_jobs: u64,
@@ -472,6 +474,7 @@ impl Case {
             batch.stopped += 1;
         }
         batch.trace(&report, started, decision::lasts(&task.placed), self);
+        copy::check(seed, report, batch);
     }
 
     fn stopped(&self, report: &Simulation, replies: &Replies, unread: usize) {
