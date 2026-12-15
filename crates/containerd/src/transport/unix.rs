@@ -20,17 +20,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 impl<'a> Session<'a, UnixStream> {
     fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, String> {
         let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let open = || {
-            let stream = UnixStream::connect(socket).map_err(H2Error::Io)?;
-            stream.set_nonblocking(true).map_err(H2Error::Io)?;
-            Self::open(stream, namespace, by)
-        };
-        open().map_err(|error| {
-            format!(
-                "connecting to containerd at {} failed: {error}",
-                socket.display()
-            )
-        })
+        stdx::net::connect_unix(socket)
+            .map_err(H2Error::Io)
+            .and_then(|stream| Self::open(stream, namespace, by))
+            .map_err(|error| {
+                format!(
+                    "connecting to containerd at {} failed: {error}",
+                    socket.display()
+                )
+            })
     }
 
     pub(crate) fn connect(

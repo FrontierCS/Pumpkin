@@ -26,6 +26,7 @@ rustix = { workspace = true, features = ["event"], optional = true }
 sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 stdx = { path = "../stdx" }
 test-support = { path = "../test-support" }
 prost.workspace = true

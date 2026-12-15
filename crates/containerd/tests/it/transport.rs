@@ -177,6 +177,34 @@ fn serve_cleanup(listener: &UnixListener) {
 }
 
 #[test]
+fn a_full_accept_queue_fails_setup_and_cleanup() {
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = thread::scope(|scope| {
+        scope.spawn(|| serve_version_conn(&listener, "v2.0.0"));
+        Client::connect(&socket, "pumpkin").unwrap()
+    });
+
+    rustix::net::listen(&listener, 1).unwrap();
+    let mut queued = Vec::new();
+    let full = loop {
+        match stdx::net::connect_unix(&socket) {
+            Ok(stream) => queued.push(stream),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+    for error in [
+        Client::connect(&socket, "pumpkin").unwrap_err(),
+        client.list_owned("").unwrap_err(),
+        client.remove_checked("box", |_| Ok(None)).unwrap_err(),
+    ] {
+        assert!(error.contains(&full.to_string()), "{error}");
+    }
+}
+
+#[test]
 fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
     let dir = TestDir::new();
     let socket = dir.path().join("server.sock");
