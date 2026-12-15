@@ -14,6 +14,11 @@ impl Command {
             .envs(self.env.iter().map(|(k, v)| (k, v)));
         command
     }
+
+    fn options(&self, now: Duration) -> Run<'_> {
+        let how = Run::new(Bound::Within(self.by.saturating_sub(now)), Echo::Silent);
+        self.input.as_deref().map_or(how, |input| how.input(input))
+    }
 }
 
 impl From<process::Failure> for Failure {
@@ -37,25 +42,19 @@ impl From<process::Failure> for Failure {
 }
 
 pub fn execute(command: &Command, now: Duration) -> Output {
-    execute_interruptible(command, now, &|| false)
+    Ok(process::run(&mut command.process(), command.options(now))?.stdout)
 }
 
+/// Cancellation returns `None` whether it prevented a spawn or stopped a running process.
 pub fn execute_interruptible(
     command: &Command,
     now: Duration,
     interrupted: &dyn Fn() -> bool,
-) -> Output {
-    let mut process = command.process();
-    let mut how = Run::new(Bound::Within(command.by.saturating_sub(now)), Echo::Silent);
-    if let Some(input) = &command.input {
-        how = how.input(input);
+) -> Option<Output> {
+    match process::run_interruptible(&mut command.process(), command.options(now), interrupted) {
+        Ok(output) => output.map(|output| Ok(output.stdout)),
+        Err(error) => Some(Err(error.into())),
     }
-    process::run_interruptible(&mut process, how, interrupted)?
-        .map(|output| output.stdout)
-        .ok_or_else(|| Failure {
-            message: "the command was cancelled".into(),
-            cause: Cause::Unwatched,
-        })
 }
 
 /// Drive the provider's ordinary operations for standalone cleanup.

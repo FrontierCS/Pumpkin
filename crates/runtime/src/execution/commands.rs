@@ -500,4 +500,10 @@ fn run_fill_command(command: &Command, purpose: &Purpose<&crate::record::claim::
     provider::command::execute_interruptible(command, Machine.now(), &|| {
         purpose.setting_up() && interrupted()
     })
+    .unwrap_or_else(|| {
+        Err(provider::command::Failure {
+            cause: Cause::Unwatched,
+            message: "the asset fill was stopped during setup".into(),
+        })
+    })
 }

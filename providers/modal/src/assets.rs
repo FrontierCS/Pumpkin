@@ -146,7 +146,7 @@ impl Assets for Modal {
             let request = Request::Held {
                 image: image.as_str(),
             };
-            if helper.call::<bool>(
+            if helper.publish::<bool>(
                 &request,
                 Deadline::after(ASK_TIMEOUT),
                 EXPECTED,

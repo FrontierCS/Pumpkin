@@ -88,7 +88,7 @@ pub(crate) enum Request<'a> {
     /// order of `references`.
     #[cfg(all(target_os = "linux", feature = "live"))]
     Import {
-        references: Vec<&'a str>,
+        references: &'a [String],
         secret: Option<&'a str>,
         sandboxd: Option<create::Sandboxd<'a>>,
     },
@@ -269,20 +269,18 @@ impl Helper {
     }
 
     #[cfg(all(target_os = "linux", feature = "live"))]
-    pub(crate) fn call<T: DeserializeOwned>(
+    pub(super) fn publish<T: DeserializeOwned>(
         &self,
         request: &Request<'_>,
         by: Deadline,
         expected: &str,
         interrupted: &dyn Fn() -> bool,
-    ) -> Result<T, String> {
+    ) -> Result<T, provider::PublishError> {
         let input = request.encode();
         let command = self.command(input, by.remaining().unwrap_or_default());
-        answer(
-            request.name(),
-            command::execute_interruptible(&command, Duration::ZERO, interrupted),
-            expected,
-        )
+        let output = command::execute_interruptible(&command, Duration::ZERO, interrupted)
+            .ok_or(provider::PublishError::Interrupted)?;
+        answer(request.name(), output, expected).map_err(provider::PublishError::Failed)
     }
 
     pub(crate) fn pending<T: DeserializeOwned, U: 'static>(

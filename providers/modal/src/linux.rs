@@ -181,7 +181,7 @@ impl Provider for Modal {
         image: &Image,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
-        let imported = self.import(&self.push(&[image], interrupted)?, None)?;
+        let imported = self.import([image], None, interrupted)?;
         let [imported] = <[String; 1]>::try_from(imported).map_err(|imported| {
             format!(
                 "the Modal helper's `import` answered {} ids for one image: expected its id",
@@ -213,43 +213,28 @@ impl Provider for Modal {
 }
 
 impl Modal {
-    /// Verifies each of `images`, which are distinct, in the repository for `sandboxd`'s platform
-    /// and returns their digest references in order.
-    fn push(
+    /// Check each distinct image in the registry before asking Modal to import the batch.
+    fn import<'a>(
         &self,
-        images: &[&Image],
+        images: impl IntoIterator<Item = &'a Image>,
+        sandboxd: Option<Sandboxd<'_>>,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Vec<String>, PublishError> {
-        // Modal runs `sandboxd`'s platform alone.
-        let runs = "Modal runs sandboxes on";
-        let mut references = Vec::with_capacity(images.len());
+        let mut references = Vec::new();
         for image in images {
             if interrupted() {
                 return Err(PublishError::Interrupted);
             }
-            self.registry
-                .check_manifest_platform(
-                    &self.images.repository,
-                    image,
-                    &Platform::sandboxd(),
-                    runs,
-                )
-                .map_err(PublishError::Failed)?;
+            self.registry.check_manifest_platform(
+                &self.images.repository,
+                image,
+                &Platform::sandboxd(),
+                "Modal runs sandboxes on",
+            )?;
             references.push(self.registry.reference(&self.images.repository, image));
         }
-        Ok(references)
-    }
-
-    /// Has Modal import the image at each of `references`, which [`push`](Self::push) gave, with
-    /// `sandboxd` built in if given. Returns what the helper answers: their ids in Modal, in the
-    /// order of `references`.
-    fn import(
-        &self,
-        references: &[String],
-        sandboxd: Option<Sandboxd<'_>>,
-    ) -> Result<Vec<String>, String> {
         let request = Request::Import {
-            references: references.iter().map(String::as_str).collect(),
+            references: &references,
             secret: self.images.secret.as_ref().map(SecretName::as_str),
             sandboxd,
         };
@@ -262,7 +247,7 @@ impl Modal {
         let by = Deadline::after(IMPORT_TIMEOUT);
         self.commands
             .helper
-            .call(&request, by, &expected, &|| false)
+            .publish(&request, by, &expected, interrupted)
     }
 }
 
@@ -276,8 +261,7 @@ impl CompanionImages for Modal {
     ) -> Result<Vec<ImageRef>, PublishError> {
         let sandboxd = Sandboxd::published(sandboxd, vec![SANDBOXD_PATH])?;
         let batch = Batch::of(images);
-        let pushed = self.push(&batch.distinct().collect::<Vec<_>>(), interrupted)?;
-        let imported = self.import(&pushed, Some(sandboxd))?;
+        let imported = self.import(batch.distinct(), Some(sandboxd), interrupted)?;
         batch.references(imported).map_err(PublishError::from)
     }
 }

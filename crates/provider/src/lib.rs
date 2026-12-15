@@ -23,8 +23,7 @@ mod values;
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use assets::lock_asset;
-/// A publish returns [`PublishError::Interrupted`] when its caller asks to stop while it waits
-/// for an engine slot or an asset lock.
+/// A publisher returns [`PublishError::Interrupted`] when it stops at the caller's request.
 pub use stdx::WaitError as PublishError;
 
 /// The driver and every simulated provider must advance the same virtual clock.

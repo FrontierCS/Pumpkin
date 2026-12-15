@@ -3,10 +3,10 @@ use provider::RunTag;
 
 #[cfg(target_os = "linux")]
 #[test]
-fn failed_commands_preserve_the_exit_code_and_stderr_bytes() {
+fn commands_distinguish_cancellation_expiry_and_failed_exits() {
     use std::time::Duration;
 
-    use provider::command::{Cause, Command, Failure, execute};
+    use provider::command::{Cause, Command, Failure, execute, execute_interruptible};
 
     let bytes = vec![0xff; 8192];
     let command = Command {
@@ -17,6 +17,14 @@ fn failed_commands_preserve_the_exit_code_and_stderr_bytes() {
         input: Some(bytes.clone()),
         by: Duration::from_secs(3),
     };
+    assert!(execute_interruptible(&command, Duration::ZERO, &|| true).is_none());
+    assert!(matches!(
+        execute_interruptible(&command, command.by, &|| false),
+        Some(Err(Failure {
+            cause: Cause::Expired,
+            ..
+        }))
+    ));
     assert!(matches!(
         execute(&command, Duration::ZERO),
         Err(Failure { cause: Cause::Exited { code: Some(17), stderr }, .. }) if stderr == bytes
