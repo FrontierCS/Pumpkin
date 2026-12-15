@@ -16,7 +16,7 @@ use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
     Observation, OutputCall, ReapCrash, Report as Simulation, Schedule, SimulationFault,
-    SimulationRun, SimulationScript, simulate, simulate_runs,
+    SimulationRun, SimulationScript, simulate, simulate_runs, simulate_schedule,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;

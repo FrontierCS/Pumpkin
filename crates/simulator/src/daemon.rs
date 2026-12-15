@@ -2,11 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::time::Duration;
 
 use containerd::simulation::{Daemon, Fault, Inventory, Rpc};
 use containerd_provider::Simulated;
 use provider::{RunTag, Sweep};
 use runtime::{Observation, Simulation, SimulationFault, Stopped};
+use schema::ir::Name;
 
 use super::{Batch, Case};
 
@@ -501,19 +503,13 @@ fn retained(model: &Simulated, invisible: Option<NonZeroU32>) {
 
 pub(super) fn overlap(
     case: &Case,
-    task: &super::task::Task,
-    bodies: &runtime::task::Bodies<'_>,
-    started: std::time::Duration,
+    builds: &mut super::builder::Builds<'_>,
+    sources: &runtime::task::Sources,
+    args: [&lang::Args; 2],
     batch: &mut Batch,
 ) {
-    use std::time::Duration;
-
     use runtime::{Schedule, SimulationRun, SimulationScript};
-    use schema::ir::Name;
 
-    let Some((peer, args)) = &task.peer else {
-        return;
-    };
     if !matches!(case.platform, super::Platform::Containerd(..))
         || case.workload.agents != 1
         || case.workload.missing_workspace
@@ -523,57 +519,151 @@ pub(super) fn overlap(
         return;
     }
     let seed = case.driver_seed;
-    let other = runtime::task::Bodies::new(&task.sources, args).unwrap();
+    let bodies = args.map(|args| runtime::task::Bodies::new(sources, args).unwrap());
     let host = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
-    let starts = [started, started + Duration::from_micros(seed % 16)];
     let crash = seed.is_multiple_of(2);
-    let runs = [
-        ("first", &task.placed, bodies, seed, b"1000"),
-        ("second", peer, &other, !seed, b"1010"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(
-        |(index, (tag, placed, bodies, seed, output))| SimulationRun {
-            run: RunTag::try_from(tag.to_owned()).unwrap(),
-            start: starts[index],
-            reap_after: Duration::from_secs(1),
-            placed,
-            bodies,
-            schedule: Schedule {
-                seed,
-                fault: (index == 0 && crash).then_some(SimulationFault::CrashAfterVerdict),
-                reap: None,
-            },
-            outputs: vec![vec![runtime::OutputCall::submit(
-                Name::from_static("final"),
-                output.to_vec(),
-                true,
-            )]],
-            script: SimulationScript::Direct,
-        },
-    )
-    .collect();
-    let reports = runtime::simulate_runs(&host, runs).unwrap();
+    let mut starts = Vec::new();
+    let mut build_turns = Vec::new();
+    let reports = runtime::simulate_schedule(&host, 2, |now, ready| {
+        if now.is_zero() {
+            return Some(builds.start());
+        }
+        if !starts.is_empty() {
+            assert!(builds.running());
+            let state = host.daemon.inventory();
+            assert!(state.tasks.contains_key("second.agent-0"));
+            assert_eq!(
+                state.lifecycle["second.agent-0"].last().unwrap().1,
+                Rpc::StartTask
+            );
+            build_turns.push(now);
+        }
+        builds.advance(now, |driver, placed, building| {
+            let (tag, seed, output) = if driver == 0 {
+                batch.record("peer", placed.workflow().ir());
+                ("second", !seed, b"1010")
+            } else {
+                ("first", seed, b"1000")
+            };
+            let fault = (driver == 1 && crash).then_some(SimulationFault::CrashAfterVerdict);
+            starts.push((driver, now, fault));
+            ready.push(SimulationRun {
+                run: RunTag::try_from(tag.to_owned()).unwrap(),
+                start: now,
+                reap_after: Duration::from_secs(1),
+                placed,
+                bodies: &bodies[driver],
+                schedule: Schedule {
+                    seed,
+                    fault,
+                    reap: None,
+                },
+                outputs: vec![submissions(output, seed, building)],
+                script: SimulationScript::Paced(Duration::from_micros(1000 + seed % 500)),
+            });
+        })
+    })
+    .unwrap();
+    assert_eq!(reports.len(), 2);
     let state = host.daemon.inventory();
     assert_overlap(&state);
-    batch.record("overlap", (&state.lifecycle, peer.workflow().ir()));
-    for (index, report) in reports.into_iter().enumerate() {
-        let report = report.unwrap();
-        let scores = report.outcome.as_ref().unwrap().result.as_ref().unwrap();
-        assert_eq!(
-            scores.values(),
-            [(Name::from_static("solver"), serde_json::json!(index + 1))]
-        );
-        assert_eq!(report.cleanup_error, None);
-        assert!(report.live.is_empty());
-        assert_eq!(report.before_reap.is_some(), index == 0 && crash);
-        for (at, event) in &report.trace {
-            batch.hash(starts[index] + *at, event);
-        }
-        batch.finish_trace(&report);
+    batch.record("overlap", (&build_turns, &state.lifecycle));
+    for ((driver, start, fault), report) in starts.into_iter().zip(reports) {
+        check_pair_run(&report.unwrap(), driver, start, fault, &build_turns, batch);
     }
+    batch.built_during_execution += u64::from(!build_turns.is_empty());
     batch.overlapping_pairs += 1;
+}
+
+fn submissions(output: &[u8], seed: u64, building: bool) -> Vec<runtime::OutputCall> {
+    let mut outputs = Vec::new();
+    if building {
+        // At least 13 ms between the first and last draft, spanning a
+        // 7 ms build interrupted halfway and restarted from scratch.
+        for draft in 0..14 + seed % 5 {
+            outputs.push(runtime::OutputCall::submit(
+                Name::from_static("final"),
+                format!("{draft:04}").into_bytes(),
+                false,
+            ));
+        }
+    }
+    outputs.push(runtime::OutputCall::submit(
+        Name::from_static("final"),
+        output.to_vec(),
+        true,
+    ));
+    outputs
+}
+
+fn check_pair_run(
+    report: &Simulation,
+    driver: usize,
+    start: Duration,
+    fault: Option<SimulationFault>,
+    build_turns: &[Duration],
+    batch: &mut Batch,
+) {
+    if driver == 0 && !build_turns.is_empty() {
+        check_progress(report, start, build_turns);
+    }
+    let scores = report.outcome.as_ref().unwrap().result.as_ref().unwrap();
+    assert_eq!(
+        scores.values(),
+        [(Name::from_static("solver"), serde_json::json!(2 - driver))]
+    );
+    assert_eq!(report.cleanup_error, None);
+    assert!(report.live.is_empty());
+    assert_eq!(report.before_reap.is_some(), fault.is_some());
+    let reached = report.trace.iter().filter_map(|(_, event)| match event {
+        Observation::Injected(fault) => Some(*fault),
+        _ => None,
+    });
+    assert!(reached.eq(fault));
+    for (at, event) in &report.trace {
+        batch.hash(start + *at, event);
+    }
+    batch.finish_trace(report);
+}
+
+fn check_progress(report: &Simulation, start: Duration, build_turns: &[Duration]) {
+    use schema::sandbox::op::Receipt;
+    let mut saved = report.trace.iter().filter_map(|(at, event)| {
+        matches!(
+            event,
+            Observation::OutputRead {
+                slot: 0,
+                receipt: Some(Receipt::Stored),
+                ..
+            }
+        )
+        .then_some(start + *at)
+    });
+    let mut previous = report
+        .events
+        .iter()
+        .find_map(|(at, event, _)| {
+            matches!(event, decision::Event::WorkStarted).then_some(start + *at)
+        })
+        .unwrap();
+    for &turn in build_turns {
+        assert!(saved.any(|at| previous < at && at < turn));
+        previous = turn;
+    }
+    assert!(saved.any(|at| at > previous));
+
+    let ended = report
+        .events
+        .iter()
+        .find_map(|(at, event, _)| {
+            matches!(
+                event,
+                decision::Event::AgentExited { .. } | decision::Event::AgentTornDown { .. }
+            )
+            .then_some(start + *at)
+        })
+        .unwrap();
+    assert!(ended > previous);
 }
 
 fn assert_overlap(state: &Inventory) {

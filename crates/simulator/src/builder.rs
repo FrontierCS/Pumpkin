@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::rc::Rc;
 use std::time::Duration;
 
 use lang::{Declared, Plan, Problems};
@@ -24,6 +23,7 @@ pub(super) enum Event {
     Started,
     Uploaded,
     Published,
+    Lost,
     Cached,
     Released,
 }
@@ -36,13 +36,14 @@ pub(super) struct Observation {
     pub(super) event: Event,
 }
 
-struct Builder(Rc<RefCell<State>>);
+// Drivers retain their services across turns. Dropping a ticket can release
+// a lock from inside a driver step or when an entire driver disappears.
+struct Builder(RefCell<State>);
 
 struct State {
     now: Duration,
     width: NonZeroUsize,
     duration: Duration,
-    next_driver: usize,
     holders: BTreeMap<Sha256Digest, Owner>,
     queue: VecDeque<Sha256Digest>,
     running: BTreeMap<Sha256Digest, Duration>,
@@ -110,31 +111,29 @@ impl State {
 
 impl Builder {
     fn new(width: NonZeroUsize, duration: Duration) -> Self {
-        Self(Rc::new(RefCell::new(State {
+        Self(RefCell::new(State {
             now: Duration::ZERO,
             width,
             duration,
-            next_driver: 0,
             holders: BTreeMap::new(),
             queue: VecDeque::new(),
             running: BTreeMap::new(),
             store: super::registry::Store::default(),
             cache: BTreeMap::new(),
             trace: Vec::new(),
-        })))
+        }))
     }
 
     fn submit(
         &self,
+        index: usize,
         placed: Placed,
         plan: Plan,
         jobs: NonZeroUsize,
-    ) -> Result<Driver<Client>, Problems> {
-        let index = self.0.borrow().next_driver;
-        self.0.borrow_mut().next_driver += 1;
+    ) -> Result<Driver<Client<'_>>, Problems> {
         let service = Client {
             index,
-            world: Rc::clone(&self.0),
+            world: &self.0,
             live: Vec::new(),
             cancelled: false,
         };
@@ -167,13 +166,13 @@ impl AsRef<Image> for Built {
     }
 }
 
-struct Ticket {
+struct Ticket<'w> {
     owner: Owner,
     digest: Sha256Digest,
-    world: Rc<RefCell<State>>,
+    world: &'w RefCell<State>,
 }
 
-impl Ticket {
+impl Ticket<'_> {
     fn lock(&self) -> bool {
         let mut state = self.world.borrow_mut();
         let held = if let std::collections::btree_map::Entry::Vacant(entry) =
@@ -197,7 +196,7 @@ impl Ticket {
     }
 }
 
-impl Drop for Ticket {
+impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         let mut state = self.world.borrow_mut();
         if state.holders.get(&self.digest) != Some(&self.owner) {
@@ -210,18 +209,18 @@ impl Drop for Ticket {
     }
 }
 
-struct Client {
+struct Client<'w> {
     index: usize,
-    world: Rc<RefCell<State>>,
-    live: Vec<Ticket>,
+    world: &'w RefCell<State>,
+    live: Vec<Ticket<'w>>,
     cancelled: bool,
 }
 
-impl Service for Client {
+impl<'w> Service for Client<'w> {
     type Target = ();
     type Prepared = Prepared;
     type Built = Built;
-    type Waiting = Ticket;
+    type Waiting = Ticket<'w>;
 
     fn prepare(&mut self, declared: Declared<'_, Prepared>) -> Result<Prepared, String> {
         let recipe = declared.recipe;
@@ -270,7 +269,7 @@ impl Service for Client {
                         node: ready.index,
                     },
                     digest: ready.prepared.digest,
-                    world: Rc::clone(&self.world),
+                    world: self.world,
                 }
             }
             Request::Retry(_, ticket) => ticket,
@@ -352,7 +351,6 @@ enum Scenario {
 }
 
 pub(super) struct BuiltTask {
-    pub(super) peer: Option<Placed>,
     pub(super) store: super::registry::Store,
     pub(super) placed: Placed,
     pub(super) trace: Vec<Observation>,
@@ -363,6 +361,7 @@ pub(super) fn check(
     placed: Placed,
     plan: Plan,
     replay: impl Fn(bool) -> Plan,
+    overlap: impl FnOnce(&mut Builds<'_>, bool),
 ) -> BuiltTask {
     let scenario = match seed % 5 {
         0 => Scenario::Complete,
@@ -385,19 +384,72 @@ pub(super) fn check(
     } else {
         [peer, plan]
     };
-    let mut first = builder.submit(placed.clone(), first, jobs).unwrap();
-    let mut second = builder.submit(placed, second, jobs).unwrap();
+    // With two job slots but one builder, the distinct solver builds run
+    // in sequence. The second driver can disappear after the first finishes.
+    let lose = scenario == Scenario::Complete && !same && jobs > width && limits & 8 != 0;
+    let retry = lose.then(|| Retry {
+        placed: placed.clone(),
+        plan: replay(true),
+        jobs,
+    });
+    let drivers = contend(&builder, placed, [first, second], jobs, scenario, delay);
+    let mut results = [None, None];
+    let mut builds = Builds {
+        builder: &builder,
+        drivers,
+        slots: results.each_mut().map(Some),
+        turns: 0,
+        retry,
+    };
+    if scenario == Scenario::Complete {
+        overlap(&mut builds, same);
+    }
+    let mut now = builds.start();
+    while !builds.drivers.is_empty() {
+        now = builds.advance(now, |_, _, _| {}).unwrap_or(now);
+    }
+    assert!(builder.due().is_none());
+    assert!(builds.retry.is_none());
+    drop(builds);
+    let trace = std::mem::take(&mut builder.0.borrow_mut().trace);
+    verify(
+        &trace,
+        scenario,
+        jobs.get(),
+        jobs.min(width).get(),
+        same,
+        delay,
+        &results,
+    );
+    let placed = results[survivor].take().unwrap();
+    warm(&builder, replay(true), jobs, &placed);
+    let store = builder.0.into_inner().store;
+    BuiltTask {
+        store,
+        placed,
+        trace,
+    }
+}
+
+fn contend(
+    builder: &Builder,
+    placed: Placed,
+    [first, second]: [Plan; 2],
+    jobs: NonZeroUsize,
+    scenario: Scenario,
+    delay: Duration,
+) -> Vec<Driver<Client<'_>>> {
+    let mut first = builder.submit(0, placed.clone(), first, jobs).unwrap();
+    let mut second = builder.submit(1, placed, second, jobs).unwrap();
     assert!(first.step().unwrap().is_none());
     assert!(second.step().unwrap().is_none());
-    let mut now = delay.checked_sub(Duration::from_nanos(1)).unwrap();
-    builder.advance(now);
+    builder.advance(delay.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(builder.due(), Some(delay));
-    let drivers = match scenario {
+    match scenario {
         Scenario::Complete => vec![first, second],
         Scenario::CrashBeforePublish | Scenario::CrashAfterPublish => {
             if scenario == Scenario::CrashAfterPublish {
-                now = delay;
-                builder.advance(now);
+                builder.advance(delay);
                 // Publication precedes the winning driver's receipt and lock release.
                 assert!(second.step().unwrap().is_none());
             }
@@ -414,31 +466,11 @@ pub(super) fn check(
             assert!(second.step().unwrap().unwrap().is_err());
             vec![first]
         }
-    };
-    let mut workflows = drive(&builder, drivers, &mut now);
-    let trace = std::mem::take(&mut builder.0.borrow_mut().trace);
-    verify(
-        &trace,
-        scenario,
-        jobs.get(),
-        jobs.min(width).get(),
-        same,
-        delay,
-        &workflows,
-    );
-    let placed = workflows.remove(&survivor).unwrap();
-    warm(&builder, replay(true), jobs, &placed);
-    let store = std::mem::take(&mut builder.0.borrow_mut().store);
-    BuiltTask {
-        peer: workflows.remove(&0),
-        store,
-        placed,
-        trace,
     }
 }
 
 fn warm(builder: &Builder, plan: Plan, jobs: NonZeroUsize, placed: &Placed) {
-    let mut warm = builder.submit(placed.clone(), plan, jobs).unwrap();
+    let mut warm = builder.submit(2, placed.clone(), plan, jobs).unwrap();
     assert_eq!(*placed, warm.step().unwrap().unwrap().unwrap());
     let state = builder.0.borrow();
     assert!(state.holders.is_empty() && state.queue.is_empty());
@@ -460,34 +492,80 @@ fn warm(builder: &Builder, plan: Plan, jobs: NonZeroUsize, placed: &Placed) {
     assert_eq!(cached, expected);
 }
 
-fn drive(
-    builder: &Builder,
-    mut drivers: Vec<Driver<Client>>,
-    now: &mut Duration,
-) -> BTreeMap<usize, Placed> {
-    let mut workflows = BTreeMap::new();
-    for _ in 0..8 {
-        builder.advance(*now);
-        drivers.retain_mut(|driver| {
-            if let Some(workflow) = driver.step().unwrap() {
-                assert!(
-                    workflows
-                        .insert(driver.service.index, workflow.unwrap())
-                        .is_none()
-                );
-                false
-            } else {
-                true
-            }
-        });
-        if drivers.is_empty() {
-            break;
-        }
-        *now = builder.due().unwrap_or(*now);
+struct Retry {
+    placed: Placed,
+    plan: Plan,
+    jobs: NonZeroUsize,
+}
+
+pub(super) struct Builds<'w> {
+    builder: &'w Builder,
+    drivers: Vec<Driver<Client<'w>>>,
+    slots: [Option<&'w mut Option<Placed>>; 2],
+    turns: usize,
+    retry: Option<Retry>,
+}
+
+impl<'w> Builds<'w> {
+    pub(super) fn start(&self) -> Duration {
+        self.builder.0.borrow().now
     }
-    assert!(drivers.is_empty());
-    assert!(builder.due().is_none());
-    workflows
+
+    pub(super) fn running(&self) -> bool {
+        !self.builder.0.borrow().running.is_empty()
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        now: Duration,
+        mut ready: impl FnMut(usize, &'w Placed, bool),
+    ) -> Option<Duration> {
+        self.turns += 1;
+        assert!(self.turns <= 8);
+        self.builder.advance(now);
+        if self.slots[0].is_none()
+            && let Some(retry) = self.retry.take()
+        {
+            let lost = self.drivers.pop().unwrap();
+            assert_eq!(lost.service.index, 1);
+            assert_eq!(lost.service.live.len(), 1);
+            let digest = &lost.service.live[0].digest;
+            assert!(self.builder.0.borrow().running.contains_key(digest));
+            self.builder.0.borrow_mut().observe(1, digest, Event::Lost);
+            drop(lost);
+            assert!(self.builder.due().is_none());
+            let replacement = self
+                .builder
+                .submit(1, retry.placed, retry.plan, retry.jobs)
+                .unwrap();
+            self.drivers.push(replacement);
+        }
+        self.drivers.retain_mut(|driver| {
+            let Some(workflow) = driver.step().unwrap() else {
+                return true;
+            };
+            let index = driver.service.index;
+            let placed = self.slots[index].take().unwrap().insert(workflow.unwrap());
+            for role in &placed.workflow().ir().roles {
+                self.builder
+                    .0
+                    .borrow()
+                    .store
+                    .verify(&role.image, None)
+                    .unwrap();
+            }
+            ready(index, placed, self.builder.due().is_some());
+            false
+        });
+        if self.drivers.is_empty() {
+            return None;
+        }
+        let due = self.builder.due().unwrap_or(now);
+        if self.slots[0].is_none() && self.retry.is_some() {
+            return Some(now + due.checked_sub(now).unwrap() / 2);
+        }
+        Some(due)
+    }
 }
 
 fn verify(
@@ -497,7 +575,7 @@ fn verify(
     initial: usize,
     same: bool,
     delay: Duration,
-    workflows: &BTreeMap<usize, Placed>,
+    workflows: &[Option<Placed>; 2],
 ) {
     assert!(
         trace
@@ -511,9 +589,25 @@ fn verify(
     let both = scenario == Scenario::Complete;
     assert_eq!(published.len(), if both && !same { 4 } else { 3 });
     assert!(published.iter().all(|entry| entry.at >= delay));
+    let lost = trace.iter().find(|entry| entry.event == Event::Lost);
+    if let Some(lost) = lost {
+        use Event::{Locked, Lost, Published, Queued, Released, Started, Uploaded};
+        let stages = trace
+            .iter()
+            .filter(|e| e.digest == lost.digest && e.event != Event::Contended)
+            .map(|e| e.event)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [
+                Locked, Queued, Started, Uploaded, Lost, Released, Locked, Queued, Started,
+                Uploaded, Published, Released
+            ]
+        );
+    }
     let expected_hits = match scenario {
         Scenario::Complete if same => 3,
-        Scenario::Complete => 2,
+        Scenario::Complete => 2 + 2 * usize::from(lost.is_some()),
         Scenario::CrashAfterPublish => initial,
         _ => 0,
     };
@@ -534,10 +628,11 @@ fn verify(
             .count(),
         expected_hits
     );
-    assert_eq!(workflows.len(), if both { 2 } else { 1 });
+    assert_eq!(workflows.iter().flatten().count(), if both { 2 } else { 1 });
     if both {
-        let (judge, agents) = workflows[&0].workflow().ir().roles.split_last().unwrap();
-        let (other, peers) = workflows[&1].workflow().ir().roles.split_last().unwrap();
+        let [first, second] = workflows.each_ref().map(|w| w.as_ref().unwrap().workflow());
+        let (judge, agents) = first.ir().roles.split_last().unwrap();
+        let (other, peers) = second.ir().roles.split_last().unwrap();
         assert_eq!(judge.image, other.image);
         assert_eq!(agents.len(), peers.len());
         for (agent, peer) in agents.iter().zip(peers) {

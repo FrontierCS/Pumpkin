@@ -24,6 +24,8 @@ impl OutputCall {
 /// What the first agent does in addition to its output calls.
 pub enum SimulationScript<'a> {
     Direct,
+    /// Wait this long after reading an output reply before sending the next call.
+    Paced(Duration),
     /// Start two output calls together and wait for both replies.
     Race,
     /// Start each job after the previous admission. Wait for all results before the outputs.

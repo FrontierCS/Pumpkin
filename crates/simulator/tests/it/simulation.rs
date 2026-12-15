@@ -36,8 +36,20 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
     let args = Args::parse([]).unwrap();
     for seed in 0..40u64 {
         let work = task::Workload::draw(&Sha256::digest(seed.to_le_bytes()));
-        let one = work.prepare(seed, &args, task::Offer::local());
-        let two = work.prepare(seed, &args, task::Offer::local());
+        let mut paired = false;
+        let one = work.prepare(seed, &args, task::Offer::local(), |builds, _, peer| {
+            assert!(builds.running());
+            let mut next = Some(builds.start());
+            while let Some(now) = next {
+                next = builds.advance(now, |index, placed, _| {
+                    if index == 0 {
+                        paired = true;
+                        worker::check(placed.workflow(), peer).unwrap();
+                    }
+                });
+            }
+        });
+        let two = work.prepare(seed, &args, task::Offer::local(), |_, _, _| {});
         let image = &one.placed.workflow().ir().roles[0].image;
         one.store.verify(image, None).unwrap();
         if seed == 0 {
@@ -48,10 +60,7 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
         }
         assert_eq!(one.builds, two.builds);
         assert_eq!(one.placed, two.placed);
-        assert_eq!(one.peer.is_some(), seed.is_multiple_of(5));
-        if let Some((peer, args)) = one.peer {
-            worker::check(peer.workflow(), &args).unwrap();
-        }
+        assert_eq!(paired, seed.is_multiple_of(5));
         assert_eq!(one.sources.texts(), two.sources.texts());
     }
 }
@@ -590,6 +599,79 @@ fn duplicate_run_tags_are_rejected_before_launch() {
 }
 
 #[test]
+fn invalid_submissions_do_not_abandon_an_admitted_run() {
+    use runtime::SimulationFault::DelayAdmission;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Invalid {
+        Duplicate,
+        OverCapacity,
+        MissingOutputs,
+        LateStart,
+        PastPoll,
+        RepeatedPoll,
+    }
+
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        for invalid in [
+            Invalid::Duplicate,
+            Invalid::OverCapacity,
+            Invalid::MissingOutputs,
+            Invalid::LateStart,
+            Invalid::PastPoll,
+            Invalid::RepeatedPoll,
+        ] {
+            let model = provider();
+            let capacity = if matches!(invalid, Invalid::OverCapacity) {
+                1
+            } else {
+                3
+            };
+            let mut polls = 0;
+            let result = runtime::simulate_schedule(&model, capacity, |now, batch| {
+                polls += 1;
+                if now.is_zero() {
+                    let mut run = request(placed, bodies, "running", now);
+                    run.schedule.fault = Some(DelayAdmission(Duration::from_secs(2)));
+                    batch.push(run);
+                    return Some(Duration::from_millis(12));
+                }
+                assert_eq!(polls, 2);
+                assert!(
+                    model
+                        .daemon
+                        .inventory()
+                        .tasks
+                        .contains_key("running.agent-0")
+                );
+                batch.push(request(placed, bodies, "pending", now));
+                match invalid {
+                    Invalid::Duplicate => batch.push(request(placed, bodies, "running", now)),
+                    Invalid::OverCapacity => {}
+                    Invalid::MissingOutputs => {
+                        let mut run = request(placed, bodies, "broken", now);
+                        run.outputs.clear();
+                        batch.push(run);
+                    }
+                    Invalid::LateStart => {
+                        batch.push(request(placed, bodies, "late", Duration::ZERO));
+                    }
+                    Invalid::PastPoll => return Some(Duration::from_millis(1)),
+                    Invalid::RepeatedPoll => return Some(now),
+                }
+                None
+            });
+            assert!(result.is_err(), "{invalid:?}");
+            assert_eq!(polls, 2);
+            let state = model.daemon.inventory();
+            assert_clean(&state);
+            assert!(state.lifecycle.contains_key("running.job-0"));
+            assert_eq!(state.reached[&Rpc::CreateLease], 2);
+        }
+    });
+}
+
+#[test]
 fn judge_reads_each_agents_own_output() {
     let model = provider();
     let report = drive(
@@ -718,13 +800,43 @@ fn shared_jobs_retry_a_busy_target_before_admission() {
     assert_eq!(batch["shared_jobs"], 2);
 }
 
+fn replay_pair(seed: &str, overlap: u64, retries: u64) -> serde_json::Value {
+    let batch = replay(seed);
+    assert_eq!(batch["overlapping_pairs"], 1);
+    assert_eq!(batch["built_during_execution"], overlap);
+    assert_eq!(batch["builder_retries"], retries);
+    assert_eq!(batch, replay(seed));
+    batch
+}
+
 #[test]
-fn replay_checks_both_workflows_after_their_builds_finish() {
-    for seed in ["5", "15"] {
-        let batch = replay(seed);
-        assert_eq!(batch["overlapping_pairs"], 1);
-        assert_eq!(batch, replay(seed));
-    }
+fn paired_workflows_can_finish_building_together() {
+    replay_pair("5", 0, 0);
+    replay_pair("15", 0, 0);
+}
+
+#[test]
+fn paired_workflows_start_execution_as_their_images_become_ready() {
+    assert_eq!(replay_pair("660", 1, 0)["config_uploads"], 4);
+    assert_eq!(replay_pair("140", 1, 1)["config_uploads"], 5);
+}
+
+#[test]
+fn paired_workflows_keep_saving_across_a_build_retry_on_fast_sockets() {
+    replay_pair("87580", 1, 1);
+    replay_pair("107660", 1, 1);
+}
+
+#[test]
+fn paired_workflows_keep_saving_with_the_frontier_cs_profile() {
+    let batch = replay_pair("3789704316111589900", 1, 1);
+    assert_eq!(batch["workloads"]["frontier_cs"], 1);
+}
+
+#[test]
+fn paired_workflows_preserve_the_hidden_task_cleanup_replay() {
+    let batch = replay_pair("139900", 1, 1);
+    assert_eq!(batch["retried_deletions"], 1);
 }
 
 #[test]

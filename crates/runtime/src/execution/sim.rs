@@ -33,7 +33,7 @@ mod schedule;
 mod service;
 mod upstream;
 
-pub use runs::{SimulationRun, simulate, simulate_runs};
+pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
 pub use schedule::{OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ struct Script {
 }
 
 enum Plan {
-    Direct,
+    Direct(Duration),
     Race,
     Jobs { grants: Vec<Name>, wait: Duration },
     Model(Model),
@@ -239,7 +239,7 @@ impl<'w> World<'w> {
                 index as u64,
                 Script {
                     outputs,
-                    plan: Plan::Direct,
+                    plan: Plan::Direct(Duration::ZERO),
                 },
             );
         }
@@ -289,6 +289,7 @@ impl<'w> World<'w> {
             .ok_or("a simulation needs an agent")?;
         match script {
             SimulationScript::Direct => {}
+            SimulationScript::Paced(delay) => agent.plan = Plan::Direct(delay),
             SimulationScript::Jobs { grants, wait } => agent.plan = Plan::Jobs { grants, wait },
             SimulationScript::Race => {
                 if agent.outputs.len() != 2 {

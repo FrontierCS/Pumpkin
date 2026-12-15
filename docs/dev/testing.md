@@ -15,7 +15,9 @@ cargo run --release --locked --package simulator -- --seed 7 --count 1
 
 Each seed evaluates and places a task. The Hello and FrontierCS profiles use sizes and deadlines from recorded runs. Two build plans compete for a virtual builder's cache and locks. One resulting workflow runs through the production execution loop and WebAssembly workers. A Starlark final call scores the scripted agents' outputs.
 
-When both builds finish, some seeds also run both workflows on one simulated containerd host. Each driver has its own reservation, clock origin and record. Replay seed 5 for two successful runs or seed 15 for a crash after verdict publication. `overlapping_pairs` counts these additional pairs. The other counters describe the original single-run cases.
+Some seeds also run both workflows on one simulated containerd host. Each driver starts execution as soon as its own images are ready and has its own reservation, clock origin and record. Replay seed 5 for two successful runs or seed 15 for a crash after verdict publication. `overlapping_pairs` counts these additional pairs.
+
+Replay seed 660 for an agent saving drafts while another driver builds its solver image. Seed 140 loses the second build driver during that work. Its replacement reuses the cached inputs and rebuilds the unpublished image. `built_during_execution` counts pairs with a build between acknowledged saves. `builder_retries` counts replacement build drivers across all seeds.
 
 Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
 

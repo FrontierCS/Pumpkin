@@ -87,6 +87,17 @@ pub(super) fn output(call: &OutputCall) -> OpCall {
 
 impl Guest {
     fn control(&mut self, control: &Control, kind: Kind) -> io::Result<()> {
+        let delay = match &kind {
+            Kind::Job(Job {
+                wait: Wait::Retry(delay),
+                ..
+            }) => *delay,
+            _ => Duration::ZERO,
+        };
+        self.control_after(control, kind, delay)
+    }
+
+    fn control_after(&mut self, control: &Control, kind: Kind, delay: Duration) -> io::Result<()> {
         let file: &[u8] = match (&kind, control) {
             (Kind::Output(0) | Kind::Job(_), Control::Op(_)) if !self.payload.is_empty() => {
                 b"/workspace/output"
@@ -96,11 +107,7 @@ impl Guest {
         };
         let bytes = frame::encode(control, file)?;
         let mut socket = Socket::new(bytes, Caller::Control(kind, Vec::new()));
-        if let Some(job) = socket.caller.job()
-            && let Wait::Retry(delay) = job.wait
-        {
-            socket.ready_at = self.memory.clock.now() + delay;
-        }
+        socket.ready_at = self.memory.clock.now().saturating_add(delay);
         self.connecting.push_back(socket);
         Ok(())
     }
@@ -374,7 +381,11 @@ impl Guest {
                 Phase::Output
             },
         });
-        self.control(&Control::Op(output(call)), Kind::Output(index))
+        let delay = match script.plan {
+            Plan::Direct(delay) => delay,
+            _ => Duration::ZERO,
+        };
+        self.control_after(&Control::Op(output(call)), Kind::Output(index), delay)
     }
 
     fn outputs(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {

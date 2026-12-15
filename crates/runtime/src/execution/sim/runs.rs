@@ -17,7 +17,7 @@ use crate::task::Bodies;
 
 pub struct SimulationRun<'w> {
     pub run: RunTag,
-    /// Delay from submission to the start of this driver.
+    /// Start of this driver on the host clock.
     pub start: Duration,
     /// Delay between losing the driver and starting recovery.
     pub reap_after: Duration,
@@ -69,6 +69,23 @@ pub fn simulate_runs(
     drive(provider, runs)
 }
 
+/// Poll for submissions on a fresh provider starting at time zero.
+///
+/// Return the earliest time for the next poll, strictly after the current
+/// host time, or `None` to close submissions. A driver turn can delay a poll.
+/// The callback receives the actual host time when the scheduler calls it.
+///
+/// Submit at most `capacity` distinct runs in result order. Start each at or
+/// after submission. An invalid batch stops polling. Previously accepted
+/// batches finish before the scheduler returns the error.
+pub fn simulate_schedule<'w>(
+    provider: &impl Simulated,
+    capacity: usize,
+    poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
+) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
+    schedule(provider, capacity, poll)
+}
+
 struct Routes {
     tables: BTreeMap<RoleId, routing::Table>,
     budgets: Option<crate::Budgets>,
@@ -95,6 +112,7 @@ impl Routes {
 
 struct Task<'w> {
     world: World<'w>,
+    routes: &'w Routes,
     reap: Option<ReapCrash>,
     reap_after: Duration,
 }
@@ -123,6 +141,19 @@ fn drive(
     provider: &impl Simulated,
     runs: Vec<SimulationRun<'_>>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
+    let count = runs.len();
+    let mut initial = runs;
+    schedule(provider, count, |_, submissions| {
+        submissions.append(&mut initial);
+        None
+    })
+}
+
+fn schedule<'w>(
+    provider: &impl Simulated,
+    capacity: usize,
+    mut poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
+) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
     let clock = provider.clock();
     if !clock.now().is_zero() {
         return Err("simulation needs a fresh provider with its clock at zero"
@@ -130,62 +161,70 @@ fn drive(
             .into());
     }
     let mut tags = BTreeSet::new();
-    let mut routes = Vec::new();
+    // Owners borrow routing tables across turns. Each submission gets its
+    // own slot, which stays put as later builds finish.
+    let mut routes: Vec<_> = std::iter::repeat_with(|| None).take(capacity).collect();
+    let mut slots = routes.iter_mut().enumerate();
     let mut queue = BTreeMap::new();
-    let shared = runs.len() > 1;
-    for (index, run) in runs.into_iter().enumerate() {
-        if !tags.insert(run.run.as_str().to_owned()) {
-            return Err(format!("duplicate run tag {}", run.run.as_str()).into());
-        }
-        let origin = run.start;
-        let mut sockets = std::path::PathBuf::from("/sockets");
-        if shared {
-            sockets.push(run.run.as_str());
-        }
-        let mut world = World::new(
-            run.schedule,
-            origin,
-            run.outputs,
-            run.placed,
-            provider,
-            run.run,
-            sockets,
-        )?;
-        if origin.checked_add(world.hard_end).is_none() {
-            return Err("the run's hard end overflows the host clock"
+    let mut results = BTreeMap::new();
+    let mut submissions = Vec::new();
+    let mut submit = |now, queue: &mut BTreeMap<_, _>| -> Result<_, Stopped> {
+        let next = poll(now, &mut submissions);
+        if next.is_some_and(|wake| wake <= now) {
+            return Err("the next submission poll must advance time"
                 .to_owned()
                 .into());
         }
-        routes.push(Routes::new(&mut world, run.script)?);
-        let task = Task {
-            world,
-            reap: run.schedule.reap,
-            reap_after: run.reap_after,
+        let mut batch = Vec::with_capacity(submissions.len());
+        for run in submissions.drain(..) {
+            if !tags.insert(run.run.as_str().to_owned()) {
+                return Err(format!("duplicate run tag {}", run.run.as_str()).into());
+            }
+            if run.start < now {
+                return Err("the run starts before its submission".to_owned().into());
+            }
+            let (index, slot) = slots
+                .next()
+                .ok_or_else(|| "too many simulation runs".to_owned())?;
+            let key = (run.start, index);
+            let stage = Stage::Start(run.bodies);
+            let task = Task::new(provider, run, capacity > 1, slot)?;
+            batch.push((key, (task, stage)));
+        }
+        queue.extend(batch);
+        Ok(next)
+    };
+    let mut next = Ok(Some(Duration::ZERO));
+    loop {
+        if let Ok(Some(at)) = next
+            && queue
+                .first_key_value()
+                .is_none_or(|((wake, _), _)| at <= *wake)
+        {
+            clock.elapse(at.saturating_sub(clock.now()));
+            next = submit(clock.now(), &mut queue);
+            continue;
+        }
+        let Some(((at, index), (mut task, stage))) = queue.pop_first() else {
+            break;
         };
-        queue.insert((origin, index), (Box::new(task), Stage::Start(run.bodies)));
-    }
-    let mut results = BTreeMap::new();
-    while let Some(((at, index), (mut task, stage))) = queue.pop_first() {
         clock.elapse(at.saturating_sub(clock.now()));
         task.world.delay = Duration::ZERO;
-        match task.step(stage, &routes[index]) {
+        let result = match task.step(stage) {
             Ok(ControlFlow::Continue(stage)) => {
                 let wake = clock.now().saturating_add(task.world.delay);
                 queue.insert((wake, index), (task, stage));
+                continue;
             }
             Ok(ControlFlow::Break(done)) => {
-                results.insert(
-                    index,
-                    task.world
-                        .report(done.record, done.outcome, done.cleanup_error),
-                );
+                task.world
+                    .report(done.record, done.outcome, done.cleanup_error)
             }
-            Err(why) => {
-                results.insert(index, Err(why));
-            }
-        }
+            Err(why) => Err(why),
+        };
+        results.insert(index, result);
     }
-    Ok(results.into_values().collect())
+    next.map(|_| results.into_values().collect())
 }
 
 struct Done {
@@ -195,11 +234,40 @@ struct Done {
 }
 
 impl<'w> Task<'w> {
-    fn start(
-        &mut self,
-        bodies: &'w Bodies<'w>,
-        routes: &'w Routes,
-    ) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
+    fn new(
+        provider: &'w impl Simulated,
+        run: SimulationRun<'w>,
+        shared: bool,
+        slot: &'w mut Option<Routes>,
+    ) -> Result<Box<Self>, Stopped> {
+        let mut sockets = std::path::PathBuf::from("/sockets");
+        if shared {
+            sockets.push(run.run.as_str());
+        }
+        let mut world = World::new(
+            run.schedule,
+            run.start,
+            run.outputs,
+            run.placed,
+            provider,
+            run.run,
+            sockets,
+        )?;
+        if run.start.checked_add(world.hard_end).is_none() {
+            return Err("the run's hard end overflows the host clock"
+                .to_owned()
+                .into());
+        }
+        let routes = slot.insert(Routes::new(&mut world, run.script)?);
+        Ok(Box::new(Self {
+            world,
+            routes,
+            reap: run.schedule.reap,
+            reap_after: run.reap_after,
+        }))
+    }
+
+    fn start(&mut self, bodies: &'w Bodies<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let placed = world.placed;
         let reserved = crate::sandbox::reserve(placed, |_, phases| {
@@ -217,12 +285,13 @@ impl<'w> Task<'w> {
         };
         let (core, actions) = Core::start(placed);
         let record = world.start(&actions, assets)?;
-        let budgets = routes
+        let budgets = self
+            .routes
             .budgets
             .as_ref()
             .map(crate::Budgets::unspent)
             .unwrap_or_default();
-        let routing = routing::Routing::new(&routes.tables, budgets);
+        let routing = routing::Routing::new(&self.routes.tables, budgets);
         let owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
         Ok(ControlFlow::Continue(Stage::Running(Box::new(Driver {
             owner,
@@ -232,14 +301,10 @@ impl<'w> Task<'w> {
         }))))
     }
 
-    fn step(
-        &mut self,
-        stage: Stage<'w>,
-        routes: &'w Routes,
-    ) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
+    fn step(&mut self, stage: Stage<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let (record, outcome, result) = match stage {
-            Stage::Start(bodies) => return self.start(bodies, routes),
+            Stage::Start(bodies) => return self.start(bodies),
             Stage::Running(mut driver) => {
                 let completed =
                     match driver

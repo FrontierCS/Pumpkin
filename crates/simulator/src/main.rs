@@ -92,6 +92,8 @@ struct Batch {
     seed: u64,
     count: u64,
     overlapping_pairs: u64,
+    built_during_execution: u64,
+    builder_retries: u64,
     images_built: u64,
     config_uploads: u64,
     build_cache_hits: u64,
@@ -422,7 +424,7 @@ impl Case {
         (0..self.runners as u64).map(move |n| first + n * width)
     }
 
-    fn run(&self, seed: u64, batch: &mut Batch) {
+    fn arguments(&self) -> Args {
         let options = [
             self.model.is_some().then_some("routed=true"),
             (self.runners > 0).then_some("leased=true"),
@@ -431,15 +433,22 @@ impl Case {
             self.work_target().then_some("shared=true"),
             self.asset.then_some("asset=true"),
         ];
-        let args = Args::parse(options.into_iter().flatten()).unwrap();
+        Args::parse(options.into_iter().flatten()).unwrap()
+    }
+
+    fn run(&self, seed: u64, batch: &mut Batch) {
+        let args = self.arguments();
         let offer = match self.platform {
             Platform::Containerd(..) => task::Offer::local(),
             Platform::Cloud(cloud) => cloud.offer(),
         };
-        let task = self.workload.prepare(seed, &args, offer);
+        let task = self
+            .workload
+            .prepare(seed, &args, offer, |builds, sources, peer| {
+                daemon::overlap(self, builds, sources, [peer, &args], batch);
+            });
         let started = batch.built(seed, &task);
         let bodies = bodies::Bodies::new(&task.sources, &args).unwrap();
-        daemon::overlap(self, &task, &bodies, started, batch);
         let Checked {
             report,
             failed,
@@ -903,6 +912,7 @@ impl Batch {
         for observation in &task.builds {
             match observation.event {
                 builder::Event::Uploaded => self.config_uploads += 1,
+                builder::Event::Lost => self.builder_retries += 1,
                 builder::Event::Published => self.images_built += 1,
                 builder::Event::Cached => self.build_cache_hits += 1,
                 builder::Event::Contended => self.contended_locks += 1,

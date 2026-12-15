@@ -36,7 +36,7 @@ pub use budget::{Budgets, budgets};
 pub use driver::*;
 pub use execution::{
     Observation, OutputCall, ReapCrash, Schedule, Simulation, SimulationFault, SimulationRun,
-    SimulationScript, simulate, simulate_runs,
+    SimulationScript, simulate, simulate_runs, simulate_schedule,
 };
 pub use interruption::{Signal, Stopped};
 use log::Entry;

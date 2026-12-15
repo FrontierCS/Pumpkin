@@ -101,7 +101,6 @@ impl Offer {
 }
 
 pub(super) struct Task {
-    pub(super) peer: Option<(Placed, Args)>,
     pub(super) store: super::registry::Store,
     pub(super) placed: Placed,
     pub(super) sources: bodies::Sources,
@@ -177,7 +176,13 @@ TIMEOUT = {timeout}
         )
     }
 
-    pub(super) fn prepare(self, seed: u64, args: &Args, offer: Offer) -> Task {
+    pub(super) fn prepare(
+        self,
+        seed: u64,
+        args: &Args,
+        offer: Offer,
+        overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
+    ) -> Task {
         let entry = Label::parse("//task.star").unwrap();
         let task = bodies::load(Files(self), &entry, args, |_, recipe, contexts| {
             builder::recipe(recipe, contexts)
@@ -206,19 +211,17 @@ TIMEOUT = {timeout}
                 .chain(["variant=alternate"]),
         )
         .unwrap();
-        let built = builder::check(seed, task.workflow, task.plan, |same| {
-            let args = if same { args } else { &alternate };
-            lang::evaluate(&entry, &mut &task.sources, args, Bounds::WORKFLOW).unwrap()
-        });
+        let built = builder::check(
+            seed,
+            task.workflow,
+            task.plan,
+            |same| {
+                let args = if same { args } else { &alternate };
+                lang::evaluate(&entry, &mut &task.sources, args, Bounds::WORKFLOW).unwrap()
+            },
+            |builds, same| overlap(builds, &task.sources, if same { args } else { &alternate }),
+        );
         Task {
-            peer: built.peer.map(|peer| {
-                let args = if peer == built.placed {
-                    args.clone()
-                } else {
-                    alternate
-                };
-                (peer, args)
-            }),
             store: built.store,
             placed: built.placed,
             sources: task.sources,
