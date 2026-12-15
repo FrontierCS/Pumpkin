@@ -8,7 +8,7 @@ use stdx::Context as _;
 
 use super::{Published, Sandboxes, Which, provider_role};
 use crate::record::claim::Claim;
-use crate::sandbox::{self, Creation, Plans};
+use crate::sandbox::{Creation, Plans};
 use crate::{Host, Stopped, interruption};
 
 impl<'p> Published<'p> {
@@ -30,7 +30,7 @@ impl<'p> Published<'p> {
                         "preparing role `{}` on provider `{on}`",
                         sandbox.name
                     ))?;
-                plans.insert(role, sandbox::Plan::Local(plan));
+                plans.insert(role, plan);
             }
         }
         Ok(plans)

@@ -1,50 +1,28 @@
-//! A provider owns the protocol. The execution host runs the requested
-//! external commands and returns each result on a later turn.
+//! Command jobs own the launch intent until the provider claims an ID or
+//! the host proves the command never ran. Dispatched launches must finish
+//! installing their safeguards even if admission has been cancelled.
 
 use std::time::Duration;
 
-use provider::Checkpoint;
-use provider::command::{Cause, Command, Output, Pending, Step};
+use provider::command::{Cause, Command, Operations, Output, Pending, Step};
+use provider::{Checkpoint, Created, RunTag, SandboxId};
 
 use super::Which;
-
-#[derive(Clone, Copy)]
-pub(super) enum Purpose {
-    Launch(Which),
-    Other,
-}
+use super::cleanup::{Reply, Request};
+use super::provision::{Live, ResultOf, Start};
+use crate::record::claim::Claim;
 
 enum Phase {
-    Queued(Which),
+    Queued,
     Issued,
     Claimed,
     Withdrawn,
-    Other,
 }
 
-pub(super) struct Dispatch {
-    launch: Option<Which>,
-    command: Command,
-}
-
-impl Dispatch {
-    pub(super) fn run<T>(
-        self,
-        issue: impl FnOnce(Which) -> Result<(), String>,
-        send: impl FnOnce(Command, Option<Which>) -> T,
-    ) -> Result<T, String> {
-        if let Some(which) = self.launch {
-            issue(which)?;
-        }
-        Ok(send(self.command, self.launch))
-    }
-}
-
-pub(super) enum Next<T> {
-    Run(Dispatch),
+pub(super) enum Next<C> {
+    Run(Command, Option<Which>),
     Checkpoint(Checkpoint<'static>),
-    Sleep(Duration),
-    Done(T),
+    Done(ResultOf<C>),
 }
 
 enum Wait {
@@ -52,196 +30,256 @@ enum Wait {
     Running,
 }
 
-pub(super) struct Active<'a, T> {
-    job: Pending<'a, T>,
+enum Purpose {
+    Launch { start: Start, phase: Phase },
+    Inspect,
+    Console,
+    Delete,
+}
+
+type Advance<'p, C> = dyn FnMut(Duration, Option<Output>) -> Step<ResultOf<C>> + 'p;
+
+pub(super) struct Job<'p, C> {
+    pub slot: u64,
+    pub cancelled: bool,
+    purpose: Purpose,
     wait: Wait,
-    phase: Phase,
+    step: Box<Advance<'p, C>>,
 }
 
-impl<'a, T> Active<'a, T> {
-    pub(super) fn new(job: Pending<'a, T>, purpose: Purpose) -> Self {
+impl<'p, C: 'p> Job<'p, C> {
+    fn new<T: 'p>(
+        slot: u64,
+        purpose: Purpose,
+        mut job: Pending<'p, T>,
+        finish: impl FnOnce(T) -> ResultOf<C> + 'p,
+    ) -> Self {
+        let mut finish = Some(finish);
         Self {
-            job,
+            slot,
+            cancelled: false,
+            purpose,
             wait: Wait::At(Duration::ZERO, None),
-            phase: match purpose {
-                Purpose::Launch(which) => Phase::Queued(which),
-                Purpose::Other => Phase::Other,
-            },
-        }
-    }
-
-    pub(super) fn unsent(&self) -> bool {
-        matches!(self.phase, Phase::Queued(_))
-    }
-
-    pub(super) fn completed(&mut self, at: Duration, output: Output) {
-        assert!(matches!(self.wait, Wait::Running));
-        self.wait = Wait::At(at, Some(output));
-    }
-
-    pub(super) fn advance(&mut self, now: Duration) -> Option<Next<T>> {
-        if let Wait::At(at, output) = &self.wait {
-            if *at > now {
-                return Some(Next::Sleep(*at));
-            }
-            if matches!(self.phase, Phase::Issued)
-                && let Some(Err(failure)) = output
-                && matches!(failure.cause, Cause::Unstarted | Cause::Expired)
-            {
-                self.phase = Phase::Withdrawn;
-                return Some(Next::Checkpoint(Checkpoint::Withdrawn));
-            }
-        }
-        let output = match std::mem::replace(&mut self.wait, Wait::Running) {
-            Wait::Running => return None,
-            Wait::At(_, output) => output,
-        };
-        Some(match self.job.step(now, output) {
-            Step::Sleep(at) => {
-                self.wait = Wait::At(at, None);
-                Next::Sleep(at)
-            }
-            Step::Claim(allocation) => {
-                assert!(
-                    matches!(self.phase, Phase::Issued),
-                    "only an issued launch can claim an ID"
-                );
-                self.phase = Phase::Claimed;
-                self.wait = Wait::At(now, None);
-                Next::Checkpoint(Checkpoint::Allocated(allocation))
-            }
-            Step::Run(command) => {
-                let launch = match self.phase {
-                    Phase::Queued(which) => {
-                        self.phase = Phase::Issued;
-                        Some(which)
-                    }
-                    Phase::Other | Phase::Claimed => None,
-                    Phase::Issued | Phase::Withdrawn => {
-                        unreachable!("a launch must claim its ID before another command")
-                    }
-                };
-                Next::Run(Dispatch { launch, command })
-            }
-            Step::Done(result) => Next::Done(result),
-        })
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "live"))]
-pub(super) use queue::Queue;
-
-#[cfg(all(target_os = "linux", feature = "live"))]
-mod queue {
-    use std::collections::BTreeMap;
-
-    use provider::command::Job;
-
-    use super::{Active, Duration, Next, Output, Pending, Purpose, Step, Wait};
-
-    pub(in crate::execution) struct Queue<'a, T> {
-        next: u64,
-        active: BTreeMap<u64, Active<'a, T>>,
-    }
-
-    impl<T> Default for Queue<'_, T> {
-        fn default() -> Self {
-            Self {
-                next: 0,
-                active: BTreeMap::new(),
-            }
-        }
-    }
-
-    impl<'a, T> Queue<'a, T> {
-        pub(in crate::execution) fn submit<R: 'a>(
-            &mut self,
-            job: Pending<'a, R>,
-            purpose: Purpose,
-            finish: impl FnOnce(R) -> T + 'a,
-        ) -> u64 {
-            let number = self.next;
-            self.next += 1;
-            let job = Box::new(Mapped {
-                job,
-                finish: Some(finish),
-            });
-            self.active.insert(number, Active::new(job, purpose));
-            number
-        }
-
-        pub(in crate::execution) fn timeout(&self, now: Duration, upper: Duration) -> Duration {
-            self.active
-                .values()
-                .fold(upper, |wait, job| match job.wait {
-                    Wait::At(when, _) => wait.min(when.saturating_sub(now)),
-                    Wait::Running => wait,
-                })
-        }
-
-        pub(in crate::execution) fn is_empty(&self) -> bool {
-            self.active.is_empty()
-        }
-
-        pub(in crate::execution) fn cancel_unsent(&mut self, number: u64) -> bool {
-            if self.active.get(&number).is_some_and(Active::unsent) {
-                self.active.remove(&number);
-                true
-            } else {
-                false
-            }
-        }
-
-        pub(in crate::execution) fn cancel(&mut self, number: u64) -> bool {
-            self.active
-                .remove(&number)
-                .is_some_and(|job| matches!(job.wait, Wait::Running))
-        }
-
-        pub(in crate::execution) fn advance(
-            &mut self,
-            now: Duration,
-            completed: Vec<(u64, Output)>,
-        ) -> Vec<(u64, Next<T>)> {
-            for (id, result) in completed {
-                // A cancelled inspection may already have been retired.
-                if let Some(job) = self.active.get_mut(&id) {
-                    job.completed(now, result);
-                }
-            }
-            let mut ready = Vec::new();
-            self.active.retain(|&id, active| {
-                let Some(step) = active.advance(now) else {
-                    return true;
-                };
-                let done = matches!(step, Next::Done(_));
-                if !matches!(step, Next::Sleep(_)) {
-                    ready.push((id, step));
-                }
-                !done
-            });
-            ready
-        }
-    }
-
-    struct Mapped<'a, R, F> {
-        job: Pending<'a, R>,
-        finish: Option<F>,
-    }
-
-    impl<R, T, F: FnOnce(R) -> T> Job<T> for Mapped<'_, R, F> {
-        fn step(&mut self, now: Duration, output: Option<Output>) -> Step<T> {
-            match self.job.step(now, output) {
+            step: Box::new(move |now, output| match job.step(now, output) {
                 Step::Run(command) => Step::Run(command),
                 Step::Sleep(at) => Step::Sleep(at),
                 Step::Claim(id) => Step::Claim(id),
                 Step::Done(value) => {
-                    let Some(finish) = self.finish.take() else {
+                    let Some(finish) = finish.take() else {
                         unreachable!("a job finishes once")
                     };
                     Step::Done(finish(value))
                 }
-            }
+            }),
         }
+    }
+
+    pub(super) fn launch<T: 'p>(
+        slot: u64,
+        start: Start,
+        job: Pending<'p, Result<T, String>>,
+        connect: impl FnOnce(T) -> Result<(Created, C), String> + 'p,
+    ) -> Self {
+        let purpose = Purpose::Launch {
+            start,
+            phase: Phase::Queued,
+        };
+        Self::new(slot, purpose, job, move |result| {
+            ResultOf::Created(result.and_then(connect))
+        })
+    }
+
+    pub(super) fn inspect(
+        slot: u64,
+        service: &'p dyn Operations,
+        run: &RunTag,
+        slots: Vec<(u64, SandboxId)>,
+    ) -> Self {
+        Self::new(slot, Purpose::Inspect, service.list(run), move |result| {
+            ResultOf::Inspected(
+                slots
+                    .into_iter()
+                    .map(|(slot, id)| {
+                        let ended = result
+                            .as_ref()
+                            .map(|list| !list.iter().any(|entry| entry.id == id && !entry.ended))
+                            .map_err(Clone::clone);
+                        (slot, ended)
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    pub(super) fn console(
+        slot: u64,
+        service: &'p dyn Operations,
+        run: &RunTag,
+        sandbox: &SandboxId,
+    ) -> Self {
+        Self::new(
+            slot,
+            Purpose::Console,
+            service.console(run, sandbox),
+            ResultOf::Console,
+        )
+    }
+
+    pub(super) fn delete(slot: u64, service: &'p dyn Operations, run: &RunTag, live: Live) -> Self {
+        let job = service.delete(run, std::slice::from_ref(&live.sandbox));
+        Self::new(slot, Purpose::Delete, job, move |result| {
+            ResultOf::Deleted(live, result)
+        })
+    }
+
+    pub(super) fn cleanup(
+        slot: u64,
+        service: &'p dyn Operations,
+        run: &RunTag,
+        request: Request<'_>,
+    ) -> Result<Self, String> {
+        Ok(match request {
+            Request::List => Self::new(slot, Purpose::Delete, service.list(run), |entries| {
+                ResultOf::Cleanup(Reply::Listed(
+                    entries.map(|entries| entries.into_iter().map(|e| e.id).collect()),
+                ))
+            }),
+            Request::Locate(name) => {
+                Self::new(slot, Purpose::Delete, service.locate(run, name), |r| {
+                    ResultOf::Cleanup(Reply::Located(r))
+                })
+            }
+            Request::Confirm(claim) => {
+                let token = claim.operation().ok_or("missing claim evidence")?;
+                Self::new(
+                    slot,
+                    Purpose::Delete,
+                    service.confirm(run, &claim.id, token)?,
+                    |r| ResultOf::Cleanup(Reply::Checked(r)),
+                )
+            }
+            Request::Delete(id) => Self::new(
+                slot,
+                Purpose::Delete,
+                service.delete(run, std::slice::from_ref(id)),
+                |r| ResultOf::Cleanup(Reply::Deleted(r.map_err(|error| error.to_string()))),
+            ),
+        })
+    }
+
+    pub(super) fn start(&self) -> Option<&Start> {
+        match &self.purpose {
+            Purpose::Launch { start, .. } => Some(start),
+            _ => None,
+        }
+    }
+
+    pub(super) fn into_start(self) -> Option<Start> {
+        match self.purpose {
+            Purpose::Launch { start, .. } => Some(start),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inspecting(&self) -> bool {
+        matches!(self.purpose, Purpose::Inspect)
+    }
+
+    pub(super) fn deleting(&self) -> bool {
+        matches!(self.purpose, Purpose::Delete)
+    }
+
+    pub(super) fn checkpoint(
+        &mut self,
+        at: Checkpoint<'_>,
+        write: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Purpose::Launch { start, .. } = &mut self.purpose else {
+            return Err("missing provider start".into());
+        };
+        start.checkpoint(at, write)
+    }
+
+    pub(super) fn unsent(&self) -> bool {
+        matches!(
+            self.purpose,
+            Purpose::Launch {
+                phase: Phase::Queued,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn due(&self) -> Option<Duration> {
+        match self.wait {
+            Wait::At(at, _) => Some(at),
+            Wait::Running => None,
+        }
+    }
+
+    pub(super) fn completed(&mut self, now: Duration, output: Output) {
+        assert!(matches!(self.wait, Wait::Running));
+        self.wait = Wait::At(now, Some(output));
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        now: Duration,
+        issue: impl FnOnce(Which) -> Result<(), String>,
+    ) -> Option<Next<C>> {
+        let Wait::At(at, output) = &mut self.wait else {
+            return None;
+        };
+        if *at > now {
+            return None;
+        }
+        if let Purpose::Launch { phase, .. } = &mut self.purpose
+            && matches!(phase, Phase::Issued)
+            && let Some(Err(failure)) = output
+            && matches!(failure.cause, Cause::Unstarted | Cause::Expired)
+        {
+            *phase = Phase::Withdrawn;
+            return Some(Next::Checkpoint(Checkpoint::Withdrawn));
+        }
+        let output = output.take();
+        Some(match (self.step)(now, output) {
+            Step::Sleep(at) => {
+                self.wait = Wait::At(at, None);
+                return None;
+            }
+            Step::Claim(allocation) => {
+                let Purpose::Launch { phase, .. } = &mut self.purpose else {
+                    unreachable!("only a launch can claim an ID")
+                };
+                assert!(
+                    matches!(phase, Phase::Issued),
+                    "only an issued launch can claim an ID"
+                );
+                *phase = Phase::Claimed;
+                self.wait = Wait::At(now, None);
+                Next::Checkpoint(Checkpoint::Allocated(allocation))
+            }
+            Step::Run(command) => {
+                let launch = match &mut self.purpose {
+                    Purpose::Launch { start, phase } => match phase {
+                        Phase::Queued => {
+                            if let Err(why) = issue(start.which) {
+                                return Some(Next::Done(ResultOf::Created(Err(why))));
+                            }
+                            *phase = Phase::Issued;
+                            Some(start.which)
+                        }
+                        Phase::Claimed => None,
+                        Phase::Issued | Phase::Withdrawn => {
+                            unreachable!("a launch must claim its ID before another command")
+                        }
+                    },
+                    _ => None,
+                };
+                self.wait = Wait::Running;
+                Next::Run(command, launch)
+            }
+            Step::Done(result) => Next::Done(result),
+        })
     }
 }

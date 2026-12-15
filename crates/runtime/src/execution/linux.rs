@@ -16,6 +16,7 @@ use stdx::time::Clock as _;
 use tls::streams::{Dns, Watch as _};
 
 use super::cleanup::Cleanup;
+use super::commands::Job;
 use super::provision::{Admission, Live, Provision, Start};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
 use crate::log::Failure;
@@ -43,10 +44,9 @@ struct Linux<'a, 's, 'p, H: Host> {
     upstreams: Upstreams,
     tunnels: Tunnels,
     origin: UnixTime,
-    provision: Provision<'p>,
+    provision: Provision<'p, Connection>,
     cleanup: Option<Cleanup>,
     cloud: cloud::Cloud<'s>,
-    listeners: BTreeMap<u64, carrier::socket::SocketListener>,
     immediate: Vec<Ready>,
     log: &'a File,
     ring: Option<&'a mut Files>,
@@ -116,7 +116,6 @@ pub(super) fn with<H: Host, T>(
             provision,
             cleanup: None,
             cloud: cloud::Cloud::default(),
-            listeners: BTreeMap::new(),
             immediate: Vec::new(),
             upstreams: Upstreams::new(workflow, dns.clone())
                 .context("loading the upstream resolver")?,
@@ -390,7 +389,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .filter(|id| self.sandboxes.on(self.live[id].which) == on)
             .map(|id| (id, self.live[&id].sandbox.clone()))
             .collect();
-        self.inspect_remote(service, slots);
+        self.cloud.inspection =
+            Some(
+                self.cloud
+                    .submit(Job::inspect(id, service, self.sandboxes.run, slots)),
+            );
         Ok(())
     }
 
@@ -420,7 +423,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let live = self.live.get(&id).ok_or("missing sandbox registration")?;
         let failed = self.provision.release(id, live, reason);
         if let Some(service) = self.sandboxes.operations(live.which.role()) {
-            self.failed_remote(service, id);
+            self.cloud
+                .submit(Job::console(id, service, self.sandboxes.run, &live.sandbox));
         } else if let Err(error) =
             self.provision
                 .console(id, live, self.sandboxes.run, self.clock.now())
@@ -446,10 +450,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .remove(&id)
             .ok_or_else(|| format!("unknown sandbox {id}"))?;
         if let Some(service) = self.sandboxes.operations(live.which.role()) {
-            self.remove_remote(service, id, live);
+            self.cloud
+                .submit(Job::delete(id, service, self.sandboxes.run, live));
             Ok(())
         } else {
-            self.delete_local(id, live)
+            self.provision
+                .delete(id, live, self.sandboxes.run, self.clock.now())
         }
     }
 

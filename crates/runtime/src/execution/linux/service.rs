@@ -9,7 +9,7 @@ use stdx::Context as _;
 use stdx::time::Clock as _;
 use tls::streams::Watch as _;
 
-use super::{Connection, Creation, Host, Linux, Live, Ready};
+use super::{Creation, Host, Linux, Ready};
 use crate::execution::provision::{Job, ResultOf};
 
 // Sandbox slots and upstream requests both have monotone, run-local numbers.
@@ -24,16 +24,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             by,
             unix: self.origin.saturating_add(now),
         }
-    }
-
-    pub(super) fn delete_local(&mut self, id: u64, live: Live) -> Result<(), String> {
-        self.provision.delete(
-            id,
-            live.which,
-            self.sandboxes.run,
-            live.sandbox,
-            self.clock.now(),
-        )
     }
 
     pub(super) fn provider_wait(&self, upper: Duration) -> Duration {
@@ -83,7 +73,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let job = active.get_mut();
         let now = self.clock.now();
         let previous = job.wait;
-        let step = job.step(now, |which, claim, at| {
+        let step = job.step(id, now, |which, claim, at| {
             self.sandboxes.checkpoint(which, claim, at)
         });
         let watch = match (previous, job.wait) {
@@ -100,30 +90,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         .context("updating a provider watch");
         let Some(result) = step else { return watch };
         let job = active.remove();
-        match result {
-            ResultOf::Console(result) => self.startup_console(id, result)?,
-            ResultOf::Cleanup(reply) => {
-                if let Some(done) = self.resume_sweep(reply)? {
-                    ready.push(Ready::WorkFinished(done));
-                }
-            }
-            ResultOf::Ended(result) => self.looked(vec![(id, result)], ready)?,
-            ResultOf::Create(made) => {
-                let cancelled = job.cancelled;
-                let start = job.into_start().ok_or("missing launch state")?;
-                let listener = self.listeners.remove(&id).ok_or("lost sandbox listener")?;
-                let result = made.map(|created| (created, Connection::Listening(listener)));
-                ready.extend(self.register(id, start, cancelled, result)?);
-            }
-            ResultOf::Delete(which, sandbox, result) => {
-                let deleted = match result {
-                    Ok(()) => Ok(()),
-                    Err(why) => provider::Undeleted::of(vec![(sandbox.clone(), why)]),
-                };
-                let result = self.sandboxes.after_delete(which, &sandbox, deleted);
-                ready.push(self.removed(id, result)?);
-            }
-        }
+        self.finished(id, job.cancelled, job.into_start(), result, ready)?;
         watch
     }
 
@@ -137,39 +104,37 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 
     pub(super) fn cancel_starts(&mut self) -> Result<(), String> {
         let mut result = Ok(());
-        for (_, mut job) in self
+        for (id, mut job) in self
             .provision
             .active
             .extract_if(.., |_, job| !job.deleting())
         {
-            if !job.creating() {
+            if job.start().is_none() {
                 continue;
             }
             job.cancel();
             // Even when interrupted, an incomplete send must restore the
             // previous checkpoint before the sweep tries to confirm it.
             let made = loop {
-                match job.step(self.clock.now(), |which, claim, at| {
+                match job.step(id, self.clock.now(), |which, claim, at| {
                     self.sandboxes.checkpoint(which, claim, at)
                 }) {
-                    Some(ResultOf::Create(made)) => break made,
+                    Some(ResultOf::Created(made)) => break made,
                     Some(_) => unreachable!("only creates are cancelled"),
                     None if job.wait.is_none() => {}
                     None => break Err("a cancelled create still awaits I/O".into()),
                 }
             };
-            let job = job.into_start().ok_or("missing cancelled launch")?;
+            let mut job = job.into_start().ok_or("missing cancelled launch")?;
+            let made = job.finish(made);
             if let Err(reason)
             | Ok(Creation::Assigned {
                 connection: Err(reason),
                 ..
-            }) = self.sandboxes.created(
-                job.which,
-                job.began,
-                self.clock.now(),
-                job.claim,
-                made.map(|created| (created, ())),
-            ) {
+            }) = self
+                .sandboxes
+                .created(job.which, job.began, self.clock.now(), job.claim, made)
+            {
                 result = crate::failed_also(result, Err(reason));
             }
         }

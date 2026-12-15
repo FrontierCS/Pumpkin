@@ -87,7 +87,7 @@ pub trait Operation<T> {
     }
 }
 
-pub trait Plan<'p>: Operations<'p> {
+pub trait Plan<'p> {
     /// Checkpoint the local sandbox ID before dispatch. Return only the ID
     /// in the last checkpoint.
     fn create(
@@ -96,16 +96,6 @@ pub trait Plan<'p>: Operations<'p> {
         dial: SocketDial,
         time: Time,
     ) -> Result<Pending<'p, Created>, String>;
-}
-
-pub trait Operations<'p> {
-    fn locate(
-        &self,
-        _run: &RunTag,
-        _name: &schema::ir::Name,
-    ) -> Result<Pending<'p, SandboxId>, String> {
-        Err("this plan cannot locate a launch by name".into())
-    }
 
     fn inventory(&self, run: &RunTag, now: Duration)
     -> Result<Pending<'p, Vec<SandboxId>>, String>;

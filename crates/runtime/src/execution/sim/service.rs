@@ -1,22 +1,45 @@
-use std::path::PathBuf;
 use std::time::Duration;
 
 use provider::operation::Time;
 use provider::simulation::Backend;
 use provider::{Checkpoint, Created, SandboxId, UnixTime};
 use schema::ir::Name;
-use schema::sandbox::SocketDial;
 
+use super::cloud::{Active, Check};
 use super::{
     Claim, Entry, Files, Io, Live, Memory, Observation, Owner, Ready, ReapCrash, Sandbox,
     SimulationFault, Stopped, Which, World,
 };
-use crate::execution::cleanup::{Cleanup, Reply};
+use crate::execution::cleanup::{Cleanup, Reply, Request};
+use crate::execution::commands;
 use crate::execution::provision::{Admission, Job, ResultOf, Start};
 use crate::record::claim::Ownership;
-use crate::sandbox::{self, Creation, LiveReceipts};
+use crate::sandbox::{Creation, LiveReceipts};
 
-impl World<'_> {
+enum Pending<'a, 'p> {
+    Socket(&'a mut Job<'p, Check<'p>>),
+    Command(&'a mut Active<'p>),
+}
+
+impl Pending<'_, '_> {
+    fn wait(&self, now: Duration) -> Result<Option<Duration>, String> {
+        match self {
+            Self::Socket(job) => {
+                let grant = job
+                    .source()
+                    .simulated()
+                    .ok_or("simulation requires a virtual provider socket")?;
+                Ok(job
+                    .wait
+                    .filter(|(interest, by)| now < *by && !grant(*interest))
+                    .map(|(_, by)| by))
+            }
+            Self::Command(active) => Ok((active.wake > now).then_some(active.wake)),
+        }
+    }
+}
+
+impl<'p> World<'p> {
     pub(super) fn crash(&mut self, why: &str) -> Stopped {
         self.storage.crashed.set(true);
         why.to_owned().into()
@@ -89,7 +112,7 @@ impl World<'_> {
 
     fn sweep(&mut self) -> Result<(), String> {
         self.provision.active.retain(|&id, job| {
-            if job.creating() {
+            if job.start().is_some() {
                 self.storage.observe(Observation::CancelCreate(id));
                 job.cancel();
                 true
@@ -97,9 +120,19 @@ impl World<'_> {
                 job.deleting()
             }
         });
+        self.cloud.jobs.retain(|&id, active| {
+            if active.job.start().is_some() {
+                self.storage.observe(Observation::CancelCreate(id));
+                active.cancel();
+                true
+            } else {
+                active.job.deleting()
+            }
+        });
         let drained = self.drain();
         self.cleanup = None;
         self.provision.active.clear();
+        self.cloud.jobs.clear();
         let cleanup = match self.verify(0) {
             Ok(Some(done)) => done,
             Ok(None) => self.drain(),
@@ -134,7 +167,7 @@ impl World<'_> {
     // may still need to roll back a checkpoint for an unsent request.
     fn drain(&mut self) -> Result<(), String> {
         let mut settled = Ok(());
-        while !self.provision.active.is_empty() {
+        while !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() {
             self.tick();
             let mut timeout = Duration::MAX;
             match self.advance(&mut timeout) {
@@ -152,7 +185,10 @@ impl World<'_> {
     }
 
     pub(super) fn verify(&mut self, id: u64) -> Result<Option<Result<(), String>>, String> {
-        if !self.provision.active.is_empty() || self.cleanup.is_some() {
+        if !self.provision.active.is_empty()
+            || !self.cloud.jobs.is_empty()
+            || self.cleanup.is_some()
+        {
             return Err("work cleanup began with outstanding provider operations".into());
         }
         let known = if self.restarted() {
@@ -167,16 +203,22 @@ impl World<'_> {
     fn advance_cleanup(&mut self, mut cleanup: Cleanup) -> Option<Result<(), String>> {
         let id = cleanup.slot;
         let now = self.now();
-        let done = if self.restarted() {
-            cleanup.advance(&mut self.storage, |_, role, request| {
+        let service = self.service();
+        let restarted = self.restarted();
+        let mut issue = |role, request: Request<'_>| {
+            if let Some(service) = service {
+                self.cloud
+                    .submit(commands::Job::cleanup(id, service, &self.run, request)?)
+            } else {
                 self.provision.cleanup(id, role, &self.run, now, request)
-            })
+            }
+        };
+        let done = if restarted {
+            cleanup.advance(&mut self.storage, |_, role, request| issue(role, request))
         } else {
             self.storage
                 .receipts(self.placed, &mut self.logged, |receipts| {
-                    cleanup.advance(receipts, |_, role, request| {
-                        self.provision.cleanup(id, role, &self.run, now, request)
-                    })
+                    cleanup.advance(receipts, |_, role, request| issue(role, request))
                 })
         };
         if done.is_none() {
@@ -229,11 +271,7 @@ impl World<'_> {
             (UnixTime::after_epoch(by), UnixTime::after_epoch(expires)),
         );
         create.assets = self.assets.get(&which.role()).cloned().unwrap_or_default();
-        let dial = || SocketDial {
-            dir: PathBuf::from("/sockets").join(create.name.as_str()),
-        };
-        self.provision
-            .create(id, which, &create, dial, self.time(by))
+        self.launch(id, which, &create, self.time(by))
     }
 
     fn time(&self, by: Duration) -> Time {
@@ -250,7 +288,7 @@ impl World<'_> {
         &mut self,
         id: u64,
         start: Start,
-        result: Result<Created, String>,
+        result: Result<(Created, Check<'p>), String>,
         cancelled: bool,
     ) -> Result<Option<Ready>, String> {
         let which = start.which;
@@ -260,13 +298,7 @@ impl World<'_> {
         let made = self
             .storage
             .receipts(self.placed, &mut self.logged, |receipts| {
-                receipts.created(
-                    which,
-                    start.began,
-                    at,
-                    start.claim,
-                    result.map(|created| (created, ())),
-                )
+                receipts.created(which, start.began, at, start.claim, result)
             });
         let (sandbox, connection) = match made? {
             Creation::Assigned { id, connection } => (id, connection),
@@ -279,11 +311,11 @@ impl World<'_> {
             }
             self.live.insert(id, Live { which, sandbox });
         }
-        match self.provision.admission(connection, cancelled) {
+        let check = match self.provision.admission(connection, cancelled) {
             Admission::Sweep => return Ok(None),
             Admission::Dispose(reason) => return self.dispose(id, reason),
-            Admission::Connect(()) => {}
-        }
+            Admission::Connect(check) => check,
+        };
         let now = self.now();
         self.provision.watch(id, start.by, now);
         let delay = match self.storage.fault.get() {
@@ -301,7 +333,7 @@ impl World<'_> {
             Backend::Tunnel { .. } => true,
         };
         if connects {
-            self.arrivals.insert(id, now.saturating_add(delay));
+            self.arrivals.insert(id, (now.saturating_add(delay), check));
         }
         Ok(None)
     }
@@ -309,18 +341,28 @@ impl World<'_> {
     pub(super) fn cancel_inspection(&mut self, id: u64) {
         if self.provision.active.get(&id).is_some_and(Job::inspecting) {
             self.provision.active.remove(&id);
+        } else if self
+            .cloud
+            .jobs
+            .get(&id)
+            .is_some_and(|active| active.job.inspecting())
+        {
+            self.cloud.jobs.remove(&id);
         }
     }
 
     pub(super) fn admission(&mut self, timeout: &mut Duration) -> Result<Option<Ready>, String> {
         let now = self.now();
         // When both become ready, the accepted socket retires the inspection.
-        if let Some((&id, &at)) = self.arrivals.iter().min_by_key(|(_, at)| **at) {
+        if let Some((&id, &(at, _))) = self.arrivals.iter().min_by_key(|(_, (at, _))| *at) {
             if now >= at {
-                self.arrivals.remove(&id);
+                let (_, check) = self
+                    .arrivals
+                    .remove(&id)
+                    .ok_or("missing sandbox registration")?;
                 self.cancel_inspection(id);
                 self.provision.waiting.remove(&id);
-                if let Err(reason) = self.admit(&self.live[&id].sandbox) {
+                if let Err(reason) = check(&self.live[&id].sandbox) {
                     return self.dispose(id, reason);
                 }
                 self.storage.observe(Observation::Accept(id));
@@ -339,12 +381,25 @@ impl World<'_> {
             }
             *timeout = (*timeout).min(at.saturating_sub(now));
         }
-        if let Some((id, due)) = self.provision.next_look(|_| true) {
+        if let Some((id, due)) = self
+            .provision
+            .next_look(|id| !self.cloud.jobs.contains_key(&id))
+        {
             *timeout = (*timeout).min(due.saturating_sub(now));
             if now >= due {
                 self.storage.observe(Observation::Inspect(id));
-                let time = self.time(self.provision.waiting[&id].by);
-                self.provision.inspect(id, &self.live[&id], time)?;
+                let live = &self.live[&id];
+                if let Some(service) = self.service() {
+                    self.cloud.submit(commands::Job::inspect(
+                        id,
+                        service,
+                        &self.run,
+                        vec![(id, live.sandbox.clone())],
+                    ))?;
+                } else {
+                    self.provision
+                        .inspect(id, live, self.time(self.provision.waiting[&id].by))?;
+                }
             }
         }
         Ok(None)
@@ -358,10 +413,14 @@ impl World<'_> {
         let live = &self.live[&id];
         let failed = self.provision.release(id, live, reason);
         self.storage.observe(Observation::Console(id));
-        if let Err(error) = self
-            .provision
-            .console(id, &self.live[&id], &self.run, self.now())
-        {
+        if let Some(service) = self.service() {
+            self.cloud.submit(commands::Job::console(
+                id,
+                service,
+                &self.run,
+                &live.sandbox,
+            ))?;
+        } else if let Err(error) = self.provision.console(id, live, &self.run, self.now()) {
             self.startup_console(id, Err(error))?;
         }
         Ok(failed)
@@ -380,12 +439,27 @@ impl World<'_> {
     pub(super) fn delete(&mut self, id: u64) -> Result<(), String> {
         self.storage.observe(Observation::Delete(id));
         let live = self.live.get(&id).ok_or("unknown simulated sandbox")?;
-        self.provision
-            .delete(id, live.which, &self.run, live.sandbox.clone(), self.now())
+        if let Some(service) = self.service() {
+            self.cloud
+                .submit(commands::Job::delete(id, service, &self.run, live.clone()))
+        } else {
+            self.provision
+                .delete(id, live.clone(), &self.run, self.now())
+        }
+    }
+
+    pub(super) fn has_checkpoint(&self) -> bool {
+        let local = self.provision.active.values().filter_map(Job::start);
+        let remote = self
+            .cloud
+            .jobs
+            .values()
+            .filter_map(|active| active.job.start());
+        local.chain(remote).any(|start| start.claim.is_some())
     }
 
     pub(super) fn advance(&mut self, timeout: &mut Duration) -> Result<Option<Ready>, String> {
-        let count = self.provision.active.len();
+        let count = self.provision.active.len() + self.cloud.jobs.len();
         if count == 0 {
             return Ok(None);
         }
@@ -395,33 +469,27 @@ impl World<'_> {
         let mut budget = 1 + usize::from(batch) % count;
         let recovering = self.restarted();
         for range in [first..count, 0..first] {
-            for (&id, job) in self
+            let sockets = self
                 .provision
                 .active
                 .iter_mut()
-                .skip(range.start)
-                .take(range.len())
-            {
-                let grant = job
-                    .source()
-                    .simulated()
-                    .ok_or("simulation requires a virtual provider socket")?;
-                let waiting = job
-                    .wait
-                    .filter(|(interest, by)| now < *by && !grant(*interest));
-                if let Some((_, by)) = waiting {
+                .map(|(&id, job)| (id, Pending::Socket(job)));
+            let commands = self
+                .cloud
+                .jobs
+                .iter_mut()
+                .map(|(&id, job)| (id, Pending::Command(job)));
+            for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
+                if let Some(by) = pending.wait(now)? {
                     *timeout = (*timeout).min(by.saturating_sub(now));
                     continue;
                 }
                 // A job yielding after a short write can run on the next turn.
                 *timeout = Duration::ZERO;
-                let mut withdrawal = Ok(());
-                let result = job.step(now, |which, claim, checkpoint| {
-                    let on = &self.placed.placement(which.role()).provider;
-                    let written =
-                        self.storage
-                            .checkpoint(id, which, self.placed, claim, checkpoint);
+                let checkpoint = |which: Which, claim: &mut Option<Claim>, at: Checkpoint<'_>| {
+                    let written = self.storage.checkpoint(id, which, self.placed, claim, at);
                     if let Some(allocated) = claim.as_ref().filter(|c| c.allocated()) {
+                        let on = &self.placed.placement(which.role()).provider;
                         let key = (on.clone(), allocated.id.as_str().to_owned());
                         if self.resources.insert(key, id).is_some() {
                             return Err("the provider returned a duplicate sandbox id".into());
@@ -433,17 +501,15 @@ impl World<'_> {
                                 sandbox: allocated.id.clone(),
                             },
                         );
-                    } else if matches!(
-                        self.provision.plans[&which.role()],
-                        sandbox::Plan::Remote(_)
-                    ) {
-                        // Keep the command result for the drain even if the record failed.
-                        withdrawal = written;
-                        return Ok(());
                     }
                     written
-                });
-                withdrawal?;
+                };
+                let result = match pending {
+                    Pending::Socket(job) => job.step(id, now, checkpoint),
+                    Pending::Command(active) => {
+                        active.step(now, self.placed, &self.storage, self.provider, checkpoint)?
+                    }
+                };
                 if let Some(result) = result {
                     return self.finished(id, result);
                 }
@@ -456,12 +522,18 @@ impl World<'_> {
         Ok(None)
     }
 
-    fn finished(&mut self, id: u64, result: ResultOf) -> Result<Option<Ready>, String> {
-        let job = self
-            .provision
-            .active
-            .remove(&id)
-            .ok_or("lost provider operation")?;
+    fn finished(&mut self, id: u64, result: ResultOf<Check<'p>>) -> Result<Option<Ready>, String> {
+        let (cancelled, start) = if let Some(job) = self.provision.active.remove(&id) {
+            (job.cancelled, job.into_start())
+        } else {
+            let job = self
+                .cloud
+                .jobs
+                .remove(&id)
+                .ok_or("lost provider operation")?
+                .job;
+            (job.cancelled, job.into_start())
+        };
         Ok(Some(match result {
             ResultOf::Cleanup(reply) => {
                 let mut cleanup = self.cleanup.take().ok_or("missing cleanup")?;
@@ -483,18 +555,24 @@ impl World<'_> {
                 self.startup_console(id, console)?;
                 return Ok(None);
             }
-            ResultOf::Ended(ended) => {
+            ResultOf::Inspected(listed) => {
+                let [(slot, ended)] = listed
+                    .try_into()
+                    .map_err(|_| "expected a single inspection")?;
+                assert_eq!(slot, id);
                 if let Some(reason) = self.provision.looked(id, self.now(), ended) {
                     return self.dispose(id, reason);
                 }
                 return Ok(None);
             }
-            ResultOf::Create(result) => {
-                let cancelled = job.cancelled;
-                let start = job.into_start().ok_or("missing launch state")?;
+            ResultOf::Created(result) => {
+                let mut start = start.ok_or("missing launch state")?;
+                let result = start.finish(result);
                 return self.created(id, start, result, cancelled);
             }
-            ResultOf::Delete(which, key, result) => {
+            ResultOf::Deleted(request, deleted) => {
+                let which = request.which;
+                let key = request.sandbox;
                 let live = self
                     .live
                     .get(&id)
@@ -502,13 +580,9 @@ impl World<'_> {
                 if live.sandbox != key || live.which.role() != which.role() {
                     return Err("unexpected sandbox deletion receipt".into());
                 }
-                if result.is_ok() {
+                if deleted.is_ok() {
                     self.deleted(&self.placed.placement(which.role()).provider, &key)?;
                 }
-                let deleted = match result {
-                    Ok(()) => Ok(()),
-                    Err(why) => provider::Undeleted::of(vec![(key.clone(), why)]),
-                };
                 let result = self
                     .storage
                     .receipts(self.placed, &mut self.logged, |receipts| {

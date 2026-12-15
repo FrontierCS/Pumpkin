@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use placement::Placed;
 use provider::operation::{Action, Input, Pending, Source, Time};
-use provider::{Checkpoint, Create, Created, Listed, RunTag, SandboxId};
+use provider::{Checkpoint, Create, Created, RunTag, SandboxId, Undeleted};
 use schema::sandbox::SocketDial;
 use schema::workflow::RoleId;
 use stdx::reactor::Interest;
@@ -15,11 +15,11 @@ use stdx::reactor::Interest;
 use super::cleanup::{Reply, Request};
 use super::{Ready, Which};
 use crate::record::claim::Claim;
-use crate::sandbox::{Plan, Plans};
+use crate::sandbox::Plans;
 
-pub(super) struct Provision<'p> {
+pub(super) struct Provision<'p, C> {
     pub plans: Plans<'p>,
-    pub active: BTreeMap<u64, Job<'p>>,
+    pub active: BTreeMap<u64, Job<'p, C>>,
     pub waiting: BTreeMap<u64, Watch>,
     pub failed: BTreeMap<u64, String>,
     pub draining: bool,
@@ -32,13 +32,10 @@ pub(super) enum Admission<T> {
     Sweep,
 }
 
+#[derive(Clone)]
 pub(super) struct Live {
     pub which: Which,
     pub sandbox: SandboxId,
-}
-
-pub(super) fn absent_or_ended(list: &[Listed], id: &SandboxId) -> bool {
-    !list.iter().any(|entry| &entry.id == id && !entry.ended)
 }
 
 pub(super) struct Watch {
@@ -98,32 +95,31 @@ impl Start {
     }
 }
 
-pub(super) struct Job<'p> {
+pub(super) struct Job<'p, C> {
     pub wait: Option<(Interest, Duration)>,
     pub cancelled: bool,
-    work: Work<'p>,
+    work: Work<'p, C>,
 }
 
-enum Work<'p> {
-    Create(Pending<'p, Created>, Start),
+enum Work<'p, C> {
+    Create(Pending<'p, Created>, Start, Option<C>),
     Console(Pending<'p, provider::Console>),
     Inspect(Pending<'p, bool>),
     Inventory(Pending<'p, Vec<SandboxId>>),
-    Locate(Pending<'p, SandboxId>),
     Confirm(Pending<'p, ()>),
     Reclaim(Pending<'p, ()>),
-    Delete(Pending<'p, ()>, Which, SandboxId),
+    Delete(Pending<'p, ()>, Live),
 }
 
-pub(super) enum ResultOf {
-    Create(Result<Created, String>),
-    Ended(Result<bool, String>),
+pub(super) enum ResultOf<C> {
+    Created(Result<(Created, C), String>),
+    Inspected(Vec<(u64, Result<bool, String>)>),
     Console(Result<provider::Console, String>),
     Cleanup(Reply),
-    Delete(Which, SandboxId, Result<(), String>),
+    Deleted(Live, Result<(), Undeleted>),
 }
 
-impl<'p> Provision<'p> {
+impl<'p, C> Provision<'p, C> {
     pub(super) fn new(plans: Plans<'p>, placed: &Placed) -> Self {
         let between = placed
             .workflow()
@@ -141,11 +137,7 @@ impl<'p> Provision<'p> {
         }
     }
 
-    pub(super) fn admission<T>(
-        &self,
-        connection: Result<T, String>,
-        cancelled: bool,
-    ) -> Admission<T> {
+    pub(super) fn admission(&self, connection: Result<C, String>, cancelled: bool) -> Admission<C> {
         // Once shutdown begins, the sweep owns late allocations even if startup failed.
         if self.draining {
             return Admission::Sweep;
@@ -249,16 +241,17 @@ impl<'p> Provision<'p> {
         id: u64,
         which: Which,
         request: &Create,
-        dial: impl FnOnce() -> SocketDial,
+        dial: SocketDial,
+        connection: C,
         time: Time,
     ) -> Result<(), String> {
         let began = time.now;
         let by = time.by;
-        let pending = match &self.plans[&which.role()] {
-            Plan::Local(plan) => plan.create(request, dial(), time)?,
-            Plan::Remote(plan) => plan.launch(which, request, time)?,
-        };
-        self.insert(id, Work::Create(pending, Start::new(which, began, by)))
+        let pending = self.plans[&which.role()].create(request, dial, time)?;
+        self.insert(
+            id,
+            Work::Create(pending, Start::new(which, began, by), Some(connection)),
+        )
     }
 
     pub(super) fn cleanup(
@@ -269,10 +262,10 @@ impl<'p> Provision<'p> {
         now: Duration,
         request: Request<'_>,
     ) -> Result<(), String> {
-        let plan = self.plans[&role].operations();
+        let plan = &self.plans[&role];
         let work = match request {
             Request::List => Work::Inventory(plan.inventory(run, now)?),
-            Request::Locate(name) => Work::Locate(plan.locate(run, name)?),
+            Request::Locate(_) => return Err("this plan cannot locate a launch by name".into()),
             Request::Confirm(claim) => {
                 let token = claim.operation().ok_or("missing claim evidence")?;
                 Work::Confirm(plan.confirm(run, &claim.id, token, now)?)
@@ -289,19 +282,13 @@ impl<'p> Provision<'p> {
         run: &RunTag,
         now: Duration,
     ) -> Result<(), String> {
-        let pending =
-            self.plans[&live.which.role()]
-                .operations()
-                .console(run, &live.sandbox, now)?;
+        let pending = self.plans[&live.which.role()].console(run, &live.sandbox, now)?;
         self.insert(id, Work::Console(pending))
     }
 
     pub(super) fn inspect(&mut self, id: u64, live: &Live, time: Time) -> Result<(), String> {
         let now = time.now;
-        match self.plans[&live.which.role()]
-            .operations()
-            .ended(&live.sandbox, time)
-        {
+        match self.plans[&live.which.role()].ended(&live.sandbox, time) {
             Ok(pending) => self.insert(id, Work::Inspect(pending)),
             Err(error) => {
                 self.looked(id, now, Err(error));
@@ -313,18 +300,15 @@ impl<'p> Provision<'p> {
     pub(super) fn delete(
         &mut self,
         id: u64,
-        which: Which,
+        live: Live,
         run: &RunTag,
-        sandbox: SandboxId,
         began: Duration,
     ) -> Result<(), String> {
-        let pending = self.plans[&which.role()]
-            .operations()
-            .delete(run, &sandbox, began)?;
-        self.insert(id, Work::Delete(pending, which, sandbox))
+        let pending = self.plans[&live.which.role()].delete(run, &live.sandbox, began)?;
+        self.insert(id, Work::Delete(pending, live))
     }
 
-    fn insert(&mut self, id: u64, work: Work<'p>) -> Result<(), String> {
+    fn insert(&mut self, id: u64, work: Work<'p, C>) -> Result<(), String> {
         let std::collections::btree_map::Entry::Vacant(slot) = self.active.entry(id) else {
             return Err("the sandbox already has a pending provider operation".into());
         };
@@ -337,14 +321,13 @@ impl<'p> Provision<'p> {
     }
 }
 
-impl Job<'_> {
+impl<C> Job<'_, C> {
     pub(super) fn source(&self) -> &Source {
         match &self.work {
-            Work::Create(pending, _) => &pending.source,
+            Work::Create(pending, ..) => &pending.source,
             Work::Console(pending) => &pending.source,
             Work::Inspect(pending) => &pending.source,
             Work::Inventory(pending) => &pending.source,
-            Work::Locate(pending) => &pending.source,
             Work::Confirm(pending) | Work::Reclaim(pending) | Work::Delete(pending, ..) => {
                 &pending.source
             }
@@ -362,12 +345,8 @@ impl Job<'_> {
         matches!(self.work, Work::Inspect(_))
     }
 
-    pub(super) fn creating(&self) -> bool {
-        matches!(self.work, Work::Create(..))
-    }
-
     pub(super) fn start(&self) -> Option<&Start> {
-        if let Work::Create(_, start) = &self.work {
+        if let Work::Create(_, start, _) = &self.work {
             Some(start)
         } else {
             None
@@ -375,7 +354,7 @@ impl Job<'_> {
     }
 
     pub(super) fn into_start(self) -> Option<Start> {
-        if let Work::Create(_, start) = self.work {
+        if let Work::Create(_, start, _) = self.work {
             Some(start)
         } else {
             None
@@ -385,19 +364,16 @@ impl Job<'_> {
     pub(super) fn deleting(&self) -> bool {
         matches!(
             self.work,
-            Work::Delete(..)
-                | Work::Confirm(_)
-                | Work::Reclaim(_)
-                | Work::Inventory(_)
-                | Work::Locate(_)
+            Work::Delete(..) | Work::Confirm(_) | Work::Reclaim(_) | Work::Inventory(_)
         )
     }
 
     pub(super) fn step(
         &mut self,
+        slot: u64,
         now: Duration,
         checkpoint: impl FnOnce(Which, &mut Option<Claim>, Checkpoint<'_>) -> Result<(), String>,
-    ) -> Option<ResultOf> {
+    ) -> Option<ResultOf<C>> {
         self.wait = None;
         let input = if self.cancelled {
             Input::Cancel(now)
@@ -405,25 +381,31 @@ impl Job<'_> {
             Input::Advance(now)
         };
         let step = match &mut self.work {
-            Work::Create(pending, start) => match pending.operation.step(input) {
+            Work::Create(pending, start, connection) => match pending.operation.step(input) {
                 Action::Checkpoint(at) => {
                     let why = start.checkpoint(at, checkpoint).err()?;
-                    return Some(ResultOf::Create(Err(pending
+                    return Some(ResultOf::Created(Err(pending
                         .operation
                         .checkpoint_failed(why))));
                 }
-                action => action.map(|result| ResultOf::Create(start.finish(result))),
+                action => action.map(|result| {
+                    ResultOf::Created(result.and_then(|created| {
+                        Ok((
+                            created,
+                            connection.take().ok_or("missing sandbox listener")?,
+                        ))
+                    }))
+                }),
             },
             Work::Console(pending) => pending.operation.step(input).map(ResultOf::Console),
-            Work::Inspect(pending) => pending.operation.step(input).map(ResultOf::Ended),
+            Work::Inspect(pending) => pending
+                .operation
+                .step(input)
+                .map(|r| ResultOf::Inspected(vec![(slot, r)])),
             Work::Inventory(pending) => pending
                 .operation
                 .step(input)
                 .map(|r| ResultOf::Cleanup(Reply::Listed(r))),
-            Work::Locate(pending) => pending
-                .operation
-                .step(input)
-                .map(|r| ResultOf::Cleanup(Reply::Located(r))),
             Work::Confirm(pending) => pending
                 .operation
                 .step(input)
@@ -432,10 +414,13 @@ impl Job<'_> {
                 .operation
                 .step(input)
                 .map(|r| ResultOf::Cleanup(Reply::Deleted(r))),
-            Work::Delete(pending, which, id) => pending
-                .operation
-                .step(input)
-                .map(|r| ResultOf::Delete(*which, id.clone(), r)),
+            Work::Delete(pending, live) => pending.operation.step(input).map(|r| {
+                let deleted = match r {
+                    Ok(()) => Ok(()),
+                    Err(why) => Undeleted::of(vec![(live.sandbox.clone(), why)]),
+                };
+                ResultOf::Deleted(live.clone(), deleted)
+            }),
         };
         match step {
             Action::Done(result) => Some(result),

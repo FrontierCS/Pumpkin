@@ -11,7 +11,7 @@ Read `lib.rs` and `values.rs` in the target checkout’s `crates/provider/src/` 
 
 Check the carrier on **both ends**, including how it binds the peer to a single sandbox before the session starts. Keep the provider's existing carrier and binary packaging if they fit. If the branches put the same responsibility in different places, follow the target's ownership boundary.
 
-- **Local socket.** Follow `providers/containerd/src/plan.rs`. `Meeting::Local` uses `operation::Prepare`, `Plan::create` and `operation::Operations`. Yield readiness and absolute deadlines. Checkpoint a locally chosen ID before dispatch. Continue a cancelled operation until required cleanup or protection finishes.
+- **Local socket.** Follow `providers/containerd/src/plan.rs`. `Meeting::Local` uses `operation::Prepare` and `operation::Plan`. Yield readiness and absolute deadlines. Checkpoint a locally chosen ID before dispatch. Continue a cancelled operation until required cleanup or protection finishes.
 - **Sandbox dials a private gateway.** Follow `providers/ec2/src/launch.rs`. `Meeting::Private` uses `command::Service<PrivateDial, (Created, Admits)>`. Keep admission fast and deterministic.
 - **Gateway dials a listening sandbox.** Follow `providers/modal/src/sandboxes.rs` and `helper.rs`. `Meeting::Listen` uses `command::Service<ListenDials, Listened>`. Supply `Some(&publisher)` for `companions` only if the provider supports companion images. Return a relay exactly when the launch includes companions.
 

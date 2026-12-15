@@ -5,8 +5,7 @@ use std::num::NonZeroU32;
 use decision::{JobId, LeaseId};
 use placement::{ByProvider, Placed};
 use provider::{
-    Create, Created, ImageRef, Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime,
-    operation,
+    Create, ImageRef, Reservation, Role, RunTag, SandboxId, SandboxdRef, UnixTime, operation,
 };
 use schema::ir::{Command, Image, Name};
 use schema::sandbox::tree::Limits;
@@ -27,30 +26,7 @@ pub(crate) use inventory::{Creation, Inventory, LiveReceipts, StartFailure};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use live::*;
 
-pub(crate) type Plans<'p> = BTreeMap<RoleId, Plan<'p>>;
-
-pub(crate) enum Plan<'p> {
-    Local(Box<dyn operation::Plan<'p> + 'p>),
-    Remote(Box<dyn Remote<'p> + 'p>),
-}
-
-pub(crate) trait Remote<'p>: operation::Operations<'p> {
-    fn launch(
-        &self,
-        which: Which,
-        request: &Create,
-        time: operation::Time,
-    ) -> Result<operation::Pending<'p, Created>, String>;
-}
-
-impl<'p> Plan<'p> {
-    pub(crate) fn operations(&self) -> &dyn operation::Operations<'p> {
-        match self {
-            Self::Local(plan) => plan.as_ref(),
-            Self::Remote(plan) => plan.as_ref(),
-        }
-    }
-}
+pub(crate) type Plans<'p> = BTreeMap<RoleId, Box<dyn operation::Plan<'p> + 'p>>;
 
 pub(crate) fn images(
     placed: &Placed,

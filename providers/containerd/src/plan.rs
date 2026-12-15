@@ -103,9 +103,7 @@ impl<'p> Plan<'p> for Prepared<'p> {
             }),
         })
     }
-}
 
-impl<'p> provider::operation::Operations<'p> for Prepared<'p> {
     fn inventory(
         &self,
         run: &RunTag,

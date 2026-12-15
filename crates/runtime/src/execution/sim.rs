@@ -170,14 +170,14 @@ pub(super) struct World<'w> {
     placed: &'w Placed,
     provider: &'w dyn Simulated,
     seed: u64,
-    admissions: cloud::Admissions<'w>,
+    cloud: cloud::Cloud<'w>,
     cleanup: Option<super::cleanup::Cleanup>,
     reap: Option<ReapCrash>,
     before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
-    provision: Provision<'w>,
+    provision: Provision<'w, cloud::Check<'w>>,
     run: RunTag,
     live: BTreeMap<u64, Live>,
-    arrivals: BTreeMap<u64, Duration>,
+    arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
     schedule: u64,
     storage: Rc<Memory>,
@@ -237,7 +237,7 @@ impl<'w> World<'w> {
             placed,
             provider,
             seed,
-            admissions: cloud::Admissions::default(),
+            cloud: cloud::Cloud::default(),
             cleanup: None,
             reap: None,
             before_reap: None,
@@ -690,11 +690,7 @@ impl Io for World<'_> {
             return Err(self.crash("the driver stopped after the agent received its reply"));
         }
         if let Some(fault @ SimulationFault::CrashAfterCheckpoint) = self.storage.fault.get()
-            && self
-                .provision
-                .active
-                .values()
-                .any(|job| job.start().is_some_and(|start| start.claim.is_some()))
+            && self.has_checkpoint()
             && self.storage.inject(fault)
         {
             return Err(self.crash("the driver stopped after checkpointing a pending create"));
@@ -792,6 +788,8 @@ impl Io for World<'_> {
         self.cancel_inspection(id);
         if let Some(job) = self.provision.active.get_mut(&id) {
             job.cancel();
+        } else if let Some(active) = self.cloud.jobs.get_mut(&id) {
+            active.cancel();
         } else if let Some(reason) = self.provision.stopped(id, self.now()) {
             if let Some(event) = self.dispose(id, reason).map_err(io::Error::other)? {
                 self.pending.push_front(Pending::Failed(event));
