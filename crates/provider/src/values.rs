@@ -337,14 +337,6 @@ impl fmt::Display for Undeleted {
     }
 }
 
-#[derive(Debug)]
-pub struct Listed {
-    pub id: SandboxId,
-    /// Whether the sandbox has ended: its `sandboxd` has exited, or its provider has stopped
-    /// it, so it will never dial or serve a session again.
-    pub ended: bool,
-}
-
 /// The end of what a sandbox printed as it ran, as its provider keeps it, for diagnostics
 /// alone, such as why its `sandboxd` didn't dial.
 #[derive(Debug)]

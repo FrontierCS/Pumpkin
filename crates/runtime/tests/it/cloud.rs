@@ -22,8 +22,8 @@ use provider::command::{
 };
 use provider::operation::Time;
 use provider::{
-    Console, Create, ImageRef, Listed, Meeting, Provider, PublishError, Ready, Reservation, Role,
-    RunTag, SandboxId, SandboxdRef, Undeleted,
+    Console, Create, ImageRef, Meeting, Provider, PublishError, Ready, Reservation, Role, RunTag,
+    SandboxId, SandboxdRef, Undeleted,
 };
 use runtime::{DriverUse, Durable, Host, ModelRoutes, Record, Recorded, Run, System, task};
 use schema::ir::{Image, Name};
@@ -240,15 +240,17 @@ impl Operations for Cloud {
         command::ready(result)
     }
 
-    fn list(&self, _: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
+    fn list(
+        &self,
+        _: &RunTag,
+        which: command::List<'_>,
+    ) -> Pending<'_, Result<Vec<SandboxId>, String>> {
+        assert!(matches!(which, command::List::Inventory));
         let mut listed = Vec::new();
         if self.scenario == Scenario::Relisted && self.judge.get() {
             for id in ["id-agent-0", "id-agent-1"] {
                 assert!(self.deleted.borrow_mut().remove(id));
-                listed.push(Listed {
-                    id: id.to_owned().into(),
-                    ended: true,
-                });
+                listed.push(id.to_owned().into());
             }
         }
         command::ready(Ok(listed))

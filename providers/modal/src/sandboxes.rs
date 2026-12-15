@@ -17,9 +17,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use provider::command::{self, Allocation, Completed, Limit, Pending, Service};
+use provider::command::{self, Allocation, Completed, Limit, List, Pending, Service};
 use provider::operation::Time;
-use provider::{Console, Create, Listed, ListenDials, Listened, RunTag, SandboxId, Undeleted};
+use provider::{Console, Create, ListenDials, Listened, RunTag, SandboxId, Undeleted};
 use schema::ir::Name;
 use serde::Deserialize;
 
@@ -30,14 +30,6 @@ use crate::helper::{ASK_TIMEOUT, Helper, ID_PREFIX, Request};
 /// How long a delete may run before it is killed: Modal stops a sandbox in seconds, and the
 /// helper waits for each of the delete's in turn.
 const DELETE_TIMEOUT: Duration = Duration::from_mins(10);
-
-/// What the helper's `list` returns of a sandbox.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Running {
-    id: String,
-    ended: bool,
-}
 
 /// What the helper's `delete` returns: why each sandbox that it failed to delete failed.
 #[derive(Deserialize)]
@@ -88,21 +80,20 @@ impl command::Operations for Helper {
         self.locating(run, name)
     }
 
-    fn list(&self, run: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
-        let request = Request::List { run: run.as_str() };
+    fn list(&self, run: &RunTag, which: List<'_>) -> Pending<'_, Result<Vec<SandboxId>, String>> {
+        let run = run.as_str();
+        let request = match which {
+            List::Inventory => Request::List { run },
+            List::Ended(ids) => Request::Ended {
+                run,
+                ids: ids.iter().map(SandboxId::as_str).collect(),
+            },
+        };
         self.pending(
             &request,
             Limit::Within(ASK_TIMEOUT),
-            |answer: Result<Vec<Running>, String>| {
-                Completed::Done(answer.map(|running| {
-                    running
-                        .into_iter()
-                        .map(|Running { id, ended }| Listed {
-                            id: SandboxId::from(id),
-                            ended,
-                        })
-                        .collect()
-                }))
+            |answer: Result<Vec<String>, String>| {
+                Completed::Done(answer.map(|ids| ids.into_iter().map(SandboxId::from).collect()))
             },
         )
     }

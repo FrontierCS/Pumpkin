@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use provider::command::{Cause, Command, Operations, Output, Pending, Step};
+use provider::command::{Cause, Command, List, Operations, Output, Pending, Step};
 use provider::{Checkpoint, Created, RunTag, SandboxId};
 
 use super::Which;
@@ -95,14 +95,17 @@ impl<'p, C: 'p> Job<'p, C> {
         run: &RunTag,
         slots: Vec<(u64, SandboxId)>,
     ) -> Self {
-        Self::new(slot, Purpose::Inspect, service.list(run), move |result| {
+        let (slots, ids): (Vec<_>, Vec<_>) = slots.into_iter().unzip();
+        let job = service.list(run, List::Ended(&ids));
+        Self::new(slot, Purpose::Inspect, job, move |result| {
             ResultOf::Inspected(
                 slots
                     .into_iter()
+                    .zip(ids)
                     .map(|(slot, id)| {
                         let ended = result
                             .as_ref()
-                            .map(|list| !list.iter().any(|entry| entry.id == id && !entry.ended))
+                            .map(|ended| ended.contains(&id))
                             .map_err(Clone::clone);
                         (slot, ended)
                     })
@@ -139,11 +142,12 @@ impl<'p, C: 'p> Job<'p, C> {
         request: Request<'_>,
     ) -> Result<Self, String> {
         Ok(match request {
-            Request::List => Self::new(slot, Purpose::Delete, service.list(run), |entries| {
-                ResultOf::Cleanup(Reply::Listed(
-                    entries.map(|entries| entries.into_iter().map(|e| e.id).collect()),
-                ))
-            }),
+            Request::List => Self::new(
+                slot,
+                Purpose::Delete,
+                service.list(run, List::Inventory),
+                |ids| ResultOf::Cleanup(Reply::Listed(ids)),
+            ),
             Request::Locate(name) => {
                 Self::new(slot, Purpose::Delete, service.locate(run, name), |r| {
                     ResultOf::Cleanup(Reply::Located(r))

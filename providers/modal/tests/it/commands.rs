@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use modal::{Commands, Settings};
-use provider::command::{Cause, Failure, Pending, Service, Step};
+use provider::command::{Cause, Failure, List, Pending, Service, Step};
 use provider::operation::Time;
 use provider::{Create, ListenDials, Listened, Role, RunTag, SandboxId, UnixTime};
 use schema::ir::{Name, User};
@@ -176,17 +176,32 @@ fn a_lost_create_reply_leaves_cleanup_to_the_run_tag() {
     };
     assert!(why.contains("the helper timed out: expected Modal to answer by then"));
     assert!(why.contains("the run's list finds"));
-    let mut list = commands.operations().list(&run());
+    let mut list = commands.operations().list(&run(), List::Inventory);
     assert_eq!(
         request(&mut list, NOW + Duration::from_mins(2)),
         json!({"call":"list","run":"run-1"})
     );
-    let reply = br#"{"ok":[{"id":"sb-1","ended":false}]}"#.to_vec();
+    let reply = br#"{"ok":["sb-1"]}"#.to_vec();
     let Step::Done(Ok(listed)) = list.step(BY, Some(Ok(reply))) else {
         panic!("expected listed sandboxes")
     };
-    assert_eq!(listed[0].id.as_str(), "sb-1");
-    assert!(!listed[0].ended);
+    assert_eq!(listed, [SandboxId::from("sb-1".to_owned())]);
+}
+
+#[test]
+fn startup_checks_watched_ids_for_confirmed_exits() {
+    let commands = commands();
+    let ids = ["sb-1", "sb-2"].map(|id| SandboxId::from(id.to_owned()));
+    let mut ended = commands.operations().list(&run(), List::Ended(&ids));
+    assert_eq!(
+        request(&mut ended, NOW + Duration::from_mins(2)),
+        json!({"call":"ended","run":"run-1","ids":["sb-1","sb-2"]})
+    );
+    let reply = br#"{"ok":["sb-2"]}"#.to_vec();
+    let Step::Done(Ok(exits)) = ended.step(BY, Some(Ok(reply))) else {
+        panic!("expected confirmed exits")
+    };
+    assert_eq!(exits, [ids[1].clone()]);
 }
 
 #[test]

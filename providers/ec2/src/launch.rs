@@ -9,10 +9,11 @@ use aws::iam::Call;
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
 use provider::command::{
-    self, Cause, Command, Completed, Failure, Job, Limit, Lookup, Output, Pending, Service, Step,
+    self, Cause, Command, Completed, Failure, Job, Limit, List, Lookup, Output, Pending, Service,
+    Step,
 };
 use provider::operation::Time;
-use provider::{Admits, Console, Create, Created, Listed, RunTag, SandboxId, Undeleted, UnixTime};
+use provider::{Admits, Console, Create, Created, RunTag, SandboxId, Undeleted, UnixTime};
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::PrivateDial;
 use serde::Deserialize;
@@ -180,13 +181,14 @@ impl command::Operations for Reached {
         ))
     }
 
-    fn list(&self, run: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
+    fn list(&self, run: &RunTag, which: List<'_>) -> Pending<'_, Result<Vec<SandboxId>, String>> {
+        let inspecting = matches!(which, List::Ended(_));
         let filter = run_filter(run);
         let run = run.clone();
         command::call(
             Limit::Within(aws::CALL_TIMEOUT),
             move |by| self.describe(&[filter], by),
-            move |output| Completed::Done(listed(output, &run)),
+            move |output| Completed::Done(listed(output, &run, inspecting)),
         )
     }
 
@@ -476,20 +478,17 @@ fn client_token(run: &RunTag, name: &Name) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(digest))
 }
 
-fn listed(output: Output, run: &RunTag) -> Result<Vec<Listed>, String> {
+fn listed(output: Output, run: &RunTag, inspecting: bool) -> Result<Vec<SandboxId>, String> {
     Ok(described(output, run)?
         .into_iter()
         .filter(|(_, item)| item.ours)
-        .filter_map(|(instance_id, item)| {
-            // `ec2-boot` runs once, so stopping or stopped instances never serve again.
-            let ended = match item.state {
-                State::Pending | State::Running => false,
-                State::ShuttingDown | State::Stopping | State::Stopped => true,
-                State::Terminated => return None,
-            };
-            let id = SandboxId::from(instance_id.0);
-            Some(Listed { id, ended })
+        .filter(|(_, item)| match item.state {
+            State::Pending | State::Running => !inspecting,
+            // `ec2-boot` runs once. These instances cannot connect again but still need cleanup.
+            State::ShuttingDown | State::Stopping | State::Stopped => true,
+            State::Terminated => inspecting,
         })
+        .map(|(id, _)| SandboxId::from(id.0))
         .collect())
 }
 

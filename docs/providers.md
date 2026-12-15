@@ -42,7 +42,7 @@ If the launch reply is lost, Pumpkin looks up the client token derived from the 
 
 Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel and presents a registration grant. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
 
-If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags.
+If the launch reply is lost, Pumpkin looks up the sandbox by its run and sandbox name tags. If Modal cannot find a recorded ID, Pumpkin leaves cleanup pending because a failed lookup cannot confirm release.
 
 A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
 

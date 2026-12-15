@@ -39,10 +39,6 @@ NAME_TAG = "pumpkin-name"
 # Past what Modal allows, its SDK waits rather than fails.
 AT_ONCE = 64
 
-# How often a create lists its run until the list finds its sandbox: as often as Modal's SDK asks
-# about a sandbox it has just created.
-LISTED_EVERY = 0.5
-
 # How many of a sandbox's last log entries its console holds.
 CONSOLE_ENTRIES = 20
 
@@ -73,6 +69,7 @@ def main() -> None:
         "create": create,
         "locate": locate,
         "list": listed,
+        "ended": ended,
         "delete": delete,
         "console": console,
     }
@@ -236,9 +233,6 @@ def create(modal, request: dict) -> dict:
                 {"host": tunnels[port].host, "port": tunnels[port].port}
                 for port in request["ports"]
             ]
-        with timed(phases, "list"):
-            while sandbox.object_id not in ids(modal, app, run) and sandbox.poll() is None:
-                time.sleep(LISTED_EVERY)
         if request["assets"]:
             with timed(phases, "assets"):
                 mount(modal, sandbox, request["assets"])
@@ -311,10 +305,6 @@ def cores(millis: int) -> float:
     return cpu if int(1000 * cpu) == millis else math.nextafter(cpu, math.inf)
 
 
-def ids(modal, app, run: str) -> list[str]:
-    return [box.object_id for box in modal.Sandbox.list(app_id=app.app_id, tags={RUN_TAG: run})]
-
-
 def matching(modal, tags: dict):
     try:
         app = modal.App.lookup(APP)
@@ -329,18 +319,26 @@ def locate(modal, request: dict) -> list[str]:
     return [box.object_id for box in islice(matching(modal, tags), 2)]
 
 
-def listed(modal, request: dict) -> list[dict]:
-    sandboxes = matching(modal, {RUN_TAG: request["run"]})
-    return [{"id": box.object_id, "ended": box.returncode is not None} for box in sandboxes]
+def listed(modal, request: dict) -> list[str]:
+    return [box.object_id for box in matching(modal, {RUN_TAG: request["run"]})]
+
+
+def ended(modal, request: dict) -> list[str]:
+    # Sandbox.list omits finished sandboxes. Sandbox.from_id loads their exit status.
+    result = []
+    for id in request["ids"]:
+        try:
+            sandbox = owned(modal, request["run"], id)
+        except modal.exception.NotFoundError:
+            continue
+        if sandbox.returncode is not None:
+            result.append(id)
+    return result
 
 
 def owned(modal, run: str, id: str):
-    """Sandbox `id`, if Modal holds it, once its tag says it is `run`'s."""
-    try:
-        sandbox = modal.Sandbox.from_id(id)
-        tags = sandbox.get_tags()
-    except modal.exception.NotFoundError:
-        return None
+    sandbox = modal.Sandbox.from_id(id)
+    tags = sandbox.get_tags()
     if tags.get(RUN_TAG) != run:
         raise Refused(f"sandbox {id} is not run {run}'s: expected one of its own")
     return sandbox
@@ -360,9 +358,8 @@ def delete(modal, request: dict) -> dict:
     failed = {}
     for id in request["ids"]:
         try:
-            sandbox = owned(modal, request["run"], id)
-            if sandbox is not None:
-                end(modal, sandbox)
+            # A missing sandbox could be a new one that isn't visible yet.
+            end(modal, owned(modal, request["run"], id))
         except modal.exception.Error as error:
             failed[id] = f"{type(error).__name__}: {error}"
         except Refused as error:
@@ -376,8 +373,6 @@ def console(modal, request: dict) -> str:
     status <N>` for each sidecar that has ended. Once Modal reports the sandbox ended, the one
     line `pumpkin-modal: sandbox <id> exited with status <N>` instead."""
     sandbox = owned(modal, request["run"], request["id"])
-    if sandbox is None:
-        raise Refused(f"Modal holds no sandbox {request['id']}: expected one of the run's")
     text = "".join(entry.message for entry in sandbox.logs.tail(CONSOLE_ENTRIES))
     # A sandbox that the kernel's OOM killer ends prints nothing of why: only its status, 137,
     # says how it ended. The same holds of a sidecar.

@@ -82,8 +82,10 @@ pub(crate) enum Request<'a> {
     /// Whether Modal holds the image whose id is `image`: false once it is deleted.
     #[cfg(all(target_os = "linux", feature = "live"))]
     Held { image: &'a str },
-    /// The sandboxes of `run` that haven't finished, each with whether it has ended.
+    /// IDs still listed for this run.
     List { run: &'a str },
+    /// Watched IDs with a confirmed exit.
+    Ended { run: &'a str, ids: Vec<&'a str> },
     /// Terminates each of `run`'s sandboxes that `ids` name, and answers why each that failed did.
     Delete { run: &'a str, ids: Vec<&'a str> },
     /// The end of what sandbox `id` of `run` has printed.
@@ -236,6 +238,7 @@ impl Request<'_> {
             #[cfg(all(target_os = "linux", feature = "live"))]
             Self::Held { .. } => "held",
             Self::List { .. } => "list",
+            Self::Ended { .. } => "ended",
             Self::Delete { .. } => "delete",
             Self::Console { .. } => "console",
         }

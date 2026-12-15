@@ -17,8 +17,8 @@ use expect_test::expect;
 use gateway::channel::Notice;
 use provider::operation::{Action, Input, Pending, Plan, Prepare, Source, Time};
 use provider::{
-    Checkpoint, Console, Create, ImageRef, Listed, Meeting, Provider, PublishError, Reservation,
-    Role, RunTag, SandboxId, SandboxdRef, Sweep, UnixTime,
+    Checkpoint, Console, Create, ImageRef, Meeting, Provider, PublishError, Reservation, Role,
+    RunTag, SandboxId, SandboxdRef, Sweep, UnixTime,
 };
 use schema::ir::{AbsolutePath, Argv, Env, Image, Name, User};
 use schema::sandbox::{Launch, RelativePath, Root, SocketDial, file_mode};
@@ -511,6 +511,11 @@ impl LocalCreates {
         }
         Ok(())
     }
+}
+
+struct Listed {
+    id: SandboxId,
+    ended: bool,
 }
 
 struct Suite<'a> {

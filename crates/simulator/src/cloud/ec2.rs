@@ -431,11 +431,11 @@ impl State {
             (_, Some(_), None) => false,
             _ => unreachable!("unexpected EC2 ownership filters"),
         };
-        // The first startup listing omits an instance whose admission wins the race.
+        // The stale exit arrives after agent-0 connects. Agent-1 is still starting.
         let stale = visibility == Visibility::SlowList && self.lookup.lists == 1 && ids.is_none();
         let mut found = Vec::new();
         for (id, instance) in &self.instances {
-            if (stale && instance.name.as_str() == "agent-0")
+            if (stale && instance.name == Name::from_static("agent-1"))
                 || (hidden && id == FIRST)
                 || token.is_some_and(|token| token != instance.token)
                 || owner.is_some_and(|run| run != instance.owner)
@@ -443,10 +443,12 @@ impl State {
             {
                 continue;
             }
+            let ended =
+                instance.terminated || (stale && instance.name == Name::from_static("agent-0"));
             found.push(json!({
                 "InstanceId": id,
                 "ClientToken": instance.token,
-                "State": {"Name": if instance.terminated { "terminated" } else { "running" }},
+                "State": {"Name": if ended { "terminated" } else { "running" }},
                 "Tags": [{"Key": "pumpkin:run", "Value": instance.owner}]
             }));
         }

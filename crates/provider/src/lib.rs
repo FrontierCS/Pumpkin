@@ -9,7 +9,7 @@ use std::path::Path;
 use schema::ir::{AssetFiles, AssetPath, Image};
 use schema::sandbox::{Attestation, PrivateDial};
 pub use values::{
-    AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef, Listed,
+    AssetDigest, AssetRef, CompanionDial, Console, Create, Created, HeldAsset, ImageRef,
     ListenDials, Listened, Phase, PublishedAsset, Ready, Role, RunTag, SandboxId, SandboxdRef,
     Undeleted, UnixTime,
 };

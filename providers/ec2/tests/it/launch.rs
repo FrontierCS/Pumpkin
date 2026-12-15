@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ec2::Instances;
 use engine::CredentialHelper;
-use provider::command::{Cause, Command, Failure, Job, Service as _, Step};
+use provider::command::{Cause, Command, Failure, Job, List, Service as _, Step};
 use provider::operation::Time;
 use provider::{Create, ImageRef, Role, RunTag, SandboxId, SandboxdRef, UnixTime};
 use schema::ir::Name;
@@ -427,23 +427,29 @@ fn confirming_a_launch_requires_its_instance_and_run_tag() {
 #[test]
 fn listing_and_console_check_run_ownership() {
     let service = instances(None);
-    let mut list = service.operations().list(&run());
-    let query = command(list.step(NOW, None), "ec2", "describe-instances");
-    assert_eq!(
-        argument(&query, "--filters"),
-        "Name=tag:pumpkin:run,Values=ours"
-    );
-    let seen = described(&[
-        (INSTANCE, "running", "ours"),
-        (OTHER, "stopped", "ours"),
-        (THIRD, "terminated", "ours"),
-        ("i-33333333", "running", "theirs"),
-    ]);
-    let Step::Done(Ok(listed)) = list.step(NOW, Some(Ok(seen))) else {
-        panic!("expected listing")
-    };
-    assert_eq!(listed.len(), 2);
-    assert!(!listed[0].ended && listed[1].ended);
+    let watched = [INSTANCE, OTHER, THIRD].map(|id| SandboxId::from(id.to_owned()));
+    for (which, expected) in [
+        (List::Inventory, [INSTANCE, OTHER]),
+        (List::Ended(&watched), [OTHER, THIRD]),
+    ] {
+        let mut list = service.operations().list(&run(), which);
+        let query = command(list.step(NOW, None), "ec2", "describe-instances");
+        assert_eq!(
+            argument(&query, "--filters"),
+            "Name=tag:pumpkin:run,Values=ours"
+        );
+        let seen = described(&[
+            (INSTANCE, "running", "ours"),
+            (OTHER, "stopped", "ours"),
+            (THIRD, "terminated", "ours"),
+            ("i-33333333", "running", "theirs"),
+            ("i-44444444", "stopped", "theirs"),
+        ]);
+        let Step::Done(Ok(listed)) = list.step(NOW, Some(Ok(seen))) else {
+            panic!("expected listing")
+        };
+        assert_eq!(listed, expected.map(|id| SandboxId::from(id.to_owned())));
+    }
 
     let id = SandboxId::from(INSTANCE.to_owned());
     let mut console = service.operations().console(&run(), &id);

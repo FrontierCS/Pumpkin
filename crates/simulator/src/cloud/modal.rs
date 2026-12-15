@@ -124,6 +124,7 @@ struct Request {
 enum Call {
     Create(Launch),
     List,
+    Ended { ids: Vec<String> },
     Locate { name: Name },
     Delete { ids: Vec<String> },
     Console { id: String },
@@ -313,13 +314,12 @@ impl Peer for Modal<'_> {
             }
             Call::List => {
                 let hidden = workspace.stats.lookup.hide_list(visibility);
-                let listed: Vec<_> = workspace
-                    .live
-                    .keys()
-                    .filter(|_| !hidden)
-                    .map(|id| json!({"id": id, "ended": false}))
-                    .collect();
+                let listed: Vec<_> = workspace.live.keys().filter(|_| !hidden).collect();
                 Some(json!({"ok": listed}))
+            }
+            Call::Ended { ids } => {
+                assert!(ids.iter().all(|id| workspace.live.contains_key(id)));
+                Some(json!({"ok": []}))
             }
             Call::Delete { ids } => {
                 workspace.delete(ids);

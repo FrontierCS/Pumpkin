@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use crate::operation::Time;
-use crate::{Console, Create, Listed, RunTag, SandboxId, Undeleted};
+use crate::{Console, Create, RunTag, SandboxId, Undeleted};
 
 mod jobs;
 pub use jobs::{Completed, Limit, Lookup, call, locate, ready};
@@ -78,6 +78,14 @@ pub trait Service<D, C> {
     ) -> Result<Pending<'_, Result<C, String>>, String>;
 }
 
+pub enum List<'a> {
+    /// Identify sandboxes known to have ended and unable to meet the gateway.
+    /// The driver checks only these IDs. An omitted sandbox may still be starting.
+    Ended(&'a [SandboxId]),
+    /// All sandboxes to check for cleanup, as in [`crate::Sweep::list`].
+    Inventory,
+}
+
 pub trait Operations {
     /// Return the provider ID for this run's unique launch name, or an
     /// error if ownership cannot be established before the lookup expires.
@@ -97,7 +105,7 @@ pub trait Operations {
         Err("this provider cannot resolve the pending create".into())
     }
 
-    fn list(&self, run: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>>;
+    fn list(&self, run: &RunTag, which: List<'_>) -> Pending<'_, Result<Vec<SandboxId>, String>>;
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>>;
     fn console(&self, run: &RunTag, id: &SandboxId) -> Pending<'_, Result<Console, String>>;
 }

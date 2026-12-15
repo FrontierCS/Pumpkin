@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use schema::ir::Name;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
-use super::{Cause, Command, Failure, Operations, Output, Pending, Step};
+use super::{Cause, Command, Failure, List, Operations, Output, Pending, Step};
 use crate::{RunTag, SandboxId, Sweep, Undeleted};
 
 impl Command {
@@ -67,10 +67,7 @@ impl<T: Operations> Sweep for Reaper<T> {
     }
 
     fn list(&self, run: &RunTag) -> Result<Vec<SandboxId>, String> {
-        Ok(finish(self.0.list(run))?
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect())
+        finish(self.0.list(run, List::Inventory))
     }
 
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
