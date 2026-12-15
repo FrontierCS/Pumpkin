@@ -7,13 +7,10 @@ use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use stdx::Context as _;
 
 use super::Record;
-use super::ending::State;
-use crate::record::reaps::REAPS;
 
 // The suffix, after `.<id>`, of the name of a record's directory that its removal moved aside.
 const REMOVED: &str = ".removed";
@@ -33,10 +30,11 @@ impl Record {
     }
 
     /// Remove an idle, supported record only after its cleanup is confirmed.
+    /// Check `copied` under the same lock that excludes reaps and new copies.
     /// Call `measure` on the directory once readers can no longer acquire it.
     pub fn remove<T>(
         dir: &Path,
-        since: SystemTime,
+        copied: impl FnOnce() -> Result<bool, String>,
         measure: impl FnOnce(&Path) -> T,
     ) -> Result<Option<T>, String> {
         let locked = match File::open(dir) {
@@ -49,7 +47,13 @@ impl Record {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(error).context(dir.display()),
         }
-        if !let_go(dir)? || written_since(dir, since)? || has_unreaped_sandboxes(dir)? {
+        if !let_go(dir)? || !copied()? {
+            return Ok(None);
+        }
+        let Some(record) = Self::open_supported(dir)? else {
+            return Ok(None);
+        };
+        if !record.settled_copy()? {
             return Ok(None);
         }
         // Aside first, under a name that a reader of the runs directory skips, as it skips a record
@@ -105,27 +109,6 @@ fn let_go(dir: &Path) -> Result<bool, String> {
         Err(TryLockError::WouldBlock) => Ok(false),
         Err(TryLockError::Error(error)) => Err(error).context(path.display()),
     }
-}
-
-fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
-    let Some(record) = Record::open_supported(dir)? else {
-        return Ok(true);
-    };
-    Ok(State::read(dir)?.as_ref().is_some_and(State::pending) || !record.undeleted()?.is_empty())
-}
-
-/// Whether the end of the record in `dir`, or a line of its reaps, was written after `since`.
-fn written_since(dir: &Path, since: SystemTime) -> Result<bool, String> {
-    for name in ["outcome.json", REAPS] {
-        let path = dir.join(name);
-        match fs::metadata(&path).and_then(|metadata| metadata.modified()) {
-            Ok(modified) if modified > since => return Ok(true),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context(path.display()),
-        }
-    }
-    Ok(false)
 }
 
 /// Where the removal of the record in `dir` moves it: `.<id>.removed` beside it.

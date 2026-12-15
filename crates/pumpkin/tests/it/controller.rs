@@ -2536,9 +2536,19 @@ fn wait_refreshes_lost_and_unreaped_copies_then_reads_them_offline() {
             output.stdout
         };
         assert_eq!(wait(), expected);
+        let marker = scratch.0.join(format!("home/jobs/{id}/copied"));
+        let revision: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
         reap(&record);
         let refreshed = wait();
         assert_eq!(refreshed, fs::read(&outcome).unwrap());
+
+        // A retry of the first acknowledgment must leave the newer copy alone.
+        let latest = fs::read(&marker).unwrap();
+        let delayed = json!({"type":"copied", "id":id, "revision":revision});
+        let refusal = serve_fed(&scratch, &schema::frame::encode(&delayed, &[]).unwrap());
+        assert!(refusal.contains("changed during the copy"), "{refusal}");
+        assert_eq!(fs::read(&marker).unwrap(), latest);
         if stopped.is_some() {
             assert_eq!(
                 fs::read(copy.join("reaps.jsonl")).unwrap(),

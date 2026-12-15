@@ -138,7 +138,7 @@ impl Record {
         ))
     }
 
-    pub(super) fn undeleted(&self) -> Result<Vec<Ownership>, String> {
+    fn undeleted(&self) -> Result<Vec<Ownership>, String> {
         let reaped = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
         Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)
     }

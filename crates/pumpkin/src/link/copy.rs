@@ -1,11 +1,11 @@
 //! The files a copy holds, and the files and directories that fill it in.
 //! Paths travel as Unix names, including ones that aren't UTF-8.
 
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use controller_link::record::{Entries, Stamp};
+use controller_link::record::{Entries, Revision, Stamp};
 use controller_link::stream::Unanswered;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
@@ -28,6 +28,7 @@ pub(crate) struct CopyRequest {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CopiedRequest {
     pub(crate) id: String,
+    pub(crate) revision: Revision,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,6 +53,13 @@ impl Request for CopiedRequest {
         let CopiedHead::Noted = head;
         Ok(())
     }
+}
+
+pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
 }
 
 pub(crate) fn stamp_of(metadata: &fs::Metadata) -> Stamp {

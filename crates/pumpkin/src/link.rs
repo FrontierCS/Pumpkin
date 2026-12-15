@@ -790,7 +790,7 @@ impl Link {
         id: &provider::RunTag,
         destination: &mut impl record::Destination,
         progress: &mut dyn FnMut(),
-    ) -> Result<Result<Option<String>, String>, Unanswered> {
+    ) -> Result<Result<record::Received, String>, Unanswered> {
         record::transfer(destination, progress, |held| {
             let ask = Ask::Copy(copy::CopyRequest {
                 id: id.as_str().to_owned(),

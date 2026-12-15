@@ -6,8 +6,9 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use schema::frame;
-use schema::ir::Mode;
+use schema::ir::{Mode, Sha256Digest};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use stdx::Context as _;
 
 use super::stream::{self, Unanswered};
@@ -43,6 +44,44 @@ pub const MUTABLE: [&str; 4] = [
     "reaps.jsonl",
     "outcome.json",
 ];
+
+/// A reap can run between the last frame and the acknowledgment. Only
+/// files that a reap can write need to identify this version of the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision([Option<Sha256Digest>; MUTABLE.len()]);
+
+impl Revision {
+    pub fn matches<R: Read>(
+        &self,
+        mut open: impl FnMut(&Path) -> Result<Option<R>, String>,
+    ) -> Result<bool, String> {
+        let mut buffer = [0; 8192];
+        for (name, expected) in MUTABLE.into_iter().zip(&self.0) {
+            let actual = if let Some(mut file) = open(Path::new(name))? {
+                let mut hash = Sha256::new();
+                loop {
+                    let n = file.read(&mut buffer).context(name)?;
+                    if n == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..n]);
+                }
+                Some(Sha256Digest::from(<[u8; 32]>::from(hash.finalize())))
+            } else {
+                None
+            };
+            if actual != *expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub struct Received {
+    pub writer: Option<String>,
+    pub revision: Revision,
+}
 
 pub fn decode_held(body: &[u8]) -> Result<BTreeMap<PathBuf, Stamp>, String> {
     serde_json::Deserializer::from_slice(body)
@@ -197,11 +236,12 @@ pub fn transfer<R: Read>(
     dest: &mut impl Destination,
     progress: &mut dyn FnMut(),
     request: impl FnOnce(&[u8]) -> Result<R, Unanswered>,
-) -> Result<Result<Option<String>, String>, Unanswered> {
+) -> Result<Result<Received, String>, Unanswered> {
     use Unanswered::Failed;
     // Even a cut can leave complete files behind. Recompute the list on every attempt.
     let mut input = request(&dest.held())?;
     let mut marker = None;
+    let mut revision = Revision::default();
     loop {
         let (item, body) = match stream::item::<Item>(&mut input)? {
             Ok(item) => item,
@@ -221,7 +261,9 @@ pub fn transfer<R: Read>(
             Item::File { path, stamp, mode } => {
                 let path = relative(&path).map_err(Failed)?;
                 let mut file = dest.create().map_err(Failed)?;
-                if let Err(message) = contents(&mut input, &mut file, path, stamp.size_bytes)? {
+                if let Err(message) =
+                    contents(&mut input, &mut file, path, stamp.size_bytes, &mut revision)?
+                {
                     return Ok(Err(message));
                 }
                 if path == Path::new("record.json") {
@@ -253,7 +295,7 @@ pub fn transfer<R: Read>(
                 } else if !dest.has_record() {
                     return Err(Failed("the copy ended without its record.json".to_owned()));
                 }
-                return Ok(Ok(writer));
+                return Ok(Ok(Received { writer, revision }));
             }
         }
     }
@@ -264,13 +306,21 @@ fn contents(
     file: &mut impl Write,
     path: &Path,
     mut left: u64,
+    revision: &mut Revision,
 ) -> Result<Result<(), String>, Unanswered> {
+    let mut digest = MUTABLE
+        .iter()
+        .position(|name| path == Path::new(name))
+        .map(|index| (index, Sha256::new()));
     while left > 0 {
         match stream::item::<Item>(input)? {
             Ok((Item::Data, body)) if !body.is_empty() && body.len() as u64 <= left => {
                 file.write_all(&body)
                     .context(path.display())
                     .map_err(Unanswered::Failed)?;
+                if let Some((_, hash)) = &mut digest {
+                    hash.update(&body);
+                }
                 left -= body.len() as u64;
             }
             Ok(_) => {
@@ -280,6 +330,9 @@ fn contents(
             }
             Err(message) => return Ok(Err(message)),
         }
+    }
+    if let Some((index, hash)) = digest {
+        revision.0[index] = Some(Sha256Digest::from(<[u8; 32]>::from(hash.finalize())));
     }
     Ok(Ok(()))
 }

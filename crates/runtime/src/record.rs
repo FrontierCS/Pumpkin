@@ -63,6 +63,21 @@ impl State {
     }
 }
 
+/// A client can reuse a copy offline and a controller can release its copy
+/// only once the outcome and the cleanup receipts agree.
+pub fn settled(
+    run: &str,
+    outcome: Option<&[u8]>,
+    journal: impl FnOnce() -> Result<ownership::Snapshot, String>,
+    reaped: &[u8],
+) -> Result<bool, String> {
+    let Some(outcome) = outcome else {
+        return Ok(false);
+    };
+    let state: State = serde_json::from_slice(outcome).context("outcome.json")?;
+    Ok(!state.pending() && claim::Ownership::outstanding(run, journal()?, reaped)?.is_empty())
+}
+
 pub(crate) fn lost() -> Value {
     json!({"state":"failed","reason":"its driver ended without an outcome"})
 }

@@ -23,9 +23,15 @@ pub(super) enum Driver {
 impl Record {
     /// A copy can be reused offline once it has an outcome and no pending cleanup.
     /// A reap can mark a lost run as failed or add deletion receipts to a stopped run.
-    pub fn settled_copy(&self) -> bool {
-        matches!(State::read(&self.dir), Ok(Some(state)) if !state.pending())
-            && self.undeleted().is_ok_and(|claims| claims.is_empty())
+    pub fn settled_copy(&self) -> Result<bool, String> {
+        let outcome = read_optional(&self.dir.join(OUTCOME))?;
+        let reaped = read_optional(&self.dir.join(record::reaps::REAPS))?;
+        record::settled(
+            &self.id,
+            outcome.as_deref(),
+            || record::claim::snapshot(&self.dir).map_err(String::from),
+            reaped.as_deref().unwrap_or_default(),
+        )
     }
 
     /// Why cleanup is still pending in these `outcome.json` bytes. A successful

@@ -44,6 +44,7 @@ use log::Entry;
 pub use log::{CallerName, Direction, returned_values};
 use op::Unanswered;
 pub use price::{TokenPrices, Tokens};
+pub use record::settled;
 
 /// The upstreams that serve each role's model route, one for each entry in the route's order, and
 /// the budgets that bound what the roles spend through them ([`budgets`]).

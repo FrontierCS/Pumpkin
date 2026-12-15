@@ -1,9 +1,9 @@
 //! An ended record can be copied even when this build cannot read it. Its driver's lock is what
 //! says that it ended. The copy's last file is the one by which a reader recognizes a record.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use controller_link::record::{self, Entries, Source, Stamp};
@@ -13,7 +13,7 @@ use schema::ir::Mode;
 use stdx::Context as _;
 
 use crate::link;
-use crate::link::copy::{CopyRequest, entries, stamp_of};
+use crate::link::copy::{CopyRequest, entries, open_file, stamp_of};
 
 pub(super) fn answer(
     output: &mut impl Write,
@@ -63,11 +63,7 @@ impl Source for Disk<'_> {
 
     fn open(&self, name: &Path, stamp: Stamp) -> Result<(File, Mode), String> {
         let path = self.0.join(name);
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-            .context(path.display())?;
+        let file = open_file(&path).context(path.display())?;
         let meta = file.metadata().context(path.display())?;
         if !meta.is_file() || stamp_of(&meta) != stamp {
             return Err(format!("{} changed while it was copied", path.display()));

@@ -226,7 +226,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix) {
-            if record.settled_copy()
+            if record.settled_copy().unwrap_or(false)
                 && let Some(ending) = record.ending()?
             {
                 let args = controller::here(&record, None, Some(name))?;

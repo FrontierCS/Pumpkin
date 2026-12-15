@@ -17,7 +17,7 @@ use super::Reached;
 use super::linking::Build;
 use crate::link::MAX_REQUEST_BODY_BYTES;
 use crate::link::copy::{CopiedRequest, held, stamp_of};
-use crate::{next, say};
+use crate::say;
 
 // Match tempfile's default suffix so a copy recognizes scratch directories left by older copies.
 // https://github.com/Stebalien/tempfile/blob/5c8fa12eb584931b4f1bccfde87eb72fbfa7dc61/src/lib.rs#L195
@@ -35,8 +35,9 @@ impl Reached {
             self.name,
             copy.display()
         ));
-        let runs_lock = File::open(&runs).context(runs.display())?;
-        runs_lock.lock().context(runs.display())?;
+        // A slower client must not overwrite another client's acknowledged refresh.
+        let writer = File::open(&copy).context(copy.display())?;
+        writer.lock().context(copy.display())?;
         cleared(&runs, &id)?;
         let scratch = tempfile::Builder::new()
             .prefix(&format!(".{}.", id.as_str()))
@@ -45,7 +46,6 @@ impl Reached {
             .context(runs.display())?;
         let lock = File::open(scratch.path()).context(scratch.path().display())?;
         lock.lock().context(scratch.path().display())?;
-        drop(runs_lock);
         let what = format!("copying run {}'s record", id.as_str());
         let mut disk = Disk {
             root: &copy,
@@ -54,7 +54,7 @@ impl Reached {
         let answer = self.carrying_on(build, &what, |reached, linked, _, progress| {
             linked.stream(reached, |link| link.receive_copy(&id, &mut disk, progress))
         })?;
-        let writer = answer.map_err(|message| {
+        let received = answer.map_err(|message| {
             format!(
                 "controller `{}` copying run {}: {message}",
                 self.name,
@@ -65,22 +65,22 @@ impl Reached {
         let what = format!("noting the copy of run {}'s record", id.as_str());
         let noted = self.asked(build, &what, |reached, linked| {
             let id = id.as_str().to_owned();
-            linked.ask(reached, CopiedRequest { id })
+            linked.ask(
+                reached,
+                CopiedRequest {
+                    id,
+                    revision: received.revision.clone(),
+                },
+            )
         });
         if let Err(error) | Ok(Err(error)) = noted {
             say(format_args!(
-                "controller `{}` didn't note the copy, so it keeps run {id}'s record until it \
-                 notes one: {error}; to copy it again: {}",
+                "copied run {} locally, but could not confirm that controller `{}` noted the copy: {error}",
+                id.as_str(),
                 self.name,
-                next::of_run(
-                    "wait",
-                    &next::At::Controller(self.name.clone()),
-                    id.as_str()
-                ),
-                id = id.as_str()
             ));
         }
-        Ok(writer)
+        Ok(received.writer)
     }
 }
 

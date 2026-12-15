@@ -203,7 +203,6 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
     assert!(!record.ended_clean().unwrap());
     let path = dir.join("reaps.jsonl");
     let line = fs::read_to_string(&path).unwrap();
-    let since = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     for damaged in [
         line.replace("box0", "box1"),
         line.replace(PROVIDER, "other"),
@@ -215,7 +214,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
         fs::write(&path, &damaged).unwrap();
         assert!(record.ended_clean().unwrap_err().contains("reaps.jsonl"));
         assert!(reap().unwrap_err().contains("reaps.jsonl"));
-        assert!(Record::remove(dir, since, |_| ()).is_err());
+        assert!(Record::remove(dir, || Ok(true), |_| ()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
     }
 
@@ -283,7 +282,6 @@ fn a_published_answer_survives_driver_loss_and_cleanup_retries() {
     });
     let path = dir.join("outcome.json");
     fs::write(&path, answer.to_string()).unwrap();
-    let copied = fs::metadata(&path).unwrap().modified().unwrap();
     let report = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(record.ending().unwrap(), None);
     let expected = Ending::Returned {
@@ -292,7 +290,7 @@ fn a_published_answer_survives_driver_loss_and_cleanup_retries() {
     assert_eq!(record.wait(|| drop(pid)).unwrap(), expected);
     assert_eq!(record.ending().unwrap().as_ref(), Some(&expected));
     assert!(!record.ended_clean().unwrap());
-    assert!(Record::remove(dir, copied, |_| ()).unwrap().is_none());
+    assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
 
     let name = Name::from_static(PROVIDER);
     let provider = Inventory {
@@ -360,7 +358,6 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     fs::write(dir.join("provider.json"), reports.to_string()).unwrap();
     let outcome = dir.join("outcome.json");
     fs::write(&outcome, r#"{"state":"finished"}"#).unwrap();
-    let copied = fs::metadata(&outcome).unwrap().modified().unwrap();
     let [a, b, late] = ["a", "b", "late"].map(|id| SandboxId::from(id.to_owned()));
     let provider = Inventory {
         live: RefCell::new(vec![a, b.clone(), late.clone()]),
@@ -387,7 +384,7 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(!dir.join("reaps.jsonl").exists());
     assert!(!record.ended_clean().unwrap());
-    assert!(Record::remove(dir, copied, |_| ()).unwrap().is_none());
+    assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
     assert!(record.reap(&[]).unwrap().sockets.is_none());
     assert!(dir.join("sockets").is_dir());
     provider.list_down.set(false);
@@ -419,13 +416,7 @@ fn pruning_requires_current_readable_records_and_confirmed_release() {
     let dir = record.dir();
     let header = dir.join("record.json");
     let file = dir.join(ownership::FILE);
-    let remove = || {
-        Record::remove(
-            dir,
-            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
-            |_| (),
-        )
-    };
+    let remove = || Record::remove(dir, || Ok(true), |_| ());
     assert_eq!(remove().unwrap(), None);
     let provider = Noting::default();
     let on = Name::from_static(PROVIDER);
