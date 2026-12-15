@@ -498,3 +498,93 @@ fn retained(model: &Simulated, invisible: Option<NonZeroU32>) {
     }
     assert!(invisible.is_none(), "cleanup never found the hidden task");
 }
+
+pub(super) fn overlap(
+    case: &Case,
+    task: &super::task::Task,
+    bodies: &runtime::task::Bodies<'_>,
+    started: std::time::Duration,
+    batch: &mut Batch,
+) {
+    use std::time::Duration;
+
+    use runtime::{Schedule, SimulationRun, SimulationScript};
+    use schema::ir::Name;
+
+    let Some((peer, args)) = &task.peer else {
+        return;
+    };
+    if !matches!(case.platform, super::Platform::Containerd(..))
+        || case.workload.agents != 1
+        || case.workload.missing_workspace
+        || case.model.is_some()
+        || case.runners != 0
+    {
+        return;
+    }
+    let seed = case.driver_seed;
+    let other = runtime::task::Bodies::new(&task.sources, args).unwrap();
+    let host = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
+    let starts = [started, started + Duration::from_micros(seed % 16)];
+    let crash = seed.is_multiple_of(2);
+    let runs = [
+        ("first", &task.placed, bodies, seed, b"1000"),
+        ("second", peer, &other, !seed, b"1010"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(
+        |(index, (tag, placed, bodies, seed, output))| SimulationRun {
+            run: RunTag::try_from(tag.to_owned()).unwrap(),
+            start: starts[index],
+            reap_after: Duration::from_secs(1),
+            placed,
+            bodies,
+            schedule: Schedule {
+                seed,
+                fault: (index == 0 && crash).then_some(SimulationFault::CrashAfterVerdict),
+                reap: None,
+            },
+            outputs: vec![vec![runtime::OutputCall::submit(
+                Name::from_static("final"),
+                output.to_vec(),
+                true,
+            )]],
+            script: SimulationScript::Direct,
+        },
+    )
+    .collect();
+    let reports = runtime::simulate_runs(&host, runs).unwrap();
+    let state = host.daemon.inventory();
+    assert_overlap(&state);
+    batch.record("overlap", (&state.lifecycle, peer.workflow().ir()));
+    for (index, report) in reports.into_iter().enumerate() {
+        let report = report.unwrap();
+        let scores = report.outcome.as_ref().unwrap().result.as_ref().unwrap();
+        assert_eq!(
+            scores.values(),
+            [(Name::from_static("solver"), serde_json::json!(index + 1))]
+        );
+        assert_eq!(report.cleanup_error, None);
+        assert!(report.live.is_empty());
+        assert_eq!(report.before_reap.is_some(), index == 0 && crash);
+        for (at, event) in &report.trace {
+            batch.hash(starts[index] + *at, event);
+        }
+        batch.finish_trace(&report);
+    }
+    batch.overlapping_pairs += 1;
+}
+
+fn assert_overlap(state: &Inventory) {
+    assert_clean(state);
+    let at = |id: &str, rpc| {
+        state.lifecycle[id]
+            .iter()
+            .find(|(_, op)| *op == rpc)
+            .unwrap()
+            .0
+    };
+    assert!(at("first.agent-0", Rpc::StartTask) < at("second.agent-0", Rpc::KillTask));
+    assert!(at("second.agent-0", Rpc::StartTask) < at("first.agent-0", Rpc::KillTask));
+}

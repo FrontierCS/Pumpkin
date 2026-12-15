@@ -16,9 +16,8 @@ use crate::record::reaps::{self, REAPS};
 use crate::record::replace::{self, OUTCOME, Step};
 use crate::{Stopped, record};
 
-const RUN: &str = "simulation";
-
 pub(super) struct Disk {
+    run: provider::RunTag,
     files: BTreeMap<PathBuf, Vec<u8>>,
     pub(super) journal: Journal<Buffer>,
     fail_sync: Option<String>,
@@ -85,8 +84,8 @@ impl Storage for Buffer {
     }
 }
 
-impl Default for Disk {
-    fn default() -> Self {
+impl Disk {
+    pub(super) fn new(run: &provider::RunTag) -> Self {
         let mut bytes = Vec::new();
         assert!(ownership::initialize(&mut bytes).is_ok());
         let storage = Buffer {
@@ -96,10 +95,11 @@ impl Default for Disk {
             fault: None,
         };
         Self {
+            run: run.clone(),
             files: BTreeMap::new(),
             journal: Journal {
                 storage,
-                writer: ownership::Writer::new(RUN),
+                writer: ownership::Writer::new(run.as_str()),
             },
             fail_sync: None,
         }
@@ -164,7 +164,7 @@ impl Disk {
     }
 
     fn snapshot(&self) -> Result<Snapshot, String> {
-        Snapshot::read(RUN, &self.journal.storage.bytes[..]).context(ownership::FILE)
+        Snapshot::read(self.run.as_str(), &self.journal.storage.bytes[..]).context(ownership::FILE)
     }
 
     pub(super) fn restart(&mut self) -> Result<(), String> {
@@ -177,7 +177,7 @@ impl Disk {
             let disk = &mut self.journal.storage;
             let mut next = disk.bytes.clone();
             let restored = ownership::repair(
-                RUN,
+                self.run.as_str(),
                 io::Cursor::new(&disk.bytes),
                 &disk.redo[..],
                 |offset, bytes| {
@@ -191,7 +191,7 @@ impl Disk {
             disk.bytes = next;
             Ok::<_, String>(restored)
         })?;
-        self.journal.writer = snapshot.writer(RUN);
+        self.journal.writer = snapshot.writer(self.run.as_str());
         Ok(())
     }
 
@@ -241,7 +241,7 @@ impl Disk {
     }
 
     pub(super) fn claims(&self) -> Result<Vec<Ownership>, String> {
-        Ownership::outstanding(RUN, self.snapshot()?, self.receipts())
+        Ownership::outstanding(self.run.as_str(), self.snapshot()?, self.receipts())
     }
 
     pub(super) fn receipts(&self) -> &[u8] {
@@ -345,9 +345,16 @@ impl Receipts for Rc<Memory> {
     ) -> Result<(), String> {
         let mut disk = self.disk.borrow_mut();
         let previous = disk.receipts().to_vec();
-        reaps::append(RUN, previous, self.clock.now(), name, ids, result, |text| {
-            disk.replace(Path::new(""), REAPS, text)
-        })?;
+        let run = disk.run.clone();
+        reaps::append(
+            run.as_str(),
+            previous,
+            self.clock.now(),
+            name,
+            ids,
+            result,
+            |text| disk.replace(Path::new(""), REAPS, text),
+        )?;
         Ok(())
     }
 }

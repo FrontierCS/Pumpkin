@@ -33,6 +33,7 @@ impl Batch {
             Observation::JobEnded(job) => self.frame("job-ended", *job, &[]),
             Observation::JobWait { job, pending } => self.record("job-wait", (job, pending)),
             Observation::ReapCrash(at) => self.record("reap-crash", at),
+            Observation::Reaped => self.frame("reaped", 0, &[]),
             Observation::Recovered { claims, published } => {
                 self.record("recovered", (claims, published));
             }
@@ -57,9 +58,7 @@ impl Batch {
                 slot,
                 index,
                 receipt,
-            } => {
-                self.record("output-read", (slot, index, receipt));
-            }
+            } => self.record("output-read", (slot, index, receipt)),
             Observation::InspectorRead(id) => self.frame("inspector-read", *id, &[]),
             Observation::ModelRead {
                 request,

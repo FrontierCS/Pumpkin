@@ -115,7 +115,7 @@ impl<'p> World<'p> {
         let job: Job<'p, Check<'p>> = match self.provider.backend() {
             Backend::Local(_) => {
                 let dial = schema::sandbox::SocketDial {
-                    dir: std::path::PathBuf::from("/sockets").join(request.name.as_str()),
+                    dir: self.sockets.join(request.name.as_str()),
                 };
                 return self
                     .provision
@@ -187,6 +187,8 @@ fn identity(grant: &RegistrationGrant) -> TlsIdentity {
 
 fn grant(seed: u64, request: &Create, member: &str) -> RegistrationGrant {
     let digest = Sha256::new_with_prefix(seed.to_le_bytes())
+        .chain_update(request.run.as_str())
+        .chain_update([0])
         .chain_update(request.name.as_str())
         .chain_update([0])
         .chain_update(member)

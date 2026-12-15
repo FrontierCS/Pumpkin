@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, Read};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use carrier::attested::Listener;
@@ -45,8 +46,21 @@ pub(crate) fn run<H: Host>(
         &file,
         &mut late,
         |io| {
-            let result = owner.drive(io, runtime, actions);
-            owner.shutdown(io, result)
+            let mut turns = super::owner::Turns::new(actions);
+            let result = loop {
+                match owner.turn(io, runtime, &mut turns) {
+                    Ok(ControlFlow::Continue(())) => {}
+                    Ok(ControlFlow::Break(())) => break Ok(()),
+                    Err(why) => break Err(why),
+                }
+            };
+            let mut shutdown = owner.shutdown(io, result);
+            loop {
+                match shutdown {
+                    ControlFlow::Continue(drain) => shutdown = owner.drain(io, drain),
+                    ControlFlow::Break(done) => break done,
+                }
+            }
         },
     );
     let settled = owner.settle(&mut runtime.log, late, &mut sandboxes.logged);

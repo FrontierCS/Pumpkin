@@ -54,15 +54,28 @@ pub trait Clock: Clone {
 
 /// Elapsed time shared by all participants in one single-threaded simulation.
 #[derive(Clone, Debug, Default)]
-pub struct Virtual(Rc<Cell<Duration>>);
+pub struct Virtual {
+    elapsed: Rc<Cell<Duration>>,
+    origin: Duration,
+}
 
 impl Virtual {
     pub fn now(&self) -> Duration {
-        self.0.get()
+        self.elapsed.get().saturating_sub(self.origin)
+    }
+
+    /// Read time since `at` on this clock. Both views advance together.
+    #[must_use]
+    pub fn since(&self, at: Duration) -> Self {
+        Self {
+            elapsed: Rc::clone(&self.elapsed),
+            origin: self.origin.saturating_add(at),
+        }
     }
 
     pub fn elapse(&self, duration: Duration) {
-        self.0.set(self.0.get().saturating_add(duration));
+        self.elapsed
+            .set(self.elapsed.get().saturating_add(duration));
     }
 }
 

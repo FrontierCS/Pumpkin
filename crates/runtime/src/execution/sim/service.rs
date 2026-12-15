@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, btree_map};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use provider::operation::Time;
@@ -8,8 +9,8 @@ use schema::ir::Name;
 
 use super::cloud::{Active, Check};
 use super::{
-    Claim, Entry, Files, Io, Live, Memory, Observation, Owner, Ready, ReapCrash, Sandbox,
-    SimulationFault, Stopped, Which, World,
+    Claim, Entry, Io, Live, Memory, Observation, Ready, ReapCrash, Sandbox, SimulationFault,
+    Stopped, Which, World,
 };
 use crate::execution::cleanup::{Cleanup, Reply, Request};
 use crate::execution::commands;
@@ -65,6 +66,19 @@ fn observe_allocation(
     true
 }
 
+pub(super) enum Sweep {
+    Drain(Result<(), String>),
+    Verify {
+        drained: Result<(), String>,
+        cleanup: Result<(), String>,
+    },
+}
+
+pub(super) enum Reaping {
+    Start(Option<ReapCrash>),
+    Sweeping { durable: usize, sweep: Sweep },
+}
+
 impl<'p> World<'p> {
     pub(super) fn crash(&mut self, why: &str) -> Stopped {
         self.storage.crashed.set(true);
@@ -103,36 +117,41 @@ impl<'p> World<'p> {
         Ok(())
     }
 
-    pub(in crate::execution) fn recover(&mut self, reap: Option<ReapCrash>) -> Result<(), String> {
-        self.before_reap = Some(self.storage.disk.borrow().before_reap());
-        self.restart()?;
-        self.reap = reap;
-        let durable = self.storage.disk.borrow().receipts().len();
-        self.sweep()?;
+    pub(super) fn recover(&mut self, state: Reaping) -> Result<ControlFlow<(), Reaping>, String> {
+        let (durable, sweep) = match state {
+            Reaping::Start(reap) => {
+                self.before_reap = Some(self.storage.disk.borrow().before_reap());
+                self.restart()?;
+                self.reap = reap;
+                (
+                    self.storage.disk.borrow().receipts().len(),
+                    Sweep::Drain(Ok(())),
+                )
+            }
+            Reaping::Sweeping { durable, sweep } => (durable, sweep),
+        };
+        match self.sweep(sweep) {
+            ControlFlow::Continue(sweep) => {
+                return Ok(ControlFlow::Continue(Reaping::Sweeping { durable, sweep }));
+            }
+            ControlFlow::Break(done) => done?,
+        }
         if let Some(crash) = self.reap.take() {
             assert_eq!(crash, ReapCrash::AfterReceipt);
             assert!(self.storage.disk.borrow().receipts().len() > durable);
             self.storage.observe(Observation::ReapCrash(crash));
             self.restart()?;
-            self.sweep()?;
+            return Ok(ControlFlow::Continue(Reaping::Sweeping {
+                durable,
+                sweep: Sweep::Drain(Ok(())),
+            }));
         }
         assert!(
             self.storage.disk.borrow().claims()?.is_empty(),
             "the reap left an outstanding sandbox claim"
         );
-        Ok(())
-    }
-
-    pub(in crate::execution) fn shutdown(
-        &mut self,
-        owner: &mut Owner<'_, Files>,
-        completed: Result<(), Stopped>,
-    ) -> Result<(), Stopped> {
-        if self.restarted() {
-            return completed;
-        }
-        let stopped = owner.shutdown(self, completed);
-        crate::failed_also(stopped, self.sweep())
+        self.storage.observe(Observation::Reaped);
+        Ok(ControlFlow::Break(()))
     }
 
     pub(super) fn cancel_providers(&mut self) {
@@ -152,16 +171,41 @@ impl<'p> World<'p> {
         });
     }
 
-    fn sweep(&mut self) -> Result<(), String> {
-        let drained = self.drain();
-        self.cleanup = None;
-        self.provision.active.clear();
-        self.cloud.jobs.clear();
-        let cleanup = match self.verify(0) {
-            Ok(Some(done)) => done,
-            Ok(None) => self.drain(),
-            Err(why) => Err(why),
+    pub(super) fn sweep(&mut self, sweep: Sweep) -> ControlFlow<Result<(), String>, Sweep> {
+        let (drained, cleanup) = match sweep {
+            Sweep::Drain(result) => {
+                let drained = match self.drain(result) {
+                    ControlFlow::Continue(result) => {
+                        return ControlFlow::Continue(Sweep::Drain(result));
+                    }
+                    ControlFlow::Break(done) => done,
+                };
+                self.cleanup = None;
+                self.provision.active.clear();
+                self.cloud.jobs.clear();
+                let cleanup = match self.verify(0) {
+                    Ok(Some(done)) => done,
+                    Ok(None) => {
+                        return ControlFlow::Continue(Sweep::Verify {
+                            drained,
+                            cleanup: Ok(()),
+                        });
+                    }
+                    Err(why) => Err(why),
+                };
+                (drained, cleanup)
+            }
+            Sweep::Verify { drained, cleanup } => match self.drain(cleanup) {
+                ControlFlow::Continue(cleanup) => {
+                    return ControlFlow::Continue(Sweep::Verify { drained, cleanup });
+                }
+                ControlFlow::Break(done) => (drained, done),
+            },
         };
+        ControlFlow::Break(crate::failed_also(drained, self.checked(cleanup)))
+    }
+
+    fn checked(&self, cleanup: Result<(), String>) -> Result<(), String> {
         let disk = self.storage.disk.borrow();
         if disk.poisoned() {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
@@ -184,26 +228,31 @@ impl<'p> World<'p> {
             );
             self.storage.crashed.set(true);
         }
-        crate::failed_also(drained, cleanup)
+        cleanup
     }
 
     // Finish deletes under their original deadlines. An interrupted create
     // may still need to roll back a checkpoint for an unsent request.
-    fn drain(&mut self) -> Result<(), String> {
-        let mut settled = Ok(());
-        while !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() {
-            self.tick();
-            let mut timeout = Duration::MAX;
-            let ready = match self.advance(&mut timeout) {
-                Ok(ready) => ready,
-                Err(why) => return crate::failed_also(settled, Err(why)),
-            };
-            if ready.is_empty() {
-                self.storage.clock.elapse(timeout);
-            }
-            settled = crate::failed_also(settled, crate::execution::provision::drained(ready));
+    fn drain(
+        &mut self,
+        settled: Result<(), String>,
+    ) -> ControlFlow<Result<(), String>, Result<(), String>> {
+        if self.provision.active.is_empty() && self.cloud.jobs.is_empty() {
+            return ControlFlow::Break(settled);
         }
-        settled
+        self.tick();
+        let mut timeout = Duration::MAX;
+        let ready = match self.advance(&mut timeout) {
+            Ok(ready) => ready,
+            Err(why) => return ControlFlow::Break(crate::failed_also(settled, Err(why))),
+        };
+        if ready.is_empty() {
+            self.delay = timeout;
+        }
+        ControlFlow::Continue(crate::failed_also(
+            settled,
+            crate::execution::provision::drained(ready),
+        ))
     }
 
     pub(super) fn verify(&mut self, id: u64) -> Result<Option<Result<(), String>>, String> {
@@ -293,19 +342,23 @@ impl<'p> World<'p> {
             images.get(which.role()).clone(),
             self.sandboxd(),
             ops,
-            (UnixTime::after_epoch(by), UnixTime::after_epoch(expires)),
+            (self.unix(by), self.unix(expires)),
         );
         create.assets = self.assets.get(&which.role()).cloned().unwrap_or_default();
         self.launch(id, which, &create, self.time(by))
     }
 
+    fn unix(&self, at: Duration) -> UnixTime {
+        UnixTime::after_epoch(self.origin.saturating_add(at))
+    }
+
     fn time(&self, by: Duration) -> Time {
         let now = self.now();
         Time {
-            machine: now,
+            machine: self.origin.saturating_add(now),
             now,
             by,
-            unix: UnixTime::after_epoch(now),
+            unix: self.unix(now),
         }
     }
 

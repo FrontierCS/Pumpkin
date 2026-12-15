@@ -27,11 +27,13 @@ mod assets;
 mod cloud;
 mod disk;
 mod files;
+mod runs;
 mod sandbox;
 mod schedule;
 mod service;
 mod upstream;
 
+pub use runs::{SimulationRun, simulate, simulate_runs};
 pub use schedule::{OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub struct Report {
 pub enum Observation {
     Injected(SimulationFault),
     ReapCrash(ReapCrash),
+    Reaped,
     JobRead(u64),
     WaitFailed {
         job: Option<u64>,
@@ -163,7 +166,10 @@ enum Pending {
     Failed(Ready),
 }
 
-pub(super) struct World<'w> {
+struct World<'w> {
+    origin: Duration,
+    delay: Duration,
+    sockets: PathBuf,
     placed: &'w Placed,
     provider: &'w dyn Simulated,
     seed: u64,
@@ -197,27 +203,31 @@ pub(super) struct World<'w> {
 }
 
 impl<'w> World<'w> {
-    pub(super) fn new(
-        seed: u64,
-        hard_end: Duration,
+    fn new(
+        schedule: Schedule,
+        origin: Duration,
         outputs: Vec<Vec<OutputCall>>,
         placed: &'w Placed,
         provider: &'w impl Simulated,
         run: RunTag,
-        fault: Option<SimulationFault>,
+        sockets: PathBuf,
     ) -> Result<Self, String> {
-        let clock = provider.clock();
-        if !clock.now().is_zero() {
-            return Err("simulation needs a fresh provider with its clock at zero".into());
-        }
+        let seed = schedule.seed;
         let workflow = placed.workflow();
         if outputs.len() != workflow.agents().len() {
             return Err("supply one sequence of output calls per agent".into());
         }
         let storage = Rc::new(Memory {
-            clock,
-            fault: Cell::new(fault),
-            ..Memory::default()
+            disk: RefCell::new(disk::Disk::new(&run)),
+            clock: provider.clock().since(origin),
+            fault: Cell::new(schedule.fault),
+            dispatched: Cell::default(),
+            crashed: Cell::default(),
+            interrupted: Cell::default(),
+            trace: RefCell::default(),
+            bytes: RefCell::default(),
+            durable: Cell::default(),
+            payloads: RefCell::default(),
         });
         // StartAgents issues all the agent creates in declaration order before any jobs.
         let mut scripts = BTreeMap::new();
@@ -237,7 +247,10 @@ impl<'w> World<'w> {
             placed,
             provider,
             seed,
-            hard_end,
+            origin,
+            delay: Duration::ZERO,
+            sockets,
+            hard_end: decision::lasts(placed),
             cloud: cloud::Cloud::default(),
             cleanup: None,
             reap: None,
@@ -266,7 +279,7 @@ impl<'w> World<'w> {
         })
     }
 
-    pub(super) fn script<'a>(
+    fn script<'a>(
         &mut self,
         script: SimulationScript<'a>,
     ) -> Result<Option<crate::ModelRoutes<'a>>, String> {
@@ -315,14 +328,14 @@ impl<'w> World<'w> {
         Ok(None)
     }
 
-    pub(super) fn start(
+    fn start(
         &mut self,
         actions: &[Action],
         assets: Vec<crate::log::AssetPublished>,
     ) -> Result<Record, String> {
         let mut log = Encoder::new("log.jsonl".into(), Rc::clone(&self.storage), assets);
         // Production writes and syncs run_started before handing off to the owner.
-        let epoch = UnixTime::after_epoch(Duration::ZERO);
+        let epoch = UnixTime::after_epoch(self.origin);
         log.start(self.placed.workflow(), epoch, self.hard_end, actions)?;
         let line = self.storage.bytes.borrow().clone();
         self.storage.observe(Observation::Append {
@@ -338,15 +351,11 @@ impl<'w> World<'w> {
         })
     }
 
-    pub(super) fn restarted(&self) -> bool {
+    fn restarted(&self) -> bool {
         self.storage.crashed.get()
     }
 
-    pub(super) fn settle(
-        &mut self,
-        record: &mut Record,
-        owner: &mut Owner<'_, Files>,
-    ) -> Result<(), String> {
+    fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_, Files>) -> Result<(), String> {
         let mut late = None;
         while let Some(work) = self.pending.pop_front() {
             if let Pending::Append(line, durable) = work {
@@ -357,7 +366,7 @@ impl<'w> World<'w> {
         owner.settle(&mut record.log, late, &mut self.logged)
     }
 
-    pub(super) fn report(
+    fn report(
         mut self,
         record: Option<Record>,
         outcome: Result<Outcome, Stopped>,
@@ -379,8 +388,14 @@ impl<'w> World<'w> {
             (BTreeMap::new(), Vec::new())
         };
         let mut sandboxes = self.snapshots;
-        sandboxes.extend(self.peers.iter().map(|(&id, peer)| (id, peer.contents())));
-        let mut disk = self.storage.disk.take();
+        sandboxes.extend(
+            self.peers
+                .into_iter()
+                .map(|(id, peer)| (id, peer.contents())),
+        );
+        let storage = Rc::into_inner(self.storage)
+            .ok_or_else(|| "a simulated client still owns the record".to_owned())?;
+        let mut disk = storage.disk.into_inner();
         disk.complete(
             self.placed.workflow(),
             outcome.as_ref(),
@@ -391,15 +406,15 @@ impl<'w> World<'w> {
         Ok(Report {
             outcome,
             cleanup_error,
-            trace: self.storage.trace.take(),
+            trace: storage.trace.into_inner(),
             files,
             before_reap: self.before_reap,
-            durable: self.storage.durable.get(),
+            durable: storage.durable.get(),
             sandboxes,
             live: self.resources.into_values().collect(),
             deleted: self.deleted,
             replies: self.replies,
-            payloads: self.storage.payloads.take(),
+            payloads: storage.payloads.into_inner(),
             events,
         })
     }
@@ -566,7 +581,7 @@ impl Shutdown for World<'_> {
         let mut ready = Vec::new();
         self.ready(&mut left, &mut ready);
         if ready.is_empty() {
-            self.storage.clock.elapse(left);
+            self.delay = left;
         }
         Ok(ready
             .into_iter()
@@ -732,9 +747,8 @@ impl Io for World<'_> {
             && self.now() > at
             && self.storage.inject(fault)
         {
-            self.storage
-                .clock
-                .elapse(self.hard_end.saturating_sub(self.now()));
+            self.delay = self.hard_end.saturating_sub(self.now());
+            return Ok(());
         }
         self.guests(&mut timeout).map_err(|why| why.to_string())?;
         self.ready(&mut timeout, ready);
@@ -766,9 +780,11 @@ impl Io for World<'_> {
         }
         ready.extend(admission);
         ready.extend(provider);
-        if ready.is_empty() {
-            self.storage.clock.elapse(timeout);
-        }
+        self.delay = if ready.is_empty() {
+            timeout
+        } else {
+            Duration::ZERO
+        };
         Ok(())
     }
 
@@ -824,7 +840,6 @@ impl Io for World<'_> {
     }
 }
 
-#[derive(Default)]
 struct Memory {
     disk: RefCell<disk::Disk>,
     dispatched: Cell<usize>,
@@ -917,8 +932,8 @@ impl Storage for Rc<Memory> {
     }
 }
 
-pub(super) struct Record {
-    pub(super) files: Files,
+struct Record {
+    files: Files,
     storage: Rc<Memory>,
     log: Encoder<Rc<Memory>>,
     events: Vec<(Duration, Event, Vec<Action>)>,

@@ -101,6 +101,7 @@ impl Offer {
 }
 
 pub(super) struct Task {
+    pub(super) peer: Option<(Placed, Args)>,
     pub(super) store: super::registry::Store,
     pub(super) placed: Placed,
     pub(super) sources: bodies::Sources,
@@ -210,6 +211,14 @@ TIMEOUT = {timeout}
             lang::evaluate(&entry, &mut &task.sources, args, Bounds::WORKFLOW).unwrap()
         });
         Task {
+            peer: built.peer.map(|peer| {
+                let args = if peer == built.placed {
+                    args.clone()
+                } else {
+                    alternate
+                };
+                (peer, args)
+            }),
             store: built.store,
             placed: built.placed,
             sources: task.sources,

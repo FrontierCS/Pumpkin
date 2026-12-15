@@ -91,6 +91,7 @@ fn main() -> Result<(), String> {
 struct Batch {
     seed: u64,
     count: u64,
+    overlapping_pairs: u64,
     images_built: u64,
     config_uploads: u64,
     build_cache_hits: u64,
@@ -436,6 +437,7 @@ impl Case {
         let task = self.workload.prepare(seed, &args, offer);
         let started = batch.built(seed, &task);
         let bodies = bodies::Bodies::new(&task.sources, &args).unwrap();
+        daemon::overlap(self, &task, &bodies, started, batch);
         let Checked {
             report,
             failed,

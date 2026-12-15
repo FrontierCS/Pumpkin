@@ -15,7 +15,7 @@ use schema::sandbox::{
 use super::super::collect::Destination;
 
 #[derive(Clone, Default)]
-pub(in crate::execution) struct Files {
+pub(super) struct Files {
     root: PathBuf,
     nodes: Rc<RefCell<BTreeMap<PathBuf, Node>>>,
 }

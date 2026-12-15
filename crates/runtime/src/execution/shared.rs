@@ -1,19 +1,21 @@
 //! One work target can serve many jobs. The next job may start only after
 //! the previous command has exited and its input has been removed.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::mem;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use decision::{CallResult, Caller, Event, JobId};
 use schema::sandbox::op::CommandEnd;
 use schema::sandbox::{ExitStatus, Root};
 use schema::workflow::{AgentId, TargetId};
+use stdx::Context as _;
 
 use super::target::{self, Outstanding};
 use super::{
-    Call, Collector, Command, Destination, Entry, Incoming, Io, Owner, Reply, Stage, Targeted,
-    Which, slots,
+    Call, Collector, Command, Destination, Entry, Incoming, Io, Owner, Ready, Reply, Shutdown,
+    Stage, Stopped, Targeted, Which, slots,
 };
 use crate::body::{Cut, Stdin};
 
@@ -165,20 +167,65 @@ impl Release {
     }
 }
 
+pub(super) struct Drain {
+    result: Result<(), Stopped>,
+    completions: Vec<Ready>,
+    work: Work,
+}
+
+struct Work {
+    start: Duration,
+    sockets: BTreeSet<u64>,
+}
+
 impl<D: Destination> Owner<'_, D> {
+    pub(super) fn shutdown(
+        &mut self,
+        io: &mut dyn Shutdown,
+        result: Result<(), Stopped>,
+    ) -> ControlFlow<Result<(), Stopped>, Drain> {
+        let interrupted = matches!(result, Err(Stopped::Interrupted(_)));
+        let result =
+            crate::failed_also(result, self.abandon_models(io, None, route::Cut::Cancelled));
+        io.begin_drain();
+        if interrupted {
+            match self.interrupt_work(io) {
+                Ok(work) if !work.sockets.is_empty() => {
+                    return ControlFlow::Continue(Drain {
+                        result,
+                        completions: Vec::new(),
+                        work,
+                    });
+                }
+                Ok(_) => {}
+                Err(why) => return ControlFlow::Break(crate::failed_also(result, Err(why))),
+            }
+        }
+        ControlFlow::Break(result)
+    }
+
+    pub(super) fn drain(
+        &mut self,
+        io: &mut dyn Shutdown,
+        mut drain: Drain,
+    ) -> ControlFlow<Result<(), Stopped>, Drain> {
+        let finished = match self.drain_work(io, &mut drain.work, &mut drain.completions) {
+            Ok(ControlFlow::Continue(())) => return ControlFlow::Continue(drain),
+            Ok(ControlFlow::Break(())) => Ok(()),
+            Err(why) => Err(why),
+        };
+        let result = crate::failed_also(drain.result, finished);
+        ControlFlow::Break(crate::failed_also(
+            result,
+            super::provision::drained(drain.completions),
+        ))
+    }
+
     // A signal stops decisions. Established work targets and runners can still supply logs
     // within one startup interval, as in the work phase's teardown budget.
-    pub(super) fn drain_work(
-        &mut self,
-        io: &mut dyn super::Shutdown,
-        completions: &mut Vec<super::Ready>,
-    ) -> Result<(), String> {
-        use std::collections::BTreeSet;
-
-        use stdx::Context as _;
-
+    fn interrupt_work(&mut self, io: &mut dyn Shutdown) -> Result<Work, String> {
         let start = io.now();
-        let mut sockets = self
+        let sockets = self
             .slots
             .iter()
             .filter(|(_, slot)| matches!(slot.which, Which::Shared(_) | Which::Lease(..)))
@@ -192,7 +239,7 @@ impl<D: Destination> Owner<'_, D> {
             })
             .collect::<BTreeSet<_>>();
         if sockets.is_empty() {
-            return Ok(());
+            return Ok(Work { start, sockets });
         }
         // Free the streams for Freeze while both endpoints are still registered.
         for &id in &sockets {
@@ -203,45 +250,56 @@ impl<D: Destination> Owner<'_, D> {
         for &id in &sockets {
             self.interrupt_slot(io, id)?;
         }
-        while !sockets.is_empty() {
-            // The final judge's leases may still be active past the work teardown.
-            let mut until = self.core.hard_end();
-            for &id in &sockets {
-                if matches!(self.slots[&id].stage, Stage::Idle(_)) {
-                    self.retire(io, id, None)?;
-                }
-                let slot = &self.slots[&id];
-                if matches!(slot.stage, Stage::Deleting) {
-                    continue;
-                }
-                let due = slot
-                    .by
-                    .min(self.core.hard_end())
-                    .min(start.saturating_add(self.placed.startup(slot.which.role())));
-                if io.now() >= due {
-                    self.delete(io, id)?;
-                } else {
-                    until = until.min(due);
-                }
+        Ok(Work { start, sockets })
+    }
+
+    fn drain_work(
+        &mut self,
+        io: &mut dyn Shutdown,
+        work: &mut Work,
+        completions: &mut Vec<Ready>,
+    ) -> Result<ControlFlow<()>, String> {
+        let Work { start, sockets } = work;
+        // The final judge's leases may still be active past the work teardown.
+        let mut until = self.core.hard_end();
+        for &id in &*sockets {
+            if matches!(self.slots[&id].stage, Stage::Idle(_)) {
+                self.retire(io, id, None)?;
             }
-            sockets.retain(|id| !matches!(self.slots[id].stage, Stage::Deleting));
-            let wait = until.saturating_sub(io.now());
-            if sockets.is_empty() || wait.is_zero() {
+            let slot = &self.slots[&id];
+            if matches!(slot.stage, Stage::Deleting) {
                 continue;
             }
-            for id in io
-                .wait_for_cleanup(wait, completions)
-                .context("waiting for work target output")?
-            {
-                if io.now() >= until {
-                    break;
-                }
-                if sockets.contains(&id) {
-                    self.socket(io, id)?;
-                }
+            let due = slot
+                .by
+                .min(self.core.hard_end())
+                .min(start.saturating_add(self.placed.startup(slot.which.role())));
+            if io.now() >= due {
+                self.delete(io, id)?;
+            } else {
+                until = until.min(due);
             }
         }
-        Ok(())
+        sockets.retain(|id| !matches!(self.slots[id].stage, Stage::Deleting));
+        let wait = until.saturating_sub(io.now());
+        if sockets.is_empty() {
+            return Ok(ControlFlow::Break(()));
+        }
+        if wait.is_zero() {
+            return Ok(ControlFlow::Continue(()));
+        }
+        for id in io
+            .wait_for_cleanup(wait, completions)
+            .context("waiting for work target output")?
+        {
+            if io.now() >= until {
+                break;
+            }
+            if sockets.contains(&id) {
+                self.socket(io, id)?;
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     fn interrupt_slot(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {

@@ -8,7 +8,7 @@ use crate::sandbox::assets;
 use crate::{Signal, Stopped};
 
 impl World<'_> {
-    pub(in crate::execution) fn publish(&mut self) -> Result<Vec<AssetPublished>, Stopped> {
+    pub(super) fn publish(&mut self) -> Result<Vec<AssetPublished>, Stopped> {
         let storage = &*self.storage;
         let (held, logged) = assets::publish(
             self.placed,

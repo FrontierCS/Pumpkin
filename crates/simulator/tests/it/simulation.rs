@@ -48,6 +48,10 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
         }
         assert_eq!(one.builds, two.builds);
         assert_eq!(one.placed, two.placed);
+        assert_eq!(one.peer.is_some(), seed.is_multiple_of(5));
+        if let Some((peer, args)) = one.peer {
+            worker::check(peer.workflow(), &args).unwrap();
+        }
         assert_eq!(one.sources.texts(), two.sources.texts());
     }
 }
@@ -321,6 +325,270 @@ fn simulation_requires_a_fresh_clock() {
     assert!(model.daemon.inventory().reached.is_empty());
 }
 
+fn request<'a>(
+    placed: &'a Placed,
+    bodies: &'a bodies::Bodies<'a>,
+    name: &str,
+    start: Duration,
+) -> runtime::SimulationRun<'a> {
+    runtime::SimulationRun {
+        run: RunTag::try_from(name.to_owned()).unwrap(),
+        start,
+        reap_after: Duration::from_secs(2),
+        placed,
+        bodies,
+        schedule: schedule(7, None),
+        outputs: vec![submit("submit", name)],
+        script: Direct,
+    }
+}
+
+#[test]
+fn overlapping_workflows_have_independent_records_and_deadlines() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let replay = || {
+            let model = provider();
+            let origin = Duration::from_hours(10);
+            let stagger = Duration::from_micros(10);
+            let runs = vec![
+                request(placed, bodies, "first", origin),
+                request(placed, bodies, "second", origin + stagger),
+            ];
+            let results = runtime::simulate_runs(&model, runs).unwrap();
+            let live = model.daemon.inventory();
+            assert_clean(&live);
+            let at = |id: &str, rpc| {
+                live.lifecycle[id]
+                    .iter()
+                    .find(|(_, op)| *op == rpc)
+                    .unwrap()
+                    .0
+            };
+            assert!(at("first.agent-0", Rpc::StartTask) < at("second.agent-0", Rpc::KillTask));
+            assert!(at("second.agent-0", Rpc::StartTask) < at("first.agent-0", Rpc::KillTask));
+            for ((name, start), result) in [("first", origin), ("second", origin + stagger)]
+                .into_iter()
+                .zip(&results)
+            {
+                let report = result.as_ref().unwrap();
+                let receipt = &report.files[Path::new(ownership::FILE)];
+                ownership::Snapshot::read(name, &receipt[..]).unwrap();
+                assert!(ownership::Snapshot::read("other", &receipt[..]).is_err());
+                assert_eq!(
+                    report.files[Path::new("jobs/0/got/1/agent")],
+                    name.as_bytes()
+                );
+                let log = &report.files[Path::new("log.jsonl")];
+                let started: serde_json::Value =
+                    serde_json::from_slice(log.split(|b| *b == b'\n').next().unwrap()).unwrap();
+                assert_eq!(started["event"]["unix_ns"], start.as_nanos().to_string());
+                assert_eq!(
+                    started["event"]["hard_end_ns"],
+                    decision::lasts(placed).as_nanos().to_string()
+                );
+                assert!(report.outcome.is_ok());
+                assert_eq!(report.cleanup_error, None);
+                assert_eq!(report.deleted, [0, 1]);
+                assert!(
+                    at(&format!("{name}.agent-0"), Rpc::DeleteContainer)
+                        < at(&format!("{name}.job-0"), Rpc::CreateTask)
+                );
+            }
+            results
+        };
+        assert_eq!(replay(), replay());
+    });
+}
+
+#[test]
+fn another_run_can_finish_between_driver_loss_and_recovery() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let model = provider();
+        let mut lost = request(placed, bodies, "lost", Duration::ZERO);
+        lost.schedule.fault = Some(runtime::SimulationFault::CrashAfterReply);
+        let second = request(placed, bodies, "second", Duration::from_secs(1));
+        let runs = runtime::simulate_runs(&model, vec![second, lost]).unwrap();
+        let second = runs[0].as_ref().unwrap();
+        let lost = runs[1].as_ref().unwrap();
+        assert!(second.outcome.is_ok());
+        assert_eq!(second.cleanup_error, None);
+        assert_eq!(second.deleted, [0, 1]);
+        assert!(lost.outcome.is_err());
+        assert_eq!(lost.deleted, [0]);
+        assert!(lost.before_reap.is_some());
+        assert!(lost.trace.iter().any(|(at, event)| matches!(
+            event,
+            Observation::Recovered {
+                claims: 1,
+                published: false
+            }
+        ) && *at >= Duration::from_secs(2)));
+        let live = model.daemon.inventory();
+        assert_clean(&live);
+        assert!(live.live_at_lease["second.agent-0"] > 0);
+        let finished = live.lifecycle["second.job-0"].last().unwrap().0;
+        assert!(
+            live.lifecycle["lost.agent-0"]
+                .iter()
+                .any(|(at, rpc)| *rpc == Rpc::KillTask && *at > finished)
+        );
+    });
+}
+
+#[test]
+fn a_second_submission_cannot_sweep_a_hidden_task() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let model = provider();
+        model.daemon.fault.set(Some(Fault::DelayedTask {
+            invisible: NonZeroU32::new(2).unwrap(),
+        }));
+        let first = simulate(
+            placed,
+            bodies,
+            &model,
+            schedule(7, None),
+            agent_calls(),
+            Direct,
+        )
+        .unwrap();
+        assert!(first.outcome.is_err());
+        assert!(model.daemon.inventory().tasks.contains_key(AGENT));
+        let seen = model.daemon.inventory().reached.clone();
+        let next = simulate(
+            placed,
+            bodies,
+            &model,
+            schedule(7, None),
+            agent_calls(),
+            Direct,
+        );
+        assert!(next.is_err());
+        let runs =
+            ["simulation", "other"].map(|name| request(placed, bodies, name, Duration::ZERO));
+        assert!(runtime::simulate_runs(&model, runs.into()).is_err());
+        let state = model.daemon.inventory();
+        assert_eq!(state.reached, seen);
+        assert!(state.tasks.contains_key(AGENT));
+    });
+}
+
+#[test]
+fn interrupted_collection_does_not_delay_another_driver() {
+    fixture(Setup::Jobs, 1, |placed, bodies| {
+        fixture(Setup::Complete, 1, |other, scripts| {
+            for start in [4500, 5100] {
+                let model = provider();
+                let mut first = request(placed, bodies, "first", Duration::ZERO);
+                first.schedule.fault = Some(runtime::SimulationFault::InterruptStalled(
+                    Duration::from_millis(5),
+                ));
+                first.script = runtime::SimulationScript::Jobs {
+                    grants: vec![Name::from_static("train")],
+                    wait: Duration::from_mins(1),
+                };
+                let second = request(other, scripts, "second", Duration::from_micros(start));
+                let reports = runtime::simulate_runs(&model, vec![first, second]).unwrap();
+                let stalled = reports[0].as_ref().unwrap();
+                assert!(matches!(stalled.outcome, Err(Stopped::Interrupted(_))));
+                assert!(stalled.trace.last().unwrap().0 >= Duration::from_secs(10));
+                let healthy = reports[1].as_ref().unwrap();
+                let scores = healthy.outcome.as_ref().unwrap().result.as_ref().unwrap();
+                assert_eq!(
+                    scores.values(),
+                    [(Name::from_static("agent"), json!("second"))]
+                );
+                assert!(healthy.trace.last().unwrap().0 < Duration::from_secs(1));
+                let state = model.daemon.inventory();
+                assert_clean(&state);
+                let finished = state.lifecycle["second.job-0"].last().unwrap().0;
+                assert!(finished < Duration::from_secs(1));
+            }
+        });
+    });
+}
+
+#[test]
+fn repeated_recovery_yields_to_another_driver() {
+    use runtime::ReapCrash::{AfterReceipt, BeforeReceipt};
+
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let replay = |interruption, at| {
+            let model = provider();
+            let mut lost = request(placed, bodies, "lost", Duration::ZERO);
+            lost.schedule.fault = Some(runtime::SimulationFault::CrashAfterReply);
+            lost.schedule.reap = Some(interruption);
+            let healthy = request(placed, bodies, "other", at);
+            let reports = runtime::simulate_runs(&model, vec![lost, healthy]).unwrap();
+            assert_clean(&model.daemon.inventory());
+            reports
+        };
+        for crash in [BeforeReceipt, AfterReceipt] {
+            let baseline = replay(crash, Duration::from_secs(3));
+            let recovery = baseline[0]
+                .as_ref()
+                .unwrap()
+                .trace
+                .iter()
+                .filter_map(|(at, event)| {
+                    matches!(event, Observation::Recovered { .. }).then_some(*at)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(recovery.len(), 2);
+            for restart in recovery {
+                let start = restart + Duration::from_micros(10);
+                let reports = replay(crash, start);
+                let lost = reports[0].as_ref().unwrap();
+                assert!(lost.outcome.is_err());
+                assert!(lost.live.is_empty());
+                assert!(
+                    lost.trace
+                        .iter()
+                        .any(|(_, event)| *event == Observation::ReapCrash(crash))
+                );
+                let healthy = reports[1].as_ref().unwrap();
+                assert!(healthy.outcome.is_ok());
+                let admitted = start + healthy.trace[0].0;
+                assert_eq!(lost.trace.last().unwrap().1, Observation::Reaped);
+                assert!(admitted < lost.trace.last().unwrap().0);
+            }
+        }
+    });
+}
+
+#[test]
+fn capacity_is_held_until_driver_exit() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let model = provider();
+        let mut runs: Vec<_> = ["one", "two", "three", "four"]
+            .map(|name| request(placed, bodies, name, Duration::ZERO))
+            .into();
+        runs.push(request(placed, bodies, "later", Duration::from_secs(1)));
+        let results = runtime::simulate_runs(&model, runs).unwrap();
+        let refused = results[3].as_ref().unwrap_err();
+        assert!(
+            refused.to_string().contains("hold 24 of the 24"),
+            "{refused}"
+        );
+        for index in [0, 1, 2, 4] {
+            assert!(results[index].as_ref().unwrap().outcome.is_ok());
+        }
+        let state = model.daemon.inventory();
+        assert!(!state.lifecycle.contains_key("four.agent-0"));
+        assert_clean(&state);
+    });
+}
+
+#[test]
+fn duplicate_run_tags_are_rejected_before_launch() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let model = provider();
+        let runs =
+            [Duration::ZERO, Duration::from_secs(1)].map(|at| request(placed, bodies, "same", at));
+        assert!(runtime::simulate_runs(&model, runs.into()).is_err());
+        assert!(model.daemon.inventory().reached.is_empty());
+    });
+}
+
 #[test]
 fn judge_reads_each_agents_own_output() {
     let model = provider();
@@ -448,6 +716,15 @@ fn shared_jobs_retry_a_busy_target_before_admission() {
     let batch = replay("63");
     assert_eq!(batch["busy_retries"], 1);
     assert_eq!(batch["shared_jobs"], 2);
+}
+
+#[test]
+fn replay_checks_both_workflows_after_their_builds_finish() {
+    for seed in ["5", "15"] {
+        let batch = replay(seed);
+        assert_eq!(batch["overlapping_pairs"], 1);
+        assert_eq!(batch, replay(seed));
+    }
 }
 
 #[test]

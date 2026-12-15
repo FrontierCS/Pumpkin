@@ -352,6 +352,7 @@ enum Scenario {
 }
 
 pub(super) struct BuiltTask {
+    pub(super) peer: Option<Placed>,
     pub(super) store: super::registry::Store,
     pub(super) placed: Placed,
     pub(super) trace: Vec<Observation>,
@@ -429,6 +430,7 @@ pub(super) fn check(
     warm(&builder, replay(true), jobs, &placed);
     let store = std::mem::take(&mut builder.0.borrow_mut().store);
     BuiltTask {
+        peer: workflows.remove(&0),
         store,
         placed,
         trace,

@@ -15,7 +15,7 @@ use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
     Observation, OutputCall, ReapCrash, Report as Simulation, Schedule, SimulationFault,
-    SimulationScript,
+    SimulationRun, SimulationScript, simulate, simulate_runs,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;
@@ -329,81 +329,6 @@ impl<'w, D: Destination> Owner<'w, D> {
 
     fn workflow(&self) -> &'w Workflow {
         self.placed.workflow()
-    }
-}
-
-/// Supply a nonempty sequence of output calls per agent, in declaration
-/// order, and a fresh provider whose virtual clock starts at zero.
-///
-/// Targets can exchange files and run `cat` on staged input without starting
-/// a process. The report retains the trace and stored bytes on a stopped run.
-pub fn simulate(
-    placed: &Placed,
-    bodies: &Bodies<'_>,
-    provider: &impl provider::Simulated,
-    schedule: Schedule,
-    outputs: Vec<Vec<OutputCall>>,
-    script: SimulationScript<'_>,
-) -> Result<Simulation, Stopped> {
-    let workflow = placed.workflow();
-    let run = provider::RunTag::try_from("simulation".to_owned())?;
-    let reserved = crate::sandbox::reserve(placed, |_, phases| provider.reserve(&run, phases))?;
-    let (core, actions) = Core::start(placed);
-    let mut world = sim::World::new(
-        schedule.seed,
-        core.hard_end(),
-        outputs,
-        placed,
-        provider,
-        run,
-        schedule.fault,
-    )?;
-    let budgets;
-    let tables;
-    let routing = if let Some(routes) = world.script(script)? {
-        let served = crate::model::routes(workflow, routes.servings)?;
-        tables = routing::tables(workflow, &served);
-        budgets = routes.budgets;
-        routing::Routing::new(&tables, budgets.unspent())
-    } else {
-        if workflow
-            .roles()
-            .any(|(role, _)| workflow.model(role).is_some())
-        {
-            return Err("supply the simulated model routes".to_owned().into());
-        }
-        tables = BTreeMap::new();
-        routing::Routing::new(&tables, BTreeMap::new())
-    };
-    let assets = match world.publish() {
-        Ok(assets) => assets,
-        Err(reason) => return world.report(None, Err(reason), None),
-    };
-    let mut record = world.start(&actions, assets)?;
-    let mut owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
-    let completed = owner.drive(&mut world, &mut record, actions);
-    let completed = world.shutdown(&mut owner, completed);
-    let (outcome, result) = if world.restarted() {
-        let outcome = owner.outcome();
-        drop(reserved);
-        let released = world.recover(schedule.reap);
-        let result = if outcome.is_some() {
-            released.map_err(Stopped::Failed)
-        } else {
-            crate::failed_also(completed, released)
-        };
-        (outcome, result)
-    } else {
-        let result = crate::failed_also(completed, world.settle(&mut record, &mut owner));
-        (owner.outcome(), result)
-    };
-    if let Some(outcome) = outcome {
-        world.report(Some(record), Ok(outcome), result.err())
-    } else {
-        let why = result
-            .err()
-            .unwrap_or_else(|| Stopped::Failed("the run ended without a verdict".into()));
-        world.report(Some(record), Err(why), None)
     }
 }
 

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use decision::{Action, Caller, Event, JobId, OpId, Outcome, PayloadRef};
@@ -10,8 +11,8 @@ use schema::workflow::{AgentId, ContainerId, JobFunctionId, Workflow};
 use worker::Context;
 
 use super::{
-    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
-    Shutdown, Slot, Stage, Stopped, Target, Verdict, Which, Work,
+    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session, Slot,
+    Stage, Stopped, Target, Verdict, Which, Work,
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
@@ -93,81 +94,106 @@ impl Decision {
     }
 }
 
+pub(super) struct Turns {
+    pending: Option<Effects>,
+    appending: bool,
+    refused: Vec<(Caller, gateway::RefusedOp)>,
+    ends: Vec<(u64, u32)>,
+    batch: Vec<Ready>,
+    due: Vec<u64>,
+    held_starts: Vec<u64>,
+}
+
+impl Turns {
+    pub(super) fn new(actions: Vec<Action>) -> Self {
+        Self {
+            pending: Some(Effects {
+                actions,
+                receipt: None,
+            }),
+            appending: false,
+            refused: Vec::new(),
+            ends: Vec::new(),
+            batch: Vec::new(),
+            due: Vec::new(),
+            held_starts: Vec::new(),
+        }
+    }
+}
+
 impl<'w, D: Destination> Owner<'w, D> {
-    pub(super) fn drive(
+    pub(super) fn turn(
         &mut self,
         io: &mut dyn Io,
         log: &mut impl Journal,
-        actions: Vec<Action>,
-    ) -> Result<(), Stopped> {
-        let mut pending = Some(Effects {
-            actions,
-            receipt: None,
-        });
-        let mut appending = false;
-        let mut refused = Vec::new();
-        let mut ends = Vec::new();
-        let mut batch = Vec::new();
-        let mut due = Vec::new();
-        let mut held_starts = Vec::new();
-        loop {
-            let now = io.now();
-            if now < self.core.hard_end() {
-                self.advance_models(io, now, &mut due)?;
-            } else {
-                self.abandon_models(io, None, route::Cut::Deadline)?;
-            }
-            if !appending {
-                if let Some(effects) = pending.take() {
-                    self.deliver(io, log, effects)?;
-                    for id in held_starts.drain(..) {
-                        if let Some(slot) = self.slots.get_mut(&id)
-                            && !matches!(slot.stage, Stage::Deleting | Stage::AwaitingPublication)
-                        {
-                            slot.session.hold_start(false);
-                            slot.interest(io, id)?;
-                        }
+        turns: &mut Turns,
+    ) -> Result<ControlFlow<()>, Stopped> {
+        let Turns {
+            pending,
+            appending,
+            refused,
+            ends,
+            batch,
+            due,
+            held_starts,
+        } = turns;
+        let now = io.now();
+        if now < self.core.hard_end() {
+            self.advance_models(io, now, due)?;
+        } else {
+            self.abandon_models(io, None, route::Cut::Deadline)?;
+        }
+        if !*appending {
+            if let Some(effects) = pending.take() {
+                self.deliver(io, log, effects)?;
+                for id in held_starts.drain(..) {
+                    if let Some(slot) = self.slots.get_mut(&id)
+                        && !matches!(slot.stage, Stage::Deleting | Stage::AwaitingPublication)
+                    {
+                        slot.session.hold_start(false);
+                        slot.interest(io, id)?;
                     }
                 }
-                if self.drained() {
-                    return Ok(());
-                }
-                let mut record = self.step(io)?;
-                if record.is_some() || !self.entries.is_empty() || !self.refusals.is_empty() {
-                    appending = self.record(io, log, record.as_mut())?;
-                    pending = record.map(|decision| decision.effects);
-                    refused = std::mem::take(&mut self.refusals);
-                    ends = std::mem::take(&mut self.routing.ended);
-                }
             }
-            // A final return observed before the hard end still precedes its tick,
-            // even if recording the decision takes us past that deadline.
-            let now = io.now();
-            if now < self.core.hard_end() {
-                self.expire(io, now)?;
-                self.resume_targets(io)?;
-                self.advance_transfers(io)?;
-                if let Some(job) = self.compute.pop_front() {
-                    self.compute_target(io, job, None)?;
-                }
+            if self.drained() {
+                return Ok(ControlFlow::Break(()));
             }
-            let wait = self.wait_time(io.now(), appending, pending.is_some());
-            io.wait(wait, &mut batch)?;
-            for ready in batch.drain(..) {
-                match ready {
-                    Ready::Appended(result) => {
-                        assert!(appending);
-                        log.encoder().complete(result)?;
-                        appending = false;
-                        self.recorded_models(io, ends.drain(..))?;
-                        for (caller, op) in refused.drain(..) {
-                            self.answer(io, caller, |session| session.refuse(op).map(|()| None))?;
-                        }
-                    }
-                    other => self.ready(io, other, pending.as_ref(), &mut held_starts)?,
-                }
+            let mut record = self.step(io)?;
+            if record.is_some() || !self.entries.is_empty() || !self.refusals.is_empty() {
+                *appending = self.record(io, log, record.as_mut())?;
+                *pending = record.map(|decision| decision.effects);
+                *refused = std::mem::take(&mut self.refusals);
+                *ends = std::mem::take(&mut self.routing.ended);
             }
         }
+        // A final return observed before the hard end still precedes its tick,
+        // even if recording the decision takes us past that deadline.
+        let now = io.now();
+        if now < self.core.hard_end() {
+            self.expire(io, now)?;
+            self.resume_targets(io)?;
+            self.advance_transfers(io)?;
+            if let Some(job) = self.compute.pop_front() {
+                self.compute_target(io, job, None)?;
+            }
+        }
+        let wait = self.wait_time(io.now(), *appending, pending.is_some());
+        io.wait(wait, batch)?;
+        for ready in batch.drain(..) {
+            match ready {
+                Ready::Appended(result) => {
+                    assert!(*appending);
+                    log.encoder().complete(result)?;
+                    *appending = false;
+                    self.recorded_models(io, ends.drain(..))?;
+                    for (caller, op) in refused.drain(..) {
+                        self.answer(io, caller, |session| session.refuse(op).map(|()| None))?;
+                    }
+                }
+                other => self.ready(io, other, pending.as_ref(), held_starts)?,
+            }
+        }
+        Ok(ControlFlow::Continue(()))
     }
 
     fn receipt(
@@ -186,23 +212,6 @@ impl<'w, D: Destination> Owner<'w, D> {
             None => {}
         }
         Ok(None)
-    }
-
-    pub(super) fn shutdown(
-        &mut self,
-        io: &mut dyn Shutdown,
-        result: Result<(), Stopped>,
-    ) -> Result<(), Stopped> {
-        let interrupted = matches!(result, Err(Stopped::Interrupted(_)));
-        let result =
-            crate::failed_also(result, self.abandon_models(io, None, route::Cut::Cancelled));
-        io.begin_drain();
-        if interrupted {
-            let mut completions = Vec::new();
-            let result = crate::failed_also(result, self.drain_work(io, &mut completions));
-            return crate::failed_also(result, super::provision::drained(completions));
-        }
-        result
     }
 
     pub(super) fn settle(
