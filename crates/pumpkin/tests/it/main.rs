@@ -41,6 +41,7 @@ mod ls;
 mod members;
 mod policy;
 mod reap;
+mod record_copy;
 mod run;
 mod upgrades;
 mod view;

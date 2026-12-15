@@ -3183,241 +3183,89 @@ fn serve_cut_and_malformed_uploads() {
     );
 }
 
-fn record_files(dir: &Path) -> Vec<String> {
-    let files = walked(dir, &[]).into_iter().map(|path| {
-        let metadata = fs::symlink_metadata(dir.join(&path)).unwrap();
-        assert!(metadata.is_file(), "{}", path.display());
-        let bytes = fs::read(dir.join(&path)).unwrap();
-        format!(
-            "{:o} {} {} {} {}",
-            metadata.mode() & 0o7777,
-            metadata.len(),
-            metadata.mtime(),
-            sha256(&bytes),
-            path.display().to_string().escape_debug()
-        )
-    });
-    files.collect()
-}
-
-fn inodes(dir: &Path) -> Vec<(PathBuf, u64)> {
-    let inodes = walked(dir, &[]).into_iter().map(|path| {
-        let inode = fs::symlink_metadata(dir.join(&path)).unwrap().ino();
-        (path, inode)
-    });
-    inodes.collect()
-}
-
-fn copied_record(
-    scratch: &Scratch,
-    client: &[(String, String); 2],
-    args: &[&str],
-    copy: &Path,
-) -> Vec<String> {
-    let before = if copy.exists() {
-        inodes(copy)
-    } else {
-        Vec::new()
-    };
-    let waited = on_client(scratch, client, args).output().unwrap();
-    let mut lines = vec![format!("{}: {}", args[0], waited.status)];
-    let said = String::from_utf8_lossy(&waited.stderr);
-    let said = said.lines().filter(|line| {
-        let ending = line.starts_with("pumpkin: copying run") || line.contains("its record is");
-        line.contains("connection") || line.contains("record") && !ending
-    });
-    lines.extend(said.map(|line| format!("  {line}")));
-    lines.push(format!("  {}", calls(scratch)));
-    let written = inodes(copy)
-        .into_iter()
-        .filter(|file| !before.contains(file));
-    let written: Vec<String> = written
-        .map(|(path, _)| path.display().to_string().escape_debug().to_string())
-        .collect();
-    lines.push(format!("  written: {}", written.join(", ")));
-    lines
-}
-
 #[test]
-#[expect(clippy::too_many_lines, reason = "most of it is the snapshot")]
-fn record_copy() {
+fn record_copy_preserves_files_and_locks_across_a_read_error() {
     let scratch = Scratch::new();
-    let client = set_up_client(&scratch);
-    connect(&scratch, &client);
-    let hex = served(&scratch);
+    let client = connected_client(&scratch);
     let id = id_ago(0, "0d000001");
     ended_job(&scratch, &id, "built\n");
     let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
-    let copy = scratch.0.join(format!("repo/.pumpkin/runs/alice/{id}"));
-    let at = |path: &str| format!("home/.pumpkin/runs/{id}/{path}");
-    scratch.write(&at("log.jsonl"), "{\"a\": 1}\n");
-    scratch.write(&at("model/a b"), "a name with a space\n");
-    scratch.write(&at("model/a\nb"), "a name with a newline\n");
-    scratch.write(&at("model/marked"), "set-id and sticky\n");
-    scratch.write(&at("jobs/0/out"), "out\n");
-    scratch.write(&at("jobs/0/secret"), "only its user's\n");
-    fs::create_dir(record.join("jobs/2")).unwrap();
-    // Modes of the record's own, whatever this machine's umask.
-    for path in walked(&record, &[]) {
-        fs::set_permissions(record.join(path), Permissions::from_mode(0o644)).unwrap();
-    }
-    fs::set_permissions(record.join("jobs/0/secret"), Permissions::from_mode(0o000)).unwrap();
-    fs::set_permissions(record.join("model/marked"), Permissions::from_mode(0o7755)).unwrap();
-    // Left by copies of the run: one killed, one under way, and two of no copy's name.
     let runs = scratch.0.join("repo/.pumpkin/runs/alice");
-    for left in ["a1B2c3", "locked", "a1B2c3d", "a1-2c3"] {
-        scratch.write(
-            &format!("repo/.pumpkin/runs/alice/.{id}.{left}/sent/x"),
-            "left\n",
+    let copy = runs.join(&id);
+    let copied = scratch.0.join(format!("home/jobs/{id}/copied"));
+    let mut wait = on_client(&scratch, &client, &["wait", &id]);
+
+    let left = |suffix: &str| runs.join(format!(".{id}.{suffix}"));
+    for suffix in ["a1B2c3", "locked", "a1B2c3d", "a1-2c3"] {
+        fs::create_dir_all(left(suffix).join("sent")).unwrap();
+    }
+    let locked = File::open(left("locked")).unwrap();
+    locked.lock().unwrap();
+
+    fs::create_dir_all(record.join("jobs/empty")).unwrap();
+    let marked = OsStr::from_bytes(b"jobs/a b\n\xff");
+    fs::write(record.join(marked), b"executable").unwrap();
+    fs::set_permissions(record.join(marked), Permissions::from_mode(0o7755)).unwrap();
+    fs::write(record.join("log.jsonl"), b"1\n").unwrap();
+    fs::write(record.join("jobs/out"), b"kept").unwrap();
+    let secret = record.join("jobs/secret");
+    fs::write(&secret, b"private").unwrap();
+    fs::set_permissions(&secret, Permissions::from_mode(0o000)).unwrap();
+
+    let failed = wait.output().unwrap();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("jobs/secret: Permission denied"));
+    assert!(!copied.exists());
+    assert!(!copy.join("record.json").exists());
+    assert!(!copy.join("jobs/secret").exists());
+    assert!(!left("a1B2c3").exists());
+    for suffix in ["locked", "a1B2c3d", "a1-2c3"] {
+        assert!(left(suffix).join("sent").is_dir());
+    }
+    assert_eq!(fs::read_dir(&runs).unwrap().count(), 4);
+
+    let executable = File::open(copy.join(marked)).unwrap();
+    let before = executable.metadata().unwrap();
+    assert_eq!(before.mode() & 0o7777, 0o755);
+    let log = copy.join("log.jsonl");
+    let prior = File::open(&log).unwrap();
+    assert_eq!(fs::read(&log).unwrap(), b"1\n");
+    fs::write(record.join("log.jsonl"), b"2\n").unwrap();
+    let source = File::open(record.join("log.jsonl")).unwrap();
+    source.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    fs::remove_file(record.join("jobs/out")).unwrap();
+    fs::set_permissions(&secret, Permissions::from_mode(0o600)).unwrap();
+
+    let retried = wait.output().unwrap();
+    assert!(retried.status.success(), "{retried:?}");
+    assert!(copied.is_file());
+    assert!(copy.join("record.json").is_file());
+    assert!(copy.join("jobs/empty").is_dir());
+    assert_eq!(fs::read(copy.join("jobs/out")).unwrap(), b"kept");
+    assert_eq!(fs::metadata(copy.join(marked)).unwrap().ino(), before.ino());
+    assert_ne!(
+        fs::metadata(log).unwrap().ino(),
+        prior.metadata().unwrap().ino()
+    );
+    check_files(&record, &copy);
+    assert_eq!(fs::read_dir(&runs).unwrap().count(), 4);
+}
+
+fn check_files(record: &Path, copy: &Path) {
+    for path in walked(record, &[]) {
+        let from = record.join(&path);
+        let to = copy.join(&path);
+        let a = fs::metadata(&from).unwrap();
+        let b = fs::metadata(&to).unwrap();
+        assert_eq!(a.mode() & 0o777, b.mode() & 0o7777, "{}", path.display());
+        assert_eq!(a.mtime(), b.mtime(), "{}", path.display());
+        assert_eq!(
+            fs::read(from).unwrap(),
+            fs::read(to).unwrap(),
+            "{}",
+            path.display()
         );
     }
-    let locked = File::open(runs.join(format!(".{id}.locked"))).unwrap();
-    locked.lock().unwrap();
-    let _ = calls(&scratch);
-    let mut lines = Vec::new();
-    for step in ["unread", "whole", "unchanged", "changed"] {
-        if step == "whole" {
-            let secret = Permissions::from_mode(0o600);
-            fs::set_permissions(record.join("jobs/0/secret"), secret).unwrap();
-        }
-        if step == "changed" {
-            // The same size, but an older time, as a file written anew in place.
-            scratch.write(&at("log.jsonl"), "{\"a\": 2}\n");
-            let log = File::options().write(true).open(record.join("log.jsonl"));
-            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-            log.unwrap().set_modified(old).unwrap();
-            scratch.write(&at("model/added"), "new\n");
-            let added = Permissions::from_mode(0o644);
-            fs::set_permissions(record.join("model/added"), added).unwrap();
-            fs::remove_file(record.join("jobs/0/out")).unwrap();
-        }
-        lines.push(format!("{step}:"));
-        let command = if ["unchanged", "changed"].contains(&step) {
-            "cancel"
-        } else {
-            "wait"
-        };
-        lines.extend(copied_record(&scratch, &client, &[command, &id], &copy));
-        let copied = scratch.0.join(format!("home/jobs/{id}/copied"));
-        lines.push(format!("  noted as copied: {}", copied.exists()));
-        if step == "whole" {
-            let marked = fs::metadata(copy.join("model/marked")).unwrap().mode();
-            lines.push(format!("  model/marked: {:o}", marked & 0o7777));
-            let jobs = fs::read_dir(copy.join("jobs")).unwrap();
-            let mut jobs: Vec<String> = jobs
-                .map(|entry| entry.unwrap().file_name().display().to_string())
-                .collect();
-            jobs.sort();
-            lines.push(format!("  jobs: {}", jobs.join(", ")));
-            let marked = Permissions::from_mode(0o755);
-            fs::set_permissions(record.join("model/marked"), marked).unwrap();
-        }
-    }
-    let mut kept = record_files(&copy);
-    kept.retain(|file| !record_files(&record).contains(file));
-    let kept = kept.iter().map(|file| file.splitn(5, ' ').nth(4).unwrap());
-    lines.push(format!(
-        "only here: {}",
-        kept.collect::<Vec<_>>().join(", ")
-    ));
-    // A cut in the second file leaves only the first complete.
-    let big = |seed: u8| -> Vec<u8> { (0..100_000u32).map(|i| seed ^ (i % 251) as u8).collect() };
-    fs::write(record.join("model/big-1"), big(1)).unwrap();
-    fs::write(record.join("model/big-2"), big(2)).unwrap();
-    fs::write(record.join("model/big-3"), big(3)).unwrap();
-    for big in ["big-1", "big-2", "big-3"] {
-        let path = record.join("model").join(big);
-        fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
-    }
-    let cut = scratch.0.join("bin/cut-out");
-    let before_copy = format!("echo 150000 > '{}'\n", cut.display());
-    scratch.write("bin/before-1", &before_copy);
-    // Withhold driver.pid before the retry to observe exactly what the cut placed.
-    scratch.write(
-        "bin/before-2",
-        &format!(
-            "mv '{}' '{}'\n",
-            record.join("driver.pid").display(),
-            record.join(".held-pid").display()
-        ),
-    );
-    lines.push("cut, then refused:".to_owned());
-    lines.extend(copied_record(&scratch, &client, &["cancel", &id], &copy));
-    fs::rename(record.join(".held-pid"), record.join("driver.pid")).unwrap();
-    scratch.write("bin/before-1", &before_copy);
-    lines.push("cut:".to_owned());
-    lines.extend(copied_record(&scratch, &client, &["cancel", &id], &copy));
-    let mut here = record_files(&copy);
-    here.retain(|file| !file.ends_with(" jobs/0/out"));
-    assert_eq!(here, record_files(&record));
-    lines.push("the copy (but `jobs/0/out`) is the record's:".to_owned());
-    lines.extend(here.iter().map(|file| {
-        let mut words = file.splitn(5, ' ');
-        let mode = words.next().unwrap();
-        format!("  {} {mode}", words.nth(3).unwrap())
-    }));
-    let runs = fs::read_dir(runs).unwrap();
-    let mut runs: Vec<String> = runs
-        .map(|entry| entry.unwrap().file_name().display().to_string())
-        .collect();
-    runs.sort();
-    lines.push(format!("runs: {}", runs.join(", ")));
-    check(
-        &scratch,
-        &lines.join("\n"),
-        &[(id.as_str(), "<id>"), (&hex, "<this build>")],
-        &expect![[r#"
-            unread:
-            wait: exit status: 1
-              pumpkin: controller `alice` copying run <id>: <scratch>/home/.pumpkin/runs/<id>/jobs/0/secret: Permission denied (os error 13): the copy keeps the files that came whole. Once the controller can read the record, copy it again
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: driver.pid, jobs/0/out, log.jsonl, model/a\nb, model/a b, model/marked, outcome.json, sandboxes.jsonl, sandboxes.next
-              noted as copied: false
-            whole:
-            wait: exit status: 0
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: jobs/0/secret, outcome.json, record.json, sandboxes.jsonl, sandboxes.next
-              noted as copied: true
-              model/marked: 755
-              jobs: 0, 2
-            unchanged:
-            cancel: exit status: 0
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: outcome.json, sandboxes.jsonl, sandboxes.next
-              noted as copied: true
-            changed:
-            cancel: exit status: 0
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin
-              written: log.jsonl, model/added, outcome.json, sandboxes.jsonl, sandboxes.next
-              noted as copied: true
-            only here: jobs/0/out
-            cut, then refused:
-            cancel: exit status: 1
-              pumpkin: controller `alice` didn't answer: ended within the answer: copying run <id>'s record again now, attempt 2 of 7
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin, serve=.pumpkin/<this build>/bin/pumpkin
-              written: model/big-1
-            cut:
-            cancel: exit status: 0
-              pumpkin: controller `alice` didn't answer: ended within the answer: copying run <id>'s record again now, attempt 2 of 7
-              the calls: serve=.pumpkin/<this build>/bin/pumpkin, serve=.pumpkin/<this build>/bin/pumpkin
-              written: model/big-2, model/big-3, outcome.json, sandboxes.jsonl, sandboxes.next
-            the copy (but `jobs/0/out`) is the record's:
-              driver.pid 644
-              jobs/0/secret 600
-              log.jsonl 644
-              model/a\nb 644
-              model/a b 644
-              model/added 644
-              model/big-1 755
-              model/big-2 755
-              model/big-3 755
-              model/marked 755
-              outcome.json 644
-              record.json 644
-              sandboxes.jsonl 644
-              sandboxes.next 644
-            runs: .<id>.a1-2c3, .<id>.a1B2c3d, .<id>.locked, <id>"#]],
-    );
 }
 
 #[test]
