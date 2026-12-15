@@ -2,13 +2,13 @@
 //! leave even a destination marked for replacement untouched.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::io::{self, Read};
+use std::io;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use decision::{Caller, Direction, Event, LeaseId};
-use gateway::channel::{Channel, Notice};
+use gateway::channel::Notice;
 use schema::ir::AbsolutePath;
 use schema::sandbox::op::TransferEnd;
 use schema::sandbox::tree::{self, Limits, Modes, Receiver};
@@ -42,8 +42,7 @@ enum Phase<T: tree::Destination> {
     Waiting(Limits),
     Collecting(Receiver<T>),
     Collected,
-    Entry,
-    Data(io::Take<Box<dyn Read>>),
+    Putting,
     Confirm,
 }
 
@@ -52,7 +51,7 @@ impl<T: tree::Destination> Transfer<T> {
         match self.phase {
             Phase::Waiting(_) | Phase::Collected => None,
             Phase::Collecting(_) => Some(self.source),
-            Phase::Entry | Phase::Data(_) | Phase::Confirm => Some(self.sink),
+            Phase::Putting | Phase::Confirm => Some(self.sink),
         }
     }
 
@@ -108,35 +107,20 @@ impl<T: tree::Destination> Transfer<T> {
             Phase::Waiting(limits) => {
                 let tree = files.directory(&self.staging)?;
                 let receiver = Receiver::new(tree, *limits, Modes::Umasked);
-                session.tree(|channel| channel.collect(self.from.clone()))?;
+                session.collect(self.from.clone())?;
                 self.phase = Phase::Collecting(receiver);
             }
             Phase::Collected => {
-                session.tree(|channel| channel.put(self.to.clone(), self.root))?;
-                self.phase = Phase::Entry;
+                session.put_staged(self.to.clone(), self.root)?;
+                self.phase = Phase::Putting;
             }
-            Phase::Entry => {
-                if let Some(entry) = self.entries.pop_front() {
-                    if let Entry::File { path, size, .. } = &entry
-                        && *size != 0
-                    {
-                        let reader = files
-                            .staged(&self.staging.join(path.as_str()))
-                            .context(format_args!("{path} can't be read back on the host"))?;
-                        self.phase = Phase::Data(reader.take(*size));
-                    }
-                    session.tree(|channel| channel.entry(entry))?;
-                } else {
-                    session.tree(Channel::end)?;
+            Phase::Putting => {
+                if !session.staged_frame(&mut self.entries, |path| {
+                    files
+                        .staged(&self.staging.join(path.as_str()))
+                        .context(format_args!("{path} can't be read back on the host"))
+                })? {
                     self.phase = Phase::Confirm;
-                }
-            }
-            Phase::Data(file) => {
-                session
-                    .tree(|channel| channel.data_from(file))
-                    .context("reading a staged file")?;
-                if file.limit() == 0 {
-                    self.phase = Phase::Entry;
                 }
             }
             Phase::Collecting(_) | Phase::Confirm => {}
@@ -246,7 +230,7 @@ impl<D: Destination> Owner<'_, D> {
                         }
                         transfer.source
                     }
-                    Phase::Collected | Phase::Entry | Phase::Data(_) => transfer.sink,
+                    Phase::Collected | Phase::Putting => transfer.sink,
                     Phase::Collecting(_) | Phase::Confirm => {
                         index += 1;
                         continue;
@@ -296,14 +280,7 @@ impl<D: Destination> Owner<'_, D> {
                 }
                 return Ok(None);
             }
-            Notice::Failed(why) => {
-                if matches!(transfer.phase, Phase::Entry | Phase::Data(_)) {
-                    let slot = self.slots.get_mut(&id).ok_or("no transfer endpoint")?;
-                    slot.session.tree(Channel::end_failed)?;
-                    slot.interest(io, id)?;
-                }
-                TransferEnd::Failed(transfer.failure(&why))
-            }
+            Notice::Failed(why) => TransferEnd::Failed(transfer.failure(&why)),
             Notice::Done => TransferEnd::Moved {
                 entries: transfer.count,
                 bytes: transfer.bytes,

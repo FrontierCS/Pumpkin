@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use schema::frame::{self, Decoder, MAX_BODY_BYTES};
-use schema::sandbox::op::WireReply;
+use schema::sandbox::op::{OpCall, WireReply};
 use schema::sandbox::{FromSandbox, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES};
 use stdx::reactor::Interest;
 
@@ -43,54 +43,47 @@ struct Opening {
 }
 
 enum Phase {
-    Reading(Queued, Box<dyn Read>),
+    Reading(OpCall, Vec<u8>, Option<Box<dyn Read>>),
     Writing(Pending),
 }
 
 impl Opening {
-    fn new(io: &mut impl Host, request: Queued) -> Result<Self, String> {
-        let client = request.client;
-        let file: Box<dyn Read> = if request.call.takes_payload() && !request.path.is_empty() {
-            io.payload(&request.path)?
-        } else {
-            Box::new(io::empty())
-        };
-        Ok(Self {
-            client,
-            phase: Phase::Reading(request, file),
-            payload: Vec::new(),
-        })
-    }
-
     // Only the owner of the turn reads a payload. Yield after one frame's
     // worth, and check for growth before committing a size to the gateway.
-    fn advance(mut self, op: u32) -> Result<Self, String> {
-        if let Phase::Reading(request, mut file) = self.phase {
-            let path = || String::from_utf8_lossy(&request.path);
+    fn advance(mut self, io: &mut impl Host, op: u32) -> Result<Self, String> {
+        let Phase::Reading(call, path, file) = self.phase else {
+            return Ok(self);
+        };
+        if call.takes_payload() && !path.is_empty() {
+            let mut file = match file {
+                Some(file) => file,
+                None => io.payload(&path)?,
+            };
+            let name = || String::from_utf8_lossy(&path);
             let limit = MAX_OP_PAYLOAD_BYTES + 1 - self.payload.len() as u64;
             let count = file
                 .by_ref()
                 .take(limit.min(MAX_BODY_BYTES as u64))
                 .read_to_end(&mut self.payload)
-                .map_err(|why| format!("{}: {why}", path()))?;
+                .map_err(|why| format!("{}: {why}", name()))?;
             if self.payload.len() as u64 > MAX_OP_PAYLOAD_BYTES {
                 return Err(format!(
                     "{} holds more than {MAX_OP_PAYLOAD_BYTES} bytes: send at most that",
-                    path()
+                    name()
                 ));
             }
             if count == MAX_BODY_BYTES {
-                self.phase = Phase::Reading(request, file);
+                self.phase = Phase::Reading(call, path, Some(file));
                 return Ok(self);
             }
-            let message = FromSandbox::Op {
-                op,
-                call: request.call,
-                size: self.payload.len() as u64,
-            };
-            let bytes = frame::encode(&message, &[]).map_err(|why| why.to_string())?;
-            self.phase = Phase::Writing(Pending::new(bytes));
         }
+        let message = FromSandbox::Op {
+            op,
+            call,
+            size: self.payload.len() as u64,
+        };
+        let bytes = frame::encode(&message, &[]).map_err(|why| why.to_string())?;
+        self.phase = Phase::Writing(Pending::new(bytes));
         Ok(self)
     }
 }
@@ -509,20 +502,17 @@ impl Clients {
         let opening = if let Some(opening) = self.opening.take() {
             opening
         } else {
-            let Some(next) = self.turns.take() else {
+            let Some(Queued { client, call, path }) = self.turns.take() else {
                 return Ok(false);
             };
-            let client = next.client;
-            match Opening::new(io, next) {
-                Ok(opening) => opening,
-                Err(why) => {
-                    self.answer(io, client, &Err(why), &[])?;
-                    return Ok(false);
-                }
+            Opening {
+                client,
+                phase: Phase::Reading(call, path, None),
+                payload: Vec::new(),
             }
         };
         let client = opening.client;
-        let mut opening = match opening.advance(op) {
+        let mut opening = match opening.advance(io, op) {
             Ok(opening) => opening,
             Err(why) => {
                 self.answer(io, client, &Err(why), &[])?;
