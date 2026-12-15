@@ -225,24 +225,89 @@ fn buildkit() -> &'static BuildKit {
     })
 }
 
+fn simulated_create(tag: &str, role: &str) -> Create {
+    use provider::{ImageRef, SandboxdRef};
+
+    let run = RunTag::try_from(tag.to_owned()).unwrap();
+    let image = ImageRef::from("image".to_owned());
+    let sandboxd = SandboxdRef::from("/sandboxd".to_owned());
+    asked(
+        &run,
+        role,
+        containerd_provider::HOST.class,
+        (&image, &sandboxd),
+        from_now(test_support::HUNG),
+    )
+}
+
+#[test]
+fn simulated_runs_reserve_disjoint_whole_cores_until_release() {
+    use std::num::NonZeroUsize;
+
+    use containerd::simulation::Daemon;
+    use containerd_provider::Simulated;
+    use provider::Simulated as _;
+    use schema::ir::MILLIS_PER_CPU;
+
+    let host = Simulated::new(Daemon::new(NonZeroUsize::MAX));
+    let first = simulated_create("first", "agent");
+    let mut second = simulated_create("second", "agent");
+    let total = Simulated::class().offers.cpu_millis.get();
+    second.role.resources.cpu_millis = NonZeroU64::new(total - MILLIS_PER_CPU).unwrap();
+
+    // The half-CPU agent and the judge in the next phase share one whole core.
+    let phases = [vec![first.role.clone()], vec![suite_role("judge")]];
+    let first_hold = host.reserve(&first.run, &phases).unwrap();
+    assert!(host.reserve(&first.run, &phases).is_err());
+    let _second_hold = host
+        .reserve(&second.run, &[vec![second.role.clone()]])
+        .unwrap();
+    let third = simulated_create("third", "agent");
+    assert!(host.reserve(&third.run, &phases).is_err());
+
+    let local = LocalCreates::default();
+    let launch = |create: &Create| {
+        local.create(
+            &host,
+            create,
+            SocketDial {
+                dir: "/gateway".into(),
+            },
+        )
+    };
+    let assigned = |id: &SandboxId| {
+        let inventory = host.daemon.inventory();
+        let spec = inventory.containers[id.as_str()].spec.as_ref().unwrap();
+        let oci: serde_json::Value = serde_json::from_slice(&spec.value).unwrap();
+        cpu_list(oci["linux"]["resources"]["cpu"]["cpus"].as_str().unwrap())
+    };
+    let first_id = launch(&first).unwrap();
+    let second_id = launch(&second).unwrap();
+    let one = assigned(&first_id);
+    let rest = assigned(&second_id);
+    assert_eq!(one.len(), 1);
+    assert_eq!(rest.len() as u64, total / MILLIS_PER_CPU - 1);
+    assert!(one.is_disjoint(&rest));
+
+    host.delete(&first.run, &[first_id]).unwrap();
+    assert!(host.reserve(&third.run, &phases).is_err());
+    drop(first_hold);
+    assert!(launch(&first).is_err());
+    let _third_hold = host.reserve(&third.run, &phases).unwrap();
+    assert_eq!(assigned(&launch(&third).unwrap()), one);
+    assert!(host.daemon.running(second_id.as_str()));
+}
+
 #[test]
 fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
     use std::num::NonZeroUsize;
 
     use containerd::simulation::{Daemon, Fault, Rpc};
-    use containerd_provider::{HOST, Simulated};
-    use provider::{ImageRef, SandboxdRef};
+    use containerd_provider::Simulated;
+    use provider::Simulated as _;
 
-    let run = RunTag::try_from("ours".to_owned()).unwrap();
-    let image = ImageRef::from("image".to_owned());
-    let sandboxd = SandboxdRef::from("/sandboxd".to_owned());
-    let create = asked(
-        &run,
-        "box",
-        HOST.class,
-        (&image, &sandboxd),
-        from_now(test_support::HUNG),
-    );
+    let create = simulated_create("ours", "box");
+    let run = &create.run;
     for (fault, lost, action) in [
         (
             Fault::After(Rpc::DeleteLease),
@@ -256,8 +321,7 @@ fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
         ),
     ] {
         let provider = Simulated::new(Daemon::new(NonZeroUsize::MIN));
-        let _reservation =
-            provider::Simulated::reserve(&provider, &run, &[vec![create.role.clone()]]).unwrap();
+        let _reservation = provider.reserve(run, &[vec![create.role.clone()]]).unwrap();
         let local = LocalCreates::default();
         let dial = SocketDial {
             dir: "/gateway".into(),
@@ -274,14 +338,14 @@ fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
                 .contains_key(&Rpc::GetContainer)
         );
         if fault == Fault::DelayedContainer {
-            assert!(local.confirm(&provider, &run).is_err());
+            assert!(local.confirm(&provider, run).is_err());
             assert_eq!(provider.daemon.inventory().published_late, ["ours.box"]);
         }
-        local.confirm(&provider, &run).unwrap();
-        let listed = provider.list(&run).unwrap();
+        local.confirm(&provider, run).unwrap();
+        let listed = provider.list(run).unwrap();
         assert_eq!(listed, [SandboxId::from("ours.box".to_owned())]);
-        provider.delete(&run, &listed).unwrap();
-        assert_eq!(provider.list(&run).unwrap(), []);
+        provider.delete(run, &listed).unwrap();
+        assert_eq!(provider.list(run).unwrap(), []);
     }
 }
 

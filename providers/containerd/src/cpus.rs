@@ -17,7 +17,7 @@ use schema::ir::{CpuFlag, MILLIS_PER_CPU};
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 
-use super::allocation::{self, CpuList, Shares, lay_out, needs};
+use super::allocation::{self, CpuList, Held, Shares};
 
 // `/var/tmp` rather than `/dev/shm`, where systemd-logind (`RemoveIPC=yes`) unlinks files when a
 // user's last session ends. Stale entries after reboot are unlocked and swept by the next reserve.
@@ -113,34 +113,9 @@ pub(crate) fn reserve(
     phases: &[Vec<Role>],
 ) -> Result<Reservation, String> {
     // Check total machine capacity before contention so impossible runs report a clear error.
-    let (_, needed) = allocation::capacity(&cpus.cores, phases)?;
-    let all: Vec<&Vec<u32>> = cpus.cores.iter().collect();
-    let count = all.len();
+    let layout = allocation::capacity(&cpus.cores, phases)?;
     let ledger = open_ledger(&cpus.ledger)?;
-    let held = held(&ledger)?;
-    let in_use: BTreeSet<u32> = held
-        .values()
-        .flat_map(|cpus| cpus.0.iter().copied())
-        .collect();
-    let free: Vec<&Vec<u32>> = (all.iter().copied())
-        .filter(|core| core.iter().all(|cpu| !in_use.contains(cpu)))
-        .collect();
-    let Some((shares, _)) = lay_out(&free, phases) else {
-        let runs: Vec<&str> = held.keys().map(String::as_str).collect();
-        let (s, them) = if runs.len() == 1 {
-            ("", "it ends")
-        } else {
-            ("s", "they end")
-        };
-        return Err(format!(
-            "the run's roles need {needed} whole cores at once, to hold their CPUs ({}), and \
-             run{s} {} hold {} of the {count} that this machine gives sandboxes: run it once \
-             {them}, or give its roles fewer CPUs",
-            needs(phases),
-            runs.join(", "),
-            count - free.len()
-        ));
-    };
+    let shares = layout.beside(run, held(&ledger)?)?;
     let entry = write_entry(&ledger, run, &EntryJson { roles: shares })?;
     // Entry lock now holds the cores; release the directory lock.
     drop(ledger);
@@ -190,14 +165,13 @@ fn open_ledger(path: &Path) -> Result<Ledger<'_>, String> {
     Ok(Ledger { path, _locked: dir })
 }
 
-fn held(ledger: &Ledger<'_>) -> Result<BTreeMap<String, CpuList>, String> {
-    let mut held = BTreeMap::new();
+fn held(ledger: &Ledger<'_>) -> Result<Held, String> {
+    let mut held = Held::default();
     let at = ledger.path.display();
     for entry in fs::read_dir(ledger.path).context(&at)? {
         let path = entry.context(&at)?.path();
         let Some(run) = (path.file_name().and_then(|name| name.to_str()))
             .and_then(|name| name.strip_suffix(".json"))
-            .map(str::to_owned)
         else {
             return Err(format!(
                 "{} is no entry of the CPU ledger, which holds only `<run>.json`s: remove it",
@@ -213,8 +187,7 @@ fn held(ledger: &Ledger<'_>) -> Result<BTreeMap<String, CpuList>, String> {
             Err(TryLockError::WouldBlock) => {
                 let text = fs::read_to_string(&path).context(path.display())?;
                 let EntryJson { roles } = parse_entry(&path, &text)?;
-                let cpus = roles.into_values().flat_map(|share| share.0).collect();
-                held.insert(run, CpuList(cpus));
+                held.add(run, &roles);
             }
             Err(TryLockError::Error(error)) => return Err(error).context(path.display()),
         }

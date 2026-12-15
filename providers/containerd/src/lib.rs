@@ -71,12 +71,7 @@ const DEFAULT_PATH_ENV: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 
 pub struct Simulated {
     pub daemon: Daemon,
-    reserved: RefCell<Weak<Held>>,
-}
-
-struct Held {
-    run: RunTag,
-    shares: allocation::Shares,
+    reserved: RefCell<BTreeMap<String, Weak<allocation::Shares>>>,
 }
 
 const CORES: u32 = 24;
@@ -125,17 +120,22 @@ impl provider::Simulated for Simulated {
     }
 
     fn reserve(&self, run: &RunTag, phases: &[Vec<Role>]) -> Result<Reservation, String> {
+        let cores = virtual_cores();
+        let layout = allocation::capacity(&cores, phases)?;
         let mut reserved = self.reserved.borrow_mut();
-        if reserved.upgrade().is_some() {
-            return Err("the simulated host already holds a run".into());
-        }
-        let (shares, _) = allocation::capacity(&virtual_cores(), phases)?;
-        let held = Rc::new(Held {
-            run: run.clone(),
-            shares,
+        let mut held = allocation::Held::default();
+        // The reservation owns the shares. Like unlocked ledger entries, expired
+        // reservations are discarded on the next allocation.
+        reserved.retain(|tag, entry| {
+            let Some(shares) = entry.upgrade() else {
+                return false;
+            };
+            held.add(tag, &shares);
+            true
         });
-        *reserved = Rc::downgrade(&held);
-        Ok(Reservation::new(held))
+        let shares = Rc::new(layout.beside(run, held)?);
+        reserved.insert(run.as_str().to_owned(), Rc::downgrade(&shares));
+        Ok(Reservation::new(shares))
     }
 }
 
@@ -178,11 +178,14 @@ impl<'p> Prepared<'p> {
     ) -> Result<Self, String> {
         // Recovery can open a plan after the run has released its cores.
         // Only a live assignment can supply the CPU set required by create.
-        let cpus = match provider.reserved.borrow().upgrade() {
-            Some(held) if held.run.as_str() == run.as_str() => {
-                allocation::for_role(&held.shares, run, role)?
-            }
-            _ => Vec::new(),
+        let cpus = match provider
+            .reserved
+            .borrow()
+            .get(run.as_str())
+            .and_then(Weak::upgrade)
+        {
+            Some(shares) => allocation::for_role(&shares, run, role)?,
+            None => Vec::new(),
         };
         Ok(Self {
             service: provider,

@@ -73,9 +73,63 @@ impl fmt::Display for CpuList {
     }
 }
 
-// Assigns disjoint whole cores within each phase (reusing across non-overlapping phases) and
-// returns the peak core count.
-pub(super) fn lay_out(cores: &[&Vec<u32>], phases: &[Vec<Role>]) -> Option<(Shares, usize)> {
+#[derive(Default)]
+pub(super) struct Held {
+    runs: BTreeSet<String>,
+    cpus: BTreeSet<u32>,
+}
+
+impl Held {
+    pub(super) fn add(&mut self, run: &str, shares: &Shares) {
+        self.runs.insert(run.to_owned());
+        self.cpus.extend(shares.values().flat_map(|share| &share.0));
+    }
+}
+
+pub(super) struct Layout<'a> {
+    cores: Vec<&'a [u32]>,
+    phases: &'a [Vec<Role>],
+    shares: Shares,
+    needed: usize,
+}
+
+impl Layout<'_> {
+    pub(super) fn beside(mut self, run: &RunTag, held: Held) -> Result<Shares, String> {
+        if held.runs.contains(run.as_str()) {
+            return Err(format!(
+                "run {} already holds a CPU reservation",
+                run.as_str()
+            ));
+        }
+        if held.cpus.is_empty() {
+            return Ok(self.shares);
+        }
+        let count = self.cores.len();
+        self.cores
+            .retain(|core| core.iter().all(|cpu| !held.cpus.contains(cpu)));
+        let used = count - self.cores.len();
+        if let Some(layout) = lay_out(self.cores, self.phases) {
+            return Ok(layout.shares);
+        }
+        let runs: Vec<_> = held.runs.into_iter().collect();
+        let (s, them) = if runs.len() == 1 {
+            ("", "it ends")
+        } else {
+            ("s", "they end")
+        };
+        Err(format!(
+            "the run's roles need {} whole cores at once, to hold their CPUs ({}), and \
+             run{s} {} hold {used} of the {count} that this machine gives sandboxes: run it once \
+             {them}, or give its roles fewer CPUs",
+            self.needed,
+            needs(self.phases),
+            runs.join(", "),
+        ))
+    }
+}
+
+// Each phase starts again at the first core because phases cannot overlap.
+fn lay_out<'a>(cores: Vec<&'a [u32]>, phases: &'a [Vec<Role>]) -> Option<Layout<'a>> {
     let mut shares = Shares::new();
     let mut taken = 0;
     for phase in phases {
@@ -102,7 +156,12 @@ pub(super) fn lay_out(cores: &[&Vec<u32>], phases: &[Vec<Role>]) -> Option<(Shar
         }
         taken = taken.max(at);
     }
-    Some((shares, taken))
+    Some(Layout {
+        cores,
+        phases,
+        shares,
+        needed: taken,
+    })
 }
 
 fn instance_key(role: &Name, instance: u32) -> String {
@@ -113,25 +172,25 @@ fn of_role(resources: &Resources) -> u64 {
     resources.cpu_millis.get().div_ceil(MILLIS_PER_CPU)
 }
 
-pub(super) fn capacity(
-    cores: &[Vec<u32>],
-    phases: &[Vec<Role>],
-) -> Result<(Shares, usize), String> {
-    let all: Vec<&Vec<u32>> = cores.iter().collect();
-    let Some(layout) = lay_out(&all, phases) else {
+pub(super) fn capacity<'a>(
+    cores: &'a [Vec<u32>],
+    phases: &'a [Vec<Role>],
+) -> Result<Layout<'a>, String> {
+    let all = cores.iter().map(Vec::as_slice).collect();
+    let Some(layout) = lay_out(all, phases) else {
         let cpus_count: usize = cores.iter().map(Vec::len).sum();
         return Err(format!(
             "the roles that run at once need more whole cores than the {} that sandboxes get, \
              {cpus_count} CPUs in all, as each sandbox holds whole cores for its CPUs ({}): \
              change their needs, or run it where sandboxes are larger",
-            all.len(),
+            cores.len(),
             needs(phases)
         ));
     };
     Ok(layout)
 }
 
-pub(super) fn needs(phases: &[Vec<Role>]) -> String {
+fn needs(phases: &[Vec<Role>]) -> String {
     let needs: Vec<String> = (phases.iter().flatten())
         .map(|role| {
             let (cpus, instances) = (of_role(&role.resources), role.instances);
