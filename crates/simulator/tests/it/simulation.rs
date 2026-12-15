@@ -444,6 +444,13 @@ fn replay(seed: &str) -> serde_json::Value {
 }
 
 #[test]
+fn shared_jobs_retry_a_busy_target_before_admission() {
+    let batch = replay("63");
+    assert_eq!(batch["busy_retries"], 1);
+    assert_eq!(batch["shared_jobs"], 2);
+}
+
+#[test]
 fn output_histories_reach_replacement_refusal_and_both_race_orders() {
     let changes = &replay("27")["outputs"];
     for event in ["replaced", "refused_replacement", "refused_after_lock"] {

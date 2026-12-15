@@ -22,7 +22,7 @@ use runtime::{
 };
 use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{Name, Sha256Digest};
-use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt, TransferEnd};
+use schema::sandbox::op::TransferEnd;
 use schema::workflow::Workflow;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -100,6 +100,7 @@ struct Batch {
     outputs: output::Stats,
     asset_runs: u64,
     shared_jobs: u64,
+    busy_retries: u64,
     runner_leases: u64,
     timed_out_commands: u64,
     companion_sessions: u64,
@@ -535,7 +536,10 @@ impl Case {
                 .run(&task.placed, bodies, provider, self.schedule(), calls)
         } else {
             let script = if self.shared() {
-                SimulationScript::Jobs(vec![Name::from_static("post"), Name::from_static("recall")])
+                SimulationScript::Jobs {
+                    grants: vec![Name::from_static("post"), Name::from_static("recall")],
+                    wait: Duration::from_secs(60),
+                }
             } else if self.race() {
                 SimulationScript::Race
             } else {
@@ -579,7 +583,7 @@ impl Case {
             assert_eq!(reached(Observation::Accept(0)), delay != Duration::MAX);
         }
         if self.shared() {
-            batch.shared_jobs += record::shared(report, self.judge(), &self.answers[0].bytes());
+            record::shared(report, self.judge(), &self.answers[0].bytes(), batch);
         }
         if let Some(model) = self.model {
             model.check(&task.builds, report, provider_fault, &mut batch.models);
@@ -725,50 +729,6 @@ impl Case {
         let deleted = report.deleted.iter().copied().filter(|id| *id > judge);
         assert!(deleted.eq(self.runner_ids()));
         batch.routed_runner_runs += u64::from(self.model.is_some());
-    }
-
-    fn replies(&self, received: &[OpReply]) -> Replies {
-        let work = self.workload;
-        let expected = OpReply::Call(CallReply::Output(OutputReply {
-            returned: Receipt::Accepted,
-            remaining_seconds: work.grace.min(work.deadline - 1),
-        }));
-        let mut replies = Replies::default();
-        for reply in received {
-            if matches!(self.fault, Some(Fault::PauseModel(_)))
-                && let OpReply::Ops(ops) = reply
-            {
-                assert_eq!(ops.role.as_str(), ROLES[0]);
-                continue;
-            }
-            if self.shared()
-                && matches!(
-                    reply,
-                    OpReply::Ops(_) | OpReply::Status(_) | OpReply::Call(CallReply::Job(_))
-                )
-            {
-                continue;
-            }
-            if let OpReply::Refused {
-                busy: false,
-                message,
-            } = reply
-            {
-                assert_ne!(message, "");
-                replies.refused += 1;
-            } else if let OpReply::Call(CallReply::Output(OutputReply {
-                returned: Receipt::Stored,
-                remaining_seconds,
-            })) = reply
-            {
-                assert_eq!(*remaining_seconds, work.deadline - 1);
-                replies.stored += 1;
-            } else {
-                assert_eq!(*reply, expected);
-                replies.accepted += 1;
-            }
-        }
-        replies
     }
 
     fn submitted(&self, i: usize, failed: Option<usize>, end: &WorkEnd, batch: &mut Batch) -> bool {

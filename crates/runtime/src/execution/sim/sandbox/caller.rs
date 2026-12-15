@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::time::Duration;
 
+use sandboxd::control::wait::{Failure, Wait};
 use sandboxd::control::{self, Control};
 use sandboxd::driver::Endpoint;
 use schema::frame;
-use schema::sandbox::op::{CallReply, JobState, OpCall, OpReply, Receipt};
+use schema::sandbox::op::{CallReply, OpCall, OpReply, Receipt};
 use schema::sandbox::{ExitStatus, FromSandbox};
 
 use super::{Guest, Observation, OutputCall, Plan, Script, SimulationFault, Socket, model};
@@ -19,13 +21,34 @@ pub(super) enum Caller {
 }
 
 pub(super) enum Kind {
-    Job,
-    Wait(u64),
+    Job(Job),
     Output(usize),
     Inspector,
 }
 
+pub(super) struct Job {
+    index: usize,
+    wait: Wait,
+    by: Duration,
+    lag: Duration,
+}
+
 impl Caller {
+    fn job(&self) -> Option<&Job> {
+        match self {
+            Self::Control(Kind::Job(job), _) => Some(job),
+            _ => None,
+        }
+    }
+
+    // Schedule alternate waiters behind the job notification. The caller
+    // itself always issues the wait as soon as it reads the job number.
+    pub(super) fn held(&self, jobs: &std::collections::BTreeSet<u64>) -> bool {
+        self.job().is_some_and(|call| {
+            !call.index.is_multiple_of(2) && call.wait.job().is_some_and(|job| jobs.contains(&job))
+        })
+    }
+
     pub(super) fn endpoint(&self) -> Endpoint {
         match self {
             Self::Control(..) => Endpoint::Control,
@@ -37,7 +60,6 @@ impl Caller {
 
 pub(super) enum Local {
     Begin(i32),
-    Completion(u64),
     Closed(Caller),
     Finished(Caller),
     FirstPaused,
@@ -48,22 +70,8 @@ pub(super) struct Agent {
     phase: Phase,
 }
 
-impl Agent {
-    pub(super) fn waiting(&self, job: u64) -> bool {
-        matches!(self.phase, Phase::Waiting(_, expected) if job == expected)
-    }
-}
-
-struct Job {
-    index: usize,
-    inspected: bool,
-}
-
 enum Phase {
-    Calling(Job),
-    Waiting(Job, u64),
-    Checking(Job, u64),
-    Inspecting(usize),
+    Jobs { remaining: usize },
     Output,
     Racing,
     Asking,
@@ -79,33 +87,43 @@ pub(super) fn output(call: &OutputCall) -> OpCall {
 
 impl Guest {
     fn control(&mut self, control: &Control, kind: Kind) -> io::Result<()> {
-        let file: &[u8] = match kind {
-            Kind::Output(0) | Kind::Job if !self.payload.is_empty() => b"/workspace/output",
-            Kind::Output(1..) if !self.next_payload.is_empty() => b"/workspace/second",
+        let file: &[u8] = match (&kind, control) {
+            (Kind::Output(0) | Kind::Job(_), Control::Op(_)) if !self.payload.is_empty() => {
+                b"/workspace/output"
+            }
+            (Kind::Output(1..), _) if !self.next_payload.is_empty() => b"/workspace/second",
             _ => &[],
         };
         let bytes = frame::encode(control, file)?;
-        self.connecting
-            .push_back(Socket::new(bytes, Caller::Control(kind, Vec::new())));
+        let mut socket = Socket::new(bytes, Caller::Control(kind, Vec::new()));
+        if let Some(job) = socket.caller.job()
+            && let Wait::Retry(delay) = job.wait
+        {
+            socket.ready_at = self.memory.clock.now() + delay;
+        }
+        self.connecting.push_back(socket);
         Ok(())
     }
 
     pub(super) fn sent(&mut self, id: u64) -> io::Result<()> {
-        match &self.sockets[&id].caller {
-            // Ask for grants while a different caller owns the turn.
-            Caller::Control(Kind::Job, _) => {
-                self.control(&Control::Op(OpCall::Ops), Kind::Inspector)?;
+        let socket = self.sockets.get_mut(&id).ok_or(io::ErrorKind::NotFound)?;
+        match &socket.caller {
+            Caller::Control(Kind::Job(call), _) => {
+                let wait = call.wait;
+                socket.ready_at = self.memory.clock.now().saturating_add(call.lag);
+                if let Wait::Job(job) = wait {
+                    let pending = self.gateway.jobs.contains(&job);
+                    self.memory.observe(Observation::JobWait { job, pending });
+                } else if wait == Wait::Call {
+                    // Ask for grants while a different caller owns the turn.
+                    self.control(&Control::Op(OpCall::Ops), Kind::Inspector)?;
+                }
             }
             Caller::Control(Kind::Output(index), _) => {
                 self.memory.observe(Observation::OutputSent {
                     slot: self.id,
                     index: *index,
                 });
-            }
-            Caller::Control(Kind::Wait(job), _) => {
-                let pending = self.gateway.jobs.contains(job);
-                self.memory
-                    .observe(Observation::JobWait { job: *job, pending });
             }
             _ => {}
         }
@@ -131,7 +149,7 @@ impl Guest {
                             self.memory.fault.get()
                             && self.memory.inject(fault)
                         {
-                            socket.writable = self.memory.clock.now().saturating_add(delay);
+                            socket.ready_at = self.memory.clock.now().saturating_add(delay);
                             if request == 0 {
                                 self.ready.push_back(Local::FirstPaused);
                             }
@@ -157,6 +175,50 @@ impl Guest {
         Ok(())
     }
 
+    pub(super) fn next_wait(&self) -> Option<Duration> {
+        self.connecting
+            .iter()
+            .chain(self.sockets.values())
+            .filter_map(|socket| socket.caller.job().map(|job| job.by))
+            .min()
+    }
+
+    pub(super) fn expire_wait(&mut self) {
+        let now = self.memory.clock.now();
+        let expired = |socket: &Socket| {
+            socket
+                .caller
+                .job()
+                .filter(|job| job.by <= now)
+                .map(|job| job.wait)
+        };
+        let (wait, why) = if let Some(wait) = self.sockets.values().find_map(expired) {
+            (wait, Failure::ReplyTimeout)
+        } else if let Some(wait) = self.connecting.iter().find_map(expired) {
+            let why = if matches!(wait, Wait::Retry(_)) {
+                Failure::BusyTimeout
+            } else {
+                Failure::ConnectTimeout
+            };
+            (wait, why)
+        } else {
+            return;
+        };
+        self.fail_wait(wait, why);
+    }
+
+    fn fail_wait(&mut self, wait: Wait, why: Failure) {
+        let (code, message) = wait.failed(why);
+        self.memory.observe(Observation::WaitFailed {
+            job: wait.job(),
+            message,
+        });
+        let Some(agent) = &self.agent else {
+            unreachable!("a waiting client has a live agent")
+        };
+        self.exit(agent.pid, ExitStatus::Code(i32::from(code)));
+    }
+
     pub(super) fn caller(
         &mut self,
         event: Local,
@@ -167,34 +229,42 @@ impl Guest {
         match event {
             Local::Begin(pid) => {
                 self.payload = std::mem::take(&mut script.outputs[0].payload).into();
-                self.next(pid, 0, script)
-            }
-            Local::Completion(job) => {
-                let Some(Agent {
-                    pid,
-                    phase: Phase::Waiting(call, expected),
-                }) = self.agent.take()
-                else {
-                    return Err(io::ErrorKind::InvalidData.into());
-                };
-                assert_eq!(expected, job);
-                self.agent = Some(Agent {
-                    pid,
-                    phase: Phase::Checking(call, job),
-                });
-                self.control(&Control::Wait { job }, Kind::Wait(job))
+                if let Plan::Jobs { grants, .. } = &script.plan
+                    && !grants.is_empty()
+                {
+                    // A second caller asks for grants alongside each job.
+                    self.agent = Some(Agent {
+                        pid,
+                        phase: Phase::Jobs {
+                            remaining: grants.len() * 2,
+                        },
+                    });
+                    self.start_job(script, 0)
+                } else {
+                    self.outputs(pid, script)
+                }
             }
             Local::Closed(Caller::Control(kind, wire)) => {
-                let reply = decode(&wire)?;
+                let reply = match decode(&wire) {
+                    Ok(answer) => answer,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::UnexpectedEof
+                            && let Kind::Job(job) = kind =>
+                    {
+                        self.fail_wait(job.wait, Failure::NoReply(error.to_string()));
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
                 self.gateway.acknowledge();
                 match kind {
                     Kind::Inspector => {
                         assert!(matches!(reply, OpReply::Ops(_)));
                         self.memory.observe(Observation::InspectorRead(self.id));
-                        self.inspected(script)?;
+                        self.join(script)?;
                     }
                     Kind::Output(index) => self.output_reply(index, &reply, script)?,
-                    Kind::Job | Kind::Wait(_) => self.job_reply(&reply, script)?,
+                    Kind::Job(job) => self.job_reply(job, &reply, script)?,
                 }
                 replies.push(reply);
                 Ok(())
@@ -218,20 +288,16 @@ impl Guest {
         }
     }
 
-    // A partial reply can let another caller read first. Join the
-    // inspector and job before submitting or launching the next pair.
-    fn inspected(&mut self, script: &mut Script) -> io::Result<()> {
+    fn join(&mut self, script: &mut Script) -> io::Result<()> {
         let agent = self.agent.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+        let pid = agent.pid;
         match &mut agent.phase {
-            Phase::Calling(call) | Phase::Waiting(call, _) | Phase::Checking(call, _) => {
-                assert!(!call.inspected);
-                call.inspected = true;
+            Phase::Jobs { remaining } => {
+                *remaining -= 1;
+                if *remaining == 0 {
+                    self.outputs(pid, script)?;
+                }
                 Ok(())
-            }
-            Phase::Inspecting(index) => {
-                let pid = agent.pid;
-                let next = *index + 1;
-                self.next(pid, next, script)
             }
             Phase::Concurrent { .. } => self.received(script),
             _ => Err(io::ErrorKind::InvalidData.into()),
@@ -311,23 +377,7 @@ impl Guest {
         self.control(&Control::Op(output(call)), Kind::Output(index))
     }
 
-    fn next(&mut self, pid: i32, index: usize, script: &mut Script) -> io::Result<()> {
-        if let Plan::Jobs(grants) = &script.plan
-            && let Some(grant) = grants.get(index)
-        {
-            self.agent = Some(Agent {
-                pid,
-                phase: Phase::Calling(Job {
-                    index,
-                    inspected: false,
-                }),
-            });
-            let call = OpCall::Call {
-                grant: grant.clone(),
-                arguments: BTreeMap::new(),
-            };
-            return self.control(&Control::Op(call), Kind::Job);
-        }
+    fn outputs(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
         self.control(&Control::Op(output(&script.outputs[0])), Kind::Output(0))?;
         if matches!(script.plan, Plan::Race) {
             return self.advance(pid, script, 1, 0);
@@ -378,42 +428,65 @@ impl Guest {
         Ok(())
     }
 
-    fn job_reply(&mut self, reply: &OpReply, script: &mut Script) -> io::Result<()> {
-        let Agent { pid, phase } = self.agent.take().ok_or(io::ErrorKind::InvalidData)?;
-        match (phase, reply) {
-            (Phase::Calling(call), OpReply::Call(CallReply::Job(response))) => {
-                // Ask immediately on even calls. On odd calls wait for
-                // completion unless it already beat the admission reply.
-                let job = response.job;
-                self.memory.observe(Observation::JobRead(job));
-                let phase = if call.index.is_multiple_of(2) || !self.gateway.jobs.contains(&job) {
-                    self.control(&Control::Wait { job }, Kind::Wait(job))?;
-                    Phase::Checking(call, job)
-                } else {
-                    Phase::Waiting(call, job)
-                };
-                self.agent = Some(Agent { pid, phase });
-            }
-            (Phase::Checking(call, job), OpReply::Status(status)) if status.job == job => {
-                match status.state {
-                    JobState::Queued | JobState::Running => {
-                        return Err(io::ErrorKind::InvalidData.into());
-                    }
-                    JobState::Completed { .. } if call.inspected => {
-                        self.next(pid, call.index + 1, script)?;
-                    }
-                    JobState::Completed { .. } => {
-                        self.agent = Some(Agent {
-                            pid,
-                            phase: Phase::Inspecting(call.index),
-                        });
-                    }
-                    JobState::Errored { .. } => self.exit(pid, ExitStatus::Code(2)),
-                }
-            }
-            (_, OpReply::Refused { .. }) => self.exit(pid, ExitStatus::Code(1)),
-            _ => return Err(io::ErrorKind::InvalidData.into()),
+    fn start_job(&mut self, script: &Script, index: usize) -> io::Result<()> {
+        let Plan::Jobs { grants, wait } = &script.plan else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if index == grants.len() {
+            return Ok(());
         }
+        let by = self.memory.clock.now().saturating_add(*wait);
+        let lag = match self.memory.fault.get() {
+            Some(fault @ SimulationFault::PauseJobReply(delay)) if self.memory.inject(fault) => {
+                delay
+            }
+            _ => Duration::ZERO,
+        };
+        self.job_request(
+            grants,
+            Job {
+                index,
+                wait: Wait::Call,
+                by,
+                lag,
+            },
+        )
+    }
+
+    fn job_request(&mut self, grants: &[schema::ir::Name], job: Job) -> io::Result<()> {
+        let request = match job.wait {
+            Wait::Call | Wait::Retry(_) => Control::Op(OpCall::Call {
+                grant: grants[job.index].clone(),
+                arguments: BTreeMap::new(),
+            }),
+            Wait::Job(job) => Control::Wait { job },
+        };
+        self.control(&request, Kind::Job(job))
+    }
+
+    fn job_reply(&mut self, mut job: Job, reply: &OpReply, script: &mut Script) -> io::Result<()> {
+        if let Some(next) = job.wait.advance(reply).map_err(io::Error::other)? {
+            let Plan::Jobs { grants, .. } = &script.plan else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            let index = job.index;
+            job.wait = next;
+            self.job_request(grants, job)?;
+            if let Wait::Job(job) = next {
+                self.memory.observe(Observation::JobRead(job));
+                self.start_job(script, index + 1)?;
+            }
+            return Ok(());
+        }
+        let code = control::exit_code(reply);
+        if code == 0 {
+            if !matches!(job.wait, Wait::Job(_)) {
+                return Err(io::Error::other("the script expected a job grant"));
+            }
+            return self.join(script);
+        }
+        let pid = self.agent.as_ref().ok_or(io::ErrorKind::InvalidData)?.pid;
+        self.exit(pid, ExitStatus::Code(i32::from(code)));
         Ok(())
     }
 }

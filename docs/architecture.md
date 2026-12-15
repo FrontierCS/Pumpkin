@@ -64,6 +64,8 @@ The driver keeps a `gateway::channel::Channel` per connection. It feeds the chan
 
 Inside the sandbox, `sandboxd::driver::Session` schedules the gateway, local HTTP and control sockets, and child exits. Linux supplies readiness through `stdx`. The simulator supplies it from scripted sockets and the driver's virtual clock. Both run the same turns and keep partially written frames until the socket accepts the last byte.
 
+The CLI and scripted agents use `sandboxd::control::wait` for `sandboxctl call --wait`. Only an explicit busy refusal permits another call. Once a job is admitted, the caller waits by job ID using the original deadline.
+
 The daemon tries io_uring at startup and falls back to epoll if setup fails. Containerd and EC2 pass `--epoll` to skip ring setup because their seccomp profile excludes it. This choice is independent of the driver's.
 
 ### `crates/route`

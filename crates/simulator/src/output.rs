@@ -7,11 +7,11 @@ use decision::WorkEnd;
 use runtime::{Observation, OutputCall, Simulation};
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
-use schema::sandbox::op::Receipt;
+use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::{Answer, Batch, Case, Fault, Replies};
+use super::{Answer, Batch, Case, Fault, ROLES, Replies};
 
 #[derive(Default, Serialize)]
 pub(super) struct Stats {
@@ -76,6 +76,53 @@ impl Call {
 }
 
 impl Case {
+    pub(super) fn replies(&self, received: &[OpReply]) -> Replies {
+        let work = self.workload;
+        let expected = OpReply::Call(CallReply::Output(OutputReply {
+            returned: Receipt::Accepted,
+            remaining_seconds: work.grace.min(work.deadline - 1),
+        }));
+        let mut replies = Replies::default();
+        for reply in received {
+            if matches!(self.fault, Some(Fault::PauseModel(_)))
+                && let OpReply::Ops(ops) = reply
+            {
+                assert_eq!(ops.role.as_str(), ROLES[0]);
+                continue;
+            }
+            if self.shared()
+                && matches!(
+                    reply,
+                    OpReply::Ops(_)
+                        | OpReply::Status(_)
+                        | OpReply::Call(CallReply::Job(_))
+                        | OpReply::Refused { busy: true, .. }
+                )
+            {
+                continue;
+            }
+            if let OpReply::Refused {
+                busy: false,
+                message,
+            } = reply
+            {
+                assert_ne!(message, "");
+                replies.refused += 1;
+            } else if let OpReply::Call(CallReply::Output(OutputReply {
+                returned: Receipt::Stored,
+                remaining_seconds,
+            })) = reply
+            {
+                assert_eq!(*remaining_seconds, work.deadline - 1);
+                replies.stored += 1;
+            } else {
+                assert_eq!(*reply, expected);
+                replies.accepted += 1;
+            }
+        }
+        replies
+    }
+
     fn cut_output(&self) -> bool {
         matches!(self.fault, Some(Fault::StallOutput | Fault::TruncateOutput))
     }

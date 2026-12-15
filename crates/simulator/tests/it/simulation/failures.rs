@@ -698,7 +698,10 @@ fn paused_starts(
 
 #[test]
 fn a_shared_command_cannot_start_after_its_job_times_out() {
-    let post = || SimulationScript::Jobs(vec![Name::from_static("post")]);
+    let post = || SimulationScript::Jobs {
+        grants: vec![Name::from_static("post")],
+        wait: Duration::from_secs(60),
+    };
     for report in paused_starts(1, 11, 300, &["shared=true"], post) {
         assert!(report.outcome.unwrap().result.is_ok());
         assert!(report.events.iter().any(|(_, event, _)| matches!(
@@ -733,7 +736,7 @@ fn a_runner_command_cannot_start_after_its_lease_expires() {
     }
 }
 
-fn run_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {
+fn job(seed: u64, payload: Vec<u8>, fault: Option<Fault>, wait: Duration) -> Simulation {
     fixture(Setup::Jobs, 1, |placed, bodies| {
         let provider = provider();
         let report = runtime::simulate(
@@ -742,21 +745,100 @@ fn run_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {
             &provider,
             super::schedule(seed, fault),
             vec![super::submit("submit", payload)],
-            runtime::SimulationScript::Jobs(vec![Name::from_static("train")]),
+            SimulationScript::Jobs {
+                grants: vec![Name::from_static("train")],
+                wait,
+            },
         )
         .unwrap();
         assert_clean(&provider.daemon.inventory());
         assert!(report.live.is_empty());
-        assert!(report.replies.iter().any(|reply| matches!(
-            reply,
-            OpReply::Status(sandbox::op::StatusReply {
-                job: 0,
-                state: sandbox::op::JobState::Completed { .. },
-                ..
-            })
-        )));
         report
     })
+}
+
+fn completed_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulation {
+    let report = job(seed, payload, fault, Duration::from_secs(60));
+    assert!(report.replies.iter().any(|reply| matches!(
+        reply,
+        OpReply::Status(sandbox::op::StatusReply {
+            job: 0,
+            state: sandbox::op::JobState::Completed { .. },
+            ..
+        })
+    )));
+    report
+}
+
+#[test]
+fn a_missing_reply_never_reissues_a_job() {
+    use Event::{AgentExited, CallStarted, OpArrived};
+    use decision::Request::Call;
+    // With 600 ms per reply, only the original deadline cuts the second exchange.
+    // With a minute to wait, the daemon closes a stalled connection first.
+    for (millis, seconds, admitted, code) in [
+        (2000, 1, false, 124),
+        (600, 1, true, 124),
+        (45_000, 60, false, 1),
+    ] {
+        let fault = Fault::PauseJobReply(Duration::from_millis(millis));
+        let limit = Duration::from_secs(seconds);
+        let report = job(5, vec![], Some(fault), limit);
+        let trace = &report.trace;
+        let started = trace
+            .iter()
+            .find(|(_, e)| *e == Observation::Injected(fault))
+            .unwrap()
+            .0;
+        let (failed, known, message) = trace
+            .iter()
+            .find_map(|(at, e)| match e {
+                Observation::WaitFailed { job, message } => Some((*at, *job, message)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(known, admitted.then_some(0));
+        assert!(message.contains(if admitted {
+            "sandboxctl status 0"
+        } else {
+            "may have started"
+        }));
+        let deadline = started + limit;
+        if code == 124 {
+            let (turn, _) = trace
+                .iter()
+                .find(|(at, e)| *at >= deadline && *e == Observation::SandboxTurn(0))
+                .unwrap();
+            assert_eq!(failed, *turn);
+        } else {
+            assert!(failed < deadline);
+        }
+        let mut events = report.events.iter().map(|(_, event, _)| event);
+        let requests = events.clone().filter(|e| {
+            matches!(
+                e,
+                OpArrived {
+                    request: Call { .. },
+                    ..
+                }
+            )
+        });
+        assert_eq!(requests.count(), 1);
+        assert!(events.any(|e| matches!(
+            e,
+            CallStarted {
+                job: decision::JobId(0)
+            }
+        )));
+        assert!(events.any(
+            |e| matches!(e, AgentExited {status: sandbox::ExitStatus::Code(n), ..} if *n == code)
+        ));
+        let received = report
+            .replies
+            .iter()
+            .filter(|reply| matches!(reply, OpReply::Call(CallReply::Job(_))));
+        assert_eq!(received.count(), usize::from(admitted));
+    }
 }
 
 #[test]
@@ -788,7 +870,7 @@ fn job_completion_can_beat_a_partial_admission_reply() {
             ],
         ),
     ] {
-        let report = run_job(seed, vec![], None);
+        let report = completed_job(seed, vec![], None);
         let events = report.trace.iter().map(|(_, event)| event).filter(|event| {
             matches!(
                 event,
@@ -811,7 +893,7 @@ fn a_partial_output_after_a_job_drops_only_the_last_output_byte() {
     use schema::frame::{self, MAX_BODY_BYTES};
     for fault in [Fault::StallOutput, Fault::TruncateOutput] {
         let payload = vec![b'x'; MAX_BODY_BYTES + 17];
-        let report = run_job(7, payload.clone(), Some(fault));
+        let report = completed_job(7, payload.clone(), Some(fault));
         assert!(
             report
                 .trace

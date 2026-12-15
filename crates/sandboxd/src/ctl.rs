@@ -17,7 +17,7 @@ use sandboxd::control::{self, Control};
 use schema::frame;
 use schema::ir::Name;
 use schema::sandbox::CONTROL_SOCKET;
-use schema::sandbox::op::{JobState, OpCall, OpReply, StatusReply};
+use schema::sandbox::op::{OpCall, OpReply};
 use stdx::{Context, Deadline};
 
 use crate::print_line;
@@ -200,24 +200,12 @@ pub(crate) fn main(args: Vec<OsString>) -> ExitCode {
                 )
             };
             print_line(io::stdout(), json);
-            ExitCode::from(exit_code(&reply))
+            ExitCode::from(control::exit_code(&reply))
         }
         Err((code, message)) => {
             print_line(io::stderr(), format_args!("sandboxctl: {message}"));
             ExitCode::from(code)
         }
-    }
-}
-
-/// The exit code that `reply` gives, as `sandboxctl --help` lists them ([`flags`]).
-fn exit_code(reply: &OpReply) -> u8 {
-    match reply {
-        OpReply::Ops(_) | OpReply::Call(_) | OpReply::Lease(_) | OpReply::LeaseStatus(_) => 0,
-        OpReply::Status(StatusReply { state, .. }) => match state {
-            JobState::Queued | JobState::Running | JobState::Completed { .. } => 0,
-            JobState::Errored { .. } => 2,
-        },
-        OpReply::Refused { .. } => 1,
     }
 }
 

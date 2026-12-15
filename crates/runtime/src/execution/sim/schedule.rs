@@ -1,4 +1,47 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
+
+use gateway::ModelRequest;
+use schema::ir::Name;
+
+#[derive(Clone, Debug)]
+pub struct OutputCall {
+    pub grant: Name,
+    pub arguments: BTreeMap<Name, String>,
+    pub payload: Vec<u8>,
+}
+
+impl OutputCall {
+    pub fn submit(grant: Name, payload: Vec<u8>, finalize: bool) -> Self {
+        Self {
+            grant,
+            arguments: BTreeMap::from([(Name::from_static("finalize"), finalize.to_string())]),
+            payload,
+        }
+    }
+}
+
+/// What the first agent does in addition to its output calls.
+pub enum SimulationScript<'a> {
+    Direct,
+    /// Start two output calls together and wait for both replies.
+    Race,
+    /// Start each job after the previous admission. Wait for all results before the outputs.
+    Jobs {
+        grants: Vec<Name>,
+        wait: Duration,
+    },
+    /// After the first save, request a model response and continue on success.
+    Model {
+        routes: crate::ModelRoutes<'a>,
+        request: ModelRequest,
+        /// Expected path and query and hash of the body after routing.
+        upstream_path: String,
+        upstream_body_sha256: [u8; 32],
+        /// HTTP fragments per attempt, timed from receipt of the complete request.
+        responses: Vec<Vec<(Duration, Vec<u8>)>>,
+    },
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Schedule {
@@ -41,6 +84,8 @@ pub enum SimulationFault {
     /// responses, start the second request and an inspector if the first
     /// request pauses before it needs a retry.
     PauseModel(Duration),
+    /// Delay each local reply to the first sandboxctl call, including its wait.
+    PauseJobReply(Duration),
     /// Exit as soon as the agent has received the first model data.
     ExitDuringModel,
     /// Send data for an already completed request while the response is streaming.

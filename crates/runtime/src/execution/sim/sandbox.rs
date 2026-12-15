@@ -56,7 +56,7 @@ struct Socket {
     input: VecDeque<u8>,
     caller: Caller,
     interest: Option<Interest>,
-    writable: Duration,
+    ready_at: Duration,
 }
 
 impl Socket {
@@ -65,7 +65,7 @@ impl Socket {
             input: input.into(),
             caller,
             interest: Some(Interest::Read),
-            writable: Duration::ZERO,
+            ready_at: Duration::ZERO,
         }
     }
 
@@ -76,7 +76,7 @@ impl Socket {
         {
             return Some(Duration::ZERO);
         }
-        (interest != Interest::Read).then_some(self.writable)
+        (interest != Interest::Read).then_some(self.ready_at)
     }
 }
 
@@ -176,6 +176,14 @@ impl Sandbox {
             .sockets
             .values()
             .filter_map(Socket::ready)
+            .chain(
+                guest
+                    .connecting
+                    .iter()
+                    .map(|s| s.ready_at)
+                    .filter(|&at| at > guest.now()),
+            )
+            .chain(guest.next_wait())
             .chain(session.deadline())
             .min()
     }
@@ -191,6 +199,7 @@ impl Sandbox {
         };
         let guest = &mut self.guest;
         let [start, batch, size, ..] = schedule.to_be_bytes();
+        guest.expire_wait();
         if let Some(event) = guest.ready.pop_front() {
             let script = script.ok_or(io::ErrorKind::InvalidData)?;
             guest.caller(event, script, replies)?;
@@ -298,7 +307,7 @@ impl Io for Guest {
         let Some(index) = self
             .connecting
             .iter()
-            .position(|s| s.caller.endpoint() == endpoint)
+            .position(|s| self.available(s, endpoint))
         else {
             return Ok(false);
         };
@@ -342,7 +351,7 @@ impl Io for Guest {
         };
         let now = self.now();
         let socket = self.sockets.get_mut(&id).ok_or(io::ErrorKind::NotFound)?;
-        if socket.writable > now || self.fragment == 0 {
+        if socket.ready_at > now || self.fragment == 0 {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let limit = if buf.len() >= 1024 {
@@ -479,15 +488,18 @@ impl Host for Guest {
 }
 
 impl Guest {
+    fn available(&self, socket: &Socket, endpoint: Endpoint) -> bool {
+        socket.caller.endpoint() == endpoint
+            && socket.ready_at <= self.now()
+            && !socket.caller.held(&self.gateway.jobs)
+    }
+
     fn listeners(&self) -> impl Iterator<Item = Endpoint> {
         [Endpoint::Model, Endpoint::Control]
             .into_iter()
             .filter(|endpoint| {
                 !self.parked.contains(endpoint)
-                    && self
-                        .connecting
-                        .iter()
-                        .any(|s| s.caller.endpoint() == *endpoint)
+                    && self.connecting.iter().any(|s| self.available(s, *endpoint))
             })
     }
 

@@ -219,9 +219,6 @@ impl Guest {
                 ToSandbox::JobEnded { job } => {
                     assert!(gateway.jobs.remove(&job));
                     self.memory.observe(Observation::JobEnded(job));
-                    if self.agent.as_ref().is_some_and(|agent| agent.waiting(job)) {
-                        self.ready.push_back(caller::Local::Completion(job));
-                    }
                 }
                 ToSandbox::ModelResponse {
                     request, status, ..

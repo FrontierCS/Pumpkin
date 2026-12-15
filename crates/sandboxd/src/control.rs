@@ -4,14 +4,29 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use schema::frame;
-use schema::sandbox::op::{CallReply, OpCall, OpReply, OutputReply, Receipt, WireReply};
+use schema::sandbox::op::{
+    CallReply, JobState, OpCall, OpReply, OutputReply, Receipt, StatusReply, WireReply,
+};
 use serde::{Deserialize, Serialize};
+
+pub mod wait;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
     Op(OpCall),
     Wait { job: u64 },
+}
+
+pub fn exit_code(reply: &OpReply) -> u8 {
+    match reply {
+        OpReply::Ops(_) | OpReply::Call(_) | OpReply::Lease(_) | OpReply::LeaseStatus(_) => 0,
+        OpReply::Status(StatusReply { state, .. }) => match state {
+            JobState::Queued | JobState::Running | JobState::Completed { .. } => 0,
+            JobState::Errored { .. } => 2,
+        },
+        OpReply::Refused { .. } => 1,
+    }
 }
 
 pub fn read_reply(reader: &mut impl io::Read) -> io::Result<Option<Result<OpReply, String>>> {

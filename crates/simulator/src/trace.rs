@@ -28,6 +28,7 @@ impl Batch {
         self.digest.update(at.as_nanos().to_le_bytes());
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
+            Observation::WaitFailed { job, message } => self.record("wait-failed", (job, message)),
             Observation::JobRead(job) => self.frame("job-read", *job, &[]),
             Observation::JobEnded(job) => self.frame("job-ended", *job, &[]),
             Observation::JobWait { job, pending } => self.record("job-wait", (job, pending)),

@@ -197,8 +197,13 @@ fn unread(
     pending
 }
 
-pub(super) fn shared(report: &Simulation, judge: super::Judge, bytes: &[u8]) -> u64 {
-    let completed = check_job_replies(report, bytes);
+pub(super) fn shared(
+    report: &Simulation,
+    judge: super::Judge,
+    bytes: &[u8],
+    batch: &mut super::Batch,
+) {
+    let completed = check_job_replies(report, bytes, batch);
     let board = judge.slot - 1;
     let files = &report.sandboxes[&board];
     assert_eq!(files[Path::new("/workspace/message")], bytes);
@@ -238,10 +243,10 @@ pub(super) fn shared(report: &Simulation, judge: super::Judge, bytes: &[u8]) -> 
     assert!(trace.any(|event| *event == Observation::Deleted(board)));
     assert!(trace.any(|event| *event == Observation::FinishWork));
     assert!(trace.any(|event| matches!(event, Observation::Create {id, ..} if *id == judge.slot)));
-    completed
+    batch.shared_jobs += completed;
 }
 
-fn check_job_replies(report: &Simulation, bytes: &[u8]) -> u64 {
+fn check_job_replies(report: &Simulation, bytes: &[u8], batch: &mut super::Batch) -> u64 {
     let mut read = BTreeSet::new();
     let mut ended = BTreeSet::new();
     let mut waits = Vec::new();
@@ -264,45 +269,69 @@ fn check_job_replies(report: &Simulation, bytes: &[u8]) -> u64 {
     assert_eq!(ended, BTreeSet::from([0, 1]));
     assert_eq!(read, ended);
     let text = std::str::from_utf8(bytes).unwrap();
-    let mut replies = report.replies.iter().filter(|reply| {
-        matches!(
-            reply,
-            OpReply::Ops(_) | OpReply::Call(CallReply::Job(_)) | OpReply::Status(_)
-        )
-    });
-    let mut completed = 0;
-    for expected in [json!({"author":"solver","echo":text}), json!({"read":text})] {
-        let [Some(one), Some(two), Some(three)] = [replies.next(), replies.next(), replies.next()]
-        else {
-            unreachable!("both callers must receive their replies");
-        };
-        let ([OpReply::Ops(ops), admit, terminal]
-        | [admit, OpReply::Ops(ops), terminal]
-        | [admit, terminal, OpReply::Ops(ops)]) = [one, two, three]
-        else {
-            unreachable!("the inspector must receive its grants");
-        };
-        assert_eq!(ops.role.as_str(), "solver");
-        let OpReply::Call(CallReply::Job(job)) = admit else {
-            unreachable!("the board must admit each job");
-        };
-        assert_eq!(job.job, completed);
-        assert_eq!(job.remaining.calls, Some(0));
-        let OpReply::Status(status) = terminal else {
-            unreachable!("expected status for job {}", job.job);
-        };
-        assert_eq!(status.job, job.job);
-        let JobState::Completed { returned, .. } = &status.state else {
-            unreachable!(
-                "the first status after notification must be terminal: {:?}",
-                status.state
-            );
-        };
-        assert_eq!(json!(returned), expected);
-        completed += 1;
+    let expected = [json!({"author":"solver","echo":text}), json!({"read":text})];
+    let mut admitted = 0;
+    let mut busy = 0;
+    let mut inspectors = 0;
+    let mut completed = BTreeSet::new();
+    for reply in &report.replies {
+        match reply {
+            OpReply::Ops(ops) => {
+                assert_eq!(ops.role.as_str(), "solver");
+                inspectors += 1;
+            }
+            OpReply::Call(CallReply::Job(job)) => {
+                assert_eq!(job.job, admitted);
+                assert_eq!(job.remaining.calls, Some(0));
+                admitted += 1;
+            }
+            OpReply::Status(status) => {
+                assert!(status.job < admitted && completed.insert(status.job));
+                let JobState::Completed { returned, .. } = &status.state else {
+                    unreachable!("expected a completed job, got {:?}", status.state);
+                };
+                assert_eq!(
+                    json!(returned),
+                    expected[usize::try_from(status.job).unwrap()]
+                );
+            }
+            OpReply::Refused { busy: true, .. } => {
+                assert_eq!(admitted, 1);
+                busy += 1;
+            }
+            _ => {}
+        }
     }
-    assert_eq!(replies.next(), None);
-    completed
+    check_retries(report, busy);
+    batch.busy_retries += busy as u64;
+    assert_eq!(inspectors, 2);
+    assert_eq!(admitted, 2);
+    assert_eq!(completed, ended);
+    admitted
+}
+
+fn check_retries(report: &Simulation, busy: usize) {
+    let mut calls = report
+        .events
+        .iter()
+        .filter_map(|(at, event, _)| match event {
+            Event::OpArrived {
+                request: decision::Request::Call { function, .. },
+                ..
+            } if function.as_str() == "recall" => Some(*at),
+            _ => None,
+        });
+    let mut sent = calls.next().unwrap();
+    for attempt in 0..busy {
+        let next = calls.next().unwrap();
+        let millis = [100, 200, 400, 800, 1600]
+            .get(attempt)
+            .copied()
+            .unwrap_or(2000);
+        assert!(next >= sent + std::time::Duration::from_millis(millis));
+        sent = next;
+    }
+    assert!(calls.next().is_none());
 }
 
 pub(super) fn inventory(report: &Simulation) -> ownership::Snapshot {

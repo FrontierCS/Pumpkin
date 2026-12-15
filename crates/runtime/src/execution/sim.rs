@@ -35,43 +35,7 @@ mod schedule;
 mod service;
 mod upstream;
 
-pub use schedule::{ReapCrash, Schedule, SimulationFault};
-
-#[derive(Clone, Debug)]
-pub struct OutputCall {
-    pub grant: Name,
-    pub arguments: BTreeMap<Name, String>,
-    pub payload: Vec<u8>,
-}
-
-impl OutputCall {
-    pub fn submit(grant: Name, payload: Vec<u8>, finalize: bool) -> Self {
-        Self {
-            grant,
-            arguments: BTreeMap::from([(Name::from_static("finalize"), finalize.to_string())]),
-            payload,
-        }
-    }
-}
-
-/// What the first agent does in addition to its output calls.
-pub enum SimulationScript<'a> {
-    Direct,
-    /// Start two output calls together and wait for both replies.
-    Race,
-    /// Call each named job with the first payload and await its result before the output calls.
-    Jobs(Vec<Name>),
-    /// After the first save, request a model response and continue on success.
-    Model {
-        routes: crate::ModelRoutes<'a>,
-        request: ModelRequest,
-        /// Expected path and query and hash of the body after routing.
-        upstream_path: String,
-        upstream_body_sha256: [u8; 32],
-        /// HTTP fragments per attempt, timed from receipt of the complete request.
-        responses: Vec<Vec<(Duration, Vec<u8>)>>,
-    },
-}
+pub use schedule::{OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
@@ -97,6 +61,10 @@ pub enum Observation {
     Injected(SimulationFault),
     ReapCrash(ReapCrash),
     JobRead(u64),
+    WaitFailed {
+        job: Option<u64>,
+        message: String,
+    },
     JobEnded(u64),
     JobWait {
         job: u64,
@@ -181,7 +149,7 @@ struct Script {
 enum Plan {
     Direct,
     Race,
-    Jobs(Vec<Name>),
+    Jobs { grants: Vec<Name>, wait: Duration },
     Model(Model),
 }
 
@@ -306,7 +274,7 @@ impl<'w> World<'w> {
             .ok_or("a simulation needs an agent")?;
         match script {
             SimulationScript::Direct => {}
-            SimulationScript::Jobs(grants) => agent.plan = Plan::Jobs(grants),
+            SimulationScript::Jobs { grants, wait } => agent.plan = Plan::Jobs { grants, wait },
             SimulationScript::Race => {
                 if agent.outputs.len() != 2 {
                     return Err("a race needs two output calls".into());
