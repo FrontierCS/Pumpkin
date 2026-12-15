@@ -13,10 +13,10 @@ use schema::sandbox::ExitStatus;
 use serde::Serialize;
 use serde_json::json;
 
-use super::builder;
 use super::daemon::{Cleanup, Scenario};
 use super::incident::{self, Script};
 use super::task::Workload;
+use super::{Answer, builder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,6 +27,7 @@ enum Exchange {
     Quiet,
     IdleRetry,
     Blocked,
+    Buffered,
     Concurrent,
     Deadline,
     Exit,
@@ -35,10 +36,21 @@ enum Exchange {
     Interrupted,
 }
 
+impl Exchange {
+    fn finalizes(self) -> bool {
+        matches!(
+            self,
+            Self::Short | Self::Quiet | Self::IdleRetry | Self::Blocked | Self::Concurrent
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Model {
     exchange: Exchange,
     size: usize,
+    pub(super) draft: Answer,
+    pub(super) submit: Answer,
 }
 
 #[derive(Default, Serialize)]
@@ -56,11 +68,11 @@ impl Model {
     pub(super) fn draw(
         draw: &[u8],
         work: Workload,
-        length: usize,
+        answer: Answer,
         scenario: Scenario,
         fault: Option<Fault>,
     ) -> Option<Self> {
-        if length > work.limit || (work.missing_workspace && work.agents == 1) {
+        if answer.length > work.limit || (work.missing_workspace && work.agents == 1) {
             return None;
         }
         // A failed start or an earlier write fault could prevent the request.
@@ -92,7 +104,19 @@ impl Model {
         } else {
             small
         };
-        Some(Self { exchange, size })
+        let [draft, submit] = if fault == Some(Fault::Publish) {
+            [answer, answer]
+        } else if exchange.finalizes() {
+            [answer.prior(), answer]
+        } else {
+            [answer, answer.prior()]
+        };
+        Some(Self {
+            exchange,
+            size,
+            draft,
+            submit,
+        })
     }
 
     pub(super) fn script(self) -> Script {
@@ -101,7 +125,7 @@ impl Model {
             Exchange::InvalidKey => return incident::INVALID_KEY.script(Duration::ZERO),
             Exchange::Short | Exchange::ConnectTimeout => (300, &[0]),
             Exchange::IdleRetry => (300, &[305, 1]),
-            Exchange::Blocked => (300, &[604]),
+            Exchange::Blocked | Exchange::Buffered => (300, &[604]),
             Exchange::Concurrent => return Script::concurrent(self.size),
             Exchange::Quiet
             | Exchange::Deadline
@@ -114,7 +138,9 @@ impl Model {
 
     pub(super) fn fault(self) -> Option<Fault> {
         match self.exchange {
-            Exchange::Blocked => Some(Fault::PauseGateway(Duration::from_secs(401))),
+            Exchange::Blocked | Exchange::Buffered => {
+                Some(Fault::PauseGateway(Duration::from_secs(401)))
+            }
             Exchange::Concurrent => Some(Fault::PauseModel(self.pause())),
             Exchange::Exit => Some(Fault::ExitDuringModel),
             Exchange::ExtraData => Some(Fault::ExtraModelData),
@@ -127,24 +153,16 @@ impl Model {
         Duration::from_secs(if self.size.is_multiple_of(2) { 5 } else { 40 })
     }
 
-    pub(super) fn finalized(self) -> bool {
-        matches!(
-            self.exchange,
-            Exchange::Short
-                | Exchange::Quiet
-                | Exchange::IdleRetry
-                | Exchange::Blocked
-                | Exchange::Concurrent
-        )
-    }
-
     pub(super) fn check(
-        self,
+        mut self,
         builds: &[builder::Observation],
         report: &Simulation,
         provider_fault: bool,
         stats: &mut Stats,
-    ) {
+    ) -> Option<Answer> {
+        if self.exchange == Exchange::Blocked && incident::buffered(report) {
+            self.exchange = Exchange::Buffered;
+        }
         *stats.exchanges.entry(self.exchange).or_default() += 1;
         stats.contended_locks += builds
             .iter()
@@ -157,11 +175,19 @@ impl Model {
                 .any(|(_, event)| matches!(event, Observation::Injected(_))),
         );
         stats.with_provider_fault += u64::from(provider_fault);
-        if !self.finalized() && self.exchange != Exchange::Interrupted {
+        self.check_reply(report, stats);
+        if self.exchange.finalizes() {
+            return None;
+        }
+        if self.exchange != Exchange::Interrupted {
             let agent = &report.outcome.as_ref().unwrap().agents[0];
             self.saved(agent);
             stats.saved_for_judge += 1;
         }
+        Some(self.draft)
+    }
+
+    fn check_reply(self, report: &Simulation, stats: &mut Stats) {
         match self.exchange {
             Exchange::Concurrent => {
                 let counted = incident::concurrent(report, self.size, self.pause());
@@ -176,13 +202,12 @@ impl Model {
         }
         let forwarded = json!({"kind":"forwarded"});
         let cut = |reason: Cut| json!({"kind":"cut","reason":reason});
+        let idle = Cut::IdleRead {
+            seconds: NonZeroU32::new(300).unwrap(),
+        };
         let expected = match self.exchange {
-            Exchange::IdleRetry => vec![
-                cut(Cut::IdleRead {
-                    seconds: NonZeroU32::new(300).unwrap(),
-                }),
-                forwarded,
-            ],
+            Exchange::IdleRetry => vec![cut(idle), forwarded],
+            Exchange::Buffered => vec![cut(idle)],
             Exchange::Exit | Exchange::ExtraData | Exchange::Interrupted => {
                 vec![cut(Cut::Cancelled)]
             }
@@ -193,18 +218,16 @@ impl Model {
         stats.input_tokens += counted.input;
         stats.output_tokens += counted.output;
         self.timing(report, &counted);
-        if self.finalized() {
-            let cuts = if self.exchange == Exchange::IdleRetry {
-                &[true, false][..]
-            } else {
-                &[false][..]
-            };
-            incident::delivered(report, cuts, self.size);
-        } else {
-            assert_eq!(
+        match self.exchange {
+            Exchange::IdleRetry => incident::delivered(report, &[true, false], self.size),
+            Exchange::Buffered => incident::delivered(report, &[true], self.size),
+            Exchange::Short | Exchange::Quiet | Exchange::Blocked => {
+                incident::delivered(report, &[false], self.size);
+            }
+            _ => assert_eq!(
                 report.files[Path::new("model/0.response")],
                 incident::THOUGHT.as_bytes()
-            );
+            ),
         }
     }
 
@@ -217,9 +240,19 @@ impl Model {
             })
             .unwrap();
         let first = counted.ended[0].checked_sub(began).unwrap().as_secs();
+        if matches!(self.exchange, Exchange::Blocked | Exchange::Buffered) {
+            let closed = report
+                .trace
+                .iter()
+                .find_map(|(at, event)| {
+                    matches!(event, Observation::UpstreamClose(0)).then_some(*at)
+                })
+                .unwrap();
+            assert_eq!(closed.checked_sub(began).unwrap().as_secs(), first);
+        }
         match self.exchange {
             Exchange::Quiet => assert!(counted.quiet > Duration::from_secs(300)),
-            Exchange::IdleRetry => {
+            Exchange::IdleRetry | Exchange::Buffered => {
                 let last = report
                     .trace
                     .iter()
@@ -230,7 +263,7 @@ impl Model {
                     .unwrap();
                 assert_eq!(counted.ended[0].checked_sub(last).unwrap().as_secs(), 300);
             }
-            Exchange::Blocked => assert!(first >= 604),
+            Exchange::Blocked => assert_eq!(first, 604),
             Exchange::Short => assert!(first < 1),
             _ => assert!(first < 305),
         }
@@ -241,6 +274,7 @@ impl Model {
         match self.exchange {
             Exchange::Deadline => assert_eq!(agent.work_end, WorkEnd::Deadline),
             Exchange::ConnectTimeout
+            | Exchange::Buffered
             | Exchange::Exit
             | Exchange::Unauthorized
             | Exchange::InvalidKey => {
@@ -249,7 +283,14 @@ impl Model {
             Exchange::ExtraData => assert!(matches!(agent.work_end, WorkEnd::AgentFailed(_))),
             _ => unreachable!("a completed model request finalizes the output"),
         }
-        if self.exchange == Exchange::ConnectTimeout {
+        if self.exchange == Exchange::Buffered {
+            assert!(
+                agent
+                    .route_failure
+                    .as_ref()
+                    .is_some_and(|why| why.contains("idle for 300 s"))
+            );
+        } else if self.exchange == Exchange::ConnectTimeout {
             assert!(
                 agent
                     .route_failure

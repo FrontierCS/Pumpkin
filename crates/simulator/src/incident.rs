@@ -383,9 +383,8 @@ fn connections(report: &Simulation, attempts: usize) {
     assert!(connection_events(report).eq(expected));
 }
 
-pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
-    let bytes: Vec<_> = report
-        .trace
+fn writes(trace: &[(Duration, Observation)]) -> Vec<u8> {
+    trace
         .iter()
         .filter_map(|(_, event)| match event {
             Observation::Write(0, bytes) => Some(bytes.as_slice()),
@@ -393,15 +392,56 @@ pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
         })
         .flatten()
         .copied()
-        .collect();
-    let mut messages = bytes.as_slice();
+        .collect()
+}
+
+fn accepted(mut bytes: &[u8]) -> &[u8] {
     assert_eq!(
-        frame::read::<HelloReply>(&mut messages).unwrap().unwrap().0,
+        frame::read::<HelloReply>(&mut bytes).unwrap().unwrap().0,
         HelloReply::Accepted
     );
+    bytes
+}
+
+// The guest pauses writes when it decodes the head. The host may already
+// have written the whole first event and be waiting on the upstream again.
+pub(super) fn buffered(report: &Simulation) -> bool {
+    let pause = SimulationFault::PauseGateway(Duration::from_secs(401));
+    let at = report
+        .trace
+        .iter()
+        .position(|(_, event)| *event == Observation::Injected(pause))
+        .unwrap();
+    let (before, after) = report.trace.split_at(at);
+    let paused = after[0].0;
+    let resumed = after
+        .iter()
+        .find_map(|(at, event)| matches!(event, Observation::Write(0, _)).then_some(*at))
+        .unwrap();
+    assert_eq!(resumed.checked_sub(paused).unwrap().as_secs(), 401);
+    let bytes = writes(before);
+    let mut messages = accepted(&bytes);
+    while let Some((msg, _)) = frame::read::<ToSandbox>(&mut messages).unwrap() {
+        if matches!(msg, ToSandbox::ModelResponse { request: 0, .. }) {
+            let data =
+                frame::encode(&ToSandbox::ModelData { request: 0 }, THOUGHT.as_bytes()).unwrap();
+            assert!(data.starts_with(messages));
+            return messages == data;
+        }
+    }
+    unreachable!("the guest can only pause after receiving the model head")
+}
+
+pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
+    let bytes = writes(&report.trace);
+    let mut messages = accepted(&bytes);
     let mut body = Vec::new();
     let mut index = 0;
     let mut receipts = Vec::new();
+    let mut reads = report
+        .trace
+        .iter()
+        .filter_map(|(_, event)| matches!(event, Observation::ModelRead { .. }).then_some(event));
     while let Some((msg, data)) = frame::read::<ToSandbox>(&mut messages).unwrap() {
         match msg {
             ToSandbox::ModelResponse {
@@ -428,6 +468,14 @@ pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
                     report.files[Path::new(&format!("model/{index}.response"))],
                     body
                 );
+                assert_eq!(
+                    reads.next(),
+                    Some(&Observation::ModelRead {
+                        request,
+                        complete: !cut,
+                        bytes: body.len() as u64,
+                    })
+                );
                 body.clear();
                 index += 1;
             }
@@ -441,7 +489,12 @@ pub(super) fn delivered(report: &Simulation, cuts: &[bool], size: usize) {
         }
     }
     assert_eq!(index, cuts.len());
-    assert_eq!(receipts, [Receipt::Stored, Receipt::Accepted]);
+    assert!(reads.next().is_none());
+    if *cuts.last().unwrap() {
+        assert_eq!(receipts, [Receipt::Stored]);
+    } else {
+        assert_eq!(receipts, [Receipt::Stored, Receipt::Accepted]);
+    }
 }
 
 pub(super) fn connection_timeout(report: &Simulation) {

@@ -245,6 +245,7 @@ fn a_local_write_timeout_cancels_the_agent_with_its_output_saved() {
 fn a_blocked_gateway_spends_no_upstream_idle_time() {
     let fault = Fault::PauseGateway(Duration::from_secs(401));
     let report = drive(300, 1000, &[604], Some(fault));
+    assert!(!incident::buffered(&report));
     let times = answers(&report, &[json!({"kind":"forwarded"})]);
     assert!(times.ended[0] >= Duration::from_secs(604));
     delivered(&report, &[false], frame::MAX_BODY_BYTES);
@@ -334,5 +335,24 @@ fn key_refusal_at_deadline(refusal: incident::KeyRefusal) {
         let agent = &seen.report.outcome.as_ref().unwrap().agents[0];
         assert_eq!(agent.work_end, decision::WorkEnd::Deadline);
         refusal.check(&seen.report, Some(Cut::Deadline));
+    }
+}
+
+#[test]
+fn the_gateway_pause_can_fall_on_either_side_of_the_first_event() {
+    for (seed, order, tokens, saved) in [
+        ("343", "blocked", 61, 0),
+        ("6598063722117623044", "buffered", 25, 1),
+    ] {
+        let batch = super::replay(seed);
+        assert_eq!(batch["injected"], json!({"PauseGateway(401s)": 1}));
+        let models = &batch["models"];
+        assert_eq!(models["exchanges"], json!({order: 1}));
+        assert_eq!(models["input_tokens"], 118);
+        assert_eq!(models["output_tokens"], tokens);
+        assert_eq!(models["saved_for_judge"], saved);
+        assert_eq!(batch["outputs"]["replaced"], 1 - saved);
+        assert_eq!(batch["judged"], 1);
+        assert_eq!(batch["runner_leases"], 2);
     }
 }

@@ -169,19 +169,10 @@ impl Case {
     pub(super) fn history(&self, i: usize) -> Vec<Call> {
         use Call::{Draft, Finish, Invalid, Save, Submit};
         let answer = self.answers[i];
-        let prior = Answer {
-            vertices: answer.vertices ^ 15,
-            length: 5,
-        };
+        let prior = answer.prior();
         if i == 0 {
             if let Some(model) = self.model {
-                return if !model.finalized() {
-                    vec![Draft(answer), Submit(prior)]
-                } else if self.fault == Some(Fault::Publish) {
-                    vec![Draft(answer), Submit(answer)]
-                } else {
-                    vec![Draft(prior), Submit(answer)]
-                };
+                return vec![Draft(model.draft), Submit(model.submit)];
             }
             if self.race() {
                 return match self.driver_seed % 4 {
@@ -290,11 +281,11 @@ impl Checked {
         report: &Simulation,
         i: usize,
         end: &WorkEnd,
+        interrupted: bool,
         batch: &mut Batch,
     ) -> Expected {
         let slot = i as u64;
         let mut calls = case.history(i);
-        let interrupted = i == 0 && case.model.is_some_and(|m| !m.finalized());
         if interrupted {
             calls.truncate(1);
         }

@@ -177,6 +177,13 @@ impl Answer {
             .collect()
     }
 
+    fn prior(self) -> Self {
+        Self {
+            vertices: self.vertices ^ 15,
+            length: 5,
+        }
+    }
+
     fn bytes(self) -> Vec<u8> {
         let mut value = format!("{:04b}\n", self.vertices);
         if self.length >= 20 {
@@ -329,7 +336,7 @@ impl Case {
         if fault == Some(Fault::CrashAfterReply) {
             workload.grace = workload.grace.max(1);
         }
-        let model = model::Model::draw(&b, workload, answers[0].length, scenario, fault);
+        let model = model::Model::draw(&b, workload, answers[0], scenario, fault);
         let runners = if fault == Some(Fault::InterruptTransfer) {
             1
         } else if matches!(scenario, Scenario::Clean | Scenario::FinalDelete)
@@ -476,7 +483,7 @@ impl Case {
         };
         *batch.workloads.entry(self.workload.profile).or_default() += 1;
         *batch.widths.entry(self.workload.agents).or_default() += 1;
-        self.check_faults(&task, injected, &report, batch);
+        let draft = self.check_faults(&task, injected, &report, batch);
         if self.asset && report.outcome.is_ok() {
             record::asset(&report, true);
         }
@@ -485,7 +492,13 @@ impl Case {
         batch.accepted += replies.accepted as u64;
         batch.refused += replies.refused as u64;
         if report.outcome.is_ok() {
-            let checked = self.verify(&report, task.placed.workflow(), failed, batch);
+            let checked = self.verify(
+                &report,
+                task.placed.workflow(),
+                failed,
+                draft.is_some(),
+                batch,
+            );
             let unread = record::final_replies(&report, self.workload, checked.locked);
             assert_eq!(replies.accepted + unread, checked.replies.accepted);
             assert_eq!(replies.refused, checked.replies.refused);
@@ -592,7 +605,7 @@ impl Case {
         provider_fault: bool,
         report: &Simulation,
         batch: &mut Batch,
-    ) {
+    ) -> Option<Answer> {
         let reached = report.trace.iter().filter_map(|(_, event)| match event {
             Observation::Injected(fault) => Some(*fault),
             _ => None,
@@ -614,9 +627,9 @@ impl Case {
         if self.shared() {
             record::shared(report, self.judge(), &self.answers[0].bytes(), batch);
         }
-        if let Some(model) = self.model {
-            model.check(&task.builds, report, provider_fault, &mut batch.models);
-        }
+        let draft = self
+            .model
+            .and_then(|model| model.check(&task.builds, report, provider_fault, &mut batch.models));
         if let Some(
             fault @ (Fault::InterruptAppend | Fault::InterruptModel | Fault::InterruptTransfer),
         ) = self.fault
@@ -637,8 +650,9 @@ impl Case {
             );
             assert!(leases.next().is_none());
         } else if self.runners > 0 {
-            self.check_runners(report, batch);
+            self.check_runners(report, draft, batch);
         }
+        draft
     }
 
     fn interrupted(&self, report: &Simulation, fault: Fault) {
@@ -702,14 +716,14 @@ impl Case {
         }
     }
 
-    fn check_runners(&self, report: &Simulation, batch: &mut Batch) {
+    fn check_runners(&self, report: &Simulation, draft: Option<Answer>, batch: &mut Batch) {
         let judge = self.judge().slot;
         let mut expected = Vec::new();
         let mut runners = self.runner_ids();
         for (number, (role, answer)) in selected(self.workload, &self.answers).enumerate() {
             let lease = LeaseId(number as u64);
             let runner = runners.next().unwrap();
-            let bytes = answer.bytes();
+            let bytes = draft.filter(|_| role == ROLES[0]).unwrap_or(answer).bytes();
             let input = format!("/work/input/{role}");
             let returned = format!("/workspace/returned-{role}/{role}");
             let last = if self.relayed() {
@@ -809,6 +823,7 @@ impl Case {
         report: &Simulation,
         workflow: &Workflow,
         failed: Option<usize>,
+        draft_only: bool,
         batch: &mut Batch,
     ) -> output::Checked {
         let work = self.workload;
@@ -823,14 +838,15 @@ impl Case {
         let mut selected = 0;
         for (i, (agent, actual)) in workflow.agents().zip(&outcome.agents).enumerate() {
             assert_eq!(actual.agent, agent.id);
-            if i != 0 || self.model.is_none_or(model::Model::finalized) {
+            let interrupted = i == 0 && draft_only;
+            if !interrupted {
                 assert_eq!(actual.route_failure, None);
             }
             let name = Name::from_static(ROLES[i]);
             let mut score = None;
             if self.submitted(i, failed, &actual.work_end, batch) {
                 over_limit |= self.answers[i].length > work.limit;
-                let expected = checked.agent(self, report, i, &actual.work_end, batch);
+                let expected = checked.agent(self, report, i, &actual.work_end, interrupted, batch);
                 if expected.locked && work.grace == 0 {
                     batch.finalized += 1;
                 }
