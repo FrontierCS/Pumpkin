@@ -118,7 +118,11 @@ impl ExportMode for LocalExport<'_> {
         prepared: &PreparedBuild,
         (): &(),
     ) -> Result<Option<Built>, String> {
-        buildkit.probe_containerd(prepared, &self.containerd, self.hold)
+        buildkit
+            .probe_containerd(prepared, &self.containerd, self.hold, &|| {
+                stdx::signal::caught().is_some()
+            })
+            .map_err(|error| error.to_string())
     }
 
     fn try_start(

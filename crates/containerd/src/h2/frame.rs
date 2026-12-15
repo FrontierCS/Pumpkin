@@ -164,6 +164,7 @@ impl FrameHeader {
 pub(crate) enum H2Error {
     Io(io::Error),
     TimedOut,
+    Interrupted,
     Closed(String),
     Protocol(String),
     RstStream {
@@ -181,6 +182,7 @@ impl fmt::Display for H2Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(err) => fmt::Display::fmt(err, f),
+            Self::Interrupted => f.write_str("HTTP/2 operation interrupted"),
             Self::TimedOut => write!(f, "HTTP/2 operation timed out"),
             Self::Closed(msg) | Self::Protocol(msg) => f.write_str(msg),
             Self::RstStream { stream_id, code } => write!(

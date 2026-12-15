@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use stdx::Deadline;
+use stdx::{Deadline, WaitError};
 
 use crate::containers::{
     ContainerSummary, Creation, RunConfig, TaskState, confirm_on, linux as containers,
@@ -62,12 +62,34 @@ pub struct Client {
 impl Client {
     /// Connects to containerd at `socket` in `namespace` and checks reachability via `Version`.
     pub fn connect(socket: &Path, namespace: &str) -> Result<Self, String> {
+        Self::open(socket, namespace, None).map_err(|error| error.to_string())
+    }
+
+    pub fn connect_interruptible(
+        socket: &Path,
+        namespace: &str,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Self, WaitError> {
+        Self::open(socket, namespace, Some(interrupted))
+    }
+
+    fn open(
+        socket: &Path,
+        namespace: &str,
+        interrupted: Option<&dyn Fn() -> bool>,
+    ) -> Result<Self, WaitError> {
         let valid_namespace = parse_namespace(namespace)?;
         let deadline = Deadline::after(CALL_TIMEOUT);
-        let mut session = Session::connect_initial(socket, &valid_namespace, deadline)?;
+        let mut session = Session::dial(socket, &valid_namespace, deadline, interrupted)
+            .map_err(|error| match error {
+                crate::transport::GrpcError::Transport(why) => WaitError::Failed(format!(
+                    "{why}: check that containerd is running and that this user can access its socket"
+                )),
+                other => other.waiting("connecting to containerd"),
+            })?;
         let response: VersionResponse = session
             .unary(PATH_VERSION, &Empty {}, deadline)
-            .map_err(|status| format_status("querying containerd version", &status))?;
+            .map_err(|status| status.waiting("querying containerd version"))?;
         let version = Version {
             version: response.version,
             revision: response.revision,
@@ -94,13 +116,26 @@ impl Client {
     /// Reads an image's manifest and config, returning `None` if absent and rejecting index
     /// manifests.
     pub fn get_image(&self, name: &str) -> Result<Option<ImageInfo>, String> {
-        images::get_image(&self.socket, &self.namespace, name)
+        images::get_image(&self.socket, &self.namespace, name, None)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn get_image_interruptible(
+        &self,
+        name: &str,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Option<ImageInfo>, WaitError> {
+        images::get_image(&self.socket, &self.namespace, name, Some(interrupted))
     }
 
     /// Finds an image by target manifest `digest`, returning `None` if absent and rejecting index
     /// manifests.
-    pub fn find_image_by_digest(&self, digest: &str) -> Result<Option<ImageInfo>, String> {
-        images::find_image_by_digest(&self.socket, &self.namespace, digest)
+    pub fn find_image_by_digest(
+        &self,
+        digest: &str,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Option<ImageInfo>, WaitError> {
+        images::find_image_by_digest(&self.socket, &self.namespace, digest, interrupted)
     }
 
     pub fn list_images(&self) -> Result<Vec<ListedImage>, String> {

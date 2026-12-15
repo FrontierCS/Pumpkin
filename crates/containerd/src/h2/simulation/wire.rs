@@ -242,9 +242,8 @@ impl Stream for Wire<'_> {
             .filter(|left| !left.is_zero())
     }
 
-    fn wait(&mut self, interest: Interest, deadline: Duration) -> Result<(), H2Error> {
+    fn wait(&mut self, interest: Interest, left: Duration) -> Result<(), H2Error> {
         let clock = &self.daemon.clock;
-        let left = deadline.saturating_sub(clock.now());
         let tick = Duration::from_micros(1);
         if left <= tick || !self.readiness.ready(interest) {
             clock.elapse(left);

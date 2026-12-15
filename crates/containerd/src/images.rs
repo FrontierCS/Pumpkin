@@ -12,8 +12,8 @@ use rustix::io::Errno;
 use schema::ir::AbsolutePath;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use stdx::Deadline;
 use stdx::process::{self, Bound, Echo, Environment, Failure, Run};
+use stdx::{Deadline, WaitError};
 
 use crate::h2::unix::deadline_timespec;
 use crate::proto::{
@@ -157,10 +157,11 @@ pub(crate) fn get_image(
     socket: &Path,
     namespace: &str,
     name: &str,
-) -> Result<Option<ImageInfo>, String> {
+    interrupted: Option<&dyn Fn() -> bool>,
+) -> Result<Option<ImageInfo>, WaitError> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, deadline)
-        .map_err(|status| format_status(&format!("getting image `{name}`"), &status))?;
+    let mut session = Session::dial(socket, namespace, deadline, interrupted)
+        .map_err(|status| status.waiting(&format!("getting image `{name}`")))?;
     get_image_on(&mut session, name, deadline)
 }
 
@@ -168,7 +169,7 @@ fn get_image_on(
     session: &mut Session<'_, UnixStream>,
     name: &str,
     deadline: Deadline,
-) -> Result<Option<ImageInfo>, String> {
+) -> Result<Option<ImageInfo>, WaitError> {
     let response: GetImageResponse = match session.unary(
         PATH_IMAGES_GET,
         &GetImageRequest {
@@ -178,7 +179,7 @@ fn get_image_on(
     ) {
         Ok(resp) => resp,
         Err(status) if status.code() == Some(GrpcCode::NotFound) => return Ok(None),
-        Err(status) => return Err(format_status(&format!("getting image `{name}`"), &status)),
+        Err(status) => return Err(status.waiting(&format!("getting image `{name}`"))),
     };
     let Some(image) = response.image else {
         return Ok(None);
@@ -191,7 +192,8 @@ fn get_image_on(
             "`{name}` names an `{}`, not a single-platform image manifest: name an image built \
              for one platform with no attestation index",
             target.media_type
-        ));
+        )
+        .into());
     }
 
     let manifest_bytes = read_content_blob(session, &target.digest, deadline)?;
@@ -274,10 +276,11 @@ pub(crate) fn find_image_by_digest(
     socket: &Path,
     namespace: &str,
     digest: &str,
-) -> Result<Option<ImageInfo>, String> {
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<ImageInfo>, WaitError> {
     let deadline = Deadline::after(CALL_TIMEOUT);
-    let mut session = Session::connect(socket, namespace, deadline)
-        .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
+    let mut session = Session::dial(socket, namespace, deadline, Some(interrupted))
+        .map_err(|status| status.waiting(&format!("finding image `{digest}`")))?;
     let response: ListImagesResponse = session
         .unary(
             PATH_IMAGES_LIST,
@@ -286,7 +289,7 @@ pub(crate) fn find_image_by_digest(
             },
             deadline,
         )
-        .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
+        .map_err(|status| status.waiting(&format!("finding image `{digest}`")))?;
     let chosen = response
         .images
         .iter()
@@ -366,7 +369,7 @@ fn read_content_blob(
     session: &mut Session<'_, UnixStream>,
     digest: &str,
     deadline: Deadline,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, WaitError> {
     let chunks: Vec<ReadContentResponse> = session
         .server_streaming(
             PATH_CONTENT_READ,
@@ -378,14 +381,15 @@ fn read_content_blob(
             deadline,
             MAX_JSON_BLOB_BYTES,
         )
-        .map_err(|status| format_status(&format!("reading content `{digest}`"), &status))?;
+        .map_err(|status| status.waiting(&format!("reading content `{digest}`")))?;
 
     let mut data = Vec::new();
     for chunk in chunks {
         if data.len().saturating_add(chunk.data.len()) > MAX_JSON_BLOB_BYTES {
             return Err(format!(
                 "content blob `{digest}` exceeds the {MAX_JSON_BLOB_BYTES}-byte metadata cap"
-            ));
+            )
+            .into());
         }
         if data.is_empty() {
             data = chunk.data;
@@ -426,9 +430,11 @@ pub(crate) fn pull_image(
     let inspect_deadline = deadline.earlier(Deadline::after(CALL_TIMEOUT));
     let mut inspect = Session::connect(socket, namespace, inspect_deadline)
         .map_err(|status| format_status(&format!("getting image `{reference}`"), &status))?;
-    get_image_on(&mut inspect, reference, inspect_deadline)?.ok_or_else(|| {
-        format!("pulling `{reference}` succeeded, but containerd does not list the image")
-    })
+    get_image_on(&mut inspect, reference, inspect_deadline)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| {
+            format!("pulling `{reference}` succeeded, but containerd does not list the image")
+        })
 }
 
 fn format_transfer_error(reference: &str, status: &GrpcError, auth_error: Option<&str>) -> String {

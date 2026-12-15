@@ -122,14 +122,10 @@ impl Provider for Containerd {
         image: &Image,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<ImageRef, PublishError> {
-        if interrupted() {
-            return Err(PublishError::Interrupted);
-        }
         let info = self
             .reached
             .client
-            .find_image_by_digest(image.as_str())
-            .map_err(PublishError::Failed)?
+            .find_image_by_digest(image.as_str(), interrupted)?
             .ok_or_else(|| {
                 PublishError::Failed(format!(
                     "containerd namespace `{}` has no image {image}: build or import it there, \
@@ -175,7 +171,8 @@ impl<'p> Prepared<'p> {
         role: &Role,
         reference: &ImageRef,
     ) -> Result<Self, String> {
-        let image = resolve_image(&provider.reached.client, reference.as_str())?;
+        let image = resolve_image(&provider.reached.client, reference.as_str())
+            .map_err(|error| error.to_string())?;
         let cpus = cpus::shares(&provider.cpus, run, role)?;
         Ok(Self {
             service: provider,
@@ -192,19 +189,20 @@ impl<'p> Prepared<'p> {
     }
 }
 
-fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> {
-    if let Some(info) = client.get_image(reference)? {
+fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, PublishError> {
+    let interrupted = || stdx::signal::caught().is_some();
+    if let Some(info) = client.get_image_interruptible(reference, &interrupted)? {
         return Ok(info);
     }
     if reference.starts_with("sha256:")
-        && let Some(info) = client.find_image_by_digest(reference)?
+        && let Some(info) = client.find_image_by_digest(reference, &interrupted)?
     {
         return Ok(info);
     }
-    Err(format!(
+    Err(PublishError::Failed(format!(
         "containerd namespace `{}` has no image `{reference}`",
         client.namespace()
-    ))
+    )))
 }
 
 fn ready(socket: &Path, namespace: &str, version: &Version, offers: Offers) -> Ready {

@@ -113,15 +113,24 @@ pub(crate) struct GrpcStatus {
 
 #[derive(Debug)]
 pub(crate) enum GrpcError {
+    Interrupted,
     Status(GrpcStatus),
     Transport(String),
 }
 
 impl GrpcError {
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(crate) fn waiting(&self, action: &str) -> stdx::WaitError {
+        match self {
+            Self::Interrupted => stdx::WaitError::Interrupted,
+            _ => stdx::WaitError::Failed(format_status(action, self)),
+        }
+    }
+
     pub(crate) fn code(&self) -> Option<GrpcCode> {
         match self {
             Self::Status(status) => Some(status.code),
-            Self::Transport(_) => None,
+            Self::Interrupted | Self::Transport(_) => None,
         }
     }
 }
@@ -129,6 +138,7 @@ impl GrpcError {
 impl From<H2Error> for GrpcError {
     fn from(error: H2Error) -> Self {
         match error {
+            H2Error::Interrupted => Self::Interrupted,
             H2Error::TimedOut => Self::Status(GrpcStatus {
                 received: false,
                 code: GrpcCode::DeadlineExceeded,
@@ -141,6 +151,7 @@ impl From<H2Error> for GrpcError {
 
 pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
     match error {
+        GrpcError::Interrupted => format!("{action} interrupted"),
         GrpcError::Status(status) if status.message.is_empty() => {
             format!("{action} failed ({})", status.code)
         }
@@ -156,6 +167,7 @@ pub(crate) fn format_status(action: &str, error: &GrpcError) -> String {
 pub(crate) struct Session<'a, S> {
     conn: H2Conn<S>,
     namespace: &'a str,
+    interrupted: Option<&'a dyn Fn() -> bool>,
 }
 
 impl<'a, S: Stream> Session<'a, S> {
@@ -163,10 +175,14 @@ impl<'a, S: Stream> Session<'a, S> {
         stream: S,
         namespace: &'a str,
         deadline: S::Deadline,
+        interrupted: Option<&'a dyn Fn() -> bool>,
     ) -> Result<Self, H2Error> {
+        let mut conn = H2Conn::new(stream);
+        conn.flush(deadline, interrupted)?;
         Ok(Self {
-            conn: H2Conn::open(stream, deadline)?,
+            conn,
             namespace,
+            interrupted,
         })
     }
 }

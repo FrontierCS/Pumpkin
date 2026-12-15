@@ -42,7 +42,7 @@ pub enum Claim<P, B> {
 pub fn claim<P, B>(
     mut pending: P,
     lock: impl FnOnce(&mut P) -> Result<bool, WaitError>,
-    probe: impl FnOnce(&P) -> Result<Option<B>, String>,
+    probe: impl FnOnce(&P) -> Result<Option<B>, WaitError>,
 ) -> Result<Claim<P, B>, WaitError> {
     if !lock(&mut pending)? {
         return Ok(Claim::Waiting(pending));

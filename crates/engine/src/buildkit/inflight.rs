@@ -65,13 +65,11 @@ impl BuildKit {
         prepared: &PreparedBuild,
         containerd: &containerd::Client,
         hold: &mut dyn Hold,
-    ) -> Result<Option<Built>, String> {
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Option<Built>, WaitError> {
         let platform = require_platform(prepared)?;
         self.check_platform_supported(platform)?;
-        let name = local_image_name(&prepared.repository, prepared.digest());
-        // Hold before inspecting so a concurrent prune spares the image if found.
-        hold.hold(&name)?;
-        lookup_containerd(containerd, &name, prepared.tag())
+        lookup_containerd(prepared, containerd, hold, interrupted)
     }
 
     /// Checks whether every target in `targets` already holds `prepared`'s digest tag.
@@ -111,7 +109,9 @@ impl BuildKit {
             logical_repository,
             Some(platform),
         )?;
-        if let Some(built) = self.probe_containerd(&prepared, &containerd, &mut ())? {
+        if let Some(built) = lookup_containerd(&prepared, &containerd, &mut (), &|| false)
+            .map_err(|error| error.to_string())?
+        {
             return Ok(Started::Found(built));
         }
         let owned_contexts: BTreeMap<String, Built> = given
@@ -269,7 +269,7 @@ impl BuildKit {
                 |request| {
                     stdx::slots::try_lock(&request.lock_file, &request.lock_path, interrupted)
                 },
-                |request| probe_pending_target(request, hold),
+                |request| probe_pending_target(request, hold, interrupted),
             )? {
                 Claim::Waiting(request) => return Ok(TryStarted::Contended(Box::new(request))),
                 Claim::Cached(built) => return Ok(TryStarted::Found(built)),
@@ -406,32 +406,31 @@ impl BuildKit {
 }
 
 fn lookup_containerd(
+    prepared: &PreparedBuild,
     containerd: &containerd::Client,
-    name: &str,
-    logical_tag: &str,
-) -> Result<Option<Built>, String> {
-    let Some(info) = containerd.get_image(name)? else {
+    hold: &mut dyn Hold,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Built>, WaitError> {
+    let name = local_image_name(&prepared.repository, prepared.digest());
+    // Hold before inspecting so a concurrent prune spares the image if found.
+    hold.hold(&name)?;
+    let Some(info) = containerd.get_image_interruptible(&name, interrupted)? else {
         return Ok(None);
     };
     let image = Image::try_from(info.digest)?;
-    Ok(Some(Built::local(
-        image,
-        logical_tag.to_owned(),
-        name.to_owned(),
-    )))
+    Ok(Some(Built::local(image, prepared.tag().to_owned(), name)))
 }
 
 fn probe_pending_target(
     pending: &PendingBuild,
     hold: &mut dyn Hold,
-) -> Result<Option<Built>, String> {
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<Built>, WaitError> {
     // Re-check targets under the lock so a build that waited on an identical in-flight
     // build hits the cache with zero staging or BuildKit work.
     match &pending.target {
         ExportTarget::Containerd(containerd) => {
-            let name = local_image_name(&pending.prepared.repository, pending.prepared.digest());
-            hold.hold(&name)?;
-            lookup_containerd(containerd, &name, pending.prepared.tag())
+            lookup_containerd(&pending.prepared, containerd, hold, interrupted)
         }
         ExportTarget::Registry(targets) => {
             let Some(found) = targets.lookup(pending.prepared.digest())? else {

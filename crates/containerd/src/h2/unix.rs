@@ -24,21 +24,16 @@ impl Stream for UnixStream {
         deadline.remaining()
     }
 
-    fn wait(&mut self, interest: Interest, deadline: Deadline) -> Result<(), H2Error> {
+    fn wait(&mut self, interest: Interest, left: Duration) -> Result<(), H2Error> {
         let events = match interest {
             Interest::Read => PollFlags::IN,
             Interest::Write => PollFlags::OUT,
             Interest::Both => PollFlags::IN | PollFlags::OUT,
         };
         let mut polled = [PollFd::new(self, events)];
-        loop {
-            let timeout = deadline_timespec(deadline)?;
-            match event::poll(&mut polled, Some(&timeout)) {
-                Ok(0) => return Err(H2Error::TimedOut),
-                Ok(_) => return Ok(()),
-                Err(Errno::INTR) => {}
-                Err(err) => return Err(H2Error::Io(err.into())),
-            }
+        match event::poll(&mut polled, Some(&duration_to_timespec(left))) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(err) => Err(H2Error::Io(err.into())),
         }
     }
 }
@@ -82,7 +77,7 @@ impl H2Conn<UnixStream> {
         deadline: Deadline,
     ) -> Result<u32, H2Error> {
         let stream_id = self.queue_headers(header_block)?;
-        self.flush(deadline)?;
+        self.flush(deadline, None)?;
         Ok(stream_id)
     }
 
@@ -100,7 +95,7 @@ impl H2Conn<UnixStream> {
                     return Ok(SendProgress::PeerEnded);
                 }
             } else {
-                self.flush(deadline)?;
+                self.flush(deadline, None)?;
                 data = &data[queued..];
             }
         }
@@ -157,7 +152,7 @@ impl H2Conn<UnixStream> {
         }
         while let Some((header, range)) = self.read.take_frame()? {
             let event = self.dispatch_frame(header, range)?;
-            self.flush(deadline)?;
+            self.flush(deadline, None)?;
             if let Some(event) = event {
                 on_event(event.map_payload(|range| self.read.slice(range)))?;
                 return Ok(true);
@@ -171,7 +166,7 @@ impl H2Conn<UnixStream> {
         match self.try_fill_read_buf()? {
             ReadProgress::Data => Ok(()),
             ReadProgress::Eof => Err(H2Error::Closed(eof_message.to_owned())),
-            ReadProgress::WouldBlock => self.stream.wait(Interest::Read, deadline),
+            ReadProgress::WouldBlock => self.wait(Interest::Read, deadline, None),
         }
     }
 
@@ -183,7 +178,7 @@ impl H2Conn<UnixStream> {
         loop {
             while let Some((header, range)) = self.read.take_frame()? {
                 let event = self.dispatch_frame(header, range)?;
-                self.flush(deadline)?;
+                self.flush(deadline, None)?;
                 if let Some(event) = event {
                     let aborted = matches!(
                         &event,

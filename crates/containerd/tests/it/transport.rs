@@ -103,13 +103,18 @@ fn read_client_preface(stream: &mut UnixStream) -> io::Result<()> {
     let settings = read_frame(stream)?;
     assert_eq!(settings.frame_type, FRAME_SETTINGS);
     assert_eq!(settings.flags, 0);
+    Ok(())
+}
+
+fn exchange_prefaces(stream: &mut UnixStream) -> io::Result<()> {
+    read_client_preface(stream)?;
     write_frame(stream, FRAME_SETTINGS, FLAG_ACK, 0, &[])?;
     write_frame(stream, FRAME_SETTINGS, 0, 0, &[])
 }
 
 fn accept_h2(listener: &UnixListener) -> UnixStream {
     let (mut conn, _) = listener.accept().unwrap();
-    read_client_preface(&mut conn).unwrap();
+    exchange_prefaces(&mut conn).unwrap();
     conn
 }
 
@@ -174,6 +179,56 @@ fn serve_cleanup(listener: &UnixListener) {
         }
         finish_conn(conn);
     }
+}
+
+#[test]
+fn setup_can_stop_while_containerd_holds_a_request() {
+    use std::sync::atomic::AtomicBool;
+
+    use stdx::WaitError::Interrupted;
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let stop = AtomicBool::new(true);
+    let interrupted = || stop.load(Ordering::Relaxed);
+    let stall = |method: &str| {
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // A client closing with unread server SETTINGS can reset the connection.
+        read_client_preface(&mut conn).unwrap();
+        next_rpc(&mut conn, method);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(conn.read(&mut [0]).unwrap(), 0);
+    };
+
+    let connect = || Client::connect_interruptible(&socket, "pumpkin", &interrupted);
+    assert!(matches!(connect(), Err(Interrupted)));
+    thread::scope(|scope| {
+        stop.store(false, Ordering::Relaxed);
+        scope.spawn(|| stall("version.v1.Version/Version"));
+        assert!(matches!(connect(), Err(Interrupted)));
+    });
+    let client = thread::scope(|scope| {
+        scope.spawn(|| serve_version_conn(&listener, "v2.0.0"));
+        Client::connect(&socket, "pumpkin").unwrap()
+    });
+    thread::scope(|scope| {
+        stop.store(false, Ordering::Relaxed);
+        scope.spawn(|| stall("images.v1.Images/Get"));
+        assert!(matches!(
+            client.get_image_interruptible("agent", &interrupted),
+            Err(Interrupted)
+        ));
+    });
+    thread::scope(|scope| {
+        stop.store(false, Ordering::Relaxed);
+        scope.spawn(|| stall("images.v1.Images/List"));
+        assert!(matches!(
+            client.find_image_by_digest("sha256:abc", &interrupted),
+            Err(Interrupted)
+        ));
+    });
 }
 
 #[test]
@@ -1140,7 +1195,7 @@ struct PullServerState {
 }
 
 fn handle_pull_connection(mut conn: UnixStream, state: &Arc<PullServerState>) {
-    if read_client_preface(&mut conn).is_err() {
+    if exchange_prefaces(&mut conn).is_err() {
         return;
     }
     loop {

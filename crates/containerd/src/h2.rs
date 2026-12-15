@@ -22,7 +22,7 @@ pub(crate) trait Stream: io::Read + io::Write {
     type Deadline: Copy;
 
     fn remaining(&self, deadline: Self::Deadline) -> Option<Duration>;
-    fn wait(&mut self, interest: Interest, deadline: Self::Deadline) -> Result<(), H2Error>;
+    fn wait(&mut self, interest: Interest, left: Duration) -> Result<(), H2Error>;
 }
 
 // Advertised local HTTP/2 settings: no dynamic HPACK table, 4 MiB recv window, 1 MiB frames.
@@ -771,12 +771,6 @@ impl<S: io::Read + io::Write> H2Conn<S> {
 }
 
 impl<S: Stream> H2Conn<S> {
-    pub(crate) fn open(stream: S, deadline: S::Deadline) -> Result<Self, H2Error> {
-        let mut conn = Self::new(stream);
-        conn.flush(deadline)?;
-        Ok(conn)
-    }
-
     pub(crate) fn remaining(&self, deadline: S::Deadline) -> Result<Duration, H2Error> {
         self.stream.remaining(deadline).ok_or(H2Error::TimedOut)
     }
@@ -785,15 +779,28 @@ impl<S: Stream> H2Conn<S> {
         &mut self,
         interest: Interest,
         deadline: S::Deadline,
+        interrupted: Option<&dyn Fn() -> bool>,
     ) -> Result<(), H2Error> {
-        self.stream.wait(interest, deadline)
+        let mut left = self.remaining(deadline)?;
+        // A signal can arrive just before poll. Wake the caller to recheck it.
+        if interrupted.is_some() {
+            left = left.min(stdx::time::SIGNAL_CHECK);
+        }
+        self.stream.wait(interest, left)
     }
 
-    fn flush(&mut self, deadline: S::Deadline) -> Result<(), H2Error> {
+    pub(crate) fn flush(
+        &mut self,
+        deadline: S::Deadline,
+        interrupted: Option<&dyn Fn() -> bool>,
+    ) -> Result<(), H2Error> {
         while self.has_output() {
+            if interrupted.is_some_and(|stop| stop()) {
+                return Err(H2Error::Interrupted);
+            }
             self.remaining(deadline)?;
             if !self.try_flush()? {
-                self.stream.wait(Interest::Write, deadline)?;
+                self.wait(Interest::Write, deadline, interrupted)?;
             }
         }
         Ok(())

@@ -218,11 +218,14 @@ impl<S: Stream> Session<'_, S> {
         let mut exchange = Exchange::new(call);
         let conn = &mut self.conn;
         loop {
+            if self.interrupted.is_some_and(|stop| stop()) {
+                return Err(exchange.failure(conn, GrpcError::Interrupted));
+            }
             let remaining = conn.remaining(by).ok();
             match exchange.step(conn, self.namespace, remaining) {
                 Step::Again => {}
                 Step::Wait(interest) => conn
-                    .wait(interest, by)
+                    .wait(interest, by, self.interrupted)
                     .map_err(|error| exchange.failure(conn, error.into()))?,
                 Step::Done(reply) => return reply,
             }

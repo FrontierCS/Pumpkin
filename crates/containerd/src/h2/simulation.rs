@@ -176,7 +176,7 @@ impl Daemon {
     }
 
     fn session(&self, by: Duration) -> Result<Session<'_, Wire<'_>>, String> {
-        Session::open(Wire::new(self), DEFAULT_NAMESPACE, by).map_err(|e| e.to_string())
+        Session::open(Wire::new(self), DEFAULT_NAMESPACE, by, None).map_err(|e| e.to_string())
     }
 
     pub fn confirm(

@@ -18,16 +18,25 @@ use crate::rpc::{self, Call};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl<'a> Session<'a, UnixStream> {
-    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, String> {
+    pub(crate) fn dial(
+        socket: &Path,
+        namespace: &'a str,
+        deadline: Deadline,
+        interrupted: Option<&'a dyn Fn() -> bool>,
+    ) -> Result<Self, GrpcError> {
         let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
+        if interrupted.is_some_and(|stop| stop()) {
+            return Err(GrpcError::Interrupted);
+        }
         stdx::net::connect_unix(socket)
             .map_err(H2Error::Io)
-            .and_then(|stream| Self::open(stream, namespace, by))
-            .map_err(|error| {
-                format!(
-                    "connecting to containerd at {} failed: {error}",
+            .and_then(|stream| Self::open(stream, namespace, by, interrupted))
+            .map_err(|error| match error {
+                H2Error::Interrupted => GrpcError::Interrupted,
+                other => GrpcError::Transport(format!(
+                    "connecting to containerd at {} failed: {other}",
                     socket.display()
-                )
+                )),
             })
     }
 
@@ -36,19 +45,7 @@ impl<'a> Session<'a, UnixStream> {
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        Self::dial(socket, namespace, deadline).map_err(GrpcError::Transport)
-    }
-
-    pub(crate) fn connect_initial(
-        socket: &Path,
-        namespace: &'a str,
-        deadline: Deadline,
-    ) -> Result<Self, String> {
-        Self::dial(socket, namespace, deadline).map_err(|error| {
-            format!(
-                "{error}: check that containerd is running and that this user can access its socket"
-            )
-        })
+        Self::dial(socket, namespace, deadline, None)
     }
 
     pub(crate) fn unary<Req, Resp>(

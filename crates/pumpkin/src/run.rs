@@ -386,7 +386,10 @@ fn prepare_local<'e>(
         .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
     buildkit.check_containerd_worker(&cd_config.namespace)?;
-    let client = containerd::Client::connect(&cd_config.socket, &cd_config.namespace)
+    let client =
+        containerd::Client::connect_interruptible(&cd_config.socket, &cd_config.namespace, &|| {
+            stdx::signal::caught().is_some()
+        })
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let workspace = Workspace::find()?;
     let assets = AssetCache::new(&workspace.assets());

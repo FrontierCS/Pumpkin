@@ -24,12 +24,12 @@ impl<'p> Published<'p> {
             let on = &placed.placement(role).provider;
             if let Meeting::Local(prepare) = self.providers.get(on).meeting {
                 let request = provider_role(workflow, role, workflow.capacity().instances(role));
-                let plan = prepare
-                    .prepare(run, &request, self.images.get(role))
-                    .context(format_args!(
-                        "preparing role `{}` on provider `{on}`",
-                        sandbox.name
-                    ))?;
+                let plan = prepare.prepare(run, &request, self.images.get(role));
+                interruption::check()?;
+                let plan = plan.context(format_args!(
+                    "preparing role `{}` on provider `{on}`",
+                    sandbox.name
+                ))?;
                 plans.insert(role, plan);
             }
         }
