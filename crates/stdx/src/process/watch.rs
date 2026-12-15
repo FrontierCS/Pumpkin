@@ -56,7 +56,7 @@ impl Group {
 pub(super) struct Watched<I> {
     child: Child,
     group: Group,
-    pub(super) by: Deadline,
+    by: Deadline,
     pipes: Pipes<I, File>,
     reaped: bool,
 }
@@ -124,14 +124,20 @@ pub(super) fn wait_one<T, I: AsRef<[u8]>>(
         }
         let mut timeout = pause;
         for (index, (_, run)) in runs.iter_mut().enumerate() {
-            match run.pipes.advance(&run.child) {
-                Ok(false) => {}
-                Ok(true) => return (index, Ok(Waited::Ended)),
-                Err(error) => return (index, Err(error)),
+            // Check before sending input and again after observing an exit.
+            if run.by.remaining().is_none() {
+                return (index, Ok(Waited::Bound));
             }
+            let ended = match run.pipes.advance(&run.child) {
+                Ok(ended) => ended,
+                Err(error) => return (index, Err(error)),
+            };
             let Some(left) = run.by.remaining() else {
                 return (index, Ok(Waited::Bound));
             };
+            if ended {
+                return (index, Ok(Waited::Ended));
+            }
             timeout = timeout.min(left);
         }
         let mut pipes: Vec<_> = runs.iter().flat_map(|(_, run)| run.pipes()).collect();

@@ -127,7 +127,7 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Runs `command` to its end as `how` says, and gives its output if it exits with 0.
+/// Runs `command` as `how` says. Returns its output if it observes exit 0 and closed pipes in time.
 ///
 /// The command is killed at its bound, or once a captured stream passes 128 MiB, with what it
 /// started where [`Stream`] says; a stream not captured is empty in the output. A command whose
@@ -220,11 +220,7 @@ impl<T> Iterator for Runs<T> {
         }
         let (done, waited) = wait_one(&mut self.active, &|| false);
         let (Completion { tag, report }, child) = self.active.swap_remove(done);
-        let in_time = waited.map(|waited| match child.by.remaining() {
-            Some(_) => waited,
-            None => Waited::Bound,
-        });
-        Some((tag, report.result(child.finish(in_time))))
+        Some((tag, report.result(child.finish(waited))))
     }
 }
 

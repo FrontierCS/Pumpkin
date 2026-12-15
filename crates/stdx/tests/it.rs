@@ -249,6 +249,67 @@ fn a_completion_starts_work_while_another_child_waits() {
 }
 
 #[test]
+fn an_exit_first_observed_after_the_bound_times_out_unless_cancelled() {
+    for cancel in [false, true] {
+        let dir = scratch();
+        let mut command = stdx::process::command("sh", Environment::Only(&["PATH"]));
+        command
+            .current_dir(dir.path())
+            .args(["-c", "echo $$ > pid"]);
+        let how = Run::new(Bound::Within(LIMIT), Echo::Silent);
+        let before_spawn = std::cell::Cell::new(true);
+        let pid = dir.path().join("pid");
+        let result = stdx::process::run_interruptible(&mut command, how, &|| {
+            if before_spawn.replace(false) {
+                return false;
+            }
+            // Resume the caller only once both the exit and the deadline are pending.
+            rustix::process::waitid(
+                WaitId::Pid(wait_for_pid(&pid)),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            )
+            .unwrap();
+            stdx::time::wait_until(Deadline::after(LIMIT)).unwrap();
+            cancel
+        });
+        if cancel {
+            assert!(result.unwrap().is_none());
+        } else {
+            assert!(matches!(
+                result,
+                Err(Failure::Unended { started: true, .. })
+            ));
+        }
+        assert!(matches!(
+            rustix::process::waitpid(Some(wait_for_pid(&pid)), WaitOptions::NOHANG),
+            Err(rustix::io::Errno::CHILD)
+        ));
+    }
+}
+
+#[test]
+fn an_expired_run_sends_no_input() {
+    let dir = scratch();
+    let mut child = stdx::process::command("sh", Environment::Only(&["PATH"]));
+    child
+        .current_dir(dir.path())
+        .args(["-c", "echo $$ > pid; kill -STOP $$"]);
+    let how = Run::new(Bound::Within(LIMIT), Echo::Silent).input(b"request");
+    let mut runs = stdx::process::Runs::default();
+    runs.start((), &mut child, how);
+
+    // Keep the read end so we can inspect every byte sent, even after the child dies.
+    let pid = wait_for_pid(&dir.path().join("pid"));
+    let input = File::open(format!("/proc/{pid}/fd/0")).unwrap();
+    stdx::time::wait_until(Deadline::after(LIMIT)).unwrap();
+    assert!(matches!(
+        runs.next(),
+        Some(((), Err(Failure::Unended { started: true, .. })))
+    ));
+    assert_eq!(std::io::read_to_string(input).unwrap(), "");
+}
+
+#[test]
 fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
     let dir = scratch();
     let mut late = stdx::process::command("sh", Environment::Only(&["PATH"]));
