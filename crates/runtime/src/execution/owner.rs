@@ -205,13 +205,12 @@ impl<'w, D: Destination> Owner<'w, D> {
         self.routing.failures.apply(&mut outcome)?;
         log.publish(crate::record::publication(self.workflow(), &outcome)?)?;
         self.published = Some(outcome);
-        for (&id, slot) in &mut self.slots {
-            if matches!(slot.stage, Stage::AwaitingPublication) {
-                io.close(id)
-                    .map_err(|error| format!("closing the judge connection: {error}"))?;
-                slot.stage = Stage::Deleting;
-                io.submit(Work::Delete { id })?;
-            }
+        if let Some((&id, _)) = self
+            .slots
+            .iter()
+            .find(|(_, slot)| matches!(slot.stage, Stage::AwaitingPublication))
+        {
+            self.delete(io, id)?;
         }
         Ok(())
     }
@@ -650,21 +649,16 @@ impl<'w, D: Destination> Owner<'w, D> {
         if let Which::Shared(target) = call.which {
             return self.shared_call(io, target, call);
         }
-        let end = if call.owner.is_none() {
-            self.hard_end.saturating_sub(call.timeout)
+        let (end, expires) = if call.owner.is_none() {
+            (self.hard_end.saturating_sub(call.timeout), self.hard_end)
         } else {
-            self.core.phase_due()
+            (self.core.phase_due(), self.teardown)
         };
         let by = io
             .now()
             .saturating_add(self.placed.startup(call.which.role()))
             .min(end);
         let job = call.job;
-        let expires = if call.owner.is_none() {
-            self.hard_end
-        } else {
-            self.teardown
-        };
         let id = self.create(io, call.which, by, expires, call.owner)?;
         super::register(&mut self.jobs, job, id);
         super::register(&mut self.calls, job, call);
@@ -696,15 +690,8 @@ impl<'w, D: Destination> Owner<'w, D> {
                 if matches!(slot.stage, Stage::Cancelled) {
                     return Ok(());
                 }
-                if !matches!(slot.stage, Stage::Creating) {
-                    return Err("unexpected sandbox startup failure".into());
-                }
-                // Release peers now. The creation receipt still owes the console and deletion.
-                slot.stage = Stage::Cancelled;
-                slot.by = self.hard_end;
-                let which = slot.which;
-                self.failure(io, which, reason)?;
-                self.release(io)?;
+                let which = slot.cancel_start(self.hard_end)?;
+                self.fail_setup(io, which, reason)?;
             }
             Ready::StartFailed(id, failure) => self.start_failed(io, id, failure)?,
             Ready::Connected(id) => self.connected(io, id)?,
@@ -775,10 +762,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             self.entries
                 .push(super::Entry::Note(format!("{}: {reason}", which.name())));
         } else {
-            self.failure(io, which, reason)?;
-            if matches!(which, Which::Agent(_) | Which::Shared(_)) {
-                self.release(io)?;
-            }
+            self.fail_setup(io, which, reason)?;
         }
         self.torn_down(io, which)
     }

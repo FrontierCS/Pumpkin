@@ -4,6 +4,16 @@ use gateway::channel::Notice;
 use super::*;
 
 impl<D: Destination> Slot<'_, D> {
+    // The creation receipt still owns cleanup, even after the caller stops waiting.
+    pub(super) fn cancel_start(&mut self, hard_end: Duration) -> Result<Which, String> {
+        if !matches!(self.stage, Stage::Creating) {
+            return Err("unexpected sandbox startup failure".into());
+        }
+        self.stage = Stage::Cancelled;
+        self.by = hard_end;
+        Ok(self.which)
+    }
+
     pub(super) fn interest(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
         let writes = !self.session.output().is_empty();
         if self.writes != writes {
@@ -340,7 +350,20 @@ impl<D: Destination> Owner<'_, D> {
         }
     }
 
-    pub(super) fn release(&mut self, io: &dyn Io) -> Result<(), String> {
+    pub(super) fn fail_setup(
+        &mut self,
+        io: &dyn Io,
+        which: Which,
+        reason: String,
+    ) -> Result<(), String> {
+        self.failure(io, which, reason)?;
+        if matches!(which, Which::Agent(_) | Which::Shared(_)) {
+            self.release(io)?;
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, io: &dyn Io) -> Result<(), String> {
         self.waiting = self
             .waiting
             .checked_sub(1)
@@ -519,6 +542,15 @@ impl<D: Destination> Owner<'_, D> {
         result: Option<Result<CallResult, String>>,
     ) -> Result<(), String> {
         self.drop_transfers(io, id, "the sandbox is closing")?;
+        self.close_slot(io, id, result)
+    }
+
+    fn close_slot(
+        &mut self,
+        io: &mut dyn Io,
+        id: u64,
+        result: Option<Result<CallResult, String>>,
+    ) -> Result<(), String> {
         self.end_models(io, id)?;
         let Some(slot) = self.slots.get_mut(&id) else {
             return Ok(());
@@ -539,6 +571,15 @@ impl<D: Destination> Owner<'_, D> {
         ) {
             return Ok(());
         }
+        if matches!(slot.stage, Stage::Creating) {
+            io.close(id)
+                .context("cancelling pending sandbox admission")?;
+            let which = slot.cancel_start(self.hard_end)?;
+            if matches!(which, Which::Call(..)) {
+                self.failure(io, which, "the call stopped during startup".into())?;
+            }
+            return Ok(());
+        }
         if let Stage::Running(call) = &slot.stage {
             io.cancel_load(call.job);
         }
@@ -551,23 +592,6 @@ impl<D: Destination> Owner<'_, D> {
             Which::Call(..) if slot.owner.is_none() => self.hard_end,
             _ => self.teardown,
         };
-        if matches!(slot.stage, Stage::Creating) {
-            io.close(id)
-                .context("cancelling pending sandbox admission")?;
-            slot.stage = Stage::Cancelled;
-            slot.by = self.hard_end;
-            if let Which::Call(job, ..) = slot.which {
-                self.events.push_back((
-                    io.now(),
-                    Incoming::Decision(Event::CallFailed {
-                        job,
-                        reason: "the call stopped during startup".into(),
-                        model_requests_over_budget: self.routing.over_budget(job),
-                    }),
-                ));
-            }
-            return Ok(());
-        }
         let connected = matches!(
             slot.stage,
             Stage::Agent | Stage::Idle(_) | Stage::Running(_) | Stage::Lease(_)
@@ -619,12 +643,9 @@ impl<D: Destination> Owner<'_, D> {
         if matches!(slot.stage, Stage::Deleting) {
             return Ok(());
         }
-        let before = std::mem::replace(&mut slot.stage, Stage::Deleting);
         if let Which::Call(job, ..) = slot.which
-            && let Stage::Closing {
-                result: Some(result),
-                ..
-            } = before
+            && let Stage::Closing { result, .. } = &mut slot.stage
+            && let Some(result) = result.take()
         {
             let event = call_report(
                 job,
@@ -641,18 +662,22 @@ impl<D: Destination> Owner<'_, D> {
             slot.stage = Stage::AwaitingPublication;
             return Ok(());
         }
-        io.close(id).context("closing the sandbox connection")?;
-        if let Which::Lease(lease, ..) = slot.which {
-            let Some(main) = self
-                .leases
-                .get_mut(&lease)
-                .ok_or("unknown runner")?
-                .closed()
-            else {
+        let connection = if matches!(slot.stage, Stage::AwaitingPublication) {
+            "closing the judge connection"
+        } else {
+            "closing the sandbox connection"
+        };
+        io.close(id).context(connection)?;
+        slot.stage = Stage::Deleting;
+        let id = if let Which::Lease(lease, ..) = slot.which {
+            let runner = self.leases.get_mut(&lease).ok_or("unknown runner")?;
+            let Some(main) = runner.closed() else {
                 return Ok(());
             };
-            return io.submit(Work::Delete { id: main });
-        }
+            main
+        } else {
+            id
+        };
         io.submit(Work::Delete { id })
     }
 
@@ -717,16 +742,13 @@ impl<D: Destination> Owner<'_, D> {
         if let Stage::Running(call) = &slot.stage {
             io.cancel_load(call.job);
         }
-        let setting_up = matches!(
-            slot.stage,
-            Stage::Creating | Stage::Hello | Stage::Refusing(_) | Stage::Preparing(_)
-        );
-        if !matches!(
-            slot.stage,
-            Stage::Closing { .. } | Stage::Launching { retiring: true, .. }
-        ) {
-            if matches!(which, Which::Shared(_)) {
-                let job = match &slot.stage {
+        match &slot.stage {
+            Stage::Creating | Stage::Hello | Stage::Refusing(_) | Stage::Preparing(_) => {
+                self.fail_setup(io, which, reason)?;
+            }
+            Stage::Closing { .. } | Stage::Launching { retiring: true, .. } => {}
+            stage if matches!(which, Which::Shared(_)) => {
+                let job = match stage {
                     Stage::Running(call) => Some(call.job),
                     Stage::Releasing(release) => Some(release.job),
                     _ => None,
@@ -735,12 +757,8 @@ impl<D: Destination> Owner<'_, D> {
                 if let Some(job) = job {
                     self.end_shared_job(io, job, None, Err(reason))?;
                 }
-            } else {
-                self.failure(io, which, reason)?;
             }
-            if setting_up && matches!(which, Which::Agent(_) | Which::Shared(_)) {
-                self.release(io)?;
-            }
+            _ => self.failure(io, which, reason)?,
         }
         self.delete(io, id)
     }
@@ -751,11 +769,12 @@ impl<D: Destination> Owner<'_, D> {
         id: u64,
         cut: crate::body::Cut,
     ) -> Result<(), String> {
-        self.drop_transfers(io, id, &cut.reason())?;
+        let reason = cut.reason();
+        self.drop_transfers(io, id, &reason)?;
         if matches!(self.slots[&id].which, Which::Shared(_)) {
             self.finish_shared(io, id, shared::End::Cut(cut))
         } else {
-            self.retire(io, id, Some(Err(cut.reason())))
+            self.close_slot(io, id, Some(Err(reason)))
         }
     }
 
@@ -791,19 +810,12 @@ impl<D: Destination> Owner<'_, D> {
                     self.delete(io, id)?;
                 }
                 (_, Stage::Refusing(why)) => self.disconnected(io, id, why.clone())?,
-                (which, Stage::Creating) => {
+                (_, Stage::Creating) => {
                     io.close(id).context("cancelling sandbox startup")?;
-                    let pending = self.slots.get_mut(&id).ok_or("unknown starting sandbox")?;
-                    pending.stage = Stage::Cancelled;
-                    pending.by = self.hard_end;
-                    self.failure(
-                        io,
-                        which,
-                        "the sandbox exceeded its startup deadline".into(),
-                    )?;
-                    if matches!(which, Which::Agent(_) | Which::Shared(_)) {
-                        self.release(io)?;
-                    }
+                    let slot = self.slots.get_mut(&id).ok_or("unknown starting sandbox")?;
+                    let which = slot.cancel_start(self.hard_end)?;
+                    let reason = "the sandbox exceeded its startup deadline";
+                    self.fail_setup(io, which, reason.into())?;
                 }
                 (_, Stage::Cancelled | Stage::AwaitingPublication | Stage::Deleting) => {}
                 _ => self.disconnected(io, id, "the session exceeded its deadline".into())?,
