@@ -345,9 +345,9 @@ impl Receipts for Rc<Memory> {
     ) -> Result<(), String> {
         let mut disk = self.disk.borrow_mut();
         let previous = disk.receipts().to_vec();
-        let Some(text) = reaps::append(RUN, previous, self.clock.now(), name, ids, result)? else {
-            return Ok(());
-        };
-        disk.replace(Path::new(""), REAPS, &text)
+        reaps::append(RUN, previous, self.clock.now(), name, ids, result, |text| {
+            disk.replace(Path::new(""), REAPS, text)
+        })?;
+        Ok(())
     }
 }

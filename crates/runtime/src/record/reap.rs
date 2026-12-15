@@ -11,24 +11,19 @@ use schema::ir::Name;
 use serde_json::{Map, Value};
 use stdx::Context;
 
-use super::claim::{self, Claim, Ownership};
+use super::claim::{self, Ownership};
 use super::ending::{self, Cleanup, State};
 use super::{Record, replace, sockets, write_json};
 use crate::System;
 use crate::read_error::read_optional;
 use crate::record::reaps::{self, REAPS};
-use crate::sandbox::sweep::{Action, Release, SweepReport};
+use crate::sandbox::sweep::{Action, Release};
 
 /// What [`Record::reap`] deleted.
 #[derive(Debug)]
 pub struct Reaped {
-    /// The sandboxes that each provider it was given still listed, by the provider's name, now
-    /// deleted.
+    /// The sandbox IDs whose deletion this reap confirmed and recorded, by provider.
     pub sandboxes: Vec<(Name, Vec<SandboxId>)>,
-    /// The sandboxes that the record held undeleted on a provider it was given, by the provider's
-    /// name, which that provider no longer listed, as they had ended, now deleted with what each
-    /// left there.
-    pub ended: Vec<(Name, SandboxId)>,
     /// The directory of sockets removed, if there was one and every provider was swept.
     pub sockets: Option<PathBuf>,
     /// Whether the run had no outcome: the reap recorded it as failed.
@@ -81,19 +76,13 @@ impl Record {
                 )));
             }
         }
-        let after =
-            |name: &Name, ids: &[SandboxId], result: &_| self.note_reaped(name, ids, result);
-        let sweep = sweep(
-            providers.iter().copied(),
-            &run,
-            undeleted,
-            |claim| journal.persist(claim),
-            after,
-        );
+        let mut sandboxes = Vec::new();
+        let release = Release::new(providers.iter().copied(), undeleted);
+        let sweep = self.sweep(&run, release, &mut journal, &mut sandboxes);
         if let Some(Err(error)) = marked {
-            return crate::failed_also(Err(error), sweep.result());
+            return crate::failed_also(Err(error), sweep);
         }
-        let failed = sweep.result().err();
+        let failed = sweep.err();
         let complete = failed.is_none() && declared.keys().all(reached);
         let sockets = sockets(&self.dir);
         let sockets = match complete.then(|| fs::remove_dir_all(&sockets)) {
@@ -106,8 +95,7 @@ impl Record {
             ending::swept(&self.dir)?;
         }
         Ok(Reaped {
-            sandboxes: sweep.listed,
-            ended: sweep.ended,
+            sandboxes,
             sockets,
             lost,
             failed,
@@ -143,19 +131,51 @@ impl Record {
         Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)
     }
 
+    fn sweep(
+        &self,
+        run: &RunTag,
+        mut release: Release<&dyn Sweep>,
+        journal: &mut claim::Journal<impl claim::Storage>,
+        sandboxes: &mut Vec<(Name, Vec<SandboxId>)>,
+    ) -> Result<(), String> {
+        while let Some(step) = release.step() {
+            let provider = step.provider;
+            match step.action {
+                Action::List => release.listed(provider.list(run)),
+                Action::Locate(launch) => release.located(provider.locate(run, &launch.name)),
+                Action::Confirm(claim) => {
+                    let result = claim
+                        .operation()
+                        .ok_or_else(|| "a pending claim has no operation".to_owned())
+                        .and_then(|operation| provider.confirm(run, &claim.id, operation));
+                    release.checked(result);
+                }
+                Action::Persist(claim) => release.checked(journal.persist(claim)),
+                Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
+                Action::Record { ids, deleted } => {
+                    release.checked(self.note_reaped(step.name, ids, deleted, sandboxes));
+                }
+            }
+        }
+        release.finish()
+    }
+
     fn note_reaped(
         &self,
         provider: &Name,
         ids: &[SandboxId],
         deleted: &Result<(), Undeleted>,
+        sandboxes: &mut Vec<(Name, Vec<SandboxId>)>,
     ) -> Result<(), String> {
         let at = UnixTime::of(SystemTime::now())?.since_epoch();
         let previous = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        let Some(text) = reaps::append(&self.id, previous, at, provider, ids, deleted)? else {
-            return Ok(());
-        };
-        // A reap is no run's, so it syncs on the machine.
-        replace(&System, &self.dir, REAPS, &text)
+        let removed = reaps::append(&self.id, previous, at, provider, ids, deleted, |text| {
+            replace(&System, &self.dir, REAPS, text)
+        })?;
+        if !removed.is_empty() {
+            sandboxes.push((provider.clone(), removed));
+        }
+        Ok(())
     }
 
     /// What each provider that the run's roles are placed on reported of its environment, by its
@@ -185,32 +205,4 @@ impl Record {
             })
             .collect()
     }
-}
-
-fn sweep<'p>(
-    providers: impl IntoIterator<Item = (&'p Name, &'p dyn Sweep)>,
-    run: &RunTag,
-    known: Vec<Ownership>,
-    mut remember: impl FnMut(&Claim) -> Result<(), String>,
-    after: impl Fn(&Name, &[SandboxId], &Result<(), Undeleted>) -> Result<(), String>,
-) -> SweepReport {
-    let mut release = Release::new(providers, known);
-    while let Some(step) = release.step() {
-        let provider = step.provider;
-        match step.action {
-            Action::List => release.listed(provider.list(run)),
-            Action::Locate(launch) => release.located(provider.locate(run, &launch.name)),
-            Action::Confirm(claim) => {
-                let result = claim
-                    .operation()
-                    .ok_or_else(|| "a pending claim has no operation".to_owned())
-                    .and_then(|operation| provider.confirm(run, &claim.id, operation));
-                release.checked(result);
-            }
-            Action::Persist(claim) => release.checked(remember(claim)),
-            Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
-            Action::Record { ids, deleted } => release.checked(after(step.name, ids, deleted)),
-        }
-    }
-    release.finish()
 }

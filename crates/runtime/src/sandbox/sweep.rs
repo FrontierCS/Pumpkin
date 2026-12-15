@@ -10,24 +10,6 @@ use stdx::Context;
 use crate::failed_also;
 use crate::record::claim::{Claim, Launch, Ownership};
 
-#[derive(Default)]
-pub(crate) struct SweepReport {
-    /// Only providers whose list, deletes and receipts all succeeded.
-    pub(crate) listed: Vec<(Name, Vec<SandboxId>)>,
-    pub(crate) ended: Vec<(Name, SandboxId)>,
-    failures: Vec<String>,
-}
-
-impl SweepReport {
-    pub(crate) fn result(&self) -> Result<(), String> {
-        if self.failures.is_empty() {
-            Ok(())
-        } else {
-            Err(self.failures.join("; "))
-        }
-    }
-}
-
 pub(crate) enum Action {
     List,
     Locate(Launch),
@@ -50,7 +32,7 @@ struct Provider<P> {
     name: Name,
     handle: P,
     claims: VecDeque<Ownership>,
-    unlisted: Vec<SandboxId>,
+    known: Vec<SandboxId>,
     listing: Result<Vec<SandboxId>, String>,
 }
 
@@ -59,7 +41,7 @@ pub(crate) struct Release<P> {
     current: usize,
     action: Action,
     unresolved: bool,
-    report: SweepReport,
+    failures: Vec<String>,
 }
 
 impl<P: Copy> Release<P> {
@@ -75,7 +57,7 @@ impl<P: Copy> Release<P> {
                 name: name.clone(),
                 handle,
                 claims: VecDeque::new(),
-                unlisted: Vec::new(),
+                known: Vec::new(),
                 listing: Ok(Vec::new()),
             });
         }
@@ -85,7 +67,7 @@ impl<P: Copy> Release<P> {
             match item {
                 Ownership::Assigned(claim) if claim.pending_slot().is_none() => {
                     if let Some(provider) = provider {
-                        provider.unlisted.push(claim.id);
+                        provider.known.push(claim.id);
                     }
                 }
                 item => match provider {
@@ -99,7 +81,7 @@ impl<P: Copy> Release<P> {
             current: 0,
             action: Action::List,
             unresolved,
-            report: SweepReport::default(),
+            failures: Vec::new(),
         }
     }
 
@@ -158,7 +140,7 @@ impl<P: Copy> Release<P> {
             Action::Confirm(claim) if result.is_ok() => self.action = Action::Persist(claim),
             Action::Confirm(claim) | Action::Persist(claim) => match result {
                 Ok(()) => {
-                    self.providers[self.current].unlisted.push(claim.id);
+                    self.providers[self.current].known.push(claim.id);
                     self.next_claim();
                 }
                 Err(why) => self.pending(format!(
@@ -174,7 +156,7 @@ impl<P: Copy> Release<P> {
 
     fn pending(&mut self, error: String) {
         self.unresolved = true;
-        self.report.failures.push(error);
+        self.failures.push(error);
         self.next_claim();
     }
 
@@ -182,17 +164,18 @@ impl<P: Copy> Release<P> {
     // is durable, a listing can include another provider's only evidence.
     fn next_delete(&mut self) {
         while let Some(provider) = self.providers.front_mut() {
-            if self.unresolved
-                && let Ok(listed) = &mut provider.listing
-            {
-                listed.retain(|id| provider.unlisted.contains(id));
+            let mut ids = match &mut provider.listing {
+                Ok(listed) => mem::take(listed),
+                Err(_) => Vec::new(),
+            };
+            if self.unresolved {
+                ids.retain(|id| provider.known.contains(id));
             }
             // Delete checks ownership independently, even if the provider could not list.
-            let listed = provider.listing.as_deref().unwrap_or_default();
-            provider.unlisted.retain(|id| !listed.contains(id));
-            if !listed.is_empty() || !provider.unlisted.is_empty() {
-                self.action =
-                    Action::Delete(listed.iter().chain(&provider.unlisted).cloned().collect());
+            provider.known.retain(|id| !ids.contains(id));
+            ids.append(&mut provider.known);
+            if !ids.is_empty() {
+                self.action = Action::Delete(ids);
                 return;
             }
             self.finish_provider(Ok(()));
@@ -228,22 +211,17 @@ impl<P: Copy> Release<P> {
         let Some(provider) = self.providers.pop_front() else {
             unreachable!("only a listed provider can finish")
         };
-        match failed_also(provider.listing, result) {
-            Ok(listed) => {
-                self.report.ended.extend(
-                    provider
-                        .unlisted
-                        .into_iter()
-                        .map(|id| (provider.name.clone(), id)),
-                );
-                self.report.listed.push((provider.name, listed));
-            }
-            Err(error) => self.report.failures.push(error),
+        if let Err(error) = failed_also(provider.listing, result) {
+            self.failures.push(error);
         }
     }
 
-    pub(crate) fn finish(&mut self) -> SweepReport {
+    pub(crate) fn finish(&self) -> Result<(), String> {
         assert!(self.providers.is_empty());
-        mem::take(&mut self.report)
+        if self.failures.is_empty() {
+            Ok(())
+        } else {
+            Err(self.failures.join("; "))
+        }
     }
 }

@@ -39,8 +39,9 @@ pub(crate) fn append(
     provider: &Name,
     ids: &[SandboxId],
     deleted: &Result<(), Undeleted>,
-) -> Result<Option<Vec<u8>>, String> {
-    let before = bytes.len();
+    replace: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<Vec<SandboxId>, String> {
+    let mut confirmed = Vec::new();
     let at_ns = log::nanos(at);
     for id in ids {
         if deleted
@@ -57,8 +58,12 @@ pub(crate) fn append(
         };
         serde_json::to_writer(&mut bytes, &line).context("encoding the sandbox removal")?;
         bytes.push(b'\n');
+        confirmed.push(id.clone());
     }
-    Ok((bytes.len() != before).then_some(bytes))
+    if !confirmed.is_empty() {
+        replace(&bytes)?;
+    }
+    Ok(confirmed)
 }
 
 pub(super) fn apply<'a>(

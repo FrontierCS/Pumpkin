@@ -199,7 +199,12 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
         blocked: Cell::new(Some("box1")),
     };
     let reap = || record.reap(&[(&name, &provider)]);
-    assert!(reap().unwrap().failed.is_some());
+    let partial = reap().unwrap();
+    assert!(partial.failed.unwrap().contains("delete unavailable"));
+    assert_eq!(
+        partial.sandboxes,
+        [(name.clone(), vec![SandboxId::from("box0".to_owned())])]
+    );
     assert!(!record.ended_clean().unwrap());
     let path = dir.join("reaps.jsonl");
     let line = fs::read_to_string(&path).unwrap();
@@ -302,6 +307,7 @@ fn a_published_answer_survives_driver_loss_and_cleanup_retries() {
     assert!(!record.reap(&[]).unwrap().lost);
     let blocked = reap().unwrap();
     assert!(!blocked.lost && blocked.failed.unwrap().contains("delete unavailable"));
+    assert_eq!(blocked.sandboxes, Vec::new());
     assert_eq!(report(), answer);
     assert!(!record.ended_clean().unwrap());
     provider.blocked.set(None);
@@ -360,19 +366,19 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     fs::write(&outcome, r#"{"state":"finished"}"#).unwrap();
     let [a, b, late] = ["a", "b", "late"].map(|id| SandboxId::from(id.to_owned()));
     let provider = Inventory {
-        live: RefCell::new(vec![a, b.clone(), late.clone()]),
+        live: RefCell::new(vec![a.clone(), b.clone(), late.clone()]),
         list_down: Cell::new(true),
         blocked: Cell::new(Some("b")),
     };
     let reap = || record.reap(&[(&name, &provider)]);
     let first = reap().unwrap();
-    assert_eq!(*provider.live.borrow(), [b, late.clone()]);
+    assert_eq!(*provider.live.borrow(), [b.clone(), late.clone()]);
     let failed = first.failed.unwrap();
     assert!(
         failed.contains("list unavailable") && failed.contains("delete unavailable"),
         "{failed}"
     );
-    assert!(first.sandboxes.is_empty() && first.ended.is_empty());
+    assert_eq!(first.sandboxes, Vec::new());
     assert!(first.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(record.reap(&[]).unwrap().sockets.is_none());
     assert!(dir.join("sockets").is_dir());
@@ -380,7 +386,7 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     let second = reap().unwrap();
     assert_eq!(*provider.live.borrow(), std::slice::from_ref(&late));
     assert!(second.failed.unwrap().contains("list unavailable"));
-    assert!(second.sandboxes.is_empty() && second.ended.is_empty());
+    assert_eq!(second.sandboxes, Vec::new());
     assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(!dir.join("reaps.jsonl").exists());
     assert!(!record.ended_clean().unwrap());
@@ -390,15 +396,8 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     provider.list_down.set(false);
     let last = reap().unwrap();
     assert!(last.failed.is_none());
-    assert_eq!(
-        last.ended
-            .iter()
-            .map(|(_, id)| id.as_str())
-            .collect::<Vec<_>>(),
-        ["a", "b"]
-    );
     assert!(record.ended_clean().unwrap());
-    assert_eq!(last.sandboxes, [(name.clone(), vec![late])]);
+    assert_eq!(last.sandboxes, [(name.clone(), vec![late, a, b])]);
     assert!(provider.live.borrow().is_empty());
     assert_eq!(last.sockets, Some(dir.join("sockets")));
     let receipts = fs::read_to_string(dir.join("reaps.jsonl")).unwrap();

@@ -124,6 +124,6 @@ impl Cleanup {
                 Err(reply) => self.complete(reply),
             }
         }
-        Some(self.release.finish().result())
+        Some(self.release.finish())
     }
 }

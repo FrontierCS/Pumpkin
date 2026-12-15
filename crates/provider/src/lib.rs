@@ -69,9 +69,10 @@ pub trait Sweep {
     /// deleted all the same.
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted>;
 
-    /// Lists the IDs of all sandboxes tagged with `run` until deletion, including
-    /// resources that appeared after a create timed out. A provider may omit only
-    /// sandboxes it has already stopped and freed.
+    /// List every sandbox tagged with `run` until it is stopped and freed,
+    /// including those that appear after a create times out. A listing can lag
+    /// a launch, so an omission cannot prove release. Cleanup also submits
+    /// recorded IDs to [`Self::delete`].
     fn list(&self, run: &RunTag) -> Result<Vec<SandboxId>, String>;
 }
 

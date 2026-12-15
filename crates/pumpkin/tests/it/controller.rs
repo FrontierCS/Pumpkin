@@ -232,6 +232,39 @@ fn boot_advises_a_reap_that_a_client_can_run() {
 }
 
 #[test]
+fn boot_reports_unconfirmed_cleanup_on_an_unreachable_provider() {
+    let scratch = Scratch::new();
+    install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
+    let id = "20261108-120210-0a00000e";
+    let mut pending = returned(1.0);
+    pending["cleanup"] = json!("pending");
+    super::write_containerd_record(
+        &scratch,
+        id,
+        "/nonexistent/containerd.sock",
+        "pumpkin",
+        Some(pending.clone()),
+    );
+    move_runs(&scratch, "home/.pumpkin/runs");
+    let mut boot = scratch.program(controllers(&scratch), &["controller", "boot"]);
+    let output = boot.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        said.contains(&format!(
+            "run {id} may still have sandboxes on provider `local`"
+        )),
+        "{said}"
+    );
+    let dir = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    let bytes = fs::read(dir.join("outcome.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        pending
+    );
+}
+
+#[test]
 fn boot_installed_builds() {
     let scratch = Scratch::new();
     let (_, id, _) = started_job(&scratch);

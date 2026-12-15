@@ -433,12 +433,15 @@ fn check_records(mut cloud: Cloud) {
         let released = reap();
         assert_eq!(released.failed, None);
         assert_eq!(
-            released.ended,
-            [(provider.clone(), SandboxId::from("id-agent-2".to_owned()))]
+            released.sandboxes,
+            [(
+                provider.clone(),
+                vec![SandboxId::from("id-agent-2".to_owned())]
+            )]
         );
         let repeated = reap();
         assert_eq!(repeated.failed, None);
-        assert_eq!(repeated.ended, Vec::new());
+        assert_eq!(repeated.sandboxes, Vec::new());
     }
 }
 

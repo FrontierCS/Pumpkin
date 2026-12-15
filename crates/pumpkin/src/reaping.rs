@@ -193,7 +193,6 @@ pub(crate) struct RunReaped {
     record: String,
     unreached: Vec<(Name, String)>,
     sandboxes: Vec<(Name, Vec<String>)>,
-    ended: Vec<(Name, String)>,
     sockets: Option<String>,
     lost: bool,
     failed: Option<String>,
@@ -201,8 +200,7 @@ pub(crate) struct RunReaped {
 
 impl RunReaped {
     fn left(&self) -> bool {
-        let sandboxes = self.sandboxes.iter().any(|(_, ids)| !ids.is_empty());
-        sandboxes || !self.ended.is_empty() || self.sockets.is_some() || self.lost
+        !self.sandboxes.is_empty() || self.sockets.is_some() || self.lost
     }
 
     fn reached(&self) -> bool {
@@ -223,7 +221,6 @@ impl RunReaped {
             record,
             unreached,
             sandboxes,
-            ended,
             sockets,
             lost,
             failed: _,
@@ -238,25 +235,16 @@ impl RunReaped {
                     next::reap(at),
                 )),
                 Reaper::Boot => say(format_args!(
-                    "run {id}'s sandboxes on provider `{name}`, if it left any, end by the run's \
-                     hard end, as the boot can't reach it: {error}"
+                    "run {id} may still have sandboxes on provider `{name}`. The controller \
+                     couldn't reach it at boot ({error}). Run `pumpkin reap` from a client."
                 )),
             }
         }
         for (name, ids) in sandboxes {
-            if ids.is_empty() {
-                continue;
-            }
             let sandboxes = counted(ids.len(), "sandbox");
             say(format_args!(
-                "run {id} left {sandboxes} on provider `{name}`, now removed: {}",
+                "provider `{name}` confirmed removal of {sandboxes} ({}) for run {id}",
                 ids.join(", ")
-            ));
-        }
-        for (name, sandbox) in ended {
-            say(format_args!(
-                "run {id}'s sandbox {sandbox} on provider `{name}` had ended, as it isn't listed \
-                 there now: what it left there is now removed"
             ));
         }
         if let Some(sockets) = sockets {
@@ -553,7 +541,6 @@ fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String>
         record: record.dir().display().to_string(),
         unreached,
         sandboxes: Vec::new(),
-        ended: Vec::new(),
         sockets: None,
         lost: false,
         failed: None,
@@ -567,7 +554,6 @@ fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String>
     };
     let Reaped {
         sandboxes,
-        ended,
         sockets,
         lost,
         failed: unswept,
@@ -577,9 +563,6 @@ fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String>
     };
     run.sandboxes = (sandboxes.into_iter())
         .map(|(name, sandboxes)| (name, ids(sandboxes)))
-        .collect();
-    run.ended = (ended.into_iter())
-        .map(|(name, sandbox)| (name, sandbox.as_str().to_owned()))
         .collect();
     run.sockets = sockets.map(|sockets| sockets.display().to_string());
     run.lost = lost;
