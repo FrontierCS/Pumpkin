@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use schema::frame;
 use schema::ir::Mode;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
@@ -13,7 +14,7 @@ use super::stream::{self, Unanswered};
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Item {
+pub enum Item {
     Directory {
         path: OsString,
     },
@@ -31,19 +32,19 @@ pub(crate) enum Item {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Stamp {
-    pub(crate) size_bytes: u64,
-    pub(crate) modified_seconds: i64,
+pub struct Stamp {
+    pub size_bytes: u64,
+    pub modified_seconds: i64,
 }
 
-pub(crate) const MUTABLE: [&str; 4] = [
+pub const MUTABLE: [&str; 4] = [
     ownership::FILE,
     ownership::REDO,
     "reaps.jsonl",
     "outcome.json",
 ];
 
-pub(crate) fn decode_held(body: &[u8]) -> Result<BTreeMap<PathBuf, Stamp>, String> {
+pub fn decode_held(body: &[u8]) -> Result<BTreeMap<PathBuf, Stamp>, String> {
     serde_json::Deserializer::from_slice(body)
         .into_iter::<(OsString, Stamp)>()
         .map(|entry| entry.map(|(path, stamp)| (PathBuf::from(path), stamp)))
@@ -51,7 +52,7 @@ pub(crate) fn decode_held(body: &[u8]) -> Result<BTreeMap<PathBuf, Stamp>, Strin
         .context("reading the list of files the copy holds failed")
 }
 
-pub(crate) fn changes(
+pub fn changes(
     mut files: BTreeMap<PathBuf, Stamp>,
     mut held: BTreeMap<PathBuf, Stamp>,
 ) -> impl Iterator<Item = (PathBuf, Stamp)> {
@@ -69,7 +70,113 @@ pub(crate) fn changes(
         .filter(move |(name, stamp)| held.get(name) != Some(stamp))
 }
 
-pub(crate) trait Destination {
+#[derive(Default)]
+pub struct Entries {
+    pub dirs: Vec<PathBuf>,
+    pub files: BTreeMap<PathBuf, Stamp>,
+    pub unread: Option<String>,
+}
+
+/// A record whose driver has let go of it. Names are relative to its root.
+pub trait Source {
+    type File: Read;
+
+    fn root(&self) -> &Path;
+    fn entries(&self) -> Result<Entries, String>;
+    /// Only require this build's ownership files when it can read the record.
+    fn readable(&self) -> bool;
+    fn open(&self, name: &Path, stamp: Stamp) -> Result<(Self::File, Mode), String>;
+    /// Check for changes before sending the last bytes that would publish this file.
+    fn verify(&self, name: &Path, file: &Self::File, stamp: Stamp) -> Result<(), String>;
+    fn writer(&self) -> Option<String>;
+}
+
+/// Send an ended record, leaving out immutable files that the copy holds.
+pub fn send(output: &mut impl Write, source: &impl Source, body: &[u8]) -> Result<(), String> {
+    let root = source.root();
+    let held = decode_held(body)?;
+    let Entries {
+        dirs,
+        files,
+        mut unread,
+    } = source.entries()?;
+    for name in MUTABLE {
+        let path = Path::new(name);
+        let required = held.contains_key(path) || matches!(name, ownership::FILE | ownership::REDO);
+        if required && !files.contains_key(path) && source.readable() {
+            unread.get_or_insert_with(|| format!("{} is missing", root.join(path).display()));
+        }
+    }
+    let record = Path::new("record.json");
+    let refresh = held.contains_key(record);
+    if !files.contains_key(record) && unread.is_none() {
+        return Err(format!(
+            "{} has no record.json to copy: expected a run's record",
+            root.display()
+        ));
+    }
+    for path in dirs {
+        wrote(
+            output,
+            &Item::Directory {
+                path: path.into_os_string(),
+            },
+        )?;
+    }
+    for (name, stamp) in changes(files, held) {
+        let publishes = name == record || refresh && name == Path::new("outcome.json");
+        if publishes && unread.is_some() {
+            continue;
+        }
+        match source.open(&name, stamp) {
+            Ok((file, mode)) => send_file(output, source, &name, stamp, mode, file)?,
+            Err(error) => {
+                unread.get_or_insert(error);
+            }
+        }
+    }
+    let writer = source.writer();
+    wrote(output, &Item::Copied { unread, writer })
+}
+
+fn send_file<S: Source>(
+    output: &mut impl Write,
+    source: &S,
+    name: &Path,
+    stamp: Stamp,
+    mode: Mode,
+    file: S::File,
+) -> Result<(), String> {
+    wrote(
+        output,
+        &Item::File {
+            path: name.as_os_str().to_owned(),
+            stamp,
+            mode,
+        },
+    )?;
+    let mut file = file.take(stamp.size_bytes);
+    while file.limit() > 0 {
+        let chunk = frame::encode_chunk(&Item::Data, &mut file)
+            .map_err(|error| format!("{}: {error}", source.root().join(name).display()))?;
+        if file.limit() == 0 {
+            source.verify(name, file.get_ref(), stamp)?;
+        }
+        output
+            .write_all(&chunk)
+            .and_then(|()| output.flush())
+            .context(WRITE_ERROR)?;
+    }
+    Ok(())
+}
+
+const WRITE_ERROR: &str = "writing the record to the client failed";
+
+fn wrote(output: &mut impl Write, head: &Item) -> Result<(), String> {
+    frame::write(output, head, &[]).context(WRITE_ERROR)
+}
+
+pub trait Destination {
     type File: Write;
 
     fn held(&self) -> Vec<u8>;
@@ -86,7 +193,7 @@ pub(crate) trait Destination {
     fn has_record(&self) -> bool;
 }
 
-pub(crate) fn transfer<R: Read>(
+pub fn transfer<R: Read>(
     dest: &mut impl Destination,
     progress: &mut dyn FnMut(),
     request: impl FnOnce(&[u8]) -> Result<R, Unanswered>,

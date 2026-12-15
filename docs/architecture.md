@@ -98,9 +98,9 @@ Cleanup combines each provider's inventory with recorded launches and IDs. An un
 
 The simulator uses the same task loader, placement and build scheduler. `runtime::simulate` runs the WebAssembly workers and execution loop with a virtual clock and scripted peers. Each seed checks the resulting actions, records and provider resources.
 
-### `crates/pumpkin`, `crates/install`, `crates/members`, `crates/retention`
+### `crates/pumpkin`, `crates/controller-link`, `crates/install`, `crates/members`, `crates/retention`
 
-In `pumpkin`, `run.rs` and `driver.rs` start a local run. `config.rs` reads the machine's configuration. `star.rs` supplies the task files and builder to the runtime. `reaping.rs` checks provider identity against the record before cleanup. `link.rs` defines the controller protocol, `controller` is the client, `serve` handles requests, and `job` runs jobs.
+In `pumpkin`, `run.rs` and `driver.rs` start a local run. `config.rs` reads the machine's configuration. `star.rs` supplies the task files and builder to the runtime. `reaping.rs` checks provider identity against the record before cleanup. `controller-link` shares the record sender, receiver and retry policy with the simulator. `link.rs` defines the controller requests, `controller` is the client, `serve` handles requests, and `job` runs jobs.
 
 `install` lays out an install's files, `members` parses the members list, and `retention` decides what a controller prunes. None does I/O, so their tests pin each rule on values. Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 

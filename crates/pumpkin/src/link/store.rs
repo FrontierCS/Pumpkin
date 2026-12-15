@@ -6,13 +6,14 @@
 use std::io::{self, Cursor, Read, Write};
 use std::process::ChildStdin;
 
+use controller_link::stream::{Head, Unanswered};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use schema::frame::{self, MAX_BODY_BYTES};
 use schema::ir::Sha256Digest;
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Head, Link, Part, Request, Unanswered};
+use super::{Ask, Link, Part, Request};
 use crate::manifest;
 use crate::manifest::store::{Missing, PutAnswer};
 

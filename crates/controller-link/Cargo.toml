@@ -1,0 +1,20 @@
+[package]
+name = "controller-link"
+version.workspace = true
+description = "Controller answer streams, record copies and retries"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+ownership = { path = "../ownership" }
+schema = { path = "../schema" }
+stdx = { path = "../stdx", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

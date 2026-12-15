@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use controller_link::record::{Destination, Stamp};
 use provider::RunTag;
 use schema::ir::Mode;
 use stdx::Context as _;
@@ -15,8 +16,7 @@ use tempfile::NamedTempFile;
 use super::Reached;
 use super::linking::Build;
 use crate::link::MAX_REQUEST_BODY_BYTES;
-use crate::link::copy::{CopiedRequest, held};
-use crate::link::record::{Destination, Stamp};
+use crate::link::copy::{CopiedRequest, held, stamp_of};
 use crate::{next, say};
 
 // Match tempfile's default suffix so a copy recognizes scratch directories left by older copies.
@@ -136,7 +136,7 @@ impl Destination for Disk<'_> {
             .ok()
             .filter(fs::Metadata::is_file)
             .as_ref()
-            .map(Stamp::of);
+            .map(stamp_of);
         file.persist(&to).context(to.display())?;
         Ok(previous)
     }

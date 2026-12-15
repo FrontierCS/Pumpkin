@@ -11,11 +11,11 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-ownership = { path = "../ownership" }
 aws = { path = "../aws" }
 carrier = { path = "../carrier" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../../providers/containerd" }
+controller-link = { path = "../controller-link" }
 ec2 = { path = "../../providers/ec2" }
 engine = { path = "../engine" }
 install = { path = "../install" }
@@ -54,6 +54,7 @@ mimalloc = { workspace = true, features = ["no_thp"] }
 
 [dev-dependencies]
 guide = { path = "../guide" }
+ownership = { path = "../ownership" }
 test-support = { path = "../test-support" }
 worker = { path = "../worker" }
 anstyle-svg.workspace = true

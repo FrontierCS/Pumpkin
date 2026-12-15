@@ -2,20 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use controller_link::record::{Destination, Item, Stamp, changes, decode_held, transfer};
+use controller_link::retry::{self, Attempt};
+use controller_link::stream::{Head, Unanswered};
 use schema::frame;
 use schema::ir::Mode;
 use schema::sandbox::tree_mode;
-
-#[path = "../../src/link/record.rs"]
-mod record;
-#[path = "../../src/controller/retry.rs"]
-mod retry;
-#[path = "../../src/link/stream.rs"]
-mod stream;
-
-use record::{Destination, Item, Stamp, changes, decode_held, transfer};
-use retry::Attempt;
-use stream::{Head, Unanswered};
 
 #[derive(Default)]
 struct Memory(BTreeMap<PathBuf, (Stamp, Vec<u8>)>);

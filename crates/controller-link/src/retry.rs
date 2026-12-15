@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 // The pauses between attempts after a link ends before its answer is whole.
-pub(super) const AGAIN: [Duration; 6] = [
+pub const AGAIN: [Duration; 6] = [
     Duration::ZERO,
     Duration::from_secs(5),
     Duration::from_secs(15),
@@ -10,13 +10,13 @@ pub(super) const AGAIN: [Duration; 6] = [
     Duration::from_mins(2),
 ];
 
-pub(super) enum Attempt<T, C> {
+pub enum Attempt<T, C> {
     Done(T),
     Cut { reason: String, at: C },
 }
 
 // Only consecutive cuts without progress spend the retry budget.
-pub(super) fn run<T, C>(
+pub fn run<T, C>(
     mut request: impl FnMut(&mut (dyn FnMut() + Send)) -> Result<Attempt<T, C>, String>,
     mut wait: impl FnMut(&str, Duration, usize),
 ) -> Result<Attempt<T, C>, String> {

@@ -6,6 +6,7 @@
 
 use std::time::SystemTime;
 
+use controller_link::stream::Unanswered;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 
@@ -15,9 +16,7 @@ use super::send::{send, tree};
 use super::{Name, Reached};
 use crate::cli::Exit;
 use crate::ending::Printed;
-use crate::link::{
-    Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest, Unanswered,
-};
+use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::{ReapedRuns, Reaper};
 use crate::workspace::Workspace;
 use crate::{cli, config, next, say};

@@ -9,7 +9,6 @@ mod follow;
 mod linking;
 mod listing;
 mod location;
-mod retry;
 mod send;
 mod viewing;
 

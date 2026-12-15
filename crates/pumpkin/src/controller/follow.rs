@@ -4,11 +4,12 @@
 use std::collections::BTreeSet;
 use std::io::{self, Stderr, Write as _};
 
+use controller_link::stream::Unanswered;
 use stdx::terminal::Relay;
 
 use super::Reached;
 use super::linking::Build;
-use crate::link::{Ask, Followed, Link, Unanswered};
+use crate::link::{Ask, Followed, Link};
 
 pub(super) enum Finished {
     Ran { writer: Option<String> },

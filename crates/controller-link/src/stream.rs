@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 // The whole of serde's message for a head that is neither, which would otherwise name this type.
 #[serde(tag = "type", rename_all = "snake_case")]
 #[serde(expecting = "it is neither an answer to the request nor a refusal")]
-pub(super) enum Head<H> {
+pub enum Head<H> {
     /// Nothing took effect, or, in a streamed answer, nothing after the items before it, for the
     /// reason that `message` gives, with what to do.
     Refused { message: String },
@@ -20,7 +20,7 @@ pub(super) enum Head<H> {
 
 /// Why a link gave no answer.
 #[derive(Debug)]
-pub(crate) enum Unanswered {
+pub enum Unanswered {
     /// The frames ended before what was asked for was whole, as when the connection is cut: how.
     /// A repeatable request may be asked again over another link.
     Unreached(String),
@@ -30,7 +30,7 @@ pub(crate) enum Unanswered {
 }
 
 /// The next frame of a streamed answer, or the peer's refusal at that point.
-pub(super) fn item<H: DeserializeOwned>(
+pub fn item<H: DeserializeOwned>(
     input: &mut impl Read,
 ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
     let (head, body) = read(input, "the answer")?;
@@ -41,7 +41,7 @@ pub(super) fn item<H: DeserializeOwned>(
     }
 }
 
-pub(super) fn read<T: DeserializeOwned>(
+pub fn read<T: DeserializeOwned>(
     input: &mut impl Read,
     what: &str,
 ) -> Result<(T, Vec<u8>), Unanswered> {

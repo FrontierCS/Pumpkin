@@ -291,6 +291,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "controller-link"
+version = "0.0.0"
+dependencies = [
+ "ownership",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -917,6 +928,7 @@ dependencies = [
  "clap",
  "containerd",
  "containerd-provider",
+ "controller-link",
  "ec2",
  "engine",
  "expect-test",

@@ -1,16 +1,16 @@
 //! The files a copy holds, and the files and directories that fill it in.
 //! Paths travel as Unix names, including ones that aren't UTF-8.
 
-use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use controller_link::record::{Entries, Stamp};
+use controller_link::stream::Unanswered;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
-use super::record::Stamp;
-use super::{Ask, Link, Request, Unanswered};
+use super::{Ask, Link, Request};
 
 // Set from the largest controller record measured:
 // https://github.com/FrontierCS/Pumpkin/pull/121
@@ -54,47 +54,36 @@ impl Request for CopiedRequest {
     }
 }
 
-impl Stamp {
-    pub(crate) fn of(metadata: &fs::Metadata) -> Self {
-        Self {
-            size_bytes: metadata.len(),
-            modified_seconds: metadata.mtime(),
+pub(crate) fn stamp_of(metadata: &fs::Metadata) -> Stamp {
+    Stamp {
+        size_bytes: metadata.len(),
+        modified_seconds: metadata.mtime(),
+    }
+}
+
+pub(crate) fn entries(root: &Path) -> Result<Entries, String> {
+    let mut found = Entries::default();
+    walk(root, |entry| {
+        match entry {
+            Ok((path, meta)) if meta.is_dir() => found.dirs.push(path),
+            Ok((path, meta)) if meta.is_file() => {
+                found.files.insert(path, stamp_of(&meta));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                found.unread.get_or_insert(error);
+            }
         }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Entries {
-    pub(crate) dirs: Vec<PathBuf>,
-    pub(crate) files: BTreeMap<PathBuf, Stamp>,
-    pub(crate) unread: Option<String>,
-}
-
-impl Entries {
-    pub(crate) fn at(root: &Path) -> Result<Self, String> {
-        let mut found = Self::default();
-        walk(root, |entry| {
-            match entry {
-                Ok((path, meta)) if meta.is_dir() => found.dirs.push(path),
-                Ok((path, meta)) if meta.is_file() => {
-                    found.files.insert(path, Stamp::of(&meta));
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    found.unread.get_or_insert(error);
-                }
-            }
-            if found.dirs.len() + found.files.len() > RECORD_ENTRIES {
-                return Err(format!(
-                    "{} holds over {RECORD_ENTRIES} files and directories: pack the largest \
+        if found.dirs.len() + found.files.len() > RECORD_ENTRIES {
+            return Err(format!(
+                "{} holds over {RECORD_ENTRIES} files and directories: pack the largest \
                      directories into archives and copy the record again",
-                    root.display()
-                ));
-            }
-            Ok(())
-        })?;
-        Ok(found)
-    }
+                root.display()
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 /// A JSON stream of the names and stamps found in the copy. A file left out is sent again.
@@ -107,7 +96,7 @@ pub(crate) fn held(root: &Path, limit: usize) -> Vec<u8> {
             && meta.is_file()
         {
             let before = body.len();
-            let pair = (path.as_os_str(), Stamp::of(&meta));
+            let pair = (path.as_os_str(), stamp_of(&meta));
             serde_json::to_writer(&mut body, &pair).unwrap_or_else(|error| {
                 unreachable!("a Unix name and two integers written into a Vec are JSON: {error}")
             });

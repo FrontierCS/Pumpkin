@@ -19,16 +19,16 @@
 
 pub(crate) mod copy;
 mod health;
-pub(crate) mod record;
 mod said;
 pub(crate) mod store;
-mod stream;
 
 use std::io::{self, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
+use controller_link::record;
+use controller_link::stream::{self, Head, Unanswered};
 use members::Member;
 use schema::frame::{self, MAX_BODY_BYTES};
 use schema::ir::Sha256Digest;
@@ -39,8 +39,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::health::{Boot, Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
-use self::stream::Head;
-pub(crate) use self::stream::Unanswered;
 use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
