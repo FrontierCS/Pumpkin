@@ -60,6 +60,7 @@ pub const POLICY: placement::Policy = placement::Policy {
     classes: placement::Classes::Configurable(|sandbox, companions| {
         sandbox.needs.gpu.is_none() && companions == 0 && sandbox.assets.is_empty()
     }),
+    resources: None,
     companions: None,
     asset_path: None,
 };

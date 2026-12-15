@@ -66,6 +66,7 @@ pub const POLICY: placement::Policy = placement::Policy {
     classes: placement::Classes::Configurable(|sandbox, _| {
         sandbox.needs.cpu_features.is_empty() && sandbox.needs.cpu_model.is_none()
     }),
+    resources: Some(create::resources),
     companions: Some(create::COMPANIONS),
     asset_path: Some(create::asset_held),
 };

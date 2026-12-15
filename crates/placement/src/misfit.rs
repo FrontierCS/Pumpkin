@@ -7,18 +7,19 @@ use schema::ir::{CpuFlag, CpuModel, Gpu, MILLIS_PER_CPU};
 use schema::words;
 use schema::workflow::{MemoryBytes, Needs, Resources, Sandbox};
 
-use crate::{Classes, Facts, Rejected};
+use crate::{Classes, Facts, Policy, Rejected};
 
 /// What a class offers in place of what the role needs.
 pub(super) enum Need<'a> {
     Cpu(NonZeroU64),
     Memory(NonZeroU64),
+    Limits(&'static str),
     Gpu(Option<&'a Gpu>),
     CpuFeatures(&'a BTreeSet<CpuFlag>),
     CpuModel(Option<&'a CpuModel>),
 }
 
-pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>) -> Vec<Need<'a>> {
+pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>, policy: Policy) -> Vec<Need<'a>> {
     let (measured, gpu, cpu_model) = match facts {
         Facts::Declared(offers) => (Some(offers), offers.gpu.as_ref(), offers.cpu_model.as_ref()),
         Facts::Unmeasured(_) => (None, None, None),
@@ -31,6 +32,13 @@ pub(super) fn unmet<'a>(needs: &Needs, facts: Facts<'a>) -> Vec<Need<'a>> {
         if offers.memory_bytes.get() < needs.memory_bytes.get() {
             missing.push(Need::Memory(offers.memory_bytes));
         }
+    }
+    // For a smaller class we check the reduced limits before suggesting them below.
+    if missing.is_empty()
+        && let Some(check) = policy.resources
+        && let Err(reason) = check(needs.resources(), gpu)
+    {
+        missing.push(Need::Limits(reason));
     }
     if needs.gpu.as_ref() != gpu {
         missing.push(Need::Gpu(gpu));
@@ -51,6 +59,7 @@ impl Need<'_> {
         match self {
             Self::Cpu(cpu) => cpus(*cpu),
             Self::Memory(bytes) => words::exact_size(bytes.get()),
+            Self::Limits(reason) => (*reason).to_owned(),
             Self::Gpu(None) => "no GPU".to_owned(),
             Self::Gpu(Some(gpu)) if needs.gpu.is_none() => {
                 format!("{} (only for roles that need it)", gpus(gpu))
@@ -105,8 +114,11 @@ pub(super) fn changes(
         let Some((adjusted, fields)) = reduction(sandbox.needs.resources(), cpu, memory) else {
             continue;
         };
-        // A smaller request can leave too few resources for the role's companions.
-        if !r.candidate.policy.holds_companions(adjusted, companions) {
+        if !r
+            .candidate
+            .policy
+            .supports(adjusted, sandbox.needs.gpu.as_ref(), companions)
+        {
             continue;
         }
         let size = (adjusted.cpu_millis, adjusted.memory_bytes.get());
