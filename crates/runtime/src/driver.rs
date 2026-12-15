@@ -8,7 +8,7 @@ use placement::{ByProvider, Placed};
 use provider::{Provider, Reservation, RunTag, UnixTime};
 use route::Serving;
 use schema::ir::{Label, ModelName};
-use schema::workflow::{ByRole, RoleId, Workflow};
+use schema::workflow::{ByRole, RoleId};
 use stdx::time::Clock;
 
 use crate::budget::Budget;
@@ -227,11 +227,7 @@ pub(crate) struct Runtime<'r, H: Host> {
     pub(crate) payloads: Payloads<'r, H>,
 }
 
-impl<'r, H: Host> Runtime<'r, H> {
-    pub(crate) fn workflow(&self) -> &'r Workflow {
-        self.placed.workflow()
-    }
-
+impl<H: Host> Runtime<'_, H> {
     fn note_interrupt<T>(&mut self, result: Result<T, Stopped>) -> Result<T, Stopped> {
         if let Err(interrupted @ Stopped::Interrupted(_)) = &result {
             let noted = self.log.note(&format!("the run {interrupted}"));

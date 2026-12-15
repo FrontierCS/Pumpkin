@@ -7,21 +7,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use decision::{Action, Caller, Event, JobId, Outcome, PayloadRef};
+use decision::{Action, Event, JobId, Outcome, PayloadRef};
 use files::Files;
-use gateway::{ModelRequest, RefusedOp};
+use gateway::ModelRequest;
 use placement::Placed;
 use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::op::{OpReply, Receipt};
-use schema::workflow::Workflow;
 use stdx::reactor::Interest;
 
 use super::provision::{Live, Provision};
-use super::{
-    Bytes, Endpoint, Entry, Io, Journal, Owner, Ready, Results, Shutdown, Stopped, Which, Work,
-};
+use super::{Bytes, Endpoint, Entry, Io, Journal, Owner, Ready, Shutdown, Stopped, Which, Work};
 use crate::log::{Encoder, Failure, Storage};
 use crate::record::claim::Claim;
 use crate::record::{self, Stored, reference};
@@ -317,7 +314,7 @@ impl<'w> World<'w> {
         &mut self,
         actions: &[Action],
         assets: Vec<crate::log::AssetPublished>,
-    ) -> Result<Record<'w>, String> {
+    ) -> Result<Record, String> {
         let placed = self.placed;
         let mut log = Encoder::new("log.jsonl".into(), Rc::clone(&self.storage), assets);
         // Production writes and syncs run_started before handing off to the owner.
@@ -330,7 +327,6 @@ impl<'w> World<'w> {
         });
         self.storage.observe(Observation::Appended);
         Ok(Record {
-            workflow: placed.workflow(),
             storage: Rc::clone(&self.storage),
             log,
             files: Files::default(),
@@ -344,7 +340,7 @@ impl<'w> World<'w> {
 
     pub(super) fn settle(
         &mut self,
-        record: &mut Record<'_>,
+        record: &mut Record,
         owner: &mut Owner<'_, Files>,
     ) -> Result<(), String> {
         let mut late = None;
@@ -359,7 +355,7 @@ impl<'w> World<'w> {
 
     pub(super) fn report(
         mut self,
-        record: Option<Record<'_>>,
+        record: Option<Record>,
         outcome: Result<Outcome, Stopped>,
         cleanup_error: Option<Stopped>,
     ) -> Result<Report, Stopped> {
@@ -404,7 +400,7 @@ impl<'w> World<'w> {
         })
     }
 
-    fn flush(&mut self, record: &mut Record<'_>, stopped: Option<&Stopped>) -> Result<(), String> {
+    fn flush(&mut self, record: &mut Record, stopped: Option<&Stopped>) -> Result<(), String> {
         let before = self.storage.bytes.borrow().len();
         if !record.log.incomplete() {
             if let Some(error @ Stopped::Interrupted(_)) = stopped {
@@ -895,15 +891,14 @@ impl Storage for Rc<Memory> {
     }
 }
 
-pub(super) struct Record<'w> {
+pub(super) struct Record {
     pub(super) files: Files,
-    workflow: &'w Workflow,
     storage: Rc<Memory>,
     log: Encoder<Rc<Memory>>,
     events: Vec<(Duration, Event, Vec<Action>)>,
 }
 
-impl Journal for Record<'_> {
+impl Journal for Record {
     fn publish(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         if self.storage.inject(SimulationFault::Publish) {
             return Err("the verdict could not be published".to_owned());
@@ -917,48 +912,23 @@ impl Journal for Record<'_> {
         self.storage.observe(Observation::Published);
         Ok(())
     }
-    fn store(&mut self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
-        if reference(bytes) != *payload {
+
+    fn store(&mut self, bytes: Vec<u8>, payload: &PayloadRef) -> Result<(), String> {
+        if reference(&bytes) != *payload {
             return Err("the stored output does not match its reference".into());
         }
         self.storage
             .payloads
             .borrow_mut()
-            .insert(payload.digest.clone(), Bytes::from(bytes));
+            .insert(payload.digest.clone(), bytes.into_boxed_slice());
         Ok(())
     }
 
-    fn entry(&mut self, entry: Entry) -> Result<(), String> {
-        self.log.entry(entry)
+    fn encoder(&mut self) -> &mut Encoder<impl Storage> {
+        &mut self.log
     }
 
-    fn refused(&mut self, caller: Caller, refused: &RefusedOp) -> Result<(), String> {
-        self.log.refused(caller, refused)
-    }
-
-    fn event(
-        &mut self,
-        at: Duration,
-        event: &Event,
-        results: &Results,
-        actions: &[Action],
-        receipt: bool,
-    ) -> Result<(), String> {
-        self.log
-            .event(self.workflow, at, event, results, actions, receipt)?;
+    fn observe(&mut self, at: Duration, event: &Event, actions: &[Action]) {
         self.events.push((at, event.clone(), actions.to_vec()));
-        Ok(())
-    }
-
-    fn begin(&mut self) {
-        self.log.begin_batch();
-    }
-
-    fn batch(&mut self) -> (Vec<u8>, bool) {
-        self.log.finish_batch()
-    }
-
-    fn complete(&mut self, result: Result<(), Failure>) -> Result<(), String> {
-        self.log.complete(result)
     }
 }
