@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use provider::command::{self, Cause, Command, Job, Output, Pending, Step};
+use provider::command::{self, Cause, Command, Completed, Limit, Lookup, Output, Pending};
 use provider::{RunTag, SandboxId};
 use schema::ir::Name;
 use serde::de::DeserializeOwned;
@@ -180,12 +180,12 @@ impl Helper {
         finish: impl FnOnce(Result<T, String>) -> Completed<U> + 'static,
     ) -> Pending<'_, U> {
         let call = request.name();
-        Box::new(Call::Send {
-            helper: self,
-            input: request.encode(),
+        let input = request.encode();
+        command::call(
             by,
-            finish: Box::new(move |output| finish(answer(call, output, EXPECTED))),
-        })
+            move |by| self.command(input, by),
+            move |output| finish(answer(call, output, EXPECTED)),
+        )
     }
 
     pub(super) fn locating(
@@ -193,12 +193,32 @@ impl Helper {
         run: &RunTag,
         name: &Name,
     ) -> Pending<'_, Result<SandboxId, String>> {
-        Box::new(Locate {
-            helper: self,
-            run: run.clone(),
-            name: name.clone(),
-            by: None,
-        })
+        let run = run.as_str();
+        let request = Request::Locate {
+            run,
+            name: name.as_str(),
+        };
+        let call = request.name();
+        let input = request.encode();
+        let expired = format!("Modal has not confirmed sandbox `{name}` for run `{run}`");
+        let mut ambiguous =
+            format!("Modal lists multiple sandboxes named `{name}` for run `{run}`");
+        command::locate(
+            Duration::from_secs(30),
+            expired,
+            move |by| self.command(input.clone(), by),
+            move |output| {
+                let ids: Vec<String> = answer(call, output, EXPECTED)?;
+                match ids.as_slice() {
+                    [] => Ok(Lookup::RetryAfter(Duration::from_secs(2))),
+                    [id] if id.starts_with(ID_PREFIX) && id != ID_PREFIX => {
+                        Ok(Lookup::Found(SandboxId::from(id.clone())))
+                    }
+                    [_] => Err("Modal returned an invalid sandbox ID".into()),
+                    _ => Err(std::mem::take(&mut ambiguous)),
+                }
+            },
+        )
     }
 }
 
@@ -229,47 +249,6 @@ impl Request<'_> {
     }
 }
 
-struct Locate<'h> {
-    helper: &'h Helper,
-    run: RunTag,
-    name: Name,
-    by: Option<Duration>,
-}
-
-impl Job<Result<SandboxId, String>> for Locate<'_> {
-    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<SandboxId, String>> {
-        let by = *self
-            .by
-            .get_or_insert_with(|| now.saturating_add(Duration::from_secs(30)));
-        let run = self.run.as_str();
-        let name = self.name.as_str();
-        if now >= by {
-            return Step::Done(Err(format!(
-                "Modal has not confirmed sandbox `{name}` for run `{run}`"
-            )));
-        }
-        let request = Request::Locate { run, name };
-        let Some(output) = output else {
-            return Step::Run(self.helper.command(request.encode(), by));
-        };
-        let ids = match answer::<Vec<String>>(request.name(), output, EXPECTED) {
-            Ok(ids) => ids,
-            Err(why) => return Step::Done(Err(why)),
-        };
-        // The launch can become visible after a negative lookup.
-        match ids.as_slice() {
-            [] => Step::Sleep(by.min(now.saturating_add(Duration::from_secs(2)))),
-            [id] if id.starts_with(ID_PREFIX) && id != ID_PREFIX => {
-                Step::Done(Ok(SandboxId::from(id.clone())))
-            }
-            [_] => Step::Done(Err("Modal returned an invalid sandbox ID".into())),
-            _ => Step::Done(Err(format!(
-                "Modal lists multiple sandboxes named `{name}` for run `{run}`"
-            ))),
-        }
-    }
-}
-
 pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
 
 fn answer<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Result<T, String> {
@@ -292,65 +271,5 @@ fn answer<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Re
             "the Modal helper's `{call}` printed what isn't its answer: {error}: expected \
              `{{\"ok\": …}}`, of the form the call returns, or `{{\"error\": \"…\"}}`"
         )),
-    }
-}
-
-pub(crate) enum Limit {
-    By(Duration),
-    Within(Duration),
-}
-
-pub(crate) enum Completed<T> {
-    Claim(SandboxId, T),
-    Done(T),
-}
-
-type Finish<T> = Box<dyn FnOnce(Output) -> Completed<T>>;
-
-enum Call<'h, T> {
-    Send {
-        helper: &'h Helper,
-        input: Vec<u8>,
-        by: Limit,
-        finish: Finish<T>,
-    },
-    Await(Finish<T>),
-    Return(T),
-    Finished,
-}
-
-pub(crate) fn ready<T: 'static>(result: T) -> Pending<'static, T> {
-    Box::new(Call::Return(result))
-}
-
-impl<T> Job<T> for Call<'_, T> {
-    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<T> {
-        match (std::mem::replace(self, Self::Finished), output) {
-            (
-                Self::Send {
-                    helper,
-                    input,
-                    by,
-                    finish,
-                },
-                None,
-            ) => {
-                let by = match by {
-                    Limit::By(by) => by,
-                    Limit::Within(timeout) => now.saturating_add(timeout),
-                };
-                *self = Self::Await(finish);
-                Step::Run(helper.command(input, by))
-            }
-            (Self::Await(finish), Some(output)) => match finish(output) {
-                Completed::Claim(id, result) => {
-                    *self = Self::Return(result);
-                    Step::Claim(command::Allocation::Known(id))
-                }
-                Completed::Done(result) => Step::Done(result),
-            },
-            (Self::Return(result), None) => Step::Done(result),
-            _ => unreachable!("only a pending Modal command takes one response"),
-        }
     }
 }

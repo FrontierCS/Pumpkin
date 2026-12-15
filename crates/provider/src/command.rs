@@ -7,6 +7,8 @@ use std::time::Duration;
 use crate::operation::Time;
 use crate::{Console, Create, Listed, RunTag, SandboxId, Undeleted};
 
+mod jobs;
+pub use jobs::{Completed, Limit, Lookup, call, locate, ready};
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod linux;
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -53,6 +55,8 @@ pub enum Step<T> {
     Done(T),
 }
 
+/// For a single command use [`call`]. For a launch lookup with retries use [`locate`].
+///
 /// Only a `Run` step receives an output. Resume it exactly once with the
 /// result, including a failure to spawn. All other steps resume with `None`.
 pub trait Job<T> {

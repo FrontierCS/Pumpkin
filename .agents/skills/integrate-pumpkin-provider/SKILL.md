@@ -13,13 +13,15 @@ Check the carrier on **both ends**, including how it binds the peer to a single 
 
 - **Local socket.** Follow `providers/containerd/src/plan.rs`. `Meeting::Local` uses `operation::Prepare`, `Plan::create` and `operation::Operations`. Yield readiness and absolute deadlines. Checkpoint a locally chosen ID before dispatch. Continue a cancelled operation until required cleanup or protection finishes.
 - **Sandbox dials a private gateway.** Follow `providers/ec2/src/launch.rs`. `Meeting::Private` uses `command::Service<PrivateDial, (Created, Admits)>`. Keep admission fast and deterministic.
-- **Gateway dials a listening sandbox.** Follow `providers/modal/src/sandboxes.rs` and `helper.rs`. `Meeting::Listen` uses `command::Service<ListenDials, Listened>` and `CompanionImages`. Match companion order and supply a relay exactly when companions were requested.
+- **Gateway dials a listening sandbox.** Follow `providers/modal/src/sandboxes.rs` and `helper.rs`. `Meeting::Listen` uses `command::Service<ListenDials, Listened>`. Supply `Some(&publisher)` for `companions` only if the provider supports companion images. Return a relay exactly when the launch includes companions.
 
 A host and port in `Endpoint` cannot describe a WebSocket upgrade. For a new transport trace `crates/runtime/src/execution/linux/{cloud,tunnel}.rs`, `crates/carrier` and the matching `sandboxd` entry point through the whole session. Establish where framing terminates and how the peer is authenticated. Agree on any missing transport boundary before extending the protocol. Keep SDK rules out of shared gateway logic.
 
 ## Port the effects
 
 Keep setup, reservation and publication on `Provider`. Move a blocking cloud `Creator::create` to a resumable command job. The driver owns the process, sockets, timers and journal. A helper may call a blocking SDK.
+
+Use `command::call` for a single external command, `command::locate` for repeated lookup under one deadline, and `command::ready` for an immediate result. When multiple different commands are needed, implement `Job`.
 
 1. Build the launch request in `Service::start`. The first `Step::Run` must launch. Do discovery before this job. Use `Time::create_by` for startup and enforce `Create::hard_end` independently of driver survival. Use the supplied clock and absolute deadlines throughout.
 2. Resume each `Run` exactly once with its output, including failure. Other steps resume with `None`. `Sleep` takes an absolute time. Yield one `Step::Claim` as soon as an ID is known, before another command or a terminal error, even if the endpoint is unusable. Use `Known` for completed creation or `Pending` with a durable token and a matching `confirm` operation. `Created.id` must equal the claimed ID.

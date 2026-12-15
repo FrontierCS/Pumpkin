@@ -222,3 +222,49 @@ fn delete_and_console_are_scoped_to_the_run() {
         matches!(console.step(BY, Some(Ok(reply))), Step::Done(Err(why)) if why.contains("belongs to a different run: fix what Modal reports"))
     );
 }
+
+#[test]
+fn lost_launch_lookup_retries_only_an_empty_result_within_one_deadline() {
+    let commands = commands();
+    let name = Name::from_static("agent-0");
+    let by = NOW + Duration::from_secs(30);
+    let lookup = || commands.operations().locate(&run(), &name);
+    let mut job = lookup();
+    let sent = request(&mut job, by);
+    assert_eq!(
+        sent,
+        json!({"call":"locate","run":"run-1","name":"agent-0"})
+    );
+    let empty = || Some(Ok(br#"{"ok":[]}"#.to_vec()));
+    let Step::Sleep(at) = job.step(NOW, empty()) else {
+        panic!("expected Modal to retry an empty lookup")
+    };
+    assert_eq!(at, NOW + Duration::from_secs(2));
+    let Step::Run(retry) = job.step(at, None) else {
+        panic!("expected a second lookup")
+    };
+    assert_eq!(retry.by, by);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&retry.input.unwrap()).unwrap(),
+        sent
+    );
+    let found = || Some(Ok(br#"{"ok":["sb-one"]}"#.to_vec()));
+    assert!(matches!(job.step(at, found()), Step::Done(Ok(id)) if id.as_str() == "sb-one"));
+
+    let mut job = lookup();
+    request(&mut job, by);
+    assert!(matches!(job.step(by, found()), Step::Done(Err(why)) if why.contains("agent-0")));
+
+    let mut job = lookup();
+    request(&mut job, by);
+    assert!(
+        matches!(job.step(by.checked_sub(Duration::from_secs(1)).unwrap(), empty()), Step::Sleep(at) if at == by)
+    );
+    assert!(matches!(job.step(by, None), Step::Done(Err(why)) if why.contains("agent-0")));
+    for reply in [json!({"ok":["sb-"]}), json!({"ok":["sb-one","sb-two"]})] {
+        let mut job = lookup();
+        request(&mut job, by);
+        let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
+        assert!(matches!(job.step(NOW, output), Step::Done(Err(_))));
+    }
+}

@@ -119,7 +119,9 @@ pub trait Provider {
     fn meeting(&self) -> Meeting<'_>;
 
     /// What publishes the assets that its sandboxes hold, if they hold any.
-    fn assets(&self) -> Option<&dyn Assets>;
+    fn assets(&self) -> Option<&dyn Assets> {
+        None
+    }
 }
 
 /// The sandbox operations and credentials for each way of reaching the gateway.
@@ -136,7 +138,8 @@ pub enum Meeting<'p> {
     /// its create gives, and each companion through the sandbox's relay.
     Listen {
         service: &'p dyn command::Service<ListenDials, Listened>,
-        companions: &'p dyn CompanionImages,
+        /// Only providers that offer multi-container runners need a publisher.
+        companions: Option<&'p dyn CompanionImages>,
     },
 }
 

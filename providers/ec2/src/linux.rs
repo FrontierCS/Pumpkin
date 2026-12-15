@@ -4,8 +4,7 @@ use aws::{Bound, Cli};
 use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
 use engine::{BuildKit, CredentialHelper, Platform, Registry, RegistryTarget, RepositoryName};
 use provider::{
-    Assets, ImageRef, Meeting, Provider, PublishError, Ready, Reservation, Role, RunTag,
-    SandboxdRef, Sweep,
+    ImageRef, Meeting, Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxdRef, Sweep,
 };
 use schema::ir::{Image, Name};
 use serde::Deserialize;
@@ -161,10 +160,6 @@ impl Provider for Ec2<'_> {
 
     fn meeting(&self) -> Meeting<'_> {
         Meeting::Private(&self.instances)
-    }
-
-    fn assets(&self) -> Option<&dyn Assets> {
-        None
     }
 }
 

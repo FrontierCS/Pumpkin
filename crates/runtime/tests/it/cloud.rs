@@ -18,12 +18,12 @@ use std::{fs, io};
 use carrier::attested::Listener;
 use carrier::tunnel::Dialer;
 use provider::command::{
-    Allocation, Cause, Command, Job, Operations, Output, Pending, Service, Step,
+    self, Allocation, Cause, Command, Job, Operations, Output, Pending, Service, Step,
 };
 use provider::operation::Time;
 use provider::{
-    Assets, CompanionImages, Console, Create, ImageRef, Listed, Meeting, Provider, PublishError,
-    Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Undeleted,
+    Console, Create, ImageRef, Listed, Meeting, Provider, PublishError, Ready, Reservation, Role,
+    RunTag, SandboxId, SandboxdRef, Undeleted,
 };
 use runtime::{DriverUse, Durable, Host, ModelRoutes, Record, Recorded, Run, System, task};
 use schema::ir::{Image, Name};
@@ -119,30 +119,15 @@ impl Provider for Cloud {
         Ok("/bin/sandboxd".to_owned().into())
     }
 
-    fn assets(&self) -> Option<&dyn Assets> {
-        None
-    }
-
     fn meeting(&self) -> Meeting<'_> {
         if self.scenario.visible() {
             Meeting::Listen {
                 service: self,
-                companions: self,
+                companions: None,
             }
         } else {
             Meeting::Private(self)
         }
-    }
-}
-
-impl CompanionImages for Cloud {
-    fn publish_companion_images(
-        &self,
-        _: &[Image],
-        _: &SandboxdRef,
-        _: &dyn Fn() -> bool,
-    ) -> Result<Vec<ImageRef>, PublishError> {
-        panic!("the test has no companions")
     }
 }
 
@@ -244,14 +229,6 @@ fn expected() -> BTreeSet<String> {
     ])
 }
 
-struct Done<T>(Option<T>);
-
-impl<T> Job<T> for Done<T> {
-    fn step(&mut self, _: Duration, _: Option<Output>) -> Step<T> {
-        Step::Done(self.0.take().unwrap())
-    }
-}
-
 impl Operations for Cloud {
     fn locate(&self, _: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
         assert_eq!(name, &Name::from_static("agent-2"));
@@ -260,7 +237,7 @@ impl Operations for Cloud {
             .visible()
             .then(|| format!("id-{name}").into())
             .ok_or("still hidden".into());
-        Box::new(Done(Some(result)))
+        command::ready(result)
     }
 
     fn list(&self, _: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
@@ -274,11 +251,11 @@ impl Operations for Cloud {
                 });
             }
         }
-        Box::new(Done(Some(Ok(listed))))
+        command::ready(Ok(listed))
     }
 
     fn console(&self, _: &RunTag, _: &SandboxId) -> Pending<'_, Result<Console, String>> {
-        Box::new(Done(Some(Err("no console".into()))))
+        command::ready(Err("no console".into()))
     }
 
     fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
@@ -292,7 +269,7 @@ impl Operations for Cloud {
                 failed.push((id.clone(), "repeat deletion failed".to_owned()));
             }
         }
-        Box::new(Done(Some(Undeleted::of(failed))))
+        command::ready(Undeleted::of(failed))
     }
 }
 

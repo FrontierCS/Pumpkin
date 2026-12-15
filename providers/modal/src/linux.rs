@@ -195,7 +195,7 @@ impl Provider for Modal {
     fn meeting(&self) -> Meeting<'_> {
         Meeting::Listen {
             service: &self.commands,
-            companions: self,
+            companions: Some(self),
         }
     }
 

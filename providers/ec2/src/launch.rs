@@ -8,7 +8,9 @@ use std::time::Duration;
 use aws::iam::Call;
 use ec2_boot::{Start, boot_lines};
 use jiff::Timestamp;
-use provider::command::{self, Cause, Command, Failure, Job, Output, Pending, Service, Step};
+use provider::command::{
+    self, Cause, Command, Completed, Failure, Job, Limit, Lookup, Output, Pending, Service, Step,
+};
 use provider::operation::Time;
 use provider::{Admits, Console, Create, Created, Listed, RunTag, SandboxId, Undeleted, UnixTime};
 use schema::ir::{Name, Sha256Digest};
@@ -114,13 +116,39 @@ impl Service<PrivateDial, (Created, Admits)> for Instances {
 
 impl command::Operations for Reached {
     fn locate(&self, run: &RunTag, name: &Name) -> Pending<'_, Result<SandboxId, String>> {
-        Box::new(Locate {
-            reached: self,
-            run: run.clone(),
-            token: client_token(run, name),
-            until: None,
-            pause: DESCRIBE_EVERY,
-        })
+        let run = run.clone();
+        let token = client_token(&run, name);
+        let filters = [
+            run_filter(&run),
+            format!("Name=client-token,Values={}", token.hex()),
+        ];
+        let expired = format!(
+            "EC2 has not confirmed the launch for run `{}`; the instance may still appear",
+            run.as_str()
+        );
+        let mut pause = DESCRIBE_EVERY;
+        command::locate(
+            LOCATE_TIMEOUT,
+            expired,
+            move |by| self.describe(&filters, by),
+            move |output| {
+                let mut found = described(output, &run)?;
+                let Some((id, instance)) = found.pop_first() else {
+                    let retry = Lookup::RetryAfter(pause);
+                    pause = pause.saturating_mul(2);
+                    return Ok(retry);
+                };
+                if !found.is_empty() {
+                    return Err("EC2 returned multiple instances for one launch".into());
+                }
+                if !instance.ours || instance.client_token.as_deref() != Some(token.hex()) {
+                    return Err(format!(
+                        "EC2 did not confirm the run tag and launch token for instance `{id}`"
+                    ));
+                }
+                Ok(Lookup::Found(id.sandbox()))
+            },
+        )
     }
 
     fn confirm(
@@ -132,18 +160,34 @@ impl command::Operations for Reached {
         if !token.is_null() {
             return Err("unrecognized pending EC2 launch".into());
         }
-        Ok(Box::new(Confirm {
-            reached: self,
-            run: run.clone(),
-            id: InstanceId::try_from(id.as_str().to_owned())?,
-        }))
+        let run = run.clone();
+        let id = InstanceId::try_from(id.as_str().to_owned())?;
+        let filter = ids_filter([&id]);
+        Ok(command::call(
+            Limit::Within(aws::CALL_TIMEOUT),
+            move |by| self.describe(&[filter], by),
+            move |output| {
+                // A launch can appear after a negative lookup. Preserve its schedule and claim.
+                Completed::Done(match owned(output, &run, &id) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(format!(
+                        "EC2 has not confirmed instance `{id}` for run `{}`",
+                        run.as_str()
+                    )),
+                    Err(why) => Err(why),
+                })
+            },
+        ))
     }
 
     fn list(&self, run: &RunTag) -> Pending<'_, Result<Vec<Listed>, String>> {
-        Box::new(List {
-            reached: self,
-            run: run.clone(),
-        })
+        let filter = run_filter(run);
+        let run = run.clone();
+        command::call(
+            Limit::Within(aws::CALL_TIMEOUT),
+            move |by| self.describe(&[filter], by),
+            move |output| Completed::Done(listed(output, &run)),
+        )
     }
 
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Pending<'_, Result<(), Undeleted>> {
@@ -432,111 +476,21 @@ fn client_token(run: &RunTag, name: &Name) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(digest))
 }
 
-struct Locate<'a> {
-    reached: &'a Reached,
-    run: RunTag,
-    token: Sha256Digest,
-    until: Option<Duration>,
-    pause: Duration,
-}
-
-impl Job<Result<SandboxId, String>> for Locate<'_> {
-    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<SandboxId, String>> {
-        let until = *self
-            .until
-            .get_or_insert_with(|| now.saturating_add(LOCATE_TIMEOUT));
-        if now >= until {
-            return Step::Done(Err(format!(
-                "EC2 has not confirmed the launch for run `{}`; the instance may still appear",
-                self.run.as_str()
-            )));
-        }
-        let Some(output) = output else {
-            let filters = [
-                run_filter(&self.run),
-                format!("Name=client-token,Values={}", self.token.hex()),
-            ];
-            return Step::Run(self.reached.describe(&filters, until));
-        };
-        let mut found = match described(output, &self.run) {
-            Ok(found) => found,
-            Err(why) => return Step::Done(Err(why)),
-        };
-        let Some((id, instance)) = found.pop_first() else {
-            // An accepted launch can be absent from DescribeInstances.
-            let retry = until.min(now.saturating_add(self.pause));
-            self.pause = self.pause.saturating_mul(2);
-            return Step::Sleep(retry);
-        };
-        if !found.is_empty() {
-            return Step::Done(Err("EC2 returned multiple instances for one launch".into()));
-        }
-        if !instance.ours || instance.client_token.as_deref() != Some(self.token.hex()) {
-            return Step::Done(Err(format!(
-                "EC2 did not confirm the run tag and launch token for instance `{id}`"
-            )));
-        }
-        Step::Done(Ok(id.sandbox()))
-    }
-}
-
-struct Confirm<'a> {
-    reached: &'a Reached,
-    run: RunTag,
-    id: InstanceId,
-}
-
-impl Job<Result<(), String>> for Confirm<'_> {
-    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<(), String>> {
-        let Some(output) = output else {
-            return Step::Run(self.reached.describe(
-                &[ids_filter([&self.id])],
-                now.saturating_add(aws::CALL_TIMEOUT),
-            ));
-        };
-        // A launch can appear after a negative lookup. Preserve its schedule and claim.
-        Step::Done(match owned(output, &self.run, &self.id) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(format!(
-                "EC2 has not confirmed instance `{}` for run `{}`",
-                self.id,
-                self.run.as_str()
-            )),
-            Err(why) => Err(why),
+fn listed(output: Output, run: &RunTag) -> Result<Vec<Listed>, String> {
+    Ok(described(output, run)?
+        .into_iter()
+        .filter(|(_, item)| item.ours)
+        .filter_map(|(instance_id, item)| {
+            // `ec2-boot` runs once, so stopping or stopped instances never serve again.
+            let ended = match item.state {
+                State::Pending | State::Running => false,
+                State::ShuttingDown | State::Stopping | State::Stopped => true,
+                State::Terminated => return None,
+            };
+            let id = SandboxId::from(instance_id.0);
+            Some(Listed { id, ended })
         })
-    }
-}
-
-struct List<'a> {
-    reached: &'a Reached,
-    run: RunTag,
-}
-
-impl Job<Result<Vec<Listed>, String>> for List<'_> {
-    fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<Vec<Listed>, String>> {
-        let Some(output) = output else {
-            return Step::Run(self.reached.describe(
-                &[run_filter(&self.run)],
-                now.saturating_add(aws::CALL_TIMEOUT),
-            ));
-        };
-        Step::Done(described(output, &self.run).map(|found| {
-            found
-                .into_iter()
-                .filter(|(_, item)| item.ours)
-                .filter_map(|(instance_id, item)| {
-                    // `ec2-boot` runs once, so stopping or stopped instances never serve again.
-                    let ended = match item.state {
-                        State::Pending | State::Running => false,
-                        State::ShuttingDown | State::Stopping | State::Stopped => true,
-                        State::Terminated => return None,
-                    };
-                    let id = SandboxId::from(instance_id.0);
-                    Some(Listed { id, ended })
-                })
-                .collect()
-        }))
-    }
+        .collect())
 }
 
 struct ReadConsole<'a> {

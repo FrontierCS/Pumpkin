@@ -52,7 +52,7 @@ pub(crate) fn listening<'p>(
     tunnel::listening(placed, |name| {
         let provider: &'p dyn Provider = *providers.get(name);
         match provider.meeting() {
-            Meeting::Listen { companions, .. } => Some(companions),
+            Meeting::Listen { companions, .. } => companions,
             Meeting::Local(_) | Meeting::Private(_) => None,
         }
     })

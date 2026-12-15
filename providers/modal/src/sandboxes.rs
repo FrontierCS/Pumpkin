@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use provider::command::{self, Pending, Service};
+use provider::command::{self, Allocation, Completed, Limit, Pending, Service};
 use provider::operation::Time;
 use provider::{Console, Create, Listed, ListenDials, Listened, RunTag, SandboxId, Undeleted};
 use schema::ir::Name;
@@ -25,7 +25,7 @@ use serde::Deserialize;
 
 use crate::Commands;
 use crate::create::{self, Made};
-use crate::helper::{self, ASK_TIMEOUT, Completed, Helper, ID_PREFIX, Limit, Request};
+use crate::helper::{ASK_TIMEOUT, Helper, ID_PREFIX, Request};
 
 /// How long a delete may run before it is killed: Modal stops a sandbox in seconds, and the
 /// helper waits for each of the delete's in turn.
@@ -76,7 +76,7 @@ impl Service<ListenDials, Listened> for Commands {
                 ))),
                 Ok(made) => {
                     let id = SandboxId::from(made.id.clone());
-                    Completed::Claim(id, made.listened(time.machine, relayed))
+                    Completed::Claim(Allocation::Known(id), made.listened(time.machine, relayed))
                 }
             },
         ))
@@ -111,7 +111,7 @@ impl command::Operations for Helper {
         let ids = ids.iter().filter(|id| id.as_str().starts_with(ID_PREFIX));
         let requested: Vec<_> = ids.clone().cloned().collect();
         if requested.is_empty() {
-            return helper::ready(Ok(()));
+            return command::ready(Ok(()));
         }
         let request = Request::Delete {
             run: run.as_str(),
@@ -124,7 +124,7 @@ impl command::Operations for Helper {
 
     fn console(&self, run: &RunTag, id: &SandboxId) -> Pending<'_, Result<Console, String>> {
         if !id.as_str().starts_with(ID_PREFIX) {
-            return helper::ready(Err(format!(
+            return command::ready(Err(format!(
                 "`{}` is not a Modal sandbox's id: expected one of run {}'s",
                 id.as_str(),
                 run.as_str()

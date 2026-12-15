@@ -533,3 +533,51 @@ fn conflicting_owners_do_not_authorize_a_termination() {
     };
     assert!(failed.why(&id).unwrap().contains("more than once"));
 }
+
+#[test]
+fn locating_a_lost_launch_requires_its_run_and_token() {
+    let service = instances(None);
+    let create = create();
+    let mut launch = service.start(&create, dial(), time()).unwrap();
+    let sent = command(launch.step(NOW, None), "ec2", "run-instances");
+    let token = argument(&sent, "--client-token");
+    for (owner, reported, expected) in [
+        ("ours", token, true),
+        ("theirs", token, false),
+        ("ours", "wrong", false),
+    ] {
+        let mut job = service.operations().locate(&create.run, &create.name);
+        let mut now = NOW;
+        for delay in [5, 10] {
+            let query = command(job.step(now, None), "ec2", "describe-instances");
+            assert_eq!(query.by, NOW + Duration::from_secs(30));
+            assert_eq!(
+                argument(&query, "--filters"),
+                "Name=tag:pumpkin:run,Values=ours"
+            );
+            assert!(
+                query
+                    .arguments
+                    .contains(&format!("Name=client-token,Values={token}").into())
+            );
+            let Step::Sleep(at) = job.step(now, Some(Ok(described(&[])))) else {
+                panic!("expected a retry after an empty lookup")
+            };
+            assert_eq!(at, now + Duration::from_secs(delay));
+            now = at;
+        }
+        command(job.step(now, None), "ec2", "describe-instances");
+        let reply = json!({"Reservations":[{"Instances":[{
+            "InstanceId": INSTANCE, "State":{"Name":"pending"}, "ClientToken": reported,
+            "Tags":[{"Key":"pumpkin:run","Value":owner}]
+        }]}]});
+        let output = Some(Ok(serde_json::to_vec(&reply).unwrap()));
+        let Step::Done(found) = job.step(now, output) else {
+            panic!("expected a terminal lookup result")
+        };
+        assert_eq!(found.is_ok(), expected);
+        if let Ok(id) = found {
+            assert_eq!(id.as_str(), INSTANCE);
+        }
+    }
+}

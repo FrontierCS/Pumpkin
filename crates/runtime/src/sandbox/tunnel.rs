@@ -29,7 +29,7 @@ pub(crate) fn listening<T>(
         let Some(listens) = peer(on) else {
             let class = &assignment.class;
             return Err(format!(
-                "provider `{on}`'s class `{class}` holds companions, but only listening sandboxes can have companions"
+                "provider `{on}`'s class `{class}` offers companions without a companion image publisher"
             ));
         };
         listening.insert(runner, listens);
@@ -102,6 +102,11 @@ impl<T> Registrations<T> {
         begin: impl Fn(T, Endpoint) -> U,
     ) -> Result<Registrations<U>, String> {
         let companions = match relay {
+            Some(_) if self.companions.is_empty() => {
+                return Err(
+                    "the provider returned a relay for a sandbox without companions".into(),
+                );
+            }
             Some(endpoint) => self
                 .companions
                 .into_iter()
