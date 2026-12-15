@@ -25,8 +25,8 @@ pub use linux::{
     Client, Platform, Version, check_cgroup_v2, check_cgroup_v2_in, check_seccomp, check_seccomp_in,
 };
 pub use spec::{
-    BindMount, CPU_PERIOD_MICROS, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode,
-    PUMPKIN_TMPFS_BYTES, READ_ONLY_TMP, build_oci_spec_json,
+    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
+    READ_ONLY_TMP, build_oci_spec_json,
 };
 
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
