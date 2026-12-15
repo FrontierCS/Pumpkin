@@ -167,7 +167,7 @@ impl Failures {
     pub(crate) fn apply(&self, outcome: &mut Outcome) -> Result<(), String> {
         for (&(caller, _), refused) in &self.keys {
             if let Refusal::BeforeLock { owner, name } = refused {
-                apply_key(Some(outcome), caller, *owner, name)?;
+                apply_key(outcome, caller, *owner, name)?;
             }
         }
         for agent in &mut outcome.agents {
@@ -180,8 +180,8 @@ impl Failures {
 }
 
 // Work calls belong to their agent. A refusal on the final call fails the run.
-pub(super) fn apply_key(
-    outcome: Option<&mut Outcome>,
+fn apply_key(
+    outcome: &mut Outcome,
     caller: Caller,
     owner: Option<AgentId>,
     name: &Name,
@@ -194,12 +194,11 @@ pub(super) fn apply_key(
         "the upstream `{name}` refused its key, which ended {route} model route: give \
          it a key that it takes, and run again"
     );
-    if let Some(agent) = outcome.and_then(|outcome| {
-        outcome
-            .agents
-            .iter_mut()
-            .find(|agent| Some(agent.agent) == owner)
-    }) {
+    if let Some(agent) = outcome
+        .agents
+        .iter_mut()
+        .find(|agent| Some(agent.agent) == owner)
+    {
         agent.route_failure.get_or_insert(reason);
         Ok(())
     } else {

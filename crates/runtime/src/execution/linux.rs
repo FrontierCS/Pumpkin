@@ -53,7 +53,6 @@ struct Linux<'a, 's, 'p, H: Host> {
     late: &'a mut Option<Result<(), Failure>>,
     live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
-    listing: bool,
 }
 
 // A host can disable io_uring or lack the required kernel features. Choose
@@ -122,7 +121,6 @@ pub(super) fn with<H: Host, T>(
             upstreams: Upstreams::new(workflow, dns.clone())
                 .context("loading the upstream resolver")?,
             tunnels: Tunnels::new(dns),
-            listing: false,
             poll,
             log,
             ring: ring.as_mut(),
@@ -354,7 +352,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .context("watching model upstreams")?;
         }
         if let Some((id, due)) = self.provision.next_look(|id| {
-            !self.listing
+            self.cloud.inspection.is_none()
                 || self
                     .provision
                     .plans
@@ -393,7 +391,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .map(|id| (id, self.live[&id].sandbox.clone()))
             .collect();
         self.inspect_remote(service, slots);
-        self.listing = true;
         Ok(())
     }
 

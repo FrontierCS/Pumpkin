@@ -22,7 +22,7 @@ pub(super) struct Cloud<'p> {
     jobs: Queue<'p, ResultOf>,
     tools: Tools,
     starts: BTreeMap<u64, Launch>,
-    inspection: Option<u64>,
+    pub(super) inspection: Option<u64>,
 }
 
 struct Launch {
@@ -287,7 +287,6 @@ impl<'s, H: Host> Linux<'_, 's, '_, H> {
             ResultOf::Created(created) => self.launched(handle, created, ready)?,
             ResultOf::Inspected(slots, result) => {
                 self.cloud.inspection = None;
-                self.listing = false;
                 let listed = slots
                     .into_iter()
                     .map(|(slot, id)| {
