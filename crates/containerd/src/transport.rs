@@ -174,18 +174,14 @@ impl<'a, S: Stream> Session<'a, S> {
 // Length-Prefixed-Message framing (1-byte compression flag + 4-byte big-endian length):
 // https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/PROTOCOL-HTTP2.md#L95-L98
 pub(crate) fn encode_grpc_message<M: Message>(msg: &M) -> Result<Vec<u8>, GrpcError> {
-    let mut out = message_buffer(msg.encoded_len())?;
-    msg.encode(&mut out)
-        .map_err(|err| GrpcError::Transport(format!("encoding protobuf request failed: {err}")))?;
-    Ok(out)
-}
-
-fn message_buffer(len: usize) -> Result<Vec<u8>, GrpcError> {
+    let len = msg.encoded_len();
     let len_u32 = u32::try_from(len)
         .map_err(|_| GrpcError::Transport(format!("gRPC request size {len} exceeds u32::MAX")))?;
     let mut out = Vec::with_capacity(5 + len);
     out.push(0);
     out.extend_from_slice(&len_u32.to_be_bytes());
+    msg.encode(&mut out)
+        .map_err(|err| GrpcError::Transport(format!("encoding protobuf request failed: {err}")))?;
     Ok(out)
 }
 

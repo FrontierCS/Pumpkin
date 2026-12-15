@@ -1,10 +1,10 @@
 use prost::Message;
 
-use crate::transport::GrpcError;
+use crate::transport::{GrpcError, encode_grpc_message};
 
 pub(crate) struct Call {
     pub path: &'static str,
-    pub body: Vec<u8>,
+    pub framed: Result<Vec<u8>, GrpcError>,
     pub lease: Option<String>,
     pub stream_limit: Option<usize>,
 }
@@ -13,7 +13,7 @@ impl Call {
     pub(crate) fn new(path: &'static str, message: &impl Message) -> Self {
         Self {
             path,
-            body: message.encode_to_vec(),
+            framed: encode_grpc_message(message),
             lease: None,
             stream_limit: None,
         }

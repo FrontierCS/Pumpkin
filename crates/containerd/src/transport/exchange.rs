@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use stdx::reactor::Interest;
 
-use super::{GrpcError, GrpcStreamState, MAX_DECODING_BYTES, Session, message_buffer};
+use super::{GrpcError, GrpcStreamState, MAX_DECODING_BYTES, Session};
 use crate::h2::{H2Conn, H2Error, Input, Stream};
 use crate::hpack;
 use crate::rpc::{Call, Failure, Reply};
@@ -56,7 +56,7 @@ struct Exchange {
 
 enum Phase {
     Headers {
-        body: Vec<u8>,
+        framed: Result<Vec<u8>, GrpcError>,
         lease: Option<String>,
     },
     Sending {
@@ -71,7 +71,7 @@ impl Exchange {
     fn new(
         Call {
             path,
-            body,
+            framed,
             lease,
             stream_limit,
         }: Call,
@@ -79,7 +79,7 @@ impl Exchange {
         let limit = stream_limit.unwrap_or(MAX_DECODING_BYTES);
         Self {
             path,
-            phase: Phase::Headers { body, lease },
+            phase: Phase::Headers { framed, lease },
             response: GrpcStreamState::new(limit),
             messages: Vec::new(),
             remaining: stream_limit,
@@ -139,15 +139,14 @@ impl Exchange {
             return Ok(Step::Again);
         }
         let stream = match &mut self.phase {
-            Phase::Headers { body, lease } => {
+            Phase::Headers { framed, lease } => {
                 let headers = hpack::encode_request_headers(
                     self.path,
                     namespace,
                     lease.as_deref(),
                     remaining,
                 );
-                let mut framed = message_buffer(body.len())?;
-                framed.extend_from_slice(body);
+                let framed = std::mem::replace(framed, Ok(Vec::new()))?;
                 self.phase = Phase::Sending {
                     stream: conn.queue_headers(&headers)?,
                     framed,
