@@ -306,7 +306,7 @@ impl Case {
                 !matches!(
                     self.fault,
                     Some(Fault::FailSpawn | Fault::FailWithdrawalSync)
-                ) && !cloud.lost_launch()
+                ) && cloud.assigned()
             }
             Platform::Containerd(scenario, _) => scenario.assigned(),
         }

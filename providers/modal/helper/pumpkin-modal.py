@@ -7,8 +7,8 @@ as its `helper` module says.
 
 It reads one request on standard input and prints one answer on standard output, as the crate's
 `helper::Request` says: `{"ok": …}`, what the call returns, or `{"error": "…"}`, what Modal, or
-the way to it, reports. Anything else, such as a bug's traceback, it prints on standard error, and
-exits with a status other than 0.
+the way to it, reports. Only a create that never reached Sandbox.create can answer
+`{"unsent": "…"}`. Unexpected failures go to standard error with a nonzero exit status.
 
 Every sandbox carries its run's tag and its role's (`RUN_TAG`, `ROLE_TAG`): a run's list finds its
 sandboxes by its tag, and a call on a sandbox that a request names refuses one of another run's.
@@ -59,7 +59,21 @@ class Refused(Exception):
 
 def main() -> None:
     request = json.load(sys.stdin)
-    # Imported only now, so that a request that isn't JSON fails before Modal's SDK is loaded.
+    if request["call"] == "create":
+        # Import reads the configuration. On failure the SDK prints a banner
+        # on stdout, and diagnostics can contain configuration values.
+        with (
+            open(os.devnull, "w") as sink,
+            contextlib.redirect_stdout(sink),
+            contextlib.redirect_stderr(sink),
+        ):
+            answer = create(request)
+    else:
+        answer = call(request)
+    json.dump(answer, sys.stdout)
+
+
+def call(request: dict) -> dict:
     import modal
 
     calls = {
@@ -67,7 +81,6 @@ def main() -> None:
         "import": imported,
         "fill": fill,
         "held": held,
-        "create": create,
         "setup": setup,
         "locate": locate,
         "list": listed,
@@ -76,12 +89,11 @@ def main() -> None:
         "console": console,
     }
     try:
-        answer = {"ok": calls[request["call"]](modal, request)}
+        return {"ok": calls[request["call"]](modal, request)}
     except modal.exception.Error as error:
-        answer = {"error": f"{type(error).__name__}: {error}"}
+        return {"error": f"{type(error).__name__}: {error}"}
     except Refused as error:
-        answer = {"error": str(error)}
-    json.dump(answer, sys.stdout)
+        return {"error": str(error)}
 
 
 def ready(modal, request: dict) -> dict:
@@ -209,30 +221,31 @@ def held(modal, request: dict) -> bool:
     return True
 
 
-def create(modal, request: dict) -> dict:
+def create(request: dict) -> dict:
     """Return the ID before setup. Modal's list can omit a sandbox that exits during setup."""
-    sandboxd = request["sandboxd"]
-    unchanged(sandboxd)
-    run = request["run"]
     phases = []
-    with timed(phases, "lookup"):
-        app = pumpkin_app(modal, create=True)
-    image = modal.Image.from_id(request["image"])
-    for at in sandboxd["at"]:
-        image = image.add_local_file(sandboxd["path"], at, copy=False)
-    cpu, memory = cores(request["cpu_millis"]), request["memory_mib"]
-    with timed(phases, "create"):
-        # The SDK accepts a relative timeout in whole seconds.
-        timeout = (request["hard_end_ns"] - time.time_ns()) // 10**9
-        if timeout <= 0:
-            raise Refused("less than one second remains before the sandbox's hard end")
-        sandbox = modal.Sandbox.create(
-            *request["args"],
+    stage = "loading the Modal SDK and configuration"
+    try:
+        import modal
+
+        stage = "checking sandboxd"
+        sandboxd = request["sandboxd"]
+        unchanged(sandboxd)
+        stage = "looking up the Modal App"
+        with timed(phases, "lookup"):
+            app = pumpkin_app(modal, create=True)
+        stage = "preparing the Modal sandbox"
+        image = modal.Image.from_id(request["image"])
+        for at in sandboxd["at"]:
+            image = image.add_local_file(sandboxd["path"], at, copy=False)
+        cpu, memory = cores(request["cpu_millis"]), request["memory_mib"]
+        launch = modal.Sandbox.create
+        args = request["args"]
+        options = dict(
             app=app,
-            tags={RUN_TAG: run, ROLE_TAG: request["role"], NAME_TAG: request["name"]},
+            tags={RUN_TAG: request["run"], ROLE_TAG: request["role"], NAME_TAG: request["name"]},
             image=image,
             env=request["env"],
-            timeout=timeout,
             gpu=request["gpu"],
             cpu=(cpu, cpu),
             memory=(memory, memory),
@@ -241,7 +254,24 @@ def create(modal, request: dict) -> dict:
             inbound_cidr_allowlist=[request["source"]],
             encrypted_ports=request["ports"],
         )
-    return {"id": sandbox.object_id, "phases": phases}
+        timeout = (request["hard_end_ns"] - time.time_ns()) // 10**9
+        if not 1 <= timeout <= 86_400:
+            raise Refused(
+                f"the sandbox has {timeout} whole seconds until its hard end: "
+                "Modal requires 1 to 86,400"
+            )
+    except Refused as error:
+        return {"unsent": str(error)}
+    except Exception as error:
+        return {"unsent": f"{stage} failed ({type(error).__name__})"}
+
+    # Once we call Sandbox.create even an SDK error can hide a live sandbox.
+    try:
+        with timed(phases, "create"):
+            sandbox = launch(*args, timeout=timeout, **options)
+        return {"ok": {"id": sandbox.object_id, "phases": phases}}
+    except modal.exception.Error as error:
+        return {"error": f"{type(error).__name__}: {error}"}
 
 
 def setup(modal, request: dict) -> dict:

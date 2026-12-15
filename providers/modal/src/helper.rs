@@ -3,8 +3,8 @@
 //! beside it pins (`uv run --frozen --script`), so that every call runs the same SDK.
 //!
 //! A call's [`Request`] goes to the helper's standard input as JSON, and its answer comes on its
-//! standard output, `{"ok": …}` or `{"error": "…"}`, which is what Modal reported. Each call is
-//! killed if it hasn't ended by the deadline its caller gives.
+//! standard output. A create can also report that it stopped before calling the SDK's
+//! Sandbox.create. Each call is killed if it hasn't ended by the deadline its caller gives.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -137,6 +137,7 @@ pub(crate) enum Request<'a> {
 enum Answer<T> {
     Ok(T),
     Error(String),
+    Unsent(#[serde(deserialize_with = "required")] String),
 }
 
 /// The helper at `script`, with its lock beside it, run with a profile, of a configuration file if
@@ -229,7 +230,7 @@ pub struct Environment {
 fn required<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
     let value = String::deserialize(input)?;
     if value.trim().is_empty() {
-        return Err(serde::de::Error::custom("missing Modal identity"));
+        return Err(serde::de::Error::custom("expected a nonempty string"));
     }
     Ok(value)
 }
@@ -344,6 +345,7 @@ struct Launch<'a> {
 enum Phase {
     Create(Vec<u8>, create::Setup),
     Creating(create::Setup),
+    Unsent(String),
     Claimed(create::Made, create::Setup),
     SettingUp(Created),
     Finished,
@@ -368,16 +370,24 @@ impl Launch<'_> {
                 Step::Run(self.helper.command(input, self.by))
             }
             (Phase::Creating(setup), Some(output)) => {
-                let made: create::Made = answer("create", output, EXPECTED).map_err(|error| {
-                    format!(
-                        "{error}. A lost reply can leave cleanup pending if Modal cannot \
-                         find the sandbox by its run and launch tags"
-                    )
-                })?;
+                let made: create::Made = match reply("create", output, EXPECTED) {
+                    Answer::Unsent(why) => {
+                        self.phase = Phase::Unsent(why);
+                        return Ok(Step::Unsent);
+                    }
+                    Answer::Error(error) => {
+                        return Err(format!(
+                            "{error}. A lost reply can leave cleanup pending if Modal cannot \
+                             find the sandbox by its run and launch tags"
+                        ));
+                    }
+                    Answer::Ok(made) => made,
+                };
                 let id = made.id.0.clone();
                 self.phase = Phase::Claimed(made, setup);
                 Step::Claim(id)
             }
+            (Phase::Unsent(why), None) => return Err(why),
             (Phase::Claimed(made, setup), None) => {
                 let created = made.created(self.began)?;
                 let input = Request::Setup {
@@ -435,24 +445,33 @@ impl Request<'_> {
 pub(crate) const EXPECTED: &str = "expected Modal to answer by then";
 
 fn answer<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Result<T, String> {
-    let bytes = output.map_err(|failure| {
-        let failed = match failure.cause {
-            Cause::TimedOut => format!("{}: {expected}", failure.message),
-            Cause::Expired | Cause::Unstarted | Cause::Unwatched | Cause::Exited { .. } => {
-                failure.message
-            }
-        };
-        format!("the Modal helper's `{call}`: {failed}")
-    })?;
+    match reply(call, output, expected) {
+        Answer::Ok(value) => Ok(value),
+        Answer::Error(why) | Answer::Unsent(why) => Err(why),
+    }
+}
+
+fn reply<T: DeserializeOwned>(call: &str, output: Output, expected: &str) -> Answer<T> {
+    let bytes = match output {
+        Ok(bytes) => bytes,
+        Err(failure) => {
+            let failed = match failure.cause {
+                Cause::TimedOut => format!("{}: {expected}", failure.message),
+                Cause::Expired | Cause::Unstarted | Cause::Unwatched | Cause::Exited { .. } => {
+                    failure.message
+                }
+            };
+            return Answer::Error(format!("the Modal helper's `{call}`: {failed}"));
+        }
+    };
     match serde_json::from_slice::<Answer<T>>(&bytes) {
-        Ok(Answer::Ok(answer)) => Ok(answer),
-        Ok(Answer::Error(reported)) => Err(format!(
+        Ok(Answer::Error(reported)) => Answer::Error(format!(
             "Modal refused the helper's `{call}`: {}: fix what Modal reports",
             reported.trim_end_matches('.')
         )),
-        Err(error) => Err(format!(
-            "the Modal helper's `{call}` printed what isn't its answer: {error}: expected \
-             `{{\"ok\": …}}`, of the form the call returns, or `{{\"error\": \"…\"}}`"
+        Ok(answer) => answer,
+        Err(error) => Answer::Error(format!(
+            "the Modal helper's `{call}` printed an invalid reply: {error}"
         )),
     }
 }

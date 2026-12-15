@@ -48,6 +48,12 @@ impl Service<ListenDials, Listened> for Commands {
         dials: ListenDials,
         time: Time,
     ) -> Result<Pending<'_, Result<Listened, String>>, String> {
+        let seconds = create.hard_end.since(time.unix).as_secs();
+        if !(1..=86_400).contains(&seconds) {
+            return Err(format!(
+                "the sandbox has {seconds} whole seconds until its hard end: Modal requires 1 to 86,400"
+            ));
+        }
         let Some(class) = self.classes.get(&create.class) else {
             return Err(format!(
                 "the provider has no class `{}`: expected one of those it declared",

@@ -292,6 +292,9 @@ impl Workspace {
         delay: Duration,
         by: Duration,
     ) -> Option<Value> {
+        if self.inject(Fault::Unsent) {
+            return Some(json!({"unsent": "the sandboxd file has changed"}));
+        }
         let Launch {
             name,
             role,

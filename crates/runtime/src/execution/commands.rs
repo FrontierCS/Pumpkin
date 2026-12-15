@@ -1,5 +1,5 @@
-//! Command jobs own the launch intent until the provider claims an ID or
-//! the host proves the command never ran. Dispatched launches must finish
+//! Keep the launch intent until the provider claims an ID or we know the
+//! create request was never sent. Dispatched launches must finish
 //! installing their safeguards even if admission has been cancelled.
 
 use std::time::Duration;
@@ -66,6 +66,7 @@ impl<'p, C: 'p> Job<'p, C> {
                 Step::Setup(command) => Step::Setup(command),
                 Step::Sleep(at) => Step::Sleep(at),
                 Step::Claim(id) => Step::Claim(id),
+                Step::Unsent => Step::Unsent,
                 Step::Done(value) => {
                     let Some(finish) = finish.take() else {
                         unreachable!("a job finishes once")
@@ -298,31 +299,29 @@ impl<'p, C: 'p> Job<'p, C> {
         if *at > now {
             return None;
         }
-        if let Purpose::Launch { phase, .. } = &mut self.purpose
-            && matches!(phase, Phase::Issued)
+        if let Purpose::Launch {
+            phase: Phase::Issued,
+            ..
+        } = self.purpose
             && let Some(Err(failure)) = output
             && matches!(failure.cause, Cause::Unstarted | Cause::Expired)
         {
-            *phase = Phase::Withdrawn;
-            return Some(Next::Checkpoint(Checkpoint::Withdrawn));
+            return Some(self.withdraw());
         }
         let output = output.take();
+        let replied = matches!(output, Some(Ok(_)));
         Some(match (self.step)(now, output) {
             Step::Sleep(at) => {
                 self.wait = Wait::At(at, None);
                 return None;
             }
             Step::Claim(id) => {
-                let Purpose::Launch { phase, .. } = &mut self.purpose else {
-                    unreachable!("only a launch can claim an ID")
-                };
-                assert!(
-                    matches!(phase, Phase::Issued),
-                    "only an issued launch can claim an ID"
-                );
-                *phase = Phase::Claimed;
-                self.wait = Wait::At(now, None);
+                *self.issued() = Phase::Claimed;
                 Next::Checkpoint(Checkpoint::Allocated(id))
+            }
+            Step::Unsent => {
+                assert!(replied, "only a reply can prove the launch was not sent");
+                self.withdraw()
             }
             Step::Setup(command) => self.setup(command),
             Step::Run(command) => {
@@ -348,5 +347,21 @@ impl<'p, C: 'p> Job<'p, C> {
             }
             Step::Done(result) => Next::Done(result),
         })
+    }
+
+    fn issued(&mut self) -> &mut Phase {
+        let Purpose::Launch { phase, .. } = &mut self.purpose else {
+            unreachable!("only a launch has an intent")
+        };
+        assert!(
+            matches!(phase, Phase::Issued),
+            "only an issued launch can be resolved"
+        );
+        phase
+    }
+
+    fn withdraw(&mut self) -> Next<C> {
+        *self.issued() = Phase::Withdrawn;
+        Next::Checkpoint(Checkpoint::Withdrawn)
     }
 }

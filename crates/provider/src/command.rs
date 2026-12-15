@@ -43,6 +43,10 @@ pub type Pending<'a, T> = Box<dyn Job<T> + 'a>;
 
 pub enum Step<T> {
     Claim(SandboxId),
+    /// The launch command explicitly confirmed it never sent the create
+    /// request. Resume with `None` to report the startup failure. An unknown
+    /// outcome must go straight to `Done` so cleanup can resolve the launch.
+    Unsent,
     Run(Command),
     /// Begin or continue admission after claiming an ID. The driver can skip
     /// this stage, cancel its commands or stop during a retry delay. Finish

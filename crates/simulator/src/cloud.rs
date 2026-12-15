@@ -25,6 +25,7 @@ enum Fault {
     Clean,
     Registry(registry::Fault),
     Pull,
+    Unsent,
     LostLaunch,
     LateLaunch,
     LostDelete,
@@ -115,11 +116,14 @@ struct Stats {
 }
 
 impl Stats {
-    fn check_claims(&self, report: &runtime::Simulation, work: usize) {
-        let dispatched = report.trace.iter().filter_map(|(_, event)| match event {
+    fn check_claims(&self, report: &runtime::Simulation, work: usize, fault: Fault) {
+        let mut dispatched = report.trace.iter().filter_map(|(_, event)| match event {
             Observation::Dispatch(name) => Some(name),
             _ => None,
         });
+        if fault == Fault::Unsent {
+            assert_eq!(dispatched.next(), Some(&Name::from_static("agent-0")));
+        }
         assert!(dispatched.eq(self.launches.iter().map(|launch| &launch.name)));
         // The peers assign IDs in dispatch order, which can differ from slot order.
         let inventory = super::record::inventory(report);
@@ -216,6 +220,7 @@ impl Cloud {
             {
                 (Ec2, Clean, Visibility::SlowList)
             }
+            19..=23 if first => (Modal, Fault::Unsent, Immediate),
             0..=47 => (service, Clean, Immediate),
             48..=79 if work.deadline > 10 => (Ec2, Clean, DelayedLaunch),
             80..=127 if first && work.deadline > 60 => {
@@ -272,7 +277,11 @@ impl Cloud {
         matches!(self.fault, Fault::Registry(_))
     }
 
-    pub(super) fn lost_launch(self) -> bool {
+    pub(super) fn assigned(self) -> bool {
+        self.fault != Fault::Unsent && !self.lost_launch()
+    }
+
+    fn lost_launch(self) -> bool {
         matches!(self.fault, Fault::LostLaunch | Fault::LateLaunch)
     }
 
@@ -416,8 +425,9 @@ impl Cloud {
                 case.fault,
                 Some(SimulationFault::CrashAfterReply | SimulationFault::CrashAfterFailedRepair)
             );
-        let work = match case.fault {
-            Some(SimulationFault::FailSpawn | SimulationFault::FailWithdrawalSync) => {
+        let work = match (self.fault, case.fault) {
+            (Fault::Unsent, _)
+            | (_, Some(SimulationFault::FailSpawn | SimulationFault::FailWithdrawalSync)) => {
                 assert!(
                     !super::record::inventory(report)
                         .slots
@@ -435,7 +445,7 @@ impl Cloud {
             stats.launches.len(),
             work + case.runners + usize::from(judge)
         );
-        stats.check_claims(report, work);
+        stats.check_claims(report, work, self.fault);
         assert_eq!(
             report
                 .events
@@ -483,15 +493,14 @@ impl Cloud {
                 );
                 Some("ended before it met the gateway")
             }
+            Fault::Unsent => Some("sandboxd file has changed"),
             Fault::LateLaunch => Some("deadline"),
-            Fault::LostLaunch | Fault::RejectIdentity | Fault::MissingTunnel => {
-                Some(match (self.service, self.fault) {
-                    (Service::Ec2, Fault::RejectIdentity) => "identity document",
-                    (Service::Modal, Fault::RejectIdentity) => "registration grant",
-                    (_, Fault::MissingTunnel) => "tunnels",
-                    _ => "lost",
-                })
-            }
+            Fault::LostLaunch => Some("lost"),
+            Fault::MissingTunnel => Some("tunnels"),
+            Fault::RejectIdentity => Some(match self.service {
+                Service::Ec2 => "identity document",
+                Service::Modal => "registration grant",
+            }),
             Fault::Clean if case.fault == Some(SimulationFault::FailSpawn) => Some("spawn"),
             Fault::Clean if case.fault == Some(SimulationFault::FailAllocationWrite) => {
                 Some("recording the allocated sandbox failed")

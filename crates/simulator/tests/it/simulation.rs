@@ -588,6 +588,14 @@ fn failed_withdrawal_sync_stops_the_run_without_looking_up_an_unsent_launch() {
 }
 
 #[test]
+fn a_helper_that_stopped_before_sending_the_launch_leaves_no_claim() {
+    let batch = replay("94");
+    assert_eq!(batch["faults"], json!({"Modal(Unsent,Immediate)": 1}));
+    assert_eq!(batch["faulted_agents"], json!({"0": 1}));
+    assert_eq!(batch["judged"], 1);
+}
+
+#[test]
 fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
     for (provider, unsent, hidden, pending) in [
         ("Ec2", "1785", "820", "10788"),

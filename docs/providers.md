@@ -61,7 +61,9 @@ The run clock starts after image and asset publication. To calculate the [hard e
 - The workflow's `deadline_seconds` and the longest agent `finalize_grace_seconds`.
 - The final call's `timeout_seconds` and its class's `startup_seconds`.
 
-The driver abandons an unfinished run at the hard end. Cleanup can take longer. Containerd sets no timer. A connected container loses its session when the driver exits. An EC2 instance is configured to power off at its deadline. The driver requests a backup termination schedule once it has the instance ID. A crash can precede that request. Pumpkin requests a Modal timeout in whole seconds from the time left when it calls the SDK. The SDK and service can take time to launch the sandbox, so that timeout can expire after the hard end.
+The driver abandons an unfinished run at the hard end. Cleanup can take longer. Containerd sets no timer. A connected container loses its session when the driver exits. An EC2 instance is configured to power off at its deadline. The driver requests a backup termination schedule once it has the instance ID. A crash can precede that request.
+
+Pumpkin requires 1 to 86,400 whole seconds left before the sandbox's hard end to start a Modal launch. The helper checks again when it calls the SDK and requests the remaining whole seconds as the timeout. The SDK and service can take time to launch the sandbox, so that timeout can expire after the hard end.
 
 The driver starts the final call only after it confirms release of the work sandboxes. If a launch reply was lost, an empty list alone cannot establish that nothing started. When the driver cannot confirm cleanup, the run stops. Retry cleanup with `pumpkin reap`.
 

@@ -33,6 +33,13 @@ fn run() -> RunTag {
 }
 
 fn start(commands: &Commands) -> Pending<'_, Result<Listened, String>> {
+    launch(commands, Duration::new(120, 123)).unwrap()
+}
+
+fn launch(
+    commands: &Commands,
+    lifetime: Duration,
+) -> Result<Pending<'_, Result<Listened, String>>, String> {
     let time = Time {
         machine: Duration::from_secs(9),
         now: NOW,
@@ -62,8 +69,10 @@ fn start(commands: &Commands) -> Pending<'_, Result<Listened, String>> {
         assets: vec![],
         ops: true,
         model: false,
-        hard_end: time.unix.saturating_add(Duration::new(120, 123)),
-        by: time.unix.saturating_add(BY.checked_sub(NOW).unwrap()),
+        hard_end: time.unix.saturating_add(lifetime),
+        by: time
+            .unix
+            .saturating_add(lifetime.min(BY.checked_sub(NOW).unwrap())),
     };
     let dials = ListenDials {
         main: Listening {
@@ -71,7 +80,7 @@ fn start(commands: &Commands) -> Pending<'_, Result<Listened, String>> {
         },
         companions: vec![],
     };
-    commands.start(&create, dials, time).unwrap()
+    commands.start(&create, dials, time)
 }
 
 fn request<T>(job: &mut Pending<'_, T>, by: Duration) -> Value {
@@ -137,6 +146,81 @@ fn setup(job: &mut Pending<'_, Result<Listened, String>>) {
             "ports":[LISTEN_PORT], "assets":[], "sidecars":[]
         })
     );
+}
+
+#[test]
+fn a_launch_needs_a_supported_number_of_whole_seconds_before_dispatch() {
+    let commands = commands();
+    for lifetime in [
+        Duration::ZERO,
+        Duration::from_nanos(999_999_999),
+        Duration::from_secs(86_401),
+        Duration::MAX,
+    ] {
+        assert!(matches!(launch(&commands, lifetime), Err(why) if why.contains("hard end")));
+    }
+    for lifetime in [
+        Duration::from_secs(1),
+        Duration::from_hours(24),
+        Duration::new(86_400, 999_999_999),
+    ] {
+        let mut job = launch(&commands, lifetime).unwrap();
+        let hard_end = Duration::from_secs(1000) + lifetime;
+        assert_eq!(
+            request(&mut job, BY.min(NOW + lifetime))["hard_end_ns"],
+            json!(hard_end.as_nanos())
+        );
+    }
+}
+
+#[test]
+fn only_an_explicit_unsent_reply_withdraws_the_launch() {
+    let commands = commands();
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    let reply = br#"{"unsent":"too late"}"#;
+    assert!(matches!(
+        job.step(NOW, Some(Ok(reply.to_vec()))),
+        Step::Unsent
+    ));
+    assert!(matches!(job.step(NOW, None), Step::Done(Err(why)) if why == "too late"));
+    for reply in [
+        r#"{"error":"too late"}"#,
+        r#"{"unsent":"too late","ok":{"id":"sb-1"}}"#,
+        r#"{"unsent":"too late","unsent":"too late"}"#,
+        r#"{"unsent":"too late"} junk"#,
+        r#"{"unsent":true}"#,
+        r#"{"unsent":" "}"#,
+        "",
+    ] {
+        let mut job = start(&commands);
+        request(&mut job, BY);
+        let result = job.step(NOW, Some(Ok(reply.as_bytes().to_vec())));
+        assert!(matches!(result, Step::Done(Err(why)) if why.contains("cleanup pending")));
+    }
+    for cause in [
+        Cause::Unwatched,
+        Cause::Exited {
+            code: Some(1),
+            stderr: reply.to_vec(),
+        },
+    ] {
+        let mut job = start(&commands);
+        request(&mut job, BY);
+        let failure = Failure {
+            cause,
+            message: "too late".into(),
+        };
+        let result = job.step(NOW, Some(Err(failure)));
+        assert!(matches!(result, Step::Done(Err(why)) if why.contains("cleanup pending")));
+    }
+    let mut job = start(&commands);
+    request(&mut job, BY);
+    setup(&mut job);
+    assert!(matches!(
+        job.step(NOW, Some(Ok(reply.to_vec()))),
+        Step::Done(Err(why)) if why.contains("sandbox sb-1")
+    ));
 }
 
 #[test]

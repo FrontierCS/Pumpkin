@@ -74,7 +74,7 @@ The daemon tries io_uring at startup and falls back to epoll if setup fails. Con
 
 ### `crates/provider`, `crates/containerd`, `crates/engine`, `crates/oci`, `crates/aws`, `crates/http-client`
 
-Providers describe the calls their platforms need. The driver owns the sockets, subprocesses, deadlines and record. For cloud launches, the portable driver records the launch name before the first command. Only a command that expired before dispatch or failed to start can withdraw that intent. A lost reply leaves the name for cleanup to resolve. Linux and simulation follow the same rules. The same cloud commands serve a running driver and a later reap.
+Providers describe the calls their platforms need. The driver owns the sockets, subprocesses, deadlines and record. For cloud launches, the portable driver records the launch name before the first command. It withdraws that intent only if the command never started or the helper confirms it never sent the create request. A lost reply leaves the name for cleanup to resolve. Linux and simulation follow the same rules. The same cloud commands serve a running driver and a later reap.
 
 `containerd` implements the gRPC protocol and builds OCI specs. `engine` drives BuildKit and registries. `oci` checks the manifest and config digests and the image platform. `http-client` handles HTTP exchanges for setup. The AWS calls declare their IAM requirements so `pumpkin-admin policy` can list them.
 
