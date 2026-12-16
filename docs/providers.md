@@ -109,4 +109,6 @@ Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `-
 
 Restarting the controller leaves lost runs for the operator. Run `pumpkin reap` from a client with the build and provider configuration that started the run. It lists runs that need another build. If a provider cannot confirm deletion, check the run tag and remove remaining sandboxes through the provider.
 
+If the connection breaks during `cancel` or `reap`, the controller may have started cleanup. The client reports the interruption and leaves the decision to repeat the command to you. Check `pumpkin ls` for the current state.
+
 Upgrade the controller before its clients. Older controllers still ask each installed build to clean up at boot. This build leaves its runs untouched even on those controllers. Jobs from older builds can skip record and installation pruning until a newer build runs a job.

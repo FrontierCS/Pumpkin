@@ -1,5 +1,5 @@
 //! Direct SSH connections to this build's `serve`. A command keeps its first for its requests.
-//! An opening repairs the destination if needed, and a cut request is retried from its progress.
+//! An opening repairs the destination if needed, and repeatable requests resume after a cut.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -203,6 +203,40 @@ impl Reached {
         self.connected(build, self.found()?)
     }
 
+    fn attempt<T>(
+        &mut self,
+        build: &Build,
+        ask: impl FnOnce(&Self, &mut Linked, &Located) -> Result<T, Unlinked>,
+    ) -> Result<Attempt<T, Found>, String> {
+        let (mut linked, found) = match self.linked.take() {
+            Some(link) => link,
+            None => self.opening(build)?,
+        };
+        match ask(self, &mut linked, &found.at) {
+            Ok(answer) => {
+                self.linked = Some((linked, found));
+                Ok(Attempt::Done(answer))
+            }
+            Err(Unlinked::Cut { said, .. }) => Ok(Attempt::Cut {
+                reason: said,
+                at: found,
+            }),
+            Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => Err(error),
+        }
+    }
+
+    pub(super) fn once<T>(
+        &mut self,
+        build: &Build,
+        ask: impl FnOnce(&mut Link) -> Result<Result<T, String>, Unanswered>,
+        on_cut: impl FnOnce(String) -> String,
+    ) -> Result<T, String> {
+        match self.attempt(build, |reached, linked, _| linked.stream(reached, ask))? {
+            Attempt::Done(answer) => answer,
+            Attempt::Cut { reason, .. } => Err(on_cut(reason)),
+        }
+    }
+
     /// Keeps a link to this build across requests, asking again after a cut. `what` names the
     /// operation, as in "listing the runs".
     pub(super) fn asked<T>(
@@ -227,21 +261,9 @@ impl Reached {
         ) -> Result<T, Unlinked>,
     ) -> Result<T, String> {
         let request = |progress: &mut (dyn FnMut() + Send)| {
-            let (mut linked, found) = match self.linked.take() {
-                Some(link) => link,
-                None => self.opening(build)?,
-            };
-            match ask(self, &mut linked, &found.at, progress) {
-                Ok(answer) => {
-                    self.linked = Some((linked, found));
-                    Ok(Attempt::Done(answer))
-                }
-                Err(Unlinked::Cut { said, .. }) => Ok(Attempt::Cut {
-                    reason: said,
-                    at: found,
-                }),
-                Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => Err(error),
-            }
+            self.attempt(build, |reached, linked, at| {
+                ask(reached, linked, at, progress)
+            })
         };
         let result = retry::run(request, |error, pause, attempt| {
             say(format_args!(

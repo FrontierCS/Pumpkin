@@ -6,7 +6,6 @@
 
 use std::time::SystemTime;
 
-use controller_link::stream::Unanswered;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 
@@ -17,7 +16,7 @@ use super::{Name, Reached};
 use crate::cli::Exit;
 use crate::ending::Printed;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
-use crate::reaping::ReapedRuns;
+use crate::reaping::{ReapedRuns, STOPPING};
 use crate::workspace::Workspace;
 use crate::{cli, config, next, say};
 
@@ -279,25 +278,28 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
     let among = if any_member { Among::Every } else { Among::Own };
     let (build, id) = job_id(&mut reached, run, among)?;
     let modal = client.modal_file()?;
-    let request = CancelRequest {
+    let ask = Ask::Cancel(CancelRequest {
         id: id.clone(),
         any_member,
         modal_bytes: modal.as_ref().map(Vec::len),
-    };
+    });
     let name = &client.controller.name;
     let at = next::At::Controller(name.clone());
-    let ask = Ask::Cancel(request);
-    let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
-        linked.stream(reached, |link| {
+    let answer = reached.once(
+        &build,
+        |link| {
             link.send(&ask, modal.as_deref().unwrap_or_default())?;
-            CancelAnswer::read(link, || {
-                say(format_args!(
-                    "stopping run {id}: {}",
-                    crate::reaping::STOPPING
-                ));
-            })
-        })
-    })??;
+            CancelAnswer::read(link, || say(format_args!("stopping run {id}: {STOPPING}")))
+        },
+        |reason| {
+            format!(
+                "{reason}. Check `{}`. If the job is still running, repeat the cancellation. \
+                 If it ended, use `{}` to remove leftovers",
+                next::of_run("ls", &at, &id),
+                next::reap(&at),
+            )
+        },
+    )?;
     let reaped = match answer {
         CancelAnswer::Unstarted => {
             say(format_args!(
@@ -350,22 +352,21 @@ pub(crate) fn reap(client: &config::Client) -> Result<Exit, String> {
     let request = Ask::Reap(ReapRequest {
         modal_bytes: modal.as_ref().map(Vec::len),
     });
-    let reaped = reached.asked(&build, "reaping the runs", |reached, linked| {
-        linked.stream(reached, |link| {
+    let mut reaped = ReapedRuns::default();
+    reached.once(
+        &build,
+        |link| {
             link.send(&request, modal.as_deref().unwrap_or_default())?;
-            // A reap asked again after a cut says again each run that it leaves a problem of, so
-            // the last attempt's runs alone are counted.
-            let mut reaped = ReapedRuns::default();
-            let read = ReapRequest::read(link, |reaping| reaped.said(reaping, &at));
-            let read = read.inspect_err(|error| {
-                if matches!(error, Unanswered::Unreached(_)) {
-                    say(
-                        "the reap's reply was cut: the output may omit ids of runs already cleaned",
-                    );
-                }
-            })?;
-            Ok(read.map(|()| reaped))
-        })
-    })??;
+            ReapRequest::read(link, |reaping| reaped.said(reaping, &at))
+        },
+        |reason| {
+            format!(
+                "{reason}. The controller may have removed sandboxes without reporting them. \
+                 Check `{}` and run `{}` to remove leftovers",
+                next::of_runs("ls", &at),
+                next::reap(&at),
+            )
+        },
+    )?;
     Ok(reaped.report(&at))
 }

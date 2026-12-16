@@ -1629,36 +1629,48 @@ fn reap_by_writer() {
 }
 
 #[test]
-fn reap_after_a_cut() {
-    let scratch = Scratch::new();
-    let client = connected_client(&scratch);
+fn cleanup_is_not_reissued_after_a_cut_reply() {
     let id = id_ago(0, "0e000004");
-    write_record(&scratch, &id, true, None);
-    move_runs(&scratch, "home/.pumpkin/runs");
-    let record = format!("home/.pumpkin/runs/{id}");
-    scratch.write(
-        &format!("{record}/provider.json"),
-        &json!({"providers": {}}),
-    );
-    // One byte of the reply proves the first sweep finished.
-    let cut = frame_bytes(&json!({ "type": "serving" }), &[]) + 1;
-    scratch.write("bin/cut-out", &cut);
-    let mut reap = on_client(&scratch, &client, &["reap"]);
-    let invoked = invocation(&reap);
-    let reaped = reap.output().unwrap();
-    let outcome = fs::read(scratch.0.join(format!("{record}/outcome.json"))).unwrap();
-    let outcome: serde_json::Value = serde_json::from_slice(&outcome).unwrap();
-    assert_eq!(outcome["state"], "failed");
-    check(
-        &scratch,
-        &report(invoked, &reaped, &scratch.0, false),
-        &[(&id, "<id>")],
-        &expect![[r#"
-            $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
-            exit status: Some(0)
-            pumpkin: the reap's reply was cut: the output may omit ids of runs already cleaned
-            pumpkin: controller `alice` didn't answer: ended within the answer: reaping the runs again now, attempt 2 of 7"#]],
-    );
+    let hello = frame_bytes(&json!({ "type": "serving" }), &[]);
+    for (args, before) in [(&["reap"][..], 0), (&["cancel", &id][..], named_bytes(&id))] {
+        let scratch = Scratch::new();
+        let client = connected_client(&scratch);
+        scratch.write(&format!("home/jobs/{id}/log"), "");
+        scratch.write(&format!("home/jobs/{id}/member"), "alice\n");
+        write_record(&scratch, &id, true, None);
+        move_runs(&scratch, "home/.pumpkin/runs");
+        let record = format!("home/.pumpkin/runs/{id}");
+        scratch.write(
+            &format!("{record}/provider.json"),
+            &json!({"providers": {}}),
+        );
+        // One byte of the reply proves the sweep finished before the link was cut.
+        scratch.write("bin/cut-out", &(hello + before + 1));
+        let output = on_client(&scratch, &client, args).output().unwrap();
+        let path = scratch.0.join(format!("{record}/outcome.json"));
+        let saved = fs::read(&path).unwrap();
+        let outcome: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(outcome["state"], "failed");
+        assert_eq!(send_calls(&scratch), "the calls: serve");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.contains("controller `alice` didn't answer"), "{said}");
+        assert!(said.contains("pumpkin ls --controller alice"), "{said}");
+        if before != 0 {
+            assert!(
+                said.contains(&id) && said.contains("repeat the cancellation"),
+                "{said}"
+            );
+        } else {
+            assert!(said.contains("without reporting them"), "{said}");
+        }
+        assert!(said.contains("pumpkin reap --controller alice"), "{said}");
+        let again = on_client(&scratch, &client, &["reap"]).output().unwrap();
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(again.stdout, b"");
+        assert_eq!(fs::read(path).unwrap(), saved);
+        quiet(&scratch);
+    }
 }
 
 fn frame_bytes(message: &serde_json::Value, body: &[u8]) -> usize {
