@@ -70,25 +70,20 @@ EOF
 RUN systemctl enable pumpkin-host-key.service
 
 # The install, at every start, from the settings in the directory that compose mounts. It sets up
-# the `pumpkin` user, `sshd`'s configuration, and the members' keys, and enables the boot's reap,
-# which then runs after it. (`install.sh containerd` already created the `pumpkin` group during the
-# image build, so `buildkit.socket` needs no ordering against this unit.) `sshd` starts only once
-# it has succeeded, as a new container has none of `sshd`'s settings and the members' keys until it
-# has run, and an `sshd` without them would admit the keys that the kept home's `authorized_keys`
-# holds. It stays active once it has succeeded, so that the start of `sshd` that the first
-# connection makes doesn't run it again, as systemd's manual says of a oneshot that a dependency
-# pulls in:
+# the `pumpkin` user, `sshd`'s configuration and the members' keys. The image build already
+# created the `pumpkin` group, so `buildkit.socket` needs no ordering against this unit.
+# Start `sshd` only after installation. Otherwise it could admit keys from the retained home's
+# `authorized_keys`. The install stays active so the first SSH connection won't run it again.
 # https://github.com/systemd/systemd/blob/db11bab38ccf1ed257f310d29070843d4c58ea01/man/systemd.service.xml#L1602-L1613
 COPY <<EOF /etc/systemd/system/pumpkin-install.service
 [Unit]
 Description=Install the Pumpkin controller's host software from /opt/pumpkin
-Before=pumpkin-boot.service ssh.service
+Before=ssh.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/opt/pumpkin/bin/pumpkin-admin install containerd --settings /etc/pumpkin/conf/settings.toml
-ExecStartPost=/usr/bin/systemctl start --no-block pumpkin-boot.service
 
 [Install]
 WantedBy=multi-user.target

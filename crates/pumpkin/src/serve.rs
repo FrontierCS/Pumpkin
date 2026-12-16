@@ -295,7 +295,6 @@ fn health(home: &Path) -> Result<Health, String> {
     Ok(Health {
         up_seconds,
         disks,
-        boot: crate::job::boot_state(home),
         drain,
     })
 }

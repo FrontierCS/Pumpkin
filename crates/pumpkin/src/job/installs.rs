@@ -24,8 +24,7 @@ const ASIDE: &str = "install.";
 /// runs has its directory in `jobs`.
 ///
 /// It also removes what a cut-short removal left. It says which installs it removed. It says why
-/// it couldn't remove an install, and goes on with the others. It removes none until the boot unit
-/// has ended (`boot::after`).
+/// it couldn't remove an install, and goes on with the others.
 pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let own = workspace::exe("expected it to keep its own install")?;
     let own = own
@@ -35,9 +34,7 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
         .and_then(OsStr::to_str)
         .map(str::to_owned);
     // So that no start hands an install out meanwhile.
-    let Some(_locked) = super::boot::after(jobs)? else {
-        return Ok(());
-    };
+    let _locked = super::lock_jobs(jobs)?;
     let links = links(home, jobs)?;
     let workspace = Workspace::find()?;
     cleared(&workspace.tmp());

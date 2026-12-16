@@ -79,9 +79,6 @@ enum Parsed {
         #[arg(value_name = "principal")]
         principal: Principal,
     },
-    /// Run each installed build's boot.
-    #[command(name = "boot-all")]
-    BootAll,
     /// Stop the controller once it has been idle for 30 minutes.
     Idle,
     /// Copy the members' keys, which sshd admits, from SSM.
@@ -147,7 +144,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         }
         Parsed::Check { settings } => Command::CheckDeployment(settings),
         Parsed::Policy { principal } => Command::Print(iam::policy(principal).into()),
-        Parsed::BootAll => Command::BootAll,
         Parsed::Idle => Command::Idle,
         Parsed::Members => Command::Members,
         Parsed::Release => Command::Release,

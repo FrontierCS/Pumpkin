@@ -278,9 +278,9 @@ impl Record {
         Self::from_header(dir, &path, &record)
     }
 
-    /// For boot and pruning, skip absent headers and other record versions. A malformed
+    /// When pruning, skip absent headers and other record versions. A malformed
     /// header of the current version must still surface as an error.
-    pub fn open_supported(dir: &Path) -> Result<Option<Self>, ReadError> {
+    fn open_supported(dir: &Path) -> Result<Option<Self>, ReadError> {
         let path = dir.join("record.json");
         let Some(bytes) = read_optional(&path)? else {
             return Ok(None);

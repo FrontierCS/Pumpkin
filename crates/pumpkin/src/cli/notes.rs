@@ -307,21 +307,14 @@ pub(super) const NOTES: &[Notes] = &[
     },
     Notes {
         command: &["controller"],
-        examples: &[
-            Example {
-                before: "cd ~/trees/tasks/20261108-000905-126a21e9 &&\n",
-                line: "pumpkin controller job 20261108-000905-126a21e9\n\
+        examples: &[Example {
+            before: "cd ~/trees/tasks/20261108-000905-126a21e9 &&\n",
+            line: "pumpkin controller job 20261108-000905-126a21e9\n\
                        --tree 5d0c5f0e83a3c40be3e7f2b4d1f9a2b6c8e7d6a5b4c3d2e1f0a9b8c7d6e5f4a3\n\
                        -- run tasks/greet/task.star --arg model=model-a",
-                about: "Run a job in its tree, as its unit does",
-                ..ALONE
-            },
-            Example {
-                line: "pumpkin controller boot",
-                about: "Reap what lost runs left, as the controller's boot does",
-                ..ALONE
-            },
-        ],
+            about: "Run a job in its tree, as its unit does",
+            ..ALONE
+        }],
         statuses: &[],
         more: "",
     },

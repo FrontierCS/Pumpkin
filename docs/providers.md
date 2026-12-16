@@ -103,8 +103,10 @@ An AWS controller relies on BuildKit's garbage collection to manage its build ca
 
 Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, which would keep them on this machine's records. `wait` copies a completed run's record to `.pumpkin/runs/<name>/`, where it can be read offline. `view --runs .pumpkin/runs/<name>` serves the copies in a browser.
 
-`ls` reports controller uptime (host uptime in a containerd controller), jobs, disk usage, and boot failures, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
+`ls` reports controller uptime (host uptime in a containerd controller), jobs and disk usage, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
 
 `view` starts a stopped EC2 controller. While the controller is unreachable, the page says so, keeps retrying, and offers a "Start it" button for a stopped EC2 controller.
 
-At boot, each Pumpkin build on the controller reaps its own lost runs and appends its output to `~/boot.log`. These reaps lack the clients' Modal configuration files, so they cannot delete a lost run's Modal sandboxes. Run `pumpkin reap` from a client to delete them.
+Restarting the controller leaves lost runs for the operator. Run `pumpkin reap` from a client with the build and provider configuration that started the run. It lists runs that need another build. If a provider cannot confirm deletion, check the run tag and remove remaining sandboxes through the provider.
+
+Upgrade the controller before its clients. Older controllers still ask each installed build to clean up at boot. This build leaves its runs untouched even on those controllers. Jobs from older builds can skip record and installation pruning until a newer build runs a job.

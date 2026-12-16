@@ -87,4 +87,3 @@ runcmd:
     install --mode=0755 uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
     systemctl enable --now buildkit.socket
     systemctl start buildkit.service
-    systemctl start pumpkin-boot.service

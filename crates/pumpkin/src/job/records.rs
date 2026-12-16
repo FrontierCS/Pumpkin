@@ -93,9 +93,7 @@ fn remove(dir: &Path, job: &Path, marker: &Path, now: SystemTime) -> Result<Opti
 
 pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
-    let Some(_locked) = super::boot::after(jobs)? else {
-        return Ok(());
-    };
+    let _locked = super::lock_jobs(jobs)?;
     for failed in Record::finish_removals(&runs) {
         say(format_args!("finishing the removal of a record: {failed}"));
     }
