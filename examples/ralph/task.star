@@ -4,7 +4,7 @@ commit or a genuine no-change."""
 
 load("//ralph/loop.star", "MAX_ROUNDS", "final_call")
 
-_ROUNDS = arg("rounds", int, default = 10)
+_ROUNDS = arg("rounds", int, default = 3)
 ROUNDS = _ROUNDS if _ROUNDS >= 1 and _ROUNDS <= MAX_ROUNDS else fail("rounds must be 1 to {}".format(MAX_ROUNDS))
 ROUND_SECONDS = arg("round_seconds", int, default = 3 * 60 * 60)
 CPUS = arg("cpus", int, default = 8)

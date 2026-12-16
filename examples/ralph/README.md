@@ -19,14 +19,14 @@ printf '\n[containerd.trusted.secrets]\nclaude_code_oauth_token = "%s"\n' "$HOME
 
 ## A batch
 
-From a clean checkout, bundle the commit to start from, then run. Use `--arg rounds=1` for a smoke test.
+From a clean checkout, bundle the commit to start from, then run. Each run defaults to three rounds. Use `--arg rounds=1` for a smoke test.
 
 The default is Fable 5.2 at `xhigh` effort. Set `--arg model=claude-fable-5-2` and `--arg effort=xhigh` to choose the model and effort for every round in the run. Claude Code accepts `low`, `medium`, `high`, `xhigh` and `max` for effort.
 
 ```sh
 git bundle create examples/ralph/seed.bundle HEAD
 .pumpkin/bin/pumpkin check examples/ralph/task.star --config ~/.config/pumpkin/ralph.toml --arg uid="$(id --user)"
-.pumpkin/bin/pumpkin run examples/ralph/task.star --config ~/.config/pumpkin/ralph.toml --arg uid="$(id --user)" --arg rounds=10 --wait
+.pumpkin/bin/pumpkin run examples/ralph/task.star --config ~/.config/pumpkin/ralph.toml --arg uid="$(id --user)" --arg rounds=3 --wait
 ```
 
 The result gives the rounds run, the commits and line changes since the seed, the last verified commit (`head`), and why the loop stopped. Each round's result is in `.pumpkin/runs/<id>/leases/<n>/out/`: `project.bundle` with the whole history, `report.json`, and Claude Code's last message in `claude.txt`. `jobs/<n>/got/` keeps the verifier's record of each round as it was accepted.
