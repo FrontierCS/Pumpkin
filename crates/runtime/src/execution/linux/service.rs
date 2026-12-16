@@ -1,17 +1,15 @@
-use std::collections::btree_map::Entry;
-use std::io;
 use std::ops::Range;
 use std::time::Duration;
 
 use carrier::socket::Poll;
-use provider::operation::{Completion, Request, Source, Time};
+use provider::operation::{Completion, Request, Source};
 use stdx::Context as _;
 use stdx::time::Clock as _;
 use tls::streams::Watch as _;
 
 use super::worker::{Wake, Worker};
 use super::{Batch, Host, Linux};
-use crate::execution::provision::{Advance, Job, Wait};
+use crate::execution::provision::{Advance, Provisioner, Wait};
 
 pub(super) type ProviderIo = Worker<(u64, Request), (u64, Completion)>;
 
@@ -31,17 +29,7 @@ pub(super) fn start<'scope>(
 // Sandbox slots and upstream requests both have monotone, run-local numbers.
 pub(super) const TOKENS: Range<u64> = (Poll::EXTERNAL.start + (1 << 61))..Poll::EXTERNAL.end;
 
-impl<H: Host> Linux<'_, '_, '_, H> {
-    pub(super) fn time(&self, by: Duration) -> Time {
-        let now = self.clock.now();
-        Time {
-            machine: stdx::time::Machine.now(),
-            now,
-            by,
-            unix: self.origin.saturating_add(now),
-        }
-    }
-
+impl<H: Host> Linux<'_, '_, H> {
     pub(super) fn provider_wait(&self, upper: Duration) -> Duration {
         let due = self
             .provision
@@ -125,18 +113,14 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .checked_add(id)
             .filter(|id| TOKENS.contains(id))
             .ok_or("too many provider operations")?;
-        let Entry::Occupied(mut active) = self.provision.active.entry(id) else {
-            return Err("missing provider operation".into());
-        };
-        let job = active.get_mut();
+        let provision = &mut self.provision;
+        let job = provision
+            .active
+            .get_mut(&id)
+            .ok_or("missing provider operation")?;
         let now = self.clock.now();
         let previous = job.wait.interest();
-        let step = job.step(
-            id,
-            now,
-            self.sandboxes.placed,
-            &mut self.provision.inventory,
-        );
+        let step = job.step(id, now, provision.placed, &mut provision.inventory);
         let watch = match (previous, job.wait.interest()) {
             (None, Some(interest)) => {
                 let Some(Source::Socket(socket)) = job.source() else {
@@ -153,8 +137,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             None => {}
             Some(Advance::Write(write)) => self.ledger.submit(write)?,
             Some(Advance::Done(result)) => {
-                let job = active.remove();
-                let done = self.finished(id, job.cancelled, job.into_start(), result, batch.ready);
+                let ended = self.provision.end_local(id, result)?;
+                let done = self.finished(ended, batch.ready);
                 if !self.provision.draining {
                     return crate::failed_also(done, watch);
                 }
@@ -162,14 +146,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
         }
         watch
-    }
-
-    pub(super) fn cancel_inspection(&mut self, id: u64) -> io::Result<()> {
-        if self.provision.active.get(&id).is_some_and(Job::inspecting) {
-            self.provision.active.remove(&id);
-            self.poll.close(TOKENS.start + id)?;
-        }
-        Ok(())
     }
 
     pub(super) fn cancel_starts(&mut self) -> Result<(), String> {
@@ -183,7 +159,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 match job.step(
                     id,
                     self.clock.now(),
-                    self.sandboxes.placed,
+                    self.provision.placed,
                     &mut self.provision.inventory,
                 ) {
                     Some(Advance::Write(write)) => {
@@ -192,7 +168,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                         break;
                     }
                     Some(Advance::Done(result)) => {
-                        finished.push((id, job.into_start(), result));
+                        finished.push(job.end(id, result));
                         break;
                     }
                     None if matches!(job.wait, Wait::Ready) => {}
@@ -205,11 +181,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         }
         self.provision.active.extend(waiting);
         let mut settled = Ok(());
-        for (id, start, result) in finished {
-            settled = crate::failed_also(
-                settled,
-                self.finished(id, true, start, result, &mut Vec::new()),
-            );
+        for ended in finished {
+            settled = crate::failed_also(settled, self.finished(ended, &mut Vec::new()));
         }
         settled
     }

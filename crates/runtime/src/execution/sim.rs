@@ -17,7 +17,7 @@ use schema::sandbox::op::{OpCall, OpReply, Receipt};
 use schema::workflow::AgentId;
 use stdx::reactor::Interest;
 
-use super::provision::{Live, Provision};
+use super::provision::{Provision, Provisioner as _};
 use super::{Bytes, Endpoint, Entry, Io, Journal, Owner, Ready, Shutdown, Stopped, Which, Work};
 use crate::log::{Encoder, Storage};
 use crate::record::claim::Claim;
@@ -207,14 +207,11 @@ struct World<'w> {
     seed: u64,
     hard_end: Duration,
     cloud: cloud::Cloud<'w>,
-    cleanup: Option<Box<super::cleanup::Cleanup>>,
     writes: VecDeque<(Duration, super::ledger::Request)>,
     provider_io: Option<service::Deferred<'w>>,
     reap: Option<ReapCrash>,
     before_reap: Option<BTreeMap<PathBuf, Vec<u8>>>,
     provision: Provision<'w, cloud::Check<'w>>,
-    run: RunTag,
-    live: BTreeMap<u64, Live>,
     arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
     socket_bytes: u64,
@@ -234,7 +231,7 @@ struct World<'w> {
     logged: Vec<Entry>,
     peers: BTreeMap<u64, Sandbox<'w>>,
     // Only the observer maps provider receipts back to pre-crash slot numbers.
-    resources: BTreeMap<&'w Name, BTreeMap<String, u64>>,
+    resources: BTreeMap<&'w Name, BTreeMap<String, (u64, Which)>>,
     snapshots: BTreeMap<u64, BTreeMap<PathBuf, Vec<u8>>>,
     deleted: Vec<u64>,
     replies: Vec<OpReply>,
@@ -255,6 +252,7 @@ impl<'w> World<'w> {
             return Err("supply one sequence of output calls per agent".into());
         }
         let providers = installation.select(placed)?;
+        let controls = cloud::controls(placed, &providers, &run)?;
         let mut scripts = BTreeMap::new();
         for (agent, outputs) in workflow.agents().zip(outputs) {
             scripts.insert(
@@ -277,15 +275,12 @@ impl<'w> World<'w> {
             listener: None,
             hard_end: decision::lasts(placed),
             cloud: cloud::Cloud::default(),
-            cleanup: None,
             writes: VecDeque::new(),
             provider_io: None,
             reap: None,
             before_reap: None,
-            provision: Provision::new(BTreeMap::new(), crate::sandbox::Inventory::default()),
             disk: disk::Disk::new(&run),
-            run,
-            live: BTreeMap::new(),
+            provision: Provision::new(placed, run, controls, crate::sandbox::Inventory::default()),
             arrivals: BTreeMap::new(),
             fragments: seed,
             schedule: seed ^ 0x437b_9859_6575_7ef9,
@@ -480,6 +475,7 @@ impl<'w> World<'w> {
                 .resources
                 .into_values()
                 .flat_map(BTreeMap::into_values)
+                .map(|(id, _)| id)
                 .collect(),
             deleted: self.deleted,
             replies: self.replies,
@@ -710,8 +706,7 @@ impl Io for World<'_> {
         let pending = match work {
             Work::Publish(publication) => {
                 self.storage.observe(Observation::Publishing);
-                self.enqueue(super::ledger::Request::Publish(publication));
-                return Ok(());
+                return self.save(super::ledger::Request::Publish(publication));
             }
             Work::Load(load) => self.load(load)?,
             Work::Append(batch) => self.append(batch)?,
@@ -743,13 +738,7 @@ impl Io for World<'_> {
                     crate::sandbox::StartFailure::Released(error),
                 ))
             }
-            Work::Delete { .. } if self.provision.draining => return Ok(()),
-            Work::Delete { id } => {
-                let Err(error) = self.delete(id) else {
-                    return Ok(());
-                };
-                Pending::Failed(Ready::Deleted(id, Err(error)))
-            }
+            Work::Delete { id } => return self.delete(id),
         };
         self.pending.push_back(pending);
         Ok(())
@@ -839,21 +828,8 @@ impl Io for World<'_> {
 
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.storage.observe(Observation::Close(id));
-        if let Some(failure) = self.provision.listeners.cancel(id) {
-            self.pending.push_front(Pending::Failed(failure));
-        }
-        self.provision.cancel_admission(id);
-        self.cancel_inspection(id);
-        if let Some(job) = self.provision.active.get_mut(&id) {
-            job.cancel();
-        } else if let Some(active) = self.cloud.jobs.get_mut(&id) {
-            active.cancel();
-        } else if let Some(reason) = self.provision.stopped(id, self.now()) {
-            if let Some(event) = self.dispose(id, &reason).map_err(io::Error::other)? {
-                self.pending.push_front(Pending::Failed(event));
-            }
-        } else if let Some(peer) = self.peers.get_mut(&id) {
-            peer.close();
+        for event in self.cancel(id).map_err(io::Error::other)? {
+            self.pending.push_front(Pending::Failed(event));
         }
         Ok(())
     }

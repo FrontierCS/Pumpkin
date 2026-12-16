@@ -214,14 +214,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             .any(|(_, host)| matches!(host.meeting, Meeting::Listen { .. }))
     }
 
-    pub(crate) fn operations(&self, role: RoleId) -> Option<&'p dyn provider::command::Operations> {
-        match self.hosting(role).meeting {
-            Meeting::Local(_) => None,
-            Meeting::Private(service) => Some(service.operations()),
-            Meeting::Listen { service, .. } => Some(service.operations()),
-        }
-    }
-
     pub(crate) fn workflow(&self) -> &'p Workflow {
         self.placed.workflow()
     }

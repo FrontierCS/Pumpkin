@@ -1,61 +1,32 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use provider::Meeting;
-use schema::ir::Name;
 use stdx::time::Clock as _;
 use stdx::{Context as _, Deadline};
 
 use super::tools::Tools;
-use super::{Batch, Connection, Host, Linux, Ready};
-use crate::execution::cleanup::{Cleanup, Progress, WaitFor};
-use crate::execution::commands::{Action, Job, Spawn};
-use crate::execution::ledger::{Next, Reply, Request};
-use crate::execution::provision::ResultOf;
+use super::{Batch, Connection, Host, Linux};
+use crate::execution::cleanup::WaitFor;
+use crate::execution::commands::{Job, Spawn};
+use crate::execution::provision::{Provision, Provisioner, Turn};
 use crate::sandbox::{Start, Which};
 
-pub(super) struct Cloud<'p> {
-    next: u64,
-    jobs: BTreeMap<u64, Job<'p, Connection>>,
+pub(super) struct Cloud {
     queue: VecDeque<(u64, Spawn)>,
     tools: Tools,
-    pub(super) inspections: BTreeMap<Name, u64>,
 }
 
-impl<'s> Cloud<'s> {
+impl Cloud {
     pub(super) fn new(tools: Tools) -> Self {
         Self {
-            next: 0,
-            jobs: BTreeMap::new(),
             queue: VecDeque::new(),
             tools,
-            inspections: BTreeMap::new(),
         }
     }
 
-    pub(super) fn submit(&mut self, job: Job<'s, Connection>) -> u64 {
-        let handle = self.next;
-        self.next += 1;
-        self.jobs.insert(handle, job);
-        handle
-    }
-
-    fn cancel_inspections(&mut self) {
-        for (_, handle) in std::mem::take(&mut self.inspections) {
-            if self
-                .jobs
-                .remove(&handle)
-                .is_some_and(|job| job.due().is_none())
-            {
-                self.tools.cancel(handle);
-            }
-        }
-    }
-
-    pub(super) fn begin_drain(&mut self) {
-        self.inspections.clear();
-        self.jobs
-            .retain(|&handle, job| job.drain(|| self.tools.cancel(handle)));
+    pub(super) fn stop(&mut self, handle: u64) {
+        self.tools.cancel(handle);
     }
 
     // Dispatch on entry to the next wait. A fatal completion in the batch
@@ -64,10 +35,10 @@ impl<'s> Cloud<'s> {
         &mut self,
         now: Duration,
         upper: Duration,
-        inventory: &mut crate::sandbox::Inventory,
+        provision: &mut Provision<'_, Connection>,
     ) -> Duration {
         self.queue.retain(|(handle, spawn)| {
-            let Some(job) = self.jobs.get_mut(handle) else {
+            let Some(job) = provision.commands.get_mut(handle) else {
                 return false;
             };
             if let Err(why) = spawn.check(now, job.cancelled) {
@@ -80,11 +51,11 @@ impl<'s> Cloud<'s> {
             && let Some((handle, spawn)) = self.queue.pop_front()
         {
             let interruptible = spawn.interruptible();
-            let command = spawn.dispatch(inventory);
+            let command = spawn.dispatch(&mut provision.inventory);
             self.tools.start(handle, command, interruptible);
         }
-        let upper = self
-            .jobs
+        let upper = provision
+            .commands
             .values()
             .filter_map(Job::due)
             .chain(self.queue.iter().map(|(_, spawn)| spawn.by()))
@@ -93,7 +64,7 @@ impl<'s> Cloud<'s> {
     }
 }
 
-impl<H: Host> Linux<'_, '_, '_, H> {
+impl<H: Host> Linux<'_, '_, H> {
     pub(super) fn launch(
         &mut self,
         slot: u64,
@@ -151,80 +122,15 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 )
             }
         };
-        self.cloud.submit(launch);
+        self.provision.submit(launch);
         Ok(())
-    }
-
-    pub(super) fn begin_sweep(&mut self, slot: u64) -> Result<Option<Result<(), String>>, String> {
-        self.cloud.cancel_inspections();
-        if self.pending() || self.cleanup.is_some() {
-            return Err("cleanup began with an outstanding provider operation".into());
-        }
-        let known = self.provision.inventory.outstanding().collect();
-        let cleanup = Cleanup::new(slot, self.sandboxes.placed, known)?;
-        self.advance_sweep(Box::new(cleanup))
-    }
-
-    fn advance_sweep(
-        &mut self,
-        mut cleanup: Box<Cleanup>,
-    ) -> Result<Option<Result<(), String>>, String> {
-        let id = cleanup.slot;
-        let done = cleanup.advance(|role, request| {
-            let sandboxes = &self.sandboxes;
-            let run = sandboxes.run;
-            if let Some(service) = sandboxes.operations(role) {
-                self.cloud.submit(Job::cleanup(id, service, run, request)?);
-                Ok(())
-            } else {
-                self.provision
-                    .cleanup(id, role, run, self.clock.now(), request)
-            }
-        });
-        match done {
-            Progress::Waiting => self.cleanup = Some(cleanup),
-            Progress::Record => self.ledger.submit(Request::Receipt(
-                cleanup,
-                std::mem::take(&mut self.provision.inventory),
-            ))?,
-            Progress::Done(result) => return Ok(Some(result)),
-        }
-        Ok(None)
     }
 
     pub(super) fn receipts(&mut self, batch: &mut Batch<'_>) -> Result<(), String> {
-        for reply in self.ledger.receive(&mut self.sandboxes.logged)? {
-            let result = self.receive(reply, batch.ready);
+        for mut reply in self.ledger.receive(&mut self.sandboxes.logged)? {
+            reply.apply(&mut self.provision.inventory);
+            let result = self.received(reply, batch.ready);
             batch.record(result);
-        }
-        Ok(())
-    }
-
-    fn receive(&mut self, mut reply: Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
-        reply.apply(&mut self.provision.inventory);
-        match reply {
-            Reply::Published(result) => ready.push(Ready::Published(result)),
-            Reply::Issued(handle, result) => self
-                .cloud
-                .jobs
-                .get_mut(&handle)
-                .ok_or("missing launch intent")?
-                .issued(result),
-            Reply::Command(handle, saved) => self
-                .cloud
-                .jobs
-                .get_mut(&handle)
-                .ok_or("missing launch claim")?
-                .saved(saved)?,
-            Reply::Socket(id, saved) => self.provision.socket_saved(id, saved)?,
-            Reply::Persisted(id, claim, result) => {
-                let made = self.provision.persisted(id, &claim, result)?;
-                ready.extend(self.register(id, Ok(made))?);
-            }
-            Reply::Deleted(id, result) => ready.push(Ready::Deleted(id, result)),
-            Reply::Sweep(cleanup, _) => {
-                ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
-            }
         }
         Ok(())
     }
@@ -242,123 +148,28 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let now = self.clock.now();
         for (handle, output) in completed {
             // A diagnostic may have been cancelled while its command was running.
-            if let Some(job) = self.cloud.jobs.get_mut(&handle) {
+            if let Some(job) = self.provision.commands.get_mut(&handle) {
                 job.completed(now, output);
             }
         }
         // A completion can enqueue more work. Give each existing job one turn.
         let due: Vec<_> = self
-            .cloud
-            .jobs
+            .provision
+            .commands
             .iter()
             .filter_map(|(&handle, job)| job.due().is_some_and(|at| at <= now).then_some(handle))
             .collect();
         for handle in due {
-            let job = self
-                .cloud
-                .jobs
-                .get_mut(&handle)
-                .ok_or("missing provider command")?;
-            let Some(next) = job.advance(
-                self.clock.now(),
-                handle,
-                self.sandboxes.placed,
-                &mut self.provision.inventory,
-            ) else {
-                continue;
-            };
-            match next {
-                Action::Run(spawn) => self.cloud.queue.push_back((handle, spawn)),
-                Action::Write(request) => self.ledger.submit(request)?,
-                Action::Done(result) => {
-                    let job = self
-                        .cloud
-                        .jobs
-                        .remove(&handle)
-                        .ok_or("missing provider command")?;
-                    if job.inspecting() {
-                        self.cloud.inspections.retain(|_, h| *h != handle);
-                    }
-                    let done = self.finished(
-                        job.slot,
-                        job.cancelled,
-                        job.into_start(),
-                        result,
-                        batch.ready,
-                    );
+            match self.advance_command(handle)? {
+                Some(Turn::Spawn(spawn)) => self.cloud.queue.push_back((handle, spawn)),
+                Some(Turn::Ended(ended)) => {
+                    let done = self.finished(ended, batch.ready);
                     batch.record(done);
                 }
+                None => {}
             }
         }
         Ok(())
-    }
-
-    pub(super) fn finished(
-        &mut self,
-        id: u64,
-        cancelled: bool,
-        start: Option<Start>,
-        result: ResultOf<Connection>,
-        ready: &mut Vec<Ready>,
-    ) -> Result<(), String> {
-        match result {
-            ResultOf::Created(result) => {
-                let start = start.ok_or("missing launch state")?;
-                match self.provision.created(
-                    id,
-                    start,
-                    self.clock.now(),
-                    cancelled,
-                    result,
-                    &mut self.sandboxes.logged,
-                )? {
-                    Next::Persist(write) => self.ledger.submit(write)?,
-                    Next::Registered(made) => ready.extend(self.register(id, made)?),
-                }
-            }
-            ResultOf::Inspected(listed) => {
-                self.looked(listed, ready)?;
-            }
-            ResultOf::Cleanup(reply) => {
-                let mut cleanup = self.cleanup.take().ok_or("unexpected cleanup result")?;
-                cleanup.complete(reply, &self.provision.inventory);
-                ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
-            }
-            ResultOf::Deleted(live, deleted) => {
-                let removals = self.provision.inventory.after_delete(
-                    self.sandboxes.placed,
-                    &mut self.sandboxes.logged,
-                    live.which,
-                    &live.sandbox,
-                    deleted,
-                );
-                self.ledger.submit(Request::Deleted(id, removals))?;
-            }
-            ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),
-        }
-        Ok(())
-    }
-
-    pub(super) fn cancel_launch(&mut self, slot: u64) {
-        let Some((&handle, launch)) = self
-            .cloud
-            .jobs
-            .iter_mut()
-            .find(|(_, launch)| launch.slot == slot && launch.start().is_some())
-        else {
-            return;
-        };
-        if launch.unsent() {
-            self.cloud.jobs.remove(&handle);
-            self.immediate.push(Ready::StartFailed(
-                slot,
-                crate::sandbox::StartFailure::Released(
-                    "the sandbox was stopped before creation".into(),
-                ),
-            ));
-        } else {
-            launch.cancel(|| self.cloud.tools.cancel(handle));
-        }
     }
 
     pub(super) fn poll_providers(
@@ -370,7 +181,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let timeout = self.cloud.prepare(
             self.clock.now(),
             self.provider_wait(upper),
-            &mut self.provision.inventory,
+            &mut self.provision,
         );
         let mut events = self
             .poll
@@ -422,12 +233,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .context("watching unfinished provider commands")
     }
 
-    fn pending(&self) -> bool {
-        !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() || !self.ledger.idle()
-    }
-
     fn drained(&self, wait: WaitFor) -> bool {
-        !self.pending()
+        self.provision.active.is_empty()
+            && self.provision.commands.is_empty()
+            && !self.saving()
             && self.cloud.tools.is_empty()
             && self.local.as_ref().is_none_or(|local| {
                 local.provider.idle()

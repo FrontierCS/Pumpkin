@@ -14,15 +14,15 @@ use super::{Owner, linux, routing};
 use crate::task::Bodies;
 use crate::{Host, Runtime, Stopped};
 
-pub(crate) fn run<H: Host + Sync>(
+pub(crate) fn run<'p, H: Host + Sync>(
     runtime: &mut Runtime<'_, H>,
-    sandboxes: &mut crate::sandbox::Sandboxes<'_, H>,
+    sandboxes: &mut crate::sandbox::Sandboxes<'p, H>,
     ownership: (
         crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
         crate::sandbox::Inventory,
     ),
     bodies: &Bodies<'_>,
-    plans: crate::sandbox::Plans<'_>,
+    controls: crate::sandbox::Controls<'p>,
     private: Option<Listener>,
     (core, actions): (decision::Core<'_>, Vec<Action>),
 ) -> Result<Outcome, Stopped> {
@@ -41,7 +41,7 @@ pub(crate) fn run<H: Host + Sync>(
     );
     let mut owner = Owner::new(runtime.placed, bodies, core, routing);
     let completed = linux::with(
-        (sandboxes, plans, private),
+        (sandboxes, controls, private),
         ownership,
         &clock,
         origin,

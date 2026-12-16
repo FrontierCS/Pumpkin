@@ -10,6 +10,7 @@ use tls::streams::Watch as _;
 use super::worker::{self, Wake};
 use super::{Connection, Host, Linux, Ready};
 use crate::execution::listener::{Bound, Completion, Request};
+use crate::execution::provision::Provisioner as _;
 
 pub(super) type Worker = worker::Worker<Request, Completion<SocketListener>>;
 
@@ -42,7 +43,7 @@ pub(super) fn start<'scope>(
     )
 }
 
-impl<H: Host> Linux<'_, '_, '_, H> {
+impl<H: Host> Linux<'_, '_, H> {
     pub(super) fn start_listener(&mut self) -> Result<(), String> {
         if let Some(local) = &mut self.local
             && local.listeners.idle()

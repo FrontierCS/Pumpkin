@@ -46,10 +46,8 @@ impl Request {
                 Ok(Some(next)) => return ControlFlow::Continue(next),
                 result => Reply::Published(result.map(drop)),
             },
-            Self::Issue(handle, launch) => {
-                Reply::Issued(handle, journal.issue(&launch).map(|()| launch))
-            }
-            Self::Command(handle, update) => Reply::Command(handle, update.save(journal)),
+            Self::Issue(id, launch) => Reply::Issued(id, journal.issue(&launch).map(|()| launch)),
+            Self::Command(id, update) => Reply::Command(id, update.save(journal)),
             Self::Socket(id, update) => Reply::Socket(id, update.save(journal)),
             Self::Persist(id, claim) => {
                 let result = journal.persist(&claim);

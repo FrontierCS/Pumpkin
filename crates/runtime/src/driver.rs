@@ -179,7 +179,7 @@ impl<H: Host + Sync> Run<'_, H> {
             private.as_ref(),
             &self.dir,
         )?;
-        let plans = published.plans(&self.id, &self.placed)?;
+        let controls = published.controls(&self.id, &self.placed)?;
         // A run interrupted as it publishes never starts, so nothing tells of a start that the
         // signal then undoes.
         interruption::check()?;
@@ -207,7 +207,7 @@ impl<H: Host + Sync> Run<'_, H> {
             &mut sandboxes,
             (journal, inventory),
             bodies,
-            plans,
+            controls,
             private,
             (core, actions),
         );

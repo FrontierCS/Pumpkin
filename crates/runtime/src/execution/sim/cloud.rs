@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use placement::Placed;
-use provider::command::{self, Cause, Failure, Operations};
+use placement::{ByProvider, Placed};
+use provider::command::{self, Cause, Failure};
 use provider::operation::Time;
 use provider::simulation::{Backend, Peer};
-use provider::{Create, SandboxId, SandboxdRef};
-use schema::ir::Name;
+use provider::{Create, RunTag, SandboxId, SandboxdRef, Simulated};
 use schema::sandbox::{
     Listening, PrivateDial, REGISTRATION_GRANT_BYTES, RegistrationGrant, Relayed, TlsIdentity,
 };
@@ -17,46 +16,43 @@ use sha2::{Digest as _, Sha256};
 
 use super::disk::Disk;
 use super::{Memory, Observation, SimulationFault, Which, World};
-use crate::execution::commands::{Action, Job, Spawn};
-use crate::execution::provision::{Advance, Provision, ResultOf};
-use crate::sandbox::{Plans, Start, tunnel};
+use crate::execution::commands::{Job, Spawn};
+use crate::execution::provision::{Ended, Provision, Provisioner as _, Turn};
+use crate::sandbox::{Control, Controls, Inventory, Start, tunnel};
 
 pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + 'p>;
 
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
-    pub jobs: BTreeMap<u64, Active<'p>>,
-    pub spawn_at: Duration,
-    pub inspections: BTreeMap<Name, Active<'p>>,
+    /// Running or queued provider commands, by handle.
+    processes: BTreeMap<u64, Process>,
+    spawn_at: Duration,
     companions: BTreeMap<RoleId, tunnel::WithCompanions<'p>>,
 }
 
-pub(super) struct Remote<'p> {
-    pub service: &'p dyn Operations,
-    pub peer: &'p dyn Peer,
-}
-
-pub(super) struct Active<'p> {
-    peer: &'p dyn Peer,
-    pub job: Job<'p, Check<'p>>,
-    process: Option<Process>,
-    pub wake: Duration,
-}
-
-impl<'p> Cloud<'p> {
-    pub(super) fn submit(
-        &mut self,
-        peer: &'p dyn Peer,
-        job: Job<'p, Check<'p>>,
-    ) -> Result<(), String> {
-        let active = Active::new(peer, job);
-        let std::collections::btree_map::Entry::Vacant(slot) = self.jobs.entry(active.job.slot)
-        else {
-            return Err("the sandbox already has a pending provider operation".into());
-        };
-        slot.insert(active);
-        Ok(())
-    }
+pub(super) fn controls<'p>(
+    placed: &'p Placed,
+    providers: &ByProvider<&'p dyn Simulated>,
+    run: &RunTag,
+) -> Result<Controls<'p>, String> {
+    let workflow = placed.workflow();
+    workflow.by_role(|(id, sandbox)| {
+        Ok(
+            match providers.get(&placed.placement(id).provider).backend() {
+                Backend::Local(prepare) => {
+                    let role = crate::sandbox::provider_role(
+                        workflow,
+                        id,
+                        workflow.capacity().instances(id),
+                    );
+                    let image = sandbox.image.as_str().to_owned().into();
+                    Control::Local(prepare.prepare(run, &role, &image)?)
+                }
+                Backend::Private { service, .. } => Control::Remote(service.operations()),
+                Backend::Tunnel { service, .. } => Control::Remote(service.operations()),
+            },
+        )
+    })
 }
 
 impl<'p> World<'p> {
@@ -79,17 +75,9 @@ impl<'p> World<'p> {
                 .map(|(runner, group)| (runner.role(), group))
                 .collect();
         }
-        let mut plans = Plans::new();
-        let workflow = self.placed.workflow();
-        for (id, sandbox) in workflow.roles() {
-            if let Backend::Local(prepare) = self.backend(id) {
-                let role =
-                    crate::sandbox::provider_role(workflow, id, workflow.capacity().instances(id));
-                let image = sandbox.image.as_str().to_owned().into();
-                plans.insert(id, prepare.prepare(&self.run, &role, &image)?);
-            }
-        }
-        self.provision = Provision::new(plans, crate::sandbox::Inventory::default());
+        let run = self.provision.run.clone();
+        let controls = controls(self.placed, &self.providers, &run)?;
+        self.provision = Provision::new(self.placed, run, controls, Inventory::default());
         Ok(())
     }
 
@@ -99,17 +87,11 @@ impl<'p> World<'p> {
             .backend()
     }
 
-    pub(super) fn remote(&self, role: RoleId) -> Option<Remote<'p>> {
+    fn remote(&self, role: RoleId) -> &'p dyn Peer {
         match self.backend(role) {
-            Backend::Local(_) => None,
-            Backend::Private { service, peer } => Some(Remote {
-                service: service.operations(),
-                peer,
-            }),
-            Backend::Tunnel { service, peer } => Some(Remote {
-                service: service.operations(),
-                peer,
-            }),
+            Backend::Private { peer, .. } => peer,
+            Backend::Tunnel { peer, .. } => peer,
+            Backend::Local(_) => unreachable!("a local provider runs no commands"),
         }
     }
 
@@ -147,7 +129,8 @@ impl<'p> World<'p> {
                     });
                     Ok((made, admit))
                 });
-                self.cloud.submit(peer, job)
+                self.provision.submit(job);
+                Ok(())
             }
             Backend::Tunnel { service, peer } => {
                 let seed = self.seed;
@@ -188,7 +171,8 @@ impl<'p> World<'p> {
                     });
                     Ok((made.created, admit))
                 });
-                self.cloud.submit(peer, job)
+                self.provision.submit(job);
+                Ok(())
             }
         }
     }
@@ -238,104 +222,102 @@ impl Running {
     }
 }
 
-fn stop(process: &mut Option<Process>) {
-    if let Some(Process::Running(running)) = process {
-        running.ready = Duration::ZERO;
-        running.output = Err(Failure {
-            cause: Cause::Unwatched,
-            message: "command cancelled".into(),
-        });
-    }
-}
-
-impl<'p> Active<'p> {
-    pub(super) fn new(peer: &'p dyn Peer, job: Job<'p, Check<'p>>) -> Self {
-        Self {
-            peer,
-            job,
-            process: None,
-            wake: Duration::ZERO,
+impl<'p> World<'p> {
+    /// When a provider command next needs a turn.
+    pub(super) fn wake(&self, handle: u64, job: &Job<'p, Check<'p>>) -> Duration {
+        match self.cloud.processes.get(&handle) {
+            Some(Process::Running(running)) => running.ready,
+            Some(Process::Queued(spawn)) => self.cloud.spawn_at.min(spawn.by()),
+            None => job.due().unwrap_or(Duration::MAX),
         }
     }
 
-    pub(super) fn cancel(&mut self) {
-        self.job.cancel(|| stop(&mut self.process));
-        self.wake = Duration::ZERO;
+    // A removed command's process has no job left to receive its output.
+    pub(super) fn forget_processes(&mut self) {
+        let commands = &self.provision.commands;
+        self.cloud
+            .processes
+            .retain(|handle, _| commands.contains_key(handle));
     }
 
-    pub(super) fn drain(&mut self) -> bool {
-        if self.job.start().is_some() {
-            self.wake = Duration::ZERO;
+    pub(super) fn stop_process(&mut self, handle: u64) {
+        if let Some(Process::Running(running)) = self.cloud.processes.get_mut(&handle) {
+            running.ready = Duration::ZERO;
+            running.output = Err(Failure {
+                cause: Cause::Unwatched,
+                message: "command cancelled".into(),
+            });
         }
-        self.job.drain(|| stop(&mut self.process))
     }
 
-    pub(super) fn step(
-        &mut self,
-        placed: &Placed,
-        storage: &Memory,
-        disk: &mut Disk,
-        inventory: &mut crate::sandbox::Inventory,
-        spawn_at: &mut Duration,
-    ) -> Option<Advance<Check<'p>>> {
-        if self.job.cancelled && self.job.unsent() {
-            return Some(Advance::Done(ResultOf::Created(Err(
-                "the sandbox was stopped before creation".into(),
-            ))));
-        }
-        let now = storage.clock.now();
-        if let Some(Process::Running(running)) = &self.process
-            && now < running.ready
-        {
-            self.wake = running.ready;
-            return None;
-        }
-        let next = match self.process.take() {
-            Some(Process::Queued(spawn)) => Some(Action::Run(spawn)),
-            running => {
-                if let Some(Process::Running(running)) = running {
-                    self.job.completed(now, running.finish(now));
+    pub(super) fn step_command(&mut self, handle: u64) -> Result<Option<Ended<Check<'p>>>, String> {
+        let spawn = match self.cloud.processes.remove(&handle) {
+            Some(Process::Queued(spawn)) => spawn,
+            process => {
+                if let Some(Process::Running(running)) = process {
+                    let now = self.storage.clock.now();
+                    self.provision
+                        .commands
+                        .get_mut(&handle)
+                        .ok_or("missing provider command")?
+                        .completed(now, running.finish(now));
                 }
-                self.job.advance(now, self.job.slot, placed, inventory)
+                match self.advance_command(handle)? {
+                    Some(Turn::Spawn(spawn)) => spawn,
+                    Some(Turn::Ended(ended)) => return Ok(Some(ended)),
+                    None => return Ok(None),
+                }
             }
         };
-        self.wake = self.job.due().unwrap_or(Duration::MAX);
-        let spawn = match next? {
-            Action::Run(spawn) => spawn,
-            Action::Write(write) => return Some(Advance::Write(write)),
-            Action::Done(result) => return Some(Advance::Done(result)),
-        };
+        self.spawn(handle, spawn)?;
+        Ok(None)
+    }
+
+    fn spawn(&mut self, handle: u64, spawn: Spawn) -> Result<(), String> {
+        let storage = self.storage;
         // Preparing the command can use up its remaining time.
         let now = storage.clock.now();
         if let Some(fault @ SimulationFault::DelaySpawn(delay)) = storage.fault.get()
             && storage.inject(fault)
         {
-            *spawn_at = now.saturating_add(delay);
+            self.cloud.spawn_at = now.saturating_add(delay);
         }
-        let result = match spawn.check(now, self.job.cancelled || storage.interrupted.get()) {
+        let job = &self.provision.commands[&handle];
+        let peer = self.remote(job.role);
+        let result = match spawn.check(now, job.cancelled || storage.interrupted.get()) {
             Err(why) => Err(why),
-            Ok(()) if *spawn_at > now => {
-                self.wake = (*spawn_at).min(spawn.by());
-                self.process = Some(Process::Queued(spawn));
-                return None;
+            Ok(()) if self.cloud.spawn_at > now => {
+                self.cloud.processes.insert(handle, Process::Queued(spawn));
+                return Ok(());
             }
             Ok(()) => {
                 let launch = spawn.launch();
-                let command = spawn.dispatch(inventory);
-                execute(storage, disk, placed, self.peer, now, &command, launch)
+                let command = spawn.dispatch(&mut self.provision.inventory);
+                execute(
+                    storage,
+                    &mut self.disk,
+                    self.placed,
+                    peer,
+                    now,
+                    &command,
+                    launch,
+                )
             }
         };
         match result {
             Ok(running) => {
-                self.wake = running.ready;
-                self.process = Some(Process::Running(running));
+                self.cloud
+                    .processes
+                    .insert(handle, Process::Running(running));
             }
-            Err(failure) => {
-                self.job.completed(now, Err(failure));
-                self.wake = now;
-            }
+            Err(failure) => self
+                .provision
+                .commands
+                .get_mut(&handle)
+                .ok_or("missing provider command")?
+                .completed(now, Err(failure)),
         }
-        None
+        Ok(())
     }
 }
 

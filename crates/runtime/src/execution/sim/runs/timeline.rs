@@ -418,7 +418,7 @@ impl Active<'_> {
         assert!(
             self.idle <= MAX_IDLE_POLLS,
             "run {} issued {} immediate polls without progress at {:?} after {:?}",
-            world.run.as_str(),
+            world.provision.run.as_str(),
             self.idle,
             world.storage.clock.now(),
             trace.last()

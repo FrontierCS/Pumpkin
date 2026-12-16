@@ -28,7 +28,14 @@ pub(crate) use inventory::{
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use live::*;
 
-pub(crate) type Plans<'p> = BTreeMap<RoleId, Box<dyn operation::Plan<'p> + 'p>>;
+/// How the driver reaches a role's provider: a plan it drives over local
+/// sockets, or the provider's commands.
+pub(crate) enum Control<'p> {
+    Local(Box<dyn operation::Plan<'p> + 'p>),
+    Remote(&'p dyn provider::command::Operations),
+}
+
+pub(crate) type Controls<'p> = ByRole<Control<'p>>;
 
 pub(crate) fn images(
     placed: &Placed,

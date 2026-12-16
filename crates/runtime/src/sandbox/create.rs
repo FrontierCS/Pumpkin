@@ -1,37 +1,37 @@
 //! A provider can yield between durable ownership checkpoints and the receipt of a create.
 
-use std::collections::BTreeMap;
-
 use provider::{Create, Meeting, UnixTime};
 use stdx::Context as _;
 
 use super::{Published, Sandboxes, Which, provider_role};
-use crate::sandbox::Plans;
+use crate::sandbox::{Control, Controls};
 use crate::{Host, Stopped, interruption};
 
 impl<'p> Published<'p> {
-    pub(crate) fn plans(
+    pub(crate) fn controls(
         &self,
         run: &provider::RunTag,
         placed: &placement::Placed,
-    ) -> Result<Plans<'p>, Stopped> {
+    ) -> Result<Controls<'p>, Stopped> {
         let workflow = placed.workflow();
-        let mut plans = BTreeMap::new();
-        for (role, sandbox) in workflow.roles() {
+        workflow.by_role(|(role, sandbox)| {
             interruption::check()?;
             let on = &placed.placement(role).provider;
-            if let Meeting::Local(prepare) = self.providers.get(on).meeting {
-                let request = provider_role(workflow, role, workflow.capacity().instances(role));
-                let plan = prepare.prepare(run, &request, self.images.get(role));
-                interruption::check()?;
-                let plan = plan.context(format_args!(
-                    "preparing role `{}` on provider `{on}`",
-                    sandbox.name
-                ))?;
-                plans.insert(role, plan);
-            }
-        }
-        Ok(plans)
+            Ok(match self.providers.get(on).meeting {
+                Meeting::Local(prepare) => {
+                    let request =
+                        provider_role(workflow, role, workflow.capacity().instances(role));
+                    let plan = prepare.prepare(run, &request, self.images.get(role));
+                    interruption::check()?;
+                    Control::Local(plan.context(format_args!(
+                        "preparing role `{}` on provider `{on}`",
+                        sandbox.name
+                    ))?)
+                }
+                Meeting::Private(service) => Control::Remote(service.operations()),
+                Meeting::Listen { service, .. } => Control::Remote(service.operations()),
+            })
+        })
     }
 }
 

@@ -9,19 +9,17 @@ use std::time::Duration;
 use carrier::attested::{Admissions, Listener};
 use carrier::socket::Poll;
 use provider::UnixTime;
+use provider::operation::Time;
 use stdx::Context as _;
 use stdx::net::dns::Resolver;
 use stdx::reactor::Interest;
 use stdx::time::Clock as _;
 use tls::streams::{Dns, Watch as _};
 
-use super::cleanup::Cleanup;
-use super::commands::Job;
-use super::ledger::{Assigned, Registration};
-use super::provision::{Live, Provision};
+use super::provision::{Parts, Provision, Provisioner};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
 use crate::log::{Failure, Sink};
-use crate::sandbox::{Connection, Sandboxes};
+use crate::sandbox::{Connection, Control, Sandboxes};
 use crate::{Host, LOOK, Stopped, failed_also, interruption, model};
 
 mod cloud;
@@ -36,8 +34,8 @@ mod worker;
 use tunnel::{Arrival, Tunnels};
 use upstream::Upstreams;
 
-struct Linux<'a, 's, 'p, H: Host> {
-    sandboxes: &'a mut Sandboxes<'s, H>,
+struct Linux<'a, 'p, H: Host> {
+    sandboxes: &'a mut Sandboxes<'p, H>,
     clock: &'a H::Clock,
     poll: Poll,
     held: BTreeMap<u64, carrier::Carried>,
@@ -45,14 +43,12 @@ struct Linux<'a, 's, 'p, H: Host> {
     tunnels: Tunnels<'a>,
     origin: UnixTime,
     provision: Provision<'p, Connection>,
-    cleanup: Option<Box<Cleanup>>,
     provider_wake: worker::Wake,
     local: Option<Local>,
     ledger: ledger::Writer,
-    cloud: cloud::Cloud<'s>,
+    cloud: cloud::Cloud,
     immediate: Vec<Ready>,
     files: files::Files<'a>,
-    live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
 }
 
@@ -104,10 +100,10 @@ fn poller() -> Result<Poll, String> {
     .context("opening the execution poller")
 }
 
-pub(super) fn with<H: Host + Sync>(
-    (sandboxes, plans, private): (
-        &mut Sandboxes<'_, H>,
-        crate::sandbox::Plans<'_>,
+pub(super) fn with<'p, H: Host + Sync>(
+    (sandboxes, controls, private): (
+        &mut Sandboxes<'p, H>,
+        crate::sandbox::Controls<'p>,
         Option<Listener>,
     ),
     ownership: (
@@ -123,20 +119,24 @@ pub(super) fn with<H: Host + Sync>(
     let mut poll = poller()?;
     let workflow = sandboxes.workflow();
     let (journal, inventory) = ownership;
-    let provision = Provision::new(plans, inventory);
+    let local = controls
+        .values()
+        .any(|control| matches!(control, Control::Local(_)));
+    let tag = sandboxes.run.clone();
+    let provision = Provision::new(sandboxes.placed, tag, controls, inventory);
     let host = sandboxes.host;
     let dir = sandboxes.record;
     let cancelled = AtomicBool::new(false);
     let outcome = std::thread::scope(|scope| {
         let provider_wake = worker::Wake::new(u64::MAX - 1)?;
         provider_wake.watch(&mut poll)?;
-        let local = if provision.plans.is_empty() {
-            None
-        } else {
+        let local = if local {
             Some(Local {
                 provider: service::start(scope, &provider_wake)?,
                 listeners: listener::start(scope, &provider_wake, sandboxes.sockets())?,
             })
+        } else {
+            None
         };
         let ledger =
             ledger::Writer::start(scope, &provider_wake, sandboxes.placed, host, dir, journal)?;
@@ -165,7 +165,6 @@ pub(super) fn with<H: Host + Sync>(
                 .context("watching private presentations")?,
             origin,
             provision,
-            cleanup: None,
             provider_wake,
             local,
             ledger,
@@ -176,7 +175,6 @@ pub(super) fn with<H: Host + Sync>(
             poll,
             held: BTreeMap::new(),
             files,
-            live: BTreeMap::new(),
         };
         let result = run(&mut linux);
         let settled = linux.files.finish(late, &mut linux.sandboxes.logged);
@@ -190,52 +188,7 @@ pub(super) fn with<H: Host + Sync>(
     outcome
 }
 
-impl<H: Host> Linux<'_, '_, '_, H> {
-    fn register(
-        &mut self,
-        id: u64,
-        made: Registration<Connection>,
-    ) -> Result<Option<Ready>, String> {
-        let Assigned {
-            live,
-            by,
-            connection,
-            ..
-        } = match made {
-            Ok(assigned) => assigned,
-            Err(failure) => {
-                self.withdraw(id).context("retiring an uncreated sandbox")?;
-                return Ok(Some(Ready::StartFailed(id, failure)));
-            }
-        };
-        if self.provision.draining {
-            return Ok(None);
-        }
-        let registered = match connection {
-            Err(reason) => Err(reason),
-            Ok(connection) => match connection {
-                Connection::Tunnel(handshake) => {
-                    self.tunnels
-                        .start(&mut self.poll, id, *handshake, self.clock.now())
-                }
-                Connection::Listening(listener) => self.poll.listen(id, listener),
-                Connection::Check(check) => self
-                    .private
-                    .as_mut()
-                    .ok_or("missing private listener")?
-                    .check(id, check),
-            }
-            .context("watching the sandbox's socket"),
-        };
-        let placement = self.sandboxes.placed.placement(live.which.role());
-        self.live.insert(id, live);
-        if let Err(reason) = registered {
-            return self.dispose(id, &reason);
-        }
-        self.provision.watch(id, by, self.clock.now(), placement);
-        Ok(None)
-    }
-
+impl<H: Host> Linux<'_, '_, H> {
     fn admissions(&mut self, events: &mut Vec<u64>, ready: &mut Vec<Ready>) -> Result<(), String> {
         let arrivals = self
             .tunnels
@@ -263,8 +216,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     fn admitted(&mut self, id: u64, connected: io::Result<()>) -> Result<Option<Ready>, String> {
-        self.cancel_inspection(id)
-            .context("closing the task inspection")?;
+        self.cancel_inspection(id)?;
         // A private admission can expire before creation returns.
         let Some(looks) = self.provision.waiting.remove(&id) else {
             return Ok(None);
@@ -289,8 +241,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 Ok(None)
             }
             Ok(()) => {
-                self.cancel_inspection(id)
-                    .context("retiring the socket inspection")?;
+                self.cancel_inspection(id)?;
                 self.provision.waiting.remove(&id);
                 self.poll.pause(id).context("holding the accepted socket")?;
                 self.provision.listeners.accept(id);
@@ -318,115 +269,20 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .prepare(&mut self.poll, self.clock.now(), timeout)
                 .context("watching model upstreams")?;
         }
-        if let Some((id, due)) = self.provision.next_look(&self.cloud.inspections) {
-            let left = due.saturating_sub(self.clock.now());
-            if !left.is_zero() {
-                return Ok(timeout.min(left));
-            }
-            let live = &self.live[&id];
-            if self.provision.plans.contains_key(&live.which.role()) {
-                let time = self.time(self.provision.waiting[&id].by);
-                self.provision.inspect(id, live, time)?;
-                return Ok(Duration::ZERO);
-            }
-            self.look_remote(id)?;
-            return Ok(Duration::ZERO);
-        }
-        Ok(timeout)
-    }
-
-    fn look_remote(&mut self, id: u64) -> Result<(), String> {
-        let live = &self.live[&id];
-        let service = self
-            .sandboxes
-            .operations(live.which.role())
-            .ok_or("missing inspection service")?;
-        let on = &self.sandboxes.placed.placement(live.which.role()).provider;
-        let slots = self.provision.batch(on, &self.live);
-        let job = Job::inspect(id, service, self.sandboxes.run, slots);
-        let handle = self.cloud.submit(job);
-        super::register(&mut self.cloud.inspections, on.clone(), handle);
-        Ok(())
-    }
-
-    fn looked(
-        &mut self,
-        results: Vec<(u64, Result<bool, String>)>,
-        ready: &mut Vec<Ready>,
-    ) -> Result<(), String> {
-        for (id, ended) in results {
-            if let Some(reason) = self.provision.looked(id, self.clock.now(), ended) {
-                self.withdraw(id).context("withdrawing an ended sandbox")?;
-                ready.extend(self.dispose(id, &reason)?);
-            }
-        }
-        Ok(())
-    }
-
-    fn withdraw(&mut self, id: u64) -> io::Result<()> {
-        self.immediate.extend(self.provision.listeners.cancel(id));
-        self.tunnels.cancel(&mut self.poll, id)?;
-        if let Some(private) = &mut self.private {
-            private.cancel(&mut self.poll, id)?;
-        }
-        self.poll.close(id)
-    }
-
-    fn dispose(&mut self, id: u64, reason: &str) -> Result<Option<Ready>, String> {
-        self.provision.listeners.close(id);
-        let live = self.live.get(&id).ok_or("missing sandbox registration")?;
-        let run = self.sandboxes.run;
-        self.provision
-            .diagnose(id, live, reason, run, self.clock.now(), |reason| {
-                let service = self
-                    .sandboxes
-                    .operations(live.which.role())
-                    .ok_or("missing console service")?;
-                self.cloud
-                    .submit(Job::console(id, service, run, &live.sandbox, reason));
-                Ok(())
-            })
-    }
-
-    fn remove(&mut self, id: u64) -> Result<(), String> {
-        let live = self
-            .live
-            .remove(&id)
-            .ok_or_else(|| format!("unknown sandbox {id}"))?;
-        self.provision
-            .inventory
-            .deleting(self.sandboxes.placed, live.which, &live.sandbox);
-        if let Some(service) = self.sandboxes.operations(live.which.role()) {
-            self.cloud
-                .submit(Job::delete(id, service, self.sandboxes.run, live));
-            Ok(())
-        } else {
-            if let Some(write) = self.provision.delete(
-                id,
-                live,
-                self.sandboxes.run,
-                self.clock.now(),
-                self.sandboxes.placed,
-                &mut self.sandboxes.logged,
-            )? {
-                self.ledger.submit(write)?;
-            }
-            Ok(())
-        }
+        Ok(self.look()?.map_or(timeout, |left| timeout.min(left)))
     }
 }
 
-impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
+impl<H: Host> Shutdown for Linux<'_, '_, H> {
     fn finish_capture(&mut self) -> Result<Option<model::Completion>, String> {
         self.files.finish_capture().map(Some)
     }
 
     fn begin_drain(&mut self) {
         self.files.cancel();
-        self.provision.draining = true;
-        self.provision.listeners.drain();
-        self.provision.active.retain(|_, job| job.drain());
-        self.cloud.begin_drain();
+        for handle in self.provision.begin_drain() {
+            self.stop(handle);
+        }
     }
 
     fn drain_providers(
@@ -438,12 +294,13 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
     }
 
     fn start_sweep(&mut self) -> Result<(), String> {
-        self.begin_sweep(0)?.unwrap_or(Ok(()))
+        let known = self.provision.inventory.outstanding().collect();
+        self.begin_sweep(0, known)?.unwrap_or(Ok(()))
     }
 
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
         self.tunnels.retain(&mut self.poll, keep)?;
-        for id in self.live.keys() {
+        for id in self.provision.live.keys() {
             if !keep.contains(id) {
                 self.poll.close(*id)?;
             }
@@ -481,7 +338,7 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
     }
 }
 
-impl<H: Host> Io for Linux<'_, '_, '_, H> {
+impl<H: Host> Io for Linux<'_, '_, H> {
     fn tree(
         &mut self,
         request: super::trees::Request,
@@ -520,7 +377,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
                 expires,
             } => {
                 if let Err(why) = self.launch(id, which, ops, by, expires) {
-                    self.withdraw(id).context("cancelling provider startup")?;
+                    self.withdraw(id)?;
                     self.immediate.push(Ready::StartFailed(
                         id,
                         crate::sandbox::StartFailure::Released(why),
@@ -528,19 +385,10 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
                 }
                 Ok(())
             }
-            Work::Delete { id } => {
-                // After interruption the sweep owns all remaining sandboxes.
-                if self.provision.draining {
-                    return Ok(());
-                }
-                self.provision.listeners.close(id);
-                self.poll
-                    .close(id)
-                    .context("closing the sandbox's socket")?;
-                self.remove(id)
-            }
+            Work::Delete { id } => self.delete(id),
             Work::Verify { id } => {
-                if let Some(done) = self.begin_sweep(id)? {
+                let known = self.provision.inventory.outstanding().collect();
+                if let Some(done) = self.begin_sweep(id, known)? {
                     self.immediate.push(Ready::WorkFinished(done));
                 }
                 Ok(())
@@ -555,7 +403,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         let timeout = self.next_wait(timeout)?;
         let timeout = self
             .cloud
-            .prepare(self.clock.now(), timeout, &mut self.provision.inventory);
+            .prepare(self.clock.now(), timeout, &mut self.provision);
         let mut events = self
             .poll
             .wait(timeout)
@@ -641,18 +489,75 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
 
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.held.remove(&id);
-        self.withdraw(id)?;
-        self.provision.cancel_admission(id);
-        self.cancel_inspection(id)?;
-        if let Some(job) = self.provision.active.get_mut(&id) {
-            job.cancel();
-        } else {
-            self.cancel_launch(id);
-        }
-        if let Some(reason) = self.provision.stopped(id, self.clock.now()) {
-            let event = self.dispose(id, &reason).map_err(io::Error::other)?;
-            self.immediate.extend(event);
-        }
+        let ready = self.cancel(id).map_err(io::Error::other)?;
+        self.immediate.extend(ready);
         Ok(())
+    }
+}
+
+impl<'p, H: Host> Provisioner<'p> for Linux<'_, 'p, H> {
+    type Connection = Connection;
+
+    fn parts(&mut self) -> Parts<'_, 'p, Connection> {
+        Parts {
+            provision: &mut self.provision,
+            logged: &mut self.sandboxes.logged,
+        }
+    }
+
+    fn time(&self, by: Duration) -> Time {
+        let now = self.clock.now();
+        Time {
+            machine: stdx::time::Machine.now(),
+            now,
+            by,
+            unix: self.origin.saturating_add(now),
+        }
+    }
+
+    fn save(&mut self, request: super::ledger::Request) -> Result<(), String> {
+        self.ledger.submit(request)
+    }
+
+    fn saving(&self) -> bool {
+        !self.ledger.idle()
+    }
+
+    fn connect(&mut self, id: u64, connection: Connection) -> Result<(), String> {
+        match connection {
+            Connection::Tunnel(handshake) => {
+                self.tunnels
+                    .start(&mut self.poll, id, *handshake, self.clock.now())
+            }
+            Connection::Listening(listener) => self.poll.listen(id, listener),
+            Connection::Check(check) => {
+                let Some(private) = &mut self.private else {
+                    unreachable!("a private provider's sandboxes publish only with a listener")
+                };
+                private.check(id, check)
+            }
+        }
+        .context("watching the sandbox's socket")
+    }
+
+    fn withdraw(&mut self, id: u64) -> Result<(), String> {
+        let mut withdraw = || {
+            self.tunnels.cancel(&mut self.poll, id)?;
+            if let Some(private) = &mut self.private {
+                private.cancel(&mut self.poll, id)?;
+            }
+            self.poll.close(id)
+        };
+        withdraw().context("withdrawing the sandbox's socket")
+    }
+
+    fn unwatch(&mut self, id: u64) -> Result<(), String> {
+        self.poll
+            .close(service::TOKENS.start + id)
+            .context("closing a provider watch")
+    }
+
+    fn stop(&mut self, handle: u64) {
+        self.cloud.stop(handle);
     }
 }

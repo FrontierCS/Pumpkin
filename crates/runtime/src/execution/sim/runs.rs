@@ -257,7 +257,7 @@ impl<'w> Task<'w> {
             storage,
         )?;
         if shared {
-            world.sockets.push(world.run.as_str());
+            world.sockets.push(world.provision.run.as_str());
         }
         let hard_end = run
             .start
@@ -336,7 +336,10 @@ impl<'w> Task<'w> {
         let world = &mut self.world;
         let placed = world.placed;
         let reserved = crate::sandbox::reserve(placed, |name, phases| {
-            world.providers.get(name).reserve(&world.run, phases)
+            world
+                .providers
+                .get(name)
+                .reserve(&world.provision.run, phases)
         })?;
         let assets = match world.publish() {
             Ok(assets) => assets,

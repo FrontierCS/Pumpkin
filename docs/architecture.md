@@ -92,7 +92,7 @@ The driver, simulator and cleanup tools use one journal format. Live readers fol
 
 `Run::prepare` reserves resources and opens the record. In `execution`, one `Owner` advances worker slices, sessions, transfers, model requests and provider operations. Workers yield requests and hold no sandbox handles. The owner can discard a worker and still close its sessions and release its resources.
 
-The portable loop asks its host for time and completions. Linux polls sockets, child processes and file completions together. Linux worker threads start provider commands and handle filesystem requests. The owner can cancel a queued launch. Once a worker accepts it, cleanup must account for a possible allocation even if the reply is lost.
+The portable loop asks its host for time and completions. `provision::Provisioner` makes the provisioning decisions, from a launch through admission, deletion and the cleanup sweep. Linux and the simulator supply only its I/O: they save records, meet sandboxes, and run or stop provider commands. Linux polls sockets, child processes and file completions together. Linux worker threads start provider commands and handle filesystem requests. The owner can cancel a queued launch. Once a worker accepts it, cleanup must account for a possible allocation even if the reply is lost.
 
 One writer per run serializes ownership updates and verdict publication. A launch waits for its durable intent. After allocation, shutdown safeguards can run while the writer saves the ID. Setup waits for both.
 

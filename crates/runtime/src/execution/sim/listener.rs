@@ -5,6 +5,7 @@ use stdx::reactor::Interest;
 
 use super::{Io, ListenerOperation, Observation, Ready, SimulationFault, World};
 use crate::execution::listener::{Bound, Completion, Request};
+use crate::execution::provision::Provisioner as _;
 
 impl World<'_> {
     pub(super) fn listeners(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {

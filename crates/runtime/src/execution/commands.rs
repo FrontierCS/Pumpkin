@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use provider::command::{Cause, Command, Failure, List, Operations, Output, Pending, Step};
 use provider::{Checkpoint, Created, RunTag, SandboxId};
+use schema::workflow::RoleId;
 
 use super::cleanup::{Reply, Request};
 use super::provision::{Live, ResultOf};
@@ -112,6 +113,7 @@ type Advance<'p, C> = dyn FnMut(Duration, Option<Output>) -> Step<ResultOf<C>> +
 
 pub(super) struct Job<'p, C> {
     pub slot: u64,
+    pub role: RoleId,
     pub cancelled: bool,
     purpose: Purpose,
     wait: Wait,
@@ -122,6 +124,7 @@ pub(super) struct Job<'p, C> {
 impl<'p, C: 'p> Job<'p, C> {
     fn new<T: 'p>(
         slot: u64,
+        role: RoleId,
         purpose: Purpose,
         mut job: Pending<'p, T>,
         finish: impl FnOnce(T) -> ResultOf<C> + 'p,
@@ -129,6 +132,7 @@ impl<'p, C: 'p> Job<'p, C> {
         let mut finish = Some(finish);
         Self {
             slot,
+            role,
             cancelled: false,
             purpose,
             wait: Wait::At(Duration::ZERO, None),
@@ -155,24 +159,26 @@ impl<'p, C: 'p> Job<'p, C> {
         job: Pending<'p, Result<T, String>>,
         connect: impl FnOnce(T) -> Result<(Created, C), String> + 'p,
     ) -> Self {
+        let role = start.which.role();
         let purpose = Purpose::Launch {
             start,
             phase: Phase::Queued,
         };
-        Self::new(slot, purpose, job, move |result| {
+        Self::new(slot, role, purpose, job, move |result| {
             ResultOf::Created(result.and_then(connect))
         })
     }
 
     pub(super) fn inspect(
         slot: u64,
+        role: RoleId,
         service: &'p dyn Operations,
         run: &RunTag,
         slots: Vec<(u64, SandboxId)>,
     ) -> Self {
         let (slots, ids): (Vec<_>, Vec<_>) = slots.into_iter().unzip();
         let job = service.list(run, List::Ended(&ids));
-        Self::new(slot, Purpose::Inspect, job, move |result| {
+        Self::new(slot, role, Purpose::Inspect, job, move |result| {
             ResultOf::Inspected(
                 slots
                     .into_iter()
@@ -191,6 +197,7 @@ impl<'p, C: 'p> Job<'p, C> {
 
     pub(super) fn console(
         slot: u64,
+        role: RoleId,
         service: &'p dyn Operations,
         run: &RunTag,
         sandbox: &SandboxId,
@@ -198,6 +205,7 @@ impl<'p, C: 'p> Job<'p, C> {
     ) -> Self {
         Self::new(
             slot,
+            role,
             Purpose::Console,
             service.console(run, sandbox),
             move |console| ResultOf::Console(crate::sandbox::startup_error(reason, console)),
@@ -206,13 +214,18 @@ impl<'p, C: 'p> Job<'p, C> {
 
     pub(super) fn delete(slot: u64, service: &'p dyn Operations, run: &RunTag, live: Live) -> Self {
         let job = service.delete(run, std::slice::from_ref(&live.sandbox));
-        Self::new(slot, Purpose::Delete, job, move |result| {
-            ResultOf::Deleted(live, result)
-        })
+        Self::new(
+            slot,
+            live.which.role(),
+            Purpose::Delete,
+            job,
+            move |result| ResultOf::Deleted(live, result),
+        )
     }
 
     pub(super) fn cleanup(
         slot: u64,
+        role: RoleId,
         service: &'p dyn Operations,
         run: &RunTag,
         request: Request<'_>,
@@ -220,19 +233,23 @@ impl<'p, C: 'p> Job<'p, C> {
         Ok(match request {
             Request::List => Self::new(
                 slot,
+                role,
                 Purpose::Delete,
                 service.list(run, List::Inventory),
                 |ids| ResultOf::Cleanup(Reply::Listed(ids)),
             ),
-            Request::Locate(name) => {
-                Self::new(slot, Purpose::Delete, service.locate(run, name), |r| {
-                    ResultOf::Cleanup(Reply::Located(r))
-                })
-            }
+            Request::Locate(name) => Self::new(
+                slot,
+                role,
+                Purpose::Delete,
+                service.locate(run, name),
+                |r| ResultOf::Cleanup(Reply::Located(r)),
+            ),
             Request::Confirm(claim) => {
                 let token = claim.operation().ok_or("missing claim evidence")?;
                 Self::new(
                     slot,
+                    role,
                     Purpose::Delete,
                     service.confirm(run, &claim.id, token)?,
                     |r| ResultOf::Cleanup(Reply::Checked(r)),
@@ -240,6 +257,7 @@ impl<'p, C: 'p> Job<'p, C> {
             }
             Request::Delete(id) => Self::new(
                 slot,
+                role,
                 Purpose::Delete,
                 service.delete(run, std::slice::from_ref(id)),
                 |r| ResultOf::Cleanup(Reply::Deleted(r.map_err(|error| error.to_string()))),
@@ -259,11 +277,6 @@ impl<'p, C: 'p> Job<'p, C> {
             Purpose::Launch { start, .. } => Some(start),
             _ => None,
         }
-    }
-
-    #[cfg(all(target_os = "linux", feature = "live"))]
-    pub(super) fn inspecting(&self) -> bool {
-        matches!(self.purpose, Purpose::Inspect)
     }
 
     // No caller remains for startup diagnostics. Dispatched launches can
@@ -315,7 +328,7 @@ impl<'p, C: 'p> Job<'p, C> {
         Ok(())
     }
 
-    pub(super) fn unsent(&self) -> bool {
+    fn unsent(&self) -> bool {
         matches!(
             self.purpose,
             Purpose::Launch {
@@ -326,6 +339,9 @@ impl<'p, C: 'p> Job<'p, C> {
     }
 
     pub(super) fn due(&self) -> Option<Duration> {
+        if self.cancelled && self.unsent() {
+            return Some(Duration::ZERO);
+        }
         match self.gate {
             Gate::Open | Gate::Claim => {}
             Gate::Intent(..) | Gate::Held(_) | Gate::Withdrawal => return None,
@@ -355,10 +371,14 @@ impl<'p, C: 'p> Job<'p, C> {
     pub(super) fn advance(
         &mut self,
         now: Duration,
-        handle: u64,
         placed: &placement::Placed,
         inventory: &mut crate::sandbox::Inventory,
     ) -> Option<Action<C>> {
+        if self.cancelled && self.unsent() {
+            return Some(Action::Done(ResultOf::Created(Err(
+                "the sandbox was stopped before creation".into(),
+            ))));
+        }
         let gate = std::mem::replace(&mut self.gate, Gate::Open);
         let allow_setup = !self.cancelled && self.start().is_some_and(Start::recorded);
         match gate {
@@ -387,12 +407,11 @@ impl<'p, C: 'p> Job<'p, C> {
             allow_setup,
         );
         let next = next.unwrap_or_else(|why| Some(Next::Done(ResultOf::Created(Err(why)))))?;
-        self.action(handle, next, placed, inventory)
+        self.action(next, placed, inventory)
     }
 
     fn action(
         &mut self,
-        handle: u64,
         next: Next<ResultOf<C>, (Which, Launch)>,
         placed: &placement::Placed,
         inventory: &mut crate::sandbox::Inventory,
@@ -400,7 +419,7 @@ impl<'p, C: 'p> Job<'p, C> {
         let action = match next {
             Next::Run(command, Some((which, launch))) => {
                 self.gate = Gate::Intent(command, which);
-                return Some(Action::Write(ledger::Request::Issue(handle, launch)));
+                return Some(Action::Write(ledger::Request::Issue(self.slot, launch)));
             }
             Next::Run(command, None) => Action::Run(Spawn {
                 command,
@@ -420,7 +439,7 @@ impl<'p, C: 'p> Job<'p, C> {
                     Checkpoint::Pending(..) => unreachable!("commands cannot have partial sends"),
                 };
                 return Some(Action::Write(ledger::Request::Command(
-                    handle,
+                    self.slot,
                     start.checkpoint(placed, inventory, at),
                 )));
             }

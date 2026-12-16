@@ -131,7 +131,7 @@ impl Listeners {
     }
 }
 
-impl<C> Provision<'_, C> {
+impl<'p, C: 'p> Provision<'p, C> {
     pub(super) fn listener<L>(
         &mut self,
         done: Completion<L>,
