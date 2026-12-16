@@ -205,7 +205,7 @@ struct World<'w> {
     logged: Vec<Entry>,
     peers: BTreeMap<u64, Sandbox>,
     // Only the observer maps provider receipts back to pre-crash slot numbers.
-    resources: BTreeMap<(Name, String), u64>,
+    resources: BTreeMap<&'w Name, BTreeMap<String, u64>>,
     snapshots: BTreeMap<u64, BTreeMap<PathBuf, Vec<u8>>>,
     deleted: Vec<u64>,
     replies: Vec<OpReply>,
@@ -430,7 +430,11 @@ impl<'w> World<'w> {
             before_reap: self.before_reap,
             durable: storage.durable.get(),
             sandboxes,
-            live: self.resources.into_values().collect(),
+            live: self
+                .resources
+                .into_values()
+                .flat_map(BTreeMap::into_values)
+                .collect(),
             deleted: self.deleted,
             replies: self.replies,
             payloads: storage.payloads.into_inner(),

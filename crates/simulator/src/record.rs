@@ -363,45 +363,37 @@ pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
     (provider, id)
 }
 
-pub(super) fn reaped(report: &Simulation) -> BTreeSet<(String, Name, String)> {
-    let mut removed = BTreeSet::new();
-    if let Some(receipts) = report.files.get(Path::new("reaps.jsonl")) {
-        for Removal::Removed {
-            provider,
-            id,
-            slots,
-            ..
-        } in removals(receipts)
-        {
-            for slot in slots {
-                removed.insert((slot, provider.clone(), id.clone()));
-            }
-        }
-    }
-    removed
-}
-
 pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> bool {
     if !report.live.is_empty() || report.cleanup_error.is_some() {
         return false;
     }
-    let removed = reaped(report);
-    inventory.slots.iter().all(|(name, slot)| match slot {
-        ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
-        ownership::Receipt::Created {
-            provider,
-            id,
-            delete,
-        } => {
-            *delete == Some(ownership::Deletion::Deleted)
-                || removed.contains(&(name.clone(), provider.clone(), id.clone()))
+    if inventory
+        .slots
+        .values()
+        .any(|slot| slot.deleted().is_none())
+    {
+        return false;
+    }
+    let mut pending = outstanding(inventory);
+    for Removal::Removed {
+        provider,
+        id,
+        slots,
+        ..
+    } in removals(report)
+    {
+        for slot in slots {
+            if pending.get(slot.as_str()).copied() == Some((&provider, id.as_str())) {
+                pending.remove(slot.as_str());
+            }
         }
-    })
+    }
+    pending.is_empty()
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "reaped", rename_all = "snake_case")]
-enum Removal {
+pub(super) enum Removal {
     Removed {
         provider: Name,
         id: String,
@@ -410,27 +402,26 @@ enum Removal {
     },
 }
 
-fn removals(bytes: &[u8]) -> impl Iterator<Item = Removal> {
-    assert!(bytes.ends_with(b"\n"));
-    std::str::from_utf8(bytes)
-        .unwrap()
+pub(super) fn removals(report: &Simulation) -> impl Iterator<Item = Removal> {
+    let lines = report
+        .files
+        .get(Path::new("reaps.jsonl"))
+        .map_or("", |bytes| {
+            assert!(bytes.ends_with(b"\n"));
+            std::str::from_utf8(bytes).unwrap()
+        });
+    lines
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
 }
 
-fn outstanding(report: &Simulation) -> BTreeMap<(Name, String), String> {
-    let mut outstanding = BTreeMap::new();
-    for (slot, receipt) in inventory(&report.files, "simulation").slots {
-        if receipt.deleted() != Some(true) {
-            let (provider, id) = assigned(&receipt);
-            assert!(
-                outstanding
-                    .insert((provider.clone(), id.to_owned()), slot)
-                    .is_none()
-            );
-        }
-    }
-    outstanding
+fn outstanding(inventory: &ownership::Snapshot) -> BTreeMap<&str, (&Name, &str)> {
+    inventory
+        .slots
+        .iter()
+        .filter(|(_, receipt)| receipt.deleted() != Some(true))
+        .map(|(slot, receipt)| (slot.as_str(), assigned(receipt)))
+        .collect()
 }
 
 pub(super) fn recovery(
@@ -478,8 +469,10 @@ pub(super) fn recovery(
     assert_eq!(lifecycle.next(), None);
     assert!(report.live.is_empty());
     assert_eq!(report.outcome.is_ok(), published);
-    let mut outstanding = outstanding(report);
+    let inventory = inventory(&report.files, "simulation");
+    let mut outstanding = outstanding(&inventory);
     assert_eq!(outstanding.len(), claims);
+    assert_eq!(outstanding.values().collect::<BTreeSet<_>>().len(), claims);
     if pending {
         assert!(
             report
@@ -492,16 +485,19 @@ pub(super) fn recovery(
         assert!(!report.files.contains_key(Path::new("reaps.jsonl")));
         return;
     }
-    let removed = &report.files[Path::new("reaps.jsonl")];
     for Removal::Removed {
         provider,
         id,
         slots,
         at_ns,
-    } in removals(removed)
+    } in removals(report)
     {
         at_ns.parse::<u64>().unwrap();
-        assert_eq!(slots, [outstanding.remove(&(provider, id)).unwrap()]);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(
+            outstanding.remove(slots[0].as_str()),
+            Some((&provider, id.as_str()))
+        );
     }
     assert!(outstanding.is_empty());
 }
@@ -561,7 +557,13 @@ pub(super) fn lifecycle(
     assert!(judging);
     let mut events = report.events.iter().rev();
     if !pending && fault != Some(Fault::CrashAfterVerdict) {
-        assert_eq!(outstanding(report), BTreeMap::new());
+        let snapshot = inventory(&report.files, "simulation");
+        assert!(
+            snapshot
+                .slots
+                .values()
+                .all(|slot| slot.deleted() == Some(true))
+        );
         assert!(
             matches!(events.next(), Some((_, Event::CallTornDown { .. }, actions)) if actions.is_empty())
         );

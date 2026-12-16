@@ -371,12 +371,20 @@ pub(super) fn slot(name: &Name) -> &'static str {
 fn claims(report: &Simulation, run: &str, services: [(&Name, &Stats, Cloud); 2], case: Case) {
     let inventory = record::inventory(&report.files, run);
     if case.pending() {
-        let mut expected = BTreeSet::new();
+        let mut removals = record::removals(report);
         if matches!(case, ExpiredLaunch | Unprotected) {
             let west = &services[0].1.launches[0];
-            expected.insert((slot(&west.name).to_owned(), WEST, west.id.clone()));
+            let record::Removal::Removed {
+                provider,
+                id,
+                slots,
+                ..
+            } = removals.next().unwrap();
+            assert_eq!(provider, WEST);
+            assert_eq!(id, west.id);
+            assert_eq!(slots, [slot(&west.name)]);
         }
-        assert_eq!(record::reaped(report), expected);
+        assert!(removals.next().is_none());
     }
     assert_eq!(
         record::released(report, &inventory),

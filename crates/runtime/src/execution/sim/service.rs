@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, btree_map};
+use std::collections::{BTreeSet, btree_map};
 use std::io;
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -48,25 +48,6 @@ impl Pending<'_, '_> {
         *timeout = Duration::ZERO;
         Ok(true)
     }
-}
-
-// Only the observer needs the pre-crash slot. Leave the original mapping
-// intact if the inventory rejects a conflicting allocation.
-fn observe_allocation(
-    resources: &mut BTreeMap<(Name, String), u64>,
-    live: &mut BTreeMap<u64, Live>,
-    id: u64,
-    provider: &Name,
-    which: Which,
-    sandbox: SandboxId,
-) -> bool {
-    let key = (provider.clone(), sandbox.as_str().to_owned());
-    let btree_map::Entry::Vacant(resource) = resources.entry(key) else {
-        return false;
-    };
-    resource.insert(id);
-    live.insert(id, Live { which, sandbox });
-    true
 }
 
 pub(super) enum Reaping {
@@ -205,10 +186,10 @@ impl Shutdown for World<'_> {
                             return false;
                         };
                         claim.allocated()
-                            && self.resources.contains_key(&(
-                                claim.provider.clone(),
-                                claim.id.as_str().to_owned(),
-                            ))
+                            && self
+                                .resources
+                                .get(&claim.provider)
+                                .is_some_and(|slots| slots.contains_key(claim.id.as_str()))
                             && remaining.iter().any(|item| {
                                 matches!(item, Ownership::Launch(launch)
                                 if launch.slot == claim.slot)
@@ -256,6 +237,18 @@ impl Shutdown for World<'_> {
 }
 
 impl<'p> World<'p> {
+    // A conflicting allocation must leave the first slot in place, even across a crash.
+    fn observe_allocation(&mut self, id: u64, live: Live) -> bool {
+        let on = &self.placed.placement(live.which.role()).provider;
+        let slots = self.resources.entry(on).or_default();
+        let btree_map::Entry::Vacant(slot) = slots.entry(live.sandbox.as_str().to_owned()) else {
+            return false;
+        };
+        slot.insert(id);
+        self.live.insert(id, live);
+        true
+    }
+
     pub(super) fn verify(&mut self, id: u64) -> Result<Option<Result<(), String>>, String> {
         if !self.provision.active.is_empty()
             || !self.cloud.jobs.is_empty()
@@ -307,7 +300,8 @@ impl<'p> World<'p> {
         // A list can reveal a create whose reply never reached the driver.
         let Some(id) = self
             .resources
-            .remove(&(on.clone(), key.as_str().to_owned()))
+            .get_mut(on)
+            .and_then(|slots| slots.remove(key.as_str()))
         else {
             self.storage.observe(Observation::Reclaimed {
                 provider: on.clone(),
@@ -382,17 +376,9 @@ impl<'p> World<'p> {
             Ok(assigned) => assigned,
             Err(failure) => return Ok(Some(Ready::StartFailed(id, failure))),
         };
-        let Live { which, sandbox } = live;
-        let on = &self.placed.placement(which.role()).provider;
+        let which = live.which;
         if !allocated {
-            assert!(observe_allocation(
-                &mut self.resources,
-                &mut self.live,
-                id,
-                on,
-                which,
-                sandbox
-            ));
+            assert!(self.observe_allocation(id, live));
         }
         if self.provision.draining {
             return Ok(None);
@@ -763,18 +749,21 @@ impl<'p> World<'p> {
         reply.apply(&mut self.provision.admissions.inventory);
         if let ledger::Reply::Command(id, saved) | ledger::Reply::Socket(id, saved) = &reply {
             if let Some(claim) = saved.claim.as_ref().filter(|c| c.allocated()) {
-                let observed = observe_allocation(
-                    &mut self.resources,
-                    &mut self.live,
+                assert_eq!(
+                    claim.provider,
+                    self.placed.placement(saved.which.role()).provider
+                );
+                let observed = self.observe_allocation(
                     *id,
-                    &claim.provider,
-                    saved.which,
-                    claim.id.clone(),
+                    Live {
+                        which: saved.which,
+                        sandbox: claim.id.clone(),
+                    },
                 );
                 assert!(observed || saved.result.is_err());
             }
             if torn {
-                assert!(saved.result.is_err() && disk.claims().is_err());
+                assert!(saved.result.is_err() && self.disk.claims().is_err());
                 self.storage.crashed.set(true);
             }
             if saved.result.is_ok() {
