@@ -94,7 +94,7 @@ impl Transfer {
                 self.phase = Phase::Putting;
             }
             Phase::Putting => {
-                trees.push(key, trees::Task::Next);
+                trees.push(key, trees::Task::Next(slot.session.staged_writer()?));
                 self.phase = Phase::Reading;
             }
             Phase::Collecting | Phase::Reading | Phase::Confirm => {}
@@ -246,9 +246,9 @@ impl Owner<'_> {
                 transfer.bytes = bytes;
                 transfer.phase = Phase::Collected;
             }
-            (Phase::Reading, trees::Reply::Part(part)) => {
+            (Phase::Reading, trees::Reply::Frame(part)) => {
                 let last = part.is_none();
-                if let Err(why) = slot.session.staged_frame(part) {
+                if let Err(why) = slot.session.queue_part(part) {
                     let why = transfer.failure(&why);
                     return self.abort_transfer(io, index, why);
                 }

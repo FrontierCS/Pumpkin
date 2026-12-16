@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 use std::vec::IntoIter;
 
-use gateway::channel::{Channel, Notice};
+use gateway::channel::{Channel, Notice, PutFrames};
 use gateway::{RefusedOp, ReplyTo};
 use schema::frame;
 use schema::ir::AbsolutePath;
@@ -157,27 +157,16 @@ impl Session {
         self.queue(Kind::Message, frame)
     }
 
-    pub(super) fn staged_frame(&mut self, part: Option<super::trees::Part>) -> Result<(), String> {
+    pub(super) fn staged_writer(&self) -> Result<PutFrames, String> {
         if !matches!(self.put, Some(Put::Staged)) {
             return Err("there is no staged put".into());
         }
-        let frame = match part {
-            Some(super::trees::Part::Entry(entry)) => Some(
-                self.channel
-                    .entry(entry)
-                    .context("encoding a staged entry")?,
-            ),
-            Some(super::trees::Part::Data(bytes)) => Some(
-                self.channel
-                    .data(&bytes)
-                    .context("encoding a staged file")?,
-            ),
-            None => None,
-        };
-        self.queue_part(frame)
+        self.channel
+            .put_frames()
+            .context("getting the staged put stream")
     }
 
-    fn queue_part(&mut self, next: Option<Vec<u8>>) -> Result<(), String> {
+    pub(super) fn queue_part(&mut self, next: Option<Vec<u8>>) -> Result<(), String> {
         let frame = if let Some(bytes) = next {
             bytes
         } else {
@@ -230,7 +219,11 @@ impl Session {
         if self.frames.is_empty()
             && let Some(Put::Inline(parts, file)) = &mut self.put
         {
-            let next = put_frame(&self.channel, file, |file| {
+            let writer = self
+                .channel
+                .put_frames()
+                .context("getting the put stream")?;
+            let next = put_frame(&writer, file, |file| {
                 Ok(parts.next().map(|part| part.entry(file)))
             })
             .context("encoding a put failed")?;
@@ -386,20 +379,20 @@ impl Part {
     }
 }
 
-fn put_frame<R: Read>(
-    channel: &Channel,
+pub(super) fn put_frame<R: Read>(
+    stream: &PutFrames,
     file: &mut Option<io::Take<R>>,
     entry: impl FnOnce(&mut Option<io::Take<R>>) -> Result<Option<Entry>, String>,
 ) -> Result<Option<Vec<u8>>, String> {
     if let Some(reader) = file {
-        let frame = channel.data_from(reader).context("reading a file")?;
+        let frame = stream.data_from(reader).context("reading a file")?;
         if reader.limit() == 0 {
             *file = None;
         }
         return Ok(Some(frame));
     }
     entry(file)?
-        .map(|entry| channel.entry(entry))
+        .map(|entry| stream.entry(entry))
         .transpose()
         .map_err(|error| error.to_string())
 }

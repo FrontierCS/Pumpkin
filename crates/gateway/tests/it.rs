@@ -78,19 +78,20 @@ fn staged_files_use_the_same_frames_and_must_have_their_declared_bytes() {
 
     let mut channel = greeted(Channel::new(0));
     channel.put(AbsolutePath::root(), Root::New).unwrap();
+    let writer = channel.put_frames().unwrap();
     let mut bytes = vec![42; frame::MAX_BODY_BYTES];
     bytes.extend_from_slice(b"last");
     let mut file = bytes.as_slice().take(bytes.len() as u64);
     for chunk in bytes.chunks(frame::MAX_BODY_BYTES) {
         assert_eq!(
-            channel.data_from(&mut file).unwrap(),
-            channel.data(chunk).unwrap()
+            writer.data_from(&mut file).unwrap(),
+            frame::encode(&ToSandbox::Data { stream: 1 }, chunk).unwrap()
         );
     }
     assert_eq!(file.limit(), 0);
     let mut short = b"abc".as_slice().take(4);
     assert_eq!(
-        channel.data_from(&mut short).unwrap_err().kind(),
+        writer.data_from(&mut short).unwrap_err().kind(),
         ErrorKind::UnexpectedEof
     );
 }

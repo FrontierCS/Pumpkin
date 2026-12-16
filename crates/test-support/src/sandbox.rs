@@ -155,6 +155,7 @@ impl Client {
     ) -> io::Result<()> {
         let put = self.channel.put(dir.clone(), root)?;
         self.send(&put, by)?;
+        let writer = self.channel.put_frames()?;
         for entry in entries {
             let (entry, bytes) = match entry {
                 Put::Dir(path, mode) => (Entry::Dir { path, mode }, &[][..]),
@@ -167,9 +168,10 @@ impl Client {
                     bytes,
                 ),
             };
-            self.send(&self.channel.entry(entry)?, by)?;
-            for data in bytes.chunks(frame::MAX_BODY_BYTES) {
-                self.send(&self.channel.data(data)?, by)?;
+            self.send(&writer.entry(entry)?, by)?;
+            let mut file = bytes.take(bytes.len() as u64);
+            while file.limit() != 0 {
+                self.send(&writer.data_from(&mut file)?, by)?;
             }
         }
         let end = self.channel.end()?;

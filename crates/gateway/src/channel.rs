@@ -64,6 +64,24 @@ pub enum Notice {
     End,
 }
 
+pub struct PutFrames(u32);
+
+impl PutFrames {
+    pub fn entry(&self, entry: Entry) -> io::Result<Vec<u8>> {
+        frame::encode(
+            &ToSandbox::Entry {
+                stream: self.0,
+                entry,
+            },
+            &[],
+        )
+    }
+
+    pub fn data_from(&self, file: &mut io::Take<impl io::Read>) -> io::Result<Vec<u8>> {
+        frame::encode_chunk(&ToSandbox::Data { stream: self.0 }, file)
+    }
+}
+
 pub struct Answer {
     pub frame: Vec<u8>,
     /// The reply did not fit. The frame contains the refusal sent in its place.
@@ -292,32 +310,10 @@ impl Channel {
         Ok(self.stream)
     }
 
-    pub fn entry(&self, entry: Entry) -> io::Result<Vec<u8>> {
-        frame::encode(
-            &ToSandbox::Entry {
-                stream: self.putting()?,
-                entry,
-            },
-            &[],
-        )
-    }
-
-    pub fn data(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        frame::encode(
-            &ToSandbox::Data {
-                stream: self.putting()?,
-            },
-            bytes,
-        )
-    }
-
-    pub fn data_from(&self, file: &mut io::Take<impl io::Read>) -> io::Result<Vec<u8>> {
-        frame::encode_chunk(
-            &ToSandbox::Data {
-                stream: self.putting()?,
-            },
-            file,
-        )
+    /// Encodes frames for the current put. The caller still matches completions
+    /// to the transfer, since a worker can finish a frame after cancellation.
+    pub fn put_frames(&self) -> io::Result<PutFrames> {
+        self.putting().map(PutFrames)
     }
 
     pub fn end(&mut self) -> io::Result<Vec<u8>> {

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use schema::frame::MAX_BODY_BYTES;
+use gateway::channel::PutFrames;
 use schema::sandbox::tree::{self, Limits, Modes, Receiver};
 use schema::sandbox::{Entry, RelativePath};
 use schema::workflow::Workflow;
@@ -49,7 +49,7 @@ pub(super) enum Task {
     Open(PathBuf, Limits),
     Write(Vec<Part>),
     Finish(Option<RelativePath>),
-    Next,
+    Next(PutFrames),
     Retire,
 }
 
@@ -63,7 +63,7 @@ pub(super) enum Reply {
     Accepted,
     Collected(Result<Option<Vec<u8>>, String>),
     Staged { entries: u64, bytes: u64 },
-    Part(Option<Part>),
+    Frame(Option<Vec<u8>>),
     Invalid(String),
     Failed(String),
     Retired(Result<(), String>),
@@ -185,30 +185,26 @@ struct Staged<R> {
 }
 
 impl<R: Read> Staged<R> {
-    fn next(&mut self, files: &impl Destination<Reader = R>) -> Result<Option<Part>, String> {
-        if let Some(reader) = &mut self.reading {
-            let len = reader.limit().min(MAX_BODY_BYTES as u64);
-            let mut bytes = vec![0; usize::try_from(len).map_err(|why| why.to_string())?];
-            reader
-                .read_exact(&mut bytes)
-                .context("reading a staged file")?;
-            if reader.limit() == 0 {
-                self.reading = None;
+    fn next(
+        &mut self,
+        files: &impl Destination<Reader = R>,
+        stream: &PutFrames,
+    ) -> Result<Option<Vec<u8>>, String> {
+        super::session::put_frame(stream, &mut self.reading, |reading| {
+            let Some(entry) = self.entries.pop_front() else {
+                return Ok(None);
+            };
+            if let Entry::File { path, size, .. } = &entry
+                && *size != 0
+            {
+                let file = files
+                    .staged(&self.root.join(path.as_str()))
+                    .context(format_args!("{path} can't be read back on the host"))?;
+                *reading = Some(file.take(*size));
             }
-            return Ok(Some(Part::Data(bytes)));
-        }
-        let Some(entry) = self.entries.pop_front() else {
-            return Ok(None);
-        };
-        if let Entry::File { path, size, .. } = &entry
-            && *size != 0
-        {
-            let file = files
-                .staged(&self.root.join(path.as_str()))
-                .context(format_args!("{path} can't be read back on the host"))?;
-            self.reading = Some(file.take(*size));
-        }
-        Ok(Some(Part::Entry(entry)))
+            Ok(Some(entry))
+        })
+        .context("encoding a staged file")
     }
 }
 
@@ -240,12 +236,12 @@ impl<D: Destination> Service<D> {
                 Reply::Accepted
             }
             Task::Finish(read) => self.finish(key, read),
-            Task::Next => self
+            Task::Next(stream) => self
                 .staged
                 .get_mut(&key)
                 .ok_or_else(|| "no staged source".to_owned())
-                .and_then(|staged| staged.next(&self.files))
-                .map_or_else(Reply::Failed, Reply::Part),
+                .and_then(|staged| staged.next(&self.files, &stream))
+                .map_or_else(Reply::Failed, Reply::Frame),
             Task::Retire => Reply::Retired(self.retire(key)),
         };
         Completion { key, reply }

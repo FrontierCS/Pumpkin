@@ -24,7 +24,7 @@ fn operation(request: &Request) -> Option<TreeOperation> {
             }
         }
         Task::Finish(Some(_)) => TreeOperation::Readback,
-        Task::Next => TreeOperation::ReadStaged,
+        Task::Next(_) => TreeOperation::ReadStaged,
         Task::Write(_) | Task::Finish(None) | Task::Retire => return None,
     })
 }
