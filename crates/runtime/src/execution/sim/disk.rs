@@ -187,7 +187,7 @@ impl Disk {
             self.finish(&record::lost())?;
         }
         assert!(
-            serde_json::from_slice::<record::State>(&self.files[Path::new(OUTCOME)])
+            serde_json::from_slice::<record::Status>(&self.files[Path::new(OUTCOME)])
                 .context(OUTCOME)?
                 .pending()
         );

@@ -15,7 +15,7 @@ use super::claim::{self, Ownership};
 use super::{Record, ending, replace, sockets, write_json};
 use crate::System;
 use crate::read_error::read_optional;
-use crate::record::State;
+use crate::record::Status;
 use crate::record::reaps::{self, REAPS};
 use crate::sandbox::sweep::{Action, Deletions, Release};
 
@@ -51,9 +51,9 @@ impl Record {
         drop(pid);
         let dir = File::open(&self.dir).context(self.dir.display())?;
         dir.lock().context(self.dir.display())?;
-        let state = State::read(&self.dir)?;
-        let lost = state.is_none();
-        let pending = state.as_ref().is_some_and(State::pending);
+        let status = Status::read(&self.dir)?;
+        let lost = status.is_none();
+        let pending = status.as_ref().is_some_and(Status::pending);
         let marked = lost.then(|| {
             let outcome = crate::record::lost();
             write_json(&System, &self.dir, "outcome.json", &outcome)
@@ -93,7 +93,7 @@ impl Record {
             Some(Err(error)) => return Err(error).context(sockets.display()),
         };
         if complete && (lost || pending) {
-            ending::swept(&self.dir)?;
+            self.swept()?;
         }
         Ok(Reaped {
             sandboxes,
@@ -123,15 +123,10 @@ impl Record {
             }
             Ok(())
         };
-        if pending && ending::restore(&self.dir, &self.id, restore)? {
-            undeleted = self.undeleted()?;
+        if pending && self.restore(restore)? {
+            undeleted = Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)?;
         }
         Ok((journal, undeleted))
-    }
-
-    fn undeleted(&self) -> Result<Vec<Ownership>, String> {
-        let reaped = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)
     }
 
     fn sweep(
@@ -166,7 +161,7 @@ impl Record {
                         })
                     });
                     if !missed.is_empty() {
-                        remembered = ending::remember(&self.dir, &self.id, &missed);
+                        remembered = self.remember(&missed);
                     }
                 }
                 Action::Delete(ids) => release.deleted(provider.delete(run, ids)),

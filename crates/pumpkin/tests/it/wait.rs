@@ -16,6 +16,58 @@ use super::{
 };
 
 #[test]
+fn a_damaged_cleanup_receipt_does_not_hide_the_outcome() {
+    let id = "20261107-120000-1b8a6389";
+    for (outcome, expected) in [
+        (
+            returned(7.5),
+            r#"finished with a result (score=7.5 metrics={"solved":3})"#,
+        ),
+        (
+            json!({"state":"failed","reason":"body stopped"}),
+            "failed: body stopped",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.0.join("runs").join(id);
+        write_record(&scratch, id, true, None);
+        let driver = lock_driver(&dir);
+        let start = logged(
+            0,
+            json!({"kind":"run_started","unix_ns":"0","hard_end_ns":"10000000000"}),
+            json!([{"kind":"start_agents"}]),
+        );
+        scratch.write(&format!("runs/{id}/log.jsonl"), &format!("{start}\n"));
+        let mut wait = scratch.pumpkin(&["wait", "--runs", "runs", "--outcome", id]);
+        let mut live = wait
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = String::new();
+        BufReader::new(live.stderr.as_mut().unwrap())
+            .read_line(&mut first)
+            .unwrap();
+        assert!(first.contains("following run"), "{first}");
+        fs::write(dir.join("reaps.jsonl"), "torn").unwrap();
+        end_run(&scratch, id, &outcome);
+        drop(driver);
+        for result in [live.wait_with_output().unwrap(), wait.output().unwrap()] {
+            let message = String::from_utf8(result.stderr).unwrap();
+            assert_eq!(result.status.code(), Some(1), "{message}");
+            assert_eq!(
+                result.stdout,
+                fs::read(dir.join("outcome.json")).unwrap(),
+                "{message}"
+            );
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains("reaps.jsonl"), "{message}");
+            assert!(message.contains("to run it again"), "{message}");
+        }
+    }
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the cases and their snapshot"

@@ -282,23 +282,33 @@ fn damaged_discoveries_cannot_authorize_deletion_or_pruning() {
     let journal = fs::read(dir.join(ownership::FILE)).unwrap();
     for damaged in [
         saved.replace("late-listed", "late-listee"),
+        saved.replace(r#""late-listed""#, "null"),
         saved.replace(PROVIDER, "another"),
         saved.replace("unrecorded_sandboxes", "unknown"),
         saved.replace("unrecorded_checksum", "unknown"),
         saved.replace("sha256:", "unknown:"),
-        saved.replace("cleanup", "unknown"),
     ] {
         assert_ne!(damaged, saved);
         fs::write(&path, &damaged).unwrap();
-        assert!(record.reap(&[(&name, &provider)]).is_err());
+        let why = record.reap(&[(&name, &provider)]).unwrap_err();
+        assert!(why.contains("unrecorded"), "{why}");
         assert_eq!(provider.deletes.take(), Vec::<String>::new());
         assert_eq!(fs::read(dir.join(ownership::FILE)).unwrap(), journal);
         assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
-        assert!(!matches!(
-            Record::remove(dir, || Ok(true), |_| ()),
-            Ok(Some(()))
-        ));
+        assert!(!record.settled_copy().unwrap());
+        assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
     }
+
+    let damaged = saved.replace("cleanup", "unknown");
+    assert_ne!(damaged, saved);
+    fs::write(&path, &damaged).unwrap();
+    let why = record.reap(&[(&name, &provider)]).unwrap_err();
+    assert!(why.contains("without pending cleanup"), "{why}");
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert_eq!(fs::read(dir.join(ownership::FILE)).unwrap(), journal);
+    assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+    assert!(record.settled_copy().is_err());
+    assert!(Record::remove(dir, || Ok(true), |_| ()).is_err());
 
     let other = runs.path().join("20261108-121200-0a00000e");
     begin_record(&other).unwrap();

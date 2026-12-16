@@ -20,8 +20,6 @@ pub use disk::*;
 pub(super) use payload::{Payload, read as read_payload, reference};
 
 const RECORD_VERSION: &str = "pumpkin.record/v2";
-const UNRECORDED: &str = "unrecorded_sandboxes";
-const UNRECORDED_CHECKSUM: &str = "unrecorded_checksum";
 
 pub(super) fn header(pumpkin: &Value, args: &[String]) -> Value {
     json!({ "record_version": RECORD_VERSION, "pumpkin": pumpkin, "args": args })
@@ -37,43 +35,44 @@ pub(super) enum Cleanup {
 
 /// Reaping and pruning must work even for a build whose verdict we cannot read.
 #[derive(Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum State {
-    Finished {
-        #[serde(default)]
-        cleanup: Cleanup,
-    },
-    Failed {
-        #[serde(default)]
-        cleanup: Cleanup,
-    },
-    Interrupted {
-        #[serde(default)]
-        cleanup: Cleanup,
-    },
+pub(crate) struct Status {
+    state: State,
+    #[serde(default)]
+    cleanup: Cleanup,
+    cleanup_error: Option<String>,
+    unrecorded_sandboxes: Option<serde::de::IgnoredAny>,
+    unrecorded_checksum: Option<serde::de::IgnoredAny>,
 }
 
-impl State {
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Finished,
+    Failed,
+    Interrupted,
+}
+
+impl Status {
     fn parse(path: &Path, value: &Value) -> Result<Self, String> {
-        let state = Self::deserialize(value)
-            .map_err(|error| format!("{} doesn't read: {error}", path.display()))?;
-        if !state.pending()
-            && (value.get(UNRECORDED).is_some() || value.get(UNRECORDED_CHECKSUM).is_some())
+        Self::deserialize(value)
+            .map_err(|error| format!("{} doesn't read: {error}", path.display()))?
+            .checked(path)
+    }
+
+    fn checked(self, path: &Path) -> Result<Self, String> {
+        if !self.pending()
+            && (self.unrecorded_sandboxes.is_some() || self.unrecorded_checksum.is_some())
         {
             return Err(format!(
                 "{} has unrecorded sandboxes without pending cleanup",
                 path.display()
             ));
         }
-        Ok(state)
+        Ok(self)
     }
 
     pub(crate) fn pending(&self) -> bool {
-        match self {
-            Self::Finished { cleanup }
-            | Self::Failed { cleanup }
-            | Self::Interrupted { cleanup } => matches!(cleanup, Cleanup::Pending),
-        }
+        matches!(self.cleanup, Cleanup::Pending)
     }
 }
 
@@ -85,12 +84,31 @@ pub fn settled(
     journal: impl FnOnce() -> Result<ownership::Snapshot, String>,
     reaped: &[u8],
 ) -> Result<bool, String> {
+    Ok(pending_cleanup(run, outcome, journal, reaped)?.is_none())
+}
+
+fn pending_cleanup(
+    run: &str,
+    outcome: Option<&[u8]>,
+    journal: impl FnOnce() -> Result<ownership::Snapshot, String>,
+    reaped: &[u8],
+) -> Result<Option<String>, String> {
     let Some(outcome) = outcome else {
-        return Ok(false);
+        return Ok(Some("the driver left no outcome".to_owned()));
     };
-    let value = serde_json::from_slice(outcome).context(replace::OUTCOME)?;
-    let state = State::parse(Path::new(replace::OUTCOME), &value)?;
-    Ok(!state.pending() && claim::Ownership::outstanding(run, journal()?, reaped)?.is_empty())
+    let state = serde_json::from_slice::<Status>(outcome)
+        .context(replace::OUTCOME)?
+        .checked(Path::new(replace::OUTCOME))?;
+    if state.pending() {
+        return Ok(Some(state.cleanup_error.unwrap_or_else(|| {
+            "the driver ended without confirming cleanup".to_owned()
+        })));
+    }
+    let outstanding = claim::Ownership::outstanding(run, journal()?, reaped)?;
+    Ok(
+        (!outstanding.is_empty())
+            .then(|| "the record still shows outstanding sandboxes".to_owned()),
+    )
 }
 
 pub(crate) fn lost() -> Value {
@@ -119,17 +137,19 @@ pub(crate) fn final_report(
     let Some(mut published) = published else {
         return Ok(recorded);
     };
-    let State::Finished {
+    let Status {
+        state: State::Finished,
         cleanup: Cleanup::Pending,
-    } = State::parse(path, &published)?
+        ..
+    } = Status::parse(path, &published)?
     else {
         return Err(format!(
             "{} already holds the run's final report",
             path.display()
         ));
     };
-    let error = match State::parse(path, &recorded)? {
-        State::Finished { .. } => {
+    let error = match Status::parse(path, &recorded)?.state {
+        State::Finished => {
             if published["verdict"] != recorded["verdict"]
                 || published["agents"] != recorded["agents"]
             {
@@ -140,8 +160,8 @@ pub(crate) fn final_report(
             }
             None
         }
-        State::Failed { .. } => Some(recorded["reason"].take()),
-        State::Interrupted { .. } => Some(recorded["signal"].take()),
+        State::Failed => Some(recorded["reason"].take()),
+        State::Interrupted => Some(recorded["signal"].take()),
     };
     completion(&mut published, error)?;
     for field in ["usage", "driver"] {

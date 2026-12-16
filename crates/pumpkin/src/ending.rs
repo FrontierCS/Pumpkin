@@ -24,13 +24,13 @@ pub(crate) enum Printed {
 
 impl Printed {
     /// A reap can replace the report. Decide the exit status from the same bytes we print.
-    pub(crate) fn print(self, record: &Record) -> Result<Option<String>, String> {
+    pub(crate) fn print(self, record: &Record) -> Result<Vec<u8>, String> {
         let recorded = record.dir().join("outcome.json");
         let bytes = fs::read(&recorded).context(recorded.display())?;
         if matches!(self, Self::Outcome) {
             print(&bytes).context("printing the outcome failed")?;
         }
-        record.pending_cleanup(&bytes).context(recorded.display())
+        Ok(bytes)
     }
 }
 
@@ -83,7 +83,17 @@ pub(crate) fn milestones(
         // How it ended first, so that the log read after holds every milestone before the end.
         let ending = record.ending()?;
         let taken = log.taken();
-        let started_over = log.take()?;
+        let started_over = match log.take() {
+            Ok(restart) => restart,
+            Err(error) => {
+                // The driver may have released the record during the last read.
+                let Some(ending) = record.ending()? else {
+                    return Err(error.into());
+                };
+                tell_reader(&format_args!("run {}: {error}", record.id()))?;
+                return Ok(ending);
+            }
+        };
         if started_over.is_some() || log.taken() != taken {
             polls.restart();
         }
@@ -149,11 +159,14 @@ pub(crate) fn end(
             return Ok(Exit::Failure);
         }
     };
-    let pending = printed.print(record)?;
+    let bytes = printed.print(record)?;
     summarize(record);
     say(closing(id, &how, record.dir()));
     again(record, args);
-    if let Some(reason) = pending {
+    if let Some(reason) = record
+        .pending_cleanup(&bytes)
+        .context(record.dir().display())?
+    {
         say(format_args!("run {id} cleanup is pending ({reason})"));
         advise("retry cleanup", &next::reap(at));
         return Ok(Exit::Failure);
