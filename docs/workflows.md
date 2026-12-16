@@ -70,12 +70,14 @@ The dict the final body returns is the run's result, and Pumpkin shows its value
 
 ## Bodies
 
-Define each body as a top-level function in a file loaded by the entry file. Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
+Define each body as a top-level function in a file loaded by the entry file. Give the `body` field the function itself, as in `"body": count`. Pumpkin reads the caller's argument names, types and defaults from the function definition. If your task supplies a dict with `file` and `def`, load the function and pass it directly.
 
-1. The sandbox handle, annotated `Target`.
-2. The caller's bytes as a `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](../examples/hello/final.star).
+Calls use the sources that Pumpkin recorded and checked at startup, so editing a file during a run doesn't change what its calls run. Declare parameters in this order.
+
+1. The sandbox handle, optionally annotated `Target`.
+2. For a job, the caller's bytes, optionally annotated `Payload`. For the final call, leave this parameter unannotated. Pumpkin passes the dict of agent outputs as the second positional argument, as in [Hello's `final_call(target: Target, outputs)`](../examples/hello/final.star).
 3. Any caller parameters, each annotated `str`, `int`, or `bool`. The caller passes each as `--arg <name>=<value>` to `sandboxctl call`, and Pumpkin reads it as its declared type before running the body. A final call has no caller parameters.
-4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them.
+4. Any keyword-only parameters after `*`. A job function's or the final call's `keywords` supply them. Give these parameters JSON data. Functions, NaN and infinities are invalid, even inside a list or dict.
 
 | Example call                                                           | What it does                                                                                                                                   |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

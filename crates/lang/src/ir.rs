@@ -470,7 +470,8 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
             Kind::None => visitor.visit_unit(),
             Kind::Bool(bool) => visitor.visit_bool(*bool),
             Kind::Int(int) => visitor.visit_i64(*int),
-            Kind::Float(float) => visitor.visit_f64(*float),
+            Kind::Float(float) if float.is_finite() => visitor.visit_f64(*float),
+            Kind::Float(_) => Err(self.mismatch("a finite float")),
             Kind::Str(text) => visitor.visit_str(text),
             Kind::Image(image) => {
                 let resolved = self.image(*image)?;
@@ -478,8 +479,9 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
             }
             Kind::List(items) | Kind::Tuple(items) => seq(self, items, visitor),
             Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
-            Kind::Function(function) => self.body(function, true, visitor),
-            Kind::Builtin(_) | Kind::Module(_) | Kind::Hosted(_) => Err(self.mismatch("data")),
+            Kind::Function(_) | Kind::Builtin(_) | Kind::Module(_) | Kind::Hosted(_) => {
+                Err(self.mismatch("data"))
+            }
         }
     }
 
@@ -578,7 +580,6 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match &self.value.kind {
             Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
-            Kind::Function(function) => self.body(function, true, visitor),
             _ => Err(self.mismatch("a dict")),
         }
     }
@@ -589,10 +590,17 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match &self.value.kind {
-            Kind::Function(function) => self.body(function, fields.contains(&"arguments"), visitor),
-            _ => self.deserialize_map(visitor),
+        // Only the schema's two body structs declare a file and a definition. A task
+        // supplies the function itself, so it cannot replace the signature with a dict.
+        if fields.contains(&"file") && fields.contains(&"def") {
+            let Kind::Function(function) = &self.value.kind else {
+                return Err(de::Error::custom(
+                    "give `body` a function defined with `def` in a loaded file",
+                ));
+            };
+            return self.body(function, fields.contains(&"arguments"), visitor);
         }
+        self.deserialize_map(visitor)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(

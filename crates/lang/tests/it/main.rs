@@ -4982,6 +4982,106 @@ X = image("Dockerfile", context = ".")
     );
 }
 
+const BODY_WORKFLOW: &str = r#"
+#- //task.star
+load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
+load("//lib/verify.star", check = "verify")
+load("//judge.star", "judge")
+
+BODY = {"file": "//lib/verify.star", "def": "verify", "arguments": {"strict": {"type": "int"}}}
+JOB = {
+    "target": "checker",
+    "body": check,
+    "keywords": {"metrics": []},
+    "payload_max_bytes": 1,
+    "call_timeout_seconds": 1,
+}
+AGENT_RUNTIME = AGENT["runtime"]["agent"] | {"grants": [{"name": "test", "job": JOB}]}
+END = FINAL | {"body": judge, "keywords": {"data": {"body": BODY}}}
+workflow(
+    name = "bodies",
+    roles = [AGENT | {"runtime": {"agent": AGENT_RUNTIME}}, FINAL_TARGET | {"name": "checker"}, FINAL_TARGET],
+    final = END,
+    deadline_seconds = 1,
+)
+#- //judge.star
+def judge(target, outputs, *, data):
+    return data
+"#;
+
+#[test]
+fn workflow_bodies_come_from_functions() {
+    let files = files();
+    let args = Args::parse([]).unwrap();
+    let checked = |source: &str| {
+        Case::parse(source, &files, Bounds::WORKFLOW)
+            .1
+            .evaluate(&args)
+    };
+    let encoded = checked(BODY_WORKFLOW).unwrap();
+    let ir: ir::Workflow = serde_json::from_str(&encoded).unwrap();
+    let workflow = Workflow::parse(&ir).unwrap();
+    let (_, job) = workflow.job_functions().next().unwrap();
+    assert_eq!(job.body.def.as_str(), "verify");
+    assert_eq!(
+        job.body.arguments[&ir::Name::from_static("strict")],
+        ir::Argument::Bool {
+            default: Some(false)
+        }
+    );
+    assert_eq!(
+        workflow.final_call().keywords["data"]["body"]["def"],
+        "verify"
+    );
+    assert_eq!(workflow.ir(), &ir);
+
+    for value in ["BODY", "{}", "None", "len", r#""verify""#] {
+        for (source, location) in [
+            (
+                BODY_WORKFLOW.replace("\"body\": check", &format!("\"body\": {value}")),
+                "/roles/0/runtime/agent/grants/0/job/body",
+            ),
+            (
+                BODY_WORKFLOW.replace("\"body\": judge", &format!("\"body\": {value}")),
+                "/final/body",
+            ),
+        ] {
+            let problems = checked(&source).unwrap_err();
+            assert!(
+                problems.contains("a function defined with `def`"),
+                "{problems}"
+            );
+            assert!(problems.contains(location), "{problems}");
+        }
+    }
+    let dict = r#"{"file": "//judge.star", "def": "judge"}"#;
+    let raw_final = BODY_WORKFLOW.replace("\"body\": judge", &format!("\"body\": {dict}"));
+    assert!(checked(&raw_final).unwrap_err().contains("/final/body"));
+}
+
+#[test]
+fn keywords_hold_data() {
+    let files = files();
+    let args = Args::parse([]).unwrap();
+    let checked = |value: &str| {
+        let source = BODY_WORKFLOW.replace(r#""body": BODY"#, &format!(r#""body": [{value}]"#));
+        Case::parse(&source, &files, Bounds::WORKFLOW)
+            .1
+            .evaluate(&args)
+    };
+    checked("1.25, None").unwrap();
+    for invalid in [
+        "check",
+        "len",
+        r#"float("inf")"#,
+        r#"float("-inf")"#,
+        r#"float("nan")"#,
+    ] {
+        let problem = checked(invalid).unwrap_err();
+        assert!(problem.contains("/final/keywords/data/body/0"), "{problem}");
+    }
+}
+
 struct PlanTestFiles(&'static str);
 
 impl Loader for PlanTestFiles {

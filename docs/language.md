@@ -206,7 +206,7 @@ Each workflow evaluation and each body call has its own limits.
 
 Pumpkin reports the expression that exceeded a language limit.
 
-Each job or final body runs in a separate WebAssembly instance. A call can also fail if it exhausts the interpreter's instruction budget or its 512 MiB of linear memory. These failures may have no source location. Each source file and each message to or from the interpreter must fit in 64 MiB. Payload files stay outside the interpreter. The call timeout covers computation as well as target operations.
+Each job or final body runs in a separate WebAssembly instance. A call can also fail if it exhausts the interpreter's instruction budget or its 512 MiB of linear memory. These failures may have no source location. Each source file the body loads and each message to or from the interpreter must fit in 64 MiB. Payload files stay outside the interpreter. The call timeout covers computation as well as target operations.
 
 ## Formatting and the lint
 

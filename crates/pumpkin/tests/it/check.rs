@@ -1056,7 +1056,7 @@ fn bodies() {
             pumpkin: to check it again: pumpkin check --arg model=m <scratch>/one/tasks/bench/task.star
             $ pumpkin check int/tasks/bench/task.star --arg=model=m
             exit status: Some(1)
-            lib/bench.star:90:33: `body` can't be an int: expected a dict
+            lib/bench.star:90:33: give `body` a function defined with `def` in a loaded file
                 90 |                         "body": 3,
                    |                                 ^
                 the IR's /roles/0/runtime/agent/grants/1/job/body
