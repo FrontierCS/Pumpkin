@@ -386,6 +386,13 @@ impl Sweep for Inventory {
     }
 }
 
+// An older build's removal, checksummed without the slots it cleared.
+const UNSCOPED: &str = concat!(
+    r#"{"reaped":"removed","provider":"simulated","id":"a","at_ns":"1","#,
+    r#""checksum":"sha256:e9dad333a4b94155aa1de7014d000650783d5e8fcc5b67885ca8c8135764a7b6"}"#,
+    "\n"
+);
+
 #[test]
 fn a_damaged_removal_cannot_clear_another_sandbox() {
     let runs = TestDir::new();
@@ -421,6 +428,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
         line.replace(&slots, r#""slots":null"#),
         line.replace('}', r#","extra":0}"#),
         line.trim_end().to_owned(),
+        UNSCOPED.to_owned(),
     ] {
         assert_ne!(damaged, line);
         fs::write(&path, &damaged).unwrap();
@@ -770,34 +778,6 @@ fn check_recovery(delayed: Receipt, located: &Located, finished: bool) {
     assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), Some(()));
 }
 
-const LEGACY: &str = concat!(
-    r#"{"reaped":"removed","provider":"simulated","id":"a","at_ns":"1","#,
-    r#""checksum":"sha256:e9dad333a4b94155aa1de7014d000650783d5e8fcc5b67885ca8c8135764a7b6"}"#,
-    "\n"
-);
-
-#[test]
-fn unscoped_removals_require_fresh_confirmation() {
-    let runs = TestDir::new();
-    let record = lost_run(&runs, &["a", "a"]);
-    let dir = record.dir();
-    fs::write(dir.join("outcome.json"), r#"{"state":"finished"}"#).unwrap();
-    let path = dir.join("reaps.jsonl");
-    fs::write(&path, LEGACY).unwrap();
-    assert!(!record.settled_copy().unwrap());
-    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
-    let provider = Noting::default();
-    let name = Name::from_static(PROVIDER);
-    assert!(record.reap(&[(&name, &provider)]).unwrap().failed.is_none());
-    assert_eq!(provider.deletes.take(), ["a"]);
-    let receipts = fs::read_to_string(&path).unwrap();
-    let new: Value = serde_json::from_str(receipts.strip_prefix(LEGACY).unwrap()).unwrap();
-    assert_eq!(new["slots"], json!(["jobs/0", "jobs/1"]));
-    assert!(record.settled_copy().unwrap());
-    fs::write(&path, receipts.replace("jobs/0", "jobs/1")).unwrap();
-    assert!(record.settled_copy().unwrap_err().contains("reaps.jsonl"));
-}
-
 #[test]
 fn an_unresolved_launch_filters_the_listing_in_provider_order() {
     let runs = TestDir::new();
@@ -817,46 +797,6 @@ fn an_unresolved_launch_filters_the_listing_in_provider_order() {
     assert!(reaped.failed.unwrap().contains("still pending"));
     assert_eq!(provider.deletes.take(), ["c, b, a"]);
     assert!(!record.settled_copy().unwrap());
-}
-
-#[test]
-fn an_unscoped_removal_cannot_authorize_deleting_a_hidden_launch() {
-    let name = Name::from_static(PROVIDER);
-    let launch = Receipt::Launch {
-        provider: name.clone(),
-        launch: Name::from_static("job-1"),
-    };
-    let runs = TestDir::new();
-    let record = with_claims(&runs, [created("a"), launch, created("b")]);
-    let dir = record.dir();
-    let receipts = dir.join("reaps.jsonl");
-    fs::write(&receipts, LEGACY).unwrap();
-    let reap = |sweep: &dyn Sweep| Record::open(dir).unwrap().reap(&[(&name, sweep)]).unwrap();
-    let mut provider = Noting::default();
-    assert!(reap(&provider).failed.unwrap().contains("still pending"));
-    assert_eq!(provider.deletes.take(), ["b"]);
-    provider.listing.push("a".to_owned().into());
-    assert!(reap(&provider).failed.unwrap().contains("still pending"));
-    assert_eq!(provider.deletes.take(), Vec::<String>::new());
-    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
-
-    let visible = Located {
-        id: "a",
-        list_failed: false,
-    };
-    assert!(reap(&visible).failed.unwrap().contains("still running"));
-    assert!(!record.settled_copy().unwrap());
-    provider.listing.clear();
-    assert!(reap(&provider).failed.is_none());
-    assert_eq!(provider.deletes.take(), ["a"]);
-    assert!(record.settled_copy().unwrap());
-    let history = fs::read_to_string(receipts).unwrap();
-    let mut lines = history.strip_prefix(LEGACY).unwrap().lines();
-    let mut slots =
-        || serde_json::from_str::<Value>(lines.next().unwrap()).unwrap()["slots"].clone();
-    assert_eq!(slots(), json!(["jobs/2"]));
-    assert_eq!(slots(), json!(["jobs/0", "jobs/1"]));
-    assert_eq!(lines.next(), None);
 }
 
 #[test]
@@ -890,10 +830,6 @@ fn a_reused_id_can_belong_to_another_launch_in_the_same_inventory() {
         );
         assert_eq!(account.deletes.take(), ["a"]);
         let before = fs::read(&path).unwrap();
-        if second == &alias {
-            // The older build recorded the first deletion without its slot.
-            fs::write(&path, LEGACY).unwrap();
-        }
         account.visible = None;
         account.listing.push("a".to_owned().into());
         assert!(
@@ -908,13 +844,8 @@ fn a_reused_id_can_belong_to_another_launch_in_the_same_inventory() {
         account.listing.clear();
         account.visible = Some(Name::from_static("job-1"));
         assert!(reap(&account).failed.is_none());
-        let deletes = account.deletes.take();
-        if second == &alias {
-            assert_eq!(deletes, ["a", "a"]);
-        } else {
-            assert_eq!(deletes, ["a"]);
-            assert!(fs::read(&path).unwrap().starts_with(&before));
-        }
+        assert_eq!(account.deletes.take(), ["a"]);
+        assert!(fs::read(&path).unwrap().starts_with(&before));
         assert!(record.settled_copy().unwrap());
         assert!(reap(&account).failed.is_none());
         assert_eq!(account.deletes.take(), Vec::<String>::new());

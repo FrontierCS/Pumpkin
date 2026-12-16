@@ -42,9 +42,7 @@ If a reap cannot save a slot, it leaves the sandbox alone and tries to save its 
 
 Configured providers can share an inventory. The same ID can also name different allocations in two regions. Pumpkin keeps explicit claims separate by provider name. If another provider lists an ID the driver has already handled, the driver records that sighting separately for an operator. It does the same when several providers list an ID that no claim identifies. Verify the accounts and regions before reaping. The next reap checks each recorded provider separately.
 
-A reap records confirmed removals in `reaps.jsonl`. Each checksum covers the run ID, provider, sandbox ID, removal time and ownership slots. A receipt clears only the created sandboxes in those slots. A provider may reuse an ID for a later launch.
-
-Older removal receipts without `slots` remain in the record. They cannot clear a claim, so a copy that relies on them stays unsettled and the controller keeps its record. A reap waits to retry those IDs until it has resolved all uncertain launches. Run `pumpkin reap` to confirm deletion again, then `pumpkin wait` to refresh the copy.
+A reap records confirmed removals in `reaps.jsonl`. Each checksum covers the run ID, provider, sandbox ID, removal time and ownership slots. A receipt clears only the created sandboxes in those slots. A provider may reuse an ID for a later launch. If any receipt fails its checksum or lacks `slots`, as older builds wrote them, a reap stops before deleting anything, and the controller keeps the record.
 
 Keep the directory name, journal and `sandboxes.next` intact. A reap can repair an interrupted append from the synced update in `sandboxes.next` only if it can verify the entire reconstructed journal. Use a matching Pumpkin build for recovery. This build reads `pumpkin.record/v2` only.
 

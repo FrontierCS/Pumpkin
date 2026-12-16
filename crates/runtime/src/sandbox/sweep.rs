@@ -26,16 +26,10 @@ pub(crate) struct Step<'a, P> {
     pub(crate) action: &'a Action,
 }
 
-#[derive(Default)]
-struct Assignments {
-    slots: Vec<String>,
-    recheck: bool,
-}
-
 pub(crate) struct Deletions {
     pub(crate) ids: Vec<SandboxId>,
     deleted: Result<(), Undeleted>,
-    assigned: BTreeMap<String, Assignments>,
+    assigned: BTreeMap<String, Vec<String>>,
 }
 
 impl Deletions {
@@ -47,7 +41,7 @@ impl Deletions {
     }
 
     pub(crate) fn slots(&self, id: &SandboxId) -> &[String] {
-        &self.assigned[id.as_str()].slots
+        &self.assigned[id.as_str()]
     }
 }
 
@@ -56,21 +50,20 @@ struct Provider<P> {
     handle: P,
     claims: VecDeque<Ownership>,
     known: Vec<SandboxId>,
-    assigned: BTreeMap<String, Assignments>,
+    assigned: BTreeMap<String, Vec<String>>,
     listing: Result<Vec<SandboxId>, String>,
 }
 
 impl<P> Provider<P> {
     fn assign(&mut self, claim: Claim) {
-        let assigned = self
+        let slots = self
             .assigned
             .entry(claim.id.as_str().to_owned())
             .or_default();
-        assigned.recheck |= claim.recheck();
-        if assigned.slots.is_empty() {
+        if slots.is_empty() {
             self.known.push(claim.id);
         }
-        assigned.slots.push(claim.slot);
+        slots.push(claim.slot);
     }
 }
 
@@ -252,10 +245,11 @@ impl<P: Copy> Release<P> {
                         "sandbox `{key}` listed by provider `{name}` remains unconfirmed: {why}"
                     )),
                     Ok(_) if shared => {}
-                    Ok(slot) => {
-                        let assigned = provider.assigned.entry(key.to_owned()).or_default();
-                        assigned.slots.push(slot);
-                    }
+                    Ok(slot) => provider
+                        .assigned
+                        .entry(key.to_owned())
+                        .or_default()
+                        .push(slot),
                 }
             }
         }
@@ -268,14 +262,7 @@ impl<P: Copy> Release<P> {
                 Ok(listed) => mem::take(listed),
                 Err(_) => Vec::new(),
             };
-            // A legacy removal can refer to an earlier use of the ID. A retry
-            // could erase the only evidence of a launch that is still hidden.
-            let eligible = |id: &SandboxId| {
-                provider
-                    .assigned
-                    .get(id.as_str())
-                    .is_some_and(|a| !self.unresolved || !a.recheck)
-            };
+            let eligible = |id: &SandboxId| provider.assigned.contains_key(id.as_str());
             let mut seen = BTreeSet::new();
             ids.retain(|id| eligible(id) && seen.insert(id.as_str().to_owned()));
             // Delete checks ownership independently, even if the provider could not list.

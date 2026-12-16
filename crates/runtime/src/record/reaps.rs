@@ -1,7 +1,7 @@
 //! A provider can reuse an ID. A deletion covers only the slots that
 //! had a durable assignment when the sweep submitted that ID.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ownership::Deletion;
@@ -23,7 +23,7 @@ enum Receipt {
         provider: Name,
         id: String,
         at_ns: String,
-        slots: Option<Vec<String>>,
+        slots: Vec<String>,
         checksum: Sha256Digest,
     },
 }
@@ -33,13 +33,10 @@ fn digest(
     provider: &Name,
     id: &str,
     at_ns: &str,
-    slots: Option<&[String]>,
+    slots: &[String],
 ) -> Result<Sha256Digest, String> {
-    let bytes = match slots {
-        Some(slots) => serde_json::to_vec(&(run, provider, id, at_ns, slots)),
-        None => serde_json::to_vec(&(run, provider, id, at_ns)),
-    }
-    .context("encoding the sandbox removal")?;
+    let bytes = serde_json::to_vec(&(run, provider, id, at_ns, slots))
+        .context("encoding the sandbox removal")?;
     Ok(Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes))))
 }
 
@@ -62,8 +59,8 @@ pub(crate) fn append(
             provider: provider.clone(),
             id: id.as_str().to_owned(),
             at_ns: at_ns.clone(),
-            slots: Some(slots.to_vec()),
-            checksum: digest(run, provider, id.as_str(), &at_ns, Some(slots))?,
+            slots: slots.to_vec(),
+            checksum: digest(run, provider, id.as_str(), &at_ns, slots)?,
         };
         serde_json::to_writer(&mut bytes, &line).context("encoding the sandbox removal")?;
         bytes.push(b'\n');
@@ -79,8 +76,7 @@ pub(super) fn apply(
     run: &str,
     claims: &mut BTreeMap<String, ownership::Receipt>,
     bytes: &[u8],
-) -> Result<BTreeMap<Name, BTreeSet<String>>, String> {
-    let mut legacy = BTreeMap::<Name, BTreeSet<String>>::new();
+) -> Result<(), String> {
     let receipts = bytes
         .split_inclusive(|byte| *byte == b'\n')
         .map(|line| read(run, line))
@@ -93,11 +89,6 @@ pub(super) fn apply(
         ..
     } in receipts
     {
-        // Older receipts prove a deletion but cannot identify its allocation.
-        let Some(slots) = slots else {
-            legacy.entry(provider).or_default().insert(id);
-            continue;
-        };
         for slot in slots {
             if let Some(ownership::Receipt::Created {
                 provider: on,
@@ -111,7 +102,7 @@ pub(super) fn apply(
             }
         }
     }
-    Ok(legacy)
+    Ok(())
 }
 
 fn read(run: &str, line: &[u8]) -> Result<Receipt, String> {
@@ -126,7 +117,7 @@ fn read(run: &str, line: &[u8]) -> Result<Receipt, String> {
         slots,
         checksum,
     } = &receipt;
-    if *checksum != digest(run, provider, id, at_ns, slots.as_deref())? {
+    if *checksum != digest(run, provider, id, at_ns, slots)? {
         return Err("invalid removal receipt checksum".into());
     }
     Ok(receipt)

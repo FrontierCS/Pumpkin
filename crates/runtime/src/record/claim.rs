@@ -26,7 +26,6 @@ pub(crate) struct Claim {
 #[derive(Clone)]
 enum Evidence {
     Known,
-    Recheck,
     Pending(Value),
     Allocated,
 }
@@ -68,7 +67,7 @@ impl Ownership {
         mut snapshot: Snapshot,
         reaped: &[u8],
     ) -> Result<Vec<Self>, String> {
-        let legacy = reaps::apply(run, &mut snapshot.slots, reaped)?;
+        reaps::apply(run, &mut snapshot.slots, reaped)?;
         let mut claims = Vec::new();
         for (slot, record) in snapshot.slots {
             let (provider, id, evidence) = match record {
@@ -89,14 +88,7 @@ impl Ownership {
                     delete: Some(Deletion::Deleted),
                     ..
                 } => continue,
-                Receipt::Created { provider, id, .. } => {
-                    let evidence = if legacy.get(&provider).is_some_and(|ids| ids.contains(&id)) {
-                        Evidence::Recheck
-                    } else {
-                        Evidence::Known
-                    };
-                    (provider, id, evidence)
-                }
+                Receipt::Created { provider, id, .. } => (provider, id, Evidence::Known),
             };
             claims.push(Self::Assigned(Claim {
                 provider,
@@ -159,17 +151,13 @@ impl Claim {
 
     pub(crate) fn operation(&self) -> Option<&Value> {
         match &self.evidence {
-            Evidence::Known | Evidence::Recheck | Evidence::Allocated => None,
+            Evidence::Known | Evidence::Allocated => None,
             Evidence::Pending(operation) => Some(operation),
         }
     }
 
     pub(crate) fn known(&self) -> bool {
-        matches!(self.evidence, Evidence::Known | Evidence::Recheck)
-    }
-
-    pub(crate) fn recheck(&self) -> bool {
-        matches!(self.evidence, Evidence::Recheck)
+        matches!(self.evidence, Evidence::Known)
     }
 }
 
