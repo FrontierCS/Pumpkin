@@ -5,7 +5,14 @@ use stdx::process::{self, Bound, Echo, Environment, Run};
 
 fn replay(seed: u64, count: u64) -> Value {
     let mut command = process::command(env!("CARGO_BIN_EXE_simulator"), Environment::Inherited);
-    command.args(["--seed", &seed.to_string(), "--count", &count.to_string()]);
+    command.args([
+        "--only",
+        "language",
+        "--seed",
+        &seed.to_string(),
+        "--count",
+        &count.to_string(),
+    ]);
     let output = process::run(
         &mut command,
         Run::new(Bound::Within(Duration::from_secs(4)), Echo::Silent),

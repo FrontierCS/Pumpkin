@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use containerd::simulation::Daemon;
 use containerd_provider::Simulated;
 use decision::{Action, Event, Failure, JobId};
 use lang::{Args, Bounds};
-use runtime::{OutputCall, Schedule, Simulation, SimulationScript, task};
+use runtime::{Schedule, Simulation, SimulationCall, SimulationScript, task};
 use schema::ir::{Name, OutputMode};
 use schema::sandbox::op::{
     CallReply, FailureCode, Grant, JobReply, JobState, OpReply, OpsReply, OutputReply, Receipt,
@@ -128,13 +129,23 @@ def judge({handle}, outputs, *, role: str):
                 fault: None,
                 reap: None,
             },
-            vec![vec![OutputCall::submit(
+            vec![vec![SimulationCall::submit(
                 Name::from_static("answer"),
                 text.as_bytes().to_vec(),
                 true,
             )]],
-            SimulationScript::Jobs {
-                grants: vec![Name::from_static("sample")],
+            SimulationScript::Work {
+                agents: BTreeMap::from([(
+                    Name::try_from(example.agent.clone()).unwrap(),
+                    runtime::AgentWork {
+                        jobs: vec![SimulationCall {
+                            grant: Name::from_static("sample"),
+                            arguments: BTreeMap::new(),
+                            payload: text.as_bytes().to_vec(),
+                        }],
+                        session: None,
+                    },
+                )]),
                 wait: Duration::from_secs(60),
             },
         )

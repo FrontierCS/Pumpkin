@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use route::Cut;
-use runtime::{ModelOperation, Observation, OutputCall, Simulation, SimulationFault as Fault};
+use runtime::{ModelOperation, Observation, Simulation, SimulationCall, SimulationFault as Fault};
 use schema::frame;
 use schema::ir::{Name, Sha256Digest};
 use serde_json::{Value, json};
@@ -46,8 +46,8 @@ fn exercise(
 ) -> Simulation {
     let provider = provider();
     let mut outputs = vec![vec![
-        OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),
-        OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), true),
+        SimulationCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),
+        SimulationCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), true),
     ]];
     if let Some(other) = other {
         outputs.push(super::submit("answer1", other));

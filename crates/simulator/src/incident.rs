@@ -80,7 +80,7 @@ impl Script {
         bodies: &runtime::task::Bodies<'_>,
         providers: &provider::simulation::Providers<'_>,
         schedule: Schedule,
-        calls: Vec<Vec<runtime::OutputCall>>,
+        calls: Vec<Vec<runtime::SimulationCall>>,
     ) -> Simulation {
         let Self {
             method,

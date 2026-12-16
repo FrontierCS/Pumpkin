@@ -14,7 +14,7 @@ use schema::sandbox::{ExitStatus, Hello, HelloReply, Launch, PROTOCOL_VERSION, R
 use stdx::reactor::Interest;
 
 use super::files::Files;
-use super::{Memory, Model, Observation, OutputCall, Plan, Script, SimulationFault, Which};
+use super::{Memory, Model, Observation, Plan, Script, SimulationCall, SimulationFault, Which};
 
 mod caller;
 mod model;
@@ -101,7 +101,11 @@ impl super::World<'_> {
             unreachable!("the choice is bounded by the number of runnable sandboxes")
         };
         self.storage.observe(Observation::SandboxTurn(id));
-        peer.step(self.scripts.get_mut(&id), &mut self.replies, self.schedule)?;
+        let script = match peer.guest.which {
+            Which::Agent(agent) => self.scripts.get_mut(&agent),
+            _ => None,
+        };
+        peer.step(script, &mut self.replies, self.schedule)?;
         *timeout = Duration::ZERO;
         Ok(())
     }

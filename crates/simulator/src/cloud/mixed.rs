@@ -10,7 +10,8 @@ use Case::{
 use lang::Args;
 use provider::{RunTag, Simulated};
 use runtime::{
-    Observation, OutputCall, Schedule, Simulation, SimulationFault, SimulationRun, SimulationScript,
+    Observation, Schedule, Simulation, SimulationCall, SimulationFault, SimulationRun,
+    SimulationScript,
 };
 use schema::ir::Name;
 use serde_json::json;
@@ -327,12 +328,12 @@ fn services(case: Case) -> [Cloud; 2] {
     [west, other]
 }
 
-pub(super) fn outputs() -> Vec<Vec<OutputCall>> {
+pub(super) fn outputs() -> Vec<Vec<SimulationCall>> {
     ["1010\n", "1000\n"]
         .map(|answer| {
             vec![
-                OutputCall::submit(Name::from_static("final"), b"draft".to_vec(), false),
-                OutputCall::submit(Name::from_static("final"), answer.into(), true),
+                SimulationCall::submit(Name::from_static("final"), b"draft".to_vec(), false),
+                SimulationCall::submit(Name::from_static("final"), answer.into(), true),
             ]
         })
         .into()

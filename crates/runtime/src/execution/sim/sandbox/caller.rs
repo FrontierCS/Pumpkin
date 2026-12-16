@@ -1,7 +1,6 @@
 //! Scripted callers send bytes to the same listeners as sandboxctl and
 //! model clients.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
@@ -9,10 +8,13 @@ use sandboxd::control::wait::{Failure, Wait};
 use sandboxd::control::{self, Control};
 use sandboxd::driver::Endpoint;
 use schema::frame;
-use schema::sandbox::op::{CallReply, OpCall, OpReply, Receipt};
+use schema::sandbox::op::{
+    CallReply, CommandEnd, Last, LeaseState, OpCall, OpReply, Receipt, SessionOp,
+};
 use schema::sandbox::{ExitStatus, FromSandbox};
 
-use super::{Guest, Observation, OutputCall, Plan, Script, SimulationFault, Socket, model};
+use super::super::SessionCommand;
+use super::{Guest, Observation, Plan, Script, SimulationCall, SimulationFault, Socket, model};
 
 pub(super) enum Caller {
     Control(Kind, Vec<u8>),
@@ -22,6 +24,7 @@ pub(super) enum Caller {
 
 pub(super) enum Kind {
     Job(Job),
+    Session,
     Output(usize),
     Inspector,
 }
@@ -72,13 +75,14 @@ pub(super) struct Agent {
 
 enum Phase {
     Jobs { remaining: usize },
+    Session(SessionCommand),
     Output,
     Racing,
     Asking,
     Concurrent { remaining: u8 },
 }
 
-pub(super) fn output(call: &OutputCall) -> OpCall {
+pub(super) fn output(call: &SimulationCall) -> OpCall {
     OpCall::Call {
         grant: call.grant.clone(),
         arguments: call.arguments.clone(),
@@ -235,20 +239,19 @@ impl Guest {
         let graceful = matches!(event, Local::Finished(_));
         match event {
             Local::Begin(pid) => {
-                self.payload = std::mem::take(&mut script.outputs[0].payload).into();
-                if let Plan::Jobs { grants, .. } = &script.plan
-                    && !grants.is_empty()
+                if let Plan::Work { requests, .. } = &script.plan
+                    && !requests.jobs.is_empty()
                 {
                     // A second caller asks for grants alongside each job.
                     self.agent = Some(Agent {
                         pid,
                         phase: Phase::Jobs {
-                            remaining: grants.len() * 2,
+                            remaining: requests.jobs.len() * 2,
                         },
                     });
                     self.start_job(script, 0)
                 } else {
-                    self.outputs(pid, script)
+                    self.session(pid, script)
                 }
             }
             Local::Closed(Caller::Control(kind, wire)) => {
@@ -272,6 +275,7 @@ impl Guest {
                     }
                     Kind::Output(index) => self.output_reply(index, &reply, script)?,
                     Kind::Job(job) => self.job_reply(job, &reply, script)?,
+                    Kind::Session => self.session_reply(&reply, script)?,
                 }
                 replies.push(reply);
                 Ok(())
@@ -302,7 +306,7 @@ impl Guest {
             Phase::Jobs { remaining } => {
                 *remaining -= 1;
                 if *remaining == 0 {
-                    self.outputs(pid, script)?;
+                    self.session(pid, script)?;
                 }
                 Ok(())
             }
@@ -388,8 +392,89 @@ impl Guest {
         self.control_after(&Control::Op(output(call)), Kind::Output(index), delay)
     }
 
+    fn session(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
+        let Plan::Work { requests, .. } = &mut script.plan else {
+            return self.outputs(pid, script);
+        };
+        let Some(command) = requests.session.take() else {
+            return self.outputs(pid, script);
+        };
+        let grant = command.grant.clone();
+        self.agent = Some(Agent {
+            pid,
+            phase: Phase::Session(command),
+        });
+        let op = SessionOp::Open {
+            instance_seconds: None,
+        };
+        self.control(&Control::Op(OpCall::Session { grant, op }), Kind::Session)
+    }
+
+    fn session_reply(&mut self, reply: &OpReply, script: &mut Script) -> io::Result<()> {
+        let Some(Agent {
+            pid,
+            phase: Phase::Session(command),
+        }) = &self.agent
+        else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let op = match reply {
+            OpReply::Lease(accepted) => Some(SessionOp::Status {
+                lease: accepted.lease,
+            }),
+            OpReply::LeaseStatus(status) => {
+                let lease = status.lease;
+                match status.state {
+                    LeaseState::Starting | LeaseState::Running | LeaseState::Closing => {
+                        Some(SessionOp::Status { lease })
+                    }
+                    LeaseState::Closed => return self.outputs(*pid, script),
+                    LeaseState::Ready => match &status.last {
+                        None => Some(SessionOp::Run {
+                            lease,
+                            container: command.container.clone(),
+                            argv: command.argv.clone(),
+                            timeout_seconds: None,
+                        }),
+                        Some(Last::Command(result))
+                            if result.end == Some(CommandEnd::Exited(ExitStatus::Code(0))) =>
+                        {
+                            Some(SessionOp::Close { lease })
+                        }
+                        _ => None,
+                    },
+                    LeaseState::Expired | LeaseState::Failed => None,
+                }
+            }
+            OpReply::Refused { .. } => None,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        };
+        let Some(op) = op else {
+            self.exit(*pid, ExitStatus::Code(1));
+            return Ok(());
+        };
+        let delay = if matches!(op, SessionOp::Status { .. }) {
+            Duration::from_millis(10)
+        } else {
+            Duration::ZERO
+        };
+        self.control_after(
+            &Control::Op(OpCall::Session {
+                grant: command.grant.clone(),
+                op,
+            }),
+            Kind::Session,
+            delay,
+        )
+    }
+
     fn outputs(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
-        self.control(&Control::Op(output(&script.outputs[0])), Kind::Output(0))?;
+        let Some(first) = script.outputs.first_mut() else {
+            self.exit(pid, ExitStatus::Code(0));
+            return Ok(());
+        };
+        self.payload = std::mem::take(&mut first.payload).into();
+        self.control(&Control::Op(output(first)), Kind::Output(0))?;
         if matches!(script.plan, Plan::Race) {
             return self.advance(pid, script, 1, 0);
         }
@@ -439,13 +524,14 @@ impl Guest {
         Ok(())
     }
 
-    fn start_job(&mut self, script: &Script, index: usize) -> io::Result<()> {
-        let Plan::Jobs { grants, wait } = &script.plan else {
+    fn start_job(&mut self, script: &mut Script, index: usize) -> io::Result<()> {
+        let Plan::Work { requests, wait } = &mut script.plan else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        if index == grants.len() {
+        let Some(call) = requests.jobs.get_mut(index) else {
             return Ok(());
-        }
+        };
+        self.payload = std::mem::take(&mut call.payload).into();
         let by = self.memory.clock.now().saturating_add(*wait);
         let lag = match self.memory.fault.get() {
             Some(fault @ SimulationFault::PauseJobReply(delay)) if self.memory.inject(fault) => {
@@ -454,7 +540,7 @@ impl Guest {
             _ => Duration::ZERO,
         };
         self.job_request(
-            grants,
+            call,
             Job {
                 index,
                 wait: Wait::Call,
@@ -464,12 +550,9 @@ impl Guest {
         )
     }
 
-    fn job_request(&mut self, grants: &[schema::ir::Name], job: Job) -> io::Result<()> {
+    fn job_request(&mut self, call: &SimulationCall, job: Job) -> io::Result<()> {
         let request = match job.wait {
-            Wait::Call | Wait::Retry(_) => Control::Op(OpCall::Call {
-                grant: grants[job.index].clone(),
-                arguments: BTreeMap::new(),
-            }),
+            Wait::Call | Wait::Retry(_) => Control::Op(output(call)),
             Wait::Job(job) => Control::Wait { job },
         };
         self.control(&request, Kind::Job(job))
@@ -477,12 +560,12 @@ impl Guest {
 
     fn job_reply(&mut self, mut job: Job, reply: &OpReply, script: &mut Script) -> io::Result<()> {
         if let Some(next) = job.wait.advance(reply).map_err(io::Error::other)? {
-            let Plan::Jobs { grants, .. } = &script.plan else {
+            let Plan::Work { requests, .. } = &script.plan else {
                 return Err(io::ErrorKind::InvalidData.into());
             };
             let index = job.index;
             job.wait = next;
-            self.job_request(grants, job)?;
+            self.job_request(&requests.jobs[index], job)?;
             if let Wait::Job(job) = next {
                 self.memory.observe(Observation::JobRead(job));
                 self.start_job(script, index + 1)?;

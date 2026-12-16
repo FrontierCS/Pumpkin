@@ -12,8 +12,8 @@ use schema::sandbox::{FromSandbox, ToSandbox};
 use stdx::reactor::Interest;
 
 use super::{
-    Guest, Memory, Observation, OutputCall, SimulationFault, WINDOW, available, caller, final_ack,
-    model,
+    Guest, Memory, Observation, SimulationCall, SimulationFault, WINDOW, available, caller,
+    final_ack, model,
 };
 
 pub(super) struct Gateway {
@@ -44,7 +44,7 @@ enum Start {
 }
 
 impl Gateway {
-    pub(super) fn new(calls: &[OutputCall]) -> Self {
+    pub(super) fn new(calls: &[SimulationCall]) -> Self {
         // Cut the last call, even when the same grant saved an earlier draft.
         let cut = calls.split_last().map(|(last, earlier)| {
             let skip = earlier.iter().filter(|c| c.grant == last.grant).count();
@@ -67,7 +67,7 @@ impl Gateway {
 }
 
 // Send deliberately out of protocol, before sandboxd accepts local clients.
-pub(super) fn early(output: &mut VecDeque<u8>, call: &OutputCall) -> io::Result<()> {
+pub(super) fn early(output: &mut VecDeque<u8>, call: &SimulationCall) -> io::Result<()> {
     let opening = FromSandbox::Op {
         op: 0,
         call: caller::output(call),

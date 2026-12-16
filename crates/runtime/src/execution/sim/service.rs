@@ -433,10 +433,13 @@ impl<'p> World<'p> {
                 }
                 self.storage.observe(Observation::Accept(id));
                 let which = self.live[&id].which;
+                let script = match which {
+                    Which::Agent(agent) => self.scripts.get(&agent),
+                    _ => None,
+                };
                 for member in which.members(id, self.placed.workflow()) {
-                    let peer =
-                        Sandbox::new(member, which, self.scripts.get(&member), &self.storage)
-                            .map_err(|why| why.to_string())?;
+                    let peer = Sandbox::new(member, which, script, &self.storage)
+                        .map_err(|why| why.to_string())?;
                     if self.peers.insert(member, peer).is_some()
                         || self.snapshots.contains_key(&member)
                     {

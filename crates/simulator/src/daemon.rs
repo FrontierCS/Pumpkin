@@ -648,20 +648,20 @@ pub(super) fn overlap(
     batch.overlapping_pairs += 1;
 }
 
-fn submissions(output: &[u8], seed: u64, building: bool) -> Vec<runtime::OutputCall> {
+fn submissions(output: &[u8], seed: u64, building: bool) -> Vec<runtime::SimulationCall> {
     let mut outputs = Vec::new();
     if building {
         // At least 13 ms between the first and last draft, spanning a
         // 7 ms build interrupted halfway and restarted from scratch.
         for draft in 0..14 + seed % 5 {
-            outputs.push(runtime::OutputCall::submit(
+            outputs.push(runtime::SimulationCall::submit(
                 Name::from_static("final"),
                 format!("{draft:04}").into_bytes(),
                 false,
             ));
         }
     }
-    outputs.push(runtime::OutputCall::submit(
+    outputs.push(runtime::SimulationCall::submit(
         Name::from_static("final"),
         output.to_vec(),
         true,

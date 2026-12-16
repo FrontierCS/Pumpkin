@@ -11,7 +11,7 @@ use lang::{Args, Label, Loader};
 use placement::{Offer, Placed};
 use provider::{RunTag, Sweep};
 use runtime::SimulationScript::Direct;
-use runtime::{Observation, OutputCall, Simulation, Stopped, simulate, task as bodies};
+use runtime::{Observation, Simulation, SimulationCall, Stopped, simulate, task as bodies};
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
 use schema::workflow::{Class, Offers, Workflow};
@@ -53,6 +53,12 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
         let image = &one.placed.workflow().ir().roles[0].image;
         one.store.verify(image, None).unwrap();
         if seed == 0 {
+            let entry = Label::parse("//task.star").unwrap();
+            let plan = || {
+                lang::evaluate(&entry, &mut &one.sources, &args, lang::Bounds::WORKFLOW).unwrap()
+            };
+            let isolated = builder::graph(one.placed.clone(), plan(), plan(), NonZeroUsize::MIN, 3);
+            assert_eq!(one.placed, isolated.placed);
             for fault in [Config, Manifest, Missing] {
                 let error = one.store.verify(image, Some(fault)).unwrap_err();
                 assert!(error.contains(fault.expected()), "{error}");
@@ -212,23 +218,43 @@ fn schedule(seed: u64, fault: Option<runtime::SimulationFault>) -> runtime::Sche
     }
 }
 
-fn submit(grant: &'static str, payload: impl Into<Vec<u8>>) -> Vec<OutputCall> {
-    vec![OutputCall::submit(
+fn submit(grant: &'static str, payload: impl Into<Vec<u8>>) -> Vec<SimulationCall> {
+    vec![SimulationCall::submit(
         Name::from_static(grant),
         payload.into(),
         true,
     )]
 }
 
-fn agent_calls() -> Vec<Vec<OutputCall>> {
+fn agent_calls() -> Vec<Vec<SimulationCall>> {
     vec![submit("submit", AGENT_OUTPUT)]
+}
+
+fn job_script(
+    role: &'static str,
+    grant: &'static str,
+    payload: impl Into<Vec<u8>>,
+    wait: Duration,
+) -> runtime::SimulationScript<'static> {
+    let work = runtime::AgentWork {
+        jobs: vec![SimulationCall {
+            grant: Name::from_static(grant),
+            arguments: BTreeMap::new(),
+            payload: payload.into(),
+        }],
+        session: None,
+    };
+    runtime::SimulationScript::Work {
+        agents: BTreeMap::from([(Name::from_static(role), work)]),
+        wait,
+    }
 }
 
 fn drive(
     seed: u64,
     setup: Setup,
     model: &Simulated,
-    calls: Vec<Vec<OutputCall>>,
+    calls: Vec<Vec<SimulationCall>>,
 ) -> Result<Simulation, Stopped> {
     fixture(setup, calls.len(), |placed, bodies| {
         simulate(
@@ -332,7 +358,7 @@ fn submitting_agent_and_judge_replay_across_short_io() {
 
 #[test]
 fn save_only_output_reaches_the_judge_without_finalizing() {
-    let save = OutputCall {
+    let save = SimulationCall {
         grant: Name::from_static("draft"),
         arguments: BTreeMap::new(),
         payload: AGENT_OUTPUT.into(),
@@ -535,10 +561,7 @@ fn a_signal_during_readback_still_collects_the_shared_targets_output() {
                 &task::single(&model),
                 schedule(7, fault),
                 agent_calls(),
-                runtime::SimulationScript::Jobs {
-                    grants: vec![Name::from_static("train")],
-                    wait: Duration::from_mins(1),
-                },
+                job_script("agent", "train", AGENT_OUTPUT, Duration::from_mins(1)),
             )
             .unwrap();
             assert_clean(&model.daemon.inventory());
@@ -574,10 +597,7 @@ fn interrupted_collection_does_not_delay_another_driver() {
                 first.schedule.fault = Some(runtime::SimulationFault::InterruptStalled(
                     Duration::from_millis(5),
                 ));
-                first.script = runtime::SimulationScript::Jobs {
-                    grants: vec![Name::from_static("train")],
-                    wait: Duration::from_mins(1),
-                };
+                first.script = job_script("agent", "train", "first", Duration::from_mins(1));
                 let second = request(other, scripts, "second", Duration::from_micros(start));
                 let reports =
                     runtime::simulate_runs(&task::single(&model), vec![first, second]).unwrap();
@@ -976,6 +996,50 @@ fn a_service_outlives_the_driver_but_cannot_extend_the_observation_window() {
             assert_eq!(alarm.next.get(), 251 * day);
         }
     }
+}
+
+#[test]
+fn five_callers_can_share_a_work_target_and_revisit_its_files() {
+    let graph = &replay("171")["topology"];
+    assert_eq!(graph["platforms"], json!({"containerd":1}));
+    assert_eq!(graph["callers"], json!({"1":1,"5":1}));
+    assert_eq!(graph["shared"], 8);
+    assert_eq!(graph["revisited"], 2);
+    assert!(graph["busy"].as_u64().unwrap() > 0);
+    assert_eq!(graph["body_leases"], 7);
+    assert_eq!(graph["agent_leases"], 3);
+    assert_eq!(graph["copies"], 14);
+    assert_eq!(graph["merges"], 1);
+    assert_eq!(graph["parallel_builds"], 1);
+    assert_eq!(
+        graph["outputs"],
+        json!({"absent":2,"empty":1,"save":1,"submit":1})
+    );
+}
+
+#[test]
+fn agents_and_targets_select_runner_members_on_two_providers() {
+    let graph = &replay("315")["topology"];
+    assert_eq!(graph["platforms"], json!({"mixed":1}));
+    assert_eq!(graph["agents"], json!({"5":1}));
+    assert_eq!(graph["companions"], 11);
+    assert_eq!(graph["agent_leases"], 2);
+    assert_eq!(graph["body_leases"], 5);
+    assert_eq!(graph["per_call"], 5);
+    assert_eq!(graph["shared"], 3);
+    assert_eq!(
+        graph["outputs"],
+        json!({"empty":2,"finish":1,"save_finish":1,"submit":1})
+    );
+}
+
+#[test]
+fn a_single_agent_can_use_a_runner_without_a_job_target() {
+    let graph = &replay("43")["topology"];
+    assert_eq!(graph["platforms"], json!({"modal":1}));
+    assert_eq!(graph["targets"], json!({"0":1}));
+    assert_eq!(graph["agent_leases"], 1);
+    assert_eq!(graph["outputs"], json!({"save":1}));
 }
 
 #[test]

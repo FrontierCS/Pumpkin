@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use decision::WorkEnd;
-use runtime::{Observation, OutputCall, Simulation};
+use runtime::{Observation, Simulation, SimulationCall};
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
@@ -50,23 +50,23 @@ impl Call {
         digest
     }
 
-    pub(super) fn request(self) -> OutputCall {
+    pub(super) fn request(self) -> SimulationCall {
         let grant = Name::from_static;
         match self {
             Self::Submit(a) | Self::Draft(a) => {
-                OutputCall::submit(grant("final"), a.bytes(), matches!(self, Self::Submit(_)))
+                SimulationCall::submit(grant("final"), a.bytes(), matches!(self, Self::Submit(_)))
             }
-            Self::Invalid(a) => OutputCall {
+            Self::Invalid(a) => SimulationCall {
                 grant: grant("final"),
                 arguments: BTreeMap::from([(grant("finalize"), "yes".into())]),
                 payload: a.bytes(),
             },
-            Self::Save(a) => OutputCall {
+            Self::Save(a) => SimulationCall {
                 grant: grant("save"),
                 arguments: BTreeMap::new(),
                 payload: a.bytes(),
             },
-            Self::Finish => OutputCall {
+            Self::Finish => SimulationCall {
                 grant: grant("finish"),
                 arguments: BTreeMap::new(),
                 payload: Vec::new(),

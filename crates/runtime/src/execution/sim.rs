@@ -15,6 +15,7 @@ use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
 use schema::ir::{Name, Sha256Digest};
 use schema::sandbox::op::{OpReply, Receipt};
+use schema::workflow::AgentId;
 use stdx::reactor::Interest;
 
 use super::provision::{Live, Provision};
@@ -39,8 +40,8 @@ mod upstream;
 use requests::Pending;
 pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
 pub use schedule::{
-    ModelOperation, OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript,
-    TreeOperation,
+    AgentWork, ModelOperation, ReapCrash, Schedule, SessionCommand, SimulationCall,
+    SimulationFault, SimulationScript, TreeOperation,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,14 +168,14 @@ pub enum Observation {
 }
 
 struct Script {
-    outputs: Vec<OutputCall>,
+    outputs: Vec<SimulationCall>,
     plan: Plan,
 }
 
 enum Plan {
     Direct(Duration),
     Race,
-    Jobs { grants: Vec<Name>, wait: Duration },
+    Work { requests: AgentWork, wait: Duration },
     Model(Model),
 }
 
@@ -207,7 +208,7 @@ struct World<'w> {
     schedule: u64,
     disk: disk::Disk,
     storage: Rc<Memory>,
-    scripts: BTreeMap<u64, Script>,
+    scripts: BTreeMap<AgentId, Script>,
     models: crate::model::Service<capture::Memory>,
     capture: Option<capture::Pending>,
     responses: VecDeque<Vec<(Duration, Vec<u8>)>>,
@@ -230,7 +231,7 @@ impl<'w> World<'w> {
     fn new(
         schedule: Schedule,
         origin: Duration,
-        outputs: Vec<Vec<OutputCall>>,
+        outputs: Vec<Vec<SimulationCall>>,
         placed: &'w Placed,
         installation: &'w runs::Installation<'w>,
         run: RunTag,
@@ -253,14 +254,10 @@ impl<'w> World<'w> {
             durable: Cell::default(),
             payloads: RefCell::default(),
         });
-        // StartAgents issues all the agent creates in declaration order before any jobs.
         let mut scripts = BTreeMap::new();
-        for (index, outputs) in outputs.into_iter().enumerate() {
-            if outputs.is_empty() {
-                return Err("each agent needs at least one output call".into());
-            }
+        for (agent, outputs) in workflow.agents().zip(outputs) {
             scripts.insert(
-                index as u64,
+                agent.id,
                 Script {
                     outputs,
                     plan: Plan::Direct(Duration::ZERO),
@@ -314,12 +311,23 @@ impl<'w> World<'w> {
     ) -> Result<Option<crate::ModelRoutes<'a>>, String> {
         let agent = self
             .scripts
-            .get_mut(&0)
+            .values_mut()
+            .next()
             .ok_or("a simulation needs an agent")?;
         match script {
             SimulationScript::Direct => {}
             SimulationScript::Paced(delay) => agent.plan = Plan::Direct(delay),
-            SimulationScript::Jobs { grants, wait } => agent.plan = Plan::Jobs { grants, wait },
+            SimulationScript::Work { mut agents, wait } => {
+                let workflow = self.placed.workflow();
+                for (id, script) in &mut self.scripts {
+                    if let Some(requests) = agents.remove(&workflow.sandbox(id.role()).name) {
+                        script.plan = Plan::Work { requests, wait };
+                    }
+                }
+                if let Some(name) = agents.keys().next() {
+                    return Err(format!("no agent named `{name}`"));
+                }
+            }
             SimulationScript::Race => {
                 if agent.outputs.len() != 2 {
                     return Err("a race needs two output calls".into());
@@ -652,7 +660,8 @@ impl Io for World<'_> {
     fn upstream_write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize> {
         let now = self.now();
         let count = self.fragment(bytes.len());
-        let Some(Plan::Model(model)) = self.scripts.get(&0).map(|script| &script.plan) else {
+        let Some(Plan::Model(model)) = self.scripts.values().next().map(|script| &script.plan)
+        else {
             return Err(io::ErrorKind::InvalidData.into());
         };
         self.upstreams

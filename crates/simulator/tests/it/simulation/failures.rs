@@ -1346,10 +1346,7 @@ fn paused_starts(
 
 #[test]
 fn a_shared_command_cannot_start_after_its_job_times_out() {
-    let post = || SimulationScript::Jobs {
-        grants: vec![Name::from_static("post")],
-        wait: Duration::from_secs(60),
-    };
+    let post = || super::job_script("solver", "post", AGENT_OUTPUT, Duration::from_secs(60));
     for report in paused_starts(1, 11, 300, &["shared=true"], post) {
         assert!(report.outcome.unwrap().result.is_ok());
         assert!(report.events.iter().any(|(_, event, _)| matches!(
@@ -1392,11 +1389,8 @@ fn job(seed: u64, payload: Vec<u8>, fault: Option<Fault>, wait: Duration) -> Sim
             bodies,
             &super::task::single(&provider),
             super::schedule(seed, fault),
-            vec![super::submit("submit", payload)],
-            SimulationScript::Jobs {
-                grants: vec![Name::from_static("train")],
-                wait,
-            },
+            vec![super::submit("submit", payload.clone())],
+            super::job_script("agent", "train", payload, wait),
         )
         .unwrap();
         assert_clean(&provider.daemon.inventory());

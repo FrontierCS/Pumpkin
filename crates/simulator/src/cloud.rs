@@ -73,6 +73,28 @@ struct Effect<E = Change> {
     change: E,
 }
 
+pub(super) const MODAL: Cloud = Cloud {
+    service: Service::Modal,
+    fault: Fault::Clean,
+    visibility: Visibility::Immediate,
+};
+
+pub(super) fn on_modal(
+    task: &task::Task,
+    clock: stdx::time::Virtual,
+    batch: &mut Batch,
+    run: impl FnOnce(&dyn provider::Simulated) -> runtime::Simulation,
+) -> runtime::Simulation {
+    let peer = modal::Modal::new(MODAL, task, clock);
+    let report = run(&peer);
+    let stats = peer.check(None, &report);
+    assert_eq!(stats.live, 0);
+    assert!(!stats.launches.is_empty());
+    assert_eq!(stats.deleted, stats.launches.len() as u64);
+    batch.record("topology-modal", stats);
+    report
+}
+
 fn role<'w>(workflow: &'w Workflow, name: &str) -> &'w Role {
     workflow
         .ir()

@@ -2,16 +2,16 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gateway::ModelRequest;
-use schema::ir::Name;
+use schema::ir::{Argv, Container, Name};
 
 #[derive(Clone, Debug)]
-pub struct OutputCall {
+pub struct SimulationCall {
     pub grant: Name,
     pub arguments: BTreeMap<Name, String>,
     pub payload: Vec<u8>,
 }
 
-impl OutputCall {
+impl SimulationCall {
     pub fn submit(grant: Name, payload: Vec<u8>, finalize: bool) -> Self {
         Self {
             grant,
@@ -21,16 +21,29 @@ impl OutputCall {
     }
 }
 
-/// What the first agent does in addition to its output calls.
+#[derive(Default)]
+pub struct AgentWork {
+    pub jobs: Vec<SimulationCall>,
+    pub session: Option<SessionCommand>,
+}
+
+/// Open a fresh lease, wait until ready, run one command and close it.
+pub struct SessionCommand {
+    pub grant: Name,
+    pub container: Container,
+    pub argv: Argv,
+}
+
+/// How to drive the first agent, or a set of named agents with `Work`.
 pub enum SimulationScript<'a> {
     Direct,
     /// Wait this long after reading an output reply before sending the next call.
     Paced(Duration),
     /// Start two output calls together and wait for both replies.
     Race,
-    /// Start each job after the previous admission. Wait for all results before the outputs.
-    Jobs {
-        grants: Vec<Name>,
+    /// Start each job after the previous admission. Join before the leases and outputs.
+    Work {
+        agents: BTreeMap<Name, AgentWork>,
         wait: Duration,
     },
     /// After the first save, request a model response and continue on success.

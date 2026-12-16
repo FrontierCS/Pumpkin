@@ -15,9 +15,9 @@ use schema::sandbox::{ExitStatus, Launch, RelativePath, Root};
 use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
-    ModelOperation, Observation, OutputCall, ReapCrash, Report as Simulation, Schedule,
-    SimulationFault, SimulationRun, SimulationScript, TreeOperation, simulate, simulate_runs,
-    simulate_schedule,
+    AgentWork, ModelOperation, Observation, ReapCrash, Report as Simulation, Schedule,
+    SessionCommand, SimulationCall, SimulationFault, SimulationRun, SimulationScript,
+    TreeOperation, simulate, simulate_runs, simulate_schedule,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;

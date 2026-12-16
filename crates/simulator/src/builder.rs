@@ -322,9 +322,13 @@ impl<'w> Service for Client<'w> {
 
 fn dockerfile(recipe: &lang::Recipe) -> &'static [u8] {
     match recipe.recipe.as_str() {
+        "root/Dockerfile" => b"FROM scratch\nWORKDIR /input\n",
         "base/Dockerfile" => b"FROM scratch\n",
         "solver/Dockerfile" => b"FROM base\nARG VARIANT\nENV VARIANT=$VARIANT\n",
         "judge/Dockerfile" => b"FROM scratch\nWORKDIR /workspace\n",
+        "merge/Dockerfile" => {
+            b"FROM left\nCOPY --from=right /input /output\nARG VARIANT\nENV VARIANT=$VARIANT\n"
+        }
         file => unreachable!("no such recipe {file}"),
     }
 }
@@ -354,6 +358,43 @@ pub(super) struct BuiltTask {
     pub(super) store: super::registry::Store,
     pub(super) placed: Placed,
     pub(super) trace: Vec<Observation>,
+}
+
+pub(super) fn graph(
+    placed: Placed,
+    plan: Plan,
+    repeat: Plan,
+    width: NonZeroUsize,
+    nodes: usize,
+) -> BuiltTask {
+    let builder = Builder::new(width, Duration::from_millis(3));
+    let mut driver = builder.submit(0, placed, plan, width).unwrap();
+    let mut turns = 0;
+    let placed = loop {
+        if let Some(result) = driver.step().unwrap() {
+            break result.unwrap();
+        }
+        turns += 1;
+        assert!(turns <= nodes);
+        builder.advance(builder.due().unwrap());
+    };
+    drop(driver);
+    assert!(builder.due().is_none());
+    let trace = std::mem::take(&mut builder.0.borrow_mut().trace);
+    assert_eq!(
+        trace.iter().filter(|e| e.event == Event::Published).count(),
+        nodes
+    );
+    warm(&builder, repeat, width, &placed);
+    let state = builder.0.into_inner();
+    for image in state.cache.values() {
+        state.store.verify(image, None).unwrap();
+    }
+    BuiltTask {
+        store: state.store,
+        placed,
+        trace,
+    }
 }
 
 pub(super) fn check(
@@ -422,7 +463,7 @@ pub(super) fn check(
         &results,
     );
     let placed = results[survivor].take().unwrap();
-    warm(&builder, replay(true), jobs, &placed);
+    assert_eq!(warm(&builder, replay(true), jobs, &placed), 2);
     let store = builder.0.into_inner().store;
     BuiltTask {
         store,
@@ -469,13 +510,12 @@ fn contend(
     }
 }
 
-fn warm(builder: &Builder, plan: Plan, jobs: NonZeroUsize, placed: &Placed) {
+fn warm(builder: &Builder, plan: Plan, jobs: NonZeroUsize, placed: &Placed) -> usize {
     let mut warm = builder.submit(2, placed.clone(), plan, jobs).unwrap();
     assert_eq!(*placed, warm.step().unwrap().unwrap().unwrap());
     let state = builder.0.borrow();
     assert!(state.holders.is_empty() && state.queue.is_empty());
-    // Hits on the two roots skip their dependencies.
-    assert_eq!(state.trace.len(), 2);
+    // Only workflow roots are probed when every lookup hits.
     assert!(state.trace.iter().all(|e| e.event == Event::Cached));
     let cached: BTreeSet<_> = state
         .trace
@@ -490,6 +530,8 @@ fn warm(builder: &Builder, plan: Plan, jobs: NonZeroUsize, placed: &Placed) {
         }
     }
     assert_eq!(cached, expected);
+    assert_eq!(state.trace.len(), expected.len());
+    expected.len()
 }
 
 struct Retry {

@@ -11,7 +11,7 @@ use stdx::time::Virtual;
 
 use super::service::Reaping;
 use super::{
-    OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationFault, SimulationScript,
+    Owner, ReapCrash, Record, Report, Schedule, SimulationCall, SimulationFault, SimulationScript,
     Stopped, World,
 };
 use crate::execution::owner::Phase;
@@ -27,13 +27,13 @@ pub struct SimulationRun<'w> {
     pub placed: &'w Placed,
     pub bodies: &'w Bodies<'w>,
     pub schedule: Schedule,
-    pub outputs: Vec<Vec<OutputCall>>,
+    pub outputs: Vec<Vec<SimulationCall>>,
     pub script: SimulationScript<'w>,
 }
 
 /// Simulate one workflow on a fresh installation.
 ///
-/// Supply a nonempty sequence of output calls per agent, in declaration order.
+/// Supply one sequence per agent in declaration order. It may be empty.
 ///
 /// Targets can exchange files and run `cat` on staged input without starting
 /// a process. The report retains the trace and stored bytes on a stopped run.
@@ -42,7 +42,7 @@ pub fn simulate(
     bodies: &Bodies<'_>,
     providers: &Providers<'_>,
     schedule: Schedule,
-    outputs: Vec<Vec<OutputCall>>,
+    outputs: Vec<Vec<SimulationCall>>,
     script: SimulationScript<'_>,
 ) -> Result<Report, Stopped> {
     let run = SimulationRun {

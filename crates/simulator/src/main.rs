@@ -13,7 +13,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use daemon::Scenario;
 use decision::{AgentOutput, Event, LeaseId, PayloadRef, WorkEnd};
 use lang::Args;
@@ -40,6 +40,7 @@ mod output;
 mod record;
 mod registry;
 mod task;
+mod topology;
 mod trace;
 
 #[derive(Parser)]
@@ -51,10 +52,49 @@ struct Options {
     /// Number of consecutive seeds.
     #[arg(long)]
     count: NonZeroU64,
+    /// Exercise one workload family on every seed.
+    #[arg(long)]
+    only: Option<Suite>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
+enum Suite {
+    Driver,
+    Language,
+    Topology,
+    Mixed,
+    Hosted,
+}
+
+impl Suite {
+    fn run(self, seed: u64, batch: &mut Batch) {
+        match self {
+            Self::Driver => Case::new(seed).run(seed, batch),
+            Self::Language => language::run(seed, batch),
+            Self::Topology => topology::run(seed, batch),
+            Self::Mixed => cloud::mixed::run(seed, batch),
+            Self::Hosted => cloud::hosted::run(seed, batch),
+        }
+    }
+}
+
+fn workloads(seed: u64, only: Option<Suite>, batch: &mut Batch) {
+    if let Some(suite) = only {
+        suite.run(seed, batch);
+        return;
+    }
+    Suite::Driver.run(seed, batch);
+    Suite::Language.run(seed, batch);
+    match seed % 16 {
+        0 => Suite::Mixed.run(seed, batch),
+        8 => Suite::Hosted.run(seed, batch),
+        3 | 11 => Suite::Topology.run(seed, batch),
+        _ => {}
+    }
 }
 
 fn main() -> Result<(), String> {
-    let Options { seed, count } = Options::parse();
+    let Options { seed, count, only } = Options::parse();
     let last = seed
         .checked_add(count.get() - 1)
         .ok_or("the seed range overflows u64")?;
@@ -63,24 +103,20 @@ fn main() -> Result<(), String> {
     std::panic::set_hook(Box::new(move |failure| {
         hook(failure);
         let seed = CURRENT.get();
-        let _ = writeln!(
-            io::stderr(),
-            "replay --seed {seed} --count 1\n{:?}",
-            Case::new(seed)
-        );
+        let filter = only
+            .and_then(|suite| suite.to_possible_value())
+            .map(|value| format!(" --only {}", value.get_name()))
+            .unwrap_or_default();
+        let _ = writeln!(io::stderr(), "replay --seed {seed} --count 1{filter}");
+        if only.is_none_or(|suite| suite == Suite::Driver) {
+            let _ = writeln!(io::stderr(), "{:?}", Case::new(seed));
+        }
     }));
     let mut batch = Batch::default();
     let mut output = io::stdout().lock();
     for seed in seed..=last {
         CURRENT.set(seed);
-        Case::new(seed).run(seed, &mut batch);
-        language::run(seed, &mut batch);
-        if seed.is_multiple_of(16) {
-            cloud::mixed::run(seed, &mut batch);
-        }
-        if seed % 16 == 8 {
-            cloud::hosted::run(seed, &mut batch);
-        }
+        workloads(seed, only, &mut batch);
         batch.count += 1;
         if batch.count == 1_000 || seed == last {
             batch.seed = seed - (batch.count - 1);
@@ -108,6 +144,7 @@ struct Batch {
     contended_locks: u64,
     models: model::Stats,
     language: language::Stats,
+    topology: topology::Stats,
     copies: copy::Stats,
     outputs: output::Stats,
     asset_runs: u64,
@@ -571,7 +608,7 @@ impl Case {
         bodies: &runtime::task::Bodies<'_>,
         providers: &provider::simulation::Providers<'_>,
     ) -> Simulation {
-        let calls = (0..self.workload.agents)
+        let calls: Vec<Vec<_>> = (0..self.workload.agents)
             .map(|i| {
                 self.history(i)
                     .into_iter()
@@ -585,8 +622,17 @@ impl Case {
                 .run(&task.placed, bodies, providers, self.schedule(), calls)
         } else {
             let script = if self.shared() {
-                SimulationScript::Jobs {
-                    grants: vec![Name::from_static("post"), Name::from_static("recall")],
+                let jobs = ["post", "recall"].map(|grant| runtime::SimulationCall {
+                    grant: Name::from_static(grant),
+                    arguments: BTreeMap::new(),
+                    payload: calls[0][0].payload.clone(),
+                });
+                let work = runtime::AgentWork {
+                    jobs: jobs.into(),
+                    session: None,
+                };
+                SimulationScript::Work {
+                    agents: BTreeMap::from([(Name::from_static("solver"), work)]),
                     wait: Duration::from_secs(60),
                 }
             } else if self.race() {
