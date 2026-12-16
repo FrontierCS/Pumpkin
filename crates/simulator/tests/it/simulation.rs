@@ -1298,7 +1298,8 @@ fn a_stalled_work_target_does_not_delay_other_sandboxes_shutdown_timers() {
 fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
     for (seed, provider, commands) in [
         ("4848", "Modal", 7),
-        ("12426", "Ec2", 13),
+        ("26797", "Ec2", 13),
+        ("12426", "Ec2", 14),
         ("24569", "Ec2", 20),
     ] {
         let batch = replay(seed);
@@ -1336,12 +1337,22 @@ fn cancelled_ec2_publication_retries_then_reuses_one_image_for_two_agents() {
 }
 
 #[test]
-fn crash_before_the_last_agent_dispatch_reaps_only_the_first_two() {
-    for (seed, provider) in [("371", "Modal"), ("779", "Ec2")] {
+fn a_crash_between_launches_preserves_every_unconfirmed_intent() {
+    for (seed, provider, pending) in [
+        ("789", "Modal", 0),
+        ("1104", "Ec2", 0),
+        ("371", "Modal", 0),
+        ("1920", "Modal", 1),
+        ("779", "Ec2", 1),
+        ("15292", "Modal", 2),
+        ("1724", "Modal", 3),
+    ] {
         let batch = replay(seed);
-        if provider == "Ec2" {
+        if seed == "779" {
             assert_eq!(batch["asset_runs"], 1);
         }
+        assert_eq!(batch["pending_launches"], pending);
+        assert_eq!(batch["copies"]["retained"], u64::from(pending > 0));
         assert_eq!(batch["widths"], json!({"3": 1}));
         assert_eq!(
             batch["recovered"],
@@ -1442,6 +1453,7 @@ fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
                 json!({format!("{provider}(LostLaunch,{visibility})"): 1})
             );
             assert_eq!(batch["judged"], judged);
+            assert_eq!(batch["pending_launches"], 1 - judged);
         }
     }
 }

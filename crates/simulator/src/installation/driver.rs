@@ -283,7 +283,7 @@ impl Started {
         assert_eq!(record::released(&report, &inventory), settled);
         assert_eq!(record::settled(&report.files, run, || inventory), settled);
         batch.record("run finished", (run, now));
-        batch.additional_run(self.at, &report);
+        batch.trace(self.at, &report);
         batch.installation.completed += 1;
         let mut files = report.files;
         for (digest, bytes) in report.payloads {

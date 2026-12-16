@@ -445,14 +445,14 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
     }
     let first = reports[0].as_ref().unwrap();
     check(first, &runpod, &vm, "first", Duration::ZERO, case);
-    batch.additional_run(Duration::ZERO, first);
+    batch.trace(Duration::ZERO, first);
     if case == HostedDriverLoss {
         let second = reports[1].as_ref().unwrap();
         check(second, &runpod, &vm, "second", second_start, case);
         let reaped = observed_at(first, &Observation::Reaped);
         assert!(second_start + observed_at(second, &Observation::Checkpoint(0)) < reaped);
         assert!(reaped < second_start + observed_at(second, &Observation::Published));
-        batch.additional_run(second_start, second);
+        batch.trace(second_start, second);
     }
     *batch
         .mixed_providers

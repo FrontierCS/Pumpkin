@@ -219,12 +219,22 @@ fn copy(
 const KEPT: Duration = Duration::from_hours(24 * retention::KEPT_DAYS);
 const LATER: Duration = KEPT.saturating_add(Duration::from_secs(1));
 
+fn released(run: &str, report: &Simulation, batch: &mut Batch) -> bool {
+    let inventory = super::record::inventory(&report.files, run);
+    batch.pending_launches += inventory
+        .slots
+        .values()
+        .filter(|receipt| matches!(receipt, ownership::Receipt::Launch { .. }))
+        .count() as u64;
+    super::record::released(report, &inventory)
+}
+
 pub(super) fn check(seed: u64, report: Simulation, batch: &mut Batch) {
     let random = Sha256::new_with_prefix(b"copy")
         .chain_update(seed.to_le_bytes())
         .finalize();
     let run = "simulation";
-    let clean = super::record::released(&report, &super::record::inventory(&report.files, run));
+    let clean = released(run, &report, batch);
     let mut files = report.files;
     for (digest, bytes) in report.payloads {
         files.insert(Path::new("payloads").join(digest.hex()), bytes.into_vec());

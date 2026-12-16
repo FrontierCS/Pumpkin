@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -108,6 +108,7 @@ struct State {
     commands: u64,
     delay: Delay,
     lookup: Lookup,
+    unknown_tokens: BTreeSet<String>,
 }
 
 enum Action {
@@ -205,6 +206,28 @@ impl Instance {
     }
 }
 
+// Recovery also looks up durable intents left before dispatch.
+fn unstarted_tokens(report: &runtime::Simulation) -> BTreeSet<String> {
+    let snapshot = crate::record::inventory(&report.files, "simulation");
+    snapshot
+        .slots
+        .values()
+        .filter_map(|slot| {
+            let ownership::Receipt::Launch { launch, .. } = slot else {
+                return None;
+            };
+            let digest = Sha256::new_with_prefix(b"simulation\0")
+                .chain_update(launch.as_str())
+                .finalize();
+            Some(
+                Sha256Digest::from(<[u8; 32]>::from(digest))
+                    .hex()
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
 impl<'w> Aws<'w> {
     fn new(case: Cloud, task: &'w Task) -> Self {
         Self::on(case, task, Virtual::default(), REGION, &settings())
@@ -271,6 +294,9 @@ impl<'w> Aws<'w> {
                 unreachable!("the hidden instance was never checked again")
             }
         }
+        if !state.unknown_tokens.is_empty() {
+            assert_eq!(state.unknown_tokens, unstarted_tokens(report));
+        }
         let mut expected = BTreeMap::new();
         if self.case.fault == Fault::LostDelete {
             let snapshot = crate::record::inventory(&report.files, "simulation");
@@ -298,6 +324,7 @@ impl<'w> Aws<'w> {
             live: created - deleted,
             commands: state.commands,
             lookup: state.lookup,
+            first_lookup: BTreeMap::new(),
             injected,
         }
     }
@@ -854,12 +881,14 @@ impl State {
         let hidden = match (owner, ids, token) {
             (Some(_), None, None) => self.lookup.hide_list(visibility),
             (Some(owner), None, Some(token)) => {
-                assert!(
-                    self.instances
-                        .values()
-                        .any(|instance| instance.token == token && instance.owner == owner),
-                    "looking up a token that this run never launched"
-                );
+                if !self
+                    .instances
+                    .values()
+                    .any(|i| i.token == token && i.owner == owner)
+                {
+                    assert_eq!(owner, "simulation");
+                    self.unknown_tokens.insert(token.to_owned());
+                }
                 self.lookup.hide_name(visibility, now)
             }
             (Some("simulation"), Some(FIRST), None) if visibility == Visibility::DelayedLaunch => {

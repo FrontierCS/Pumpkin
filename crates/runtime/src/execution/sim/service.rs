@@ -707,6 +707,7 @@ impl<'p> World<'p> {
                     ),
                 };
                 match result {
+                    _ if !recovering && disk.crashed => return Ok(ready),
                     Some(Advance::Write(write)) => self.writes.push_back((now, write)),
                     Some(Advance::Done(done)) => {
                         return self.deliver(id, done, timeout, recovering);
@@ -714,7 +715,7 @@ impl<'p> World<'p> {
                     None => {}
                 }
                 budget -= 1;
-                if budget == 0 || (!recovering && self.disk.crashed) {
+                if budget == 0 {
                     break 'batch;
                 }
             }
@@ -952,18 +953,11 @@ impl<'p> World<'p> {
                     .jobs
                     .get_mut(&id)
                     .ok_or("missing launch intent")?;
-                active.job.issued(result);
-                match active.step(
-                    self.placed,
-                    self.storage,
-                    &mut self.disk,
-                    &mut self.provision.admissions.inventory,
-                    &mut self.cloud.spawn_at,
-                ) {
-                    Some(Advance::Write(write)) => self.enqueue(write),
-                    Some(Advance::Done(done)) => ready.extend(self.finished(id, done)?),
-                    None => {}
+                if result.is_ok() {
+                    self.storage.observe(Observation::Issued(id));
                 }
+                active.job.issued(result);
+                active.wake = Duration::ZERO;
             }
             ledger::Reply::Command(id, saved) => {
                 let active = self.cloud.jobs.get_mut(&id).ok_or("missing launch claim")?;

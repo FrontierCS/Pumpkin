@@ -28,13 +28,7 @@ impl Batch {
         task.builds.last().unwrap().at
     }
 
-    pub(super) fn trace(
-        &mut self,
-        report: &Simulation,
-        started: Duration,
-        by: Duration,
-        case: &Case,
-    ) {
+    pub(super) fn check_primary(&mut self, report: &Simulation, by: Duration, case: &Case) {
         let fault = case.fault;
         let judge = case.judge();
         let fails_before_release = matches!(
@@ -52,12 +46,9 @@ impl Batch {
         let mut pending = None;
         let mut durable = 0;
         let mut published = false;
-        self.record("observations", report.trace.len());
         for (at, observation) in &report.trace {
             assert!(*at >= elapsed && *at <= by);
             elapsed = *at;
-            // The execution clock starts at zero after the build.
-            self.hash(started + *at, observation);
             match observation {
                 Observation::Append { line, durable } => {
                     assert!(pending.replace((*durable, line)).is_none());
@@ -107,14 +98,6 @@ impl Batch {
             assert_ne!(fault, Some(Fault::Sync));
         }
         assert_eq!(log, written);
-        self.finish_trace(report);
-    }
-
-    pub(super) fn additional_run(&mut self, start: Duration, report: &Simulation) {
-        for (at, observation) in &report.trace {
-            self.hash(start + *at, observation);
-        }
-        self.finish_trace(report);
     }
 
     fn frame(&mut self, tag: &str, id: u64, body: &[u8]) {
@@ -129,8 +112,7 @@ impl Batch {
         self.frame(tag, 0, &serde_json::to_vec(&value).unwrap());
     }
 
-    fn hash(&mut self, at: Duration, observation: &Observation) {
-        self.digest.update(at.as_nanos().to_le_bytes());
+    fn hash(&mut self, observation: &Observation) {
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
             Observation::WaitFailed { job, message } => self.record("wait-failed", (job, message)),
@@ -148,6 +130,7 @@ impl Batch {
                 ops,
                 by,
             } => self.record("create", (id, sandbox, ops, by)),
+            Observation::Issued(id) => self.frame("issued", *id, &[]),
             Observation::Dispatch(name) => self.record("dispatch", name),
             Observation::Checkpoint(id) => self.frame("checkpoint", *id, &[]),
             Observation::CancelCreate(id) => self.frame("cancel-create", *id, &[]),
@@ -202,7 +185,12 @@ impl Batch {
         }
     }
 
-    fn finish_trace(&mut self, report: &Simulation) {
+    pub(super) fn trace(&mut self, start: Duration, report: &Simulation) {
+        self.record("observations", report.trace.len());
+        for (at, observation) in &report.trace {
+            self.digest.update((start + *at).as_nanos().to_le_bytes());
+            self.hash(observation);
+        }
         self.record("decisions", &report.events);
         self.record("replies", &report.replies);
         self.record(

@@ -354,11 +354,27 @@ fn key_refusal_at_deadline(refusal: incident::KeyRefusal) {
 
 #[test]
 fn the_gateway_pause_can_fall_on_either_side_of_the_first_event() {
-    for (seed, order, tokens, saved) in [
-        ("343", "blocked", 61, 0),
-        ("6598063722117623044", "buffered", 25, 1),
+    // One workload, two schedules differing by one byte. Both pause the
+    // gateway as soon as the guest decodes the response head.
+    let workload = "35bfaf8258a7062cf6ae958a11793fd3caeb5d926407fb1b";
+    let run = |schedule| {
+        super::simulator(&[
+            "--only",
+            "driver",
+            "--seed",
+            "0",
+            "--count",
+            "1",
+            "--choices",
+            &format!("{schedule}{workload}"),
+        ])
+        .unwrap()
+    };
+    for (batch, order, tokens, saved) in [
+        (super::replay("343"), "blocked", 61, 0),
+        (run("6d9c8061dd9fb9f6"), "blocked", 61, 0),
+        (run("6d9c8033dd9fb9f6"), "buffered", 25, 1),
     ] {
-        let batch = super::replay(seed);
         assert_eq!(batch["injected"], json!({"PauseGateway(401s)": 1}));
         let models = &batch["models"];
         assert_eq!(models["exchanges"], json!({order: 1}));

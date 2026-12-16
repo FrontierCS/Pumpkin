@@ -695,7 +695,7 @@ fn check_pair_run(
         _ => None,
     });
     assert!(reached.eq(fault));
-    batch.additional_run(start, report);
+    batch.trace(start, report);
 }
 
 fn check_progress(report: &Simulation, start: Duration, build_turns: &[Duration]) {

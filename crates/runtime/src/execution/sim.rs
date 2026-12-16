@@ -99,6 +99,7 @@ pub enum Observation {
         ops: bool,
         by: Duration,
     },
+    Issued(u64),
     Dispatch(Name),
     Checkpoint(u64),
     CancelCreate(u64),

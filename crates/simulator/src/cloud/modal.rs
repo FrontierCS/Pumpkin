@@ -531,6 +531,7 @@ impl Peer for Modal<'_> {
                     .collect::<Vec<_>>();
                 let missing = ids.is_empty();
                 let answer = json!({"ok": ids});
+                workspace.stats.first_lookup.entry(name).or_insert(at);
                 workspace.stats.lookup.missed += u64::from(missing);
                 Some(answer)
             }

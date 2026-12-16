@@ -229,5 +229,5 @@ pub(super) fn run(seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
     let task = graph.build(&mut draw, &args, batch);
     let report = graph.simulate(seed, &task, &args, batch);
     graph.check(&task, &report, &mut batch.topology);
-    batch.additional_run(Duration::ZERO, &report);
+    batch.trace(Duration::ZERO, &report);
 }

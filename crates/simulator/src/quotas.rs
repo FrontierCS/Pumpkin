@@ -255,7 +255,7 @@ task("{lifetime}", {calls}, {total}, {timeout}, {life}, {}, {}, {})
         assert!(inventory.leases.is_empty() && inventory.snapshots.is_empty());
         self.check(&report, &mut batch.quotas);
         self.runners(&report);
-        batch.additional_run(Duration::ZERO, &report);
+        batch.trace(Duration::ZERO, &report);
         report
     }
 

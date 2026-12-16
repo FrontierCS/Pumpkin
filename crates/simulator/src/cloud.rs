@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
@@ -212,9 +212,22 @@ struct Stats {
     commands: u64,
     injected: bool,
     lookup: Lookup,
+    first_lookup: BTreeMap<Name, Duration>,
 }
 
 impl Stats {
+    // Locating an earlier intent can outlast a live sandbox. A finished
+    // sandbox is absent from Modal's list even with the right tags.
+    fn expired_before_lookup(&self, allocation: &Allocation) -> bool {
+        self.first_lookup.get(&allocation.name).is_some_and(|at| {
+            self.effects.iter().any(|effect| {
+                effect.id == allocation.id
+                    && effect.at <= *at
+                    && effect.change == Change::Ended(End::Timeout)
+            })
+        })
+    }
+
     fn check_claims(&self, report: &runtime::Simulation, work: usize, case: Cloud) {
         assert!(
             self.launches
@@ -244,7 +257,7 @@ impl Stats {
                 format!("agents/{}", launch.role)
             };
             let receipt = &inventory.slots[&slot];
-            if case.unresolved() {
+            if case.unresolved() || self.expired_before_lookup(launch) {
                 assert!(
                     matches!(receipt, ownership::Receipt::Launch { provider, launch: name }
                     if provider.as_str() == "sim" && name == &launch.name)
@@ -492,7 +505,36 @@ impl Cloud {
                 .filter(|(_, event)| matches!(event, Observation::Create { .. }))
                 .count();
             assert_eq!(queued, case.workload.agents);
-            assert_eq!(stats.lookup.attempts, count as u64);
+            let intents =
+                super::record::inventory(report.before_reap.as_ref().unwrap(), "simulation");
+            let issued = intents.slots.len();
+            assert!((count..=queued).contains(&issued));
+            if matches!(self.service, Service::Modal) {
+                assert_eq!(stats.first_lookup.len(), issued);
+                for receipt in intents.slots.values() {
+                    let ownership::Receipt::Launch { launch, .. } = receipt else {
+                        unreachable!("the driver stopped before any ID arrived");
+                    };
+                    assert!(
+                        stats.first_lookup.contains_key(launch),
+                        "missing lookup of {launch}"
+                    );
+                }
+            }
+            let lookup = stats.lookup;
+            let expired = stats
+                .launches
+                .iter()
+                .filter(|a| stats.expired_before_lookup(a))
+                .count();
+            assert_eq!(lookup.attempts - lookup.missed, (count - expired) as u64);
+            if issued == count {
+                assert_eq!(expired, 0);
+                assert_eq!(lookup.missed, 0);
+            } else {
+                assert_eq!(issued, count + 1);
+                assert!(lookup.missed > 1);
+            }
             assert!(!report.trace.iter().any(|(_, event)| matches!(
                 event,
                 Observation::Checkpoint(_) | Observation::Accept(_)

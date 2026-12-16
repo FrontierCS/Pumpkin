@@ -461,23 +461,61 @@ fn outstanding(inventory: &ownership::Snapshot) -> BTreeMap<&str, (&Name, &str)>
         .collect()
 }
 
-pub(super) fn recovery(
+fn issued(report: &Simulation, after: &mut ownership::Snapshot, sent: usize) -> usize {
+    let before = inventory(report.before_reap.as_ref().unwrap(), "simulation");
+    let mut waiting = BTreeSet::new();
+    for (_, event) in &report.trace {
+        match event {
+            Observation::Issued(slot) => {
+                let key = format!("agents/{}", ROLES[usize::try_from(*slot).unwrap()]);
+                let ownership::Receipt::Launch { launch, provider } = &before.slots[&key] else {
+                    unreachable!("the driver crashed before learning any IDs");
+                };
+                assert_eq!(provider.as_str(), "sim");
+                assert_eq!(launch.as_str(), format!("agent-{slot}"));
+                assert!(waiting.insert(launch));
+            }
+            Observation::Dispatch(name) => assert!(waiting.remove(name)),
+            _ => {}
+        }
+    }
+    let claims = before.slots.len();
+    assert_eq!(claims, sent + waiting.len());
+    assert_eq!(after.slots.len(), claims);
+    after.slots.retain(|slot, receipt| {
+        let ownership::Receipt::Launch { launch, provider } = receipt else {
+            return true;
+        };
+        assert!(
+            matches!(&before.slots[slot], ownership::Receipt::Launch { launch: name, provider: on }
+            if name == launch && on == provider)
+        );
+        waiting.remove(launch);
+        let error = report.outcome.as_ref().unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("launch `{launch}` is still pending on {provider}")),
+            "{error}"
+        );
+        false
+    });
+    assert!(waiting.is_empty());
+    claims
+}
+
+fn recovery_order(
     report: &Simulation,
     fault: Fault,
-    pending: bool,
+    claims: usize,
+    published: bool,
     reap: Option<(runtime::ReapCrash, u64)>,
 ) {
-    let published = fault == Fault::CrashAfterVerdict;
-    let claims = match fault {
-        Fault::CrashAfterDispatch(count) => count,
-        _ => 1,
-    };
     let mut events = report.trace.iter().map(|(_, event)| event);
     assert!(events.any(|event| *event == Observation::Injected(fault)));
     let mut lifecycle = events.filter(|event| {
         matches!(
             event,
             Observation::Create { .. }
+                | Observation::Issued(_)
                 | Observation::Dispatch(_)
                 | Observation::Accept(_)
                 | Observation::SandboxTurn(_)
@@ -504,12 +542,34 @@ pub(super) fn recovery(
         );
     }
     assert_eq!(lifecycle.next(), None);
+}
+
+pub(super) fn recovery(
+    report: &Simulation,
+    fault: Fault,
+    pending: bool,
+    reap: Option<(runtime::ReapCrash, u64)>,
+) {
+    let published = fault == Fault::CrashAfterVerdict;
+    let mut inventory = inventory(&report.files, "simulation");
+    let claims = match fault {
+        Fault::CrashAfterDispatch(count) => issued(report, &mut inventory, count),
+        _ => 1,
+    };
+    recovery_order(report, fault, claims, published, reap);
     assert!(report.live.is_empty());
     assert_eq!(report.outcome.is_ok(), published);
-    let inventory = inventory(&report.files, "simulation");
     let mut outstanding = outstanding(&inventory);
-    assert_eq!(outstanding.len(), claims);
-    assert_eq!(outstanding.values().collect::<BTreeSet<_>>().len(), claims);
+    let assigned = if matches!(fault, Fault::CrashAfterDispatch(_)) {
+        inventory.slots.len()
+    } else {
+        claims
+    };
+    assert_eq!(outstanding.len(), assigned);
+    assert_eq!(
+        outstanding.values().collect::<BTreeSet<_>>().len(),
+        assigned
+    );
     if pending {
         assert!(
             report

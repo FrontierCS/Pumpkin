@@ -163,7 +163,7 @@ def judge({handle}, outputs, *, role: str):
         assert!(report.live.is_empty() && report.cleanup_error.is_none());
         self.check_job(example, &text, &report);
         self.check_final(example, &text, &report);
-        batch.additional_run(Duration::ZERO, &report);
+        batch.trace(Duration::ZERO, &report);
     }
 
     fn check_inspection(self, example: &Example, report: &Simulation) {

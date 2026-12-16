@@ -189,6 +189,7 @@ struct Batch {
     stopped: u64,
     cleanup_failed: u64,
     restarts: u64,
+    pending_launches: u64,
     recovered: BTreeMap<String, u64>,
     interrupted_reaps: BTreeMap<String, u64>,
     final_delete_failed: u64,
@@ -591,7 +592,8 @@ impl Case {
             batch.unread_final_replies += unread as u64;
             batch.stopped += 1;
         }
-        batch.trace(&report, started, decision::lasts(&task.placed), self);
+        batch.check_primary(&report, decision::lasts(&task.placed), self);
+        batch.trace(started, &report);
         copy::check(seed, report, batch);
     }
 

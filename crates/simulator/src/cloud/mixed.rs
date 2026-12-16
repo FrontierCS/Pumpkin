@@ -178,7 +178,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
         let neighbor = &reports[1];
         claims(neighbor, NEIGHBOR, services, case);
         concurrent(report, neighbor);
-        batch.additional_run(start + LATER, neighbor);
+        batch.trace(start + LATER, neighbor);
     }
     if case == SlowListing {
         assert_eq!(first.launches[0].id, second.launches[0].id);
@@ -196,7 +196,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
         .entry(format!("{case:?}"))
         .or_default() += 1;
     batch.record("mixed", (seed, first, second));
-    batch.additional_run(start, report);
+    batch.trace(start, report);
 }
 
 fn concurrent(report: &Simulation, neighbor: &Simulation) {
