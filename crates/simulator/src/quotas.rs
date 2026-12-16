@@ -205,22 +205,9 @@ task("{lifetime}", {calls}, {total}, {timeout}, {life}, {}, {}, {})
     fn execute(&self, batch: &mut Batch, script: SimulationScript<'_>) -> Simulation {
         let args = Args::parse([]).unwrap();
         let entry = Label::parse("//tasks/entry.star").unwrap();
-        let task = bodies::load(Files(self.source()), &entry, &args, |_, r, c| {
-            builder::recipe(r, c)
-        })
-        .unwrap()
-        .unwrap();
+        let task = task::load(Files(self.source()), &entry, &args).unwrap();
         batch.record("quotas-source", task.sources.texts());
-        let (task, selected) = task
-            .place(task::Offer::local(), |o| placement::Offer {
-                classes: &o.classes,
-                policy: o.policy,
-            })
-            .unwrap();
-        bodies::capacity(&task.workflow, &selected, Vec::new(), |o, phases| {
-            o.capacity.map_or(Ok(()), |fits| fits(phases))
-        })
-        .unwrap();
+        let task = task::place(task, task::Offer::local());
         let replay = lang::evaluate(&entry, &mut &task.sources, &args, Bounds::WORKFLOW).unwrap();
         let built = builder::graph(task.workflow, task.plan, replay, NonZeroUsize::MIN, 2);
         let workflow = built.placed.workflow();

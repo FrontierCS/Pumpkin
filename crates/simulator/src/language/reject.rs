@@ -7,7 +7,7 @@ use lang::Label;
 use runtime::task;
 use serde::Serialize;
 
-use super::{Batch, Example, Offer, fits, load, offer};
+use super::{Batch, Example, Offer, load};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,7 +122,7 @@ impl Error {
             batch.record("task-error", message);
             return;
         }
-        let placement = task.unwrap().place(Offer::local(), offer);
+        let placement = task.unwrap().place(Offer::local(), Offer::view);
         let refusal = if let Expected::Placement = expected {
             let errors = placement.err().unwrap().errors;
             assert_eq!(errors.as_slice()[0].at.ir.as_str(), "/roles/0/needs");
@@ -130,7 +130,8 @@ impl Error {
             errors
         } else {
             let (placed, selected) = placement.unwrap();
-            let errors = task::capacity(&placed.workflow, &selected, Vec::new(), fits).unwrap_err();
+            let errors =
+                task::capacity(&placed.workflow, &selected, Vec::new(), Offer::fits).unwrap_err();
             assert!(
                 errors.as_slice()[0].message.contains("more whole cores"),
                 "{errors}"

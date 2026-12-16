@@ -17,12 +17,10 @@ pub(super) fn single(provider: &dyn provider::Simulated) -> provider::simulation
     BTreeMap::from([(Name::from_static("sim"), provider)])
 }
 
-pub(super) struct Files(Workload);
-
-impl Loader for Files {
+impl Loader for Workload {
     fn load(&mut self, file: &Label) -> Result<String, String> {
         if file == &Label::parse("//task.star")? {
-            return Ok(self.0.entry());
+            return Ok(self.entry());
         }
         assert_eq!(file, &Label::parse("//verify.star")?);
         Ok(r#"def _copy(runner: Runner, source, destination, role, relayed, timed):
@@ -107,6 +105,37 @@ impl Offer {
     pub(super) fn alone(self) -> BTreeMap<Name, Self> {
         BTreeMap::from([(Name::from_static("sim"), self)])
     }
+
+    pub(super) fn view(&self) -> placement::Offer<'_> {
+        placement::Offer {
+            classes: &self.classes,
+            policy: self.policy,
+        }
+    }
+
+    pub(super) fn fits(&self, phases: &[Vec<provider::Role>]) -> Result<(), String> {
+        self.capacity.map_or(Ok(()), |check| check(phases))
+    }
+}
+
+pub(super) fn load<F: Loader>(
+    files: F,
+    entry: &Label,
+    args: &Args,
+) -> Result<bodies::Task<F>, lang::Problems> {
+    bodies::load(files, entry, args, |_, recipe, contexts| {
+        builder::recipe(recipe, contexts)
+    })
+    .unwrap()
+}
+
+pub(super) fn place<F>(
+    task: bodies::Task<F>,
+    offers: BTreeMap<Name, Offer>,
+) -> bodies::Task<F, Placed> {
+    let (task, selected) = task.place(offers, Offer::view).unwrap();
+    bodies::capacity(&task.workflow, &selected, Vec::new(), Offer::fits).unwrap();
+    task
 }
 
 pub(super) struct Task {
@@ -117,18 +146,22 @@ pub(super) struct Task {
 }
 
 impl Workload {
+    pub(super) fn hello(agents: usize) -> Self {
+        Self {
+            profile: Profile::Hello,
+            agents,
+            missing_workspace: false,
+            limit: 1024,
+            deadline: 300,
+            grace: 30,
+        }
+    }
+
     pub(super) fn draw(b: &[u8]) -> Self {
         // The single-agent shapes use the final output sizes, limits and timings of
         // recorded Hello and FrontierCS runs. The sampling weights are for coverage.
         match b[8] {
-            0..=15 => Self {
-                profile: Profile::Hello,
-                agents: 1,
-                missing_workspace: false,
-                limit: 1024,
-                deadline: 300,
-                grace: 30,
-            },
+            0..=15 => Self::hello(1),
             16..=31 => Self {
                 profile: Profile::FrontierCs,
                 agents: 1,
@@ -185,30 +218,6 @@ TIMEOUT = {timeout}
         )
     }
 
-    pub(super) fn place(
-        self,
-        entry: &Label,
-        args: &Args,
-        offers: BTreeMap<Name, Offer>,
-    ) -> bodies::Task<Files, Placed> {
-        let task = bodies::load(Files(self), entry, args, |_, recipe, contexts| {
-            builder::recipe(recipe, contexts)
-        })
-        .unwrap()
-        .unwrap();
-        let (task, selected) = task
-            .place(offers, |o| placement::Offer {
-                classes: &o.classes,
-                policy: o.policy,
-            })
-            .unwrap();
-        bodies::capacity(&task.workflow, &selected, Vec::new(), |o, phases| {
-            o.capacity.map_or(Ok(()), |fits| fits(phases))
-        })
-        .unwrap();
-        task
-    }
-
     pub(super) fn prepare(
         self,
         competition: builder::Competition,
@@ -217,7 +226,7 @@ TIMEOUT = {timeout}
         overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
     ) -> Task {
         let entry = Label::parse("//task.star").unwrap();
-        let task = self.place(&entry, args, offers);
+        let task = place(load(self, &entry, args).unwrap(), offers);
         let options: Vec<_> = args
             .iter()
             .map(|(name, value)| format!("{name}={value}"))

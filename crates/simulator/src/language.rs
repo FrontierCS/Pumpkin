@@ -10,7 +10,7 @@ use schema::ir::{Argument, Name};
 use serde::Serialize;
 use serde_json::json;
 
-use super::task::Offer;
+use super::task::{Offer, load, place};
 use super::{Batch, builder, shrink};
 
 mod execute;
@@ -191,13 +191,6 @@ workflow(
 )
 "#;
 
-fn load(files: Files, entry: &Label, args: &Args) -> Result<task::Task<Files>, lang::Problems> {
-    task::load(files, entry, args, |_, recipe, contexts| {
-        builder::recipe(recipe, contexts)
-    })
-    .unwrap()
-}
-
 pub(super) fn run(seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
     let rejection = reject::Error::draw(seed);
     let call = if rejection.is_some() {
@@ -230,20 +223,8 @@ pub(super) fn run(seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
         error.check(example, batch);
         *batch.language.rejections.entry(error).or_default() += 1;
     } else {
-        let (placed, selected) = loaded.place(Offer::local(), offer).unwrap();
-        task::capacity(&placed.workflow, &selected, Vec::new(), fits).unwrap();
+        let placed = place(loaded, Offer::local());
         call.run(seed, &example, placed, &args, batch);
         *batch.language.executions.entry(call).or_default() += 1;
     }
-}
-
-fn offer(model: &Offer) -> placement::Offer<'_> {
-    placement::Offer {
-        classes: &model.classes,
-        policy: model.policy,
-    }
-}
-
-fn fits(model: &Offer, phases: &[Vec<provider::Role>]) -> Result<(), String> {
-    model.capacity.map_or(Ok(()), |check| check(phases))
 }

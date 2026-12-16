@@ -15,7 +15,7 @@ use runtime::task::Bodies;
 use schema::ir::Sha256Digest;
 use serde::Serialize;
 
-use super::{Batch, Draw, Profile, Workload, builder, copy, shrink, task};
+use super::{Batch, Draw, Workload, builder, copy, shrink, task};
 
 mod cancel;
 mod clients;
@@ -241,16 +241,10 @@ fn load(entries: Vec<Spec>, batch: &mut Batch) -> (Vec<Input>, Vec<Build>) {
     entries
         .into_iter()
         .map(|spec| {
-            let work = Workload {
-                profile: Profile::Hello,
-                agents: spec.agents,
-                missing_workspace: false,
-                limit: 1024,
-                deadline: 300,
-                grace: 30,
-            };
+            let work = Workload::hello(spec.agents);
             let args = Args::parse([format!("variant=v{}", spec.variant).as_str()]).unwrap();
-            let task = work.place(&entry, &args, task::Offer::local());
+            let loaded = task::load(work, &entry, &args).unwrap();
+            let task = task::place(loaded, task::Offer::local());
             batch.record(
                 "queued workflow",
                 (

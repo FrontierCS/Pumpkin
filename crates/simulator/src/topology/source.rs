@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 
 use lang::{Args, Bounds, Label, Loader};
-use runtime::{AgentWork, SessionCommand, SimulationCall, task as bodies};
+use runtime::{AgentWork, SessionCommand, SimulationCall};
 use schema::ir::{Argv, Name, OutputMode};
 
 use super::{Batch, Draw, Graph, Output, Platform, task};
@@ -159,22 +159,9 @@ impl Graph {
         let branches = 1 + draw.below(nodes / 2);
         let source = self.source(draw, nodes, branches, batch);
         let entry = Label::parse("//tasks/entry.star").unwrap();
-        let loaded = bodies::load(Files(source), &entry, args, |_, recipe, contexts| {
-            builder::recipe(recipe, contexts)
-        })
-        .unwrap()
-        .unwrap();
+        let loaded = task::load(Files(source), &entry, args).unwrap();
         batch.record("topology-source", loaded.sources.texts());
-        let (placed, selected) = loaded
-            .place(self.offers(), |o| placement::Offer {
-                classes: &o.classes,
-                policy: o.policy,
-            })
-            .unwrap();
-        bodies::capacity(&placed.workflow, &selected, Vec::new(), |o, phases| {
-            o.capacity.map_or(Ok(()), |fits| fits(phases))
-        })
-        .unwrap();
+        let placed = task::place(loaded, self.offers());
         let repeat = lang::evaluate(&entry, &mut &placed.sources, args, Bounds::WORKFLOW).unwrap();
         let width = NonZeroUsize::new(1 + draw.below(4)).unwrap();
         let built = builder::graph(placed.workflow, placed.plan, repeat, width, nodes);

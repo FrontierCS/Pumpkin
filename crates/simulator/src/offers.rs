@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use self::source::Files;
 use super::task::Offer;
-use super::{Batch, builder, shrink};
+use super::{Batch, shrink};
 
 mod catalog;
 mod source;
@@ -330,8 +330,10 @@ impl Request {
         let loaded = load(&source, batch).unwrap();
         let host = matches!(self.catalog, Catalog::Local)
             .then(|| HOST.check(&loaded.workflow, &Name::from_static("sim")));
-        let task::Misplaced { errors, source_map } =
-            loaded.place(self.catalog.offers(), offering).err().unwrap();
+        let task::Misplaced { errors, source_map } = loaded
+            .place(self.catalog.offers(), Offer::view)
+            .err()
+            .unwrap();
         if let Some(preflight) = host {
             // The host knows about GPUs and reserved mounts before it measures CPU flags.
             if matches!(self.hardware, Hardware::Flags(_)) {
@@ -358,7 +360,7 @@ impl Request {
         let loaded = load(&source, batch).unwrap();
         shrink::context("empty");
         let task::Misplaced { errors, source_map } =
-            loaded.place(BTreeMap::new(), offering).err().unwrap();
+            loaded.place(BTreeMap::new(), Offer::view).err().unwrap();
         let errors = errors.in_source(|at| source_map.place(at));
         assert_eq!(errors.as_slice().len(), 4);
         for (i, error) in errors.as_slice().iter().enumerate() {
@@ -396,7 +398,7 @@ impl Request {
             HOST.check(&loaded.workflow, &Name::from_static("sim"))
                 .unwrap();
         }
-        let (task, selected) = loaded.place(self.catalog.offers(), offering).unwrap();
+        let (task, selected) = loaded.place(self.catalog.offers(), Offer::view).unwrap();
         let placed = &task.workflow;
         let workflow = placed.workflow();
         let runners = self.instances.iter().sum::<u32>();
@@ -441,7 +443,7 @@ impl Request {
             let active = expected.iter().filter(|phase| !phase.is_empty());
             assert!(active.eq(&actual), "{provider}: {expected:?} vs {actual:?}");
             batch.record("offer-capacity-phases", (provider, actual));
-            offer.capacity.map_or(Ok(()), |check| check(phases))
+            offer.fits(phases)
         });
         assert!(assignments.is_empty());
         result.map_err(|errors| errors.in_source(|at| task.source_map.place(at)))
@@ -467,19 +469,9 @@ impl Request {
     }
 }
 
-fn offering(offer: &Offer) -> placement::Offer<'_> {
-    placement::Offer {
-        classes: &offer.classes,
-        policy: offer.policy,
-    }
-}
-
 fn load<'a>(source: &'a str, batch: &mut Batch) -> Result<task::Task<Files<'a>>, lang::Problems> {
     batch.record("offer-request", source);
     let entry = Label::parse("//offers.star").unwrap();
     let args = Args::parse([]).unwrap();
-    task::load(Files(source), &entry, &args, |_, recipe, contexts| {
-        builder::recipe(recipe, contexts)
-    })
-    .unwrap()
+    super::task::load(Files(source), &entry, &args)
 }
