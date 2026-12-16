@@ -271,7 +271,17 @@ impl<'w> Aws<'w> {
                 unreachable!("the hidden instance was never checked again")
             }
         }
-        assert_eq!(state.schedules, BTreeMap::new());
+        let mut expected = BTreeMap::new();
+        if self.case.fault == Fault::LostDelete {
+            let snapshot = crate::record::inventory(&report.files, "simulation");
+            let held = crate::record::unconfirmed(report, &snapshot);
+            assert!(state.instances[held].terminated());
+            let schedule = format!("simulation.{held}");
+            let error = report.outcome.as_ref().unwrap_err().to_string();
+            assert!(error.contains(&format!("pumpkin/{schedule}")), "{error}");
+            expected.insert(schedule, held.to_owned());
+        }
+        assert_eq!(state.schedules, expected);
         Stats {
             effects: state.observed,
             launches: state

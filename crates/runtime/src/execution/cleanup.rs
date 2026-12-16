@@ -8,6 +8,7 @@ use schema::ir::Name;
 use schema::workflow::RoleId;
 
 use crate::record::claim::{Claim, Ownership};
+use crate::sandbox::Inventory;
 use crate::sandbox::sweep::{Action, Deletions, Release};
 
 #[derive(Clone, Copy)]
@@ -27,6 +28,7 @@ pub(super) enum Reply {
 
 pub(crate) trait Receipts {
     fn persist(&mut self, claim: &Claim) -> Result<(), String>;
+    fn discover(&mut self, provider: &Name, id: &SandboxId) -> Result<String, String>;
     fn record(&mut self, on: &Name, batch: &Deletions) -> Result<(), String>;
 }
 
@@ -65,7 +67,16 @@ impl Cleanup {
         Some((step.name, ids.get(self.removed)?))
     }
 
-    pub(super) fn complete(&mut self, reply: Reply) {
+    pub(super) fn complete(&mut self, mut reply: Reply, inventory: &Inventory) {
+        if let Reply::Listed(Ok(ids)) = &mut reply
+            && let Some(step) = self.release.step()
+        {
+            ids.retain(|id| !inventory.tracked(step.name, id));
+        }
+        self.resume(reply);
+    }
+
+    fn resume(&mut self, reply: Reply) {
         match reply {
             Reply::Listed(ids) => self.release.listed(ids),
             Reply::Located(result) => self.release.located(result),
@@ -93,6 +104,11 @@ impl Cleanup {
         };
         let result = match step.action {
             Action::Persist(claim) => receipts.persist(claim),
+            Action::Discover(_) => {
+                return self
+                    .release
+                    .discover(|name, id| receipts.discover(name, id));
+            }
             Action::Record(batch) => receipts.record(step.name, batch),
             _ => unreachable!("only a persist or deletion requires a receipt"),
         };
@@ -115,11 +131,13 @@ impl Cleanup {
                 }
                 Action::Delete(ids) => issue(role, Request::Delete(&ids[self.removed]))
                     .map_err(|e| Reply::Deleted(Err(e))),
-                Action::Persist(_) | Action::Record(_) => return Progress::Record,
+                Action::Persist(_) | Action::Discover(_) | Action::Record(_) => {
+                    return Progress::Record;
+                }
             };
             match result {
                 Ok(()) => return Progress::Waiting,
-                Err(reply) => self.complete(reply),
+                Err(reply) => self.resume(reply),
             }
         }
         Progress::Done(self.release.finish())

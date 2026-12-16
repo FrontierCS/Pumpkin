@@ -226,16 +226,21 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
     assert!(!record.ended_clean().unwrap());
     let path = dir.join("reaps.jsonl");
     let line = fs::read_to_string(&path).unwrap();
+    let receipt: Value = serde_json::from_str(&line).unwrap();
+    let slots = &receipt["slots"];
+    assert_eq!(slots.as_array().unwrap().len(), 1);
+    let slots = format!(r#""slots":{slots}"#);
     for damaged in [
         line.replace("box0", "box1"),
         line.replace(PROVIDER, "other"),
         line.replace(r#""at_ns":""#, r#""at_ns":"0"#),
         line.replace("removed", "unknown"),
-        line.replace(r#""slots":[]"#, r#""slots":["jobs/0"]"#),
-        line.replace(r#""slots":[]"#, r#""slots":null"#),
+        line.replace(&slots, r#""slots":["jobs/0"]"#),
+        line.replace(&slots, r#""slots":null"#),
         line.replace('}', r#","extra":0}"#),
         line.trim_end().to_owned(),
     ] {
+        assert_ne!(damaged, line);
         fs::write(&path, &damaged).unwrap();
         assert!(record.ended_clean().unwrap_err().contains("reaps.jsonl"));
         assert!(reap().unwrap_err().contains("reaps.jsonl"));
@@ -729,4 +734,119 @@ fn a_reused_id_can_belong_to_another_launch_in_the_same_inventory() {
         assert!(reap(&account).failed.is_none());
         assert_eq!(account.deletes.take(), Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_claim_in_another_region_cannot_clear_a_listed_sandbox() {
+    let east = Name::from_static("east");
+    let west = Name::from_static("west");
+    let inventory = |ids: &[&str]| Inventory {
+        live: RefCell::new(
+            ids.iter()
+                .map(|id| SandboxId::from((*id).to_owned()))
+                .collect(),
+        ),
+        list_down: Cell::new(false),
+        blocked: Cell::new(None),
+    };
+    for listed in [true, false] {
+        let runs = TestDir::new();
+        let record = with_claims(
+            &runs,
+            [Receipt::Created {
+                provider: east.clone(),
+                id: "box".into(),
+                delete: None,
+            }],
+        );
+        let left = inventory(if listed { &["box"] } else { &[] });
+        let right = inventory(&["box", "other"]);
+        let reap = || record.reap(&[(&east, &left), (&west, &right)]).unwrap();
+        let released = reap();
+        assert_eq!(released.failed, None);
+        assert!(left.live.borrow().is_empty() && right.live.borrow().is_empty());
+        let expected = [(&east, &["box"][..]), (&west, &["box", "other"][..])];
+        assert_eq!(released.sandboxes.len(), expected.len());
+        for ((name, ids), (provider, held)) in released.sandboxes.iter().zip(expected) {
+            assert_eq!(name, provider);
+            assert!(ids.iter().map(SandboxId::as_str).eq(held.iter().copied()));
+        }
+        assert!(record.settled_copy().unwrap());
+    }
+}
+
+#[test]
+fn a_relisted_allocation_needs_a_fresh_slot_after_a_manual_reap() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &[]);
+    let dir = record.dir();
+    fs::write(dir.join("outcome.json"), r#"{"state":"finished"}"#).unwrap();
+    let provider = Name::from_static(PROVIDER);
+    let id = SandboxId::from("box".to_owned());
+    let service = Inventory {
+        live: RefCell::new(vec![id.clone()]),
+        list_down: Cell::new(false),
+        blocked: Cell::new(None),
+    };
+    let reap = || record.reap(&[(&provider, &service)]).unwrap();
+    assert!(reap().failed.is_none());
+    assert!(record.settled_copy().unwrap());
+
+    service.live.borrow_mut().extend([id.clone(), id.clone()]);
+    service.blocked.set(Some("box"));
+    let error = reap().failed.unwrap();
+    assert!(
+        error.contains("delete unavailable") && error.contains("box") && error.contains(PROVIDER),
+        "{error}"
+    );
+    assert!(!record.settled_copy().unwrap());
+    assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
+
+    service.live.borrow_mut().clear();
+    service.blocked.set(None);
+    let later = reap();
+    assert_eq!(later.failed, None);
+    assert_eq!(later.sandboxes, [(provider.clone(), vec![id])]);
+    assert!(record.settled_copy().unwrap());
+    let removals = fs::read_to_string(dir.join("reaps.jsonl")).unwrap();
+    let mut rows = removals
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let first = rows.next().unwrap();
+    let second = rows.next().unwrap();
+    assert_ne!(first["slots"], second["slots"]);
+    assert!(rows.next().is_none());
+}
+
+#[test]
+fn two_listings_without_a_claim_leave_both_names_for_the_operator() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &[]);
+    let first = Name::from_static("east");
+    let second = Name::from_static("west");
+    let id = SandboxId::from("box".to_owned());
+    let mut east = Noting {
+        listing: vec![id.clone()],
+        ..Noting::default()
+    };
+    let mut west = Noting {
+        listing: vec![id.clone()],
+        ..Noting::default()
+    };
+    let result = record.reap(&[(&first, &east), (&second, &west)]).unwrap();
+    let error = result.failed.unwrap();
+    assert!(
+        error.contains("east") && error.contains("west") && error.contains("box"),
+        "{error}"
+    );
+    assert_eq!(east.deletes.take(), Vec::<String>::new());
+    assert_eq!(west.deletes.take(), Vec::<String>::new());
+    assert!(!record.settled_copy().unwrap());
+    east.listing.clear();
+    west.listing.clear();
+    let result = record.reap(&[(&first, &east), (&second, &west)]).unwrap();
+    assert_eq!(result.failed, None);
+    assert_eq!(east.deletes.take(), ["box"]);
+    assert_eq!(west.deletes.take(), ["box"]);
+    assert!(record.settled_copy().unwrap());
 }

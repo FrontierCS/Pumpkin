@@ -376,6 +376,10 @@ impl Receipts for World<'_> {
         self.disk.journal.persist(claim)
     }
 
+    fn discover(&mut self, provider: &Name, id: &provider::SandboxId) -> Result<String, String> {
+        self.disk.journal.discover(provider, id)
+    }
+
     fn record(&mut self, name: &Name, batch: &Deletions) -> Result<(), String> {
         let disk = &mut self.disk;
         let previous = disk.receipts().to_vec();

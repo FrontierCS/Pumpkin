@@ -13,49 +13,17 @@ cargo run --release --locked --package simulator -- --seed 0 --count 10
 cargo run --release --locked --package simulator -- --seed 7 --count 1
 ```
 
-Each seed evaluates and places a task. The Hello and FrontierCS profiles use sizes and deadlines from recorded runs. Two build plans compete for a virtual builder's cache and locks. One resulting workflow runs through the production execution loop and WebAssembly workers. A Starlark final call scores the scripted agents' outputs.
+The simulator evaluates Starlark, places the workflow and runs the production build and execution logic with scripted peers. It checks what callers observe against the generated inputs. When you add a case, check that the relevant operation happened and that it had the expected effect. For a rejection, check its cause and where it occurred.
 
-Some seeds also run both workflows on one simulated containerd host. Each driver starts execution as soon as its own images are ready and has its own reservation, clock origin and record. Replay seed 5 for two successful runs or seed 15 for a crash after verdict publication. `overlapping_pairs` counts these additional pairs.
+A stopped workflow can be an expected result. A failed check exits with an error and prints the seed. Replay that seed at the same revision. To compare the `trace_sha256` of a JSON line, use that line's whole `seed` and `count` range. The digest covers the checked workflow, builds, I/O, decisions and durable results.
 
-Replay seed 660 for an agent saving drafts while another driver builds its solver image. Seed 140 loses the second build driver during that work. Its replacement reuses the cached inputs and rebuilds the unpublished image. `built_during_execution` counts pairs with a build between acknowledged saves. `builder_retries` counts replacement build drivers across all seeds.
-
-Every eighth seed also runs a workflow across providers. Seeds 0 and 16 put one agent on EC2 and one on Modal. Both agents submit twice. The Modal judge waits for both providers to confirm release, then takes two successive EC2 runner leases. Modal releases first in seed 0 and EC2 in seed 16.
-
-Replay seeds 32 and 48 for rejected identities, 64 for a lost deletion reply, 80 for recovery after both launches and 112 for a malformed EC2 instance ID. In seed 96, two EC2 regions assign the same ID. One region detects a failed boot while the other region's inspection is still pending. `mixed_providers` counts these scenarios and the Runpod and Daytona scenarios below.
-
-Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
-
-The simulator runs the provider protocols against an in-memory containerd daemon or scripted EC2 and Modal command replies. For Runpod and Daytona, the simulator supplies both the command jobs and their replies. Sandbox peers, model responses and storage are simulated. The CLI and controller are outside the simulation. Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service behavior.
-
-Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to replay. To compare `trace_sha256`, rerun the entire range given by that line's `seed` and `count` at the same revision. The digest covers the workflow IR, builds, I/O, decisions, provider observations and durable results.
-
-`stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts agent outputs selected in judged runs.
-
-In judged runs, `outputs.replaced` counts saves that changed previously saved bytes. `outputs.raced` counts pairs of calls to the same sandbox where both requests reached sandboxd before either client read its reply. Its two entries count which client finished sending first. Replay seed 77 for a save racing a finish, or 84 for a second save cut short on the wire.
-
-### Generated Starlark tasks
-
-Each seed also checks a generated task. Its entry and bodies load the same calculation through aliases and up to three intervening files. The source combines two to eight operations. The simulator computes each intermediate value independently in Rust and compares the full list with the checked agent input and job keywords. It checks the typed caller defaults and the files read once by the loader. The `language` summary counts those checks separately from the other workflow's results.
-
-Every fourth seed also builds and runs this task on simulated containerd. Replay seed 0 for a job that echoes its payload through `target.capture` and a judge that puts and reads the saved bytes. Seeds 12 and 28 return results at and just above the depth limit of 120. Seed 16 omits a required job argument. In seed 20 a job tries to return its payload handle. In both cases the agent submits nothing and the judge sees an absent output. In seed 24 the judge tries to name its caller. The simulator checks each reply or failure and the files the calls left behind before counting `language.executions`.
-
-The other seeds make one change to the checked task and require a specific refusal. Replay 17 and 18 for nesting and active-call limits, 19 for an unknown recipe stage, 21 for a body given as a dict, 22 for a nonfinite keyword and 33 for the expression budget. Seed 30 exceeds the offered CPU. Seed 31 places each role but exceeds the available cores during work. The source, arguments, observations and diagnostics contribute to `trace_sha256`.
-
-### Runpod and Daytona simulations
-
-Seeds 8 and 24 place one agent and the runner on Runpod, the other agent and the judge on Daytona. They reverse the release order. The simulator checks the inventory while the slower service still holds its allocation. [Runpod termination](https://docs.runpod.io/api-reference-v2/pods/terminate-a-pod) returns 204 on deletion. [Daytona deletion](https://www.daytona.com/docs/api/daytona/sandboxes) returns 202 on acceptance. The job waits for the sandbox's status to reach `deleted`. Seed 56 returns a pending status. On retry the simulated helper checks status by ID and waits for completion without sending another DELETE.
-
-Seeds 72 and 200 both stop before judging. Seed 72 loses the termination request before it takes effect. The retry deletes the Runpod sandbox and confirms release. Seed 200 loses the reply after deletion. The retry reports a missing ID, one possible response the simulator injects. Without positive evidence of release, Pumpkin keeps the sandbox's claim in the ownership journal.
-
-Seed 40 loses both create replies and hides both launches from the first searches. Seed 88 loses the driver before either reply. Recovery runs after the hard end, while another workflow holds allocations with the same launch names. The peers retain both sets of allocations until deletion. Delays and missing results are fault injections. Daytona documents that search results can be stale.
-
-Seeds 104 and 120 reject a changed [TCP mapping](https://docs.runpod.io/pods/configuration/expose-ports) and a [private preview](https://www.daytona.com/docs/preview), respectively. The simulation assumes an authenticated transport for each. It checks registration grants and the requested image and limits. The two CPU classes are examples. Placement applies [Daytona's half-core limits and minimum memory guarantee](https://www.daytona.com/docs/linux-sandboxes). Real adapters still need to establish guest identity, resource enforcement, egress isolation and an absolute end independent of the driver. [Runpod's scheduled stop](https://docs.runpod.io/pods/pod-lifecycle) can run late. [Daytona's lifetime](https://www.daytona.com/docs/lifecycle) counts from sandbox start.
+Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service guarantees. Runpod and Daytona have simulated peers only. The simulator supplies their command jobs and replies. A real adapter must establish guest identity, enforce resource and network limits and bound sandbox lifetimes after driver loss.
 
 ### Moving a provider to command jobs
 
 Follow Modal in `providers/modal/src/sandboxes.rs` and `helper.rs`. Move the launch into `command::Service::start`. Yield the create command with the original deadline, then yield `Step::Claim(id)` as soon as Modal assigns an ID. Use `Step::Setup` for commands that startup cancellation can skip after the claim. Use `Step::Run` for shutdown safeguards that must finish even after cancellation. Implement `command::Operations::locate` using the run and launch name so cleanup can recover a lost reply. Leave intent writes and withdrawal to Pumpkin.
 
-Simulation is optional. To exercise the same job with a scripted helper, supply a peer like `crates/simulator/src/cloud/modal.rs`. Replay seed 371 to see a crash after two of three launches. For a local socket provider, implement `operation::Plan` as in `providers/containerd/src/plan.rs`.
+Simulation is optional. To exercise the same job with a scripted helper, supply a peer like `crates/simulator/src/cloud/modal.rs`. For a local socket provider, implement `operation::Plan` as in `providers/containerd/src/plan.rs`.
 
 ## Checking simulator portability
 

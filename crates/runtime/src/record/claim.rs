@@ -240,6 +240,17 @@ impl<S: Storage> Journal<S> {
         result
     }
 
+    pub(crate) fn discover(&mut self, provider: &Name, id: &SandboxId) -> Result<String, String> {
+        // A prior removal receipt can name this ID. Never reuse its slot.
+        let offset = self
+            .writer
+            .next_offset()
+            .ok_or("ownership journal write failed")?;
+        let slot = format!("listed/{offset}");
+        self.known(&slot, provider, id, None)?;
+        Ok(slot)
+    }
+
     pub(crate) fn persist(&mut self, claim: &Claim) -> Result<(), String> {
         assert!(!claim.known(), "only a new claim needs a receipt");
         self.known(&claim.slot, &claim.provider, &claim.id, None)

@@ -486,14 +486,27 @@ impl<'p> World<'p> {
     pub(super) fn delete(&mut self, id: u64) -> Result<(), String> {
         self.storage.observe(Observation::Delete(id));
         let live = self.live.get(&id).ok_or("unknown simulated sandbox")?;
+        self.provision
+            .admissions
+            .inventory
+            .deleting(self.placed, live.which, &live.sandbox);
         if let Some(remote) = self.remote(live.which.role()) {
             self.cloud.submit(
                 remote.peer,
                 commands::Job::delete(id, remote.service, &self.run, live.clone()),
             )
         } else {
-            self.provision
-                .delete(id, live.clone(), &self.run, self.now())
+            if let Some(write) = self.provision.delete(
+                id,
+                live.clone(),
+                &self.run,
+                self.now(),
+                self.placed,
+                &mut self.logged,
+            )? {
+                self.enqueue(write);
+            }
+            Ok(())
         }
     }
 
@@ -651,7 +664,7 @@ impl<'p> World<'p> {
                         return Ok(ready);
                     }
                 }
-                cleanup.complete(reply);
+                cleanup.complete(reply, &self.provision.admissions.inventory);
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
             ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),

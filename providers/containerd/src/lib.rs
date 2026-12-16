@@ -370,9 +370,7 @@ fn owned_log(
 }
 
 fn deleted(id: &str, result: Result<(), String>) -> Result<(), String> {
-    result.context(format_args!(
-        "container {id} is left, as removing it failed"
-    ))
+    result.context(format_args!("cannot confirm removal of container `{id}`"))
 }
 
 fn delete(ids: &[SandboxId], remove: impl Fn(&str) -> Result<(), String>) -> Result<(), Undeleted> {

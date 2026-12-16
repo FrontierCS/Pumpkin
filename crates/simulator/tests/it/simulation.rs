@@ -1025,7 +1025,7 @@ fn a_missing_preview_or_changed_port_fails_only_its_agent() {
 }
 
 #[test]
-fn unconfirmed_deletion_blocks_judging_even_when_cleanup_retries() {
+fn unconfirmed_deletion_blocks_judging_and_keeps_the_claim() {
     replay_mixed("56", "PendingDaytona");
     replay_mixed("72", "LostTermination");
 }
@@ -1159,9 +1159,9 @@ fn a_stalled_work_target_does_not_delay_other_sandboxes_shutdown_timers() {
 #[test]
 fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
     for (seed, provider, commands) in [
-        ("4848", "Modal", 8),
-        ("12426", "Ec2", 15),
-        ("24569", "Ec2", 22),
+        ("4848", "Modal", 7),
+        ("12426", "Ec2", 13),
+        ("24569", "Ec2", 20),
     ] {
         let batch = replay(seed);
         assert_eq!(
@@ -1171,6 +1171,7 @@ fn a_lost_delete_cancels_a_running_setup_or_a_visibility_retry() {
         assert_eq!(batch["reached"], json!({provider: commands}));
         assert_eq!(batch["cleanup_failed"], 1);
         assert_eq!(batch["stopped"], 1);
+        assert_eq!(batch["copies"]["retained"], 1);
     }
 }
 
@@ -1281,7 +1282,8 @@ fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
         );
         assert_eq!(batch["injected"], json!({"FailSpawn": 1}));
         assert_eq!(batch["judged"], 1);
-        for (seed, visibility, judged) in [(hidden, "HiddenList", 1), (pending, "NextSweep", 0)] {
+        for (seed, visibility, judged) in [(hidden, "HiddenList", 1), (pending, "HiddenLaunch", 0)]
+        {
             let batch = replay(seed);
             assert_eq!(
                 batch["faults"],
@@ -1472,7 +1474,22 @@ fn container_published_after_negative_lookup_blocks_the_judge() {
     let report = faulted(&model, Fault::DelayedContainer);
     let live = model.daemon.inventory();
     assert_eq!(live.published_late, [AGENT]);
-    assert!(report.is_err());
+    assert!(report.unwrap_err().to_string().contains(AGENT));
     assert_eq!(live.reached[&Rpc::CreateLease], 1);
+    assert!(live.containers.contains_key(AGENT));
+    assert!(live.snapshots.contains_key(AGENT));
+    assert!(live.leases.contains_key(AGENT));
+    assert!(!live.reached.contains_key(&Rpc::DeleteContainer));
+    drop(live);
+
+    let run = RunTag::try_from("simulation".to_owned()).unwrap();
+    let listed = model.list(&run).unwrap();
+    assert!(listed.iter().map(provider::SandboxId::as_str).eq([AGENT]));
+    model
+        .confirm(&run, &listed[0], &json!(containerd::Creation::Container))
+        .unwrap();
+    model.delete(&run, &listed).unwrap();
+    let live = model.daemon.inventory();
+    assert_eq!(live.reached[&Rpc::DeleteContainer], 1);
     assert_clean(&live);
 }

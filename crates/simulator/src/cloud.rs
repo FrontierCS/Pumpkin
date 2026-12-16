@@ -108,7 +108,7 @@ enum Visibility {
     LaterStart(Duration),
     HiddenList,
     MissOnce,
-    NextSweep,
+    HiddenLaunch,
     ListedOnly,
     SlowCommit,
     SlowReply,
@@ -141,7 +141,7 @@ impl Lookup {
         self.lists == 1
             && matches!(
                 visibility,
-                Visibility::HiddenList | Visibility::MissOnce | Visibility::NextSweep
+                Visibility::HiddenList | Visibility::MissOnce | Visibility::HiddenLaunch
             )
     }
 
@@ -152,7 +152,7 @@ impl Lookup {
         self.attempts += 1;
         match visibility {
             Visibility::MissOnce => self.attempts == 1,
-            Visibility::NextSweep | Visibility::ListedOnly => self.lists == 1,
+            Visibility::HiddenLaunch | Visibility::ListedOnly => self.lists == 1,
             _ => false,
         }
     }
@@ -161,14 +161,11 @@ impl Lookup {
         if !case.lost_launch() {
             return;
         }
-        assert_eq!(
-            self.attempts - self.missed,
-            1,
-            "expected a positive launch lookup before deletion"
-        );
+        assert_eq!(self.attempts - self.missed, u64::from(!case.unresolved()));
         match case.visibility {
-            Visibility::NextSweep | Visibility::ListedOnly => {
-                assert!(self.lists > 1 && self.missed > 1);
+            Visibility::HiddenLaunch | Visibility::ListedOnly => {
+                assert_eq!(self.lists, 1);
+                assert!(self.missed > 1);
             }
             Visibility::MissOnce => assert_eq!(self.missed, 1),
             _ => assert_eq!(self.missed, 0),
@@ -196,7 +193,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn check_claims(&self, report: &runtime::Simulation, work: usize, fault: Fault) {
+    fn check_claims(&self, report: &runtime::Simulation, work: usize, case: Cloud) {
         assert!(
             self.launches
                 .iter()
@@ -206,7 +203,7 @@ impl Stats {
             Observation::Dispatch(name) => Some(name),
             _ => None,
         });
-        if fault == Fault::Unsent {
+        if case.fault == Fault::Unsent {
             assert_eq!(dispatched.next(), Some(&Name::from_static("agent-0")));
         }
         assert!(dispatched.eq(self.launches.iter().map(|launch| &launch.name)));
@@ -225,6 +222,13 @@ impl Stats {
                 format!("agents/{}", launch.role)
             };
             let receipt = &inventory.slots[&slot];
+            if case.unresolved() {
+                assert!(
+                    matches!(receipt, ownership::Receipt::Launch { provider, launch: name }
+                    if provider.as_str() == "sim" && name == &launch.name)
+                );
+                continue;
+            }
             let (provider, id) = super::record::assigned(receipt);
             assert_eq!(provider.as_str(), "sim");
             assert_eq!(id, launch.id);
@@ -285,7 +289,7 @@ impl Cloud {
         use Fault::{Clean, LateLaunch, LostDelete, LostLaunch, MissingTunnel, RejectIdentity};
         use Service::{Ec2, Modal};
         use Visibility::{
-            DelayedDelete, DelayedLaunch, HiddenList, Immediate, MissOnce, NextSweep,
+            DelayedDelete, DelayedLaunch, HiddenLaunch, HiddenList, Immediate, MissOnce,
         };
 
         let simple = !routed && runners == 0;
@@ -327,7 +331,7 @@ impl Cloud {
                     1 => MissOnce,
                     2 => HiddenList,
                     _ if network & 64 != 0 => Visibility::ListedOnly,
-                    _ => NextSweep,
+                    _ => HiddenLaunch,
                 };
                 (service, lost, visibility)
             }
@@ -378,6 +382,13 @@ impl Cloud {
         matches!(
             self.fault,
             Fault::LostLaunch | Fault::LateLaunch | Fault::MalformedId
+        )
+    }
+
+    fn unresolved(self) -> bool {
+        matches!(
+            self.visibility,
+            Visibility::HiddenLaunch | Visibility::ListedOnly
         )
     }
 
@@ -498,9 +509,15 @@ impl Cloud {
         }
         assert_eq!(stats.injected, self.fault != Fault::Clean);
         assert_eq!(report.cleanup_error, None);
-        assert!(report.live.is_empty());
-        assert_eq!(stats.live, 0);
-        assert_eq!(stats.launches.len() as u64, stats.deleted);
+        if self.fault == Fault::LostDelete {
+            let inventory = super::record::inventory(&report.files, "simulation");
+            let id = super::record::unconfirmed(report, &inventory);
+            assert!(stats.launches.iter().any(|launch| launch.id == id));
+        } else {
+            assert!(report.live.is_empty());
+        }
+        assert_eq!(stats.live, u64::from(self.unresolved()));
+        assert_eq!(stats.launches.len() as u64, stats.deleted + stats.live);
         let draining = matches!(
             case.fault,
             Some(SimulationFault::InterruptAfter(_) | SimulationFault::InterruptStalled(_))
@@ -511,10 +528,7 @@ impl Cloud {
         let judge = !draining
             && case.fault != Some(SimulationFault::FailWithdrawalSync)
             && self.fault != Fault::LostDelete
-            && !matches!(
-                self.visibility,
-                Visibility::NextSweep | Visibility::ListedOnly
-            )
+            && !self.unresolved()
             && interrupted == 0
             && !matches!(
                 case.fault,
@@ -540,7 +554,7 @@ impl Cloud {
             stats.launches.len(),
             work + case.runners + usize::from(judge)
         );
-        stats.check_claims(report, work, self.fault);
+        stats.check_claims(report, work, self);
         assert_eq!(
             report
                 .events
@@ -554,10 +568,7 @@ impl Cloud {
     }
 
     fn failed(self, report: &runtime::Simulation, case: &Case, batch: &mut Batch) -> Option<usize> {
-        if matches!(
-            self.visibility,
-            Visibility::NextSweep | Visibility::ListedOnly
-        ) {
+        if self.unresolved() {
             assert!(matches!(report.outcome, Err(Stopped::Failed(_))));
             assert!(!report.trace.iter().any(|(_, event)| matches!(
                 event,

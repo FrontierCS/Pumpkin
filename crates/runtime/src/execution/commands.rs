@@ -518,6 +518,7 @@ pub(crate) fn fill(
     launch: Launch,
     fill: &dyn provider::Fill,
     journal: &mut crate::record::claim::Journal<impl crate::record::claim::Storage>,
+    inventory: &mut crate::sandbox::Inventory,
 ) -> Result<provider::AssetRef, crate::Stopped> {
     use stdx::time::{Clock as _, Machine};
 
@@ -577,14 +578,17 @@ pub(crate) fn fill(
             Err(why) => return failed_also(result, Err(why)),
         }
     };
-    let release = release_fill(run, launch, fill.operations(), &id, persist, journal);
+    let release = release_fill(run, &launch, fill.operations(), &id, persist, journal);
+    if release.is_ok() {
+        inventory.track(launch.provider, &id);
+    }
     failed_also(result, release)
 }
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 fn release_fill(
     run: &RunTag,
-    launch: Launch,
+    launch: &Launch,
     operations: &dyn Operations,
     id: &SandboxId,
     persist: bool,
@@ -596,12 +600,18 @@ fn release_fill(
     let crate::record::claim::Launch { slot, provider, .. } = launch;
     if persist {
         journal
-            .known(&slot, &provider, id, None)
+            .known(slot, provider, id, None)
             .context(format_args!("recording fill sandbox {}", id.as_str()))?;
     }
     let deleted = finish(operations.delete(run, std::slice::from_ref(id)));
-    let receipt = journal.known(&slot, &provider, id, Some(deleted.is_ok()));
-    crate::failed_also(deleted.context("deleting the asset fill sandbox"), receipt)
+    let receipt = journal.known(slot, provider, id, Some(deleted.is_ok()));
+    crate::failed_also(
+        deleted.context(format_args!(
+            "deleting asset fill sandbox `{}` on provider `{provider}` failed",
+            id.as_str()
+        )),
+        receipt,
+    )
 }
 
 #[cfg(all(target_os = "linux", feature = "live"))]

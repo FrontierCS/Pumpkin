@@ -363,6 +363,43 @@ pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
     (provider, id)
 }
 
+pub(super) fn unconfirmed<'a>(report: &Simulation, inventory: &'a ownership::Snapshot) -> &'a str {
+    assert_eq!(report.live.len(), 1);
+    let slot = *report.live.first().unwrap();
+    assert!(!report.deleted.contains(&slot));
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::ReleaseRecorded(slot))
+    );
+    let mut remaining = inventory
+        .slots
+        .values()
+        .filter(|entry| entry.deleted() != Some(true));
+    let Some(ownership::Receipt::Created {
+        id,
+        provider,
+        delete: Some(ownership::Deletion::Failed),
+    }) = remaining.next()
+    else {
+        unreachable!("a failed delete must retain its ID")
+    };
+    assert!(remaining.next().is_none());
+    let error = report
+        .cleanup_error
+        .as_ref()
+        .or(report.outcome.as_ref().err())
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains(id) && error.contains(provider.as_str()),
+        "{error}"
+    );
+    assert!(removals(report).next().is_none());
+    id
+}
+
 pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> bool {
     if !report.live.is_empty() || report.cleanup_error.is_some() {
         return false;
@@ -502,6 +539,28 @@ pub(super) fn recovery(
     assert!(outstanding.is_empty());
 }
 
+fn judge_deletion(report: &Simulation, judge: u64) {
+    use Observation::{Close, Delete, Deleted, Published};
+
+    let mut order = report.trace.iter().filter_map(|(_, event)| match event {
+        Published => Some(event),
+        Close(id) | Delete(id) | Deleted(id) if *id == judge => Some(event),
+        _ => None,
+    });
+    for event in [Published, Close(judge), Delete(judge)] {
+        assert_eq!(order.next(), Some(&event));
+    }
+    if report.cleanup_error.is_some() {
+        assert_eq!(report.live, BTreeSet::from([judge]));
+        let snapshot = inventory(&report.files, "simulation");
+        assert_eq!(unconfirmed(report, &snapshot), "simulation.job-0");
+    } else {
+        assert_eq!(order.next(), Some(&Deleted(judge)));
+        assert!(report.live.is_empty());
+    }
+    assert_eq!(order.next(), None);
+}
+
 pub(super) fn lifecycle(
     report: &Simulation,
     judge: u64,
@@ -509,22 +568,16 @@ pub(super) fn lifecycle(
     missing: Option<usize>,
     fault: Option<Fault>,
 ) {
-    use Observation::{Close, Delete, Deleted, Published};
-
+    judge_deletion(report, judge);
     let agents = &report.outcome.as_ref().unwrap().agents;
     let pending = report.cleanup_error.is_some();
-    let order = report.trace.iter().filter_map(|(_, event)| match event {
-        Published => Some(event),
-        Close(id) | Delete(id) | Deleted(id) if *id == judge => Some(event),
-        _ => None,
-    });
-    assert!(order.eq([Published, Close(judge), Delete(judge), Deleted(judge)].iter()));
-    assert!(report.live.is_empty());
     let expected = (0..judge)
         .filter(|id| Some(*id) != missing.map(|i| i as u64))
         .chain(runners);
     let mut deleted = report.deleted.clone();
-    assert_eq!(deleted.pop(), Some(judge));
+    if !pending {
+        assert_eq!(deleted.pop(), Some(judge));
+    }
     deleted.sort_unstable();
     assert!(deleted.into_iter().eq(expected));
     let mut torn_down = BTreeSet::new();

@@ -149,7 +149,16 @@ impl Phase {
             ControlFlow::Continue(drain) => Self::Drain(drain),
             ControlFlow::Break(completed) => Self::Sweep {
                 completed,
-                sweep: Sweep::Drain(Ok(())),
+                // Verification owns every remaining work allocation. Drain it
+                // under its original deadlines, even if it already failed.
+                sweep: if matches!(owner.verdict, Verdict::Verifying(_)) {
+                    Sweep::Verify {
+                        drained: Ok(()),
+                        cleanup: Ok(()),
+                    }
+                } else {
+                    Sweep::Drain(Ok(()))
+                },
             },
         })
     }
@@ -795,7 +804,7 @@ impl<'w> Owner<'w> {
             Ready::Socket(id) if expired => {
                 return io.hold_connection(id).map_err(|why| why.to_string());
             }
-            Ready::Loaded(..) | Ready::WorkFinished(_) if expired => return Ok(()),
+            Ready::Loaded(..) | Ready::WorkFinished(Ok(())) if expired => return Ok(()),
             Ready::Tree(done) if expired => self.trees.completed(done.key),
             Ready::Tree(completion) => self.tree_ready(io, completion, None)?,
             Ready::Published(result) => {

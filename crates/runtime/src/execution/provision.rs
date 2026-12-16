@@ -284,9 +284,26 @@ impl<'p, C> Provision<'p, C> {
         live: Live,
         run: &RunTag,
         began: Duration,
-    ) -> Result<(), String> {
-        let pending = self.plans[&live.which.role()].delete(run, &live.sandbox, began)?;
-        self.insert(id, Work::Delete(pending, live))
+        placed: &Placed,
+        logged: &mut Vec<crate::Entry>,
+    ) -> Result<Option<ledger::Request>, String> {
+        match self.plans[&live.which.role()].delete(run, &live.sandbox, began) {
+            Ok(pending) => {
+                self.insert(id, Work::Delete(pending, live))?;
+                Ok(None)
+            }
+            Err(why) => {
+                let deleted = Undeleted::of(vec![(live.sandbox.clone(), why)]);
+                let removals = self.admissions.inventory.after_delete(
+                    placed,
+                    logged,
+                    live.which,
+                    &live.sandbox,
+                    deleted,
+                );
+                Ok(Some(ledger::Request::Deleted(id, removals)))
+            }
+        }
     }
 
     fn insert(&mut self, id: u64, work: Work<'p, C>) -> Result<(), String> {

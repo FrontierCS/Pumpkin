@@ -36,6 +36,10 @@ The driver locks `driver.pid` and records ownership in `sandboxes.jsonl`. A clou
 
 Each nonblank line pairs a checksum with an update. For each `slot`, the last `receipt` replaces earlier ones. A null receipt withdraws a request known never to have started. A pending receipt carries the operation the provider must confirm, even when its value is null. For a created sandbox, `delete.state` records the result of a deletion attempt. The journal checksum covers the run ID, byte offset and padded update.
 
+The driver tries to delete each allocation once. A failed deletion can leave the sandbox running, even if a later listing omits its ID. Before deleting a sandbox found only in a listing, Pumpkin records its provider and ID in a fresh `listed/<offset>` slot. Check the journal and run `pumpkin reap` to try again.
+
+Configured providers can share an inventory. The same ID can also name different allocations in two regions. Pumpkin keeps explicit claims separate by provider name. If another provider lists an ID the driver has already handled, the driver records that sighting separately for an operator. It does the same when several providers list an ID that no claim identifies. Verify the accounts and regions before reaping. The next reap checks each recorded provider separately.
+
 A reap records confirmed removals in `reaps.jsonl`. Each checksum covers the run ID, provider, sandbox ID, removal time and ownership slots. A receipt clears only the created sandboxes in those slots. A provider may reuse an ID for a later launch.
 
 Older removal receipts without `slots` remain in the record. They cannot clear a claim, so a copy that relies on them stays unsettled and the controller keeps its record. A reap waits to retry those IDs until it has resolved all uncertain launches. Run `pumpkin reap` to confirm deletion again, then `pumpkin wait` to refresh the copy.

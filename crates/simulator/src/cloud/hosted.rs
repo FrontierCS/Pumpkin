@@ -123,6 +123,7 @@ struct Region<'a> {
 #[derive(Default, Serialize)]
 struct State {
     resources: BTreeMap<String, Resource>,
+    attempts: BTreeSet<String>,
     misses: u32,
     matches: u32,
     unconfirmed: Vec<Unconfirmed>,
@@ -132,7 +133,6 @@ struct State {
 enum Unconfirmed {
     Pending,
     Lost(Duration),
-    Missing(Duration),
 }
 
 #[derive(Serialize)]
@@ -316,6 +316,10 @@ impl Region<'_> {
     }
 
     fn delete(&self, state: &mut State, run: &str, id: &str, now: Duration) -> Reply {
+        assert!(
+            state.attempts.insert(id.to_owned()),
+            "repeated delete for {run} {id}"
+        );
         let r = state.resources.get_mut(id).unwrap();
         assert_eq!(r.run, run);
         let effect = match (self.platform, self.case) {
@@ -325,12 +329,7 @@ impl Region<'_> {
         };
         match self.platform {
             Platform::Runpod => {
-                if let Status::Deleting { at } = r.status {
-                    assert!(now >= at);
-                    state.unconfirmed.push(Unconfirmed::Missing(now));
-                    return reply(TICK, Release::Missing);
-                }
-                if self.case == LostTermination && state.unconfirmed.is_empty() {
+                if self.case == LostTermination {
                     return state.lose_termination(now, TICK);
                 }
                 r.status = Status::Deleting { at: now + effect };
@@ -340,10 +339,6 @@ impl Region<'_> {
                 reply(effect + TICK, Release::Deleted)
             }
             Platform::Daytona => {
-                // The helper checks the current status by ID before sending a DELETE.
-                if matches!(r.status, Status::Deleting { .. }) {
-                    return self.wait(state, run, id, now);
-                }
                 r.status = Status::Deleting { at: now + effect };
                 reply(TICK, Release::Accepted)
             }
@@ -433,6 +428,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
     for state in [&runpod, &vm] {
         let lookup = u32::from(matches!(case, LostLaunches | HostedDriverLoss));
         assert_eq!((state.misses, state.matches), (lookup, lookup));
+        assert!(state.attempts.iter().eq(state.resources.keys()));
     }
     if case == PendingDaytona {
         assert_eq!(vm.unconfirmed, [Unconfirmed::Pending]);
@@ -513,46 +509,46 @@ fn check_termination(
     runpod: &State,
     report: &Simulation,
     inventory: &ownership::Snapshot,
-) {
-    if !matches!(case, LostTermination | LostTerminationReply) {
-        assert_eq!(runpod.unconfirmed, []);
-        return;
-    }
-    let solver = &inventory.slots["agents/solver"];
-    let (_, id) = record::assigned(solver);
-    let Status::Deleting { at } = runpod.resources[id].status else {
-        unreachable!("both histories end with the sandbox gone")
+) -> bool {
+    let missing = match case {
+        LostTermination | LostTerminationReply => 0,
+        PendingDaytona => 1,
+        _ => {
+            assert_eq!(runpod.unconfirmed, []);
+            return true;
+        }
     };
+    assert_eq!(report.live, BTreeSet::from([missing]));
+    assert_eq!(report.deleted, [1 - missing]);
+    let id = record::unconfirmed(report, inventory);
+    let end = report.trace.last().unwrap().0;
     match (case, runpod.unconfirmed.as_slice()) {
         (LostTermination, [Unconfirmed::Lost(lost)]) => {
-            assert!(*lost < at && at < observed_at(report, &Observation::Deleted(0)));
+            assert!(*lost <= end);
+            assert!(
+                runpod
+                    .listed("first", end)
+                    .map(|(k, _)| k.as_str())
+                    .eq([id])
+            );
         }
-        (LostTerminationReply, [Unconfirmed::Lost(lost), Unconfirmed::Missing(retry)]) => {
-            assert!(at < *lost && lost <= retry);
-            assert_eq!(report.live, BTreeSet::from([0]));
-            assert_eq!(report.deleted, [1]);
-            assert!(matches!(
-                solver,
-                ownership::Receipt::Created {
-                    delete: Some(ownership::Deletion::Failed),
-                    ..
-                }
-            ));
-            assert_eq!(inventory.slots["agents/alternate"].deleted(), Some(true));
+        (LostTerminationReply, [Unconfirmed::Lost(lost)]) => {
+            let Status::Deleting { at } = runpod.resources[id].status else {
+                unreachable!("the provider committed the lost reply's deletion")
+            };
+            assert!(at < *lost && *lost <= end);
+            assert!(runpod.listed("first", end).next().is_none());
         }
-        _ => unreachable!(
-            "unexpected termination history for {case:?}: {:?}",
-            runpod.unconfirmed
-        ),
+        (PendingDaytona, []) => {}
+        _ => unreachable!("unexpected termination history for {case:?}"),
     }
+    false
 }
 
 fn check(report: &Simulation, runpod: &State, vm: &State, run: &str, start: Duration, case: Case) {
     let inventory = record::inventory(&report.files, run);
-    check_termination(case, runpod, report, &inventory);
-    let confirmed = case != LostTerminationReply;
-    let released = record::released(report, &inventory);
-    assert_eq!(released, confirmed, "{:?}", report.outcome);
+    let confirmed = check_termination(case, runpod, report, &inventory);
+    assert_eq!(record::released(report, &inventory), confirmed);
     let judge = report.trace.iter().find_map(|(at, event)| {
         matches!(event, Observation::Create { id: 2, .. }).then_some(start + *at)
     });
@@ -567,10 +563,17 @@ fn check(report: &Simulation, runpod: &State, vm: &State, run: &str, start: Dura
                 record::assigned(&inventory.slots[mixed::slot(&r.name)]),
                 (&provider, id.as_str())
             );
+            if case == LostTermination && provider == RUNPOD {
+                assert!(matches!(r.status, Status::Ready(_)));
+                continue;
+            }
             let Status::Deleting { at } = r.status else {
                 unreachable!("resource {id} leaked")
             };
-            assert!(at <= start + report.trace.last().unwrap().0);
+            assert_eq!(
+                at > start + report.trace.last().unwrap().0,
+                case == PendingDaytona && provider == DAYTONA
+            );
             if case == HostedDriverLoss && start.is_zero() {
                 assert!(at > r.hard_end);
             }
@@ -595,11 +598,7 @@ fn check(report: &Simulation, runpod: &State, vm: &State, run: &str, start: Dura
     }
     assert_eq!(launches, inventory.slots.len());
     assert_eq!(record::settled(&report.files, run, || inventory), confirmed);
-    if matches!(
-        case,
-        PendingDaytona | LostTermination | LostTerminationReply
-    ) || case == HostedDriverLoss && start.is_zero()
-    {
+    if !confirmed || case == HostedDriverLoss && start.is_zero() {
         assert_eq!(launches, 2);
         assert!(
             report.outcome.is_err() && judge.is_none(),

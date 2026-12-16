@@ -301,7 +301,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
             ResultOf::Cleanup(reply) => {
                 let mut cleanup = self.cleanup.take().ok_or("unexpected cleanup result")?;
-                cleanup.complete(reply);
+                cleanup.complete(reply, &self.provision.admissions.inventory);
                 ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
             }
             ResultOf::Deleted(live, deleted) => {

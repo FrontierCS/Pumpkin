@@ -43,7 +43,6 @@ pub(super) enum Release {
     Accepted,
     Deleted,
     Unconfirmed,
-    Missing,
 }
 
 fn send(run: &str, call: Call, by: Duration) -> Command {
@@ -207,9 +206,6 @@ impl Job<Result<(), Undeleted>> for Delete {
                     return Step::Run(send(&self.run, call, by));
                 }
                 Ok(Release::Deleted) => {}
-                Ok(Release::Missing) => self
-                    .failed
-                    .push((id, "Runpod sandbox ID missing after termination".into())),
                 Ok(Release::Unconfirmed) => self.failed.push((id, "deletion still pending".into())),
                 Err(why) => self.failed.push((id, why)),
             }

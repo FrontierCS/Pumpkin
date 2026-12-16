@@ -121,7 +121,10 @@ impl Case {
     }
 
     fn pending(self) -> bool {
-        matches!(self, AgedOut | PostVerdict | Unprotected | ExpiredLaunch)
+        matches!(
+            self,
+            LostDeletion | AgedOut | PostVerdict | Unprotected | ExpiredLaunch
+        )
     }
 }
 

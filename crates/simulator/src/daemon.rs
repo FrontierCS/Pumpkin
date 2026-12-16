@@ -10,7 +10,7 @@ use provider::{RunTag, Sweep};
 use runtime::{Observation, Simulation, SimulationFault, Stopped};
 use schema::ir::Name;
 
-use super::{Batch, Case};
+use super::{Batch, Case, record};
 
 fn assert_clean(inventory: &Inventory) {
     assert!(inventory.containers.is_empty());
@@ -125,7 +125,7 @@ impl Scenario {
                     _ => Self::FailedStart(fault),
                 }
             }
-            56..=143 => Self::Stop(cut(DELETE[usize::from((draw - 56) / 8)]), Cleanup::Retry),
+            56..=143 => Self::Stop(cut(DELETE[usize::from((draw - 56) / 8)]), Cleanup::Teardown),
             144..=147 => Self::FailedStart(Fault::RejectTask),
             148..=151 => Self::Stop(Fault::DelayedContainer, Cleanup::LateContainer),
             152..=159 => {
@@ -248,7 +248,17 @@ impl Scenario {
 
     fn resources(self, inventory: &Inventory, sandboxes: usize, job: u64) {
         use Fault::{After, Before};
-        assert_clean(inventory);
+        if matches!(self, Self::FinalDelete) {
+            assert!(inventory.containers.keys().map(String::as_str).eq([JUDGE]));
+            assert!(inventory.snapshots.is_empty() && inventory.tasks.is_empty());
+            assert!(
+                inventory.logs.is_empty()
+                    && inventory.leases.is_empty()
+                    && inventory.pins.is_empty()
+            );
+        } else {
+            assert_clean(inventory);
+        }
         assert_eq!(inventory.live_at_lease[&format!("simulation.job-{job}")], 0);
         let fault = self.fault();
         let mut remaining = sandboxes as u64;
@@ -263,9 +273,8 @@ impl Scenario {
             );
             match rpc {
                 Rpc::CreateContainer => {
-                    let retry = u64::from(matches!(self, Self::FinalDelete));
-                    assert_eq!(inventory.reached[&Rpc::DeleteContainer], remaining + retry);
-                    assert_eq!(inventory.reached[&Rpc::DeleteTask], remaining + retry);
+                    assert_eq!(inventory.reached[&Rpc::DeleteContainer], remaining);
+                    assert_eq!(inventory.reached[&Rpc::DeleteTask], remaining);
                 }
                 Rpc::StartTask => {
                     remaining -= u64::from(fault == Some(Fault::ExitAfterStart));
@@ -319,7 +328,7 @@ impl Scenario {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Cleanup {
-    Retry,
+    Teardown,
     MissingLease,
     MissingContainer,
     LateContainer,
@@ -338,35 +347,16 @@ impl Cleanup {
         let agents = case.workload.agents as u64;
         let state = model.daemon.inventory();
         let count = |rpc| state.reached.get(&rpc).copied().unwrap_or(0);
-        let created = agents - u64::from(self != Self::Retry);
+        let created = agents - u64::from(self != Self::Teardown);
         let started = created - cancelled_before_start(&state, fault, case, report);
         assert_eq!(count(Rpc::StartTask), started);
-        let killed = started + u64::from(fault == Fault::Before(Rpc::KillTask));
-        assert_eq!(count(Rpc::KillTask), killed);
-        // A sweep repeats Tasks/Delete if the container outlived the first
-        // removal attempt. A late container never got as far as Tasks/Create.
-        let repeat = matches!(
-            fault,
-            Fault::Before(
-                Rpc::DeleteContainer
-                    | Rpc::DeleteTask
-                    | Rpc::ListLeases
-                    | Rpc::Stat
-                    | Rpc::RemoveSnapshot
-            ) | Fault::After(Rpc::DeleteTask | Rpc::ListLeases | Rpc::Stat | Rpc::RemoveSnapshot)
-                | Fault::DelayedContainer
-        );
-        assert_eq!(
-            count(Rpc::DeleteTask),
-            created + u64::from(repeat),
-            "{fault:?}"
-        );
+        if self != Self::Teardown {
+            assert_eq!(count(Rpc::KillTask), started);
+            assert_eq!(count(Rpc::DeleteTask), created);
+        }
         match self {
-            Self::Retry => {
-                assert_clean(&state);
-                for rpc in [Rpc::DeleteContainer, Rpc::RemoveSnapshot] {
-                    assert_eq!(count(rpc), agents + u64::from(fault == Fault::Before(rpc)));
-                }
+            Self::Teardown => {
+                failed_release(&state, report, fault, agents, started);
                 batch.cleanup_failed += 1;
             }
             Self::MissingLease => {
@@ -387,9 +377,18 @@ impl Cleanup {
                 batch.retained += 1;
             }
             Self::LateContainer => {
-                assert_clean(&state);
+                let id = state.faulted_id.as_ref().unwrap();
                 assert_eq!(state.published_late, state.faulted_id.as_slice());
-                assert_eq!(count(Rpc::DeleteContainer), agents);
+                assert_eq!(count(Rpc::DeleteContainer), created);
+                assert!(state.containers.keys().eq([id]));
+                assert!(state.snapshots.keys().eq([id]));
+                assert!(state.leases.keys().eq([id]));
+                assert!(state.pins.keys().eq([id]));
+                assert!(state.tasks.is_empty() && state.logs.is_empty());
+                let snapshot = record::inventory(&report.files, "simulation");
+                assert!(snapshot.slots.values().any(|receipt| matches!(receipt,
+                    ownership::Receipt::Pending { id: held, .. } if held == id
+                )));
                 batch.delayed_container += 1;
             }
             Self::PendingTask => {
@@ -404,6 +403,76 @@ impl Cleanup {
             }
         }
     }
+}
+
+fn failed_release(state: &Inventory, report: &Simulation, fault: Fault, agents: u64, started: u64) {
+    use Rpc::{
+        DeleteContainer, DeleteTask, KillTask, ListContainers, ListSnapshots, RemoveSnapshot, Stat,
+        WaitTask,
+    };
+
+    let (cut, lost) = match fault {
+        Fault::Before(rpc) => (rpc, false),
+        Fault::After(rpc) => (rpc, true),
+        _ => unreachable!("only a failed cleanup RPC can interrupt a release"),
+    };
+    let through = DELETE.iter().position(|rpc| *rpc == cut).unwrap();
+    let attempted = |rpc| DELETE[..=through].contains(&rpc);
+    let applied = |rpc| attempted(rpc) && (cut != rpc || lost);
+    for rpc in [
+        KillTask,
+        WaitTask,
+        DeleteTask,
+        Stat,
+        RemoveSnapshot,
+        DeleteContainer,
+    ] {
+        let expected = if matches!(rpc, KillTask | WaitTask) {
+            started
+        } else {
+            agents
+        };
+        let observed = state.reached.get(&rpc).copied().unwrap_or(0);
+        assert_eq!(
+            observed,
+            expected - u64::from(!attempted(rpc)),
+            "{rpc:?} at {fault:?}"
+        );
+    }
+    let snapshot = record::inventory(&report.files, "simulation");
+    if matches!(cut, ListSnapshots | ListContainers) {
+        assert_clean(state);
+        assert!(record::released(report, &snapshot));
+        return;
+    }
+    let id = record::unconfirmed(report, &snapshot);
+    if let Some(failed) = &state.faulted_id {
+        assert_eq!(failed, id);
+    }
+    let held = |gone: bool| (!gone).then_some(id);
+    assert!(
+        state
+            .tasks
+            .keys()
+            .map(String::as_str)
+            .eq(held(applied(DeleteTask)))
+    );
+    assert!(
+        state
+            .snapshots
+            .keys()
+            .map(String::as_str)
+            .eq(held(applied(RemoveSnapshot)))
+    );
+    assert!(
+        state
+            .containers
+            .keys()
+            .map(String::as_str)
+            .eq(held(applied(DeleteContainer)))
+    );
+    assert_eq!(state.logs.len(), usize::from(!attempted(DeleteContainer)));
+    assert!(state.leases.is_empty() && state.pins.is_empty());
 }
 
 // A failed setup can trigger deletion while the other creates are still in flight.
@@ -442,7 +511,10 @@ fn cancelled_before_start(
         }
         let operations = &state.lifecycle[&format!("simulation.agent-{id}")];
         let actual: Vec<_> = operations.iter().map(|(_, call)| *call).collect();
-        if actual == [CreateTask, DeleteTask, RemoveSnapshot, DeleteContainer] {
+        if state.faulted_id == Some(format!("simulation.agent-{id}")) {
+            assert_eq!(actual, [CreateTask, StartTask]);
+            assert_eq!(cancelled, None);
+        } else if actual == [CreateTask, DeleteTask, RemoveSnapshot, DeleteContainer] {
             let at = cancelled.unwrap();
             assert!(operations[0].0 <= at && at < operations[1].0);
             unstarted += 1;

@@ -15,6 +15,7 @@ pub(crate) enum Action {
     Locate(Launch),
     Confirm(Claim),
     Persist(Claim),
+    Discover(BTreeMap<String, BTreeSet<usize>>),
     Delete(Vec<SandboxId>),
     Record(Deletions),
 }
@@ -33,13 +34,20 @@ struct Assignments {
 
 pub(crate) struct Deletions {
     pub(crate) ids: Vec<SandboxId>,
-    pub(crate) deleted: Result<(), Undeleted>,
+    deleted: Result<(), Undeleted>,
     assigned: BTreeMap<String, Assignments>,
 }
 
 impl Deletions {
+    pub(crate) fn removed(&self, id: &SandboxId) -> bool {
+        !self
+            .deleted
+            .as_ref()
+            .is_err_and(|failure| failure.why(id).is_some())
+    }
+
     pub(crate) fn slots(&self, id: &SandboxId) -> &[String] {
-        self.assigned.get(id.as_str()).map_or(&[], |a| &a.slots)
+        &self.assigned[id.as_str()].slots
     }
 }
 
@@ -147,7 +155,12 @@ impl<P: Copy> Release<P> {
         self.current += 1;
         if self.current == self.providers.len() {
             self.current = 0;
-            self.next_delete();
+            let ids = self.unclaimed();
+            if ids.is_empty() {
+                self.next_delete();
+            } else {
+                self.action = Action::Discover(ids);
+            }
         } else {
             self.action = Action::List;
         }
@@ -180,7 +193,9 @@ impl<P: Copy> Release<P> {
                     claim.provider
                 )),
             },
-            Action::Record(Deletions { deleted, .. }) => self.finish_delete(deleted, result),
+            Action::Record(Deletions { ids, deleted, .. }) => {
+                self.finish_delete(&ids, deleted, result);
+            }
             _ => unreachable!("only a confirmation or receipt can be checked"),
         }
     }
@@ -191,8 +206,62 @@ impl<P: Copy> Release<P> {
         self.next_claim();
     }
 
-    // Different provider names can share one inventory. Until every claim
-    // is durable, a listing can include another provider's only evidence.
+    // A listing can include another provider's only evidence. Resolve all
+    // launch operations before treating a listed ID as a separate allocation.
+    fn unclaimed(&self) -> BTreeMap<String, BTreeSet<usize>> {
+        let mut ids = BTreeMap::<String, BTreeSet<usize>>::new();
+        if !self.unresolved {
+            for (index, provider) in self.providers.iter().enumerate() {
+                for id in provider.listing.iter().flatten() {
+                    if !provider.assigned.contains_key(id.as_str()) {
+                        ids.entry(id.as_str().to_owned()).or_default().insert(index);
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn discover(
+        &mut self,
+        mut save: impl FnMut(&Name, &SandboxId) -> Result<String, String>,
+    ) {
+        let Action::Discover(ids) = mem::replace(&mut self.action, Action::List) else {
+            unreachable!("only an unclaimed ID needs a new slot")
+        };
+        for (id, sources) in ids {
+            let id = SandboxId::from(id);
+            let shared = sources.len() > 1;
+            if shared {
+                let names = sources
+                    .iter()
+                    .map(|&i| self.providers[i].name.as_str())
+                    .collect::<Vec<_>>();
+                self.failures.push(format!(
+                    "sandbox `{}` appeared on providers {}. Check ownership before reaping",
+                    id.as_str(),
+                    names.join(", ")
+                ));
+            }
+            for index in sources {
+                let provider = &mut self.providers[index];
+                let name = &provider.name;
+                let key = id.as_str();
+                match save(name, &id) {
+                    Err(why) => self.failures.push(format!(
+                        "sandbox `{key}` listed by provider `{name}` remains unconfirmed: {why}"
+                    )),
+                    Ok(_) if shared => {}
+                    Ok(slot) => {
+                        let assigned = provider.assigned.entry(key.to_owned()).or_default();
+                        assigned.slots.push(slot);
+                    }
+                }
+            }
+        }
+        self.next_delete();
+    }
+
     fn next_delete(&mut self) {
         while let Some(provider) = self.providers.front_mut() {
             let mut ids = match &mut provider.listing {
@@ -202,11 +271,10 @@ impl<P: Copy> Release<P> {
             // A legacy removal can refer to an earlier use of the ID. A retry
             // could erase the only evidence of a launch that is still hidden.
             let eligible = |id: &SandboxId| {
-                !self.unresolved
-                    || provider
-                        .assigned
-                        .get(id.as_str())
-                        .is_some_and(|a| !a.recheck)
+                provider
+                    .assigned
+                    .get(id.as_str())
+                    .is_some_and(|a| !self.unresolved || !a.recheck)
             };
             let mut seen = BTreeSet::new();
             ids.retain(|id| eligible(id) && seen.insert(id.as_str().to_owned()));
@@ -238,15 +306,28 @@ impl<P: Copy> Release<P> {
                 assigned: mem::take(&mut self.providers[0].assigned),
             });
         } else {
-            self.finish_delete(result, Ok(()));
+            self.finish_delete(&ids, result, Ok(()));
         }
     }
 
-    fn finish_delete(&mut self, deleted: Result<(), Undeleted>, recorded: Result<(), String>) {
-        let deleted = deleted.context(format_args!(
-            "deleting the sandboxes the run left on provider `{}` failed",
-            self.providers[0].name
-        ));
+    fn finish_delete(
+        &mut self,
+        ids: &[SandboxId],
+        deleted: Result<(), Undeleted>,
+        recorded: Result<(), String>,
+    ) {
+        let deleted = deleted.map_err(|failure| {
+            let failed = ids
+                .iter()
+                .filter(|id| failure.why(id).is_some())
+                .map(SandboxId::as_str)
+                .collect::<Vec<_>>();
+            format!(
+                "provider `{}` did not confirm deletion of {}: {failure}",
+                self.providers[0].name,
+                failed.join(", ")
+            )
+        });
         self.finish_provider(failed_also(deleted, recorded));
         self.next_delete();
     }

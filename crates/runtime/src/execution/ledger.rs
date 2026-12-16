@@ -12,7 +12,7 @@ use super::provision::Live;
 use crate::Entry;
 use crate::record::claim::{Claim, Journal, Launch, Storage};
 use crate::record::replace::{Publication, Step};
-use crate::sandbox::{Creation, Inventory, LiveReceipts, Removals, Saved, Start, Update};
+use crate::sandbox::{Creation, Inventory, LiveReceipts, Removal, Saved, Start, Update};
 
 pub(super) enum Request {
     Publish(Publication),
@@ -20,7 +20,7 @@ pub(super) enum Request {
     Command(u64, Update),
     Socket(u64, Update),
     Persist(u64, Claim),
-    Deleted(u64, Removals),
+    Deleted(u64, Removal),
     Receipt(Box<Cleanup>, Inventory),
 }
 

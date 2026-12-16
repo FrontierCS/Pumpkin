@@ -18,7 +18,7 @@ use crate::record::claim::{Claim, Journal, Launch as Intent, Ownership, Storage}
 pub(crate) struct Inventory {
     issued: BTreeMap<Name, Issued>,
     deletions: u64,
-    assigned: BTreeMap<Name, BTreeMap<String, Vec<Assignment>>>,
+    assigned: BTreeMap<String, BTreeMap<Name, Vec<Assignment>>>,
 }
 
 struct Issued {
@@ -27,7 +27,8 @@ struct Issued {
     after: u64,
 }
 
-// A later list can return a deleted ID. Keep its slot until a new launch reuses the ID.
+// A stale listing cannot distinguish a new allocation from a previous deletion.
+// Only a new claim can establish reuse.
 struct Assignment {
     which: Which,
     claim: Claim,
@@ -36,6 +37,7 @@ struct Assignment {
 
 enum State {
     Outstanding,
+    Unconfirmed,
     Deleted(u64),
 }
 
@@ -71,9 +73,9 @@ impl Inventory {
             .map_or(self.deletions, |issued| issued.after);
         let assignments = self
             .assigned
-            .entry(claim.provider.clone())
-            .or_default()
             .entry(claim.id.as_str().to_owned())
+            .or_default()
+            .entry(claim.provider.clone())
             .or_default();
         // Compare with dispatch, not the reply. A delayed claim or lookup
         // can arrive after a conflicting launch has already been deleted.
@@ -89,9 +91,34 @@ impl Inventory {
 
     fn assignments(&mut self, provider: &Name, id: &SandboxId) -> &mut [Assignment] {
         self.assigned
-            .get_mut(provider)
-            .and_then(|ids| ids.get_mut(id.as_str()))
+            .get_mut(id.as_str())
+            .and_then(|providers| providers.get_mut(provider))
             .map_or(&mut [], Vec::as_mut_slice)
+    }
+
+    // A fill or a listing has no workflow role. Keep its ID across both
+    // sweeps until a new launch explicitly claims it.
+    pub(crate) fn track(&mut self, provider: Name, id: &SandboxId) {
+        self.assigned
+            .entry(id.as_str().to_owned())
+            .or_default()
+            .entry(provider)
+            .or_default();
+    }
+
+    pub(crate) fn tracked(&self, provider: &Name, id: &SandboxId) -> bool {
+        self.assigned
+            .get(id.as_str())
+            .is_some_and(|names| names.contains_key(provider))
+    }
+
+    pub(crate) fn deleting(&mut self, placed: &Placed, which: Which, id: &SandboxId) {
+        let name = &placed.placement(which.role()).provider;
+        for entry in self.assignments(name, id) {
+            if entry.claim.known() && matches!(entry.state, State::Outstanding) {
+                entry.state = State::Unconfirmed;
+            }
+        }
     }
 
     pub(crate) fn outstanding(&self) -> impl Iterator<Item = Ownership> {
@@ -101,7 +128,7 @@ impl Inventory {
             .flatten()
             .filter_map(|entry| match entry.state {
                 State::Outstanding => Some(Ownership::Assigned(entry.claim.clone())),
-                State::Deleted(_) => None,
+                State::Unconfirmed | State::Deleted(_) => None,
             })
             .chain(
                 self.issued
@@ -307,46 +334,39 @@ impl Inventory {
         which: Which,
         id: &SandboxId,
         deleted: Result<(), Undeleted>,
-    ) -> Removals {
+    ) -> Removal {
         let on = &placed.placement(which.role()).provider;
-        let mut slots = Vec::new();
-        let recorded = self.record(
-            logged,
-            on,
-            std::slice::from_ref(id),
-            &deleted,
-            |slot, _, _| {
-                slots.push(slot.to_owned());
-                Ok(())
-            },
-        );
-        Removals {
-            slots,
+        let recorded = self.record(logged, on, id, deleted.is_ok());
+        Removal {
+            slot: which.record_dir(placed.workflow()),
             on: on.clone(),
             id: id.clone(),
             removed: deleted.is_ok(),
-            result: crate::failed_also(deleted.context("deleting the sandbox failed"), recorded),
+            result: crate::failed_also(
+                deleted.context(format_args!(
+                    "deleting sandbox `{}` on provider `{on}` failed",
+                    id.as_str()
+                )),
+                recorded,
+            ),
         }
     }
 }
 
-pub(crate) struct Removals {
-    slots: Vec<String>,
+pub(crate) struct Removal {
+    slot: String,
     on: Name,
     id: SandboxId,
     removed: bool,
     result: Result<(), String>,
 }
 
-impl Removals {
-    pub(crate) fn save(mut self, journal: &mut Journal<impl Storage>) -> Result<(), String> {
-        for slot in self.slots {
-            self.result = crate::failed_also(
-                self.result,
-                journal.known(&slot, &self.on, &self.id, Some(self.removed)),
-            );
-        }
-        self.result
+impl Removal {
+    pub(crate) fn save(self, journal: &mut Journal<impl Storage>) -> Result<(), String> {
+        crate::failed_also(
+            self.result,
+            journal.known(&self.slot, &self.on, &self.id, Some(self.removed)),
+        )
     }
 }
 
@@ -358,31 +378,58 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
             .issued
             .values()
             .find(|issued| issued.launch.slot == claim.slot);
-        if let Some(issued) = located {
+        let entries = if let Some(issued) = located {
             let mut known = claim.clone();
             known.mark_known();
-            // The ID is durable. Report a conflict when recording deletion
-            // so this sweep also releases the sandbox it just located.
-            inventory.assign(issued.which, known);
+            inventory.assign(issued.which, known)
         } else {
-            let pending = inventory
-                .assignments(&claim.provider, &claim.id)
+            let entries = inventory.assignments(&claim.provider, &claim.id);
+            let pending = entries
                 .iter_mut()
                 .find(|entry| entry.claim.slot == claim.slot)
                 .ok_or("missing claim for a persisted sandbox")?;
             pending.claim.mark_known();
+            entries
+        };
+        // After an unconfirmed delete, a late claim cannot prove ID reuse.
+        // Otherwise report any conflict when recording this allocation's release.
+        if entries
+            .iter()
+            .any(|entry| matches!(entry.state, State::Unconfirmed))
+        {
+            check_overlap(entries)?;
         }
         Ok(())
     }
 
+    fn discover(&mut self, provider: &Name, id: &SandboxId) -> Result<String, String> {
+        let slot = self.journal.discover(provider, id)?;
+        // Wait until all launch lookups have completed. A later provider
+        // can identify an allocation returned by an earlier listing.
+        let other = self
+            .inventory
+            .assigned
+            .get(id.as_str())
+            .and_then(|names| names.keys().next())
+            .map(|name| format!("also seen on `{name}`. Check ownership before reaping"));
+        self.inventory.track(provider.clone(), id);
+        other.map_or(Ok(slot), Err)
+    }
+
     fn record(&mut self, name: &Name, batch: &Deletions) -> Result<(), String> {
-        self.inventory.record(
-            self.logged,
-            name,
-            &batch.ids,
-            &batch.deleted,
-            |slot, id, removed| self.journal.known(slot, name, id, Some(removed)),
-        )
+        let mut result = Ok(());
+        for id in &batch.ids {
+            let removed = batch.removed(id);
+            result = crate::failed_also(
+                result,
+                self.inventory.record(self.logged, name, id, removed),
+            );
+            for slot in batch.slots(id) {
+                result =
+                    crate::failed_also(result, self.journal.known(slot, name, id, Some(removed)));
+            }
+        }
+        result
     }
 }
 
@@ -391,41 +438,31 @@ impl Inventory {
         &mut self,
         logged: &mut Vec<log::Entry>,
         name: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
-        mut write: impl FnMut(&str, &SandboxId, bool) -> Result<(), String>,
+        id: &SandboxId,
+        removed: bool,
     ) -> Result<(), String> {
-        let mut result = Ok(());
         self.deletions += 1;
         let at = self.deletions;
-        for id in ids {
-            let entries = self.assignments(name, id);
-            result = crate::failed_also(result, check_overlap(entries));
-            // A delete already in flight cannot release a later claim.
-            let mut assignments = entries
-                .iter_mut()
-                .filter(|entry| entry.claim.known())
-                .peekable();
-            let removed = deleted
-                .as_ref()
-                .err()
-                .and_then(|failure| failure.why(id))
-                .is_none();
-            if removed {
-                logged.push(log::Entry::Deleted(Deleted {
-                    sandbox: assignments.peek().map(|entry| entry.which.name()),
-                    provider: name.clone(),
-                    id: id.clone(),
-                }));
-            }
-            for entry in assignments {
-                entry.state = if removed {
-                    State::Deleted(at)
-                } else {
-                    State::Outstanding
-                };
-                result = crate::failed_also(result, write(&entry.claim.slot, id, removed));
-            }
+        let entries = self.assignments(name, id);
+        let result = check_overlap(entries);
+        // A delete already in flight cannot release a later claim.
+        let mut assignments = entries
+            .iter_mut()
+            .filter(|entry| entry.claim.known() && !matches!(entry.state, State::Deleted(_)))
+            .peekable();
+        if removed {
+            logged.push(log::Entry::Deleted(Deleted {
+                sandbox: assignments.peek().map(|entry| entry.which.name()),
+                provider: name.clone(),
+                id: id.clone(),
+            }));
+        }
+        for entry in assignments {
+            entry.state = if removed {
+                State::Deleted(at)
+            } else {
+                State::Unconfirmed
+            };
         }
         result
     }

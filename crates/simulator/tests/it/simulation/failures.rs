@@ -511,7 +511,9 @@ fn a_failed_driver_holds_its_reservation_until_the_last_write_returns() {
             assert_eq!(model.daemon.fault.get(), None);
             let at = |event: &Observation| report.trace.iter().find(|(_, e)| e == event).unwrap().0;
             let due = at(&Observation::Injected(fault)) + delay;
-            assert!(at(&Observation::Deleted(0)) < due);
+            assert!(at(&Observation::Delete(0)) < due);
+            assert!(at(&Observation::Deleted(1)) < due);
+            assert_eq!(report.deleted, [1]);
             assert!(report.trace.last().unwrap().0 >= due);
             let refused = reports[1].as_ref().unwrap_err();
             assert!(
@@ -519,7 +521,16 @@ fn a_failed_driver_holds_its_reservation_until_the_last_write_returns() {
                 "{refused}"
             );
             assert!(reports[2].as_ref().unwrap().outcome.is_ok());
-            assert_clean(&model.daemon.inventory());
+            let live = model.daemon.inventory();
+            assert_eq!(live.faulted_id.as_deref(), Some("first.agent-0"));
+            assert!(
+                live.containers
+                    .keys()
+                    .map(String::as_str)
+                    .eq(["first.agent-0"])
+            );
+            drop(live);
+            manual_cleanup(&model, report, "first", "first.agent-0");
         }
     });
 }
@@ -1104,6 +1115,31 @@ fn stopping_after_the_receipt_preserves_the_synced_prefix() {
     assert_eq!(report, inject(Fault::CrashAfterReply));
 }
 
+fn manual_cleanup(
+    model: &containerd_provider::Simulated,
+    report: &Simulation,
+    run: &str,
+    id: &str,
+) {
+    use provider::{RunTag, SandboxId, Sweep};
+
+    let bytes = &report.files[Path::new(ownership::FILE)];
+    let snapshot = ownership::Snapshot::read(run, bytes.as_slice()).unwrap();
+    let mut claims = snapshot
+        .slots
+        .values()
+        .filter(|slot| slot.deleted() != Some(true));
+    assert!(matches!(claims.next(), Some(ownership::Receipt::Created {
+        id: held, delete: Some(ownership::Deletion::Failed), ..
+    }) if held == id));
+    assert!(claims.next().is_none());
+    let run = RunTag::try_from(run.to_owned()).unwrap();
+    model
+        .delete(&run, &[SandboxId::from(id.to_owned())])
+        .unwrap();
+    assert_clean(&model.daemon.inventory());
+}
+
 #[test]
 fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
     use std::num::NonZeroUsize;
@@ -1133,11 +1169,18 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
     assert!(report.outcome.is_err());
     assert_eq!(model.daemon.fault.get(), None);
     let live = model.daemon.inventory();
-    assert_clean(&live);
-    // A sweep repeats Tasks/Delete for the one container that survived the failure.
-    assert_eq!(live.reached[&Rpc::DeleteTask], 3);
-    assert_eq!(live.reached[&Rpc::RemoveSnapshot], 3);
-    assert_eq!(live.reached[&Rpc::DeleteContainer], 2);
+    let held = live.faulted_id.clone().unwrap();
+    assert!(live.containers.keys().eq([&held]));
+    assert!(live.snapshots.keys().eq([&held]));
+    assert!(live.tasks.is_empty());
+    assert_eq!(live.logs.len(), 1);
+    assert_eq!(live.reached[&Rpc::DeleteTask], 2);
+    assert_eq!(live.reached[&Rpc::RemoveSnapshot], 2);
+    assert_eq!(live.reached[&Rpc::DeleteContainer], 1);
+    assert_eq!(report.deleted.len(), 1);
+    assert_ne!(held, format!("simulation.agent-{}", report.deleted[0]));
+    drop(live);
+    manual_cleanup(&model, &report, "simulation", &held);
 }
 
 #[test]
@@ -1167,10 +1210,18 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
     assert_eq!(model.daemon.skip.get(), 0);
     assert_eq!(inventory.lost_replies, [Rpc::DeleteContainer]);
     assert_clean(&inventory);
-    assert!(report.cleanup_error.is_some());
+    assert_eq!(inventory.reached[&Rpc::GetContainer], 2);
+    drop(inventory);
+    let Some(runtime::Stopped::Failed(error)) = &report.cleanup_error else {
+        panic!("the judge deletion failed after publication")
+    };
+    assert!(error.contains(super::JUDGE), "{error}");
     let bytes = &report.files[Path::new("outcome.json")];
     let verdict: Value = serde_json::from_slice(bytes).unwrap();
     assert_eq!(verdict["verdict"]["kind"], "returned");
+    assert_eq!(verdict["cleanup"], "pending");
+    assert_eq!(verdict["cleanup_error"], error.as_str());
+    manual_cleanup(&model, &report, "simulation", super::JUDGE);
     assert_eq!(
         report.outcome.unwrap().result.unwrap().values(),
         [(Name::from_static("agent"), serde_json::json!(AGENT_OUTPUT))]

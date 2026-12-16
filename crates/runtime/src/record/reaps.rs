@@ -54,11 +54,7 @@ pub(crate) fn append(
     let mut confirmed = Vec::new();
     let at_ns = log::nanos(at);
     for id in &batch.ids {
-        if batch
-            .deleted
-            .as_ref()
-            .is_err_and(|failed| failed.why(id).is_some())
-        {
+        if !batch.removed(id) {
             continue;
         }
         let slots = batch.slots(id);

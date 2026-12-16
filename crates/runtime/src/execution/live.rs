@@ -17,7 +17,10 @@ use crate::{Host, Runtime, Stopped};
 pub(crate) fn run<H: Host + Sync>(
     runtime: &mut Runtime<'_, H>,
     sandboxes: &mut crate::sandbox::Sandboxes<'_, H>,
-    journal: crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
+    ownership: (
+        crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
+        crate::sandbox::Inventory,
+    ),
     bodies: &Bodies<'_>,
     plans: crate::sandbox::Plans<'_>,
     private: Option<Listener>,
@@ -35,7 +38,7 @@ pub(crate) fn run<H: Host + Sync>(
     let mut owner = Owner::new(runtime.placed, bodies, core, routing);
     let completed = linux::with(
         (sandboxes, plans, private),
-        journal,
+        ownership,
         &clock,
         origin,
         file,

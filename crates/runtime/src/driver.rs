@@ -169,8 +169,9 @@ impl<H: Host + Sync> Run<'_, H> {
         record::write_json(host, &self.dir, "provider.json", &provided)?;
         let mut journal =
             record::claim::Disk::open(host, &self.dir, ownership::Writer::new(self.id.as_str()))?;
+        let mut inventory = sandbox::Inventory::default();
         let (published, published_assets) = Published::create(
-            |launch, fill| execution::fill(&self.id, launch, fill, &mut journal),
+            |launch, fill| execution::fill(&self.id, launch, fill, &mut journal, &mut inventory),
             &self.providers,
             &self.placed,
             &self.capable,
@@ -204,7 +205,7 @@ impl<H: Host + Sync> Run<'_, H> {
         let outcome = execution::run(
             &mut runtime,
             &mut sandboxes,
-            journal,
+            (journal, inventory),
             bodies,
             plans,
             private,

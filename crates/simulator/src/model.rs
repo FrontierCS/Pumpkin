@@ -81,7 +81,7 @@ impl Model {
             (Scenario::Clean, Some(Fault::InterruptModel)) => Exchange::Interrupted,
             (Scenario::Clean, Some(Fault::Publish)) => Exchange::Short,
             (_, _) if draw[26] >= 96 => return None,
-            (Scenario::Stop(_, Cleanup::Retry), None) if work.agents == 1 => Exchange::Short,
+            (Scenario::Stop(_, Cleanup::Teardown), None) if work.agents == 1 => Exchange::Short,
             (Scenario::Clean | Scenario::FinalDelete, None) => match draw[27] {
                 0..=31 => Exchange::Short,
                 32..=39 => Exchange::Unauthorized,

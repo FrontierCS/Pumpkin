@@ -70,7 +70,10 @@ pub(super) fn with<H: Host + Sync>(
         crate::sandbox::Plans<'_>,
         Option<Listener>,
     ),
-    journal: crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
+    ownership: (
+        crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
+        crate::sandbox::Inventory,
+    ),
     clock: &H::Clock,
     origin: UnixTime,
     log: impl Sink + Send,
@@ -83,7 +86,9 @@ pub(super) fn with<H: Host + Sync>(
     }
     .context("opening the execution poller")?;
     let workflow = sandboxes.workflow();
-    let provision = Provision::new(plans);
+    let (journal, inventory) = ownership;
+    let mut provision = Provision::new(plans);
+    provision.admissions.inventory = inventory;
     let host = sandboxes.host;
     let dir = sandboxes.record;
     let cancelled = AtomicBool::new(false);
@@ -321,13 +326,27 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .live
             .remove(&id)
             .ok_or_else(|| format!("unknown sandbox {id}"))?;
+        self.provision.admissions.inventory.deleting(
+            self.sandboxes.placed,
+            live.which,
+            &live.sandbox,
+        );
         if let Some(service) = self.sandboxes.operations(live.which.role()) {
             self.cloud
                 .submit(Job::delete(id, service, self.sandboxes.run, live));
             Ok(())
         } else {
-            self.provision
-                .delete(id, live, self.sandboxes.run, self.clock.now())
+            if let Some(write) = self.provision.delete(
+                id,
+                live,
+                self.sandboxes.run,
+                self.clock.now(),
+                self.sandboxes.placed,
+                &mut self.sandboxes.logged,
+            )? {
+                self.ledger.submit(write)?;
+            }
+            Ok(())
         }
     }
 }

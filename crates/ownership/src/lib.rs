@@ -281,6 +281,12 @@ impl Writer {
         }
     }
 
+    /// The offset of the next update, also unique across a verified reopen.
+    /// A failed write leaves the journal without an append position.
+    pub fn next_offset(&self) -> Option<u64> {
+        self.next
+    }
+
     /// Only a fully written frame advances the cursor. A sync error must
     /// still leave the next slot available to record a known rollback.
     pub fn append(

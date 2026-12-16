@@ -92,8 +92,10 @@ impl Job<ResultOfDelete> for Delete<'_> {
                 Err(error) => self.failures.push((
                     id.sandbox(),
                     format!(
-                        "instance `{id}` is left, as terminating it failed: {}",
-                        error.message
+                        "cannot confirm termination of instance `{id}`: {}. Check schedule `{}/{}`",
+                        error.message,
+                        self.reached.group.0,
+                        timer_name(&self.run, &id)
                     ),
                 )),
             },

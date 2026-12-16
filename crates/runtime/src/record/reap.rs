@@ -151,6 +151,7 @@ impl Record {
                     release.checked(result);
                 }
                 Action::Persist(claim) => release.checked(journal.persist(claim)),
+                Action::Discover(_) => release.discover(|name, id| journal.discover(name, id)),
                 Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
                 Action::Record(batch) => {
                     release.checked(self.note_reaped(step.name, batch, sandboxes));
