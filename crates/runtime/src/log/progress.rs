@@ -7,10 +7,10 @@
 //! driver clock.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::time::Duration;
-use std::{fmt, mem};
 
 use ownership::{Follow, Receipt};
 use provider::UnixTime;
@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::call::{CallEnd, CallOf, CallSpan};
 use super::logged::{self, CommandOf, Event, Line};
 use super::model_use::ModelUse;
-use super::roles::Roles;
+use super::roles::{Grant, Roles};
 use super::{Direction, Shown};
 use crate::TokenPrices;
 use crate::read_error::{ReadError, form, read_optional};
@@ -146,6 +146,17 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    fn new(roles: &Roles, role: Option<&str>, asked: Duration) -> Self {
+        let mut sandbox = Self {
+            asked,
+            ..Self::default()
+        };
+        if let Some(role) = role {
+            roles.place(&mut sandbox, role);
+        }
+        sandbox
+    }
+
     fn gone(&mut self, at: Duration) {
         self.gone.get_or_insert(at);
     }
@@ -395,7 +406,7 @@ pub(super) fn readout(
             unread,
         };
     };
-    reading.place_roles(inventory, roles);
+    reading.complete(inventory, roles);
     let Reading {
         started: _,
         last,
@@ -409,7 +420,7 @@ pub(super) fn readout(
         work_end,
         end,
     } = reading;
-    let mut progress = Progress {
+    let progress = Progress {
         started,
         hard_end,
         deadline: roles.deadline,
@@ -426,51 +437,10 @@ pub(super) fn readout(
         prices: roles.prices.clone(),
         token_prices: roles.token_prices.clone(),
     };
-    for lease in &mut progress.leases {
-        let slot = format!("leases/{}", lease.lease);
-        lease.sandbox.deleted = inventory.slots.get(&slot).and_then(Receipt::deleted);
-    }
-    for call in &mut progress.calls {
-        let record = if call.shared.is_some() {
-            None
-        } else {
-            inventory.slots.get(&format!("jobs/{}", call.job))
-        };
-        // A pending create can still take effect after the call ends.
-        if record.is_none() {
-            let ended = call.end.as_ref().map(|(at, ..)| *at);
-            call.sandbox.gone = call.sandbox.gone.or(ended);
-        }
-        call.sandbox.deleted = record.and_then(Receipt::deleted);
-    }
     Readout {
         progress: Some(progress),
         unread,
     }
-}
-
-fn set_place(sandbox: &mut Sandbox, roles: &Roles, role: &str, deleted: Option<bool>) {
-    // What the log told of the sandbox stays, and its role gives the rest.
-    let Sandbox {
-        place: _,
-        startup: _,
-        needs: _,
-        companions: _,
-        gpus,
-        asked: _,
-        started,
-        start,
-        gone,
-        deleted: _,
-    } = mem::take(sandbox);
-    *sandbox = Sandbox {
-        gpus,
-        started,
-        start,
-        gone,
-        deleted,
-        ..roles.sandbox(Some(role), Duration::ZERO)
-    };
 }
 
 /// The JSON in `path`, or `null` if there is no such file.
@@ -511,77 +481,68 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    fn place_roles(&mut self, inventory: &Follow, roles: &Roles) {
+    fn complete(&mut self, inventory: &Follow, roles: &Roles) {
+        let mut key = String::new();
+        let mut receipt = |slot: fmt::Arguments<'_>| {
+            key.clear();
+            let _ = key.write_fmt(slot);
+            inventory.slots.get(&key)
+        };
         for (caller, role) in &roles.agents {
             let agent = self.agent(*caller);
-            let key = format!("agents/{}", role.name);
             agent.role.clone_from(&role.name);
-            set_place(
-                &mut agent.sandbox,
-                roles,
-                &role.name,
-                inventory.slots.get(&key).and_then(Receipt::deleted),
-            );
-            agent.model = agent
-                .model
-                .take()
-                .or_else(|| role.routed.then(ModelUse::default));
+            roles.place(&mut agent.sandbox, &role.name);
+            agent.sandbox.deleted =
+                receipt(format_args!("agents/{}", role.name)).and_then(Receipt::deleted);
+            if role.routed {
+                agent.model.get_or_insert_default();
+            }
         }
         for (name, &id) in &roles.shared {
             let service = self.shared(id);
             service.role.clone_from(name);
-            set_place(
-                &mut service.sandbox,
-                roles,
-                name,
-                inventory
-                    .slots
-                    .get(&format!("shared/{name}"))
-                    .and_then(Receipt::deleted),
-            );
+            roles.place(&mut service.sandbox, name);
+            service.sandbox.deleted =
+                receipt(format_args!("shared/{name}")).and_then(Receipt::deleted);
+        }
+        for lease in &mut self.leases {
+            lease.sandbox.deleted =
+                receipt(format_args!("leases/{}", lease.lease)).and_then(Receipt::deleted);
+        }
+        for call in &mut self.calls {
+            let record = if call.shared.is_some() {
+                None
+            } else {
+                receipt(format_args!("jobs/{}", call.job))
+            };
+            // A pending create can still take effect after the call ends.
+            if record.is_none() {
+                let ended = call.end.as_ref().map(|(at, ..)| *at);
+                call.sandbox.gone = call.sandbox.gone.or(ended);
+            }
+            call.sandbox.deleted = record.and_then(Receipt::deleted);
         }
     }
-}
 
-impl Reading {
     pub(super) fn take(&mut self, line: Line, roles: &Roles) {
         self.last = self.last.max(line.at_ns);
         let at = line.when();
-        let source = line
+        let mut source = line
             .event
             .map_or(Trigger::Other, |event| self.event(at, event));
-        let mut closed = if line
+        let work_ended = line
             .actions
             .iter()
-            .any(|action| matches!(action, logged::Action::TearDownAgent { .. }))
-        {
-            Closed::WorkEnded
-        } else {
-            Closed::Expired
-        };
-        let mut work = None;
-        let mut asked = None;
-        let mut ended = None;
-        match source {
-            Trigger::Call(job) => ended = Some(job),
-            Trigger::Open(duration) => asked = duration,
-            Trigger::Work(operation) => work = Some(operation),
-            Trigger::Close => closed = Closed::Asked,
-            Trigger::Other => {}
-        }
-        for action in &line.actions {
+            .any(|action| matches!(action, logged::Action::TearDownAgent { .. }));
+        for action in line.actions {
             if let logged::Action::RunCommand { lease } | logged::Action::Transfer { lease } =
                 action
-                && let Some(work) = work.take()
+                && let Trigger::Work(work) = source
             {
-                self.lease_ran(at, *lease, work);
+                self.lease_ran(at, lease, work);
+                source = Trigger::Other;
             }
-            self.action(at, action, (closed, ended), roles);
-            if let (Some(asked), logged::Action::StartLease { lease, .. }) = (asked, action)
-                && let Some(lease) = self.lease(*lease)
-            {
-                lease.ready_for = Some(lease.ready_for.map_or(asked, |most| most.min(asked)));
-            }
+            self.action(at, action, &source, work_ended, roles);
         }
     }
 
@@ -771,8 +732,9 @@ impl Reading {
     fn action(
         &mut self,
         at: Duration,
-        action: &logged::Action,
-        (closed, ended): (Closed, Option<u64>),
+        action: logged::Action,
+        source: &Trigger,
+        work_ended: bool,
         roles: &Roles,
     ) {
         match action {
@@ -783,17 +745,20 @@ impl Reading {
                 payload: _,
                 timeout_ns,
             } => {
-                let role = roles
-                    .agent_name(*caller)
-                    .and_then(|role| roles.grants.get(&(role.to_owned(), grant.clone())))
-                    .map(|grant| grant.role.clone());
-                let of = CallOf::Function(grant.clone());
-                let sandbox = roles.sandbox(role.as_deref(), at);
+                let granted = roles
+                    .agent_name(caller)
+                    .and_then(|role| roles.grant(role, &grant));
+                let role = match granted {
+                    Some(Grant::Target(target)) => Some(target.clone()),
+                    Some(Grant::Runner { .. }) | None => None,
+                };
+                let of = CallOf::Function(grant);
+                let sandbox = Sandbox::new(roles, role.as_deref(), at);
                 let shared = role
                     .as_ref()
                     .and_then(|role| roles.shared.get(role))
                     .copied();
-                let mut call = CallSpan::new(*job, Some(*caller), of, role, sandbox, *timeout_ns);
+                let mut call = CallSpan::new(job, Some(caller), of, role, sandbox, timeout_ns);
                 call.shared = shared;
                 self.calls.push(call);
             }
@@ -803,12 +768,12 @@ impl Reading {
                 timeout_ns,
             } => {
                 let role = roles.final_target.clone();
-                let sandbox = roles.sandbox(role.as_deref(), at);
+                let sandbox = Sandbox::new(roles, role.as_deref(), at);
                 let of = CallOf::Final;
-                (self.calls).push(CallSpan::new(*job, None, of, role, sandbox, *timeout_ns));
+                (self.calls).push(CallSpan::new(job, None, of, role, sandbox, timeout_ns));
             }
             logged::Action::StopCall { job } => {
-                if let Some(call) = self.call(*job) {
+                if let Some(call) = self.call(job) {
                     call.stopped = true;
                 }
             }
@@ -816,19 +781,21 @@ impl Reading {
                 lease,
                 holder,
                 grant,
-            } => self.open_lease(at, *lease, *holder, grant, roles),
+            } => self.open_lease(at, lease, holder, grant, source, roles),
             logged::Action::CloseLease { lease } => {
-                if let Some(lease) = self.lease(*lease) {
-                    let closed = match lease.holder {
-                        logged::CallerName::Job(holder) if ended == Some(holder) => {
+                if let Some(lease) = self.lease(lease) {
+                    let closed = match (source, lease.holder) {
+                        (Trigger::Close, _) => Closed::Asked,
+                        (Trigger::Call(job), logged::CallerName::Job(holder)) if *job == holder => {
                             Closed::CallEnded
                         }
-                        _ => closed,
+                        _ if work_ended => Closed::WorkEnded,
+                        _ => Closed::Expired,
                     };
                     lease.closed.get_or_insert((at, closed));
                 }
             }
-            logged::Action::TearDownAgent { caller } => self.end_member_work(*caller, at, roles),
+            logged::Action::TearDownAgent { caller } => self.end_member_work(caller, at, roles),
             logged::Action::Finish | logged::Action::Abandon => self.end = Some(at),
             // Its work is its op's request's, which `take` reads.
             logged::Action::RunCommand { .. }
@@ -855,23 +822,31 @@ impl Reading {
         at: Duration,
         lease: u64,
         holder: logged::CallerName,
-        grant: &str,
+        grant: String,
+        source: &Trigger,
         roles: &Roles,
     ) {
+        let requested = match source {
+            Trigger::Open(requested) => *requested,
+            _ => None,
+        };
         let role = match holder {
-            logged::CallerName::Job(job) => self.call(job).and_then(|call| call.role.clone()),
-            caller @ logged::CallerName::Agent(_) => {
-                roles.agents.get(&caller).map(|role| role.name.clone())
+            logged::CallerName::Job(job) => self.call(job).and_then(|call| call.role.as_deref()),
+            caller @ logged::CallerName::Agent(_) => roles.agent_name(caller),
+        };
+        let (runner, ready_for) = match role.and_then(|role| roles.grant(role, &grant)) {
+            Some(Grant::Runner { name, limit }) => {
+                let duration = requested.map_or(*limit, |asked| asked.min(*limit));
+                (Some(name.as_str()), Some(duration))
             }
-        }
-        .unwrap_or_default();
-        let granted = roles.grants.get(&(role, grant.to_owned()));
+            Some(Grant::Target(_)) | None => (None, requested),
+        };
         self.leases.push(LeaseSpan {
             lease,
-            grant: grant.to_owned(),
+            grant,
             holder,
-            sandbox: roles.sandbox(granted.map(|grant| grant.role.as_str()), at),
-            ready_for: granted.and_then(|grant| grant.ready_for),
+            sandbox: Sandbox::new(roles, runner, at),
+            ready_for,
             closed: None,
             commands: 0,
             last: None,

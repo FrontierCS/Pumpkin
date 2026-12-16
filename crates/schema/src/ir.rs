@@ -162,6 +162,35 @@ pub enum Runtime {
     Runner(RunnerRuntime),
 }
 
+/// The destination of a grant that starts a call or a lease.
+pub enum GrantedRole<'a> {
+    Target(&'a Name),
+    Runner(&'a Session),
+}
+
+impl Runtime {
+    /// Grants that name another role, in declaration order. An output grant stays with its agent.
+    pub fn granted_roles(&self) -> impl Iterator<Item = (&Name, GrantedRole<'_>)> {
+        let (grants, sessions) = match self {
+            Self::Agent(agent) => (agent.grants.as_slice(), &[][..]),
+            Self::Target(target) => (&[][..], target.sessions.as_slice()),
+            Self::Runner(_) => (&[][..], &[][..]),
+        };
+        let grants = grants.iter().filter_map(|grant| {
+            let role = match &grant.function {
+                Function::Job(job) => GrantedRole::Target(&job.target),
+                Function::Session(session) => GrantedRole::Runner(session),
+                Function::Output(_) => return None,
+            };
+            Some((&grant.name, role))
+        });
+        let sessions = sessions
+            .iter()
+            .map(|named| (&named.name, GrantedRole::Runner(&named.session)));
+        grants.chain(sessions)
+    }
+}
+
 /// An agent harness: its directories and files, which the runtime puts in the agent's sandbox
 /// before its command starts, then the command, which reads its standard input's text.
 ///

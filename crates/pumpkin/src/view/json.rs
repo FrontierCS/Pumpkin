@@ -424,7 +424,7 @@ fn lanes(progress: &Progress, talk: Option<&Talk>) -> Vec<Value> {
         let lane = json!({
             "lane": format!("lease {}", lease.lease),
             "kind": "runner",
-            "role": talk.and_then(|talk| talk.runners.get(&lease.lease)),
+            "role": talk.and_then(|talk| talk.runner(lease.lease)),
             "grant": lease.grant,
             "holder": progress::caller_lane(lease.holder),
             "sandbox": sandbox(&lease.sandbox),

@@ -133,7 +133,7 @@ impl Failures {
                 // A call that the core stopped ends as a failed one, and is none.
                 let job = id("job").filter(|job| !self.stopped.contains(job))?;
                 Some(Failure {
-                    role: talk.role(CallerName::Job(job)),
+                    role: talk.role(CallerName::Job(job)).map(str::to_owned),
                     between: talk.call_ends(job),
                     ..stated(json!({ "kind": "call", "job": job }), format!("job {job}"))
                 })
@@ -142,14 +142,14 @@ impl Failures {
                 let caller = CallerName::deserialize(&event["caller"]).ok()?;
                 let subject = json!({ "kind": "agent", "caller": caller });
                 Some(Failure {
-                    role: talk.role(caller),
+                    role: talk.role(caller).map(str::to_owned),
                     ..stated(subject, progress::caller_lane(caller))
                 })
             }
             "lease_failed" => {
                 let lease = id("lease")?;
                 Some(Failure {
-                    role: talk.runners.get(&lease).cloned(),
+                    role: talk.runner(lease).map(str::to_owned),
                     between: talk.ends(lease),
                     ..stated(
                         json!({ "kind": "lease", "lease": lease }),
@@ -198,7 +198,7 @@ fn request(byte: u64, record: &Value, talk: &Talk) -> Option<Failure> {
     let subject = json!({
         "kind": "request", "caller": caller, "request": request, "upstream": event["upstream"],
     });
-    let role = talk.role(caller);
+    let role = talk.role(caller).map(str::to_owned);
     let kept = event["kept"]["response"]["bytes"].as_u64().map(|bytes| {
         json!({
             "name": "The response, as kept",

@@ -5,11 +5,12 @@
 //! What a sandbox reaches other than by an op or its route, the log doesn't hold, and nor does
 //! this.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use runtime::{CallOf, CallStart, CallerName, Place, RouteEntry};
-use schema::ir::{self, Name};
-use serde::Deserialize as _;
+use schema::ir::{self, GrantedRole};
+use serde::{Deserialize as _, Serialize};
 use serde_json::{Value, json};
 
 /// The model upstream, which every role with a route reaches: an end of edges, but no role.
@@ -34,23 +35,62 @@ impl Traffic {
     }
 }
 
+type Edge<'a> = (Cow<'a, str>, Cow<'a, str>, &'static str);
+
+#[derive(Default)]
+struct Edges {
+    index: BTreeMap<Edge<'static>, usize>,
+    traffic: Vec<Traffic>,
+}
+
+impl Edges {
+    fn traffic(&mut self, from: &str, to: &str, kind: &'static str) -> &mut Traffic {
+        let key = (Cow::Borrowed(from), Cow::Borrowed(to), kind);
+        if let Some(&index) = self.index.get(&key) {
+            return &mut self.traffic[index];
+        }
+        let index = self.traffic.len();
+        let key = (Cow::Owned(from.to_owned()), Cow::Owned(to.to_owned()), kind);
+        self.index.insert(key, index);
+        self.traffic.push(Traffic::default());
+        &mut self.traffic[index]
+    }
+}
+
 struct Work {
-    kind: String,
+    kind: Cow<'static, str>,
     label: String,
     from: f64,
-    to: Option<f64>,
-    end: Option<Value>,
+    ended: Option<(f64, Value)>,
+}
+
+#[derive(Serialize)]
+struct Grant {
+    from: String,
+    to: String,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Job,
+    Lease,
+    Final,
+}
+
+#[derive(Clone, Copy)]
+struct GrantId(usize);
+
+enum Call {
+    Function(GrantId),
+    Final,
 }
 
 /// The talk of one run, to which each record of its log is `take`n in order.
 pub(super) struct Talk {
     roles: Vec<Value>,
-    /// Each grant that names a role, and the final call, as JSON: the role that may call, the
-    /// role it reaches, and its kind.
-    grants: Vec<Value>,
-    edges: BTreeMap<(String, String, &'static str), Traffic>,
-    /// Each lease's runner role, for the leases started so far.
-    pub(super) runners: BTreeMap<u64, String>,
+    edges: Edges,
     work: BTreeMap<u64, Vec<Work>>,
     /// The times at which each lane's model requests were answered.
     pub(super) answered: BTreeMap<CallerName, Vec<f64>>,
@@ -69,39 +109,39 @@ impl Talk {
     ) -> Self {
         let roles = ir.roles.as_slice();
         let final_target = ir.final_call.target.as_str();
-        let mut granted = BTreeMap::new();
-        let mut grants = Vec::new();
+        let mut reading = Reading {
+            final_target: final_target.to_owned(),
+            ..Reading::default()
+        };
         for role in roles {
-            // Each grant that names a role: a job function its target, a session its runner; and
-            // how the page names a call of it.
-            let named: Vec<(&Name, &Name, &'static str)> = match &role.runtime {
-                ir::Runtime::Agent(agent) => (agent.grants.iter())
-                    .filter_map(|grant| match &grant.function {
-                        ir::Function::Job(job) => Some((&grant.name, &job.target, "job call")),
-                        ir::Function::Session(session) => {
-                            Some((&grant.name, &session.runner, "lease"))
-                        }
-                        ir::Function::Output(_) => None,
-                    })
-                    .collect(),
-                ir::Runtime::Target(ir::TargetRuntime { sessions, .. }) => (sessions.iter())
-                    .map(|named| (&named.name, &named.session.runner, "lease"))
-                    .collect(),
-                ir::Runtime::Runner(_) => Vec::new(),
-            };
-            for (name, target, call) in named {
-                let key = (role.name.to_string(), name.to_string());
-                granted.insert(key, (target.to_string(), call));
-                let kind = if call == "lease" { "lease" } else { "job" };
-                grants.push(json!({ "from": role.name, "to": target, "kind": kind }));
+            let mut grants = role.runtime.granted_roles().peekable();
+            if grants.peek().is_none() {
+                continue;
+            }
+            let held = reading.granted.entry(role.name.to_string()).or_default();
+            for (name, destination) in grants {
+                let (to, kind) = match destination {
+                    GrantedRole::Target(target) => (target, Kind::Job),
+                    GrantedRole::Runner(session) => (&session.runner, Kind::Lease),
+                };
+                held.insert(name.to_string(), GrantId(reading.grants.len()));
+                reading.grants.push(Grant {
+                    from: role.name.to_string(),
+                    to: to.to_string(),
+                    kind,
+                });
             }
         }
-        let mut agents = BTreeMap::new();
         for (index, role) in roles.iter().enumerate() {
             if matches!(role.runtime, ir::Runtime::Agent(_)) {
-                let caller = CallerName::Agent(index);
-                agents.insert(caller, role.name.to_string());
-                grants.push(json!({ "from": role.name, "to": final_target, "kind": "final" }));
+                reading
+                    .agents
+                    .insert(CallerName::Agent(index), role.name.to_string());
+                reading.grants.push(Grant {
+                    from: role.name.to_string(),
+                    to: final_target.to_owned(),
+                    kind: Kind::Final,
+                });
             }
         }
         let routes = |role: &ir::Role| {
@@ -115,21 +155,11 @@ impl Talk {
             roles: (roles.iter())
                 .map(|role| role_json(role, final_target, places, routes(role)))
                 .collect(),
-            grants,
-            edges: BTreeMap::new(),
-            runners: BTreeMap::new(),
+            edges: Edges::default(),
             work: BTreeMap::new(),
             answered: BTreeMap::new(),
             failed: BTreeMap::new(),
-            reading: Reading {
-                agents,
-                final_target: final_target.to_owned(),
-                granted,
-                jobs: BTreeMap::new(),
-                callers: BTreeMap::new(),
-                holders: BTreeMap::new(),
-                directions: BTreeMap::new(),
-            },
+            reading,
         }
     }
 
@@ -143,24 +173,25 @@ impl Talk {
         self.event(at, &record["event"]);
     }
 
-    /// The role of `caller`, for an agent of the IR or a job whose call has started.
-    pub(super) fn role(&self, caller: CallerName) -> Option<String> {
-        match caller {
-            CallerName::Agent(_) => self.reading.agents.get(&caller).cloned(),
-            CallerName::Job(job) => self.reading.jobs.get(&job).cloned(),
-        }
+    pub(super) fn role(&self, caller: CallerName) -> Option<&str> {
+        self.reading.role(caller)
     }
 
-    /// The roles of `lease`'s holder and of its runner.
+    pub(super) fn runner(&self, lease: u64) -> Option<&str> {
+        Some(&self.reading.lease(lease)?.to)
+    }
+
     pub(super) fn ends(&self, lease: u64) -> Option<(String, String)> {
-        let holder = self.reading.holders.get(&lease)?.clone();
-        Some((holder, self.runners.get(&lease)?.clone()))
+        let grant = self.reading.lease(lease)?;
+        Some((grant.from.clone(), grant.to.clone()))
     }
 
-    /// The roles of the caller and of the target of `job`'s call, for a call of a job function.
     pub(super) fn call_ends(&self, job: u64) -> Option<(String, String)> {
-        let caller = self.reading.callers.get(&job)?.clone();
-        Some((caller, self.reading.jobs.get(&job)?.clone()))
+        let Call::Function(grant) = self.reading.jobs.get(&job)? else {
+            return None;
+        };
+        let grant = &self.reading.grants[grant.0];
+        Some((grant.from.clone(), grant.to.clone()))
     }
 
     /// The name of the role that the IR declares at `index`.
@@ -170,16 +201,37 @@ impl Talk {
     }
 }
 
+#[derive(Default)]
 struct Reading {
     agents: BTreeMap<CallerName, String>,
     final_target: String,
-    /// Each grant's role, by its holder and name, and how the page names a call of it.
-    granted: BTreeMap<(String, String), (String, &'static str)>,
-    jobs: BTreeMap<u64, String>,
-    /// The role that called each job of a job function.
-    callers: BTreeMap<u64, String>,
-    holders: BTreeMap<u64, String>,
+    grants: Vec<Grant>,
+    granted: BTreeMap<String, BTreeMap<String, GrantId>>,
+    jobs: BTreeMap<u64, Call>,
+    leases: BTreeMap<u64, GrantId>,
     directions: BTreeMap<(u64, u64), String>,
+}
+
+impl Reading {
+    fn role(&self, caller: CallerName) -> Option<&str> {
+        match caller {
+            CallerName::Agent(_) => self.agents.get(&caller).map(String::as_str),
+            CallerName::Job(job) => match self.jobs.get(&job)? {
+                Call::Function(grant) => Some(&self.grants[grant.0].to),
+                Call::Final => Some(&self.final_target),
+            },
+        }
+    }
+
+    fn grant(&self, holder: CallerName, name: &str, kind: Kind) -> Option<GrantId> {
+        let &id = self.granted.get(self.role(holder)?)?.get(name)?;
+        (self.grants[id.0].kind == kind).then_some(id)
+    }
+
+    fn lease(&self, lease: u64) -> Option<&Grant> {
+        let grant = self.leases.get(&lease)?;
+        Some(&self.grants[grant.0])
+    }
 }
 
 /// The companion that `request`, a lease's command or copy, names, as words to follow the command
@@ -190,34 +242,34 @@ fn within(request: &Value) -> String {
 
 impl Talk {
     fn action(&mut self, at: f64, action: &Value, request: &Value) {
-        if let Some(start) = CallStart::read(action) {
-            self.call_started(start, action);
-            return;
-        }
         let lease = action["lease"].as_u64();
         match (action["kind"].as_str().unwrap_or_default(), lease) {
             ("start_lease", Some(lease)) => {
-                let holder = CallerName::deserialize(&action["holder"])
-                    .ok()
-                    .and_then(|caller| self.role(caller));
-                let Some(holder) = holder else { return };
-                let grant = action["grant"].as_str().unwrap_or_default().to_owned();
-                let Some((runner, _)) = self.reading.granted.get(&(holder.clone(), grant)).cloned()
-                else {
+                let (Ok(holder), Some(name)) = (
+                    CallerName::deserialize(&action["holder"]),
+                    action["grant"].as_str(),
+                ) else {
                     return;
                 };
-                self.edge(&holder, &runner, "lease").add(None, None);
-                self.runners.insert(lease, runner);
-                self.reading.holders.insert(lease, holder);
+                let Some(id) = self.reading.grant(holder, name, Kind::Lease) else {
+                    return;
+                };
+                let grant = &self.reading.grants[id.0];
+                self.edges
+                    .traffic(&grant.from, &grant.to, "lease")
+                    .add(None, None);
+                self.reading.leases.insert(lease, id);
             }
             ("run_command", Some(lease)) => {
                 let argv = request["argv"].as_array().into_iter().flatten();
                 let argv: Vec<&str> = argv.filter_map(Value::as_str).collect();
-                if let Some((holder, runner)) = self.ends(lease) {
-                    self.edge(&holder, &runner, "command").add(None, None);
+                if let Some(grant) = self.reading.lease(lease) {
+                    self.edges
+                        .traffic(&grant.from, &grant.to, "command")
+                        .add(None, None);
                 }
-                let label = format!("{}{}", argv.join(" "), within(request));
-                self.started(lease, "command", label, at);
+                let label = argv.join(" ") + &within(request);
+                self.started(lease, Cow::Borrowed("command"), label, at);
             }
             ("transfer", Some(lease)) => {
                 let direction = action["direction"].as_str().unwrap_or_default();
@@ -234,9 +286,13 @@ impl Talk {
                     "get" => format!("{from}{} → {to}", within(request)),
                     _ => format!("{from} → {to}{}", within(request)),
                 };
-                self.started(lease, direction, label, at);
+                self.started(lease, Cow::Owned(direction.to_owned()), label, at);
             }
-            _ => {}
+            _ => {
+                if let Some(start) = CallStart::read(action) {
+                    self.call_started(start, action);
+                }
+            }
         }
     }
 
@@ -247,62 +303,69 @@ impl Talk {
             caller,
             payload_bytes,
         } = start;
-        let role = match of {
-            CallOf::Function(grant) => {
-                let Some(from) = caller.and_then(|caller| self.role(caller)) else {
-                    return;
-                };
-                let Some((to, kind)) = self.reading.granted.get(&(from.clone(), grant)).cloned()
+        let call = match of {
+            CallOf::Function(name) => {
+                let Some(id) =
+                    caller.and_then(|caller| self.reading.grant(caller, &name, Kind::Job))
                 else {
                     return;
                 };
-                self.edge(&from, &to, kind).add(Some(payload_bytes), None);
-                self.reading.callers.insert(job, from);
-                to
+                let grant = &self.reading.grants[id.0];
+                self.edges
+                    .traffic(&grant.from, &grant.to, "job call")
+                    .add(Some(payload_bytes), None);
+                Call::Function(id)
             }
             CallOf::Final => {
-                let to = self.reading.final_target.clone();
+                let to = &self.reading.final_target;
                 if let Some(members) = action["selections"].as_array() {
                     for member in members {
                         if let (Some(from), Some(bytes)) = (
                             member["role"].as_str(),
                             member["selection"]["size"].as_u64(),
                         ) {
-                            self.edge(from, &to, "final call").add(Some(bytes), None);
+                            self.edges
+                                .traffic(from, to, "final call")
+                                .add(Some(bytes), None);
                         }
                     }
                 }
-                to
+                Call::Final
             }
         };
-        self.reading.jobs.insert(job, role);
+        self.reading.jobs.insert(job, call);
     }
 
     fn event(&mut self, at: f64, event: &Value) {
         let lease = event["lease"].as_u64();
         match (event["kind"].as_str().unwrap_or_default(), lease) {
-            ("command_ended", Some(lease)) => self.ended(lease, "command", at, &event["end"]),
+            ("command_ended", Some(lease)) => {
+                Self::ended(&mut self.work, lease, "command", at, &event["end"]);
+            }
             ("transfer_ended", Some(lease)) => {
                 let transfer = event["transfer"].as_u64().unwrap_or(u64::MAX);
-                let direction = self.reading.directions.get(&(lease, transfer)).cloned();
-                let direction = direction.unwrap_or_default();
-                self.ended(lease, &direction, at, &event["end"]);
+                let direction = self
+                    .reading
+                    .directions
+                    .get(&(lease, transfer))
+                    .map_or("", String::as_str);
+                Self::ended(&mut self.work, lease, direction, at, &event["end"]);
                 let bytes = event["end"]["moved"]["bytes"].as_u64();
-                let Some((holder, runner)) = self.ends(lease) else {
+                let Some(grant) = self.reading.lease(lease) else {
                     return;
                 };
-                let (from, to) = match direction.as_str() {
-                    "get" => (runner, holder),
-                    _ => (holder, runner),
+                let (from, to) = match direction {
+                    "get" => (&grant.to, &grant.from),
+                    _ => (&grant.from, &grant.to),
                 };
-                self.edge(&from, &to, "tree").add(bytes, None);
+                self.edges.traffic(from, to, "tree").add(bytes, None);
             }
             ("model_answered", _) => {
                 // A record of a build that kept no exchanges names no caller.
                 let Ok(caller) = CallerName::deserialize(&event["caller"]) else {
                     return;
                 };
-                let Some(role) = self.role(caller) else {
+                let Some(role) = self.reading.role(caller) else {
                     return;
                 };
                 let kept = &event["kept"];
@@ -310,7 +373,9 @@ impl Talk {
                     kept["request"]["bytes"].as_u64(),
                     kept["response"]["bytes"].as_u64(),
                 );
-                self.edge(&role, MODEL, "model request").add(sent, back);
+                self.edges
+                    .traffic(role, MODEL, "model request")
+                    .add(sent, back);
                 if event["answer"]["kind"] != "forwarded" || !event["failed"].is_null() {
                     self.failed.entry(caller).or_default().push(at);
                 }
@@ -322,47 +387,43 @@ impl Talk {
 }
 
 impl Talk {
-    fn edge(&mut self, from: &str, to: &str, kind: &'static str) -> &mut Traffic {
-        let key = (from.to_owned(), to.to_owned(), kind);
-        self.edges.entry(key).or_default()
-    }
-
-    fn started(&mut self, lease: u64, kind: &str, label: String, at: f64) {
+    fn started(&mut self, lease: u64, kind: Cow<'static, str>, label: String, at: f64) {
         self.work.entry(lease).or_default().push(Work {
-            kind: kind.to_owned(),
+            kind,
             label,
             from: at,
-            to: None,
-            end: None,
+            ended: None,
         });
     }
 
     /// Ends the earliest of `lease`'s work of `kind` that runs: a lease's runner runs one command
     /// or transfer at a time.
-    fn ended(&mut self, lease: u64, kind: &str, at: f64, end: &Value) {
-        let work = self.work.entry(lease).or_default().iter_mut();
-        let mut running = work.filter(|work| work.kind == kind && work.to.is_none());
-        if let Some(work) = running.next() {
-            work.to = Some(at);
-            work.end = Some(end.clone());
+    fn ended(work: &mut BTreeMap<u64, Vec<Work>>, lease: u64, kind: &str, at: f64, end: &Value) {
+        if let Some(work) = work.get_mut(&lease)
+            && let Some(work) = work
+                .iter_mut()
+                .find(|work| work.kind == kind && work.ended.is_none())
+        {
+            work.ended = Some((at, end.clone()));
         }
     }
 
     /// The roles, the grants and the edges as the page reads them.
     pub(super) fn json(&self) -> Value {
-        let edges: Vec<Value> = (self.edges.iter())
-            .map(|((from, to, kind), traffic)| {
-                json!({
-                    "from": from,
-                    "to": to,
-                    "kind": kind,
-                    "count": traffic.count,
-                    "bytes": traffic.bytes,
-                    "back_bytes": traffic.back_bytes,
-                })
+        let edges = self.edges.index.iter().map(|((from, to, kind), &index)| {
+            let traffic = &self.edges.traffic[index];
+            json!({
+                "from": from,
+                "to": to,
+                "kind": kind,
+                "count": traffic.count,
+                "bytes": traffic.bytes,
+                "back_bytes": traffic.back_bytes,
             })
-            .collect();
-        json!({ "roles": self.roles, "grants": self.grants, "edges": edges })
+        });
+        let mut talk = json!({ "roles": self.roles, "grants": self.reading.grants });
+        talk["edges"] = Value::Array(edges.collect());
+        talk
     }
 
     /// The commands and transfers of `lease`'s runner so far, with when each began and ended.
@@ -370,12 +431,13 @@ impl Talk {
         let work = self.work.get(&lease).map_or(&[][..], Vec::as_slice);
         let work: Vec<Value> = (work.iter())
             .map(|work| {
+                let (to, end) = work.ended.as_ref().map(|(at, end)| (at, end)).unzip();
                 json!({
                     "kind": work.kind,
                     "label": work.label,
                     "from": work.from,
-                    "to": work.to,
-                    "end": work.end,
+                    "to": to,
+                    "end": end,
                 })
             })
             .collect();

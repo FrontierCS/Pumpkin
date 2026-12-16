@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use schema::ir::{self, CompanionName, Gpu, Name};
+use schema::ir::{self, CompanionName, Gpu, GrantedRole};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -18,54 +18,31 @@ use crate::read_error::{ReadError, read_optional};
 pub(super) struct Roles {
     pub(super) agents: BTreeMap<CallerName, Agent>,
     pub(super) shared: BTreeMap<String, usize>,
-    pub(super) grants: BTreeMap<(String, String), Grant>,
+    grants: BTreeMap<String, BTreeMap<String, Grant>>,
     pub(super) final_target: Option<String>,
-    pub(super) places: BTreeMap<String, Place>,
-    pub(super) gpus: BTreeMap<String, Gpu>,
-    pub(super) companions: BTreeMap<String, Vec<CompanionName>>,
+    places: BTreeMap<String, Place>,
+    gpus: BTreeMap<String, Gpu>,
+    companions: BTreeMap<String, Vec<CompanionName>>,
     pub(super) deadline: Option<Duration>,
-    pub(super) startups: BTreeMap<Place, Duration>,
+    startups: BTreeMap<Place, Duration>,
     pub(super) prices: BTreeMap<Place, f64>,
     pub(super) token_prices: BTreeMap<String, TokenPrices>,
 }
 
 impl Roles {
-    pub(super) fn of(ir: Option<&ir::Workflow>, provided: &Value) -> Self {
-        let roles = ir.map_or(&[][..], |ir| ir.roles.as_slice());
-        let gpus = (roles.iter())
-            .filter_map(|role| Some((role.name.to_string(), role.needs.gpu.clone()?)));
-        let companions = roles.iter().filter_map(|role| {
-            let ir::Runtime::Runner(runner) = &role.runtime else {
-                return None;
-            };
-            let names = runner
-                .companions
-                .iter()
-                .map(|companion| companion.name.clone());
-            Some((role.name.to_string(), names.collect()))
-        });
-        let agents = roles
-            .iter()
-            .enumerate()
-            .filter_map(|(index, role)| {
-                let ir::Runtime::Agent(agent) = &role.runtime else {
-                    return None;
-                };
-                Some((
-                    CallerName::Agent(index),
-                    Agent {
-                        name: role.name.to_string(),
-                        routed: agent.egress.model.is_some(),
-                    },
-                ))
-            })
-            .collect();
-        let grants = roles.iter().flat_map(|role| {
-            held(&role.runtime)
-                .map(|(name, grant)| ((role.name.to_string(), name.to_string()), grant))
-        });
-        let final_target = ir.map(|ir| ir.final_call.target.to_string());
-        let (mut startups, mut prices) = (BTreeMap::new(), BTreeMap::new());
+    pub(super) fn of(ir: Option<ir::Workflow>, provided: &Value) -> Self {
+        let mut roles = Self {
+            places: places(provided),
+            token_prices: token_prices(provided),
+            ..Self::default()
+        };
+        if let Some(ir) = ir {
+            roles.deadline = Some(Duration::from_secs(ir.deadline_seconds.get()));
+            roles.final_target = Some(ir.final_call.target.into());
+            for (index, role) in ir.roles.into_iter().enumerate() {
+                roles.add(index, role);
+            }
+        }
         let providers = provided["providers"].as_object().into_iter().flatten();
         for (provider, ready) in providers {
             let classes = ready["classes"].as_object().into_iter().flatten();
@@ -75,47 +52,75 @@ impl Roles {
                     class: class.clone(),
                 };
                 if let Some(price) = offered["usd_per_hour"].as_f64() {
-                    prices.insert(place.clone(), price);
+                    roles.prices.insert(place.clone(), price);
                 }
                 if let Some(seconds) = offered["startup_seconds"].as_u64() {
-                    startups.insert(place, Duration::from_secs(seconds));
+                    roles.startups.insert(place, Duration::from_secs(seconds));
                 }
             }
         }
-        Self {
-            agents,
-            shared: roles
-                .iter()
-                .enumerate()
-                .filter(|(_, role)| matches!(&role.runtime, ir::Runtime::Target(target) if target.lifetime == Some(ir::TargetLifetime::WorkPhase)))
-                .map(|(index, role)| (role.name.to_string(), index))
-                .collect(),
-            grants: grants.collect(),
-            final_target,
-            places: places(provided),
-            gpus: gpus.collect(),
-            companions: companions.collect(),
-            deadline: ir.map(|ir| Duration::from_secs(ir.deadline_seconds.get())),
-            startups,
-            prices,
-            token_prices: token_prices(provided),
+        roles
+    }
+
+    fn add(&mut self, index: usize, role: ir::Role) {
+        let name = String::from(role.name);
+        if let Some(gpu) = role.needs.gpu {
+            self.gpus.insert(name.clone(), gpu);
         }
+        self.add_grants(&name, &role.runtime);
+        match role.runtime {
+            ir::Runtime::Agent(agent) => {
+                let routed = agent.egress.model.is_some();
+                self.agents
+                    .insert(CallerName::Agent(index), Agent { name, routed });
+            }
+            ir::Runtime::Target(target) => {
+                if target.lifetime == Some(ir::TargetLifetime::WorkPhase) {
+                    self.shared.insert(name, index);
+                }
+            }
+            ir::Runtime::Runner(runner) => {
+                let names = runner
+                    .companions
+                    .into_iter()
+                    .map(|companion| companion.name);
+                self.companions.insert(name, names.collect());
+            }
+        }
+    }
+
+    fn add_grants(&mut self, holder: &str, runtime: &ir::Runtime) {
+        let mut grants = runtime.granted_roles().peekable();
+        if grants.peek().is_none() {
+            return;
+        }
+        let held = self.grants.entry(holder.to_owned()).or_default();
+        for (name, destination) in grants {
+            let grant = match destination {
+                GrantedRole::Target(target) => Grant::Target(target.to_string()),
+                GrantedRole::Runner(session) => Grant::Runner {
+                    name: session.runner.to_string(),
+                    limit: Duration::from_secs(session.instance_seconds.get()),
+                },
+            };
+            held.insert(name.to_string(), grant);
+        }
+    }
+
+    pub(super) fn grant(&self, holder: &str, name: &str) -> Option<&Grant> {
+        self.grants.get(holder)?.get(name)
     }
 
     pub(super) fn agent_name(&self, caller: CallerName) -> Option<&str> {
         self.agents.get(&caller).map(|role| role.name.as_str())
     }
 
-    pub(super) fn sandbox(&self, role: Option<&str>, asked: Duration) -> Sandbox {
-        let place = role.and_then(|role| self.places.get(role)).cloned();
-        Sandbox {
-            startup: (place.as_ref()).and_then(|place| self.startups.get(place).copied()),
-            place,
-            needs: role.and_then(|role| self.gpus.get(role)).cloned(),
-            companions: role.and_then(|role| self.companions.get(role)).cloned(),
-            asked,
-            ..Sandbox::default()
-        }
+    pub(super) fn place(&self, sandbox: &mut Sandbox, role: &str) {
+        let place = self.places.get(role);
+        sandbox.place = place.cloned();
+        sandbox.startup = place.and_then(|place| self.startups.get(place).copied());
+        sandbox.needs = self.gpus.get(role).cloned();
+        sandbox.companions = self.companions.get(role).cloned();
     }
 }
 
@@ -132,44 +137,14 @@ fn token_prices(provided: &Value) -> BTreeMap<String, TokenPrices> {
         .collect()
 }
 
-#[derive(Default)]
 pub(super) struct Agent {
     pub(super) name: String,
     pub(super) routed: bool,
 }
 
-pub(super) struct Grant {
-    pub(super) role: String,
-    pub(super) ready_for: Option<Duration>,
-}
-
-/// Grants that start a job or a lease.
-fn held(runtime: &ir::Runtime) -> impl Iterator<Item = (&Name, Grant)> {
-    let session = |session: &ir::Session| Grant {
-        role: session.runner.to_string(),
-        ready_for: Some(Duration::from_secs(session.instance_seconds.get())),
-    };
-    let (agent, sessions) = match runtime {
-        ir::Runtime::Agent(agent) => (agent.grants.as_slice(), &[][..]),
-        ir::Runtime::Target(ir::TargetRuntime { sessions, .. }) => (&[][..], sessions.as_slice()),
-        ir::Runtime::Runner(_) => (&[][..], &[][..]),
-    };
-    let agent = agent.iter().filter_map(move |grant| {
-        let held = match &grant.function {
-            ir::Function::Job(job) => Grant {
-                role: job.target.to_string(),
-                ready_for: None,
-            },
-            ir::Function::Session(held) => session(held),
-            ir::Function::Output(_) => return None,
-        };
-        Some((&grant.name, held))
-    });
-    agent.chain(
-        sessions
-            .iter()
-            .map(move |named| (&named.name, session(&named.session))),
-    )
+pub(super) enum Grant {
+    Target(String),
+    Runner { name: String, limit: Duration },
 }
 
 /// The IR in record `dir`'s `ir.json`, or `None` if it isn't written.

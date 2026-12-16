@@ -317,14 +317,13 @@ impl LogFold {
         self.file = Some(file);
         // Each of `ir.json` and `provider.json` is written whole, once, before the run creates its
         // log, so they are read as the log is first found.
-        let roles = if let Some(roles) = self.roles.take() {
+        let roles = if let Some(roles) = &self.roles {
             roles
         } else {
             let ir = super::roles::ir_in(&self.dir)?;
             let provided = json_file(&self.dir.join("provider.json"))?;
-            Roles::of(ir.as_ref(), &provided)
+            self.roles.insert(Roles::of(ir, &provided))
         };
-        let roles = self.roles.insert(roles);
         let reading = &mut self.reading;
         take_lines(
             log,
