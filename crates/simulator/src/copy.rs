@@ -85,17 +85,8 @@ impl Controller {
     }
 
     fn settled(&self) -> bool {
-        let get = |name: &str| self.files.get(Path::new(name)).map(Vec::as_slice);
-        runtime::settled(
-            "simulation",
-            get("outcome.json"),
-            || {
-                ownership::Snapshot::read("simulation", get(ownership::FILE).unwrap())
-                    .map_err(|error| error.to_string())
-            },
-            get("reaps.jsonl").unwrap_or_default(),
-        )
-        .unwrap()
+        let inventory = || super::record::inventory(&self.files, "simulation");
+        super::record::settled(&self.files, "simulation", inventory)
     }
 
     fn note(&mut self, revision: &Revision, now: Duration) -> bool {
@@ -203,7 +194,10 @@ pub(super) fn check(seed: u64, report: Simulation, batch: &mut Batch) {
     let random = Sha256::new_with_prefix(b"copy")
         .chain_update(seed.to_le_bytes())
         .finalize();
-    let clean = super::record::released(&report);
+    let clean = super::record::released(
+        &report,
+        &super::record::inventory(&report.files, "simulation"),
+    );
     let mut controller = Controller {
         files: report.files,
         copied: None,

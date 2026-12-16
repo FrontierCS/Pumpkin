@@ -13,7 +13,7 @@ use serde_json::json;
 use stdx::time::Virtual;
 
 use super::{Batch, Cloud, Fault, Service, Visibility, ec2, modal, observed_at};
-use crate::{Profile, Workload, record};
+use crate::{Profile, Workload, record, task};
 
 const WEST: Name = Name::from_static("west");
 const EAST: Name = Name::from_static("east");
@@ -50,19 +50,17 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
     let [west, other] = services(case);
     let on = if case == SlowListing { EAST } else { MODAL };
     let args = Args::parse(["mixed=true", "leased=true"]).unwrap();
-    let task = prepare(seed, &args, west, other, &on);
+    let mut second = other.offer();
+    if case == SlowListing {
+        second.classes = ec2::envelope(REGION, 37888).classes();
+    }
+    let task = prepare(seed, &args, [(WEST, west.offer()), (on.clone(), second)]);
     let clock = Virtual::default();
     let aws = ec2::Aws::on(west, &task, clock.clone(), ec2::REGION, &ec2::settings());
     let crash = case == LostDriver;
     let fault = crash.then_some(SimulationFault::CrashAfterDispatch(2));
     let run = |second: &dyn Simulated| {
         let providers = BTreeMap::from([(WEST, &aws as &dyn Simulated), (on.clone(), second)]);
-        let outputs = ["1010\n", "1000\n"].map(|answer| {
-            vec![
-                OutputCall::submit(Name::from_static("final"), b"draft".to_vec(), false),
-                OutputCall::submit(Name::from_static("final"), answer.into(), true),
-            ]
-        });
         runtime::simulate(
             &task.placed,
             &runtime::task::Bodies::new(&task.sources, &args).unwrap(),
@@ -72,7 +70,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
                 fault,
                 reap: None,
             },
-            outputs.into(),
+            outputs(),
             SimulationScript::Paced(Duration::from_millis(20)),
         )
         .unwrap()
@@ -134,12 +132,19 @@ fn services(case: Case) -> [Cloud; 2] {
     [west, other]
 }
 
-fn prepare(seed: u64, args: &Args, west: Cloud, other: Cloud, on: &Name) -> crate::task::Task {
-    let mut second = other.offer();
-    if matches!(other.service, Service::Ec2) {
-        second.classes = ec2::envelope(REGION, 37888).classes();
-    }
-    let offers = BTreeMap::from([(WEST, west.offer()), (on.clone(), second)]);
+pub(super) fn outputs() -> Vec<Vec<OutputCall>> {
+    ["1010\n", "1000\n"]
+        .map(|answer| {
+            vec![
+                OutputCall::submit(Name::from_static("final"), b"draft".to_vec(), false),
+                OutputCall::submit(Name::from_static("final"), answer.into(), true),
+            ]
+        })
+        .into()
+}
+
+pub(super) fn prepare(seed: u64, args: &Args, offers: [(Name, task::Offer); 2]) -> task::Task {
+    let [first, second] = offers.each_ref().map(|(name, _)| name.clone());
     let task = Workload {
         profile: Profile::Boundary,
         agents: 2,
@@ -148,20 +153,32 @@ fn prepare(seed: u64, args: &Args, west: Cloud, other: Cloud, on: &Name) -> crat
         deadline: 300,
         grace: 60,
     }
-    .prepare(seed, args, offers, |_, _, _| {});
+    .prepare(seed, args, BTreeMap::from(offers), |_, _, _| {});
     for (role, sandbox) in task.placed.workflow().roles() {
         let expected = match sandbox.name.as_str() {
-            "solver" | "worker" => WEST,
-            "alternate" | "final_judge" => on.clone(),
+            "solver" | "worker" => &first,
+            "alternate" | "final_judge" => &second,
             _ => unreachable!("unexpected role"),
         };
-        assert_eq!(task.placed.placement(role).provider, expected);
+        assert_eq!(&task.placed.placement(role).provider, expected);
     }
     task
 }
 
+pub(super) fn slot(name: &Name) -> &'static str {
+    match name.as_str() {
+        "agent-0" => "agents/solver",
+        "agent-1" => "agents/alternate",
+        "job-0" => "jobs/0",
+        "lease-0" => "leases/0",
+        "lease-1" => "leases/1",
+        _ => unreachable!("unexpected launch {name}"),
+    }
+}
+
 fn claims(report: &Simulation, services: [(&Name, &super::Stats, Cloud); 2], crash: bool) {
-    let inventory = record::inventory(report);
+    let inventory = record::inventory(&report.files, "simulation");
+    assert!(record::released(report, &inventory), "{:?}", report.outcome);
     for (provider, stats, cloud) in services {
         assert_eq!(stats.injected, cloud.fault != Fault::Clean);
         assert_eq!(stats.live, 0);
@@ -171,14 +188,7 @@ fn claims(report: &Simulation, services: [(&Name, &super::Stats, Cloud); 2], cra
             u64::from(crash || cloud.lost_launch())
         );
         for launch in &stats.launches {
-            let slot = match launch.name.as_str() {
-                "agent-0" => "agents/solver",
-                "agent-1" => "agents/alternate",
-                "job-0" => "jobs/0",
-                "lease-0" => "leases/0",
-                "lease-1" => "leases/1",
-                _ => unreachable!("unexpected launch {}", launch.name),
-            };
+            let slot = slot(&launch.name);
             assert_eq!(
                 record::assigned(&inventory.slots[slot]),
                 (provider, launch.id.as_str())
@@ -200,7 +210,6 @@ fn check(report: &Simulation, case: Case, first: &str) {
         .trace
         .iter()
         .position(|(_, e)| matches!(e, Observation::Create { id: 2, .. }));
-    assert!(record::released(report), "{:?}", report.outcome);
     if matches!(case, LostDeletion | LostDriver) {
         assert!(report.outcome.is_err() && judge.is_none());
         assert!(

@@ -19,19 +19,29 @@ Some seeds also run both workflows on one simulated containerd host. Each driver
 
 Replay seed 660 for an agent saving drafts while another driver builds its solver image. Seed 140 loses the second build driver during that work. Its replacement reuses the cached inputs and rebuilds the unpublished image. `built_during_execution` counts pairs with a build between acknowledged saves. `builder_retries` counts replacement build drivers across all seeds.
 
-Every sixteenth seed also runs a workflow across providers. Seeds 0 and 16 put one agent on EC2 and one on Modal. Both agents submit twice. The Modal judge waits for both providers to confirm release, then takes two successive EC2 runner leases. Modal releases first in seed 0 and EC2 in seed 16.
+Every eighth seed also runs a workflow across providers. Seeds 0 and 16 put one agent on EC2 and one on Modal. Both agents submit twice. The Modal judge waits for both providers to confirm release, then takes two successive EC2 runner leases. Modal releases first in seed 0 and EC2 in seed 16.
 
-Replay seeds 32 and 48 for rejected identities, 64 for a lost deletion reply, 80 for recovery after both launches and 112 for a malformed EC2 instance ID. In seed 96, two EC2 regions assign the same ID. One region detects a failed boot while the other region's inspection is still pending. `mixed_providers` counts these additional workflows by scenario.
+Replay seeds 32 and 48 for rejected identities, 64 for a lost deletion reply, 80 for recovery after both launches and 112 for a malformed EC2 instance ID. In seed 96, two EC2 regions assign the same ID. One region detects a failed boot while the other region's inspection is still pending. `mixed_providers` counts these scenarios and the Runpod and Daytona scenarios below.
 
 Cases exercise work targets, runner leases, companions and model streams. The seed controls event order, virtual time, short reads and writes, and faults such as lost replies or a crash during publication.
 
-The simulator runs the provider protocols against an in-memory containerd daemon or scripted EC2 and Modal command replies. Sandbox peers, model responses and storage are simulated. The CLI and controller are outside the simulation. Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service behavior.
+The simulator runs the provider protocols against an in-memory containerd daemon or scripted EC2 and Modal command replies. For Runpod and Daytona, the simulator supplies both the command jobs and their replies. Sandbox peers, model responses and storage are simulated. The CLI and controller are outside the simulation. Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service behavior.
 
 Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to replay. To compare `trace_sha256`, rerun the entire range given by that line's `seed` and `count` at the same revision. The digest covers the workflow IR, builds, I/O, decisions, provider observations and durable results.
 
 `stopped` includes expected failures. `injected` counts driver faults that actually fired. `accepted` and `refused` count replies that reached agents, including in stopped runs. `selected_by_workload` counts agent outputs selected in judged runs.
 
 In judged runs, `outputs.replaced` counts saves that changed previously saved bytes. `outputs.raced` counts pairs of calls to the same sandbox where both requests reached sandboxd before either client read its reply. Its two entries count which client finished sending first. Replay seed 77 for a save racing a finish, or 84 for a second save cut short on the wire.
+
+### Runpod and Daytona simulations
+
+Seeds 8 and 24 place one agent and the runner on Runpod, the other agent and the judge on Daytona. They reverse the release order. The simulator checks the inventory while the slower service still holds its allocation. [Runpod termination](https://docs.runpod.io/api-reference-v2/pods/terminate-a-pod) returns 204 on deletion. [Daytona deletion](https://www.daytona.com/docs/api/daytona/sandboxes) returns 202 on acceptance. The job waits for the sandbox's status to reach `deleted`. Seed 56 returns a pending status. On retry the simulated helper checks status by ID and waits for completion without sending another DELETE.
+
+Seeds 72 and 200 both stop before judging. Seed 72 loses the termination request before it takes effect. The retry deletes the Runpod sandbox and confirms release. Seed 200 loses the reply after deletion. The retry reports a missing ID, one possible response the simulator injects. Without positive evidence of release, Pumpkin keeps the sandbox's claim in the ownership journal.
+
+Seed 40 loses both create replies and hides both launches from the first searches. Seed 88 loses the driver before either reply. Recovery runs after the hard end, while another workflow holds allocations with the same launch names. The peers retain both sets of allocations until deletion. Delays and missing results are fault injections. Daytona documents that search results can be stale.
+
+Seeds 104 and 120 reject a changed [TCP mapping](https://docs.runpod.io/pods/configuration/expose-ports) and a [private preview](https://www.daytona.com/docs/preview), respectively. The simulation assumes an authenticated transport for each. It checks registration grants and the requested image and limits. The two CPU classes are examples. Placement applies [Daytona's half-core limits and minimum memory guarantee](https://www.daytona.com/docs/linux-sandboxes). Real adapters still need to establish guest identity, resource enforcement, egress isolation and an absolute end independent of the driver. [Runpod's scheduled stop](https://docs.runpod.io/pods/pod-lifecycle) can run late. [Daytona's lifetime](https://www.daytona.com/docs/lifecycle) counts from sandbox start.
 
 ### Moving a provider to command jobs
 

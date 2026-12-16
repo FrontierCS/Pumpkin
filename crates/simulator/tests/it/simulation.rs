@@ -843,6 +843,8 @@ fn replay_mixed(seed: &str, case: &str) {
 fn judging_waits_for_both_providers_in_either_release_order() {
     replay_mixed("0", "ModalFirst");
     replay_mixed("16", "Ec2First");
+    replay_mixed("8", "RunpodFirst");
+    replay_mixed("24", "DaytonaFirst");
 }
 
 #[test]
@@ -859,6 +861,29 @@ fn a_lost_deletion_reply_blocks_judging_on_another_provider() {
 #[test]
 fn recovery_reclaims_both_providers_launches_after_driver_loss() {
     replay_mixed("80", "LostDriver");
+}
+
+#[test]
+fn a_missing_preview_or_changed_port_fails_only_its_agent() {
+    replay_mixed("104", "RemappedPort");
+    replay_mixed("120", "RejectedPreview");
+}
+
+#[test]
+fn unconfirmed_deletion_blocks_judging_even_when_cleanup_retries() {
+    replay_mixed("56", "PendingDaytona");
+    replay_mixed("72", "LostTermination");
+}
+
+#[test]
+fn a_missing_sandbox_after_a_lost_reply_leaves_an_outstanding_claim() {
+    replay_mixed("200", "LostTerminationReply");
+}
+
+#[test]
+fn recovery_matches_both_runs_and_launch_names_after_stale_listings() {
+    replay_mixed("40", "LostLaunches");
+    replay_mixed("88", "HostedDriverLoss");
 }
 
 #[test]

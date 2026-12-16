@@ -9,6 +9,7 @@ use serde::Serialize;
 use super::{Batch, Case, Checked, WorkEnd, Workload, registry, task};
 
 mod ec2;
+pub(super) mod hosted;
 pub(super) mod mixed;
 mod modal;
 
@@ -130,7 +131,7 @@ impl Stats {
         }
         assert!(dispatched.eq(self.launches.iter().map(|launch| &launch.name)));
         // The peers assign IDs in dispatch order, which can differ from slot order.
-        let inventory = super::record::inventory(report);
+        let inventory = super::record::inventory(&report.files, "simulation");
         for launch in &self.launches[..work] {
             let slot = if launch.role == Name::from_static("board") {
                 assert_eq!(launch.name.as_str(), "shared-2");
@@ -443,7 +444,7 @@ impl Cloud {
             (Fault::Unsent, _)
             | (_, Some(SimulationFault::FailSpawn | SimulationFault::FailWithdrawalSync)) => {
                 assert!(
-                    !super::record::inventory(report)
+                    !super::record::inventory(&report.files, "simulation")
                         .slots
                         .contains_key("agents/solver")
                 );
@@ -619,7 +620,7 @@ fn check_interrupted_launches(report: &runtime::Simulation, stalled: bool) {
         Observation::Console(_) | Observation::Delete(_) | Observation::Accept(_)
     )));
     assert_eq!(report.deleted.len(), launches);
-    let inventory = super::record::inventory(report);
+    let inventory = super::record::inventory(&report.files, "simulation");
     assert!(
         inventory
             .slots

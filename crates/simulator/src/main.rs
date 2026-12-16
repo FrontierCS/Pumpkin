@@ -76,6 +76,9 @@ fn main() -> Result<(), String> {
         if seed.is_multiple_of(16) {
             cloud::mixed::run(seed, &mut batch);
         }
+        if seed % 16 == 8 {
+            cloud::hosted::run(seed, &mut batch);
+        }
         batch.count += 1;
         if batch.count == 1_000 || seed == last {
             batch.seed = seed - (batch.count - 1);

@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use decision::{Action, Event, JobId, LeaseId, PayloadRef, WorkEnd};
 use runtime::{Observation, Simulation, SimulationFault as Fault, Stopped};
@@ -334,9 +334,24 @@ fn check_retries(report: &Simulation, busy: usize) {
     assert!(calls.next().is_none());
 }
 
-pub(super) fn inventory(report: &Simulation) -> ownership::Snapshot {
-    let bytes = &report.files[Path::new(ownership::FILE)];
-    ownership::Snapshot::read("simulation", bytes.as_slice()).unwrap()
+pub(super) fn settled(
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    run: &str,
+    inventory: impl FnOnce() -> ownership::Snapshot,
+) -> bool {
+    let get = |name: &str| files.get(Path::new(name)).map(Vec::as_slice);
+    runtime::settled(
+        run,
+        get("outcome.json"),
+        || Ok(inventory()),
+        get("reaps.jsonl").unwrap_or_default(),
+    )
+    .unwrap()
+}
+
+pub(super) fn inventory(files: &BTreeMap<PathBuf, Vec<u8>>, run: &str) -> ownership::Snapshot {
+    let bytes = &files[Path::new(ownership::FILE)];
+    ownership::Snapshot::read(run, bytes.as_slice()).unwrap()
 }
 
 pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
@@ -348,7 +363,7 @@ pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
     (provider, id)
 }
 
-pub(super) fn released(report: &Simulation) -> bool {
+pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> bool {
     if !report.live.is_empty() || report.cleanup_error.is_some() {
         return false;
     }
@@ -359,25 +374,22 @@ pub(super) fn released(report: &Simulation) -> bool {
             removed.insert(resource(&receipt));
         }
     }
-    inventory(report)
-        .slots
-        .into_values()
-        .all(|slot| match slot {
-            ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
-            ownership::Receipt::Created {
-                provider,
-                id,
-                delete,
-            } => {
-                delete == Some(ownership::Deletion::Deleted)
-                    || removed.contains(&(provider.to_string(), id))
-            }
-        })
+    inventory.slots.values().all(|slot| match slot {
+        ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
+        ownership::Receipt::Created {
+            provider,
+            id,
+            delete,
+        } => {
+            *delete == Some(ownership::Deletion::Deleted)
+                || removed.contains(&(provider.to_string(), id.clone()))
+        }
+    })
 }
 
 fn outstanding(report: &Simulation) -> BTreeSet<(String, String)> {
     let mut outstanding = BTreeSet::new();
-    for receipt in inventory(report).slots.into_values() {
+    for receipt in inventory(&report.files, "simulation").slots.into_values() {
         if receipt.deleted() != Some(true) {
             let (provider, id) = assigned(&receipt);
             assert!(outstanding.insert((provider.to_string(), id.to_owned())));
