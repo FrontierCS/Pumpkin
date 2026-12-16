@@ -2,12 +2,13 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
-use std::{fmt, io, mem};
+use std::{io, mem};
 
 use serde_json::Value;
 use stdx::Context;
 
 use super::{AssetPublished, Cursor, nanos};
+use crate::record::Payload;
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod disk;
@@ -16,21 +17,22 @@ pub(crate) use disk::Log;
 
 #[derive(Debug)]
 pub(crate) enum Failure {
-    Append(io::Error),
+    Store(String),
+    Append {
+        error: io::Error,
+        truncated: io::Result<()>,
+    },
     Sync(io::Error),
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Append(error) => write!(f, "appending to the log failed: {error}"),
-            Self::Sync(error) => write!(f, "syncing the log failed: {error}"),
-        }
-    }
+    Lost(String),
 }
 
 pub(crate) trait Storage {
     fn now(&self) -> Duration;
+    fn sink(&mut self) -> &mut impl Sink;
+}
+
+pub(crate) trait Sink {
+    fn store(&mut self, payload: Payload) -> Result<(), String>;
     fn append(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn sync(&mut self) -> io::Result<()>;
     fn size(&self) -> io::Result<u64>;
@@ -50,34 +52,75 @@ enum Output {
     #[default]
     Direct,
     Building {
-        bytes: Vec<u8>,
-        batch: Batch,
-        durable: bool,
+        next: Cursor,
+        batch: Append,
     },
-    Pending(Batch),
+    Pending(Cursor),
     Failed,
 }
 
-struct Batch {
-    next: Cursor,
-    // A short write can expose complete lines to a live reader before the
-    // failed line. Keep the byte offsets between lines until completion.
+pub(crate) struct Append {
+    pub bytes: Vec<u8>,
+    pub durable: bool,
+    pub payload: Option<Payload>,
+    prefix: u64,
     boundaries: Vec<u64>,
+}
+
+impl Append {
+    fn new(prefix: u64) -> Self {
+        Self {
+            bytes: Vec::new(),
+            durable: false,
+            payload: None,
+            prefix,
+            boundaries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn write(self, sink: &mut impl Sink) -> Result<(), Failure> {
+        // Even a live reader must never see a decision pointing to missing bytes.
+        if let Some(payload) = self.payload {
+            sink.store(payload).map_err(Failure::Store)?;
+        }
+        if let Err(error) = sink.append(&self.bytes) {
+            let truncated = truncate(sink, self.prefix, self.boundaries);
+            return Err(Failure::Append { error, truncated });
+        }
+        if self.durable {
+            sink.sync().map_err(Failure::Sync)?;
+        }
+        Ok(())
+    }
+}
+
+// A reader may already have buffered complete lines in a short write.
+fn truncate(sink: &mut impl Sink, mut prefix: u64, boundaries: Vec<u64>) -> io::Result<()> {
+    if !boundaries.is_empty() {
+        let size = sink.size()?;
+        if let Some(last) = boundaries.into_iter().rev().find(|&end| end <= size) {
+            prefix = last;
+        }
+    }
+    sink.truncate(prefix)
 }
 
 impl Cursor {
     fn append(
         &mut self,
-        bytes: &mut Vec<u8>,
+        batch: &mut Append,
         mut record: Value,
         at: Duration,
     ) -> Result<(), String> {
         record["seq"] = self.lines.into();
         record["at_ns"] = nanos(at).into();
-        let before = bytes.len();
-        serde_json::to_writer(&mut *bytes, &record).context("encoding a run log entry")?;
-        bytes.push(b'\n');
-        self.size += (bytes.len() - before) as u64;
+        let before = batch.bytes.len();
+        if before != 0 {
+            batch.boundaries.push(self.size);
+        }
+        serde_json::to_writer(&mut batch.bytes, &record).context("encoding a run log entry")?;
+        batch.bytes.push(b'\n');
+        self.size += (batch.bytes.len() - before) as u64;
         self.lines += 1;
         Ok(())
     }
@@ -100,12 +143,8 @@ impl<S: Storage> Encoder<S> {
             "only one log batch may be open or pending"
         );
         self.output = Output::Building {
-            bytes: Vec::new(),
-            batch: Batch {
-                next: self.written,
-                boundaries: Vec::new(),
-            },
-            durable: false,
+            next: self.written,
+            batch: Append::new(self.written.size),
         };
     }
 
@@ -120,46 +159,59 @@ impl<S: Storage> Encoder<S> {
     }
 
     /// A nonempty batch must complete before the driver acts on its entries.
-    pub(crate) fn finish_batch(&mut self) -> (Vec<u8>, bool) {
-        let Output::Building {
-            bytes,
-            batch,
-            durable,
-        } = mem::take(&mut self.output)
-        else {
+    pub(crate) fn finish_batch(&mut self, payload: Option<Payload>) -> Option<Append> {
+        let Output::Building { next, mut batch } = mem::take(&mut self.output) else {
             unreachable!("the owner finishes only a batch it began")
         };
-        if !bytes.is_empty() {
-            self.output = Output::Pending(batch);
+        if batch.bytes.is_empty() {
+            assert!(payload.is_none());
+            return None;
         }
-        (bytes, durable)
+        batch.payload = payload;
+        self.output = Output::Pending(next);
+        Some(batch)
     }
 
     pub(crate) fn complete(&mut self, outcome: Result<(), Failure>) -> Result<(), String> {
-        let Output::Pending(batch) = mem::take(&mut self.output) else {
+        let Output::Pending(next) = mem::take(&mut self.output) else {
             unreachable!("only a submitted log batch can have a completion")
         };
-        // A failed sync still follows a complete append. Cleanup can keep logging
-        // at the next sequence number, and the run's final sync covers these lines.
+        self.recorded(next, outcome)
+    }
+
+    fn recorded(&mut self, next: Cursor, outcome: Result<(), Failure>) -> Result<(), String> {
+        let path = self.path.display();
         let synced = match outcome {
             Ok(()) => Ok(()),
-            Err(Failure::Append(error)) => {
-                return self.append_failed(&error, &batch.boundaries);
+            Err(Failure::Store(why)) => return Err(why),
+            Err(Failure::Append { error, truncated }) => {
+                self.output = Output::Failed;
+                let why = format!(
+                    "{path}: {error}. Usage and cost cover only the log before this failure"
+                );
+                return crate::failed_also(
+                    Err(why),
+                    truncated.context(format_args!("truncating {path}")),
+                );
             }
+            Err(Failure::Lost(why)) => {
+                // The batch may be visible. Never reuse its sequence numbers.
+                self.output = Output::Failed;
+                return Err(format!("{path}: {why}"));
+            }
+            // A failed sync still follows a complete append. Cleanup can keep logging
+            // at the next sequence number, and the final sync covers these lines.
             Err(Failure::Sync(error)) => Err(error),
         };
-        self.written = batch.next;
-        synced.context(self.path.display())
+        self.written = next;
+        synced.context(path)
     }
 
     pub(super) fn append(&mut self, record: Value) -> Result<(), String> {
         match &mut self.output {
             Output::Direct => {}
-            Output::Building { bytes, batch, .. } => {
-                if !bytes.is_empty() {
-                    batch.boundaries.push(batch.next.size);
-                }
-                return batch.next.append(bytes, record, self.storage.now());
+            Output::Building { next, batch } => {
+                return next.append(batch, record, self.storage.now());
             }
             Output::Pending(_) => {
                 unreachable!("the owner waits for the previous log batch before appending")
@@ -172,33 +224,10 @@ impl<S: Storage> Encoder<S> {
             }
         }
         let mut next = self.written;
-        let mut line = Vec::new();
-        next.append(&mut line, record, self.storage.now())?;
-        if let Err(error) = self.storage.append(&line) {
-            return self.append_failed(&error, &[]);
-        }
-        self.written = next;
-        Ok(())
-    }
-
-    fn append_failed(&mut self, error: &io::Error, boundaries: &[u64]) -> Result<(), String> {
-        // A reader may already have buffered the prefix. Never replace it with bytes
-        // from a later event, even when the truncate succeeds.
-        self.output = Output::Failed;
-        let path = self.path.display();
-        let mut truncate = || {
-            let mut prefix = self.written.size;
-            if !boundaries.is_empty() {
-                let size = self.storage.size()?;
-                if let Some(&last) = boundaries.iter().rev().find(|&&end| end <= size) {
-                    prefix = last;
-                }
-            }
-            self.storage.truncate(prefix)
-        };
-        let truncated = truncate().context(format_args!("truncating {path}"));
-        let why = format!("{path}: {error}. Usage and cost cover only the log before this failure");
-        crate::failed_also(Err(why), truncated)
+        let mut batch = Append::new(next.size);
+        next.append(&mut batch, record, self.storage.now())?;
+        let result = batch.write(self.storage.sink());
+        self.recorded(next, result)
     }
 
     pub(crate) fn incomplete(&self) -> bool {
@@ -207,8 +236,8 @@ impl<S: Storage> Encoder<S> {
 
     pub(super) fn sync(&mut self) -> Result<(), String> {
         match &mut self.output {
-            Output::Building { durable, .. } => {
-                *durable = true;
+            Output::Building { batch, .. } => {
+                batch.durable = true;
                 return Ok(());
             }
             Output::Pending(_) => {
@@ -216,6 +245,6 @@ impl<S: Storage> Encoder<S> {
             }
             Output::Direct | Output::Failed => {}
         }
-        self.storage.sync().context(self.path.display())
+        self.storage.sink().sync().context(self.path.display())
     }
 }

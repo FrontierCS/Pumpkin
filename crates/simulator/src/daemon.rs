@@ -72,12 +72,13 @@ impl Stop {
     fn at(fault: Option<SimulationFault>) -> Option<Self> {
         use SimulationFault::{
             Append, CrashAfterCheckpoint, CrashAfterReply, InterruptAppend, InterruptModel,
-            InterruptTransfer, LoseLinkedVerdict, Publish, Sync,
+            InterruptTransfer, LoseAppendReply, LoseLinkedVerdict, Payload, Publish, Sync,
         };
         match fault? {
             SimulationFault::InterruptAsset => Some(Self::Setup),
             CrashAfterCheckpoint => Some(Self::BeforeDispatch),
-            Append | InterruptAppend | InterruptModel | Sync | CrashAfterReply => Some(Self::Work),
+            Payload | Append | LoseAppendReply | InterruptAppend | InterruptModel | Sync
+            | CrashAfterReply => Some(Self::Work),
             Publish | LoseLinkedVerdict | InterruptTransfer => Some(Self::Judge),
             _ => None,
         }

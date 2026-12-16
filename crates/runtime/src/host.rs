@@ -15,12 +15,6 @@ pub trait Host {
     /// crash of the machine, as far as `durable` says. A failure may lose what was written to
     /// `file` since its last sync that succeeded.
     fn sync(&self, file: &File, durable: Durable) -> io::Result<()>;
-
-    /// Whether the run log and model files may use the kernel's fdatasync directly in place of
-    /// [`sync`](Self::sync) with [`Durable::Data`].
-    fn kernel_data_sync(&self) -> bool {
-        false
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -49,10 +43,6 @@ impl Host for System {
             Durable::Data => file.sync_data(),
             Durable::All => file.sync_all(),
         }
-    }
-
-    fn kernel_data_sync(&self) -> bool {
-        true
     }
 }
 

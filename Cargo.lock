@@ -1039,7 +1039,6 @@ dependencies = [
  "decision",
  "expect-test",
  "gateway",
- "io-uring",
  "jiff",
  "lang",
  "ownership",

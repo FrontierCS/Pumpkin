@@ -1137,6 +1137,19 @@ fn a_missing_launch_reply_blocks_judging_until_the_provider_confirms_release() {
 }
 
 #[test]
+fn seeded_write_failures_reach_their_distinct_steps() {
+    for (seed, step) in [
+        ("906", "Payload"),
+        ("194", "Append"),
+        ("631", "LoseAppendReply"),
+    ] {
+        let batch = replay(seed);
+        assert_eq!(batch["injected"], json!({step: 1}));
+        assert_eq!(batch["stopped"], 1);
+    }
+}
+
+#[test]
 fn replay_in_a_fresh_process() {
     const OUTPUT: &str = "PUMPKIN_TEST_REPLAY";
     let report = run(53, Setup::Complete);

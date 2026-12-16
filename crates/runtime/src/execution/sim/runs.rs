@@ -122,7 +122,8 @@ struct Task<'w> {
 
 enum Stage<'w> {
     Start(&'w Bodies<'w>),
-    Running(Box<Driver<'w>>),
+    Running(Box<Driver<'w>>, Phase),
+    Settling(Box<Driver<'w>>, Result<(), Stopped>),
     Reap(Box<Recovery>),
 }
 
@@ -135,7 +136,6 @@ struct Recovery {
 
 struct Driver<'w> {
     owner: Owner<'w, Files>,
-    phase: Phase,
     record: Record,
     reserved: ByProvider<Reservation>,
 }
@@ -269,6 +269,22 @@ struct Done {
     cleanup_error: Option<Stopped>,
 }
 
+impl Done {
+    fn recorded(record: Record, outcome: Option<Outcome>, result: Result<(), Stopped>) -> Self {
+        let mut error = result.err();
+        let outcome = outcome.ok_or_else(|| {
+            error
+                .take()
+                .unwrap_or_else(|| Stopped::Failed("the run ended without a verdict".into()))
+        });
+        Self {
+            record: Some(record),
+            outcome,
+            cleanup_error: error,
+        }
+    }
+}
+
 impl<'w> Task<'w> {
     fn new(
         installation: &Installation<'w>,
@@ -303,6 +319,9 @@ impl<'w> Task<'w> {
         }
         if let Some(
             SimulationFault::DelayCheckpoint(delay)
+            | SimulationFault::DelayPayload(delay)
+            | SimulationFault::DelayAppendReply(delay)
+            | SimulationFault::DelayLoad(delay)
             | SimulationFault::DelayVerdictFile(delay)
             | SimulationFault::DelayVerdictDirectory(delay),
         ) = run.schedule.fault
@@ -330,7 +349,9 @@ impl<'w> Task<'w> {
             .crash("the driver's next wakeup overflows the host clock");
         let (record, outcome) = match stage {
             Stage::Start(_) => return Err(why),
-            Stage::Running(driver) => (driver.record, self.world.observed(driver.owner)),
+            Stage::Running(driver, _) | Stage::Settling(driver, _) => {
+                (driver.record, self.world.observed(driver.owner))
+            }
             Stage::Reap(recovery) => (recovery.record, recovery.outcome),
         };
         self.world
@@ -363,51 +384,48 @@ impl<'w> Task<'w> {
             .unwrap_or_default();
         let routing = routing::Routing::new(&self.routes.tables, budgets);
         let owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
-        Ok(ControlFlow::Continue(Stage::Running(Box::new(Driver {
+        let driver = Box::new(Driver {
             owner,
-            phase: Phase::new(actions),
             record,
             reserved,
-        }))))
+        });
+        Ok(ControlFlow::Continue(Stage::Running(
+            driver,
+            Phase::new(actions),
+        )))
     }
 
     fn step(&mut self, stage: Stage<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
         let world = &mut self.world;
-        let (record, outcome, result) = match stage {
+        let (mut driver, completed) = match stage {
             Stage::Start(bodies) => return self.start(bodies),
-            Stage::Running(mut driver) => {
-                let completed =
-                    match driver
-                        .phase
-                        .advance(&mut driver.owner, &mut driver.record, world)
-                    {
-                        ControlFlow::Continue(Phase::Shutdown(done)) if world.restarted() => done,
-                        ControlFlow::Continue(phase) => {
-                            driver.phase = phase;
-                            return Ok(ControlFlow::Continue(Stage::Running(driver)));
-                        }
-                        ControlFlow::Break(done) => done,
-                    };
-                let Driver {
-                    mut owner,
-                    mut record,
-                    reserved,
-                    ..
-                } = *driver;
+            Stage::Running(mut driver, phase) => {
+                let completed = match phase.advance(&mut driver.owner, &mut driver.record, world) {
+                    ControlFlow::Continue(Phase::Shutdown(done)) if world.restarted() => done,
+                    ControlFlow::Continue(phase) => {
+                        return Ok(ControlFlow::Continue(Stage::Running(driver, phase)));
+                    }
+                    ControlFlow::Break(done) => done,
+                };
                 if world.restarted() {
-                    let outcome = world.observed(owner);
-                    drop(reserved);
+                    let outcome = world.observed(driver.owner);
+                    drop(driver.reserved);
                     world.delay = self.reap_after;
                     return Ok(ControlFlow::Continue(Stage::Reap(Box::new(Recovery {
-                        record,
+                        record: driver.record,
                         completed,
                         outcome,
                         state: Reaping::Start(self.reap),
                     }))));
                 }
-                let result = crate::failed_also(completed, world.settle(&mut record, &mut owner));
-                (record, world.observed(owner), result)
+                // Linux joins the log writer before the run releases its reservation.
+                if let Some(delay) = world.until_written() {
+                    world.delay = delay;
+                    return Ok(ControlFlow::Continue(Stage::Settling(driver, completed)));
+                }
+                (driver, completed)
             }
+            Stage::Settling(driver, completed) => (driver, completed),
             Stage::Reap(mut recovery) => {
                 let released = match world.recover(recovery.state) {
                     Ok(ControlFlow::Continue(next)) => {
@@ -428,19 +446,15 @@ impl<'w> Task<'w> {
                 } else {
                     crate::failed_also(completed, released)
                 };
-                (record, outcome, result)
+                return Ok(ControlFlow::Break(Done::recorded(record, outcome, result)));
             }
         };
-        let mut error = result.err();
-        let outcome = outcome.ok_or_else(|| {
-            error
-                .take()
-                .unwrap_or_else(|| Stopped::Failed("the run ended without a verdict".into()))
-        });
-        Ok(ControlFlow::Break(Done {
-            record: Some(record),
-            outcome,
-            cleanup_error: error,
-        }))
+        let settled = world.settle(&mut driver.record, &mut driver.owner);
+        let result = crate::failed_also(completed, settled);
+        Ok(ControlFlow::Break(Done::recorded(
+            driver.record,
+            world.observed(driver.owner),
+            result,
+        )))
     }
 }

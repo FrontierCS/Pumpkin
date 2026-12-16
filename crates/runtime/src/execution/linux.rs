@@ -1,10 +1,9 @@
-//! The driver advances sockets, files and provider operations on one thread.
+//! The owner polls sockets and receives completions from blocking file operations.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::io;
-use std::io::Write as _;
 use std::ops::ControlFlow;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use carrier::attested::{Admissions, Listener};
@@ -20,29 +19,27 @@ use super::commands::Job;
 use super::ledger::{Assigned, Registration};
 use super::provision::{Live, Provision};
 use super::{Endpoint, Io, Ready, Shutdown, Work};
-use crate::log::Failure;
-use crate::log::uring::{Completion as FileReady, Files};
-use crate::model::{self, Written};
+use crate::log::{Failure, Sink};
 use crate::sandbox::{Connection, Sandboxes};
-use crate::{Durable, Host, LOOK, Stopped, failed_also, interruption};
+use crate::{Host, LOOK, Stopped, failed_also, interruption, model};
 
 mod cloud;
+mod files;
 mod ledger;
 mod service;
 mod tools;
 mod tunnel;
 mod upstream;
+mod worker;
 use tunnel::{Arrival, Tunnels};
 use upstream::Upstreams;
-
-const FILES: u64 = u64::MAX;
 
 struct Linux<'a, 's, 'p, H: Host> {
     sandboxes: &'a mut Sandboxes<'s, H>,
     clock: &'a H::Clock,
     models: model::Pending,
     poll: Poll,
-    judge: Option<(u64, carrier::Carried)>,
+    held: BTreeMap<u64, carrier::Carried>,
     upstreams: Upstreams,
     tunnels: Tunnels,
     origin: UnixTime,
@@ -51,28 +48,9 @@ struct Linux<'a, 's, 'p, H: Host> {
     ledger: ledger::Writer,
     cloud: cloud::Cloud<'s>,
     immediate: Vec<Ready>,
-    log: &'a File,
-    ring: Option<&'a mut Files>,
-    late: &'a mut Option<Result<(), Failure>>,
+    files: files::Files<'a>,
     live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
-}
-
-// A host can disable io_uring or lack the required kernel features. Choose
-// once, before any request could need draining on the original queue.
-fn devices(log: Option<&File>) -> io::Result<(Poll, Option<Files>)> {
-    let ring = || {
-        let mut poll = Poll::ring()?;
-        let files = log.map(Files::new).transpose()?;
-        if let Some(files) = &files {
-            poll.watch(FILES, files)?;
-        }
-        Ok((poll, files))
-    };
-    match ring() {
-        Err(error) if unavailable(&error) => Ok((Poll::new()?, None)),
-        result => result,
-    }
 }
 
 fn unavailable(error: &io::Error) -> bool {
@@ -95,24 +73,29 @@ pub(super) fn with<H: Host + Sync>(
     journal: crate::record::claim::Journal<crate::record::claim::Disk<'_, H>>,
     clock: &H::Clock,
     origin: UnixTime,
-    log: &File,
+    log: impl Sink + Send,
     late: &mut Option<Result<(), Failure>>,
     run: impl FnOnce(&mut dyn Shutdown) -> Result<(), Stopped>,
 ) -> Result<(), Stopped> {
-    let kernel_log = sandboxes.host.kernel_data_sync().then_some(log);
-    let (mut poll, mut ring) = devices(kernel_log).context("opening the execution poller")?;
+    let mut poll = match Poll::ring() {
+        Err(error) if unavailable(&error) => Poll::new(),
+        result => result,
+    }
+    .context("opening the execution poller")?;
     let workflow = sandboxes.workflow();
     let provision = Provision::new(plans);
-    let models = model::Pending::default();
     let host = sandboxes.host;
     let dir = sandboxes.record;
-    let result = ledger::with(sandboxes.placed, host, dir, journal, |ledger| {
+    let cancelled = AtomicBool::new(false);
+    let outcome = std::thread::scope(|scope| {
+        let ledger = ledger::Writer::start(scope, sandboxes.placed, host, dir, journal)?;
         ledger.watch(&mut poll)?;
+        let files = files::Files::start(scope, &mut poll, host, log, dir, &cancelled)?;
         let dns = Dns::default();
         let mut linux = Linux {
             sandboxes,
             clock,
-            models: models.clone(),
+            models: model::Pending::default(),
             private: private
                 .map(|listener| listener.attach(&mut poll))
                 .transpose()
@@ -127,16 +110,16 @@ pub(super) fn with<H: Host + Sync>(
                 .context("loading the upstream resolver")?,
             tunnels: Tunnels::new(dns),
             poll,
-            judge: None,
-            log,
-            ring: ring.as_mut(),
-            late,
+            held: BTreeMap::new(),
+            files,
             live: BTreeMap::new(),
         };
-        run(&mut linux)
+        let result = run(&mut linux);
+        let settled = linux
+            .files
+            .finish(late, linux.models.take(), &mut linux.sandboxes.logged);
+        failed_also(result, settled)
     });
-    let settled = settle(sandboxes, ring, late, models.take());
-    let outcome = failed_also(result, settled);
     if outcome.is_ok() && late.is_some() {
         return Err(Stopped::Failed(
             "execution ended before a log append completed".into(),
@@ -145,97 +128,7 @@ pub(super) fn with<H: Host + Sync>(
     outcome
 }
 
-fn settle(
-    sandboxes: &mut Sandboxes<'_, impl Host>,
-    ring: Option<Files>,
-    late: &mut Option<Result<(), Failure>>,
-    models: Vec<Written>,
-) -> Result<(), String> {
-    let mut settled = Ok(());
-    if let Some(mut ring) = ring {
-        match ring.finish() {
-            Ok(false) => {}
-            Ok(true) => *late = Some(Ok(())),
-            Err(error) => *late = Some(Err(error)),
-        }
-        if !models.is_empty() {
-            settled = ring
-                .submit(Vec::new(), false, models)
-                .and_then(|()| ring.finish())
-                .map(drop)
-                .context("syncing abandoned model exchanges");
-        }
-        sandboxes.logged.extend(ring.notes());
-    } else {
-        sync_models(sandboxes, &models);
-    }
-    settled
-}
-
-fn sync_models(sandboxes: &mut Sandboxes<'_, impl Host>, models: &[Written]) {
-    let host = sandboxes.host;
-    for model in models {
-        if let Err(error) = host.sync(&model.file, Durable::Data) {
-            sandboxes.logged.push(model.failure(&error));
-        }
-    }
-}
-
 impl<H: Host> Linux<'_, '_, '_, H> {
-    fn append(&mut self, line: Vec<u8>, durable: bool) {
-        let models = self.models.take();
-        if let Some(ring) = &mut self.ring {
-            if let Err(error) = ring.submit(line, durable, models) {
-                *self.late = Some(Err(error));
-            }
-            return;
-        }
-        sync_models(self.sandboxes, &models);
-        *self.late = Some(
-            self.log
-                .write_all(&line)
-                .map_err(Failure::Append)
-                .and_then(|()| {
-                    if durable {
-                        self.sandboxes
-                            .host
-                            .sync(self.log, Durable::Data)
-                            .map_err(Failure::Sync)?;
-                    }
-                    Ok(())
-                }),
-        );
-    }
-
-    fn file_ready(&mut self, ready: &mut Vec<Ready>) -> Result<(), String> {
-        let files = self.ring.as_mut().ok_or("unexpected file wakeup")?;
-        match files.complete() {
-            Ok(FileReady::Pending) => {}
-            Ok(FileReady::Loaded(id, bytes)) => ready.push(Ready::Loaded(id, bytes)),
-            Ok(FileReady::Appended) => *self.late = Some(Ok(())),
-            Err(error) => *self.late = Some(Err(error)),
-        }
-        self.sandboxes.logged.extend(files.notes());
-        // Start a queued read before the next log batch can take the ring.
-        files.start_read().context("starting a payload read")
-    }
-
-    fn load(&mut self, job: decision::JobId, payload: decision::PayloadRef) -> Result<(), String> {
-        let Some(files) = &mut self.ring else {
-            let result = self
-                .sandboxes
-                .payload(payload)
-                .read()
-                .map(Vec::into_boxed_slice);
-            self.immediate.push(Ready::Loaded(job, result));
-            return Ok(());
-        };
-        if let Err(error) = files.load(job, self.sandboxes.payload(payload)) {
-            self.immediate.push(Ready::Loaded(job, Err(error)));
-        }
-        files.start_read().context("starting a payload read")
-    }
-
     fn register(
         &mut self,
         id: u64,
@@ -441,6 +334,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 
 impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
     fn begin_drain(&mut self) {
+        self.files.cancel();
         self.provision.draining = true;
         self.provision.active.retain(|_, job| job.drain());
         self.cloud.begin_drain();
@@ -496,6 +390,10 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
 }
 
 impl<H: Host> Io for Linux<'_, '_, '_, H> {
+    fn cancel_load(&mut self) {
+        self.files.cancel();
+    }
+
     fn exchange(&self, number: u64) -> Box<dyn model::Captured> {
         model::polled(
             self.sandboxes.record,
@@ -515,11 +413,8 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
 
     fn submit(&mut self, work: Work) -> Result<(), String> {
         match work {
-            Work::Append { line, durable } => {
-                self.append(line, durable);
-                Ok(())
-            }
-            Work::Load { job, payload } => self.load(job, payload),
+            Work::Append(batch) => self.files.append(batch, self.models.take()),
+            Work::Load(load) => self.files.load(load),
             Work::Publish(publication) => self
                 .ledger
                 .submit(super::ledger::Request::Publish(publication)),
@@ -560,10 +455,6 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
 
     fn wait(&mut self, timeout: Duration, ready: &mut Vec<Ready>) -> Result<(), Stopped> {
         interruption::check()?;
-        if let Some(result) = self.late.take() {
-            ready.push(Ready::Appended(result));
-            return Ok(());
-        }
         let timeout = timeout.min(self.clock.look().unwrap_or(LOOK)).min(LOOK);
         let timeout = self.next_wait(timeout)?;
         let timeout = self.cloud.timeout(self.clock.now(), timeout);
@@ -586,16 +477,8 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         self.admissions(&mut events, ready)?;
         self.commands(&mut events, ready)?;
         self.receipts(&mut events, ready)?;
-        for id in events {
-            match id {
-                FILES => self.file_ready(ready)?,
-                _ => return Err("unrecognized execution poll token".to_owned().into()),
-            }
-        }
-        // Keep the receipt until no other error can discard this batch.
-        if let Some(result) = self.late.take() {
-            ready.insert(0, Ready::Appended(result));
-        }
+        self.files
+            .receive(&mut events, ready, &mut self.sandboxes.logged)?;
         Ok(())
     }
 
@@ -638,26 +521,23 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         if self.tunnels.contains(id) {
             return self.tunnels.interest(id, interest);
         }
+        if self.held.contains_key(&id) {
+            return Ok(());
+        }
         self.poll.interest(id, interest)
     }
 
-    fn cancel_load(&mut self, job: decision::JobId) {
-        if let Some(files) = &mut self.ring {
-            files.cancel(job);
-        }
-    }
-
-    fn hold_judge(&mut self, id: u64) -> io::Result<()> {
+    fn hold_connection(&mut self, id: u64) -> io::Result<()> {
         if self.tunnels.contains(id) {
             self.tunnels.hold(id)?;
         } else if let Some(stream) = self.poll.detach(id)? {
-            assert!(self.judge.replace((id, stream)).is_none());
+            assert!(self.held.insert(id, stream).is_none());
         }
         Ok(())
     }
 
     fn close(&mut self, id: u64) -> io::Result<()> {
-        self.judge.take_if(|(judge, _)| *judge == id);
+        self.held.remove(&id);
         self.withdraw(id)?;
         self.provision.admissions.cancel(id);
         self.cancel_inspection(id)?;

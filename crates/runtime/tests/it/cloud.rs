@@ -153,14 +153,15 @@ impl stdx::time::Clock for Clock {
 impl Disk {
     fn hold_verdict_sync(&self, file: &fs::File) -> io::Result<()> {
         let path = match self.verdict_syncs.load(Ordering::Relaxed) {
-            0 => self.record.join(".verdict.partial"),
-            1 => self.record.clone(),
+            0 if self.judge_recorded.load(Ordering::Relaxed) => self.record.join("log.jsonl"),
+            1 => self.record.join(".verdict.partial"),
+            2 => self.record.clone(),
             _ => return Ok(()),
         };
         if let Ok(meta) = fs::metadata(path)
             && meta.ino() == file.metadata()?.ino()
         {
-            // The owner must keep polling the clock on both sides of the link.
+            // The owner must poll during the decision sync and on both sides of the link.
             let (resume, tick) = mpsc::channel();
             *self.waiting.lock().unwrap() = Some(resume);
             tick.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -694,7 +695,7 @@ impl Operations for Cloud {
                 ));
             }
             if self.scenario == Scenario::FailFinal && id.as_str() == "id-job-0" {
-                assert_eq!(self.disk.verdict_syncs.load(Ordering::Relaxed), 2);
+                assert_eq!(self.disk.verdict_syncs.load(Ordering::Relaxed), 3);
                 let outcome = self.outcome();
                 assert_eq!(outcome["state"], "finished");
                 assert_eq!(outcome["cleanup"], "pending");

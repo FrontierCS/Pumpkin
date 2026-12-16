@@ -17,9 +17,7 @@ pub(crate) mod replace;
 
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use disk::*;
-#[cfg(all(target_os = "linux", feature = "live"))]
-pub(super) use payload::PayloadRead;
-pub(super) use payload::{read as read_payload, reference};
+pub(super) use payload::{Payload, read as read_payload, reference};
 
 const RECORD_VERSION: &str = "pumpkin.record/v2";
 
@@ -141,8 +139,8 @@ pub(crate) fn completion(value: &mut Value, error: Option<Value>) -> Result<(), 
 }
 
 pub(super) struct Stored {
-    pub(super) path: PathBuf,
-    pub(super) reference: PayloadRef,
+    path: PathBuf,
+    reference: PayloadRef,
 }
 
 impl Stored {

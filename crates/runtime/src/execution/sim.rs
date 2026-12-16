@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use decision::{Action, Event, JobId, Outcome, PayloadRef};
+use decision::{Action, Event, Outcome, PayloadRef};
 use files::Files;
 use gateway::ModelRequest;
 use placement::{ByProvider, Placed};
@@ -19,20 +19,22 @@ use stdx::reactor::Interest;
 
 use super::provision::{Live, Provision};
 use super::{Bytes, Endpoint, Entry, Io, Journal, Owner, Ready, Shutdown, Stopped, Which, Work};
-use crate::log::{Encoder, Failure, Storage};
+use crate::log::{Encoder, Sink as _, Storage};
 use crate::record::claim::Claim;
-use crate::record::{self, Stored, reference};
+use crate::record::{self, Stored};
 
 mod assets;
 mod cloud;
 mod disk;
 mod files;
+mod requests;
 mod runs;
 mod sandbox;
 mod schedule;
 mod service;
 mod upstream;
 
+use requests::Pending;
 pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
 pub use schedule::{OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript};
 
@@ -91,6 +93,8 @@ pub enum Observation {
         id: u64,
         payload: PayloadRef,
     },
+    Loaded(u64),
+    Stored(PayloadRef),
     Inspect(u64),
     Console(u64),
     Accept(u64),
@@ -165,12 +169,6 @@ struct Model {
     upstream_path: String,
     upstream_body_sha256: [u8; 32],
     attempts: u32,
-}
-
-enum Pending {
-    Load(JobId, PayloadRef),
-    Append(Vec<u8>, bool),
-    Failed(Ready),
 }
 
 struct World<'w> {
@@ -359,7 +357,6 @@ impl<'w> World<'w> {
             }
         }
         Ok(Record {
-            storage: Rc::clone(&self.storage),
             log,
             files: Files::default(),
             events: Vec::new(),
@@ -381,13 +378,7 @@ impl<'w> World<'w> {
     }
 
     fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_, Files>) -> Result<(), String> {
-        let mut late = None;
-        while let Some(work) = self.pending.pop_front() {
-            if let Pending::Append(line, durable) = work {
-                assert!(late.is_none(), "only one append can be outstanding");
-                late = Some(self.append(&line, durable));
-            }
-        }
+        let late = self.finish_append();
         owner.settle(&mut record.log, late, &mut self.logged)
     }
 
@@ -526,23 +517,6 @@ impl<'w> World<'w> {
         }
     }
 
-    fn append(&mut self, line: &[u8], durable: bool) -> Result<(), Failure> {
-        self.storage.append(line).map_err(Failure::Append)?;
-        if durable {
-            self.storage.sync().map_err(Failure::Sync)?;
-        }
-        self.storage.observe(Observation::Appended);
-        Ok(())
-    }
-
-    fn complete(&mut self, work: Pending) -> Ready {
-        match work {
-            Pending::Load(job, payload) => Ready::Loaded(job, self.storage.load(payload)),
-            Pending::Append(line, durable) => Ready::Appended(self.append(&line, durable)),
-            Pending::Failed(failed) => failed,
-        }
-    }
-
     fn check_interrupt(&mut self, timeout: &mut Duration) -> Result<(), Stopped> {
         if let Some(fault @ SimulationFault::InterruptAfter(at)) = self.storage.fault.get()
             && self.now() > at
@@ -579,6 +553,21 @@ impl<'w> World<'w> {
 }
 
 impl Io for World<'_> {
+    fn cancel_load(&mut self) {
+        let now = self.now();
+        for pending in &mut self.pending {
+            // A reply already waiting on the channel cannot be withdrawn.
+            if let Pending::Load(at, load) = pending
+                && *at > now
+            {
+                *pending = Pending::Failed(Ready::Loaded(super::Loaded {
+                    job: load.job,
+                    result: Err("the payload read was cancelled".into()),
+                }));
+            }
+        }
+    }
+
     fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured> {
         crate::model::simulated(
             Rc::clone(&self.model_files),
@@ -658,23 +647,8 @@ impl Io for World<'_> {
                 self.enqueue(super::ledger::Request::Publish(publication));
                 return Ok(());
             }
-            Work::Load { job, payload } => {
-                self.storage.observe(Observation::Load {
-                    id: job.0,
-                    payload: payload.clone(),
-                });
-                Pending::Load(job, payload)
-            }
-            Work::Append { line, durable } => {
-                self.storage.observe(Observation::Append {
-                    line: line.clone(),
-                    durable,
-                });
-                if durable && !self.storage.payloads.borrow().is_empty() {
-                    self.storage.interrupt(SimulationFault::InterruptAppend);
-                }
-                Pending::Append(line, durable)
-            }
+            Work::Load(load) => self.load(load)?,
+            Work::Append(batch) => self.append(batch)?,
             Work::Verify { id } => {
                 self.storage.observe(Observation::FinishWork);
                 let Some(done) = self.verify(id)? else {
@@ -748,24 +722,7 @@ impl Io for World<'_> {
                 .to_owned()
                 .into());
         }
-        if !self.pending.is_empty() && (ready.is_empty() || kind >= 64) {
-            let index = usize::from(start) % self.pending.len();
-            let work = self
-                .pending
-                .remove(index)
-                .ok_or_else(|| "missing scheduled operation".to_owned())?;
-            let completion = self.complete(work);
-            if kind >= 128 {
-                ready.clear();
-            }
-            ready.insert(0, completion);
-        }
-        while let Some(Pending::Failed(event)) = self
-            .pending
-            .pop_front_if(|item| matches!(item, Pending::Failed(_)))
-        {
-            ready.push(event);
-        }
+        self.completions(start, kind, &mut timeout, ready)?;
         ready.extend(admission);
         ready.extend(provider);
         self.delay = if ready.is_empty() {
@@ -801,16 +758,13 @@ impl Io for World<'_> {
     }
 
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
-        self.peer(id)?.interest = Some(interest);
+        if let Some(watch) = &mut self.peer(id)?.interest {
+            *watch = interest;
+        }
         Ok(())
     }
 
-    fn cancel_load(&mut self, job: JobId) {
-        self.pending
-            .retain(|work| !matches!(work, Pending::Load(other,_) if *other==job));
-    }
-
-    fn hold_judge(&mut self, id: u64) -> io::Result<()> {
+    fn hold_connection(&mut self, id: u64) -> io::Result<()> {
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.interest = None;
         }
@@ -882,70 +836,24 @@ impl Memory {
             .get(&payload.digest)
             .ok_or("the payload is missing")?;
         let stored = Stored::in_dir(Path::new("payloads"), payload);
-        record::read_payload(&stored, bytes.as_ref()).map(Vec::into_boxed_slice)
-    }
-}
-
-impl Storage for Rc<Memory> {
-    fn now(&self) -> Duration {
-        self.clock.now()
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        // The owner stores the output immediately before logging its receipt.
-        if !self.payloads.borrow().is_empty() && self.inject(SimulationFault::Append) {
-            self.bytes
-                .borrow_mut()
-                .extend_from_slice(&bytes[..bytes.len() - 1]);
-            return Err(io::ErrorKind::StorageFull.into());
-        }
-        self.bytes.borrow_mut().extend_from_slice(bytes);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        if !self.payloads.borrow().is_empty() && self.inject(SimulationFault::Sync) {
-            self.observe(Observation::SyncFailed {
-                durable: self.durable.get(),
-            });
-            return Err(io::Error::other("the output receipt could not be synced"));
-        }
-        self.durable.set(self.bytes.borrow().len());
-        Ok(())
-    }
-
-    fn size(&self) -> io::Result<u64> {
-        Ok(self.bytes.borrow().len() as u64)
-    }
-
-    fn truncate(&mut self, size: u64) -> io::Result<()> {
-        let len = usize::try_from(size).map_err(io::Error::other)?;
-        let before = self.bytes.borrow().len();
-        self.bytes.borrow_mut().truncate(len);
-        self.observe(Observation::Truncated { before, after: len });
-        Ok(())
+        let mut source = bytes.as_ref();
+        record::read_payload(&stored, |chunk| {
+            if self.inject(SimulationFault::Load) {
+                return Err(io::Error::other("the payload could not be read"));
+            }
+            io::Read::read(&mut source, chunk)
+        })
+        .map(Vec::into_boxed_slice)
     }
 }
 
 struct Record {
     files: Files,
-    storage: Rc<Memory>,
     log: Encoder<Rc<Memory>>,
     events: Vec<(Duration, Event, Vec<Action>)>,
 }
 
 impl Journal for Record {
-    fn store(&mut self, bytes: Vec<u8>, payload: &PayloadRef) -> Result<(), String> {
-        if reference(&bytes) != *payload {
-            return Err("the stored output does not match its reference".into());
-        }
-        self.storage
-            .payloads
-            .borrow_mut()
-            .insert(payload.digest.clone(), bytes.into_boxed_slice());
-        Ok(())
-    }
-
     fn encoder(&mut self) -> &mut Encoder<impl Storage> {
         &mut self.log
     }

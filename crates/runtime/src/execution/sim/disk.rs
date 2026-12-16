@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 use ownership::{Receipt, Snapshot};
 use schema::ir::Name;
@@ -11,6 +13,7 @@ use stdx::Context as _;
 use super::{Memory, Observation, SimulationFault, World};
 use crate::execution::cleanup::Receipts;
 use crate::execution::ledger;
+use crate::log::Sink;
 use crate::record::claim::{Claim, Journal, Ownership, Storage};
 use crate::record::reaps::{self, REAPS};
 use crate::record::replace::{self, OUTCOME, Step};
@@ -385,6 +388,82 @@ impl Receipts for World<'_> {
             batch,
             |text| disk.replace(Path::new(""), REAPS, text),
         )?;
+        Ok(())
+    }
+}
+
+impl crate::log::Storage for Rc<Memory> {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    fn sink(&mut self) -> &mut impl Sink {
+        self
+    }
+}
+
+impl Sink for Rc<Memory> {
+    fn store(&mut self, payload: record::Payload) -> Result<(), String> {
+        if record::reference(&payload.bytes) != payload.reference {
+            return Err("the stored output does not match its reference".into());
+        }
+        let mut payloads = self.payloads.borrow_mut();
+        let mut files = BTreeMap::new();
+        let mut pending = Write::New;
+        let dir = Path::new("payloads");
+        let digest = &payload.reference.digest;
+        payload.store(
+            dir,
+            |_| Ok(payloads.contains_key(digest)),
+            |step| {
+                if matches!(step, Step::SyncFile(_)) && self.inject(SimulationFault::Payload) {
+                    return Err("the payload file could not be synced".into());
+                }
+                Disk::step(&mut files, &mut pending, step)
+            },
+        )?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = payloads.entry(digest.clone()) {
+            assert!(matches!(pending, Write::Durable));
+            let bytes = files
+                .remove(&dir.join(digest.hex()))
+                .ok_or("the payload is missing")?;
+            slot.insert(bytes.into_boxed_slice());
+        }
+        self.observe(Observation::Stored(payload.reference));
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if !self.payloads.borrow().is_empty() && self.inject(SimulationFault::Append) {
+            self.bytes
+                .borrow_mut()
+                .extend_from_slice(&bytes[..bytes.len() - 1]);
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.bytes.borrow_mut().extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        if !self.payloads.borrow().is_empty() && self.inject(SimulationFault::Sync) {
+            self.observe(Observation::SyncFailed {
+                durable: self.durable.get(),
+            });
+            return Err(io::Error::other("the output receipt could not be synced"));
+        }
+        self.durable.set(self.bytes.borrow().len());
+        Ok(())
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.bytes.borrow().len() as u64)
+    }
+
+    fn truncate(&mut self, size: u64) -> io::Result<()> {
+        let len = usize::try_from(size).map_err(io::Error::other)?;
+        let before = self.bytes.borrow().len();
+        self.bytes.borrow_mut().truncate(len);
+        self.observe(Observation::Truncated { before, after: len });
         Ok(())
     }
 }

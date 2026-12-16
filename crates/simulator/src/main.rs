@@ -542,6 +542,7 @@ impl Case {
             if matches!(
                 fault,
                 Fault::InterruptAsset
+                    | Fault::Payload
                     | Fault::InterruptAfter(_)
                     | Fault::InterruptStalled(_)
                     | Fault::CrashAfterDispatch(_)

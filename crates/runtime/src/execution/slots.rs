@@ -472,7 +472,7 @@ impl<D: Destination> Owner<'_, D> {
             return self.timeout(io, id, job);
         }
         match step {
-            Step::Load(payload) => io.submit(Work::Load { job, payload })?,
+            Step::Load(payload) => self.reads.submit(io, Load { job, payload })?,
             Step::Compute => self.compute.push_back(job),
             Step::Send(command) => self.send_target(io, job, command)?,
             Step::Session(request, operation) => {
@@ -568,7 +568,7 @@ impl<D: Destination> Owner<'_, D> {
             return Ok(());
         }
         if let Stage::Running(call) = &slot.stage {
-            io.cancel_load(call.job);
+            self.reads.cancel(io, call.job);
         }
         let remaining = slot.collections();
         if remaining.is_empty() {
@@ -649,7 +649,8 @@ impl<D: Destination> Owner<'_, D> {
             && !self.verdict.published()
         {
             // EOF remains readable until the socket is deregistered.
-            io.hold_judge(id).context("pausing the judge connection")?;
+            io.hold_connection(id)
+                .context("pausing the judge connection")?;
             slot.stage = Stage::AwaitingPublication;
             return Ok(());
         }
@@ -731,7 +732,7 @@ impl<D: Destination> Owner<'_, D> {
             return self.close_lease(io, lease);
         }
         if let Stage::Running(call) = &slot.stage {
-            io.cancel_load(call.job);
+            self.reads.cancel(io, call.job);
         }
         match &slot.stage {
             Stage::Creating | Stage::Hello | Stage::Refusing(_) | Stage::Preparing(_) => {

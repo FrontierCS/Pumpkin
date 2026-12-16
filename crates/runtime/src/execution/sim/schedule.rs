@@ -82,6 +82,19 @@ pub enum SimulationFault {
     },
     TruncateOutput,
     StallOutput,
+    /// Hold the first accepted payload before saving its bytes.
+    DelayPayload(Duration),
+    /// Fail the payload sync before installing its digest.
+    Payload,
+    /// Delay only the acknowledgment of an already synced receipt.
+    DelayAppendReply(Duration),
+    /// Lose the log writer's reply after syncing the receipt.
+    LoseAppendReply,
+    DelayLoad(Duration),
+    /// Fail the first payload read.
+    Load,
+    /// Lose the reader's reply after reading the bytes.
+    LoseLoadReply,
     /// Exchange two stored outputs before the first load, keeping their references.
     SwapPayload,
     /// Stop gateway writes after the first model head.

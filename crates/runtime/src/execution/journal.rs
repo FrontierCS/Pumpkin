@@ -1,12 +1,11 @@
 use std::time::Duration;
 
-use decision::{Action, Event, PayloadRef};
+use decision::{Action, Event};
 
 use crate::log::{Encoder, Storage};
 
 pub(super) trait Journal {
     fn encoder(&mut self) -> &mut Encoder<impl Storage>;
-    fn store(&mut self, bytes: Vec<u8>, payload: &PayloadRef) -> Result<(), String>;
     fn observe(&mut self, _at: Duration, _event: &Event, _actions: &[Action]) {}
 }
 
@@ -14,9 +13,5 @@ pub(super) trait Journal {
 impl<H: crate::Host> Journal for crate::Runtime<'_, H> {
     fn encoder(&mut self) -> &mut Encoder<impl Storage> {
         &mut self.log
-    }
-
-    fn store(&mut self, bytes: Vec<u8>, payload: &PayloadRef) -> Result<(), String> {
-        self.payloads.store(&bytes, payload)
     }
 }

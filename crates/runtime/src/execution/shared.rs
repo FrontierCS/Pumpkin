@@ -384,7 +384,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             slot.stage = previous;
             return Ok(());
         };
-        io.cancel_load(call.job);
+        self.reads.cancel(io, call.job);
         slot.by = io
             .now()
             .saturating_add(call.timeout)

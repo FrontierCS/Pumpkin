@@ -22,8 +22,6 @@ use super::sandbox::Deleted;
 pub(super) mod outcome;
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod read;
-#[cfg(all(target_os = "linux", feature = "live"))]
-pub(crate) mod uring;
 mod values;
 mod writer;
 
@@ -33,7 +31,7 @@ use values::Shown;
 pub use values::{CallerName, Direction};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub(super) use writer::Log;
-pub(super) use writer::{Encoder, Failure, Storage};
+pub(super) use writer::{Append, Encoder, Failure, Sink, Storage};
 
 #[derive(Clone, Copy, Default)]
 struct Cursor {

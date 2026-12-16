@@ -21,11 +21,11 @@ pub use crate::log::{
 };
 pub use crate::model::{KeptPart, KeptRequest};
 pub use crate::read_error::ReadError;
+use crate::record::Lock;
 pub use crate::record::{
     BUILD, Build, Ending, Reaped, Record, RouteEntry, Writer, ir_json, minted, named, new_id,
     writer,
 };
-use crate::record::{Lock, Payloads};
 pub use crate::sandbox::fits;
 use crate::sandbox::{Capable, Published, Sandboxes, capable};
 use crate::task::Bodies;
@@ -196,7 +196,6 @@ impl<H: Host + Sync> Run<'_, H> {
             clock,
             unix_start: unix,
             log,
-            payloads: Payloads::create(host, &self.dir)?,
         };
         // Both log.jsonl and payloads/ must survive the first durable event.
         record::sync_dir(host, &self.dir)?;
@@ -226,7 +225,6 @@ pub(crate) struct Runtime<'r, H: Host> {
     pub(crate) clock: H::Clock,
     pub(crate) unix_start: UnixTime,
     pub(crate) log: Log<'r, H>,
-    pub(crate) payloads: Payloads<'r, H>,
 }
 
 impl<H: Host> Runtime<'_, H> {

@@ -26,8 +26,7 @@ pub(crate) fn run<H: Host + Sync>(
     let origin = runtime.unix_start;
     let file = runtime
         .log
-        .handle()
-        .try_clone()
+        .writer()
         .context("opening the run log for append")?;
     let mut late = None;
     let routes = routing::tables(runtime.placed.workflow(), runtime.routes);
@@ -44,7 +43,7 @@ pub(crate) fn run<H: Host + Sync>(
         journal,
         &clock,
         origin,
-        &file,
+        file,
         &mut late,
         |io| {
             let mut phase = Phase::new(actions);

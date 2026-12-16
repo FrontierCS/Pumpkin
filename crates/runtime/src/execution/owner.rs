@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -18,6 +17,7 @@ use super::{
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
+use crate::record::Payload;
 use crate::record::replace::Publication;
 use crate::scoped;
 
@@ -61,9 +61,9 @@ impl Decision {
         log: &mut impl Journal,
         workflow: &Workflow,
         results: &super::Results,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Payload>, String> {
         let Effects { actions, receipt } = &mut self.effects;
-        // A crash must not leave a logged decision pointing to missing bytes.
+        let mut accepted = None;
         if let Some(Receipt::Reply(_, Asked::Channel(_, _, Question::Call(bytes)))) = receipt {
             let bytes = std::mem::take(bytes);
             if let Event::OpArrived {
@@ -81,7 +81,10 @@ impl Decision {
                     )
                 })
             {
-                log.store(bytes, payload)?;
+                accepted = Some(Payload {
+                    bytes,
+                    reference: payload.clone(),
+                });
             }
         }
         log.encoder().event(
@@ -93,7 +96,7 @@ impl Decision {
             receipt.is_some(),
         )?;
         log.observe(self.at, &self.event, actions);
-        Ok(())
+        Ok(accepted)
     }
 }
 
@@ -445,12 +448,11 @@ impl<'w, D: Destination> Owner<'w, D> {
     }
 
     fn wait_time(&self, now: Duration, appending: bool, pending: bool) -> Duration {
-        if matches!(self.verdict, Verdict::Publishing(..)) {
-            // Only the writer can release the judge. Linux also wakes for signals.
+        if matches!(self.verdict, Verdict::Publishing(..))
+            || (appending && now >= self.core.hard_end())
+        {
+            // Only a writer can make progress. Linux also wakes for signals.
             return Duration::MAX;
-        }
-        if appending && now >= self.core.hard_end() {
-            return crate::LOOK;
         }
         if !self.compute.is_empty()
             || (!appending
@@ -494,18 +496,17 @@ impl<'w, D: Destination> Owner<'w, D> {
         for (caller, refused) in &self.refusals {
             encoder.refused(*caller, refused)?;
         }
-        if let Some(decision) = record {
-            decision.record(log, self.workflow(), &self.results)?;
-        }
-        let (line, durable) = log.encoder().finish_batch();
-        if line.is_empty() {
+        let payload = match record {
+            Some(decision) => decision.record(log, self.workflow(), &self.results)?,
+            None => None,
+        };
+        let Some(mut batch) = log.encoder().finish_batch(payload) else {
             return Ok(false);
-        }
+        };
         // The deletion receipt follows the last decision, so it needs its own sync.
-        let durable = durable || self.verdict.published();
-        if let Err(error) = io.submit(Work::Append { line, durable }) {
-            log.encoder()
-                .complete(Err(Failure::Append(io::Error::other(error))))?;
+        batch.durable |= self.verdict.published();
+        if let Err(error) = io.submit(Work::Append(batch)) {
+            log.encoder().complete(Err(Failure::Lost(error)))?;
         }
         Ok(true)
     }
@@ -785,19 +786,24 @@ impl<'w, D: Destination> Owner<'w, D> {
         let observed = io.now();
         if observed < self.core.hard_end() {
             self.expire(io, observed)?;
-        } else if matches!(
-            event,
-            Ready::Socket(_) | Ready::Loaded(..) | Ready::WorkFinished(_)
-        ) {
-            return Ok(());
+        } else {
+            match event {
+                // A late caller can remain readable for the entire pending write.
+                Ready::Socket(id) => {
+                    return io.hold_connection(id).map_err(|why| why.to_string());
+                }
+                Ready::Loaded(..) | Ready::WorkFinished(_) => return Ok(()),
+                _ => {}
+            }
         }
         match event {
             Ready::Published(result) => {
                 result?;
                 self.published(io)?;
             }
-            Ready::Loaded(job, data) => {
-                self.compute_target(io, job, Some(Reply::Loaded(data)))?;
+            Ready::Loaded(loaded) => {
+                self.reads.complete(io, loaded.job)?;
+                self.compute_target(io, loaded.job, Some(Reply::Loaded(loaded.result)))?;
             }
             Ready::ReleaseFailedStart(id, reason) => {
                 let slot = self.slots.get_mut(&id).ok_or("unknown failed sandbox")?;

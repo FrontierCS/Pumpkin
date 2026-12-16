@@ -11,7 +11,7 @@ doctest = false
 
 [features]
 default = ["live"]
-live = ["stdx/live", "provider/live", "dep:carrier", "dep:rustix", "dep:tls", "dep:io-uring", "dep:stdx"]
+live = ["stdx/live", "provider/live", "dep:carrier", "dep:rustix", "dep:tls", "dep:stdx"]
 
 [dependencies]
 ownership = { path = "../ownership" }
@@ -35,7 +35,6 @@ ureq-proto.workspace = true
 carrier = { path = "../carrier", optional = true }
 rustix = { workspace = true, features = ["event", "fs", "process"], optional = true }
 tls = { path = "../tls", optional = true }
-io-uring = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
 stdx = { path = "../stdx", optional = true }

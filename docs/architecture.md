@@ -92,7 +92,9 @@ The driver, simulator and cleanup tools use one journal format. Live readers fol
 
 `Run::prepare` reserves resources and opens the record. In `execution`, one `Owner` advances worker slices, sessions, transfers, model requests and provider operations. Workers yield requests and hold no sandbox handles. The owner can discard a worker and still close its sessions and release its resources.
 
-The portable loop asks its host for time and completions. Linux polls sockets and child processes together, so a stalled provider need not stop another session. One writer per run serializes ownership updates and notifies the poller when they finish. A launch waits for its durable intent. After allocation, shutdown safeguards can run while the writer saves the ID. Setup waits for both. Where available, `io_uring` also handles payload reads and log writes. Other record operations can still wait on the filesystem.
+The portable loop asks its host for time and completions. Linux polls sockets, child processes and file completions together. One writer per run serializes ownership updates and verdict publication. A launch waits for its durable intent. After allocation, shutdown safeguards can run while the writer saves the ID. Setup waits for both.
+
+A separate log writer stores each accepted payload before appending the decision that names it. The owner waits for the batch to finish before acting on the decision. A reader checks one payload at a time against its recorded length and digest. Slow reads leave both writers free. Other operations, including model capture and staging file trees, can still block the poller.
 
 Cleanup combines each provider's inventory with recorded launches and IDs. An unresolved launch, a failed list or a failed deletion blocks judging. The driver and `Record::reap` share the release decisions. Recovery can finish cleanup without executing a body again.
 

@@ -108,15 +108,54 @@ enum Incoming {
     },
 }
 
+struct Load {
+    job: JobId,
+    payload: PayloadRef,
+}
+
+struct Loaded {
+    job: JobId,
+    result: Result<Bytes, String>,
+}
+
+// One outstanding read per body. Only the active read needs a payload buffer.
+#[derive(Default)]
+struct Reads {
+    active: Option<JobId>,
+    waiting: VecDeque<Load>,
+}
+
+impl Reads {
+    fn submit(&mut self, io: &mut dyn Io, load: Load) -> Result<(), String> {
+        if self.active.is_some() {
+            self.waiting.push_back(load);
+            return Ok(());
+        }
+        self.active = Some(load.job);
+        io.submit(Work::Load(load))
+    }
+
+    fn cancel(&mut self, io: &mut dyn Io, job: JobId) {
+        if self.active == Some(job) {
+            // Keep the reader occupied until its last operation completes.
+            io.cancel_load();
+        } else {
+            self.waiting.retain(|load| load.job != job);
+        }
+    }
+
+    fn complete(&mut self, io: &mut dyn Io, job: JobId) -> Result<(), String> {
+        assert_eq!(self.active.take(), Some(job));
+        if let Some(load) = self.waiting.pop_front() {
+            self.submit(io, load)?;
+        }
+        Ok(())
+    }
+}
+
 enum Work {
-    Load {
-        job: JobId,
-        payload: PayloadRef,
-    },
-    Append {
-        line: Vec<u8>,
-        durable: bool,
-    },
+    Load(Load),
+    Append(crate::log::Append),
     Publish(crate::record::replace::Publication),
     Create {
         id: u64,
@@ -141,7 +180,7 @@ struct Endpoint {
 
 enum Ready {
     Upstream(u64, io::Result<()>),
-    Loaded(JobId, Result<Bytes, String>),
+    Loaded(Loaded),
     Appended(Result<(), crate::log::Failure>),
     Published(Result<(), String>),
     Socket(u64),
@@ -154,8 +193,8 @@ enum Ready {
 }
 
 trait Io {
+    fn cancel_load(&mut self);
     fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured>;
-    fn cancel_load(&mut self, job: JobId);
     fn upstream_open(&mut self, id: u64, endpoint: &Endpoint, by: Duration) -> io::Result<()>;
     fn upstream_read(&mut self, id: u64, buf: &mut [u8]) -> io::Result<usize>;
     fn upstream_write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize>;
@@ -168,7 +207,7 @@ trait Io {
     fn read(&mut self, id: u64, buf: &mut [u8]) -> io::Result<usize>;
     fn write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize>;
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()>;
-    fn hold_judge(&mut self, id: u64) -> io::Result<()>;
+    fn hold_connection(&mut self, id: u64) -> io::Result<()>;
     fn close(&mut self, id: u64) -> io::Result<()>;
 }
 
@@ -210,6 +249,7 @@ struct Owner<'w, D: Destination> {
     events: VecDeque<(Duration, Incoming)>,
     entries: Vec<Entry>,
     refusals: Vec<(Caller, gateway::RefusedOp)>,
+    reads: Reads,
     compute: VecDeque<JobId>,
     blocked: VecDeque<(JobId, Command)>,
     verdict: Verdict<'w>,
@@ -320,6 +360,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             events: VecDeque::new(),
             entries: Vec::new(),
             refusals: Vec::new(),
+            reads: Reads::default(),
             compute: VecDeque::new(),
             blocked: VecDeque::new(),
             verdict: Verdict::Work,

@@ -36,6 +36,10 @@ impl Batch {
     ) {
         let fault = case.fault;
         let judge = case.judge();
+        let fails_before_release = matches!(
+            fault,
+            Some(Fault::Publish | Fault::LoseLinkedVerdict | Fault::InterruptTransfer)
+        );
         let log = match case.platform {
             Platform::Cloud(cloud) if cloud.registry_failure() => &[][..],
             _ => record::log(report, fault),
@@ -58,6 +62,11 @@ impl Batch {
                     assert!(pending.replace((*durable, line)).is_none());
                 }
 
+                Observation::Injected(Fault::Payload) => {
+                    // The payload failed before the writer could append the receipt.
+                    assert_eq!(pending.take().map(|(sync, _)| sync), Some(true));
+                    assert_eq!(fault, Some(Fault::Payload));
+                }
                 Observation::Blocked(_, interest) => {
                     self.blocked_reads += u64::from(*interest == Interest::Read);
                     self.blocked_writes += u64::from(*interest == Interest::Write);
@@ -81,16 +90,7 @@ impl Batch {
                     published = true;
                 }
                 Observation::Close(id) | Observation::Delete(id) | Observation::Deleted(id) => {
-                    if *id == judge.slot
-                        && matches!(
-                            fault,
-                            Some(
-                                Fault::Publish
-                                    | Fault::LoseLinkedVerdict
-                                    | Fault::InterruptTransfer
-                            )
-                        )
-                    {
+                    if *id == judge.slot && fails_before_release {
                         assert!(matches!(observation, Observation::Deleted(_)) && !published);
                     } else {
                         assert_eq!(*id == judge.slot, published);
@@ -129,6 +129,8 @@ impl Batch {
     }
 
     fn hash(&mut self, at: Duration, observation: &Observation) {
+        use Observation::{FinalAck, Recovered};
+
         self.digest.update(at.as_nanos().to_le_bytes());
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
@@ -138,9 +140,7 @@ impl Batch {
             Observation::JobWait { job, pending } => self.record("job-wait", (job, pending)),
             Observation::ReapCrash(at) => self.record("reap-crash", at),
             Observation::Reaped => self.frame("reaped", 0, &[]),
-            Observation::Recovered { claims, published } => {
-                self.record("recovered", (claims, published));
-            }
+            Recovered { claims, published } => self.record("recovered", (claims, published)),
             Observation::Truncated { before, after } => self.record("truncated", (before, after)),
             Observation::Create {
                 id,
@@ -152,11 +152,11 @@ impl Batch {
             Observation::Checkpoint(id) => self.frame("checkpoint", *id, &[]),
             Observation::CancelCreate(id) => self.frame("cancel-create", *id, &[]),
             Observation::Load { id, payload } => self.record("load", (id, payload)),
+            Observation::Loaded(id) => self.record("loaded", id),
+            Observation::Stored(payload) => self.record("stored", payload),
             Observation::Inspect(id) => self.frame("inspect", *id, &[]),
             Observation::Console(id) => self.frame("console", *id, &[]),
-            Observation::FinalAck { slot, remaining } => {
-                self.record("final-ack", (slot, remaining));
-            }
+            FinalAck { slot, remaining } => self.record("final-ack", (slot, remaining)),
             Observation::OutputSent { slot, index } => self.record("output-sent", (slot, index)),
             Observation::OutputRead {
                 slot,

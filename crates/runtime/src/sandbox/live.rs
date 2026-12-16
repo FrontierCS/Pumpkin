@@ -211,10 +211,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         }
     }
 
-    pub(crate) fn payload(&self, payload: decision::PayloadRef) -> record::Stored {
-        record::Stored::in_dir(&self.record.join("payloads"), payload)
-    }
-
     pub(crate) fn workflow(&self) -> &'p Workflow {
         self.placed.workflow()
     }

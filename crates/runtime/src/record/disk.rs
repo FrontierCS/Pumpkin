@@ -6,11 +6,10 @@ use std::fmt;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::ops::Range;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use decision::PayloadRef;
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::Offset;
@@ -866,37 +865,6 @@ pub(crate) fn disk_steps(host: &impl Host) -> impl FnMut(Step<'_>) -> Result<(),
     }
 }
 
-/// The record's `payloads/`, where each accepted payload is kept under the digest of its bytes.
-pub(crate) struct Payloads<'h, H> {
-    dir: PathBuf,
-    host: &'h H,
-}
-
-impl<'h, H: Host> Payloads<'h, H> {
-    pub(crate) fn create(host: &'h H, record: &Path) -> Result<Self, String> {
-        let dir = record.join("payloads");
-        fs::create_dir(&dir).context(dir.display())?;
-        Ok(Self { dir, host })
-    }
-
-    /// Keeps `bytes`, whose reference is `payload`, unless a payload of that digest is kept
-    /// already: a file has a digest's name only once it holds all of its bytes.
-    pub(crate) fn store(&self, bytes: &[u8], payload: &PayloadRef) -> Result<(), String> {
-        let path = self.path(&payload.digest);
-        match fs::symlink_metadata(&path) {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                replace(self.host, &self.dir, payload.digest.hex(), bytes)
-            }
-            Err(error) => Err(error).context(path.display()),
-        }
-    }
-
-    fn path(&self, digest: &Sha256Digest) -> PathBuf {
-        self.dir.join(digest.hex())
-    }
-}
-
 impl Record {
     /// The bytes of the payload that `digest` names, as the record stores it in `payloads/`.
     ///
@@ -922,9 +890,19 @@ impl Record {
 
 impl Stored {
     /// The payload's bytes. Fails if the file's size or digest isn't the reference's.
-    pub(crate) fn read(&self) -> Result<Vec<u8>, String> {
-        let file = File::open(&self.path).context(self.path.display())?;
-        payload::read(self, file)
+    pub(crate) fn read(&self, cancelled: impl Fn() -> bool) -> Result<Vec<u8>, String> {
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let mut file = File::options()
+            .read(true)
+            .custom_flags(flags.bits().cast_signed())
+            .open(&self.path)
+            .context(self.path.display())?;
+        payload::read(self, |bytes| {
+            if cancelled() {
+                return Err(io::Error::other("the payload read was cancelled"));
+            }
+            file.read(bytes)
+        })
     }
 }
 

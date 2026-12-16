@@ -326,6 +326,347 @@ fn an_unsynced_receipt_never_reaches_the_agent() {
 }
 
 #[test]
+fn a_short_append_keeps_the_complete_line_before_the_failed_receipt() {
+    fixture(Setup::Complete, 2, |placed, bodies| {
+        let model = provider();
+        let report = runtime::simulate(
+            placed,
+            bodies,
+            &super::task::single(&model),
+            super::schedule(32, Some(Fault::Append)),
+            vec![super::submit("submit", "v"), super::submit("answer1", "v")],
+            SimulationScript::Direct,
+        )
+        .unwrap();
+        let failed = report
+            .trace
+            .iter()
+            .position(|(_, e)| *e == Observation::Injected(Fault::Append))
+            .unwrap();
+        let batch = report.trace[..failed]
+            .iter()
+            .rev()
+            .find_map(|(_, event)| match event {
+                Observation::Append {
+                    line,
+                    durable: true,
+                } => Some(line),
+                _ => None,
+            })
+            .unwrap();
+        let mut lines = batch.split_inclusive(|byte| *byte == b'\n');
+        let retained = lines.next().unwrap();
+        let torn = lines.next().unwrap();
+        assert_eq!(lines.next(), None);
+        assert!(matches!(
+            logged_reply(torn),
+            Some(OpReply::Call(CallReply::Output(_)))
+        ));
+        let log = &report.files[Path::new("log.jsonl")];
+        assert!(log.ends_with(retained));
+        assert_eq!(report.durable, log.len());
+        assert_eq!(logged_reply(log), None);
+        assert_eq!(report.replies, []);
+        assert!(report.outcome.is_err());
+        assert!(report.trace.iter().any(|(_, event)| matches!(event,
+            Observation::Truncated { before, after } if *after == log.len() && before - after == torn.len() - 1)));
+        assert_clean(&model.daemon.inventory());
+    });
+}
+
+#[test]
+fn failed_storage_and_a_lost_append_reply_leave_different_durable_prefixes() {
+    for fault in [Fault::Payload, Fault::LoseAppendReply] {
+        let report = inject(fault);
+        assert!(report.outcome.is_err());
+        assert_eq!(report.replies, []);
+        assert_eq!(report.deleted, [0]);
+        let log = &report.files[Path::new("log.jsonl")];
+        assert_eq!(report.durable, log.len());
+        let mut stored = report.trace.iter().filter_map(|(_, event)| match event {
+            Observation::Stored(payload) => Some(payload),
+            _ => None,
+        });
+        if fault == Fault::Payload {
+            assert_eq!(stored.next(), None);
+            assert!(report.payloads.is_empty());
+            assert_eq!(logged_reply(log), None);
+        } else {
+            let payload = stored.next().unwrap();
+            assert_eq!(stored.next(), None);
+            assert_eq!(&*report.payloads[&payload.digest], AGENT_OUTPUT.as_bytes());
+            assert!(matches!(
+                logged_reply(log),
+                Some(OpReply::Call(CallReply::Output(_)))
+            ));
+            assert!(
+                !report
+                    .trace
+                    .iter()
+                    .any(|(_, event)| matches!(event, Observation::Truncated { .. }))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_payload_wait_keeps_the_other_gateway_readable_without_acknowledging_either_save() {
+    let delay = Duration::from_millis(100);
+    fixture(Setup::Complete, 2, |placed, bodies| {
+        for fault in [Fault::DelayPayload(delay), Fault::DelayAppendReply(delay)] {
+            let model = provider();
+            let report = runtime::simulate(
+                placed,
+                bodies,
+                &super::task::single(&model),
+                super::schedule(7, Some(fault)),
+                vec![
+                    super::submit("submit", "one"),
+                    super::submit("answer1", "b".repeat(16384)),
+                ],
+                SimulationScript::Direct,
+            )
+            .unwrap();
+            let mut events = report.trace.iter();
+            let &(began, _) = events
+                .find(|(_, e)| *e == Observation::Injected(fault))
+                .unwrap();
+            let until = began + delay;
+            let pending = events
+                .take_while(|(at, _)| *at < until)
+                .map(|(_, event)| event)
+                .collect::<Vec<_>>();
+            assert!(
+                pending
+                    .iter()
+                    .any(|event| matches!(event, Observation::Read(1, bytes) if !bytes.is_empty()))
+            );
+            assert!(
+                !pending
+                    .iter()
+                    .any(|event| matches!(event, Observation::OutputRead { .. }))
+            );
+            let first_save = report
+                .trace
+                .iter()
+                .find_map(|(at, event)| matches!(event, Observation::Stored(_)).then_some(*at))
+                .unwrap();
+            if fault == Fault::DelayPayload(delay) {
+                assert!(first_save >= until);
+            } else {
+                assert!(first_save <= began);
+            }
+            let accepted = report
+                .trace
+                .iter()
+                .filter_map(|(at, event)| {
+                    matches!(
+                        event,
+                        Observation::OutputRead {
+                            receipt: Some(Receipt::Accepted),
+                            ..
+                        }
+                    )
+                    .then_some(*at)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(accepted.len(), 2);
+            assert!(accepted.iter().all(|at| *at >= until));
+            assert_eq!(report.files[Path::new("jobs/0/got/1/agent")], b"one");
+            assert_eq!(
+                report.files[Path::new("jobs/0/got/2/alternate1")],
+                vec![b'b'; 16384]
+            );
+            report.outcome.unwrap().result.unwrap();
+            assert_clean(&model.daemon.inventory());
+        }
+    });
+}
+
+#[test]
+fn a_failed_driver_holds_its_reservation_until_the_last_write_returns() {
+    use containerd::simulation::Fault::Before;
+    use containerd::simulation::Rpc::DeleteContainer;
+
+    let delay = Duration::from_secs(6);
+    fixture(Setup::Complete, 2, |placed, bodies| {
+        for fault in [Fault::DelayPayload(delay), Fault::DelayAppendReply(delay)] {
+            let model = provider();
+            model.daemon.fault.set(Some(Before(DeleteContainer)));
+            let mut first = super::request(placed, bodies, "first", Duration::ZERO);
+            first.outputs = vec![
+                super::submit("unknown", ""),
+                super::submit("answer1", vec![98; 4096]),
+            ];
+            first.schedule.fault = Some(fault);
+            let next = |name, seconds| {
+                let mut run = super::request(placed, bodies, name, Duration::from_secs(seconds));
+                run.outputs.push(super::submit("answer1", "second"));
+                run
+            };
+            let runs = vec![first, next("early", 1), next("later", 7)];
+            let reports = runtime::simulate_runs(&super::task::single(&model), runs).unwrap();
+            let report = reports[0].as_ref().unwrap();
+            assert!(report.outcome.is_err());
+            assert_eq!(model.daemon.fault.get(), None);
+            let at = |event: &Observation| report.trace.iter().find(|(_, e)| e == event).unwrap().0;
+            let due = at(&Observation::Injected(fault)) + delay;
+            assert!(at(&Observation::Deleted(0)) < due);
+            assert!(report.trace.last().unwrap().0 >= due);
+            let refused = reports[1].as_ref().unwrap_err();
+            assert!(
+                refused.to_string().contains("hold 16 of the 24"),
+                "{refused}"
+            );
+            assert!(reports[2].as_ref().unwrap().outcome.is_ok());
+            assert_clean(&model.daemon.inventory());
+        }
+    });
+}
+
+#[test]
+fn a_write_past_the_hard_end_waits_for_its_completion() {
+    let delay = Duration::from_hours(365 * 24);
+    for fault in [Fault::DelayPayload(delay), Fault::DelayAppendReply(delay)] {
+        let report = inject(fault);
+        assert!(
+            matches!(report.outcome, Err(runtime::Stopped::Failed(ref why)) if why.contains("hard end"))
+        );
+        assert_eq!(report.replies, []);
+        let log = &report.files[Path::new("log.jsonl")];
+        assert!(logged_reply(log).is_some());
+        assert_eq!(report.durable, log.len());
+        assert!(
+            report
+                .trace
+                .iter()
+                .any(|(at, e)| *at >= delay && matches!(e, Observation::Deleted(_)))
+        );
+        let expired = job(7, b"saved".to_vec(), Some(fault), Duration::from_hours(12));
+        assert!(expired.trace.iter().any(|(at, event)| matches!(
+            event,
+            Observation::WaitFailed { job: None, .. } if *at >= Duration::from_hours(12) && *at < delay
+        )));
+        assert!(expired.trace.last().unwrap().0 >= delay);
+        assert!(
+            matches!(expired.outcome, Err(runtime::Stopped::Failed(ref why)) if why.contains("hard end"))
+        );
+    }
+}
+
+#[test]
+fn late_receipt_keeps_the_output_without_reopening_a_finished_agent() {
+    let report = inject(Fault::DelayAppendReply(Duration::from_secs(61)));
+    assert_eq!(report.replies, []);
+    let outcome = report.outcome.unwrap();
+    assert_eq!(outcome.agents[0].work_end, WorkEnd::Finalized);
+    assert_eq!(
+        outcome.result.unwrap().values(),
+        [(Name::from_static("agent"), serde_json::json!(AGENT_OUTPUT))]
+    );
+    let log = &report.files[Path::new("log.jsonl")];
+    assert_eq!(report.durable, log.len());
+    assert!(matches!(
+        logged_reply(log),
+        Some(OpReply::Call(CallReply::Output(_)))
+    ));
+}
+
+#[test]
+fn another_run_finishes_while_the_judge_waits_for_its_payload() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let model = provider();
+        let mut held = super::request(placed, bodies, "held", Duration::ZERO);
+        let delay = Duration::from_secs(5);
+        let fault = Fault::DelayLoad(delay);
+        held.schedule.fault = Some(fault);
+        let start = Duration::from_secs(1);
+        let other = super::request(placed, bodies, "other", start);
+        let reports =
+            runtime::simulate_runs(&super::task::single(&model), vec![held, other]).unwrap();
+        let held = reports[0].as_ref().unwrap();
+        let other = reports[1].as_ref().unwrap();
+        let began = held
+            .trace
+            .iter()
+            .find(|(_, e)| *e == Observation::Injected(fault))
+            .unwrap()
+            .0;
+        let completed = held
+            .trace
+            .iter()
+            .find(|(_, e)| *e == Observation::Loaded(0))
+            .unwrap()
+            .0;
+        assert!(began < start);
+        assert!(start + other.trace.last().unwrap().0 < completed);
+        assert!(began + delay <= completed);
+        for (run, name) in [(held, "held"), (other, "other")] {
+            assert_eq!(run.files[Path::new("jobs/0/got/1/agent")], name.as_bytes());
+            assert_eq!(run.cleanup_error, None);
+            assert!(run.outcome.as_ref().unwrap().result.is_ok());
+        }
+        assert_clean(&model.daemon.inventory());
+    });
+}
+
+#[test]
+fn a_failed_or_lost_payload_read_never_supplies_the_judge() {
+    for fault in [Fault::Load, Fault::LoseLoadReply] {
+        let report = inject(fault);
+        assert_eq!(report.replies.len(), 1);
+        assert_eq!(report.deleted, [0, 1]);
+        assert!(!report.sandboxes[&1].contains_key(Path::new("/workspace/agent")));
+        if fault == Fault::Load {
+            assert!(matches!(
+                report.outcome.unwrap().result,
+                Err(decision::Failure::Error(_))
+            ));
+        } else {
+            assert!(report.outcome.is_err());
+        }
+    }
+}
+
+#[test]
+fn a_payload_read_at_the_judge_deadline_cannot_resume_the_body() {
+    let baseline = super::run(7, Setup::Complete);
+    let started = baseline
+        .events
+        .iter()
+        .find_map(|(at, event, _)| matches!(event, Event::CallStarted { .. }).then_some(*at))
+        .unwrap();
+    let reading = baseline
+        .trace
+        .iter()
+        .find_map(|(at, event)| matches!(event, Observation::Load { .. }).then_some(*at))
+        .unwrap();
+    let timeout = (started + Duration::from_secs(120))
+        .checked_sub(reading)
+        .unwrap();
+    for delay in [timeout, timeout + Duration::from_secs(1)] {
+        let report = inject(Fault::DelayLoad(delay));
+        assert_eq!(report.replies.len(), 1);
+        assert!(report.outcome.unwrap().result.is_err());
+        assert!(!report.sandboxes[&1].contains_key(Path::new("/workspace/agent")));
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|(_, event, _)| matches!(event, Event::CallTimedOut { .. }))
+        );
+        // A completion returned with the timeout loses the tie. A later read is cancelled.
+        assert_eq!(
+            report
+                .trace
+                .iter()
+                .any(|(_, event)| *event == Observation::Loaded(0)),
+            delay == timeout
+        );
+    }
+}
+
+#[test]
 fn hard_end_preserves_a_timely_final_return() {
     let baseline = super::run(7, Setup::Complete);
     let at = baseline
@@ -609,6 +950,9 @@ fn record_and_recovery_delays_must_fit_on_the_host_clock() {
                 Fault::DelayVerdictDirectory(delay),
                 Fault::DelayVerdictFile(delay),
                 Fault::DelayCheckpoint(delay),
+                Fault::DelayPayload(delay),
+                Fault::DelayAppendReply(delay),
+                Fault::DelayLoad(delay),
             ] {
                 let model = provider();
                 let mut run = super::request(placed, bodies, "late", start);
