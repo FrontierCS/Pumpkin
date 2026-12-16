@@ -44,12 +44,15 @@ enum Start {
 }
 
 impl Gateway {
-    pub(super) fn new(calls: &[SimulationCall]) -> Self {
+    pub(super) fn outputs(&mut self, calls: &[SimulationCall]) {
         // Cut the last call, even when the same grant saved an earlier draft.
-        let cut = calls.split_last().map(|(last, earlier)| {
+        self.cut = calls.split_last().map(|(last, earlier)| {
             let skip = earlier.iter().filter(|c| c.grant == last.grant).count();
             (last.grant.clone(), skip)
         });
+    }
+
+    pub(super) fn new() -> Self {
         Self {
             input: VecDeque::new(),
             output: VecDeque::new(),
@@ -58,7 +61,7 @@ impl Gateway {
             expected: BTreeMap::new(),
             read: Decoder::default(),
             sent: Decoder::default(),
-            cut,
+            cut: None,
             remaining: None,
             delivery: Delivery::Open,
             start: Start::Normal,

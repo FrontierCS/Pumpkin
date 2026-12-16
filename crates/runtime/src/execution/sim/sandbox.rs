@@ -120,7 +120,7 @@ impl Sandbox {
         script: Option<&Script>,
         memory: &Rc<Memory>,
     ) -> io::Result<Self> {
-        let mut gateway = wire::Gateway::new(script.map_or(&[], |s| &s.outputs));
+        let mut gateway = wire::Gateway::new();
         if memory.inject(SimulationFault::IncompatibleHello) {
             let hello = serde_json::json!({"version": PROTOCOL_VERSION + 1});
             frame::write(&mut gateway.output, &hello, &[])?;

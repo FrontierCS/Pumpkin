@@ -57,7 +57,7 @@ pub(super) fn bytes(seed: u64, choices: Option<&[u8]>) -> [u8; 32] {
 
 fn generated(suite: Suite, seed: u64) -> Option<Vec<u8>> {
     match suite {
-        Suite::Driver | Suite::Offers => Some(bytes(seed, None).to_vec()),
+        Suite::Driver | Suite::Offers | Suite::Quotas => Some(bytes(seed, None).to_vec()),
         Suite::Language => Some(bytes(seed, None)[..18].to_vec()),
         Suite::Topology | Suite::Installation => Some(Draw::seeded(seed).to_vec()),
         Suite::Mixed | Suite::Hosted => None,

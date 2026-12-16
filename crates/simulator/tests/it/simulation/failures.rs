@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use decision::{Action, Event, WorkEnd};
 use runtime::{Observation, Simulation, SimulationFault as Fault, SimulationScript};
 use schema::ir::Name;
-use schema::sandbox::op::{CallReply, OpReply, OutputReply, Receipt};
+use schema::sandbox::op::{CallReply, OpCall, OpReply, OutputReply, Receipt};
 use schema::sandbox::{self, FromSandbox, HelloReply};
 use serde_json::Value;
 use stdx::reactor::Interest;
@@ -303,6 +304,88 @@ fn a_partial_output_cannot_be_accepted() {
             Fault::StallOutput => assert_eq!(agent.work_end, WorkEnd::Deadline),
             _ => unreachable!("only the two partial output faults are injected here"),
         }
+    }
+}
+
+fn drafts(first: OpCall, fault: Option<Fault>) -> Simulation {
+    let steps = BTreeMap::from([(Name::from_static("agent"), vec![(Duration::ZERO, first)])]);
+    let draft = runtime::SimulationCall {
+        grant: Name::from_static("draft"),
+        arguments: BTreeMap::new(),
+        payload: AGENT_OUTPUT.into(),
+    };
+    fixture(Setup::SaveOnly, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &super::task::single(&provider()),
+            super::schedule(7, fault),
+            vec![vec![draft]],
+            SimulationScript::Ops(steps),
+        )
+        .unwrap()
+    })
+}
+
+#[test]
+fn a_call_that_outgrows_the_gateway_header_leaves_the_next_op_usable() {
+    let call = |length| OpCall::Call {
+        grant: Name::from_static("draft"),
+        arguments: BTreeMap::from([(Name::from_static("arg"), "x".repeat(length))]),
+    };
+    let empty = FromSandbox::Op {
+        op: 0,
+        call: call(0),
+        size: 0,
+    };
+    let overhead = serde_json::to_vec(&empty).unwrap().len();
+    let limit = schema::frame::MAX_MESSAGE_BYTES;
+    let report = drafts(call(limit - overhead + 1), None);
+    let expected = format!(
+        "the message is {} bytes: a frame's message holds at most {limit}",
+        limit + 1
+    );
+    assert!(report.trace.iter().any(|(_, event)| matches!(
+        event, Observation::LocalRefusal { slot: 0, message } if message == &expected
+    )));
+    assert_eq!(report.replies.len(), 1);
+    assert_eq!(
+        report.outcome.unwrap().result.unwrap().values(),
+        [(Name::from_static("agent"), Value::from(AGENT_OUTPUT))]
+    );
+}
+
+#[test]
+fn cutting_the_last_output_preserves_an_earlier_op_on_the_same_grant() {
+    for fault in [None, Some(Fault::TruncateOutput), Some(Fault::StallOutput)] {
+        let save = OpCall::Call {
+            grant: Name::from_static("draft"),
+            arguments: BTreeMap::new(),
+        };
+        let report = drafts(save, fault);
+        let expected = if fault.is_some() {
+            let bytes = AGENT_OUTPUT.as_bytes();
+            assert!(peer_bytes(&report, 0).ends_with(&bytes[..bytes.len() - 1]));
+            assert_eq!(report.replies.len(), 1);
+            ""
+        } else {
+            assert_eq!(report.replies.len(), 2);
+            AGENT_OUTPUT
+        };
+        for reply in &report.replies {
+            assert!(matches!(
+                reply,
+                OpReply::Call(CallReply::Output(OutputReply {
+                    returned: Receipt::Stored,
+                    ..
+                }))
+            ));
+        }
+        let result = report.outcome.unwrap().result.unwrap();
+        assert_eq!(
+            result.values(),
+            [(Name::from_static("agent"), Value::from(expected))]
+        );
     }
 }
 

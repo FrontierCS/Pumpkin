@@ -37,6 +37,7 @@ mod language;
 mod model;
 mod offers;
 mod output;
+mod quotas;
 mod record;
 mod registry;
 mod shrink;
@@ -70,6 +71,7 @@ enum Suite {
     Language,
     Offers,
     Topology,
+    Quotas,
     Mixed,
     Hosted,
     Installation,
@@ -93,6 +95,7 @@ impl Suite {
             Self::Language => language::run(seed, batch, choices),
             Self::Offers => offers::run(seed, batch, choices),
             Self::Topology => topology::run(seed, batch, choices),
+            Self::Quotas => quotas::run(seed, batch, choices),
             Self::Mixed => cloud::mixed::run(seed, batch),
             Self::Hosted => cloud::hosted::run(seed, batch),
             Self::Installation => installation::run(seed, batch, choices),
@@ -117,8 +120,9 @@ fn workloads(seed: u64, options: &Options, batch: &mut Batch) {
     match seed % 16 {
         0 => Suite::Mixed.run(seed, batch, None),
         1 | 9 => Suite::Offers.run(seed, batch, None),
-        8 => Suite::Hosted.run(seed, batch, None),
+        2 => Suite::Quotas.run(seed, batch, None),
         3 | 11 => Suite::Topology.run(seed, batch, None),
+        8 => Suite::Hosted.run(seed, batch, None),
         _ => {}
     }
     // An installation runs several full workflows per seed.
@@ -168,6 +172,7 @@ struct Batch {
     offers: offers::Stats,
     topology: topology::Stats,
     installation: installation::Stats,
+    quotas: quotas::Stats,
     copies: copy::Stats,
     clients: copy::ClientStats,
     outputs: output::Stats,

@@ -24,6 +24,7 @@ pub(super) enum Caller {
 
 pub(super) enum Kind {
     Job(Job),
+    Op(i32),
     Session,
     Output(usize),
     Inspector,
@@ -238,22 +239,7 @@ impl Guest {
     ) -> io::Result<()> {
         let graceful = matches!(event, Local::Finished(_));
         match event {
-            Local::Begin(pid) => {
-                if let Plan::Work { requests, .. } = &script.plan
-                    && !requests.jobs.is_empty()
-                {
-                    // A second caller asks for grants alongside each job.
-                    self.agent = Some(Agent {
-                        pid,
-                        phase: Phase::Jobs {
-                            remaining: requests.jobs.len() * 2,
-                        },
-                    });
-                    self.start_job(script, 0)
-                } else {
-                    self.session(pid, script)
-                }
-            }
+            Local::Begin(pid) => self.begin(pid, script),
             Local::Closed(Caller::Control(kind, wire)) => {
                 let reply = match decode(&wire) {
                     Ok(Ok(answer)) => answer,
@@ -284,6 +270,7 @@ impl Guest {
                         };
                         self.output_reply(index, receipt, script)?;
                     }
+                    Kind::Op(pid) => self.next_op(pid, script)?,
                     Kind::Job(job) => self.job_reply(job, &reply, script)?,
                     Kind::Session => self.session_reply(&reply, script)?,
                 }
@@ -306,6 +293,33 @@ impl Guest {
                 self.done(*client, script, graceful)
             }
             _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    fn begin(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
+        match &script.plan {
+            Plan::Ops(_) => self.next_op(pid, script),
+            Plan::Work { requests, .. } if !requests.jobs.is_empty() => {
+                // A second caller asks for grants alongside each job.
+                self.agent = Some(Agent {
+                    pid,
+                    phase: Phase::Jobs {
+                        remaining: requests.jobs.len() * 2,
+                    },
+                });
+                self.start_job(script, 0)
+            }
+            _ => self.session(pid, script),
+        }
+    }
+
+    fn next_op(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
+        let Plan::Ops(steps) = &mut script.plan else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        match steps.pop_front() {
+            Some((delay, op)) => self.control_after(&Control::Op(op), Kind::Op(pid), delay),
+            None => self.outputs(pid, script),
         }
     }
 
@@ -479,6 +493,7 @@ impl Guest {
     }
 
     fn outputs(&mut self, pid: i32, script: &mut Script) -> io::Result<()> {
+        self.gateway.outputs(&script.outputs);
         let Some(first) = script.outputs.first_mut() else {
             self.exit(pid, ExitStatus::Code(0));
             return Ok(());
@@ -501,19 +516,26 @@ impl Guest {
         message: String,
         script: &mut Script,
     ) -> io::Result<()> {
+        let record = |message| {
+            self.memory.observe(Observation::LocalRefusal {
+                slot: self.id,
+                message,
+            });
+        };
         match kind {
             Kind::Job(job) => {
                 self.fail_wait(job.wait, Failure::Rejected(message));
                 Ok(())
             }
             Kind::Output(index) => {
-                self.memory.observe(Observation::LocalRefusal {
-                    slot: self.id,
-                    message,
-                });
+                record(message);
                 self.output_reply(index, None, script)
             }
-            _ => Err(io::Error::other(message)),
+            Kind::Op(pid) => {
+                record(message);
+                self.next_op(pid, script)
+            }
+            Kind::Session | Kind::Inspector => Err(io::Error::other(message)),
         }
     }
 

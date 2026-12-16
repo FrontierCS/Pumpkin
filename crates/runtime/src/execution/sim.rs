@@ -14,7 +14,7 @@ use placement::{ByProvider, Placed};
 use provider::{RunTag, Simulated, UnixTime};
 use sandbox::Sandbox;
 use schema::ir::{Name, Sha256Digest};
-use schema::sandbox::op::{OpReply, Receipt};
+use schema::sandbox::op::{OpCall, OpReply, Receipt};
 use schema::workflow::AgentId;
 use stdx::reactor::Interest;
 
@@ -182,6 +182,7 @@ struct Script {
 enum Plan {
     Direct(Duration),
     Race,
+    Ops(VecDeque<(Duration, OpCall)>),
     Work { requests: AgentWork, wait: Duration },
     Model(Model),
 }
@@ -326,16 +327,9 @@ impl<'w> World<'w> {
         match script {
             SimulationScript::Direct => {}
             SimulationScript::Paced(delay) => agent.plan = Plan::Direct(delay),
-            SimulationScript::Work { mut agents, wait } => {
-                let workflow = self.placed.workflow();
-                for (id, script) in &mut self.scripts {
-                    if let Some(requests) = agents.remove(&workflow.sandbox(id.role()).name) {
-                        script.plan = Plan::Work { requests, wait };
-                    }
-                }
-                if let Some(name) = agents.keys().next() {
-                    return Err(format!("no agent named `{name}`"));
-                }
+            SimulationScript::Ops(agents) => self.plans(agents, |ops| Plan::Ops(ops.into()))?,
+            SimulationScript::Work { agents, wait } => {
+                self.plans(agents, |requests| Plan::Work { requests, wait })?;
             }
             SimulationScript::Race => {
                 if agent.outputs.len() != 2 {
@@ -373,6 +367,23 @@ impl<'w> World<'w> {
             }
         }
         Ok(None)
+    }
+
+    fn plans<T>(
+        &mut self,
+        mut agents: BTreeMap<Name, T>,
+        plan: impl Fn(T) -> Plan,
+    ) -> Result<(), String> {
+        let workflow = self.placed.workflow();
+        for (id, script) in &mut self.scripts {
+            if let Some(requests) = agents.remove(&workflow.sandbox(id.role()).name) {
+                script.plan = plan(requests);
+            }
+        }
+        if let Some(name) = agents.keys().next() {
+            return Err(format!("no agent named `{name}`"));
+        }
+        Ok(())
     }
 
     fn start(

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use gateway::ModelRequest;
 use schema::ir::{Argv, Container, Name};
+use schema::sandbox::op::OpCall;
 
 #[derive(Clone, Debug)]
 pub struct SimulationCall {
@@ -34,13 +35,16 @@ pub struct SessionCommand {
     pub argv: Argv,
 }
 
-/// How to drive the first agent, or a set of named agents with `Work`.
+/// How to drive the first agent, or a set of named agents with `Work` or `Ops`.
 pub enum SimulationScript<'a> {
     Direct,
     /// Wait this long after reading an output reply before sending the next call.
     Paced(Duration),
     /// Start two output calls together and wait for both replies.
     Race,
+    /// Send ops without payloads before the outputs, continuing after refusals.
+    /// Each delay starts at launch or when the previous reply was read.
+    Ops(BTreeMap<Name, Vec<(Duration, OpCall)>>),
     /// Start each job after the previous admission. Join before the leases and outputs.
     Work {
         agents: BTreeMap<Name, AgentWork>,
