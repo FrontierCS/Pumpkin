@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::disk::Disk;
 use super::{Memory, Observation, SimulationFault, Which, World};
-use crate::execution::commands::{Action, Dispatch, Job};
+use crate::execution::commands::{Action, Job, Spawn};
 use crate::execution::provision::{Advance, Provision, ResultOf};
 use crate::sandbox::{Plans, Start, tunnel};
 
@@ -26,6 +26,7 @@ pub(super) type Check<'p> = Box<dyn FnOnce(&SandboxId) -> Result<(), String> + '
 #[derive(Default)]
 pub(super) struct Cloud<'p> {
     pub jobs: BTreeMap<u64, Active<'p>>,
+    pub spawn_at: Duration,
     pub inspections: BTreeMap<Name, Active<'p>>,
     companions: BTreeMap<RoleId, tunnel::WithCompanions<'p>>,
 }
@@ -38,7 +39,7 @@ pub(super) struct Remote<'p> {
 pub(super) struct Active<'p> {
     peer: &'p dyn Peer,
     pub job: Job<'p, Check<'p>>,
-    running: Option<Running>,
+    process: Option<Process>,
     pub wake: Duration,
 }
 
@@ -215,14 +216,33 @@ fn grant(seed: u64, request: &Create, member: &str) -> RegistrationGrant {
     bytes.into()
 }
 
+enum Process {
+    Queued(Spawn),
+    Running(Running),
+}
+
 struct Running {
     ready: Duration,
     by: Duration,
     output: command::Output,
 }
 
-fn stop(running: &mut Option<Running>) {
-    if let Some(running) = running {
+impl Running {
+    fn finish(self, now: Duration) -> command::Output {
+        // The host must observe exit and closed pipes by the deadline.
+        if now >= self.by {
+            Err(Failure {
+                cause: Cause::TimedOut,
+                message: "the command timed out".into(),
+            })
+        } else {
+            self.output
+        }
+    }
+}
+
+fn stop(process: &mut Option<Process>) {
+    if let Some(Process::Running(running)) = process {
         running.ready = Duration::ZERO;
         running.output = Err(Failure {
             cause: Cause::Unwatched,
@@ -236,13 +256,13 @@ impl<'p> Active<'p> {
         Self {
             peer,
             job,
-            running: None,
+            process: None,
             wake: Duration::ZERO,
         }
     }
 
     pub(super) fn cancel(&mut self) {
-        self.job.cancel(|| stop(&mut self.running));
+        self.job.cancel(|| stop(&mut self.process));
         self.wake = Duration::ZERO;
     }
 
@@ -250,7 +270,7 @@ impl<'p> Active<'p> {
         if self.job.start().is_some() {
             self.wake = Duration::ZERO;
         }
-        self.job.drain(|| stop(&mut self.running))
+        self.job.drain(|| stop(&mut self.process))
     }
 
     pub(super) fn step(
@@ -259,6 +279,7 @@ impl<'p> Active<'p> {
         storage: &Memory,
         disk: &mut Disk,
         inventory: &mut crate::sandbox::Inventory,
+        spawn_at: &mut Duration,
     ) -> Option<Advance<Check<'p>>> {
         if self.job.cancelled && self.job.unsent() {
             return Some(Advance::Done(ResultOf::Created(Err(
@@ -266,49 +287,56 @@ impl<'p> Active<'p> {
             ))));
         }
         let now = storage.clock.now();
-        if let Some(running) = &self.running
+        if let Some(Process::Running(running)) = &self.process
             && now < running.ready
         {
             self.wake = running.ready;
             return None;
         }
-        if let Some(running) = self.running.take() {
-            // The host must observe exit and closed pipes by the deadline.
-            let output = if now >= running.by {
-                Err(Failure {
-                    cause: Cause::TimedOut,
-                    message: "the command timed out".into(),
-                })
-            } else {
-                running.output
-            };
-            self.job.completed(now, output);
-        }
-
-        let next = self.job.advance(now, self.job.slot, placed, inventory);
+        let next = match self.process.take() {
+            Some(Process::Queued(spawn)) => Some(Action::Run(spawn)),
+            running => {
+                if let Some(Process::Running(running)) = running {
+                    self.job.completed(now, running.finish(now));
+                }
+                self.job.advance(now, self.job.slot, placed, inventory)
+            }
+        };
+        self.wake = self.job.due().unwrap_or(Duration::MAX);
+        let spawn = match next? {
+            Action::Run(spawn) => spawn,
+            Action::Write(write) => return Some(Advance::Write(write)),
+            Action::Done(result) => return Some(Advance::Done(result)),
+        };
         // Preparing the command can use up its remaining time.
         let now = storage.clock.now();
-        self.wake = self.job.due().unwrap_or(Duration::MAX);
-        match next {
-            Some(Action::Run(command, dispatch)) => {
-                let launch = match dispatch {
-                    Dispatch::Launch(which) => Some(which),
-                    Dispatch::Setup | Dispatch::Run => None,
-                };
-                match execute(storage, disk, placed, self.peer, now, &command, launch) {
-                    Ok(running) => {
-                        self.wake = running.ready;
-                        self.running = Some(running);
-                    }
-                    Err(failure) => {
-                        self.job.completed(now, Err(failure));
-                        self.wake = now;
-                    }
-                }
+        if let Some(fault @ SimulationFault::DelaySpawn(delay)) = storage.fault.get()
+            && storage.inject(fault)
+        {
+            *spawn_at = now.saturating_add(delay);
+        }
+        let result = match spawn.check(now, self.job.cancelled || storage.interrupted.get()) {
+            Err(why) => Err(why),
+            Ok(()) if *spawn_at > now => {
+                self.wake = (*spawn_at).min(spawn.by());
+                self.process = Some(Process::Queued(spawn));
+                return None;
             }
-            Some(Action::Write(write)) => return Some(Advance::Write(write)),
-            Some(Action::Done(result)) => return Some(Advance::Done(result)),
-            None => {}
+            Ok(()) => {
+                let launch = spawn.launch();
+                let command = spawn.dispatch(inventory);
+                execute(storage, disk, placed, self.peer, now, &command, launch)
+            }
+        };
+        match result {
+            Ok(running) => {
+                self.wake = running.ready;
+                self.process = Some(Process::Running(running));
+            }
+            Err(failure) => {
+                self.job.completed(now, Err(failure));
+                self.wake = now;
+            }
         }
         None
     }
@@ -323,12 +351,6 @@ fn execute(
     command: &command::Command,
     launch: Option<Which>,
 ) -> Result<Running, Failure> {
-    if now >= command.by {
-        return Err(Failure {
-            cause: Cause::Expired,
-            message: "the command expired before dispatch".into(),
-        });
-    }
     if let Some(which) = launch {
         let fail_sync = storage.inject(SimulationFault::FailWithdrawalSync);
         if fail_sync {

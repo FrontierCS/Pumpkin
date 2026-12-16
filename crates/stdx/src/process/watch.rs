@@ -43,7 +43,7 @@ pub(super) enum Group {
 }
 
 impl Group {
-    fn reap(self, child: &mut Child, exited: bool) -> io::Result<ExitStatus> {
+    pub(super) fn reap(self, child: &mut Child, exited: bool) -> io::Result<ExitStatus> {
         match self {
             // Its group is killed while the child, unreaped, leads it, so its ID names no other.
             Self::Own => kill(child, exited)?,

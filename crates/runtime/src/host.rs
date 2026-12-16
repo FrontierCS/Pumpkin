@@ -6,7 +6,7 @@ use stdx::time::Clock;
 
 /// Clock and persistence operations for a driver.
 pub trait Host {
-    type Clock: Clock + 'static;
+    type Clock: Clock + Sync + 'static;
 
     /// The clock of a run that starts now.
     fn start(&self) -> Self::Clock;

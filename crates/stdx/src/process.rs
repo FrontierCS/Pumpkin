@@ -18,7 +18,9 @@ pub use children::{
 };
 pub use command::{Environment, command, shown};
 pub use failure::Failure;
-pub use run::{Bound, Echo, Run, Running, Runs, Source, Stream, printed, run, run_interruptible};
+pub use run::{
+    Bound, Echo, Run, Running, Runs, Source, Started, Stream, printed, run, run_interruptible,
+};
 pub use watch::Channel;
 
 const FIRST_PAUSE: Duration = Duration::from_millis(1);

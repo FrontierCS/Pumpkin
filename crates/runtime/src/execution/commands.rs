@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use provider::command::{Cause, Command, List, Operations, Output, Pending, Step};
+use provider::command::{Cause, Command, Failure, List, Operations, Output, Pending, Step};
 use provider::{Checkpoint, Created, RunTag, SandboxId};
 
 use super::cleanup::{Reply, Request};
@@ -29,15 +29,60 @@ enum Next<T, K> {
     Done(T),
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Dispatch {
-    Launch(Which),
+enum Dispatch {
+    Launch(Which, Launch),
     Setup,
     Run,
 }
 
+pub(super) struct Spawn {
+    command: Command,
+    dispatch: Dispatch,
+}
+
+impl Spawn {
+    pub(super) fn interruptible(&self) -> bool {
+        !matches!(self.dispatch, Dispatch::Run)
+    }
+
+    pub(super) fn by(&self) -> Duration {
+        self.command.by
+    }
+
+    pub(super) fn launch(&self) -> Option<Which> {
+        match self.dispatch {
+            Dispatch::Launch(which, _) => Some(which),
+            Dispatch::Setup | Dispatch::Run => None,
+        }
+    }
+
+    pub(super) fn check(&self, now: Duration, stopped: bool) -> Result<(), Failure> {
+        if stopped && self.interruptible() {
+            return Err(Failure {
+                cause: Cause::Unstarted,
+                message: "the run was interrupted before dispatch".into(),
+            });
+        }
+        if now >= self.command.by {
+            return Err(Failure {
+                cause: Cause::Expired,
+                message: "the command expired before dispatch".into(),
+            });
+        }
+        Ok(())
+    }
+
+    // An ID can be released and reused while the launch waits for the spawner.
+    pub(super) fn dispatch(self, inventory: &mut crate::sandbox::Inventory) -> Command {
+        if let Dispatch::Launch(which, launch) = self.dispatch {
+            inventory.dispatched(which, launch);
+        }
+        self.command
+    }
+}
+
 pub(super) enum Action<C> {
-    Run(Command, Dispatch),
+    Run(Spawn),
     Write(ledger::Request),
     Done(ResultOf<C>),
 }
@@ -45,7 +90,6 @@ pub(super) enum Action<C> {
 enum Gate<C> {
     Open,
     Intent(Command, Which),
-    Dispatch(Command, Which, Launch),
     Withdrawal,
     Claim,
     Held(Action<C>),
@@ -249,7 +293,10 @@ impl<'p, C: 'p> Job<'p, C> {
             unreachable!("intent reply without launch command")
         };
         self.gate = match result {
-            Ok(launch) => Gate::Dispatch(command, which, launch),
+            Ok(launch) => Gate::Ready(Action::Run(Spawn {
+                command,
+                dispatch: Dispatch::Launch(which, launch),
+            })),
             Err(why) => Gate::Ready(Action::Done(ResultOf::Created(Err(why)))),
         };
     }
@@ -282,7 +329,7 @@ impl<'p, C: 'p> Job<'p, C> {
         match self.gate {
             Gate::Open | Gate::Claim => {}
             Gate::Intent(..) | Gate::Held(_) | Gate::Withdrawal => return None,
-            Gate::Dispatch(..) | Gate::Ready(_) => return Some(Duration::ZERO),
+            Gate::Ready(_) => return Some(Duration::ZERO),
         }
         match self.wait {
             Wait::At(_, None) if self.cancelled && self.purpose.setting_up() => {
@@ -315,21 +362,7 @@ impl<'p, C: 'p> Job<'p, C> {
         let gate = std::mem::replace(&mut self.gate, Gate::Open);
         let allow_setup = !self.cancelled && self.start().is_some_and(Start::recorded);
         match gate {
-            Gate::Dispatch(command, which, launch) => {
-                if self.cancelled {
-                    self.completed(
-                        now,
-                        Err(provider::command::Failure {
-                            cause: Cause::Unstarted,
-                            message: "the sandbox was stopped before creation".into(),
-                        }),
-                    );
-                } else {
-                    inventory.dispatched(which, launch);
-                    return Some(Action::Run(command, Dispatch::Launch(which)));
-                }
-            }
-            Gate::Ready(Action::Run(..)) if !allow_setup => {
+            Gate::Ready(Action::Run(_)) if self.purpose.setting_up() && !allow_setup => {
                 return Some(Action::Done(ResultOf::Created(Err(
                     "the sandbox was stopped during setup".into(),
                 ))));
@@ -369,10 +402,14 @@ impl<'p, C: 'p> Job<'p, C> {
                 self.gate = Gate::Intent(command, which);
                 return Some(Action::Write(ledger::Request::Issue(handle, launch)));
             }
-            Next::Run(command, None) if self.purpose.setting_up() => {
-                Action::Run(command, Dispatch::Setup)
-            }
-            Next::Run(command, None) => Action::Run(command, Dispatch::Run),
+            Next::Run(command, None) => Action::Run(Spawn {
+                command,
+                dispatch: if self.purpose.setting_up() {
+                    Dispatch::Setup
+                } else {
+                    Dispatch::Run
+                },
+            }),
             Next::Checkpoint(at) => {
                 let Purpose::Launch { start, .. } = &mut self.purpose else {
                     unreachable!("only launches save checkpoints")
@@ -392,7 +429,7 @@ impl<'p, C: 'p> Job<'p, C> {
         // A shutdown safeguard is independent of the ID sync. Ordinary
         // setup and admission depend on its acknowledgement.
         if matches!(self.gate, Gate::Claim)
-            && matches!(action, Action::Run(_, Dispatch::Setup) | Action::Done(_))
+            && (self.purpose.setting_up() || matches!(action, Action::Done(_)))
         {
             self.gate = Gate::Held(action);
             return None;

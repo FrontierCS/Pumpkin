@@ -584,6 +584,7 @@ impl<'p> World<'p> {
                         &self.storage,
                         &mut self.disk,
                         &mut self.provision.admissions.inventory,
+                        &mut self.cloud.spawn_at,
                     ),
                 };
                 match result {
@@ -828,6 +829,7 @@ impl<'p> World<'p> {
                     &self.storage,
                     &mut self.disk,
                     &mut self.provision.admissions.inventory,
+                    &mut self.cloud.spawn_at,
                 ) {
                     Some(Advance::Write(write)) => self.enqueue(write),
                     Some(Advance::Done(done)) => ready.extend(self.finished(id, done)?),

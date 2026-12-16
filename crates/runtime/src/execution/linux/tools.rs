@@ -1,25 +1,36 @@
 //! Keep command pipes and exit notifications on the owner's socket poller.
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Range;
+use std::thread::Scope;
 use std::time::Duration;
 
 use carrier::socket::Poll;
 use provider::command::{Cause, Command, Failure, Output};
-use stdx::process::{Channel, Running};
+use stdx::process::{Channel, Running, Started};
 use stdx::time::Clock;
 use tls::streams::Watch as _;
 
-use crate::execution::commands::Dispatch;
+use super::worker::{Wake, Worker};
 
 pub(super) const TOKENS: Range<u64> =
     (Poll::EXTERNAL.start + (1 << 60))..(Poll::EXTERNAL.start + (1 << 61));
 const CHANNELS: usize = 4;
 
-#[derive(Default)]
+struct Request {
+    command: Command,
+    interruptible: bool,
+}
+
+struct Starting {
+    id: u64,
+    cancelled: bool,
+}
+
 pub(super) struct Tools {
+    spawner: Worker<Request, Result<Started, Failure>>,
+    starting: Option<Starting>,
     active: BTreeMap<u64, Tool>,
     ready: BTreeSet<u64>,
     completed: Vec<(u64, Output)>,
@@ -63,55 +74,104 @@ impl Tool {
 }
 
 impl Tools {
-    pub(super) fn is_empty(&self) -> bool {
-        self.active.is_empty() && self.completed.is_empty()
-    }
-
-    pub(super) fn start(
-        &mut self,
-        poll: &mut Poll,
-        id: u64,
-        command: Command,
-        dispatch: Dispatch,
-        clock: &impl Clock,
-    ) -> io::Result<()> {
-        if id >= (TOKENS.end - TOKENS.start) / CHANNELS as u64 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let Entry::Vacant(slot) = self.active.entry(id) else {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        };
-        let mut child = command.process();
-        // A signal can arrive while the provider prepares the command
-        // or while the writer is saving the intent or ID.
-        if matches!(dispatch, Dispatch::Launch(_) | Dispatch::Setup)
-            && crate::interruption::signal().is_some()
-        {
-            self.completed.push((
-                id,
-                Err(Failure {
+    pub(super) fn new<'scope>(
+        scope: &'scope Scope<'scope, '_>,
+        wake: &Wake,
+        clock: &'scope (impl Clock + Sync),
+    ) -> Result<Self, String> {
+        // Keep the queue on the owner so cancellation can still prevent dispatch.
+        let spawner = Worker::start(scope, "command spawner", wake, 1, |request: Request| {
+            let command = request.command;
+            let mut child = command.process();
+            // A signal can arrive during command preparation, after the owner checked.
+            if request.interruptible && crate::interruption::signal().is_some() {
+                return Err(Failure {
                     cause: Cause::Unstarted,
                     message: "the run was interrupted before dispatch".into(),
+                });
+            }
+            Started::spawn(&mut child, command.input, || clock.now(), command.by)
+                .map_err(Into::into)
+        })?;
+        Ok(Self {
+            spawner,
+            starting: None,
+            active: BTreeMap::new(),
+            ready: BTreeSet::new(),
+            completed: Vec::new(),
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.spawner.idle() && self.active.is_empty() && self.completed.is_empty()
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.spawner.idle()
+    }
+
+    pub(super) fn start(&mut self, id: u64, command: Command, interruptible: bool) {
+        let submitted = if id >= (TOKENS.end - TOKENS.start) / CHANNELS as u64 {
+            Err("too many provider commands".into())
+        } else {
+            self.spawner.submit(Request {
+                command,
+                interruptible,
+            })
+        };
+        match submitted {
+            Ok(()) => {
+                self.starting = Some(Starting {
+                    id,
+                    cancelled: false,
+                });
+            }
+            Err(message) => self.completed.push((
+                id,
+                Err(Failure {
+                    message,
+                    cause: Cause::Unstarted,
                 }),
-            ));
-            return Ok(());
+            )),
         }
-        match Running::start(&mut child, command.input, || clock.now(), command.by) {
-            Ok(process) => {
-                slot.insert(Tool {
+    }
+
+    fn receive(&mut self) {
+        let result = match self.spawner.receive() {
+            Ok(Some(result)) => result,
+            Ok(None) => return,
+            // Once accepted, a missing reply cannot prove the command never ran.
+            Err(message) => Err(Failure {
+                message,
+                cause: Cause::Unwatched,
+            }),
+        };
+        let Some(Starting { id, cancelled }) = self.starting.take() else {
+            unreachable!("only a pending spawn can complete")
+        };
+        match result {
+            Ok(child) => {
+                let mut process = child.watch();
+                if cancelled {
+                    process.cancel();
+                }
+                let tool = Tool {
                     process,
                     watched: [false; CHANNELS],
-                });
-                self.step(poll, id, clock)
+                };
+                assert!(self.active.insert(id, tool).is_none());
+                self.ready.insert(id);
             }
-            Err(why) => {
-                self.completed.push((id, Err(why.into())));
-                Ok(())
-            }
+            Err(why) => self.completed.push((id, Err(why))),
         }
     }
 
     pub(super) fn cancel(&mut self, id: u64) {
+        if let Some(starting) = &mut self.starting
+            && starting.id == id
+        {
+            starting.cancelled = true;
+        }
         if let Some(tool) = self.active.get_mut(&id) {
             tool.process.cancel();
             self.ready.insert(id);
@@ -142,6 +202,7 @@ impl Tools {
         clock: &impl Clock,
         events: &mut Vec<u64>,
     ) -> io::Result<Vec<(u64, Output)>> {
+        self.receive();
         // One step pumps every pipe, even if several channels woke together.
         self.ready.extend(
             events

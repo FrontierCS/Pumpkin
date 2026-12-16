@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use Case::{
     DaytonaFirst, HostedDriverLoss, LostLaunches, LostTermination, LostTerminationReply,
-    PendingDaytona, RejectedPreview, RemappedPort, RunpodFirst,
+    PendingDaytona, QueuedLaunch, RejectedPreview, RemappedPort, RunpodFirst,
 };
 use lang::Args;
 use placement::{Classes, Policy};
@@ -33,6 +33,7 @@ mod jobs;
 const RUNPOD: Name = Name::from_static("runpod");
 const DAYTONA: Name = Name::from_static("daytona");
 const TICK: Duration = Duration::from_millis(1);
+const SPAWN_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Platform {
@@ -51,9 +52,10 @@ enum Case {
     HostedDriverLoss,
     RemappedPort,
     RejectedPreview,
+    QueuedLaunch,
 }
 
-fn offer(platform: Platform) -> task::Offer {
+fn offer(platform: Platform, case: Case) -> task::Offer {
     let gib = match platform {
         Platform::Runpod => 64,
         Platform::Daytona => 32,
@@ -68,7 +70,11 @@ fn offer(platform: Platform) -> task::Offer {
             companions: false,
             assets: false,
         },
-        startup_seconds: NonZeroU64::new(10).unwrap(),
+        startup_seconds: NonZeroU64::new(match (platform, case) {
+            (Platform::Runpod, QueuedLaunch) => 1,
+            _ => 10,
+        })
+        .unwrap(),
         usd_per_hour: None,
     };
     let policy = Policy {
@@ -391,6 +397,7 @@ impl TunnelPeer for Region<'_> {
 
 pub(crate) fn run(seed: u64, batch: &mut Batch) {
     let case = match seed / 16 % 8 {
+        0 if seed / 128 % 2 == 1 => QueuedLaunch,
         0 => RunpodFirst,
         1 => DaytonaFirst,
         2 => LostLaunches,
@@ -407,8 +414,8 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
         seed,
         &args,
         [
-            (RUNPOD, offer(Platform::Runpod)),
-            (DAYTONA, offer(Platform::Daytona)),
+            (RUNPOD, offer(Platform::Runpod, case)),
+            (DAYTONA, offer(Platform::Daytona, case)),
         ],
     );
     let clock = Virtual::default();
@@ -479,7 +486,11 @@ fn drive(
         script: SimulationScript::Paced(Duration::from_millis(20)),
     };
     let crash = case == HostedDriverLoss;
-    let fault = crash.then_some(SimulationFault::CrashAfterDispatch(2));
+    let fault = match case {
+        HostedDriverLoss => Some(SimulationFault::CrashAfterDispatch(2)),
+        QueuedLaunch => Some(SimulationFault::DelaySpawn(SPAWN_DELAY)),
+        _ => None,
+    };
     let mut runs = vec![workflow("first", Duration::ZERO, fault)];
     if crash {
         runs.push(workflow("second", second_start, None));
@@ -621,10 +632,29 @@ fn check(report: &Simulation, runpod: &State, vm: &State, run: &str, start: Dura
 fn judged(report: &Simulation, case: Case, launches: usize) {
     let outcome = report.outcome.as_ref().unwrap();
     let scores = outcome.result.as_ref().unwrap().values();
-    let mut expected = 3;
+    let mut expected = if case == QueuedLaunch {
+        let at = |event| observed_at(report, &event);
+        let ready = at(Observation::Injected(SimulationFault::DelaySpawn(
+            SPAWN_DELAY,
+        ))) + SPAWN_DELAY;
+        let withdrawal = at(Observation::Checkpoint(0));
+        assert!((Duration::from_secs(1)..ready).contains(&withdrawal));
+        assert!(
+            !report
+                .trace
+                .iter()
+                .any(|(_, e)| *e == Observation::Dispatch(Name::from_static("agent-0")))
+        );
+        let launch = at(Observation::Dispatch(Name::from_static("agent-1")));
+        assert!((ready..Duration::from_secs(10)).contains(&launch));
+        2
+    } else {
+        3
+    };
     for (i, agent) in outcome.agents.iter().enumerate() {
         let failure = match (case, i) {
             (LostLaunches, _) => Some("lost provider reply"),
+            (QueuedLaunch, 0) => Some("exceeded its startup deadline"),
             (RejectedPreview, 1) => Some("preview refused"),
             (RemappedPort, 0) => Some("TCP port changed"),
             _ => None,

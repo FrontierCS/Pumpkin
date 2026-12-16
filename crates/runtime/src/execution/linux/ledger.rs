@@ -4,7 +4,6 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::thread::Scope;
 
-use carrier::socket::Poll;
 use placement::Placed;
 
 use super::super::ledger::{Reply, Request};
@@ -14,18 +13,17 @@ use crate::record::claim::{Journal, Storage};
 
 pub(super) struct Writer {
     worker: Worker<Request, (Reply, Vec<Entry>)>,
-    wake: Wake,
 }
 
 impl Writer {
     pub(super) fn start<'scope>(
         scope: &'scope Scope<'scope, '_>,
+        wake: &Wake,
         placed: &Placed,
         host: &'scope (impl crate::Host + Sync),
         dir: &'scope Path,
         mut journal: Journal<impl Storage + Send + 'scope>,
     ) -> Result<Self, String> {
-        let wake = Wake::new(u64::MAX - 1)?;
         // One write per slot, plus one sweep receipt or verdict per run.
         let limit = placed
             .workflow()
@@ -42,7 +40,7 @@ impl Writer {
         let worker = Worker::start(
             scope,
             "record writer",
-            &wake,
+            wake,
             limit,
             move |mut request: Request| {
                 let mut logged = Vec::new();
@@ -60,11 +58,7 @@ impl Writer {
                 (reply, logged)
             },
         )?;
-        Ok(Self { worker, wake })
-    }
-
-    pub(super) fn watch(&self, poll: &mut Poll) -> Result<(), String> {
-        self.wake.watch(poll)
+        Ok(Self { worker })
     }
 
     pub(super) fn submit(&mut self, request: Request) -> Result<(), String> {
@@ -75,12 +69,7 @@ impl Writer {
         self.worker.idle()
     }
 
-    pub(super) fn receive(
-        &mut self,
-        events: &mut Vec<u64>,
-        entries: &mut Vec<Entry>,
-    ) -> Result<Vec<Reply>, String> {
-        self.wake.clear(events)?;
+    pub(super) fn receive(&mut self, entries: &mut Vec<Entry>) -> Result<Vec<Reply>, String> {
         let mut replies = Vec::new();
         while let Some((reply, logged)) = self.worker.receive()? {
             entries.extend(logged);

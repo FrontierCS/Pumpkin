@@ -9,7 +9,7 @@ use stdx::Context as _;
 use stdx::time::Clock as _;
 use tls::streams::Watch as _;
 
-use super::{Host, Linux, Ready};
+use super::{Batch, Host, Linux};
 use crate::execution::provision::{Advance, Job, Wait};
 
 // Sandbox slots and upstream requests both have monotone, run-local numbers.
@@ -39,7 +39,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     pub(super) fn providers(
         &mut self,
         events: &mut Vec<u64>,
-        ready: &mut Vec<Ready>,
+        batch: &mut Batch<'_>,
     ) -> Result<(), String> {
         let now = self.clock.now();
         let mut runnable = std::collections::BTreeSet::new();
@@ -60,12 +60,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .filter_map(|(&id, job)| job.wait.due().is_some_and(|at| now >= at).then_some(id)),
         );
         for id in runnable {
-            self.advance_provider(id, ready)?;
+            self.advance_provider(id, batch)?;
         }
         Ok(())
     }
 
-    fn advance_provider(&mut self, id: u64, ready: &mut Vec<Ready>) -> Result<(), String> {
+    fn advance_provider(&mut self, id: u64, batch: &mut Batch<'_>) -> Result<(), String> {
         let token = TOKENS
             .start
             .checked_add(id)
@@ -100,7 +100,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             Some(Advance::Write(write)) => self.ledger.submit(write)?,
             Some(Advance::Done(result)) => {
                 let job = active.remove();
-                self.finished(id, job.cancelled, job.into_start(), result, ready)?;
+                let done = self.finished(id, job.cancelled, job.into_start(), result, batch.ready);
+                if !self.provision.draining {
+                    return crate::failed_also(done, watch);
+                }
+                batch.record(done);
             }
         }
         watch

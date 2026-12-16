@@ -45,12 +45,37 @@ struct Linux<'a, 's, 'p, H: Host> {
     origin: UnixTime,
     provision: Provision<'p, Connection>,
     cleanup: Option<Box<Cleanup>>,
+    provider_wake: worker::Wake,
     ledger: ledger::Writer,
     cloud: cloud::Cloud<'s>,
     immediate: Vec<Ready>,
     files: files::Files<'a>,
     live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
+}
+
+// A completed operation can fail without preventing the remaining operations
+// from making progress. Only a failure to drive them should stop the drain.
+struct Batch<'a> {
+    ready: &'a mut Vec<Ready>,
+    result: Result<(), String>,
+}
+
+impl Batch<'_> {
+    fn collect<T>(
+        ready: &mut Vec<Ready>,
+        poll: impl FnOnce(&mut Batch<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut batch = Batch {
+            ready,
+            result: Ok(()),
+        };
+        failed_also(poll(&mut batch), batch.result)
+    }
+
+    fn record(&mut self, result: Result<(), String>) {
+        self.result = failed_also(std::mem::replace(&mut self.result, Ok(())), result);
+    }
 }
 
 fn unavailable(error: &io::Error) -> bool {
@@ -93,8 +118,11 @@ pub(super) fn with<H: Host + Sync>(
     let dir = sandboxes.record;
     let cancelled = AtomicBool::new(false);
     let outcome = std::thread::scope(|scope| {
-        let ledger = ledger::Writer::start(scope, sandboxes.placed, host, dir, journal)?;
-        ledger.watch(&mut poll)?;
+        let provider_wake = worker::Wake::new(u64::MAX - 1)?;
+        provider_wake.watch(&mut poll)?;
+        let ledger =
+            ledger::Writer::start(scope, &provider_wake, sandboxes.placed, host, dir, journal)?;
+        let tools = tools::Tools::new(scope, &provider_wake, clock)?;
         let models = workflow
             .roles()
             .any(|(role, _)| workflow.model(role).is_some());
@@ -120,8 +148,9 @@ pub(super) fn with<H: Host + Sync>(
             origin,
             provision,
             cleanup: None,
+            provider_wake,
             ledger,
-            cloud: cloud::Cloud::default(),
+            cloud: cloud::Cloud::new(tools),
             immediate: Vec::new(),
             upstreams: Upstreams::new(models, dns),
             tunnels: Tunnels::new(dns),
@@ -402,8 +431,8 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
             .tunnels
             .prepare(&mut self.poll, self.clock.now(), timeout)
             .context("watching sandbox tunnels")?;
-        let mut sockets =
-            self.poll_providers(timeout.min(self.clock.look().unwrap_or(LOOK)), completions)?;
+        let timeout = timeout.min(self.clock.look().unwrap_or(LOOK));
+        let mut sockets = Batch::collect(completions, |batch| self.poll_providers(timeout, batch))?;
         let arrivals = self
             .tunnels
             .advance(&mut self.poll, self.clock.now(), &mut sockets)
@@ -493,26 +522,32 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         interruption::check()?;
         let timeout = timeout.min(self.clock.look().unwrap_or(LOOK)).min(LOOK);
         let timeout = self.next_wait(timeout)?;
-        let timeout = self.cloud.timeout(self.clock.now(), timeout);
+        let timeout = self.cloud.prepare(
+            self.clock.now(),
+            timeout,
+            &mut self.provision.admissions.inventory,
+        );
         let mut events = self
             .poll
             .wait(timeout)
             .context("waiting for execution sockets")?;
         interruption::check()?;
+        // Clearing after a drain could swallow a wakeup for a reply we just missed.
+        self.provider_wake.clear(&mut events)?;
         ready.append(&mut self.immediate);
         // A completed admission retires any inspection in the same poll batch.
         for id in events.extract_if(.., |id| *id < Poll::EXTERNAL.start) {
             ready.extend(self.socket_ready(id)?);
         }
-        self.providers(&mut events, ready)?;
+        Batch::collect(ready, |batch| self.providers(&mut events, batch))?;
         if !self.upstreams.streams.is_empty() {
             self.upstreams
                 .advance(&mut self.poll, self.clock.now(), &mut events, ready)
                 .context("advancing model upstreams")?;
         }
         self.admissions(&mut events, ready)?;
-        self.commands(&mut events, ready)?;
-        self.receipts(&mut events, ready)?;
+        Batch::collect(ready, |batch| self.commands(&mut events, batch))?;
+        Batch::collect(ready, |batch| self.receipts(batch))?;
         self.files.receive(&mut events, ready)?;
         Ok(())
     }

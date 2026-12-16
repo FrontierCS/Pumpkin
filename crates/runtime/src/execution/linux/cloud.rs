@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use provider::Meeting;
@@ -7,22 +7,32 @@ use stdx::time::Clock as _;
 use stdx::{Context as _, Deadline};
 
 use super::tools::Tools;
-use super::{Connection, Host, Linux, Ready};
+use super::{Batch, Connection, Host, Linux, Ready};
 use crate::execution::cleanup::{Cleanup, Progress};
-use crate::execution::commands::{Action, Job};
+use crate::execution::commands::{Action, Job, Spawn};
 use crate::execution::ledger::{Next, Reply, Request};
 use crate::execution::provision::ResultOf;
 use crate::sandbox::{Start, Which};
 
-#[derive(Default)]
 pub(super) struct Cloud<'p> {
     next: u64,
     jobs: BTreeMap<u64, Job<'p, Connection>>,
+    queue: VecDeque<(u64, Spawn)>,
     tools: Tools,
     pub(super) inspections: BTreeMap<Name, u64>,
 }
 
 impl<'s> Cloud<'s> {
+    pub(super) fn new(tools: Tools) -> Self {
+        Self {
+            next: 0,
+            jobs: BTreeMap::new(),
+            queue: VecDeque::new(),
+            tools,
+            inspections: BTreeMap::new(),
+        }
+    }
+
     pub(super) fn submit(&mut self, job: Job<'s, Connection>) -> u64 {
         let handle = self.next;
         self.next += 1;
@@ -48,11 +58,36 @@ impl<'s> Cloud<'s> {
             .retain(|&handle, job| job.drain(|| self.tools.cancel(handle)));
     }
 
-    pub(super) fn timeout(&self, now: Duration, upper: Duration) -> Duration {
+    // Dispatch on entry to the next wait. A fatal completion in the batch
+    // that queued this command must get a chance to cancel it first.
+    pub(super) fn prepare(
+        &mut self,
+        now: Duration,
+        upper: Duration,
+        inventory: &mut crate::sandbox::Inventory,
+    ) -> Duration {
+        self.queue.retain(|(handle, spawn)| {
+            let Some(job) = self.jobs.get_mut(handle) else {
+                return false;
+            };
+            if let Err(why) = spawn.check(now, job.cancelled) {
+                job.completed(now, Err(why));
+                return false;
+            }
+            true
+        });
+        if self.tools.available()
+            && let Some((handle, spawn)) = self.queue.pop_front()
+        {
+            let interruptible = spawn.interruptible();
+            let command = spawn.dispatch(inventory);
+            self.tools.start(handle, command, interruptible);
+        }
         let upper = self
             .jobs
             .values()
             .filter_map(Job::due)
+            .chain(self.queue.iter().map(|(_, spawn)| spawn.by()))
             .fold(upper, |wait, when| wait.min(when.saturating_sub(now)));
         self.tools.timeout(now, upper)
     }
@@ -128,10 +163,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     pub(super) fn begin_sweep(&mut self, slot: u64) -> Result<Option<Result<(), String>>, String> {
-        if !self.provision.active.is_empty() || self.cleanup.is_some() {
+        self.cloud.cancel_inspections();
+        if self.pending() || self.cleanup.is_some() {
             return Err("cleanup began with an outstanding provider operation".into());
         }
-        self.cloud.cancel_inspections();
         let known = self.provision.admissions.inventory.outstanding().collect();
         let cleanup = Cleanup::new(slot, self.sandboxes.placed, known)?;
         self.advance_sweep(Box::new(cleanup))
@@ -164,16 +199,12 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         Ok(None)
     }
 
-    pub(super) fn receipts(
-        &mut self,
-        events: &mut Vec<u64>,
-        ready: &mut Vec<Ready>,
-    ) -> Result<(), String> {
-        let mut result = Ok(());
-        for reply in self.ledger.receive(events, &mut self.sandboxes.logged)? {
-            result = crate::failed_also(result, self.receive(reply, ready));
+    pub(super) fn receipts(&mut self, batch: &mut Batch<'_>) -> Result<(), String> {
+        for reply in self.ledger.receive(&mut self.sandboxes.logged)? {
+            let result = self.receive(reply, batch.ready);
+            batch.record(result);
         }
-        result
+        Ok(())
     }
 
     fn receive(&mut self, mut reply: Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
@@ -213,7 +244,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     pub(super) fn commands(
         &mut self,
         events: &mut Vec<u64>,
-        ready: &mut Vec<Ready>,
+        batch: &mut Batch<'_>,
     ) -> Result<(), String> {
         let completed = self
             .cloud
@@ -227,7 +258,6 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 job.completed(now, output);
             }
         }
-        let mut outcome = Ok(());
         // A completion can enqueue more work. Give each existing job one turn.
         let due: Vec<_> = self
             .cloud
@@ -249,13 +279,9 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             ) else {
                 continue;
             };
-            let result = match next {
-                Action::Run(command, dispatch) => self
-                    .cloud
-                    .tools
-                    .start(&mut self.poll, handle, command, dispatch, self.clock)
-                    .context("starting a provider command"),
-                Action::Write(request) => self.ledger.submit(request),
+            match next {
+                Action::Run(spawn) => self.cloud.queue.push_back((handle, spawn)),
+                Action::Write(request) => self.ledger.submit(request)?,
                 Action::Done(result) => {
                     let job = self
                         .cloud
@@ -265,12 +291,18 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     if job.inspecting() {
                         self.cloud.inspections.retain(|_, h| *h != handle);
                     }
-                    self.finished(job.slot, job.cancelled, job.into_start(), result, ready)
+                    let done = self.finished(
+                        job.slot,
+                        job.cancelled,
+                        job.into_start(),
+                        result,
+                        batch.ready,
+                    );
+                    batch.record(done);
                 }
-            };
-            outcome = crate::failed_also(outcome, result);
+            }
         }
-        outcome
+        Ok(())
     }
 
     pub(super) fn finished(
@@ -344,18 +376,21 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     pub(super) fn poll_providers(
         &mut self,
         upper: Duration,
-        completions: &mut Vec<Ready>,
+        batch: &mut Batch<'_>,
     ) -> Result<Vec<u64>, String> {
-        let timeout = self
-            .cloud
-            .timeout(self.clock.now(), self.provider_wait(upper));
+        let timeout = self.cloud.prepare(
+            self.clock.now(),
+            self.provider_wait(upper),
+            &mut self.provision.admissions.inventory,
+        );
         let mut events = self
             .poll
             .wait(timeout)
             .context("waiting for provider commands")?;
-        self.commands(&mut events, completions)?;
-        self.providers(&mut events, completions)?;
-        self.receipts(&mut events, completions)?;
+        self.provider_wake.clear(&mut events)?;
+        self.commands(&mut events, batch)?;
+        self.providers(&mut events, batch)?;
+        self.receipts(batch)?;
         Ok(events)
     }
 
@@ -364,9 +399,28 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if self.drained() {
             return result;
         }
+        if let Err(why) = self.rearm() {
+            return crate::failed_also(result, Err(why));
+        }
+        while !self.drained() {
+            let mut ready = Vec::new();
+            let mut batch = Batch {
+                ready: &mut ready,
+                result,
+            };
+            let polled = self.poll_providers(crate::LOOK, &mut batch);
+            result = crate::failed_also(batch.result, crate::execution::provision::drained(ready));
+            if let Err(why) = polled {
+                return crate::failed_also(result, Err(why));
+            }
+        }
+        result
+    }
+
+    fn rearm(&mut self) -> Result<(), String> {
         // The wait may have failed. Rearm only the remaining provider operations.
         self.poll = carrier::socket::Poll::new().context("opening the cleanup poller")?;
-        self.ledger.watch(&mut self.poll)?;
+        self.provider_wake.watch(&mut self.poll)?;
         for job in self.provision.active.values_mut() {
             if job.wait.interest().is_some() {
                 job.wait = crate::execution::provision::Wait::Ready;
@@ -375,22 +429,14 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         self.cloud
             .tools
             .rearm(&mut self.poll)
-            .context("watching unfinished provider commands")?;
-        while !self.drained() {
-            let mut ready = Vec::new();
-            let polled = self.poll_providers(crate::LOOK, &mut ready);
-            result = crate::failed_also(result, crate::execution::provision::drained(ready));
-            if let Err(why) = polled {
-                return crate::failed_also(result, Err(why));
-            }
-        }
-        result
+            .context("watching unfinished provider commands")
+    }
+
+    fn pending(&self) -> bool {
+        !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() || !self.ledger.idle()
     }
 
     fn drained(&self) -> bool {
-        self.provision.active.is_empty()
-            && self.cloud.jobs.is_empty()
-            && self.cloud.tools.is_empty()
-            && self.ledger.idle()
+        !self.pending() && self.cloud.tools.is_empty()
     }
 }

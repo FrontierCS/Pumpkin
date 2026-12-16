@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, WaitOptions, set_child_subreaper, waitpid};
-use stdx::process::{Channel, Environment, Failure, Running, command};
+use stdx::process::{Channel, Environment, Failure, Running, Started, command};
 use stdx::reactor::Poll;
 
 use super::{assert_process_gone, scratch, wait_for_pid};
@@ -93,14 +93,18 @@ fn exchange(poll: &mut Poll<Rc<dyn AsFd>>) {
     let mut cmd = command("sh", Environment::Only(&["PATH"]));
     cmd.args(["-c", "head --bytes=200000 /dev/zero >&2; cat"]);
     let input = vec![b'x'; 300_000];
-    let run = Running::start(&mut cmd, Some(input.clone()), || Duration::ZERO, BY).unwrap();
+    let run = Started::spawn(&mut cmd, Some(input.clone()), || Duration::ZERO, BY)
+        .unwrap()
+        .watch();
     let output = drive(poll, run, Duration::ZERO).unwrap();
     assert_eq!(output.stdout, input);
     assert_eq!(output.stderr, vec![0; 200_000]);
 
     cmd = command("sh", Environment::Only(&["PATH"]));
     cmd.args(["-c", "echo unavailable >&2; exit 7"]);
-    let run = Running::start(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+    let run = Started::spawn(&mut cmd, None, || Duration::ZERO, BY)
+        .unwrap()
+        .watch();
     let failure = drive(poll, run, Duration::ZERO).unwrap_err();
     assert_eq!(failure.reported(), "unavailable");
     assert!(matches!(failure, Failure::Exited { output, .. } if output.status.code() == Some(7)));
@@ -116,7 +120,9 @@ fn timeout_and_cancellation_reap_the_leader_and_kill_its_group() {
             "-c",
             "echo $$ > leader; sleep 60 >/dev/null 2>&1 & echo $! > child; exec 1>&- 2>&-; wait",
         ]);
-        let mut run = Running::start(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+        let mut run = Started::spawn(&mut cmd, None, || Duration::ZERO, BY)
+            .unwrap()
+            .watch();
         // Closing both pipes publishes both PIDs and leaves only the exit to watch.
         for source in run.sources() {
             stdx::net::wait_readable(&source.fd, BY).unwrap();
@@ -161,7 +167,9 @@ fn cancellation_refuses_a_group_after_an_external_reap() {
     let mut cmd = command("sh", Environment::Only(&["PATH"]));
     cmd.current_dir(dir.path())
         .args(["-c", "sleep 60 & echo $! > child; echo $$ > leader"]);
-    let mut run = Running::start(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+    let mut run = Started::spawn(&mut cmd, None, || Duration::ZERO, BY)
+        .unwrap()
+        .watch();
     let leader = wait_for_pid(&dir.path().join("leader"));
     let child = wait_for_pid(&dir.path().join("child"));
     waitpid(Some(leader), WaitOptions::empty())
@@ -180,10 +188,25 @@ fn cancellation_refuses_a_group_after_an_external_reap() {
 }
 
 #[test]
+fn dropping_a_spawn_reply_kills_and_reaps_its_child() {
+    let dir = scratch();
+    let mut cmd = command("sh", Environment::Only(&["PATH"]));
+    cmd.current_dir(dir.path())
+        .args(["-c", "echo $$ > pid; exec sleep 60"]);
+    let child = Started::spawn(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+    let leader = wait_for_pid(&dir.path().join("pid"));
+    drop(child);
+    assert!(matches!(
+        waitpid(Some(leader), WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
+
+#[test]
 fn an_expired_command_never_starts() {
     let mut cmd = command("does-not-exist", Environment::Only(&[]));
     assert!(matches!(
-        Running::start(&mut cmd, None, || BY, BY),
+        Started::spawn(&mut cmd, None, || BY, BY),
         Err(Failure::Unended { started: false, .. })
     ));
 }
@@ -210,7 +233,9 @@ fn expiry_while_draining_output_prevents_a_write() {
     cmd.current_dir(dir.path())
         .args(["-c", "echo $$ > pid; kill -STOP $$"]);
     let request = Some(b"request".to_vec());
-    let run = Running::start(&mut cmd, request, || Duration::ZERO, BY).unwrap();
+    let run = Started::spawn(&mut cmd, request, || Duration::ZERO, BY)
+        .unwrap()
+        .watch();
     let pid = wait_for_pid(&dir.path().join("pid"));
     // Keep the read end to check for a late write even after the child dies.
     let input = std::fs::File::open(format!("/proc/{pid}/fd/0")).unwrap();
@@ -225,14 +250,14 @@ fn an_exit_observed_at_the_deadline_times_out() {
     let dir = scratch();
     let mut cmd = command("sh", Environment::Only(&[]));
     cmd.current_dir(dir.path()).args(["-c", "echo $$ > pid"]);
-    let run = Running::start(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+    let child = Started::spawn(&mut cmd, None, || Duration::ZERO, BY).unwrap();
     let pid = wait_for_pid(&dir.path().join("pid"));
     waitid(
         WaitId::Pid(pid),
         WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
     )
     .unwrap();
-    expire_during_step(run, pid);
+    expire_during_step(child.watch(), pid);
 }
 
 #[test]
@@ -244,7 +269,9 @@ fn an_exited_leader_does_not_wake_the_loop_while_a_descendant_holds_a_pipe() {
     let mut cmd = command("sh", Environment::Only(&["PATH"]));
     cmd.current_dir(dir.path())
         .args(["-c", "echo $$ > leader; sleep 60 & echo $! > child; exit 0"]);
-    let mut run = Running::start(&mut cmd, None, || Duration::ZERO, BY).unwrap();
+    let mut run = Started::spawn(&mut cmd, None, || Duration::ZERO, BY)
+        .unwrap()
+        .watch();
     let leader = wait_for_pid(&dir.path().join("leader"));
     waitid(
         WaitId::Pid(leader),

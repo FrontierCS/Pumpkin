@@ -185,6 +185,8 @@ pub enum SimulationFault {
     CrashAfterCheckpoint,
     /// Stop after dispatching the nth launch, before delivering its reply.
     CrashAfterDispatch(usize),
+    /// Keep the command spawner busy before the first dispatch.
+    DelaySpawn(Duration),
     /// Fail to start the first launch command.
     FailSpawn,
     /// Fail to sync the removal of an unstarted launch's record.

@@ -262,9 +262,26 @@ pub struct Source {
     pub interest: Interest,
 }
 
-impl Running {
+/// A child that can move from a spawning thread to the thread polling its pipes.
+/// If the handoff fails, dropping it kills its process group and waits for the child.
+#[must_use]
+pub struct Started {
+    spawned: Option<Spawned>,
+    input: Vec<u8>,
+    by: Duration,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(spawned) = &mut self.spawned {
+            let _ = Group::Own.reap(&mut spawned.child, false);
+        }
+    }
+}
+
+impl Started {
     /// Starts a silent command. `now` reads the monotonic clock that sets `by`.
-    pub fn start(
+    pub fn spawn(
         command: &mut Command,
         input: Option<Vec<u8>>,
         now: impl Fn() -> Duration,
@@ -282,24 +299,41 @@ impl Running {
         }
         let mut how = Run::new(bound, Echo::Silent);
         how.input = input.as_deref();
-        let Spawned { mut child, report } = spawn(command, how, name, Group::Own)?;
+        let spawned = spawn(command, how, name, Group::Own)?;
+        Ok(Self {
+            spawned: Some(spawned),
+            input: input.unwrap_or_default(),
+            by,
+        })
+    }
+
+    /// Call [`Running::step`] before waiting, including if the deadline has passed.
+    pub fn watch(mut self) -> Running {
+        let Some(Spawned { mut child, report }) = self.spawned.take() else {
+            unreachable!("a handoff consumes the child")
+        };
         let exit = match exit_descriptor(&child) {
             Ok(fd) => Exit::Descriptor(Rc::new(fd)),
-            Err(_) => Exit::Retry(now),
+            Err(_) => Exit::Retry(Duration::ZERO),
         };
-        let pipes = Pipes::new(&mut child, input.unwrap_or_default());
-        let mut running = Self {
+        let pipes = Pipes::new(&mut child, std::mem::take(&mut self.input));
+        let mut running = Running {
             child,
             pipes,
-            phase: Phase::Active { report, by },
+            phase: Phase::Active {
+                report,
+                by: self.by,
+            },
             exit,
         };
         if let Err(error) = running.pipes.nonblocking() {
             running.stop(Err(error));
         }
-        Ok(running)
+        running
     }
+}
 
+impl Running {
     /// Register the live channels and retire missing ones before waiting. A
     /// registration retaining the input pipe prevents the child seeing EOF.
     pub fn sources(&self) -> impl Iterator<Item = Source> + '_ {
@@ -357,7 +391,7 @@ impl Running {
 
     /// Pump the pipes once and return the result when the child has been reaped
     /// or the system prevents stopping or reaping it. Read the same clock as
-    /// [`Self::start`] before sending input and after observing an exit.
+    /// [`Started::spawn`] before sending input and after observing an exit.
     pub fn step(&mut self, now: impl Fn() -> Duration) -> Option<Result<Output, Failure>> {
         if let Exit::Retry(at) = &mut self.exit {
             *at = now().saturating_add(MAX_PAUSE);

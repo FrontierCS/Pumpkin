@@ -1409,6 +1409,11 @@ fn failed_withdrawal_sync_stops_the_run_without_looking_up_an_unsent_launch() {
 }
 
 #[test]
+fn a_queued_launch_expires_while_another_can_still_start() {
+    replay_hosted("136", "QueuedLaunch");
+}
+
+#[test]
 fn a_helper_that_stopped_before_sending_the_launch_leaves_no_claim() {
     let batch = replay("94");
     assert_eq!(batch["faults"], json!({"Modal(Unsent,Immediate)": 1}));

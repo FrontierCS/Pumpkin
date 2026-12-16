@@ -47,6 +47,7 @@ enum Scenario {
     Saturated,
     Relisted,
     ConflictingClaim,
+    Conflict(spawn::Pending),
     ConflictingLookup,
     ConflictDuringShutdown,
     Reused,
@@ -65,6 +66,21 @@ enum Scenario {
 }
 
 impl Scenario {
+    fn agents(self) -> Vec<(&'static str, Attempt)> {
+        let mut agents = vec![("first", Attempt::Assigned), ("second", Attempt::Assigned)];
+        if matches!(self, Self::Conflict(_)) {
+            agents.push(("third", Attempt::Assigned));
+        } else {
+            agents.extend([
+                ("lost", Attempt::Lost),
+                ("expired", Attempt::Expired),
+                ("missing", Attempt::MissingProgram),
+                ("blocked", Attempt::WriteFailure),
+            ]);
+        }
+        agents
+    }
+
     fn fills(self) -> bool {
         matches!(
             self,
@@ -123,6 +139,7 @@ struct Disk {
     record: PathBuf,
     scenario: Scenario,
     safeguard: Mutex<mpsc::Receiver<()>>,
+    spawn: Arc<spawn::Progress>,
     sync_failed: AtomicBool,
     judge_recorded: AtomicBool,
     sync_probe: AtomicBool,
@@ -137,13 +154,14 @@ struct Clock {
     system: <System as Host>::Clock,
     owner: std::thread::ThreadId,
     waiting: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+    spawn: Arc<spawn::Progress>,
 }
 
 impl stdx::time::Clock for Clock {
     fn now(&self) -> Duration {
-        if std::thread::current().id() == self.owner
-            && let Some(resume) = self.waiting.lock().unwrap().take()
-        {
+        if std::thread::current().id() != self.owner {
+            self.spawn.hold();
+        } else if let Some(resume) = self.waiting.lock().unwrap().take() {
             resume.send(()).unwrap();
         }
         if self.expired.load(Ordering::Relaxed) {
@@ -191,6 +209,7 @@ impl Host for Disk {
             system: System.start(),
             owner: std::thread::current().id(),
             waiting: Arc::clone(&self.waiting),
+            spawn: Arc::clone(&self.spawn),
         }
     }
 
@@ -356,7 +375,7 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             name: create.name.clone(),
             id: if matches!(
                 self.scenario,
-                Scenario::ConflictingClaim | Scenario::ReusedAfterIntent
+                Scenario::ConflictingClaim | Scenario::Conflict(_) | Scenario::ReusedAfterIntent
             ) && role == &Name::from_static("second")
                 || self.scenario == Scenario::Reused && role == &Name::from_static("final_judge")
             {
@@ -367,7 +386,9 @@ impl<D, C: 'static> Service<D, C> for Cloud {
             slot,
             completed: &self.completed,
             attempt,
-            guard: if self.scenario.delays_second() && role.as_str() == "first" {
+            guard: if let Scenario::Conflict(pending) = self.scenario {
+                Guard::Conflict(spawn::Participant::new(self, pending, role))
+            } else if self.scenario.delays_second() && role.as_str() == "first" {
                 Guard::Install(&self.safeguard)
             } else if self.scenario.delays_second() && role.as_str() == "second" {
                 Guard::Second(self)
@@ -462,6 +483,7 @@ enum Guard<'a> {
     Setup,
     Waiting,
     Second(&'a Cloud),
+    Conflict(spawn::Participant<'a>),
 }
 
 struct Launch<'a, C> {
@@ -478,6 +500,14 @@ struct Launch<'a, C> {
 }
 
 impl<C> Launch<'_, C> {
+    fn waiting(&self) -> bool {
+        match &self.guard {
+            Guard::Second(_) => !self.record.join("durable").exists(),
+            Guard::Conflict(participant) => self.command.is_some() && !participant.prepare(),
+            _ => false,
+        }
+    }
+
     fn check_id(&self) {
         let journal = fs::File::open(self.record.join(ownership::FILE)).unwrap();
         let mut snapshot = ownership::Follow::default();
@@ -524,6 +554,7 @@ impl<C> Launch<'_, C> {
                     Step::Sleep(now + Duration::from_millis(1))
                 }
             }
+            Guard::Conflict(ref participant) => participant.protect(now, output, command),
             Guard::None | Guard::Second(_) => panic!("unexpected safeguard"),
         }
     }
@@ -531,17 +562,17 @@ impl<C> Launch<'_, C> {
 
 impl<C> Job<Result<C, String>> for Launch<'_, C> {
     fn step(&mut self, now: Duration, output: Option<Output>) -> Step<Result<C, String>> {
-        if let Guard::Second(cloud) = self.guard {
-            if !self.record.join("durable").exists() {
-                assert!(now < self.by);
-                return Step::Sleep(now + Duration::from_millis(1));
+        if self.waiting() {
+            assert!(now < self.by);
+            return Step::Sleep(now + Duration::from_millis(1));
+        }
+        if let Guard::Second(cloud) = self.guard
+            && output.is_some()
+        {
+            if cloud.scenario == Scenario::ReusedAfterIntent {
+                assert!(cloud.deleted.borrow_mut().remove(&self.id));
             }
-            if output.is_some() {
-                if cloud.scenario == Scenario::ReusedAfterIntent {
-                    assert!(cloud.deleted.borrow_mut().remove(&self.id));
-                }
-                self.guard = Guard::None;
-            }
+            self.guard = Guard::None;
         }
         if let Some(command) = self.command.take() {
             return Step::Run(command);
@@ -841,17 +872,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
     let roles = ir["roles"].as_array_mut().unwrap();
     let mut agent = roles.remove(0);
     let mut attempts = BTreeMap::new();
-    for (index, (role, attempt)) in [
-        ("first", Attempt::Assigned),
-        ("second", Attempt::Assigned),
-        ("lost", Attempt::Lost),
-        ("expired", Attempt::Expired),
-        ("missing", Attempt::MissingProgram),
-        ("blocked", Attempt::WriteFailure),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (role, attempt)) in scenario.agents().into_iter().enumerate() {
         agent["name"] = json!(role);
         roles.insert(index, agent.clone());
         attempts.insert(Name::from_static(role), attempt);
@@ -883,6 +904,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
             record: record.clone(),
             scenario,
             safeguard: Mutex::new(saved),
+            spawn: Arc::default(),
             sync_failed: AtomicBool::default(),
             judge_recorded: AtomicBool::default(),
             sync_probe: AtomicBool::default(),
@@ -964,6 +986,10 @@ fn exercise_in(runs: &Path, scenario: Scenario) {
     );
     assert_eq!(cloud.judge.get(), scenario.visible(), "{result:?}");
     check_result(&cloud, result);
+    if let Scenario::Conflict(pending) = scenario {
+        spawn::check(&cloud, pending);
+        return;
+    }
     if scenario.delays_second() {
         assert!(cloud.disk.sync_probe.load(Ordering::Relaxed));
         assert!(cloud.record.join("durable").exists());
@@ -1041,6 +1067,7 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             assert!(Record::open(&cloud.record).unwrap().ended_clean().unwrap());
         }
         Scenario::ConflictingClaim
+        | Scenario::Conflict(_)
         | Scenario::ConflictingLookup
         | Scenario::ConflictDuringShutdown => {
             check_conflict(cloud, &result.unwrap_err().to_string());
@@ -1341,6 +1368,7 @@ fn a_listing_by_another_provider_name_cannot_repeat_a_delete() {
 }
 
 mod local;
+mod spawn;
 
 #[test]
 fn a_failed_work_deletion_waits_for_manual_reap() {

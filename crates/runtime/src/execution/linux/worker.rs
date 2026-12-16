@@ -1,4 +1,4 @@
-//! Wake the execution poller when a blocking file operation completes.
+//! Wake the execution poller when a blocking operation completes.
 
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
@@ -17,7 +17,7 @@ pub(super) struct Wake {
 impl Wake {
     pub(super) fn new(token: u64) -> Result<Self, String> {
         let file = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
-            .context("opening the record notification")?;
+            .context("opening the worker notification")?;
         Ok(Self {
             token,
             file: file.into(),
@@ -26,14 +26,14 @@ impl Wake {
 
     pub(super) fn watch(&self, poll: &mut Poll) -> Result<(), String> {
         poll.watch(self.token, &self.file)
-            .context("watching the record notification")
+            .context("watching the worker notification")
     }
 
     pub(super) fn clear(&mut self, events: &mut Vec<u64>) -> Result<(), String> {
         if events.extract_if(.., |id| *id == self.token).count() != 0 {
             match self.file.read_exact(&mut [0; 8]) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                result => result.context("reading the record notification")?,
+                result => result.context("reading the worker notification")?,
             }
         }
         Ok(())
@@ -63,7 +63,7 @@ impl<Q: Send, R: Send> Worker<Q, R> {
         let mut signal = wake
             .file
             .try_clone()
-            .context("sharing the record notification")?;
+            .context("sharing the worker notification")?;
         let (requests, operations) = mpsc::channel();
         let (completed, replies) = mpsc::channel();
         thread::Builder::new()
