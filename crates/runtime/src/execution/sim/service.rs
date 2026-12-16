@@ -15,9 +15,7 @@ use super::{
 };
 use crate::execution::cleanup::{Reply, Sweep, WaitFor};
 use crate::execution::ledger;
-use crate::execution::provision::{
-    Advance, Ended, Job, Live, Note, Parts, Provisioner, ResultOf, Wait,
-};
+use crate::execution::provision::{Ended, Job, Live, Note, Parts, Provisioner, ResultOf, Wait};
 use crate::record::claim::Ownership;
 use crate::record::replace::Publication;
 use crate::sandbox::Control;
@@ -478,37 +476,35 @@ impl<'p> World<'p> {
         Ok(true)
     }
 
-    fn step_socket(&mut self, id: u64, now: Duration) -> Result<Option<Ended<Check<'p>>>, String> {
-        let provision = &mut self.provision;
-        let job = provision
+    fn step_socket(&mut self, id: u64) -> Result<Option<Ended<Check<'p>>>, String> {
+        let job = self
+            .provision
+            .active
+            .get(&id)
+            .ok_or("missing provider operation")?;
+        if !matches!(job.wait, Wait::Queued(_))
+            && let Some(ended) = self.advance_local(id)?
+        {
+            return Ok(Some(ended));
+        }
+        let job = self
+            .provision
             .active
             .get_mut(&id)
             .ok_or("missing provider operation")?;
-        let mut step = None;
-        if !matches!(job.wait, Wait::Queued(_)) {
-            step = job.step(id, now, provision.placed, &mut provision.inventory);
-        }
-        if step.is_none()
-            && let Some(reply) = dispatch(
-                &mut self.provider_io,
-                id,
-                job,
-                self.storage,
-                &mut self.disk,
-                self.origin,
-            )?
-        {
-            job.completed(reply);
-            step = job.step(id, now, provision.placed, &mut provision.inventory);
-        }
-        match step {
-            None => Ok(None),
-            Some(Advance::Write(write)) => {
-                self.save(write)?;
-                Ok(None)
-            }
-            Some(Advance::Done(result)) => self.provision.end_local(id, result).map(Some),
-        }
+        let Some(reply) = dispatch(
+            &mut self.provider_io,
+            id,
+            job,
+            self.storage,
+            &mut self.disk,
+            self.origin,
+        )?
+        else {
+            return Ok(None);
+        };
+        job.completed(reply);
+        self.advance_local(id)
     }
 
     pub(super) fn providers(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
@@ -537,7 +533,7 @@ impl<'p> World<'p> {
                 continue;
             }
             let ended = match key {
-                Key::Socket(id) => self.step_socket(id, now)?,
+                Key::Socket(id) => self.step_socket(id)?,
                 Key::Command(handle) => self.step_command(handle)?,
             };
             if !recovering && self.disk.crashed {

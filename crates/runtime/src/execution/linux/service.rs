@@ -9,7 +9,7 @@ use tls::streams::Watch as _;
 
 use super::worker::{Wake, Worker};
 use super::{Batch, Host, Linux};
-use crate::execution::provision::{Advance, Provisioner, Wait};
+use crate::execution::provision::{Job, Provisioner, Wait};
 
 pub(super) type ProviderIo = Worker<(u64, Request), (u64, Completion)>;
 
@@ -113,17 +113,18 @@ impl<H: Host> Linux<'_, '_, H> {
             .checked_add(id)
             .filter(|id| TOKENS.contains(id))
             .ok_or("too many provider operations")?;
-        let provision = &mut self.provision;
-        let job = provision
+        let previous = self
+            .provision
             .active
-            .get_mut(&id)
-            .ok_or("missing provider operation")?;
-        let now = self.clock.now();
-        let previous = job.wait.interest();
-        let step = job.step(id, now, provision.placed, &mut provision.inventory);
-        let watch = match (previous, job.wait.interest()) {
+            .get(&id)
+            .ok_or("missing provider operation")?
+            .wait
+            .interest();
+        let ended = self.advance_local(id)?;
+        let job = self.provision.active.get(&id);
+        let watch = match (previous, job.and_then(|job| job.wait.interest())) {
             (None, Some(interest)) => {
-                let Some(Source::Socket(socket)) = job.source() else {
+                let Some(Source::Socket(socket)) = job.and_then(Job::source) else {
                     return Err("the live provider did not supply a socket".into());
                 };
                 self.poll.observe(token, socket.clone(), interest)
@@ -133,57 +134,13 @@ impl<H: Host> Linux<'_, '_, H> {
             _ => Ok(()),
         }
         .context("updating a provider watch");
-        match step {
-            None => {}
-            Some(Advance::Write(write)) => self.ledger.submit(write)?,
-            Some(Advance::Done(result)) => {
-                let ended = self.provision.end_local(id, result)?;
-                let done = self.finished(ended, batch.ready);
-                if !self.provision.draining {
-                    return crate::failed_also(done, watch);
-                }
-                batch.record(done);
+        if let Some(ended) = ended {
+            let done = self.finished(ended, batch.ready);
+            if !self.provision.draining {
+                return crate::failed_also(done, watch);
             }
+            batch.record(done);
         }
         watch
-    }
-
-    pub(super) fn cancel_starts(&mut self) -> Result<(), String> {
-        // Restore incomplete sends even if opening the cleanup poller fails.
-        let mut waiting = Vec::new();
-        let mut finished = Vec::new();
-        for (id, mut job) in self.provision.active.extract_if(.., |_, job| {
-            job.start().is_some() && job.wait.due().is_some()
-        }) {
-            loop {
-                match job.step(
-                    id,
-                    self.clock.now(),
-                    self.provision.placed,
-                    &mut self.provision.inventory,
-                ) {
-                    Some(Advance::Write(write)) => {
-                        self.ledger.submit(write)?;
-                        waiting.push((id, job));
-                        break;
-                    }
-                    Some(Advance::Done(result)) => {
-                        finished.push(job.end(id, result));
-                        break;
-                    }
-                    None if matches!(job.wait, Wait::Ready) => {}
-                    None => {
-                        waiting.push((id, job));
-                        break;
-                    }
-                }
-            }
-        }
-        self.provision.active.extend(waiting);
-        let mut settled = Ok(());
-        for ended in finished {
-            settled = crate::failed_also(settled, self.finished(ended, &mut Vec::new()));
-        }
-        settled
     }
 }

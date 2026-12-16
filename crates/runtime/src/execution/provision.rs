@@ -128,7 +128,7 @@ enum Work<'p, C> {
     Delete(Pending<'p, ()>, Live),
 }
 
-pub(super) enum Advance<C> {
+enum Advance<C> {
     Write(ledger::Request),
     Done(ResultOf<C>),
 }
@@ -297,14 +297,6 @@ impl<'p, C: 'p> Provision<'p, C> {
             id,
             Work::Create(pending, Start::new(which, began, by), Some(connection)),
         )
-    }
-
-    pub(super) fn end_local(&mut self, id: u64, result: ResultOf<C>) -> Result<Ended<C>, String> {
-        let job = self
-            .active
-            .remove(&id)
-            .ok_or("missing provider operation")?;
-        Ok(job.end(id, result))
     }
 
     fn socket_saved(&mut self, id: u64, saved: Saved) -> Result<(), String> {
@@ -696,6 +688,32 @@ pub(super) trait Provisioner<'p>: super::Io {
         })
     }
 
+    /// Advances a local operation. Returns its result once it ends, for the
+    /// host to pass to [`Self::finished`].
+    fn advance_local(&mut self, id: u64) -> Result<Option<Ended<Self::Connection>>, String> {
+        let now = self.now();
+        let provision = self.provision();
+        let job = provision
+            .active
+            .get_mut(&id)
+            .ok_or("missing provider operation")?;
+        match job.step(id, now, provision.placed, &mut provision.inventory) {
+            None => Ok(None),
+            Some(Advance::Write(write)) => {
+                self.save(write)?;
+                Ok(None)
+            }
+            Some(Advance::Done(result)) => {
+                let job = self
+                    .provision()
+                    .active
+                    .remove(&id)
+                    .ok_or("missing provider operation")?;
+                Ok(Some(job.end(id, result)))
+            }
+        }
+    }
+
     /// Delivers a saved record once the host has applied it to the inventory.
     fn received(&mut self, reply: ledger::Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
         let provision = self.provision();
@@ -765,7 +783,7 @@ pub(super) trait Provisioner<'p>: super::Io {
 }
 
 impl<'p, C> Job<'p, C> {
-    pub(super) fn end(self, slot: u64, result: ResultOf<C>) -> Ended<C> {
+    fn end(self, slot: u64, result: ResultOf<C>) -> Ended<C> {
         let start = match self.work {
             Work::Create(_, start, _) => Some(start),
             _ => None,
@@ -872,7 +890,7 @@ impl<'p, C> Job<'p, C> {
         })
     }
 
-    pub(super) fn step(
+    fn step(
         &mut self,
         slot: u64,
         now: Duration,

@@ -196,13 +196,11 @@ impl<H: Host> Linux<'_, '_, H> {
     }
 
     pub(super) fn wait_for_providers(&mut self, wait: WaitFor) -> Result<(), String> {
-        let mut result = self.cancel_starts();
         if self.drained(wait) {
-            return result;
+            return Ok(());
         }
-        if let Err(why) = self.rearm() {
-            return crate::failed_also(result, Err(why));
-        }
+        self.rearm()?;
+        let mut result = Ok(());
         while !self.drained(wait) {
             let mut ready = Vec::new();
             let mut batch = Batch {
