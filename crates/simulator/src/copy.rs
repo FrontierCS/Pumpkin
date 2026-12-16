@@ -150,12 +150,15 @@ impl Record<'_> {
                 assert!(client.0.iter().all(|(name, data)| {
                     self.files.get(name) == Some(data) || old(name) == Some(data)
                 }));
-                let outcome = Path::new("outcome.json");
-                if visible && client.0.get(outcome) != old(outcome) {
-                    assert!(
-                        client.0 == *self.files,
-                        "published a refresh before its receipts"
-                    );
+                if visible {
+                    for name in record::MUTABLE.map(Path::new) {
+                        assert_eq!(
+                            client.0.get(name),
+                            old(name),
+                            "partial refresh of {}",
+                            name.display()
+                        );
+                    }
                 }
                 Attempt::Cut { reason, at: () }
             }

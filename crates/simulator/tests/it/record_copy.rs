@@ -146,6 +146,37 @@ fn refresh_resends_cleanup_before_the_outcome() {
 }
 
 #[test]
+fn every_cut_of_a_refresh_keeps_the_previous_cleanup_records() {
+    let mut wire = Vec::new();
+    for name in [
+        "reaps.jsonl",
+        ownership::FILE,
+        ownership::REDO,
+        "outcome.json",
+    ] {
+        file(&mut wire, name, b"new");
+    }
+    finish(&mut wire);
+    let mut copy = Memory::default();
+    copy.0.insert("record.json".into(), b"{}".to_vec());
+    for name in controller_link::record::MUTABLE {
+        copy.0.insert(name.into(), b"old".to_vec());
+    }
+    let before = copy.0.clone();
+    for cut in 0..wire.len() {
+        let result = transfer(&mut copy, &mut || {}, |_| Ok(&wire[..cut]));
+        assert!(matches!(result, Err(Unanswered::Unreached(_))));
+        assert_eq!(copy.0, before, "cut after {cut} bytes");
+    }
+    transfer(&mut copy, &mut || {}, |_| Ok(wire.as_slice()))
+        .unwrap()
+        .unwrap();
+    for name in controller_link::record::MUTABLE {
+        assert_eq!(copy.0[Path::new(name)], b"new");
+    }
+}
+
+#[test]
 fn partial_and_repeated_files_do_not_reset_the_retry_delay() {
     let mut copy = Memory::default();
     let mut delays = Vec::new();

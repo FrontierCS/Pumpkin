@@ -1,5 +1,5 @@
-//! An ended run's files travel whole, one at a time. Each complete file moves into the copy by
-//! rename. A cut loses only the file in progress, and the next request names what is now held.
+//! A cut leaves completed files for the next attempt. On a refresh, keep
+//! the old cleanup records until the controller finishes sending the new ones.
 
 use std::fs::{self, File, TryLockError};
 use std::io;

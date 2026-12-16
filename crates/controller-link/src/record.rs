@@ -232,6 +232,21 @@ pub trait Destination {
     fn has_record(&self) -> bool;
 }
 
+struct Complete<F> {
+    file: F,
+    stamp: Stamp,
+    mode: Mode,
+}
+
+impl<F: Write> Complete<F> {
+    fn place(self, dest: &mut impl Destination<File = F>, path: &Path) -> Result<bool, Unanswered> {
+        let previous = dest
+            .place(path, self.file, self.stamp, self.mode)
+            .map_err(Unanswered::Failed)?;
+        Ok(previous != Some(self.stamp))
+    }
+}
+
 pub fn transfer<R: Read>(
     dest: &mut impl Destination,
     progress: &mut dyn FnMut(),
@@ -240,6 +255,8 @@ pub fn transfer<R: Read>(
     use Unanswered::Failed;
     // Even a cut can leave complete files behind. Recompute the list on every attempt.
     let mut input = request(&dest.held())?;
+    let refresh = dest.has_record();
+    let mut updates = [const { None }; MUTABLE.len()];
     let mut marker = None;
     let mut revision = Revision::default();
     loop {
@@ -266,9 +283,12 @@ pub fn transfer<R: Read>(
                 {
                     return Ok(Err(message));
                 }
+                let complete = Complete { file, stamp, mode };
                 if path == Path::new("record.json") {
-                    marker = Some((file, stamp, mode));
-                } else if dest.place(path, file, stamp, mode).map_err(Failed)? != Some(stamp) {
+                    marker = Some(complete);
+                } else if refresh && let Some(index) = mutable_index(path) {
+                    updates[index] = Some(complete);
+                } else if complete.place(dest, path)? {
                     progress();
                 }
             }
@@ -289,16 +309,26 @@ pub fn transfer<R: Read>(
                 unread: None,
                 writer,
             } => {
-                if let Some((file, stamp, mode)) = marker {
-                    dest.place(Path::new("record.json"), file, stamp, mode)
-                        .map_err(Failed)?;
-                } else if !dest.has_record() {
+                // New deletion receipts can settle the previous journal even
+                // though the new journal contains another outstanding ID.
+                for (name, update) in MUTABLE.into_iter().zip(updates) {
+                    if let Some(complete) = update {
+                        complete.place(dest, Path::new(name))?;
+                    }
+                }
+                if let Some(complete) = marker {
+                    complete.place(dest, Path::new("record.json"))?;
+                } else if !refresh {
                     return Err(Failed("the copy ended without its record.json".to_owned()));
                 }
                 return Ok(Ok(Received { writer, revision }));
             }
         }
     }
+}
+
+fn mutable_index(path: &Path) -> Option<usize> {
+    MUTABLE.iter().position(|name| path == Path::new(name))
 }
 
 fn contents(
@@ -308,10 +338,7 @@ fn contents(
     mut left: u64,
     revision: &mut Revision,
 ) -> Result<Result<(), String>, Unanswered> {
-    let mut digest = MUTABLE
-        .iter()
-        .position(|name| path == Path::new(name))
-        .map(|index| (index, Sha256::new()));
+    let mut digest = mutable_index(path).map(|index| (index, Sha256::new()));
     while left > 0 {
         match stream::item::<Item>(input)? {
             Ok((Item::Data, body)) if !body.is_empty() && body.len() as u64 <= left => {

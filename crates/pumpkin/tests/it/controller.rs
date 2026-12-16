@@ -2501,6 +2501,49 @@ fn wait_refreshes_lost_and_unreaped_copies_then_reads_them_offline() {
 }
 
 #[test]
+fn an_unreadable_journal_cannot_publish_a_new_deletion_receipt() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0e000007");
+    ended_job(&scratch, &id, "");
+    let remote = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    let copy = scratch.0.join(format!("repo/.pumpkin/runs/alice/{id}"));
+    let wait = || {
+        let output = on_client(&scratch, &client, &["wait", "--outcome", &id])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let failed = json!({"state":"failed","reason":"interrupted cleanup"});
+    fs::write(remote.join("outcome.json"), failed.to_string()).unwrap();
+    let first = || ("jobs/0".into(), super::created("first", None));
+    super::write_journal(&remote, [first()]);
+    wait();
+    let cached = runtime::Record::open(&copy).unwrap();
+    assert!(!cached.settled_copy().unwrap());
+
+    // The controller released the known sandbox but discovered another.
+    reap(&remote);
+    let listed = ("listed/4096".into(), super::created("second", None));
+    super::write_journal(&remote, [first(), listed]);
+    let journal = remote.join(ownership::FILE);
+    fs::set_permissions(&journal, Permissions::from_mode(0o000)).unwrap();
+    assert!(wait().contains("Permission denied"));
+    assert!(!cached.settled_copy().unwrap());
+    assert!(!copy.join("reaps.jsonl").exists());
+    fs::set_permissions(&journal, Permissions::from_mode(0o600)).unwrap();
+    wait();
+    for name in [ownership::FILE, "reaps.jsonl"] {
+        assert_eq!(
+            fs::read(copy.join(name)).unwrap(),
+            fs::read(remote.join(name)).unwrap()
+        );
+    }
+    assert!(!cached.settled_copy().unwrap());
+}
+
+#[test]
 fn wait_verifies_cleanup_and_repairs_a_stale_copy_with_matching_stamps() {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);
