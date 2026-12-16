@@ -17,7 +17,7 @@ pub(super) fn single(provider: &dyn provider::Simulated) -> provider::simulation
     BTreeMap::from([(Name::from_static("sim"), provider)])
 }
 
-struct Files(Workload);
+pub(super) struct Files(Workload);
 
 impl Loader for Files {
     fn load(&mut self, file: &Label) -> Result<String, String> {
@@ -185,15 +185,13 @@ TIMEOUT = {timeout}
         )
     }
 
-    pub(super) fn prepare(
+    pub(super) fn place(
         self,
-        competition: builder::Competition,
+        entry: &Label,
         args: &Args,
         offers: BTreeMap<Name, Offer>,
-        overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
-    ) -> Task {
-        let entry = Label::parse("//task.star").unwrap();
-        let task = bodies::load(Files(self), &entry, args, |_, recipe, contexts| {
+    ) -> bodies::Task<Files, Placed> {
+        let task = bodies::load(Files(self), entry, args, |_, recipe, contexts| {
             builder::recipe(recipe, contexts)
         })
         .unwrap()
@@ -208,6 +206,18 @@ TIMEOUT = {timeout}
             o.capacity.map_or(Ok(()), |fits| fits(phases))
         })
         .unwrap();
+        task
+    }
+
+    pub(super) fn prepare(
+        self,
+        competition: builder::Competition,
+        args: &Args,
+        offers: BTreeMap<Name, Offer>,
+        overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
+    ) -> Task {
+        let entry = Label::parse("//task.star").unwrap();
+        let task = self.place(&entry, args, offers);
         let options: Vec<_> = args
             .iter()
             .map(|(name, value)| format!("{name}={value}"))

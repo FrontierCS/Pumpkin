@@ -22,6 +22,7 @@ use stdx::reactor::Interest;
 #[path = "../../src/builder.rs"]
 mod builder;
 mod failures;
+mod installation;
 mod model;
 #[path = "../../src/registry.rs"]
 mod registry;
@@ -909,7 +910,11 @@ fn failed_setup_tears_down_the_agent_once_before_judging() {
 }
 
 fn replay(seed: &str) -> serde_json::Value {
-    simulator(&["--seed", seed, "--count", "1"]).unwrap()
+    focused("driver", seed)
+}
+
+fn focused(suite: &str, seed: &str) -> serde_json::Value {
+    simulator(&["--only", suite, "--seed", seed, "--count", "1"]).unwrap()
 }
 
 fn simulator(args: &[&str]) -> Result<serde_json::Value, process::Failure> {
@@ -974,7 +979,11 @@ fn replay_requires_one_generated_case_and_whole_bytes() {
 }
 
 fn replay_mixed(seed: &str, case: &str) {
-    assert_eq!(replay(seed)["mixed_providers"], json!({case: 1}));
+    assert_eq!(focused("mixed", seed)["mixed_providers"], json!({case: 1}));
+}
+
+fn replay_hosted(seed: &str, case: &str) {
+    assert_eq!(focused("hosted", seed)["mixed_providers"], json!({case: 1}));
 }
 
 #[test]
@@ -1065,7 +1074,7 @@ fn a_service_outlives_the_driver_but_cannot_extend_the_observation_window() {
 
 #[test]
 fn five_callers_can_share_a_work_target_and_revisit_its_files() {
-    let graph = &replay("171")["topology"];
+    let graph = &focused("topology", "171")["topology"];
     assert_eq!(graph["platforms"], json!({"containerd":1}));
     assert_eq!(graph["callers"], json!({"1":1,"5":1}));
     assert_eq!(graph["shared"], 8);
@@ -1084,7 +1093,7 @@ fn five_callers_can_share_a_work_target_and_revisit_its_files() {
 
 #[test]
 fn agents_and_targets_select_runner_members_on_two_providers() {
-    let graph = &replay("315")["topology"];
+    let graph = &focused("topology", "315")["topology"];
     assert_eq!(graph["platforms"], json!({"mixed":1}));
     assert_eq!(graph["agents"], json!({"5":1}));
     assert_eq!(graph["companions"], 11);
@@ -1100,7 +1109,7 @@ fn agents_and_targets_select_runner_members_on_two_providers() {
 
 #[test]
 fn a_single_agent_can_use_a_runner_without_a_job_target() {
-    let graph = &replay("43")["topology"];
+    let graph = &focused("topology", "43")["topology"];
     assert_eq!(graph["platforms"], json!({"modal":1}));
     assert_eq!(graph["targets"], json!({"0":1}));
     assert_eq!(graph["agent_leases"], 1);
@@ -1112,8 +1121,8 @@ fn judging_waits_for_both_providers_in_either_release_order() {
     replay_mixed("0", "ModalFirst");
     replay_mixed("16", "Ec2First");
     replay_mixed("128", "SlowConfirmation");
-    replay_mixed("8", "RunpodFirst");
-    replay_mixed("24", "DaytonaFirst");
+    replay_hosted("8", "RunpodFirst");
+    replay_hosted("24", "DaytonaFirst");
 }
 
 #[test]
@@ -1149,25 +1158,25 @@ fn unclaimed_launches_can_outlive_their_driver_and_expire_before_reap() {
 
 #[test]
 fn a_missing_preview_or_changed_port_fails_only_its_agent() {
-    replay_mixed("104", "RemappedPort");
-    replay_mixed("120", "RejectedPreview");
+    replay_hosted("104", "RemappedPort");
+    replay_hosted("120", "RejectedPreview");
 }
 
 #[test]
 fn unconfirmed_deletion_blocks_judging_and_keeps_the_claim() {
-    replay_mixed("56", "PendingDaytona");
-    replay_mixed("72", "LostTermination");
+    replay_hosted("56", "PendingDaytona");
+    replay_hosted("72", "LostTermination");
 }
 
 #[test]
 fn a_missing_sandbox_after_a_lost_reply_leaves_an_outstanding_claim() {
-    replay_mixed("200", "LostTerminationReply");
+    replay_hosted("200", "LostTerminationReply");
 }
 
 #[test]
 fn recovery_matches_both_runs_and_launch_names_after_stale_listings() {
-    replay_mixed("40", "LostLaunches");
-    replay_mixed("88", "HostedDriverLoss");
+    replay_hosted("40", "LostLaunches");
+    replay_hosted("88", "HostedDriverLoss");
     replay_mixed("336", "ConcurrentReap");
 }
 
@@ -1358,6 +1367,15 @@ fn an_unwritten_id_blocks_deletion_until_reap_recovers_it_by_launch_name() {
         );
         assert_eq!(batch["judged"], 0);
         assert_eq!(batch["restarts"], 2);
+    }
+}
+
+#[test]
+fn every_order_of_two_copy_acknowledgments_around_a_reap() {
+    for (seed, fault) in [("197", "CrashAfterVerdict"), ("2336", "LoseLinkedVerdict")] {
+        let batch = replay(seed);
+        assert_eq!(batch["injected"], json!({fault: 1}));
+        assert_eq!(batch["copies"]["stale_by_order"], json!([14, 12, 4]));
     }
 }
 

@@ -29,8 +29,10 @@ mod check;
 mod cloud;
 mod copy;
 mod daemon;
+mod enumerate;
 mod faults;
 mod incident;
+mod installation;
 mod language;
 mod model;
 mod offers;
@@ -70,6 +72,7 @@ enum Suite {
     Topology,
     Mixed,
     Hosted,
+    Installation,
 }
 
 impl Suite {
@@ -92,6 +95,7 @@ impl Suite {
             Self::Topology => topology::run(seed, batch, choices),
             Self::Mixed => cloud::mixed::run(seed, batch),
             Self::Hosted => cloud::hosted::run(seed, batch),
+            Self::Installation => installation::run(seed, batch, choices),
         });
     }
 }
@@ -116,6 +120,10 @@ fn workloads(seed: u64, options: &Options, batch: &mut Batch) {
         8 => Suite::Hosted.run(seed, batch, None),
         3 | 11 => Suite::Topology.run(seed, batch, None),
         _ => {}
+    }
+    // An installation runs several full workflows per seed.
+    if seed % 64 == 5 {
+        Suite::Installation.run(seed, batch, None);
     }
 }
 
@@ -159,7 +167,9 @@ struct Batch {
     language: language::Stats,
     offers: offers::Stats,
     topology: topology::Stats,
+    installation: installation::Stats,
     copies: copy::Stats,
+    clients: copy::ClientStats,
     outputs: output::Stats,
     asset_runs: u64,
     ec2_asset_retries: u64,

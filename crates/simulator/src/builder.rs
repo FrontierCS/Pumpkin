@@ -31,16 +31,36 @@ pub(super) enum Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct Observation {
     pub(super) at: Duration,
-    driver: usize,
-    digest: Sha256Digest,
+    pub(super) driver: usize,
+    pub(super) digest: Sha256Digest,
     pub(super) event: Event,
 }
 
 // Drivers retain their services across turns. Dropping a ticket can release
 // a lock from inside a driver step or when an entire driver disappears.
-struct Builder(RefCell<State>);
+pub(super) struct Builder(RefCell<State>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) enum Failure {
+    Prepare,
+    Probe,
+    Start,
+    Cancel,
+}
+
+impl Failure {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Prepare => "failed to read the image context",
+            Self::Probe => "failed to query the build cache",
+            Self::Start => "failed to start the builder",
+            Self::Cancel => "the build was cancelled",
+        }
+    }
+}
 
 struct State {
+    failures: BTreeMap<usize, Failure>,
     now: Duration,
     width: NonZeroUsize,
     duration: Duration,
@@ -110,8 +130,13 @@ impl State {
 }
 
 impl Builder {
-    fn new(width: NonZeroUsize, duration: Duration) -> Self {
+    pub(super) fn new(
+        width: NonZeroUsize,
+        duration: Duration,
+        failures: BTreeMap<usize, Failure>,
+    ) -> Self {
         Self(RefCell::new(State {
+            failures,
             now: Duration::ZERO,
             width,
             duration,
@@ -124,7 +149,7 @@ impl Builder {
         }))
     }
 
-    fn submit(
+    pub(super) fn submit(
         &self,
         index: usize,
         placed: Placed,
@@ -140,7 +165,7 @@ impl Builder {
         Driver::schedule(placed, plan.local()?, jobs, service)
     }
 
-    fn due(&self) -> Option<Duration> {
+    pub(super) fn due(&self) -> Option<Duration> {
         let state = self.0.borrow();
         if !state.queue.is_empty() && state.running.len() < state.width.get() {
             return Some(state.now);
@@ -148,17 +173,38 @@ impl Builder {
         state.running.values().copied().min()
     }
 
-    fn advance(&self, now: Duration) {
+    pub(super) fn advance(&self, now: Duration) {
         self.0.borrow_mut().advance(now);
+    }
+
+    pub(super) fn observations(&self) -> Vec<Observation> {
+        std::mem::take(&mut self.0.borrow_mut().trace)
+    }
+
+    pub(super) fn verify(&self, placed: &Placed) {
+        let state = self.0.borrow();
+        for role in &placed.workflow().ir().roles {
+            state.store.verify(&role.image, None).unwrap();
+        }
+    }
+
+    pub(super) fn finish(self) -> super::registry::Store {
+        let state = self.0.into_inner();
+        assert!(state.holders.is_empty() && state.running.is_empty() && state.queue.is_empty());
+        assert!(state.failures.is_empty());
+        for image in state.cache.values() {
+            state.store.verify(image, None).unwrap();
+        }
+        state.store
     }
 }
 
-struct Prepared {
+pub(super) struct Prepared {
     digest: Sha256Digest,
     parents: BTreeMap<String, Sha256Digest>,
 }
 
-struct Built(Image);
+pub(super) struct Built(Image);
 
 impl AsRef<Image> for Built {
     fn as_ref(&self) -> &Image {
@@ -166,7 +212,7 @@ impl AsRef<Image> for Built {
     }
 }
 
-struct Ticket<'w> {
+pub(super) struct Ticket<'w> {
     owner: Owner,
     digest: Sha256Digest,
     world: &'w RefCell<State>,
@@ -209,11 +255,22 @@ impl Drop for Ticket<'_> {
     }
 }
 
-struct Client<'w> {
+pub(super) struct Client<'w> {
     index: usize,
     world: &'w RefCell<State>,
     live: Vec<Ticket<'w>>,
     cancelled: bool,
+}
+
+impl Client<'_> {
+    fn inject(&self, fault: Failure) -> bool {
+        let mut state = self.world.borrow_mut();
+        if state.failures.get(&self.index) != Some(&fault) {
+            return false;
+        }
+        state.failures.remove(&self.index);
+        true
+    }
 }
 
 impl<'w> Service for Client<'w> {
@@ -223,6 +280,9 @@ impl<'w> Service for Client<'w> {
     type Waiting = Ticket<'w>;
 
     fn prepare(&mut self, declared: Declared<'_, Prepared>) -> Result<Prepared, String> {
+        if self.inject(Failure::Prepare) {
+            return Err(Failure::Prepare.reason().to_owned());
+        }
         let recipe = declared.recipe;
         let parents = declared
             .contexts
@@ -248,10 +308,19 @@ impl<'w> Service for Client<'w> {
     }
 
     fn probe(&mut self, prepared: &Prepared, (): &()) -> Result<Option<Built>, String> {
+        if self.inject(Failure::Probe) {
+            return Err(Failure::Probe.reason().to_owned());
+        }
         Ok(self.world.borrow_mut().lookup(self.index, &prepared.digest))
     }
 
     fn start(&mut self, request: Request<'_, Self>) -> Result<Start<Self>, WaitError> {
+        if self.inject(Failure::Start) {
+            return Err(WaitError::Failed(Failure::Start.reason().to_owned()));
+        }
+        if self.inject(Failure::Cancel) {
+            self.cancelled = true;
+        }
         if self.cancelled {
             return Err(WaitError::Interrupted);
         }
@@ -309,7 +378,7 @@ impl<'w> Service for Client<'w> {
     }
 
     fn interrupted(&mut self) -> Option<String> {
-        self.cancelled.then(|| "the build was cancelled".to_owned())
+        self.cancelled.then(|| Failure::Cancel.reason().to_owned())
     }
 
     fn cancel(&mut self) -> Vec<usize> {
@@ -368,7 +437,7 @@ pub(super) fn graph(
     width: NonZeroUsize,
     nodes: usize,
 ) -> BuiltTask {
-    let builder = Builder::new(width, Duration::from_millis(3));
+    let builder = Builder::new(width, Duration::from_millis(3), BTreeMap::new());
     let mut driver = builder.submit(0, placed, plan, width).unwrap();
     let mut turns = 0;
     let placed = loop {
@@ -381,18 +450,14 @@ pub(super) fn graph(
     };
     drop(driver);
     assert!(builder.due().is_none());
-    let trace = std::mem::take(&mut builder.0.borrow_mut().trace);
+    let trace = builder.observations();
     assert_eq!(
         trace.iter().filter(|e| e.event == Event::Published).count(),
         nodes
     );
     warm(&builder, repeat, width, &placed);
-    let state = builder.0.into_inner();
-    for image in state.cache.values() {
-        state.store.verify(image, None).unwrap();
-    }
     BuiltTask {
-        store: state.store,
+        store: builder.finish(),
         placed,
         trace,
     }
@@ -454,7 +519,7 @@ pub(super) fn check(
         same,
     } = competition;
     let delay = Duration::from_millis(7);
-    let builder = Builder::new(width, delay);
+    let builder = Builder::new(width, delay, BTreeMap::new());
     // The plan whose sources and placement the run holds must survive either failure.
     let survivor = usize::from(scenario != Scenario::CancelWaiter);
     let peer = replay(same);
@@ -487,7 +552,7 @@ pub(super) fn check(
     assert!(builder.due().is_none());
     assert!(builds.retry.is_none());
     drop(builds);
-    let trace = std::mem::take(&mut builder.0.borrow_mut().trace);
+    let trace = builder.observations();
     verify(
         &trace,
         scenario,
@@ -499,7 +564,7 @@ pub(super) fn check(
     );
     let placed = results[survivor].take().unwrap();
     assert_eq!(warm(&builder, replay(true), jobs, &placed), 2);
-    let store = builder.0.into_inner().store;
+    let store = builder.finish();
     BuiltTask {
         store,
         placed,
@@ -623,14 +688,7 @@ impl<'w> Builds<'w> {
             };
             let index = driver.service.index;
             let placed = self.slots[index].take().unwrap().insert(workflow.unwrap());
-            for role in &placed.workflow().ir().roles {
-                self.builder
-                    .0
-                    .borrow()
-                    .store
-                    .verify(&role.image, None)
-                    .unwrap();
-            }
+            self.builder.verify(placed);
             ready(index, placed, self.builder.due().is_some());
             false
         });

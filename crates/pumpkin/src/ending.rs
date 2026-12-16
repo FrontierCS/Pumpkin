@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fmt, fs};
 
+use controller_link::follow::{LAST_FOLLOW_POLL, Polls};
 use runtime::{BUILD, Ending, Record};
 use schema::ir::Name;
 use serde_json::Value;
@@ -51,39 +52,6 @@ pub(crate) fn follow(
     end(record, &ending, printed, at, record.args())
 }
 
-// The first pause is short, to see soon what has just happened, the run's end most of all, and it
-// bounds how often a run whose log keeps growing is polled. Each after is twice the last, up to a
-// second, which bounds what a long quiet run's follow costs. Go's `http.Server.Shutdown` doubles
-// its pauses so while it polls for idle connections, from 1 ms up to 500 ms:
-// https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/net/http/server.go#L3388-L3395
-// https://github.com/golang/go/blob/46b62495e1bf4d56e0313320772ae588d9119aed/src/net/http/server.go#L3431-L3454
-const FIRST_FOLLOW_POLL: Duration = Duration::from_millis(10);
-const LAST_FOLLOW_POLL: Duration = Duration::from_secs(1);
-
-/// The pauses between a follower's polls.
-pub(crate) struct Polls(Duration);
-
-impl Polls {
-    pub(crate) const fn new() -> Self {
-        Self(FIRST_FOLLOW_POLL)
-    }
-
-    /// The pause before the next poll: `FIRST_FOLLOW_POLL` at first and after a restart, then
-    /// twice the last, up to `LAST_FOLLOW_POLL`.
-    pub(crate) fn pause(&mut self) -> Duration {
-        let pause = self.0;
-        self.0 = (pause * 2).min(LAST_FOLLOW_POLL);
-        pause
-    }
-
-    /// Makes the next pause the first again, as more is likely soon after something new.
-    // As gRPC resets its connection backoff once a connection has worked:
-    // https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/connection-backoff.md#L49-L55
-    pub(crate) const fn restart(&mut self) {
-        self.0 = FIRST_FOLLOW_POLL;
-    }
-}
-
 /// Waits until the run of `record`, which was live, has ended, or been lost, and returns how;
 /// says each of its milestones meanwhile, once, and the parts of its log that can't be read, if
 /// any, to the operator.
@@ -109,7 +77,7 @@ pub(crate) fn milestones(
     let mut said = std::collections::BTreeSet::new();
     let mut said_unread = false;
     let mut log = record.fold();
-    let mut polls = Polls::new();
+    let mut polls = Polls::default();
     let mut read_out: Option<Instant> = None;
     loop {
         // How it ended first, so that the log read after holds every milestone before the end.

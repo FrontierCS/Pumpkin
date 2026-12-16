@@ -5,7 +5,7 @@ use std::io::{self, BufRead as _, BufReader, Seek as _, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use controller_link::follow::{self, Message};
+use controller_link::follow::{self, Message, Polls};
 use provider::RunTag;
 use runtime::{Record, Writer};
 use rustix::event::PollFlags;
@@ -13,7 +13,7 @@ use schema::frame;
 use stdx::Context as _;
 
 use super::exists;
-use crate::ending::{Polls, milestones};
+use crate::ending::milestones;
 use crate::job::{self, JOBS};
 use crate::link;
 
@@ -46,7 +46,7 @@ fn follow(
     let active = job::jobs()?.join(id);
     let log = dir.join("log");
     let out = dir.join("out");
-    let mut polls = Polls::new();
+    let mut polls = Polls::default();
     loop {
         // Check first, so the last read includes what the job wrote just before it ended.
         let ended = !exists(&active)?;
@@ -98,7 +98,7 @@ fn ran(
             milestones(&record, |message| say(output, &message.to_string()), wait)?;
         }
     } else {
-        let mut polls = Polls::new();
+        let mut polls = Polls::default();
         while exists(active)? {
             wait(polls.pause())?;
         }
@@ -107,7 +107,7 @@ fn ran(
     // Wait for that lock before telling the client to copy, even for a record we can't read.
     let path = dir.join("driver.pid");
     if let Some(driver) = open(&path)? {
-        let mut polls = Polls::new();
+        let mut polls = Polls::default();
         loop {
             match driver.try_lock_shared() {
                 Ok(()) => break,

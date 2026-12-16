@@ -4,11 +4,36 @@
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 use schema::frame;
 use serde::{Deserialize, Serialize};
 
 use super::stream::{self, Unanswered};
+
+const FIRST_FOLLOW_POLL: Duration = Duration::from_millis(10);
+pub const LAST_FOLLOW_POLL: Duration = Duration::from_secs(1);
+
+/// Poll soon after activity and back off when the log stays quiet.
+pub struct Polls(Duration);
+
+impl Default for Polls {
+    fn default() -> Self {
+        Self(FIRST_FOLLOW_POLL)
+    }
+}
+
+impl Polls {
+    pub fn pause(&mut self) -> Duration {
+        let pause = self.0;
+        self.0 = (pause * 2).min(LAST_FOLLOW_POLL);
+        pause
+    }
+
+    pub const fn restart(&mut self) {
+        self.0 = FIRST_FOLLOW_POLL;
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
