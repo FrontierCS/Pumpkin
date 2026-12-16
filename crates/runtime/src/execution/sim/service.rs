@@ -212,7 +212,7 @@ impl Shutdown for World<'_> {
                             ))
                             && remaining.iter().any(|item| {
                                 matches!(item, Ownership::Launch(launch)
-                                if Some(launch.slot.as_str()) == claim.pending_slot())
+                                if launch.slot == claim.slot)
                             })
                     }),
                 "the unwritten sandbox must remain live with a durable launch intent"
@@ -757,7 +757,7 @@ impl<'p> World<'p> {
                 }
             }
         }
-        let mut reply = match disk.write(request, self.placed, &mut self.logged, &self.storage) {
+        let mut reply = match disk.write(request, &mut self.logged, &self.storage) {
             ControlFlow::Continue(next) => return Ok(Some(next)),
             ControlFlow::Break(reply) => reply,
         };

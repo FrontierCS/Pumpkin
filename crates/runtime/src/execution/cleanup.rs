@@ -8,7 +8,7 @@ use schema::ir::Name;
 use schema::workflow::RoleId;
 
 use crate::record::claim::{Claim, Ownership};
-use crate::sandbox::sweep::{Action, Release};
+use crate::sandbox::sweep::{Action, Deletions, Release};
 
 #[derive(Clone, Copy)]
 pub(super) enum Request<'a> {
@@ -27,12 +27,7 @@ pub(super) enum Reply {
 
 pub(crate) trait Receipts {
     fn persist(&mut self, claim: &Claim) -> Result<(), String>;
-    fn record(
-        &mut self,
-        on: &Name,
-        ids: &[SandboxId],
-        result: &Result<(), Undeleted>,
-    ) -> Result<(), String>;
+    fn record(&mut self, on: &Name, batch: &Deletions) -> Result<(), String>;
 }
 
 pub(crate) struct Cleanup {
@@ -98,7 +93,7 @@ impl Cleanup {
         };
         let result = match step.action {
             Action::Persist(claim) => receipts.persist(claim),
-            Action::Record { ids, deleted } => receipts.record(step.name, ids, deleted),
+            Action::Record(batch) => receipts.record(step.name, batch),
             _ => unreachable!("only a persist or deletion requires a receipt"),
         };
         self.release.checked(result);
@@ -120,7 +115,7 @@ impl Cleanup {
                 }
                 Action::Delete(ids) => issue(role, Request::Delete(&ids[self.removed]))
                     .map_err(|e| Reply::Deleted(Err(e))),
-                Action::Persist(_) | Action::Record { .. } => return Progress::Record,
+                Action::Persist(_) | Action::Record(_) => return Progress::Record,
             };
             match result {
                 Ok(()) => return Progress::Waiting,

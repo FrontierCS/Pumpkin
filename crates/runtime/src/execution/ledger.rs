@@ -5,7 +5,6 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Duration;
 
-use placement::Placed;
 use provider::Created;
 
 use super::cleanup::Cleanup;
@@ -39,7 +38,6 @@ impl Request {
     pub(super) fn write(
         self,
         journal: &mut Journal<impl Storage>,
-        placed: &Placed,
         logged: &mut Vec<Entry>,
         dir: &Path,
         apply: impl FnMut(Step<'_>) -> Result<(), String>,
@@ -63,7 +61,6 @@ impl Request {
                 cleanup.record(&mut LiveReceipts {
                     inventory: &mut inventory,
                     journal,
-                    placed,
                     logged,
                 });
                 Reply::Sweep(cleanup, inventory)

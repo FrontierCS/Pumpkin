@@ -6,6 +6,7 @@ use provider::{Checkpoint, Created, SandboxId, Undeleted};
 use schema::ir::Name;
 use stdx::Context as _;
 
+use super::sweep::Deletions;
 use super::{Deleted, Which};
 use crate::execution::cleanup::Receipts;
 use crate::log;
@@ -198,7 +199,6 @@ pub(crate) struct Saved {
 pub(crate) struct LiveReceipts<'a, S> {
     pub inventory: &'a mut Inventory,
     pub journal: &'a mut Journal<S>,
-    pub placed: &'a Placed,
     pub logged: &'a mut Vec<log::Entry>,
 }
 
@@ -315,8 +315,8 @@ impl Inventory {
             on,
             std::slice::from_ref(id),
             &deleted,
-            |entry, _, _| {
-                slots.push(entry.record_dir(placed.workflow()));
+            |slot, _, _| {
+                slots.push(slot.to_owned());
                 Ok(())
             },
         );
@@ -357,7 +357,7 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
         let located = inventory
             .issued
             .values()
-            .find(|issued| Some(issued.launch.slot.as_str()) == claim.pending_slot());
+            .find(|issued| issued.launch.slot == claim.slot);
         if let Some(issued) = located {
             let mut known = claim.clone();
             known.mark_known();
@@ -368,28 +368,21 @@ impl<S: Storage> Receipts for LiveReceipts<'_, S> {
             let pending = inventory
                 .assignments(&claim.provider, &claim.id)
                 .iter_mut()
-                .find(|entry| entry.claim.pending_slot() == claim.pending_slot())
+                .find(|entry| entry.claim.slot == claim.slot)
                 .ok_or("missing claim for a persisted sandbox")?;
             pending.claim.mark_known();
         }
         Ok(())
     }
 
-    fn record(
-        &mut self,
-        name: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
-    ) -> Result<(), String> {
-        self.inventory
-            .record(self.logged, name, ids, deleted, |which, id, removed| {
-                self.journal.known(
-                    &which.record_dir(self.placed.workflow()),
-                    name,
-                    id,
-                    Some(removed),
-                )
-            })
+    fn record(&mut self, name: &Name, batch: &Deletions) -> Result<(), String> {
+        self.inventory.record(
+            self.logged,
+            name,
+            &batch.ids,
+            &batch.deleted,
+            |slot, id, removed| self.journal.known(slot, name, id, Some(removed)),
+        )
     }
 }
 
@@ -400,7 +393,7 @@ impl Inventory {
         name: &Name,
         ids: &[SandboxId],
         deleted: &Result<(), Undeleted>,
-        mut write: impl FnMut(Which, &SandboxId, bool) -> Result<(), String>,
+        mut write: impl FnMut(&str, &SandboxId, bool) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut result = Ok(());
         self.deletions += 1;
@@ -411,7 +404,7 @@ impl Inventory {
             // A delete already in flight cannot release a later claim.
             let mut assignments = entries
                 .iter_mut()
-                .filter(|entry| entry.claim.pending_slot().is_none())
+                .filter(|entry| entry.claim.known())
                 .peekable();
             let removed = deleted
                 .as_ref()
@@ -431,7 +424,7 @@ impl Inventory {
                 } else {
                     State::Outstanding
                 };
-                result = crate::failed_also(result, write(entry.which, id, removed));
+                result = crate::failed_also(result, write(&entry.claim.slot, id, removed));
             }
         }
         result

@@ -19,14 +19,16 @@ pub(crate) use disk::{Disk, follow, recover, snapshot};
 pub(crate) struct Claim {
     pub(crate) provider: Name,
     pub(crate) id: SandboxId,
+    pub(crate) slot: String,
     evidence: Evidence,
 }
 
 #[derive(Clone)]
 enum Evidence {
     Known,
-    Pending { operation: Value, slot: String },
-    Allocated { slot: String },
+    Recheck,
+    Pending(Value),
+    Allocated,
 }
 
 #[derive(Clone)]
@@ -41,7 +43,8 @@ impl Launch {
         Claim {
             provider: self.provider,
             id,
-            evidence: Evidence::Allocated { slot: self.slot },
+            slot: self.slot,
+            evidence: Evidence::Allocated,
         }
     }
 }
@@ -65,7 +68,7 @@ impl Ownership {
         mut snapshot: Snapshot,
         reaped: &[u8],
     ) -> Result<Vec<Self>, String> {
-        reaps::apply(run, snapshot.slots.values_mut(), reaped)?;
+        let legacy = reaps::apply(run, &mut snapshot.slots, reaped)?;
         let mut claims = Vec::new();
         for (slot, record) in snapshot.slots {
             let (provider, id, evidence) = match record {
@@ -81,16 +84,24 @@ impl Ownership {
                     provider,
                     id,
                     operation,
-                } => (provider, id, Evidence::Pending { operation, slot }),
+                } => (provider, id, Evidence::Pending(operation)),
                 Receipt::Created {
                     delete: Some(Deletion::Deleted),
                     ..
                 } => continue,
-                Receipt::Created { provider, id, .. } => (provider, id, Evidence::Known),
+                Receipt::Created { provider, id, .. } => {
+                    let evidence = if legacy.get(&provider).is_some_and(|ids| ids.contains(&id)) {
+                        Evidence::Recheck
+                    } else {
+                        Evidence::Known
+                    };
+                    (provider, id, evidence)
+                }
             };
             claims.push(Self::Assigned(Claim {
                 provider,
                 id: id.into(),
+                slot,
                 evidence,
             }));
         }
@@ -121,7 +132,7 @@ impl Claim {
     }
 
     pub(crate) fn allocated(&self) -> bool {
-        matches!(self.evidence, Evidence::Allocated { .. })
+        matches!(self.evidence, Evidence::Allocated)
     }
 
     pub(crate) fn next(
@@ -133,17 +144,14 @@ impl Claim {
             provider::Checkpoint::Pending(id, operation) => Some(Self {
                 provider: provider.clone(),
                 id: id.clone(),
-                evidence: Evidence::Pending {
-                    operation,
-                    slot: slot.to_owned(),
-                },
+                slot: slot.to_owned(),
+                evidence: Evidence::Pending(operation),
             }),
             provider::Checkpoint::Allocated(id) => Some(Self {
                 provider: provider.clone(),
                 id,
-                evidence: Evidence::Allocated {
-                    slot: slot.to_owned(),
-                },
+                slot: slot.to_owned(),
+                evidence: Evidence::Allocated,
             }),
             provider::Checkpoint::Withdrawn => None,
         }
@@ -151,16 +159,17 @@ impl Claim {
 
     pub(crate) fn operation(&self) -> Option<&Value> {
         match &self.evidence {
-            Evidence::Known | Evidence::Allocated { .. } => None,
-            Evidence::Pending { operation, .. } => Some(operation),
+            Evidence::Known | Evidence::Recheck | Evidence::Allocated => None,
+            Evidence::Pending(operation) => Some(operation),
         }
     }
 
-    pub(crate) fn pending_slot(&self) -> Option<&str> {
-        match &self.evidence {
-            Evidence::Pending { slot, .. } | Evidence::Allocated { slot } => Some(slot),
-            Evidence::Known => None,
-        }
+    pub(crate) fn known(&self) -> bool {
+        matches!(self.evidence, Evidence::Known | Evidence::Recheck)
+    }
+
+    pub(crate) fn recheck(&self) -> bool {
+        matches!(self.evidence, Evidence::Recheck)
     }
 }
 
@@ -232,10 +241,8 @@ impl<S: Storage> Journal<S> {
     }
 
     pub(crate) fn persist(&mut self, claim: &Claim) -> Result<(), String> {
-        let Some(slot) = claim.pending_slot() else {
-            unreachable!("only a new claim needs a receipt")
-        };
-        self.known(slot, &claim.provider, &claim.id, None)
+        assert!(!claim.known(), "only a new claim needs a receipt");
+        self.known(&claim.slot, &claim.provider, &claim.id, None)
     }
 
     pub(crate) fn known(

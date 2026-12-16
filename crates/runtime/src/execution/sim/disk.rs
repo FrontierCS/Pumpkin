@@ -5,7 +5,6 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use ownership::{Receipt, Snapshot};
-use provider::{SandboxId, Undeleted};
 use schema::ir::Name;
 use stdx::Context as _;
 
@@ -15,6 +14,7 @@ use crate::execution::ledger;
 use crate::record::claim::{Claim, Journal, Ownership, Storage};
 use crate::record::reaps::{self, REAPS};
 use crate::record::replace::{self, OUTCOME, Step};
+use crate::sandbox::sweep::Deletions;
 use crate::{Stopped, record};
 
 pub(super) struct Disk {
@@ -244,11 +244,10 @@ impl Disk {
     pub(super) fn write(
         &mut self,
         request: ledger::Request,
-        placed: &placement::Placed,
         logged: &mut Vec<crate::Entry>,
         storage: &Memory,
     ) -> ControlFlow<ledger::Reply, replace::Publication> {
-        request.write(&mut self.journal, placed, logged, Path::new(""), |step| {
+        request.write(&mut self.journal, logged, Path::new(""), |step| {
             match step {
                 Step::SyncFile(_) if storage.inject(SimulationFault::Publish) => {
                     return Err("the verdict could not be published".into());
@@ -374,12 +373,7 @@ impl Receipts for World<'_> {
         self.disk.journal.persist(claim)
     }
 
-    fn record(
-        &mut self,
-        name: &Name,
-        ids: &[SandboxId],
-        result: &Result<(), Undeleted>,
-    ) -> Result<(), String> {
+    fn record(&mut self, name: &Name, batch: &Deletions) -> Result<(), String> {
         let disk = &mut self.disk;
         let previous = disk.receipts().to_vec();
         let run = disk.run.clone();
@@ -388,8 +382,7 @@ impl Receipts for World<'_> {
             previous,
             self.storage.clock.now(),
             name,
-            ids,
-            result,
+            batch,
             |text| disk.replace(Path::new(""), REAPS, text),
         )?;
         Ok(())

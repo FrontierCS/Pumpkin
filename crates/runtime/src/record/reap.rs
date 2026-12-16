@@ -6,7 +6,7 @@ use std::io;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use provider::{RunTag, SandboxId, Sweep, Undeleted, UnixTime};
+use provider::{RunTag, SandboxId, Sweep, UnixTime};
 use schema::ir::Name;
 use serde_json::{Map, Value};
 use stdx::Context;
@@ -17,7 +17,7 @@ use super::{Record, replace, sockets, write_json};
 use crate::System;
 use crate::read_error::read_optional;
 use crate::record::reaps::{self, REAPS};
-use crate::sandbox::sweep::{Action, Release};
+use crate::sandbox::sweep::{Action, Deletions, Release};
 
 /// What [`Record::reap`] deleted.
 #[derive(Debug)]
@@ -152,8 +152,8 @@ impl Record {
                 }
                 Action::Persist(claim) => release.checked(journal.persist(claim)),
                 Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
-                Action::Record { ids, deleted } => {
-                    release.checked(self.note_reaped(step.name, ids, deleted, sandboxes));
+                Action::Record(batch) => {
+                    release.checked(self.note_reaped(step.name, batch, sandboxes));
                 }
             }
         }
@@ -163,13 +163,12 @@ impl Record {
     fn note_reaped(
         &self,
         provider: &Name,
-        ids: &[SandboxId],
-        deleted: &Result<(), Undeleted>,
+        batch: &Deletions,
         sandboxes: &mut Vec<(Name, Vec<SandboxId>)>,
     ) -> Result<(), String> {
         let at = UnixTime::of(SystemTime::now())?.since_epoch();
         let previous = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        let removed = reaps::append(&self.id, previous, at, provider, ids, deleted, |text| {
+        let removed = reaps::append(&self.id, previous, at, provider, batch, |text| {
             replace(&System, &self.dir, REAPS, text)
         })?;
         if !removed.is_empty() {

@@ -16,10 +16,7 @@ pub(crate) enum Action {
     Confirm(Claim),
     Persist(Claim),
     Delete(Vec<SandboxId>),
-    Record {
-        ids: Vec<SandboxId>,
-        deleted: Result<(), Undeleted>,
-    },
+    Record(Deletions),
 }
 
 pub(crate) struct Step<'a, P> {
@@ -28,12 +25,45 @@ pub(crate) struct Step<'a, P> {
     pub(crate) action: &'a Action,
 }
 
+#[derive(Default)]
+struct Assignments {
+    slots: Vec<String>,
+    recheck: bool,
+}
+
+pub(crate) struct Deletions {
+    pub(crate) ids: Vec<SandboxId>,
+    pub(crate) deleted: Result<(), Undeleted>,
+    assigned: BTreeMap<String, Assignments>,
+}
+
+impl Deletions {
+    pub(crate) fn slots(&self, id: &SandboxId) -> &[String] {
+        self.assigned.get(id.as_str()).map_or(&[], |a| &a.slots)
+    }
+}
+
 struct Provider<P> {
     name: Name,
     handle: P,
     claims: VecDeque<Ownership>,
     known: Vec<SandboxId>,
+    assigned: BTreeMap<String, Assignments>,
     listing: Result<Vec<SandboxId>, String>,
+}
+
+impl<P> Provider<P> {
+    fn assign(&mut self, claim: Claim) {
+        let assigned = self
+            .assigned
+            .entry(claim.id.as_str().to_owned())
+            .or_default();
+        assigned.recheck |= claim.recheck();
+        if assigned.slots.is_empty() {
+            self.known.push(claim.id);
+        }
+        assigned.slots.push(claim.slot);
+    }
 }
 
 pub(crate) struct Release<P> {
@@ -58,6 +88,7 @@ impl<P: Copy> Release<P> {
                 handle,
                 claims: VecDeque::new(),
                 known: Vec::new(),
+                assigned: BTreeMap::new(),
                 listing: Ok(Vec::new()),
             });
         }
@@ -65,9 +96,9 @@ impl<P: Copy> Release<P> {
         for item in known {
             let provider = positions.get(item.provider()).map(|&i| &mut pending[i]);
             match item {
-                Ownership::Assigned(claim) if claim.pending_slot().is_none() => {
+                Ownership::Assigned(claim) if claim.known() => {
                     if let Some(provider) = provider {
-                        provider.known.push(claim.id);
+                        provider.assign(claim);
                     }
                 }
                 item => match provider {
@@ -140,7 +171,7 @@ impl<P: Copy> Release<P> {
             Action::Confirm(claim) if result.is_ok() => self.action = Action::Persist(claim),
             Action::Confirm(claim) | Action::Persist(claim) => match result {
                 Ok(()) => {
-                    self.providers[self.current].known.push(claim.id);
+                    self.providers[self.current].assign(claim);
                     self.next_claim();
                 }
                 Err(why) => self.pending(format!(
@@ -149,7 +180,7 @@ impl<P: Copy> Release<P> {
                     claim.provider
                 )),
             },
-            Action::Record { deleted, .. } => self.finish_delete(deleted, result),
+            Action::Record(Deletions { deleted, .. }) => self.finish_delete(deleted, result),
             _ => unreachable!("only a confirmation or receipt can be checked"),
         }
     }
@@ -168,13 +199,24 @@ impl<P: Copy> Release<P> {
                 Ok(listed) => mem::take(listed),
                 Err(_) => Vec::new(),
             };
-            if self.unresolved {
-                ids.retain(|id| provider.known.contains(id));
-            }
-            // Delete checks ownership independently, even if the provider could not list.
-            ids.append(&mut provider.known);
+            // A legacy removal can refer to an earlier use of the ID. A retry
+            // could erase the only evidence of a launch that is still hidden.
+            let eligible = |id: &SandboxId| {
+                !self.unresolved
+                    || provider
+                        .assigned
+                        .get(id.as_str())
+                        .is_some_and(|a| !a.recheck)
+            };
             let mut seen = BTreeSet::new();
-            ids.retain(|id| seen.insert(id.as_str().to_owned()));
+            ids.retain(|id| eligible(id) && seen.insert(id.as_str().to_owned()));
+            // Delete checks ownership independently, even if the provider could not list.
+            ids.extend(
+                provider
+                    .known
+                    .drain(..)
+                    .filter(|id| eligible(id) && !seen.contains(id.as_str())),
+            );
             if !ids.is_empty() {
                 self.action = Action::Delete(ids);
                 return;
@@ -190,10 +232,11 @@ impl<P: Copy> Release<P> {
         // A record without outstanding IDs can be pruned. Keep them for
         // another sweep until a successful list rules out unknown sandboxes.
         if self.providers[0].listing.is_ok() {
-            self.action = Action::Record {
+            self.action = Action::Record(Deletions {
                 ids,
                 deleted: result,
-            };
+                assigned: mem::take(&mut self.providers[0].assigned),
+            });
         } else {
             self.finish_delete(result, Ok(()));
         }

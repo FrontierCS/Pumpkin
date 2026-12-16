@@ -369,12 +369,19 @@ pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> 
     }
     let mut removed = BTreeSet::new();
     if let Some(receipts) = report.files.get(Path::new("reaps.jsonl")) {
-        for line in std::str::from_utf8(receipts).unwrap().lines() {
-            let receipt: Value = serde_json::from_str(line).unwrap();
-            removed.insert(resource(&receipt));
+        for Removal::Removed {
+            provider,
+            id,
+            slots,
+            ..
+        } in removals(receipts)
+        {
+            for slot in slots {
+                removed.insert((slot, provider.clone(), id.clone()));
+            }
         }
     }
-    inventory.slots.values().all(|slot| match slot {
+    inventory.slots.iter().all(|(name, slot)| match slot {
         ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
         ownership::Receipt::Created {
             provider,
@@ -382,17 +389,40 @@ pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> 
             delete,
         } => {
             *delete == Some(ownership::Deletion::Deleted)
-                || removed.contains(&(provider.to_string(), id.clone()))
+                || removed.contains(&(name.clone(), provider.clone(), id.clone()))
         }
     })
 }
 
-fn outstanding(report: &Simulation) -> BTreeSet<(String, String)> {
-    let mut outstanding = BTreeSet::new();
-    for receipt in inventory(&report.files, "simulation").slots.into_values() {
+#[derive(Deserialize)]
+#[serde(tag = "reaped", rename_all = "snake_case")]
+enum Removal {
+    Removed {
+        provider: Name,
+        id: String,
+        slots: Vec<String>,
+        at_ns: String,
+    },
+}
+
+fn removals(bytes: &[u8]) -> impl Iterator<Item = Removal> {
+    assert!(bytes.ends_with(b"\n"));
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+fn outstanding(report: &Simulation) -> BTreeMap<(Name, String), String> {
+    let mut outstanding = BTreeMap::new();
+    for (slot, receipt) in inventory(&report.files, "simulation").slots {
         if receipt.deleted() != Some(true) {
             let (provider, id) = assigned(&receipt);
-            assert!(outstanding.insert((provider.to_string(), id.to_owned())));
+            assert!(
+                outstanding
+                    .insert((provider.clone(), id.to_owned()), slot)
+                    .is_none()
+            );
         }
     }
     outstanding
@@ -458,21 +488,17 @@ pub(super) fn recovery(
         return;
     }
     let removed = &report.files[Path::new("reaps.jsonl")];
-    assert!(removed.ends_with(b"\n"));
-    for line in std::str::from_utf8(removed).unwrap().lines() {
-        let receipt: Value = serde_json::from_str(line).unwrap();
-        assert_eq!(receipt["reaped"], "removed");
-        receipt["at_ns"].as_str().unwrap().parse::<u64>().unwrap();
-        assert!(outstanding.remove(&resource(&receipt)));
+    for Removal::Removed {
+        provider,
+        id,
+        slots,
+        at_ns,
+    } in removals(removed)
+    {
+        at_ns.parse::<u64>().unwrap();
+        assert_eq!(slots, [outstanding.remove(&(provider, id)).unwrap()]);
     }
     assert!(outstanding.is_empty());
-}
-
-fn resource(receipt: &Value) -> (String, String) {
-    (
-        receipt["provider"].as_str().unwrap().to_owned(),
-        receipt["id"].as_str().unwrap().to_owned(),
-    )
 }
 
 pub(super) fn lifecycle(
@@ -530,7 +556,7 @@ pub(super) fn lifecycle(
     assert!(judging);
     let mut events = report.events.iter().rev();
     if !pending && fault != Some(Fault::CrashAfterVerdict) {
-        assert_eq!(outstanding(report), BTreeSet::new());
+        assert_eq!(outstanding(report), BTreeMap::new());
         assert!(
             matches!(events.next(), Some((_, Event::CallTornDown { .. }, actions)) if actions.is_empty())
         );

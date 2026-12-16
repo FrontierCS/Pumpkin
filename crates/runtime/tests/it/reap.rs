@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::FileExt as _;
 
+use ownership::{Receipt, Snapshot};
 use provider::{RunTag, SandboxId, Sweep, Undeleted};
 use runtime::{Ending, Record, Stopped};
 use schema::ir::Name;
@@ -17,10 +18,20 @@ const ENDED: &str = "20261108-121200-0a00000d";
 
 #[derive(Default)]
 struct Noting {
+    visible: Option<Name>,
+    listing: Vec<SandboxId>,
     deletes: RefCell<Vec<String>>,
 }
 
 impl Sweep for Noting {
+    fn locate(&self, run: &RunTag, launch: &Name) -> Result<SandboxId, String> {
+        assert_eq!(run.as_str(), ENDED);
+        if self.visible.as_ref() == Some(launch) {
+            return Ok("a".to_owned().into());
+        }
+        Err("launch not visible".into())
+    }
+
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
         assert_eq!(run.as_str(), ENDED);
         let named: Vec<_> = ids.iter().map(SandboxId::as_str).collect();
@@ -30,15 +41,27 @@ impl Sweep for Noting {
 
     fn list(&self, run: &RunTag) -> Result<Vec<SandboxId>, String> {
         assert_eq!(run.as_str(), ENDED);
-        Ok(Vec::new())
+        Ok(self.listing.clone())
     }
+}
+
+fn created(id: &str) -> Receipt {
+    Receipt::Created {
+        provider: Name::from_static(PROVIDER),
+        id: id.to_owned(),
+        delete: None,
+    }
+}
+
+fn lost_run(runs: &TestDir, ids: &[&str]) -> Record {
+    with_claims(runs, ids.iter().map(|id| created(id)))
 }
 
 #[expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
 )]
-fn lost_run(runs: &TestDir, ids: &[&str]) -> Record {
+fn with_claims(runs: &TestDir, claims: impl IntoIterator<Item = Receipt>) -> Record {
     let dir = runs.path().join(ENDED);
     begin_record(&dir).unwrap();
     fs::write(dir.join("driver.pid"), "4242\n").unwrap();
@@ -48,12 +71,7 @@ fn lost_run(runs: &TestDir, ids: &[&str]) -> Record {
         .open(dir.join(ownership::FILE))
         .unwrap();
     let mut log = ownership::Writer::new(ENDED);
-    for (index, id) in ids.iter().enumerate() {
-        let receipt = ownership::Receipt::Created {
-            provider: Name::from_static(PROVIDER),
-            id: (*id).to_owned(),
-            delete: None,
-        };
+    for (index, receipt) in claims.into_iter().enumerate() {
         log.append(&format!("jobs/{index}"), Some(receipt), |at, bytes| {
             file.write_all_at(bytes, at)
         })
@@ -213,6 +231,8 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
         line.replace(PROVIDER, "other"),
         line.replace(r#""at_ns":""#, r#""at_ns":"0"#),
         line.replace("removed", "unknown"),
+        line.replace(r#""slots":[]"#, r#""slots":["jobs/0"]"#),
+        line.replace(r#""slots":[]"#, r#""slots":null"#),
         line.replace('}', r#","extra":0}"#),
         line.trim_end().to_owned(),
     ] {
@@ -246,16 +266,16 @@ fn a_removal_only_clears_the_created_sandbox_on_its_provider() {
     ownership::initialize(&file).unwrap();
     let mut writer = ownership::Writer::new(ENDED);
     for receipt in [
-        ownership::Receipt::Created {
+        Receipt::Created {
             provider: Name::from_static("other"),
             id: "box".into(),
             delete: None,
         },
-        ownership::Receipt::Launch {
+        Receipt::Launch {
             provider: name.clone(),
             launch: Name::from_static("box"),
         },
-        ownership::Receipt::Pending {
+        Receipt::Pending {
             provider: name.clone(),
             id: "box".into(),
             operation: Value::Null,
@@ -436,4 +456,277 @@ fn pruning_requires_current_readable_records_and_confirmed_release() {
     fs::write(file, bytes).unwrap();
     assert_eq!(remove().unwrap(), Some(()));
     assert!(!dir.exists());
+}
+
+struct Located {
+    id: &'static str,
+    list_failed: bool,
+}
+
+impl Sweep for Located {
+    fn list(&self, _: &RunTag) -> Result<Vec<SandboxId>, String> {
+        if self.list_failed {
+            return Err("inventory unavailable".into());
+        }
+        Ok(Vec::new())
+    }
+
+    fn locate(&self, _: &RunTag, launch: &Name) -> Result<SandboxId, String> {
+        assert_eq!(launch.as_str(), "job-1");
+        Ok(self.id.to_owned().into())
+    }
+
+    fn confirm(&self, _: &RunTag, id: &SandboxId, operation: &Value) -> Result<(), String> {
+        assert_eq!(operation, &json!(42));
+        assert_eq!(id.as_str(), self.id);
+        Ok(())
+    }
+
+    fn delete(&self, _: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
+        assert_eq!(ids, [SandboxId::from(self.id.to_owned())]);
+        Undeleted::of(vec![(ids[0].clone(), "still running".into())])
+    }
+}
+
+#[test]
+fn a_later_allocation_needs_its_own_removal() {
+    let name = Name::from_static(PROVIDER);
+    let launch = || Receipt::Launch {
+        provider: name.clone(),
+        launch: Name::from_static("job-1"),
+    };
+    let operation = || Receipt::Pending {
+        provider: name.clone(),
+        id: "a".into(),
+        operation: json!(42),
+    };
+    for (delayed, id, finished, list_failed) in [
+        (launch(), "b", false, false),
+        (launch(), "a", false, false),
+        (operation(), "a", true, false),
+        (launch(), "a", true, true),
+        (operation(), "a", false, true),
+    ] {
+        check_recovery(delayed, &Located { id, list_failed }, finished);
+    }
+}
+
+#[expect(clippy::unwrap_used, reason = "a failed recovery fails the test")]
+fn check_recovery(delayed: Receipt, located: &Located, finished: bool) {
+    let name = Name::from_static(PROVIDER);
+    let id = located.id;
+    let runs = TestDir::new();
+    let record = with_claims(&runs, [created("a"), delayed]);
+    let dir = record.dir();
+    let path = dir.join(ownership::FILE);
+    let outcome = dir.join("outcome.json");
+    if finished {
+        fs::write(&outcome, r#"{"state":"finished"}"#).unwrap();
+    }
+    let reap = |sweep: &dyn Sweep| Record::open(dir).unwrap().reap(&[(&name, sweep)]).unwrap();
+    let provider = Noting::default();
+    let first = reap(&provider);
+    assert_eq!(first.lost, !finished);
+    assert!(first.failed.unwrap().contains("still pending"));
+    assert_eq!(provider.deletes.take(), ["a"]);
+    assert!(!record.settled_copy().unwrap());
+    let receipts = dir.join("reaps.jsonl");
+    let earlier = fs::read(&receipts).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&earlier).unwrap()["slots"],
+        json!(["jobs/0"])
+    );
+    let copy = fs::read(&path).unwrap();
+
+    let error = reap(located).failed.unwrap();
+    assert!(error.contains("still running"));
+    assert_eq!(error.contains("inventory unavailable"), located.list_failed);
+    assert_eq!(fs::read(&receipts).unwrap(), earlier);
+    let snapshot = Snapshot::read(ENDED, fs::File::open(&path).unwrap()).unwrap();
+    assert!(
+        matches!(&snapshot.slots["jobs/1"], Receipt::Created { id: assigned, .. } if assigned == id)
+    );
+    assert!(!record.settled_copy().unwrap());
+    assert!(!record.ended_clean().unwrap());
+    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
+
+    if located.list_failed {
+        let blocked = dir.join(".reaps.jsonl.partial");
+        fs::create_dir(&blocked).unwrap();
+        let error = reap(&provider).failed.unwrap();
+        assert!(error.contains(".reaps.jsonl.partial"));
+        assert_eq!(provider.deletes.take(), [id]);
+        assert_eq!(fs::read(&receipts).unwrap(), earlier);
+        assert!(!record.settled_copy().unwrap());
+        fs::remove_dir(blocked).unwrap();
+    }
+
+    assert!(reap(&provider).failed.is_none());
+    assert_eq!(provider.deletes.take(), [id]);
+    assert!(record.settled_copy().unwrap());
+    assert_eq!(record.ended_clean().unwrap(), finished);
+    let later = fs::read(&receipts).unwrap();
+    let new = later.strip_prefix(earlier.as_slice()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(new).unwrap()["slots"],
+        json!(["jobs/1"])
+    );
+    // A cut during refresh can leave new removals beside the old journal.
+    let original = Snapshot::read(ENDED, copy.as_slice()).unwrap();
+    let report = fs::read(outcome).unwrap();
+    assert!(!runtime::settled(ENDED, Some(&report), || Ok(original), &later).unwrap());
+    assert!(reap(&provider).failed.is_none());
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), Some(()));
+}
+
+const LEGACY: &str = concat!(
+    r#"{"reaped":"removed","provider":"simulated","id":"a","at_ns":"1","#,
+    r#""checksum":"sha256:e9dad333a4b94155aa1de7014d000650783d5e8fcc5b67885ca8c8135764a7b6"}"#,
+    "\n"
+);
+
+#[test]
+fn unscoped_removals_require_fresh_confirmation() {
+    let runs = TestDir::new();
+    let record = lost_run(&runs, &["a", "a"]);
+    let dir = record.dir();
+    fs::write(dir.join("outcome.json"), r#"{"state":"finished"}"#).unwrap();
+    let path = dir.join("reaps.jsonl");
+    fs::write(&path, LEGACY).unwrap();
+    assert!(!record.settled_copy().unwrap());
+    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
+    let provider = Noting::default();
+    let name = Name::from_static(PROVIDER);
+    assert!(record.reap(&[(&name, &provider)]).unwrap().failed.is_none());
+    assert_eq!(provider.deletes.take(), ["a"]);
+    let receipts = fs::read_to_string(&path).unwrap();
+    let new: Value = serde_json::from_str(receipts.strip_prefix(LEGACY).unwrap()).unwrap();
+    assert_eq!(new["slots"], json!(["jobs/0", "jobs/1"]));
+    assert!(record.settled_copy().unwrap());
+    fs::write(&path, receipts.replace("jobs/0", "jobs/1")).unwrap();
+    assert!(record.settled_copy().unwrap_err().contains("reaps.jsonl"));
+}
+
+#[test]
+fn an_unresolved_launch_filters_the_listing_in_provider_order() {
+    let runs = TestDir::new();
+    let name = Name::from_static(PROVIDER);
+    let pending = Receipt::Launch {
+        provider: name.clone(),
+        launch: Name::from_static("job-3"),
+    };
+    let record = with_claims(&runs, [created("a"), created("b"), created("c"), pending]);
+    let provider = Noting {
+        listing: ["c", "unknown", "b", "c"]
+            .map(|id| id.to_owned().into())
+            .into(),
+        ..Noting::default()
+    };
+    let reaped = record.reap(&[(&name, &provider)]).unwrap();
+    assert!(reaped.failed.unwrap().contains("still pending"));
+    assert_eq!(provider.deletes.take(), ["c, b, a"]);
+    assert!(!record.settled_copy().unwrap());
+}
+
+#[test]
+fn an_unscoped_removal_cannot_authorize_deleting_a_hidden_launch() {
+    let name = Name::from_static(PROVIDER);
+    let launch = Receipt::Launch {
+        provider: name.clone(),
+        launch: Name::from_static("job-1"),
+    };
+    let runs = TestDir::new();
+    let record = with_claims(&runs, [created("a"), launch, created("b")]);
+    let dir = record.dir();
+    let receipts = dir.join("reaps.jsonl");
+    fs::write(&receipts, LEGACY).unwrap();
+    let reap = |sweep: &dyn Sweep| Record::open(dir).unwrap().reap(&[(&name, sweep)]).unwrap();
+    let mut provider = Noting::default();
+    assert!(reap(&provider).failed.unwrap().contains("still pending"));
+    assert_eq!(provider.deletes.take(), ["b"]);
+    provider.listing.push("a".to_owned().into());
+    assert!(reap(&provider).failed.unwrap().contains("still pending"));
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
+
+    let visible = Located {
+        id: "a",
+        list_failed: false,
+    };
+    assert!(reap(&visible).failed.unwrap().contains("still running"));
+    assert!(!record.settled_copy().unwrap());
+    provider.listing.clear();
+    assert!(reap(&provider).failed.is_none());
+    assert_eq!(provider.deletes.take(), ["a"]);
+    assert!(record.settled_copy().unwrap());
+    let history = fs::read_to_string(receipts).unwrap();
+    let mut lines = history.strip_prefix(LEGACY).unwrap().lines();
+    let mut slots =
+        || serde_json::from_str::<Value>(lines.next().unwrap()).unwrap()["slots"].clone();
+    assert_eq!(slots(), json!(["jobs/2"]));
+    assert_eq!(slots(), json!(["jobs/0", "jobs/1"]));
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn a_reused_id_can_belong_to_another_launch_in_the_same_inventory() {
+    let first = Name::from_static(PROVIDER);
+    let alias = Name::from_static("alias");
+    for second in [&first, &alias] {
+        let runs = TestDir::new();
+        let launch = |on: &Name, job| Receipt::Launch {
+            provider: on.clone(),
+            launch: Name::from_static(job),
+        };
+        let record = with_claims(&runs, [launch(&first, "job-0"), launch(second, "job-1")]);
+        let dir = record.dir();
+        let path = dir.join("reaps.jsonl");
+        let reap = |account: &Noting| {
+            Record::open(dir)
+                .unwrap()
+                .reap(&[(&first, account), (&alias, account)])
+                .unwrap()
+        };
+        let mut account = Noting {
+            visible: Some(Name::from_static("job-0")),
+            ..Noting::default()
+        };
+        assert!(
+            reap(&account)
+                .failed
+                .unwrap()
+                .contains("launch not visible")
+        );
+        assert_eq!(account.deletes.take(), ["a"]);
+        let before = fs::read(&path).unwrap();
+        if second == &alias {
+            // The older build recorded the first deletion without its slot.
+            fs::write(&path, LEGACY).unwrap();
+        }
+        account.visible = None;
+        account.listing.push("a".to_owned().into());
+        assert!(
+            reap(&account)
+                .failed
+                .unwrap()
+                .contains("launch not visible")
+        );
+        assert_eq!(account.deletes.take(), Vec::<String>::new());
+        assert!(!record.settled_copy().unwrap());
+
+        account.listing.clear();
+        account.visible = Some(Name::from_static("job-1"));
+        assert!(reap(&account).failed.is_none());
+        let deletes = account.deletes.take();
+        if second == &alias {
+            assert_eq!(deletes, ["a", "a"]);
+        } else {
+            assert_eq!(deletes, ["a"]);
+            assert!(fs::read(&path).unwrap().starts_with(&before));
+        }
+        assert!(record.settled_copy().unwrap());
+        assert!(reap(&account).failed.is_none());
+        assert_eq!(account.deletes.take(), Vec::<String>::new());
+    }
 }

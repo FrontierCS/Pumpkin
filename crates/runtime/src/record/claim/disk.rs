@@ -97,7 +97,7 @@ pub(crate) fn follow(root: &Path, state: &mut Follow) -> Result<bool, ReadError>
     }
     // Even while a reap appends to the journal, removal receipts are replaced atomically.
     if let Some(bytes) = read_optional(&root.join(reaps::REAPS))? {
-        reaps::apply(run(root)?, state.slots.values_mut(), &bytes).map_err(ReadError::Form)?;
+        reaps::apply(run(root)?, &mut state.slots, &bytes).map_err(ReadError::Form)?;
     }
     Ok(locked.is_some()
         && state

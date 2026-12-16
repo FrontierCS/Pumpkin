@@ -65,7 +65,6 @@ pub(super) fn with(
                     let reply = loop {
                         match request.write(
                             &mut journal,
-                            placed,
                             &mut logged,
                             dir,
                             crate::record::disk_steps(host),
