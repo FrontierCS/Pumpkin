@@ -282,29 +282,31 @@ impl<'p> World<'p> {
         {
             self.cloud.spawn_at = now.saturating_add(delay);
         }
-        let job = &self.provision.commands[&handle];
-        let peer = self.remote(job.role);
-        let result = match spawn.check(now, job.cancelled || storage.interrupted.get()) {
-            Err(why) => Err(why),
-            Ok(()) if self.cloud.spawn_at > now => {
-                self.cloud.processes.insert(handle, Process::Queued(spawn));
-                return Ok(());
-            }
-            Ok(()) => {
-                let launch = spawn.launch();
-                let command = spawn.dispatch(&mut self.provision.inventory);
-                execute(
-                    storage,
-                    &mut self.disk,
-                    self.placed,
-                    peer,
-                    now,
-                    &command,
-                    launch,
-                )
-            }
-        };
-        match result {
+        let job = self
+            .provision
+            .commands
+            .get_mut(&handle)
+            .ok_or("missing provider command")?;
+        if !job.startable(&spawn, now) {
+            return Ok(());
+        }
+        let role = job.role;
+        if self.cloud.spawn_at > now {
+            self.cloud.processes.insert(handle, Process::Queued(spawn));
+            return Ok(());
+        }
+        let peer = self.remote(role);
+        let launch = spawn.launch();
+        let command = spawn.dispatch(&mut self.provision.inventory);
+        match execute(
+            storage,
+            &mut self.disk,
+            self.placed,
+            peer,
+            now,
+            &command,
+            launch,
+        ) {
             Ok(running) => {
                 self.cloud
                     .processes

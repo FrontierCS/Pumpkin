@@ -38,14 +38,10 @@ impl Cloud {
         provision: &mut Provision<'_, Connection>,
     ) -> Duration {
         self.queue.retain(|(handle, spawn)| {
-            let Some(job) = provision.commands.get_mut(handle) else {
-                return false;
-            };
-            if let Err(why) = spawn.check(now, job.cancelled) {
-                job.completed(now, Err(why));
-                return false;
-            }
-            true
+            provision
+                .commands
+                .get_mut(handle)
+                .is_some_and(|job| job.startable(spawn, now))
         });
         if self.tools.available()
             && let Some((handle, spawn)) = self.queue.pop_front()
@@ -232,14 +228,11 @@ impl<H: Host> Linux<'_, '_, H> {
     }
 
     fn drained(&self, wait: WaitFor) -> bool {
-        self.provision.active.is_empty()
-            && self.provision.commands.is_empty()
+        self.provision.idle(wait)
             && !self.saving()
             && self.cloud.tools.is_empty()
             && self.local.as_ref().is_none_or(|local| {
-                local.provider.idle()
-                    && (wait == WaitFor::Providers
-                        || (self.provision.listeners.idle() && local.listeners.idle()))
+                local.provider.idle() && (wait == WaitFor::Providers || local.listeners.idle())
             })
     }
 }

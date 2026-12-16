@@ -2,16 +2,12 @@
 //! the driver so unrelated receipts cannot delay an already known ID.
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::time::Duration;
-
-use provider::Created;
 
 use super::cleanup::Cleanup;
-use super::provision::{Live, Provision};
 use crate::Entry;
 use crate::record::claim::{Claim, Journal, Launch, Storage};
 use crate::record::replace::{Publication, Step};
-use crate::sandbox::{Creation, Inventory, LiveReceipts, Removal, Saved, Start, Update};
+use crate::sandbox::{Inventory, LiveReceipts, Removal, Saved, Update};
 
 pub(super) enum Request {
     Publish(Publication),
@@ -72,92 +68,6 @@ impl Reply {
             Self::Command(_, saved) | Self::Socket(_, saved) => inventory.checked(saved),
             Self::Sweep(_, state) => *inventory = std::mem::take(state),
             Self::Issued(..) | Self::Persisted(..) | Self::Deleted(..) | Self::Published(_) => {}
-        }
-    }
-}
-
-pub(super) enum Next<C> {
-    Persist(Request),
-    Registered(Registration<C>),
-}
-
-pub(super) struct Assigned<C> {
-    pub live: Live,
-    pub by: Duration,
-    pub allocated: bool,
-    pub connection: Result<C, String>,
-}
-
-pub(super) type Registration<C> = Result<Assigned<C>, crate::sandbox::StartFailure>;
-
-impl<C> Provision<'_, C> {
-    pub(super) fn cancel_admission(&mut self, id: u64) {
-        if let Some(admission) = self.persisting.get_mut(&id) {
-            admission.cancel();
-        }
-    }
-
-    pub(super) fn created(
-        &mut self,
-        id: u64,
-        start: Start,
-        at: Duration,
-        cancelled: bool,
-        result: Result<(Created, C), String>,
-        logged: &mut Vec<Entry>,
-    ) -> Result<Next<C>, String> {
-        let which = start.which;
-        let by = start.by;
-        let allocated = start.claim.as_ref().is_some_and(Claim::allocated);
-        let assigned = |sandbox, connection| {
-            let mut state = Assigned {
-                live: Live { which, sandbox },
-                by,
-                allocated,
-                connection,
-            };
-            if cancelled {
-                state.cancel();
-            }
-            state
-        };
-        Ok(match self.inventory.created(start, at, result, logged)? {
-            Creation::Failed(why) => Next::Registered(Err(why)),
-            Creation::Assigned { id, connection } => Next::Registered(Ok(assigned(id, connection))),
-            Creation::Persist { claim, connection } => {
-                super::register(
-                    &mut self.persisting,
-                    id,
-                    assigned(claim.id.clone(), connection),
-                );
-                Next::Persist(Request::Persist(id, claim))
-            }
-        })
-    }
-
-    pub(super) fn persisted(
-        &mut self,
-        id: u64,
-        claim: &Claim,
-        result: Result<(), String>,
-    ) -> Result<Assigned<C>, String> {
-        let admission = self
-            .persisting
-            .remove(&id)
-            .ok_or("missing sandbox admission")?;
-        result.map_err(|why| match &admission.connection {
-            Err(reason) => format!("{reason}; {why}"),
-            Ok(_) => why,
-        })?;
-        self.inventory.persisted(claim)?;
-        Ok(admission)
-    }
-}
-
-impl<C> Assigned<C> {
-    fn cancel(&mut self) {
-        if self.connection.is_ok() {
-            self.connection = Err("the sandbox was stopped during creation".into());
         }
     }
 }

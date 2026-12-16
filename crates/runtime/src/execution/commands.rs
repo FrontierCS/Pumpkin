@@ -57,22 +57,6 @@ impl Spawn {
         }
     }
 
-    pub(super) fn check(&self, now: Duration, stopped: bool) -> Result<(), Failure> {
-        if stopped && self.interruptible() {
-            return Err(Failure {
-                cause: Cause::Unstarted,
-                message: "the run was interrupted before dispatch".into(),
-            });
-        }
-        if now >= self.command.by {
-            return Err(Failure {
-                cause: Cause::Expired,
-                message: "the command expired before dispatch".into(),
-            });
-        }
-        Ok(())
-    }
-
     // An ID can be released and reused while the launch waits for the spawner.
     pub(super) fn dispatch(self, inventory: &mut crate::sandbox::Inventory) -> Command {
         if let Dispatch::Launch(which, launch) = self.dispatch {
@@ -366,6 +350,26 @@ impl<'p, C: 'p> Job<'p, C> {
     pub(super) fn completed(&mut self, now: Duration, output: Output) {
         assert!(matches!(self.wait, Wait::Running));
         self.wait = Wait::At(now, Some(output));
+    }
+
+    /// Whether the job's queued command may still start. Otherwise the job
+    /// receives why not.
+    pub(super) fn startable(&mut self, spawn: &Spawn, now: Duration) -> bool {
+        let failure = if self.cancelled && spawn.interruptible() {
+            Failure {
+                cause: Cause::Unstarted,
+                message: "the run was interrupted before dispatch".into(),
+            }
+        } else if now >= spawn.by() {
+            Failure {
+                cause: Cause::Expired,
+                message: "the command expired before dispatch".into(),
+            }
+        } else {
+            return true;
+        };
+        self.completed(now, Err(failure));
+        false
     }
 
     pub(super) fn advance(

@@ -208,12 +208,10 @@ impl Shutdown for World<'_> {
         wait: WaitFor,
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>> {
-        if self.provision.active.is_empty()
-            && self.provision.commands.is_empty()
+        if self.provision.idle(wait)
             && self.writes.is_empty()
             && self.provider_io.is_none()
-            && (wait == WaitFor::Providers
-                || (self.listener.is_none() && self.provision.listeners.idle()))
+            && (wait == WaitFor::Providers || self.listener.is_none())
         {
             return ControlFlow::Break(settled);
         }
@@ -232,7 +230,7 @@ impl Shutdown for World<'_> {
     }
 
     fn start_sweep(&mut self) -> Result<(), String> {
-        self.verify(0)?.unwrap_or(Ok(()))
+        self.begin_sweep(0)?.unwrap_or(Ok(()))
     }
 
     fn finish_sweep(&mut self, cleanup: Result<(), String>) -> Result<(), String> {
@@ -304,15 +302,6 @@ impl<'p> World<'p> {
         true
     }
 
-    pub(super) fn verify(&mut self, id: u64) -> Result<Option<Result<(), String>>, String> {
-        let known = if self.disk.crashed {
-            self.disk.claims()?
-        } else {
-            self.provision.inventory.outstanding().collect()
-        };
-        self.begin_sweep(id, known)
-    }
-
     /// Returns the slot that allocated the sandbox.
     fn deleted(&mut self, on: &Name, key: &SandboxId) -> Option<u64> {
         // A list can reveal a create whose reply never reached the driver.
@@ -374,11 +363,9 @@ impl<'p> World<'p> {
                     .arrivals
                     .remove(&id)
                     .ok_or("missing sandbox registration")?;
-                self.cancel_inspection(id)?;
-                self.provision.waiting.remove(&id);
                 let live = &self.provision.live[&id];
                 if let Err(reason) = check(&live.sandbox) {
-                    return self.dispose(id, &reason);
+                    return self.met(id, Err(io::Error::other(reason)));
                 }
                 self.storage.observe(Observation::Accept(id));
                 let which = live.which;
@@ -397,10 +384,8 @@ impl<'p> World<'p> {
                 }
                 if matches!(self.provision.control(which.role()), Control::Local(_)) {
                     self.peer(id).map_err(|e| e.to_string())?.interest = None;
-                    self.provision.listeners.accept(id);
-                    return Ok(None);
                 }
-                return Ok(Some(Ready::Connected(id)));
+                return self.met(id, Ok(()));
             }
             *timeout = (*timeout).min(at.saturating_sub(now));
         }
@@ -612,8 +597,10 @@ impl<'p> World<'p> {
     fn finish(&mut self, ended: Ended<Check<'p>>, ready: &mut Vec<Ready>) -> Result<(), String> {
         match &ended.result {
             ResultOf::Cleanup(Reply::Deleted(Ok(()))) => {
-                let cleanup = self.provision.cleanup.as_ref().ok_or("missing cleanup")?;
-                let (on, key) = cleanup.deleting().ok_or("unexpected cleanup deletion")?;
+                let (on, key) = self
+                    .provision
+                    .sweeping()
+                    .ok_or("unexpected cleanup deletion")?;
                 let (on, key) = (on.clone(), key.clone());
                 self.deleted(&on, &key);
                 if self.reap == Some(ReapCrash::BeforeReceipt) {
@@ -621,7 +608,7 @@ impl<'p> World<'p> {
                     self.storage
                         .observe(Observation::ReapCrash(ReapCrash::BeforeReceipt));
                     self.restart()?;
-                    ready.extend(self.verify(0)?.map(Ready::WorkFinished));
+                    ready.extend(self.begin_sweep(0)?.map(Ready::WorkFinished));
                     return Ok(());
                 }
             }
@@ -740,6 +727,16 @@ impl<'p> Provisioner<'p> for World<'p> {
 
     fn saving(&self) -> bool {
         !self.writes.is_empty()
+    }
+
+    // Recovery starts with an empty inventory, as a reap does, and sweeps
+    // what the record kept.
+    fn claims(&mut self) -> Result<Vec<Ownership>, String> {
+        if self.disk.crashed {
+            self.disk.claims()
+        } else {
+            Ok(self.provision.inventory.outstanding().collect())
+        }
     }
 
     // The launch may have succeeded even though boot has failed. Keep

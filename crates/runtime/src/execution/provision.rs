@@ -13,19 +13,19 @@ use schema::ir::Name;
 use schema::sandbox::SocketDial;
 use schema::workflow::RoleId;
 
-use super::cleanup::{Cleanup, Progress, Reply, Request};
+use super::cleanup::{Cleanup, Progress, Reply, Request, WaitFor};
 use super::commands::{self, Spawn};
 use super::{Ready, Which, ledger, register};
 use crate::Entry;
-use crate::record::claim::Ownership;
-use crate::sandbox::{Control, Controls, Inventory, Saved, Start};
+use crate::record::claim::{Claim, Ownership};
+use crate::sandbox::{Control, Controls, Creation, Inventory, Saved, Start};
 
 mod local;
 use local::{Advance, Work};
 pub(super) use local::{Job, Wait};
 
 pub(super) struct Provision<'p, C> {
-    pub placed: &'p Placed,
+    placed: &'p Placed,
     pub run: RunTag,
     controls: Controls<'p>,
     pub listeners: super::listener::Listeners,
@@ -36,10 +36,10 @@ pub(super) struct Provision<'p, C> {
     next_command: u64,
     inspections: BTreeMap<Name, u64>,
     pub inventory: Inventory,
-    pub(super) persisting: BTreeMap<u64, ledger::Assigned<C>>,
-    pub waiting: BTreeMap<u64, Watch>,
+    persisting: BTreeMap<u64, Assigned<C>>,
+    waiting: BTreeMap<u64, Watch>,
     pub live: BTreeMap<u64, Live>,
-    pub cleanup: Option<Box<Cleanup>>,
+    cleanup: Option<Box<Cleanup>>,
     pub draining: bool,
 }
 
@@ -66,8 +66,8 @@ pub(super) struct Live {
     pub sandbox: SandboxId,
 }
 
-pub(super) struct Watch {
-    pub by: Duration,
+struct Watch {
+    by: Duration,
     due: Duration,
     between: Duration,
     provider: Name,
@@ -75,7 +75,7 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub(super) fn reason(self, error: &io::Error) -> String {
+    fn reason(self, error: &io::Error) -> String {
         match self.failed {
             Some(failed) if error.kind() == io::ErrorKind::TimedOut => {
                 format!("{error}; the last list of its provider failed: {failed}")
@@ -142,6 +142,25 @@ impl<'p, C: 'p> Provision<'p, C> {
         self.next_command += 1;
         register(&mut self.commands, handle, job);
         handle
+    }
+
+    /// Whether no provider operation remains. With [`WaitFor::All`], no local
+    /// listener may remain either.
+    pub(super) fn idle(&self, wait: WaitFor) -> bool {
+        self.active.is_empty()
+            && self.commands.is_empty()
+            && (wait == WaitFor::Providers || self.listeners.idle())
+    }
+
+    /// Whether the slot's sandbox has yet to meet the gateway.
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    pub(super) fn admitting(&self, id: u64) -> bool {
+        self.waiting.contains_key(&id)
+    }
+
+    /// The provider and ID of the sandbox the sweep is deleting.
+    pub(super) fn sweeping(&self) -> Option<(&Name, &SandboxId)> {
+        self.cleanup.as_ref()?.deleting()
     }
 
     fn watch(&mut self, id: u64, by: Duration, now: Duration) {
@@ -411,6 +430,92 @@ impl<'p, C: 'p> Provision<'p, C> {
     }
 }
 
+enum Next<C> {
+    Persist(ledger::Request),
+    Registered(Registration<C>),
+}
+
+pub(super) struct Assigned<C> {
+    live: Live,
+    by: Duration,
+    allocated: bool,
+    connection: Result<C, String>,
+}
+
+pub(super) type Registration<C> = Result<Assigned<C>, crate::sandbox::StartFailure>;
+
+impl<C> Provision<'_, C> {
+    fn cancel_admission(&mut self, id: u64) {
+        if let Some(admission) = self.persisting.get_mut(&id) {
+            admission.cancel();
+        }
+    }
+
+    fn created(
+        &mut self,
+        id: u64,
+        start: Start,
+        at: Duration,
+        cancelled: bool,
+        result: Result<(Created, C), String>,
+        logged: &mut Vec<Entry>,
+    ) -> Result<Next<C>, String> {
+        let which = start.which;
+        let by = start.by;
+        let allocated = start.claim.as_ref().is_some_and(Claim::allocated);
+        let assigned = |sandbox, connection| {
+            let mut state = Assigned {
+                live: Live { which, sandbox },
+                by,
+                allocated,
+                connection,
+            };
+            if cancelled {
+                state.cancel();
+            }
+            state
+        };
+        Ok(match self.inventory.created(start, at, result, logged)? {
+            Creation::Failed(why) => Next::Registered(Err(why)),
+            Creation::Assigned { id, connection } => Next::Registered(Ok(assigned(id, connection))),
+            Creation::Persist { claim, connection } => {
+                register(
+                    &mut self.persisting,
+                    id,
+                    assigned(claim.id.clone(), connection),
+                );
+                Next::Persist(ledger::Request::Persist(id, claim))
+            }
+        })
+    }
+
+    fn persisted(
+        &mut self,
+        id: u64,
+        claim: &Claim,
+        result: Result<(), String>,
+    ) -> Result<Assigned<C>, String> {
+        let admission = self
+            .persisting
+            .remove(&id)
+            .ok_or("missing sandbox admission")?;
+        result.map_err(|why| match &admission.connection {
+            Err(reason) => format!("{reason}; {why}"),
+            Ok(_) => why,
+        })?;
+        self.inventory.persisted(claim)?;
+        Ok(admission)
+    }
+}
+
+impl<C> Assigned<C> {
+    fn cancel(&mut self) {
+        if self.connection.is_ok() {
+            self.connection = Err("the sandbox was stopped during creation".into());
+        }
+    }
+}
+
 pub(super) struct Parts<'a, 'p, C> {
     pub provision: &'a mut Provision<'p, C>,
     pub logged: &'a mut Vec<Entry>,
@@ -452,9 +557,9 @@ pub(super) trait Provisioner<'p>: super::Io {
     fn register(
         &mut self,
         id: u64,
-        made: ledger::Registration<Self::Connection>,
+        made: Registration<Self::Connection>,
     ) -> Result<Option<Ready>, String> {
-        let ledger::Assigned {
+        let Assigned {
             live,
             by,
             allocated,
@@ -523,6 +628,28 @@ pub(super) trait Provisioner<'p>: super::Io {
         Ok(ready)
     }
 
+    /// Ends the slot's startup watch once its sandbox meets the gateway or
+    /// fails to. A local sandbox's stream waits for its pathname's removal.
+    fn met(&mut self, id: u64, met: io::Result<()>) -> Result<Option<Ready>, String> {
+        self.cancel_inspection(id)?;
+        // A private admission can expire before creation returns.
+        let Some(watch) = self.provision().waiting.remove(&id) else {
+            return Ok(None);
+        };
+        if let Err(error) = met {
+            return self.dispose(id, &watch.reason(&error));
+        }
+        let provision = self.provision();
+        let role = provision.live[&id].which.role();
+        Ok(match provision.controls.get(role) {
+            Control::Local(_) => {
+                provision.listeners.accept(id);
+                None
+            }
+            Control::Remote(_) => Some(Ready::Connected(id)),
+        })
+    }
+
     fn cancel_inspection(&mut self, id: u64) -> Result<(), String> {
         let provision = self.provision();
         if provision.active.get(&id).is_some_and(Job::inspecting) {
@@ -568,8 +695,8 @@ pub(super) trait Provisioner<'p>: super::Io {
                 let start = start.ok_or("missing launch state")?;
                 let Parts { provision, logged } = self.parts();
                 match provision.created(id, start, now, cancelled, result, logged)? {
-                    ledger::Next::Persist(write) => self.save(write)?,
-                    ledger::Next::Registered(made) => ready.extend(self.register(id, made)?),
+                    Next::Persist(write) => self.save(write)?,
+                    Next::Registered(made) => ready.extend(self.register(id, made)?),
                 }
             }
             ResultOf::Inspected(listed) => {
@@ -694,21 +821,20 @@ pub(super) trait Provisioner<'p>: super::Io {
         Ok(())
     }
 
-    fn begin_sweep(
-        &mut self,
-        slot: u64,
-        known: Vec<Ownership>,
-    ) -> Result<Option<Result<(), String>>, String> {
+    /// The ownership a sweep must resolve.
+    fn claims(&mut self) -> Result<Vec<Ownership>, String> {
+        Ok(self.provision().inventory.outstanding().collect())
+    }
+
+    /// Starts the cleanup sweep. Returns its result if it ends without waiting.
+    fn begin_sweep(&mut self, slot: u64) -> Result<Option<Result<(), String>>, String> {
+        let known = self.claims()?;
         for handle in self.provision().cancel_inspections() {
             self.stop(handle);
         }
         let saving = self.saving();
         let provision = self.provision();
-        if saving
-            || !provision.active.is_empty()
-            || !provision.commands.is_empty()
-            || provision.cleanup.is_some()
-        {
+        if saving || !provision.idle(WaitFor::Providers) || provision.cleanup.is_some() {
             return Err("cleanup began with an outstanding provider operation".into());
         }
         let cleanup = Cleanup::new(slot, provision.placed, known)?;

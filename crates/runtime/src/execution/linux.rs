@@ -196,7 +196,7 @@ impl<H: Host> Linux<'_, '_, H> {
             .context("advancing sandbox tunnels")?;
         for arrival in arrivals {
             match arrival {
-                Arrival::Admission(id, connected) => ready.extend(self.admitted(id, connected)?),
+                Arrival::Admission(id, connected) => ready.extend(self.met(id, connected)?),
                 Arrival::Socket(id) => ready.push(Ready::Socket(id)),
             }
         }
@@ -209,26 +209,14 @@ impl<H: Host> Linux<'_, '_, H> {
                 let connected = admission
                     .stream
                     .and_then(|stream| self.poll.connect(id, stream));
-                ready.extend(self.admitted(id, connected)?);
+                ready.extend(self.met(id, connected)?);
             }
         }
         Ok(())
     }
 
-    fn admitted(&mut self, id: u64, connected: io::Result<()>) -> Result<Option<Ready>, String> {
-        self.cancel_inspection(id)?;
-        // A private admission can expire before creation returns.
-        let Some(looks) = self.provision.waiting.remove(&id) else {
-            return Ok(None);
-        };
-        match connected {
-            Ok(()) => Ok(Some(Ready::Connected(id))),
-            Err(error) => self.dispose(id, &looks.reason(&error)),
-        }
-    }
-
     fn socket_ready(&mut self, id: u64) -> Result<Option<Ready>, String> {
-        if !self.provision.waiting.contains_key(&id) {
+        if !self.provision.admitting(id) {
             return Ok(Some(Ready::Socket(id)));
         }
         match self.poll.accept(id) {
@@ -241,13 +229,10 @@ impl<H: Host> Linux<'_, '_, H> {
                 Ok(None)
             }
             Ok(()) => {
-                self.cancel_inspection(id)?;
-                self.provision.waiting.remove(&id);
                 self.poll.pause(id).context("holding the accepted socket")?;
-                self.provision.listeners.accept(id);
-                Ok(None)
+                self.met(id, Ok(()))
             }
-            Err(error) => self.admitted(id, Err(error)),
+            Err(error) => self.met(id, Err(error)),
         }
     }
 
@@ -294,8 +279,7 @@ impl<H: Host> Shutdown for Linux<'_, '_, H> {
     }
 
     fn start_sweep(&mut self) -> Result<(), String> {
-        let known = self.provision.inventory.outstanding().collect();
-        self.begin_sweep(0, known)?.unwrap_or(Ok(()))
+        self.begin_sweep(0)?.unwrap_or(Ok(()))
     }
 
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
@@ -387,8 +371,7 @@ impl<H: Host> Io for Linux<'_, '_, H> {
             }
             Work::Delete { id } => self.delete(id),
             Work::Verify { id } => {
-                let known = self.provision.inventory.outstanding().collect();
-                if let Some(done) = self.begin_sweep(id, known)? {
+                if let Some(done) = self.begin_sweep(id)? {
                     self.immediate.push(Ready::WorkFinished(done));
                 }
                 Ok(())

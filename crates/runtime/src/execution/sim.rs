@@ -712,7 +712,7 @@ impl Io for World<'_> {
             Work::Append(batch) => self.append(batch)?,
             Work::Verify { id } => {
                 self.storage.observe(Observation::FinishWork);
-                let Some(done) = self.verify(id)? else {
+                let Some(done) = self.begin_sweep(id)? else {
                     return Ok(());
                 };
                 Pending::Failed(Ready::WorkFinished(done))

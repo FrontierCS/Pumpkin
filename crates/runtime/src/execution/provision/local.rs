@@ -15,7 +15,7 @@ use crate::sandbox::{Inventory, Start};
 
 pub(in crate::execution) struct Job<'p, C> {
     pub wait: Wait,
-    pub cancelled: bool,
+    pub(super) cancelled: bool,
     pub(super) work: Work<'p, C>,
 }
 
@@ -120,7 +120,7 @@ impl<'p, C> Job<'p, C> {
         }
     }
 
-    pub(in crate::execution) fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self) {
         self.cancelled = true;
         if let Wait::Socket(_, by) = &mut self.wait {
             *by = Duration::ZERO;
@@ -144,7 +144,7 @@ impl<'p, C> Job<'p, C> {
         }
     }
 
-    pub(in crate::execution) fn drain(&mut self) -> bool {
+    pub(super) fn drain(&mut self) -> bool {
         match self.work {
             Work::Create(..) => {
                 // An incomplete send may still need to restore its previous checkpoint.
