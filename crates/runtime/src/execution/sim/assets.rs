@@ -9,7 +9,7 @@ use crate::{Signal, Stopped};
 
 impl World<'_> {
     pub(super) fn publish(&mut self) -> Result<Vec<AssetPublished>, Stopped> {
-        let storage = &*self.storage;
+        let storage = self.storage;
         let publishers = self.providers.as_ref().map(|provider| Publisher {
             provider: provider.assets(),
             storage,

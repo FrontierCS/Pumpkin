@@ -230,7 +230,7 @@ trait Shutdown: Io {
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>>;
     fn start_sweep(&mut self) -> Result<(), String>;
-    fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
+    fn finish_sweep(&mut self, cleanup: Result<(), String>) -> Result<(), String> {
         cleanup
     }
     fn stop_work(&mut self, keep: &std::collections::BTreeSet<u64>) -> io::Result<()>;

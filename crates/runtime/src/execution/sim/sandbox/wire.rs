@@ -203,7 +203,7 @@ impl Gateway {
     }
 }
 
-impl Guest {
+impl Guest<'_> {
     pub(super) fn observe(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         let gateway = &mut self.gateway;
         while let Some((msg, body)) = gateway.read.push(&mut bytes)? {

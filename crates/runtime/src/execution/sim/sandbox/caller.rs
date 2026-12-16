@@ -90,7 +90,7 @@ pub(super) fn output(call: &SimulationCall) -> OpCall {
     }
 }
 
-impl Guest {
+impl Guest<'_> {
     fn control(&mut self, control: &Control, kind: Kind) -> io::Result<()> {
         let delay = match &kind {
             Kind::Job(Job {

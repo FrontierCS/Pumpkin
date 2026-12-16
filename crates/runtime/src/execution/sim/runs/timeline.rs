@@ -6,7 +6,7 @@ use std::time::Duration;
 use provider::simulation::Providers;
 
 use super::super::Observation;
-use super::{Installation, Reaping, Report, Routes, SimulationRun, Stage, Stopped, Task};
+use super::{Installation, Reaping, Report, SimulationRun, Slot, Stage, Stopped, Task};
 
 /// One provider installation. A host's providers share a local clock, independent of other hosts.
 pub struct SimulationHost<'a> {
@@ -69,7 +69,7 @@ impl<'w> SimulationTurn<'_, 'w> {
 
     /// The stable log prefix while this driver is running.
     pub fn follow<T>(&self, run: usize, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let stored = &self.active.get(&run)?.task.world.storage;
+        let stored = self.active.get(&run)?.task.world.storage;
         Some(read(&stored.bytes.borrow()[..stored.durable.get()]))
     }
 
@@ -198,11 +198,11 @@ pub fn simulate_hosts<'w>(
     mut poll: impl FnMut(SimulationTurn<'_, '_>, &mut Vec<SimulationSubmission<'w>>) -> Option<Duration>,
 ) -> Result<(), Stopped> {
     let hosts = installations(settings)?;
-    // Owners borrow their route tables until their last turn. Slots never move
-    // as later submissions arrive, including builds that finish out of order.
-    let mut routes: Vec<_> = std::iter::repeat_with(|| None).take(capacity).collect();
+    // Drivers, log writers and guests borrow their run's storage and route tables.
+    // Keep each slot in place as later builds finish and new runs arrive.
+    let mut slots: Vec<_> = std::iter::repeat_with(|| None).take(capacity).collect();
     let mut admissions = Admissions {
-        slots: routes.iter_mut().enumerate(),
+        slots: slots.iter_mut().enumerate(),
         tags: BTreeSet::new(),
         shared: capacity > 1,
     };
@@ -265,7 +265,7 @@ fn installations<'p>(settings: &[SimulationHost<'p>]) -> Result<Vec<Installation
 }
 
 struct Admissions<'w> {
-    slots: std::iter::Enumerate<std::slice::IterMut<'w, Option<Routes>>>,
+    slots: std::iter::Enumerate<std::slice::IterMut<'w, Option<Slot>>>,
     tags: BTreeSet<String>,
     shared: bool,
 }

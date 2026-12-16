@@ -11,8 +11,8 @@ use stdx::time::Virtual;
 
 use super::service::Reaping;
 use super::{
-    Owner, ReapCrash, Record, Report, Schedule, SimulationCall, SimulationFault, SimulationScript,
-    Stopped, World,
+    Memory, Owner, ReapCrash, Record, Report, Schedule, SimulationCall, SimulationFault,
+    SimulationScript, Stopped, World,
 };
 use crate::execution::owner::Phase;
 use crate::execution::routing;
@@ -101,27 +101,35 @@ pub fn simulate_schedule<'w>(
     timeline::single(providers, capacity, poll)
 }
 
+struct Slot {
+    storage: Memory,
+    routes: Routes,
+}
+
+#[derive(Default)]
 struct Routes {
     tables: BTreeMap<RoleId, routing::Table>,
     budgets: Option<crate::Budgets>,
 }
 
 impl Routes {
-    fn new(world: &mut World<'_>, script: SimulationScript<'_>) -> Result<Self, Stopped> {
+    fn configure(
+        &mut self,
+        world: &mut World<'_>,
+        script: SimulationScript<'_>,
+    ) -> Result<(), Stopped> {
         let workflow = world.placed.workflow();
-        let mut tables = BTreeMap::new();
-        let mut budgets = None;
         if let Some(model) = world.script(script)? {
             let served = crate::model::routes(workflow, model.servings)?;
-            tables = routing::tables(workflow, &served);
-            budgets = Some(model.budgets);
+            self.tables = routing::tables(workflow, &served);
+            self.budgets = Some(model.budgets);
         } else if workflow
             .roles()
             .any(|(role, _)| workflow.model(role).is_some())
         {
             return Err("supply the simulated model routes".to_owned().into());
         }
-        Ok(Self { tables, budgets })
+        Ok(())
     }
 }
 
@@ -136,12 +144,12 @@ enum Stage<'w> {
     Start(&'w Bodies<'w>),
     Running(Box<Driver<'w>>, Phase),
     Settling(Box<Driver<'w>>, Result<(), Stopped>),
-    Leave(Box<Done>),
-    Reap(Box<Recovery>),
+    Leave(Box<Done<'w>>),
+    Reap(Box<Recovery<'w>>),
 }
 
-struct Recovery {
-    record: Record,
+struct Recovery<'w> {
+    record: Record<'w>,
     completed: Result<(), Stopped>,
     outcome: Option<Outcome>,
     state: Reaping,
@@ -149,7 +157,7 @@ struct Recovery {
 
 struct Driver<'w> {
     owner: Owner<'w>,
-    record: Record,
+    record: Record<'w>,
     reserved: ByProvider<Reservation>,
 }
 
@@ -206,14 +214,14 @@ impl<'w> Installation<'w> {
     }
 }
 
-struct Done {
-    record: Option<Record>,
+struct Done<'w> {
+    record: Option<Record<'w>>,
     outcome: Result<Outcome, Stopped>,
     cleanup_error: Option<Stopped>,
 }
 
-impl Done {
-    fn recorded(record: Record, outcome: Option<Outcome>, result: Result<(), Stopped>) -> Self {
+impl<'w> Done<'w> {
+    fn recorded(record: Record<'w>, outcome: Option<Outcome>, result: Result<(), Stopped>) -> Self {
         let mut error = result.err();
         let outcome = outcome.ok_or_else(|| {
             error
@@ -233,21 +241,24 @@ impl<'w> Task<'w> {
         installation: &'w Installation<'w>,
         run: SimulationRun<'w>,
         shared: bool,
-        slot: &'w mut Option<Routes>,
+        slot: &'w mut Option<Slot>,
     ) -> Result<Box<Self>, Stopped> {
-        let mut sockets = std::path::PathBuf::from("/sockets");
-        if shared {
-            sockets.push(run.run.as_str());
-        }
+        let Slot { storage, routes } = slot.insert(Slot {
+            storage: Memory::new(installation.clock.since(run.start), run.schedule.fault),
+            routes: Routes::default(),
+        });
         let mut world = World::new(
-            run.schedule,
+            run.schedule.seed,
             run.start,
             run.outputs,
             run.placed,
             installation,
             run.run,
-            sockets,
+            storage,
         )?;
+        if shared {
+            world.sockets.push(world.run.as_str());
+        }
         let hard_end = run
             .start
             .checked_add(world.hard_end)
@@ -287,7 +298,7 @@ impl<'w> Task<'w> {
                 .to_owned()
                 .into());
         }
-        let routes = slot.insert(Routes::new(&mut world, run.script)?);
+        routes.configure(&mut world, run.script)?;
         Ok(Box::new(Self {
             world,
             routes,
@@ -318,7 +329,10 @@ impl<'w> Task<'w> {
             .report(Some(record), outcome.ok_or_else(|| why.clone()), Some(why))
     }
 
-    fn start(&mut self, bodies: &'w Bodies<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
+    fn start(
+        &mut self,
+        bodies: &'w Bodies<'w>,
+    ) -> Result<ControlFlow<Done<'w>, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let placed = world.placed;
         let reserved = crate::sandbox::reserve(placed, |name, phases| {
@@ -383,13 +397,13 @@ impl<'w> Task<'w> {
         }))
     }
 
-    fn step(&mut self, stage: Stage<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
+    fn step(&mut self, stage: Stage<'w>) -> Result<ControlFlow<Done<'w>, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let (mut driver, completed) = match stage {
             Stage::Start(bodies) => return self.start(bodies),
             Stage::Running(mut driver, phase) => {
                 let completed = match phase.advance(&mut driver.owner, &mut driver.record, world) {
-                    ControlFlow::Continue(phase) if !world.restarted() => {
+                    ControlFlow::Continue(phase) if !world.disk.crashed => {
                         return Ok(ControlFlow::Continue(Stage::Running(driver, phase)));
                     }
                     ControlFlow::Continue(Phase::Run(_)) => {
@@ -407,7 +421,7 @@ impl<'w> Task<'w> {
                     )
                     | ControlFlow::Break(done) => done,
                 };
-                if world.restarted() {
+                if world.disk.crashed {
                     return Ok(ControlFlow::Continue(self.lost(*driver, completed)));
                 }
                 // Linux joins the log writer before the run releases its reservation.

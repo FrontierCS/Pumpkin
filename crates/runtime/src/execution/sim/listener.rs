@@ -9,7 +9,7 @@ use crate::execution::listener::{Bound, Completion, Request};
 impl World<'_> {
     pub(super) fn listeners(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
         let mut ready = Vec::new();
-        while !self.restarted() {
+        while !self.disk.crashed {
             let (at, done) = if let Some(pending) = self.listener.take() {
                 pending
             } else if let Some(request) = self.provision.listeners.next() {
@@ -40,7 +40,7 @@ impl World<'_> {
         Ok(ready)
     }
 
-    fn run_listener(&self, request: Request) -> Result<(Duration, Completion<()>), String> {
+    fn run_listener(&mut self, request: Request) -> Result<(Duration, Completion<()>), String> {
         let (id, op) = match request {
             Request::Bind(id, _) => (id, ListenerOperation::Bind),
             Request::Unlink(id, _) => (id, ListenerOperation::Unlink),
@@ -69,7 +69,7 @@ impl World<'_> {
             }
         };
         if self.storage.inject(SimulationFault::LoseListenerReply(op)) {
-            self.storage.crashed.set(true);
+            self.disk.crashed = true;
             return Err("the driver stopped before the listener replied".into());
         }
         let mut at = self.now();

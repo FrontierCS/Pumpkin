@@ -67,7 +67,7 @@ impl<'p> World<'p> {
                 _ => None,
             })?;
         self.cloud = Cloud::default();
-        if !self.restarted() {
+        if !self.disk.crashed {
             let published = tunnel::publish(self.placed, &listening, |peer, _, _, images| {
                 images
                     .iter()
@@ -365,10 +365,9 @@ fn execute(
     }
     let reply = peer.execute(now, command);
     if launch.is_some() {
-        let count = storage.dispatched.get() + 1;
-        storage.dispatched.set(count);
-        if storage.inject(SimulationFault::CrashAfterDispatch(count)) {
-            storage.crashed.set(true);
+        disk.dispatched += 1;
+        if storage.inject(SimulationFault::CrashAfterDispatch(disk.dispatched)) {
+            disk.crashed = true;
         }
     }
     let ready = now.saturating_add(reply.delay).min(command.by);

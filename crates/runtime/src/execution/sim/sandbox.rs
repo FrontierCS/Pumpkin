@@ -22,10 +22,10 @@ mod wire;
 
 const WINDOW: usize = 64 * 1024;
 
-pub(super) struct Sandbox {
+pub(super) struct Sandbox<'w> {
     pub(super) interest: Option<Interest>,
     input: Input,
-    guest: Guest,
+    guest: Guest<'w>,
 }
 
 enum Input {
@@ -34,10 +34,10 @@ enum Input {
     Closed,
 }
 
-struct Guest {
+struct Guest<'w> {
     id: u64,
     which: Which,
-    memory: Rc<Memory>,
+    memory: &'w Memory,
     files: Files,
     payload: Rc<[u8]>,
     next_payload: Rc<[u8]>,
@@ -84,7 +84,7 @@ impl Socket {
 impl super::World<'_> {
     pub(super) fn guests(&mut self, timeout: &mut Duration) -> io::Result<()> {
         let now = self.storage.clock.now();
-        let runnable = |peer: &Sandbox| peer.next_turn().is_some_and(|at| at <= now);
+        let runnable = |peer: &Sandbox<'_>| peer.next_turn().is_some_and(|at| at <= now);
         let count = self.peers.values().filter(|peer| runnable(peer)).count();
         if count == 0 {
             if let Some(at) = self.peers.values().filter_map(Sandbox::next_turn).min() {
@@ -113,12 +113,12 @@ impl super::World<'_> {
     }
 }
 
-impl Sandbox {
+impl<'w> Sandbox<'w> {
     pub(super) fn new(
         id: u64,
         which: Which,
         script: Option<&Script>,
-        memory: &Rc<Memory>,
+        memory: &'w Memory,
     ) -> io::Result<Self> {
         let mut gateway = wire::Gateway::new();
         if memory.inject(SimulationFault::IncompatibleHello) {
@@ -138,7 +138,7 @@ impl Sandbox {
             guest: Guest {
                 id,
                 which,
-                memory: Rc::clone(memory),
+                memory,
                 files: Files::default(),
                 payload: Rc::default(),
                 next_payload: Rc::default(),
@@ -309,7 +309,7 @@ fn final_ack(reply: &OpReply<impl Clone>) -> Option<u64> {
     }
 }
 
-impl Io for Guest {
+impl Io for Guest<'_> {
     fn now(&self) -> Duration {
         self.memory.clock.now()
     }
@@ -356,7 +356,7 @@ impl Io for Guest {
 
     fn write(&mut self, source: Source, buf: &[u8]) -> io::Result<usize> {
         if source == Source::Gateway {
-            return self.gateway.send(buf, &self.memory);
+            return self.gateway.send(buf, self.memory);
         }
         let Source::Client(id) = source else {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -422,7 +422,7 @@ fn available(bytes: &mut VecDeque<u8>, buf: &mut [u8]) -> io::Result<usize> {
     bytes.read(buf)
 }
 
-impl Host for Guest {
+impl Host for Guest<'_> {
     type Destination = Files;
 
     fn open(&mut self, path: &Path, root: Root) -> io::Result<Files> {
@@ -506,7 +506,7 @@ impl Host for Guest {
     }
 }
 
-impl Guest {
+impl Guest<'_> {
     fn available(&self, socket: &Socket, endpoint: Endpoint) -> bool {
         socket.caller.endpoint() == endpoint
             && socket.ready_at <= self.now()

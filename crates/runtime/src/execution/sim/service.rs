@@ -35,6 +35,7 @@ fn dispatch<'p>(
     slot: u64,
     job: &mut Job<'p, Check<'p>>,
     storage: &Memory,
+    disk: &mut super::disk::Disk,
     origin: Duration,
 ) -> Result<Option<Completion>, String> {
     if busy.is_some() {
@@ -85,7 +86,7 @@ fn dispatch<'p>(
     if matches!(reply, Completion::Unlinked(_, Ok(())))
         && storage.inject(SimulationFault::LoseProviderUnlinkReply)
     {
-        storage.crashed.set(true);
+        disk.crashed = true;
         return Ok(None);
     }
     Ok(Some(reply))
@@ -138,7 +139,7 @@ pub(super) enum Reaping {
 
 impl World<'_> {
     pub(super) fn crash(&mut self, why: &str) -> Stopped {
-        self.storage.crashed.set(true);
+        self.disk.crashed = true;
         why.to_owned().into()
     }
 
@@ -271,7 +272,7 @@ impl Shutdown for World<'_> {
         self.verify(0)?.unwrap_or(Ok(()))
     }
 
-    fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
+    fn finish_sweep(&mut self, cleanup: Result<(), String>) -> Result<(), String> {
         let disk = &self.disk;
         if disk.poisoned() {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
@@ -297,7 +298,7 @@ impl Shutdown for World<'_> {
                     }),
                 "the unwritten sandbox must remain live with a durable launch intent"
             );
-            self.storage.crashed.set(true);
+            self.disk.crashed = true;
         }
         cleanup
     }
@@ -353,7 +354,7 @@ impl<'p> World<'p> {
             return Err("work cleanup began with outstanding provider operations".into());
         }
         self.cloud.inspections.clear();
-        let known = if self.restarted() {
+        let known = if self.disk.crashed {
             self.disk.claims()?
         } else {
             self.provision.admissions.inventory.outstanding().collect()
@@ -365,7 +366,7 @@ impl<'p> World<'p> {
     fn advance_cleanup(&mut self, mut cleanup: Box<Cleanup>) -> Option<Result<(), String>> {
         let id = cleanup.slot;
         let now = self.now();
-        let restarted = self.restarted();
+        let restarted = self.disk.crashed;
         loop {
             match cleanup.advance(|role, request: Request<'_>| {
                 if let Some(remote) = self.remote(role) {
@@ -407,7 +408,7 @@ impl<'p> World<'p> {
         };
         self.deleted.push(id);
         self.storage.observe(Observation::Deleted(id));
-        if self.storage.crashed.get() {
+        if self.disk.crashed {
             return Ok(());
         }
         let live = self.live.remove(&id).ok_or("missing sandbox id")?;
@@ -535,7 +536,7 @@ impl<'p> World<'p> {
                     _ => None,
                 };
                 for member in which.members(id, self.placed.workflow()) {
-                    let peer = Sandbox::new(member, which, script, &self.storage)
+                    let peer = Sandbox::new(member, which, script, self.storage)
                         .map_err(|why| why.to_string())?;
                     if self.peers.insert(member, peer).is_some()
                         || self.snapshots.contains_key(&member)
@@ -653,18 +654,15 @@ impl<'p> World<'p> {
     pub(super) fn providers(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
         self.provider_reply(timeout);
         let ready = self.flush_writes(timeout)?;
-        if !ready.is_empty() {
-            return Ok(ready);
-        }
         let count =
             self.provision.active.len() + self.cloud.jobs.len() + self.cloud.inspections.len();
-        if count == 0 {
-            return Ok(Vec::new());
+        if count == 0 || !ready.is_empty() {
+            return Ok(ready);
         }
         let [.., high, low, batch] = self.schedule.to_be_bytes();
         let first = usize::from(u16::from_be_bytes([high, low])) % count;
         let mut budget = 1 + usize::from(batch) % count;
-        let recovering = self.restarted();
+        let recovering = self.disk.crashed;
         'batch: for range in [first..count, 0..first] {
             let sockets = self
                 .provision
@@ -679,19 +677,20 @@ impl<'p> World<'p> {
                 .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
                 let now = self.storage.clock.now();
-                let busy = self.provider_io.is_some();
-                if !pending.ready(now, timeout, &mut self.socket_bytes, busy)? {
+                let io = &mut self.provider_io;
+                if !pending.ready(now, timeout, &mut self.socket_bytes, io.is_some())? {
                     continue;
                 }
+                let inventory = &mut self.provision.admissions.inventory;
+                let disk = &mut self.disk;
                 let result = match pending {
                     Pending::Socket(job) => {
-                        let inventory = &mut self.provision.admissions.inventory;
                         if !matches!(job.wait, Wait::Queued(_))
                             && let Some(done) = job.step(id, now, self.placed, inventory)
                         {
                             Some(done)
                         } else if let Some(reply) =
-                            dispatch(&mut self.provider_io, id, job, &self.storage, self.origin)?
+                            dispatch(io, id, job, self.storage, disk, self.origin)?
                         {
                             job.completed(reply);
                             job.step(id, now, self.placed, inventory)
@@ -701,9 +700,9 @@ impl<'p> World<'p> {
                     }
                     Pending::Command(active) => active.step(
                         self.placed,
-                        &self.storage,
-                        &mut self.disk,
-                        &mut self.provision.admissions.inventory,
+                        self.storage,
+                        disk,
+                        inventory,
                         &mut self.cloud.spawn_at,
                     ),
                 };
@@ -715,7 +714,7 @@ impl<'p> World<'p> {
                     None => {}
                 }
                 budget -= 1;
-                if budget == 0 || (!recovering && self.storage.crashed.get()) {
+                if budget == 0 || (!recovering && self.disk.crashed) {
                     break 'batch;
                 }
             }
@@ -731,7 +730,7 @@ impl<'p> World<'p> {
         recovering: bool,
     ) -> Result<Vec<Ready>, String> {
         let mut ready = self.flush_writes(timeout)?;
-        if recovering || !self.restarted() {
+        if recovering || !self.disk.crashed {
             ready.extend(self.finished(id, done)?);
             ready.extend(self.flush_writes(timeout)?);
         }
@@ -776,7 +775,7 @@ impl<'p> World<'p> {
                     .push_front((self.now(), ledger::Request::Publish(next)));
                 break;
             }
-            if self.restarted() {
+            if self.disk.crashed {
                 break;
             }
         }
@@ -904,7 +903,7 @@ impl<'p> World<'p> {
                 }
             }
         }
-        let mut reply = match disk.write(request, &mut self.logged, &self.storage) {
+        let mut reply = match disk.write(request, &mut self.logged, self.storage) {
             ControlFlow::Continue(next) => return Ok(Some(next)),
             ControlFlow::Break(reply) => reply,
         };
@@ -926,12 +925,12 @@ impl<'p> World<'p> {
             }
             if torn {
                 assert!(saved.result.is_err() && self.disk.claims().is_err());
-                self.storage.crashed.set(true);
+                self.disk.crashed = true;
             }
             if saved.result.is_ok() {
                 self.storage.observe(Observation::Checkpoint(*id));
                 if self.storage.inject(SimulationFault::LoseCheckpoint) {
-                    self.storage.crashed.set(true);
+                    self.disk.crashed = true;
                     return Ok(None);
                 }
             }
@@ -942,7 +941,7 @@ impl<'p> World<'p> {
 
     fn received(&mut self, reply: ledger::Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
         match reply {
-            ledger::Reply::Published(result) if self.restarted() => {
+            ledger::Reply::Published(result) if self.disk.crashed => {
                 result?;
                 return Err("the driver stopped after syncing the verdict directory".into());
             }
@@ -956,7 +955,7 @@ impl<'p> World<'p> {
                 active.job.issued(result);
                 match active.step(
                     self.placed,
-                    &self.storage,
+                    self.storage,
                     &mut self.disk,
                     &mut self.provision.admissions.inventory,
                     &mut self.cloud.spawn_at,

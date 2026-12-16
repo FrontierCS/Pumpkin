@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 
 use decision::{Action, Event, Outcome, PayloadRef};
@@ -220,7 +219,7 @@ struct World<'w> {
     socket_bytes: u64,
     schedule: u64,
     disk: disk::Disk,
-    storage: Rc<Memory>,
+    storage: &'w Memory,
     scripts: BTreeMap<AgentId, Script>,
     models: crate::model::Service<capture::Memory>,
     capture: Option<capture::Pending>,
@@ -232,7 +231,7 @@ struct World<'w> {
     trees: super::trees::Service<Files>,
     tree_request: Option<tree::Pending>,
     logged: Vec<Entry>,
-    peers: BTreeMap<u64, Sandbox>,
+    peers: BTreeMap<u64, Sandbox<'w>>,
     // Only the observer maps provider receipts back to pre-crash slot numbers.
     resources: BTreeMap<&'w Name, BTreeMap<String, u64>>,
     snapshots: BTreeMap<u64, BTreeMap<PathBuf, Vec<u8>>>,
@@ -242,31 +241,19 @@ struct World<'w> {
 
 impl<'w> World<'w> {
     fn new(
-        schedule: Schedule,
+        seed: u64,
         origin: Duration,
         outputs: Vec<Vec<SimulationCall>>,
         placed: &'w Placed,
         installation: &'w runs::Installation<'w>,
         run: RunTag,
-        sockets: PathBuf,
+        storage: &'w Memory,
     ) -> Result<Self, String> {
-        let seed = schedule.seed;
         let workflow = placed.workflow();
         if outputs.len() != workflow.agents().len() {
             return Err("supply one sequence of output calls per agent".into());
         }
         let providers = installation.select(placed)?;
-        let storage = Rc::new(Memory {
-            clock: installation.clock.since(origin),
-            fault: Cell::new(schedule.fault),
-            dispatched: Cell::default(),
-            crashed: Cell::default(),
-            interrupted: Cell::default(),
-            trace: RefCell::default(),
-            bytes: RefCell::default(),
-            durable: Cell::default(),
-            payloads: RefCell::default(),
-        });
         let mut scripts = BTreeMap::new();
         for (agent, outputs) in workflow.agents().zip(outputs) {
             scripts.insert(
@@ -285,7 +272,7 @@ impl<'w> World<'w> {
             origin,
             socket_bytes: 0,
             delay: Duration::ZERO,
-            sockets,
+            sockets: "/sockets".into(),
             listener: None,
             hard_end: decision::lasts(placed),
             cloud: cloud::Cloud::default(),
@@ -396,8 +383,8 @@ impl<'w> World<'w> {
         &mut self,
         actions: &[Action],
         assets: Vec<crate::log::AssetPublished>,
-    ) -> Result<Record, String> {
-        let mut log = Encoder::new("log.jsonl".into(), Rc::clone(&self.storage), assets);
+    ) -> Result<Record<'w>, String> {
+        let mut log = Encoder::new("log.jsonl".into(), self.storage, assets);
         // Production writes and syncs run_started before handing off to the owner.
         let epoch = UnixTime::after_epoch(self.origin);
         log.start(self.placed.workflow(), epoch, self.hard_end, actions)?;
@@ -418,10 +405,6 @@ impl<'w> World<'w> {
         })
     }
 
-    fn restarted(&self) -> bool {
-        self.storage.crashed.get()
-    }
-
     // A signal, failed directory sync or lost reply can leave a linked
     // verdict the owner never acknowledged. Disk::complete checks its bytes.
     fn observed(&self, owner: Owner<'_>) -> Option<Outcome> {
@@ -436,7 +419,7 @@ impl<'w> World<'w> {
         }
     }
 
-    fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_>) -> Result<(), String> {
+    fn settle(&mut self, record: &mut Record<'_>, owner: &mut Owner<'_>) -> Result<(), String> {
         let late = self.finish_append();
         self.finish_trees();
         owner.settle(&mut record.log, late, &mut self.logged)
@@ -444,13 +427,12 @@ impl<'w> World<'w> {
 
     fn report(
         mut self,
-        record: Option<Record>,
+        record: Option<Record<'_>>,
         outcome: Result<Outcome, Stopped>,
         cleanup_error: Option<Stopped>,
     ) -> Result<Report, Stopped> {
-        let crashed = self.restarted();
         let (mut files, events) = if let Some(mut record) = record {
-            if !crashed {
+            if !self.disk.crashed {
                 self.flush(
                     &mut record,
                     outcome.as_ref().err().or(cleanup_error.as_ref()),
@@ -469,22 +451,19 @@ impl<'w> World<'w> {
                 .into_iter()
                 .map(|(id, peer)| (id, peer.contents())),
         );
-        let storage = Rc::into_inner(self.storage)
-            .ok_or_else(|| "a simulated client still owns the record".to_owned())?;
         self.disk.complete(
             self.placed.workflow(),
             outcome.as_ref(),
             cleanup_error.as_ref(),
-            crashed,
         )?;
         files.extend(self.disk.into_files());
         Ok(Report {
             outcome,
             cleanup_error,
-            trace: storage.trace.into_inner(),
+            trace: self.storage.trace.take(),
             files,
             before_reap: self.before_reap,
-            durable: storage.durable.get(),
+            durable: self.storage.durable.get(),
             sandboxes,
             live: self
                 .resources
@@ -493,12 +472,12 @@ impl<'w> World<'w> {
                 .collect(),
             deleted: self.deleted,
             replies: self.replies,
-            payloads: storage.payloads.into_inner(),
+            payloads: self.storage.payloads.take(),
             events,
         })
     }
 
-    fn flush(&mut self, record: &mut Record, stopped: Option<&Stopped>) -> Result<(), String> {
+    fn flush(&mut self, record: &mut Record<'_>, stopped: Option<&Stopped>) -> Result<(), String> {
         let before = self.storage.bytes.borrow().len();
         if !record.log.incomplete() {
             if let Some(error @ Stopped::Interrupted(_)) = stopped {
@@ -541,7 +520,7 @@ impl<'w> World<'w> {
         }
     }
 
-    fn peer(&mut self, id: u64) -> io::Result<&mut Sandbox> {
+    fn peer(&mut self, id: u64) -> io::Result<&mut Sandbox<'w>> {
         self.peers
             .get_mut(&id)
             .ok_or_else(|| io::ErrorKind::NotConnected.into())
@@ -796,7 +775,7 @@ impl Io for World<'_> {
         // Retain a pending append until no provider error can discard the batch.
         let admission = self.admission(&mut timeout)?;
         let provider = self.advance(&mut timeout)?;
-        if self.restarted() {
+        if self.disk.crashed {
             return Err("the driver stopped before observing the provider's reply"
                 .to_owned()
                 .into());
@@ -873,8 +852,6 @@ impl Io for World<'_> {
 }
 
 struct Memory {
-    dispatched: Cell<usize>,
-    crashed: Cell<bool>,
     interrupted: Cell<bool>,
     fault: Cell<Option<SimulationFault>>,
     clock: stdx::time::Virtual,
@@ -885,6 +862,18 @@ struct Memory {
 }
 
 impl Memory {
+    fn new(clock: stdx::time::Virtual, fault: Option<SimulationFault>) -> Self {
+        Self {
+            clock,
+            fault: Cell::new(fault),
+            interrupted: Cell::default(),
+            trace: RefCell::default(),
+            bytes: RefCell::default(),
+            durable: Cell::default(),
+            payloads: RefCell::default(),
+        }
+    }
+
     fn observe(&self, event: Observation) {
         self.trace.borrow_mut().push((self.clock.now(), event));
     }
@@ -929,12 +918,12 @@ impl Memory {
     }
 }
 
-struct Record {
-    log: Encoder<Rc<Memory>>,
+struct Record<'w> {
+    log: Encoder<&'w Memory>,
     events: Vec<(Duration, Event, Vec<Action>)>,
 }
 
-impl Journal for Record {
+impl Journal for Record<'_> {
     fn encoder(&mut self) -> &mut Encoder<impl Storage> {
         &mut self.log
     }

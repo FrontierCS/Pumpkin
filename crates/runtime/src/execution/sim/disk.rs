@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 
 use ownership::{Receipt, Snapshot};
@@ -21,6 +20,8 @@ use crate::sandbox::sweep::Deletions;
 use crate::{Stopped, record};
 
 pub(super) struct Disk {
+    pub(super) dispatched: usize,
+    pub(super) crashed: bool,
     run: provider::RunTag,
     files: BTreeMap<PathBuf, Vec<u8>>,
     journal: Journal<Buffer>,
@@ -100,6 +101,8 @@ impl Disk {
             fault: None,
         };
         Self {
+            dispatched: 0,
+            crashed: false,
             run: run.clone(),
             files: {
                 let build =
@@ -265,11 +268,11 @@ impl Disk {
                     return Err("the verdict could not be published".into());
                 }
                 Step::Link(..) if storage.inject(SimulationFault::LoseVerdictFile) => {
-                    storage.crashed.set(true);
+                    self.crashed = true;
                     return Err("the driver stopped before linking the verdict".into());
                 }
                 Step::SyncDir(_) if storage.inject(SimulationFault::CrashBeforeVerdictSync) => {
-                    storage.crashed.set(true);
+                    self.crashed = true;
                     return Err("the driver stopped before syncing the directory".into());
                 }
                 Step::SyncDir(_) if storage.inject(SimulationFault::FailVerdictDirectory) => {
@@ -283,14 +286,14 @@ impl Disk {
                     storage.observe(Observation::VerdictLinked);
                     if storage.inject(SimulationFault::LoseLinkedVerdict) {
                         assert!(self.files.remove(to).is_some());
-                        storage.crashed.set(true);
+                        self.crashed = true;
                         return Err("the machine stopped before syncing the directory".into());
                     }
                 }
                 Write::Durable => {
                     storage.observe(Observation::Published);
                     if storage.inject(SimulationFault::LoseVerdictDirectory) {
-                        storage.crashed.set(true);
+                        self.crashed = true;
                     }
                 }
                 _ => {}
@@ -316,7 +319,6 @@ impl Disk {
         workflow: &schema::workflow::Workflow,
         outcome: Result<&decision::Outcome, &Stopped>,
         cleanup_error: Option<&Stopped>,
-        crashed: bool,
     ) -> Result<(), String> {
         let path = Path::new(record::replace::OUTCOME);
         if let Ok(value) = outcome {
@@ -330,7 +332,7 @@ impl Disk {
             .map(serde_json::from_slice)
             .transpose()
             .map_err(|error| error.to_string())?;
-        if crashed {
+        if self.crashed {
             if cleanup_error.is_none()
                 && let Some(mut value) = saved
                 && record::State::parse(path, &value)?.pending()
@@ -399,7 +401,7 @@ impl Receipts for World<'_> {
     }
 }
 
-impl crate::log::Storage for Rc<Memory> {
+impl crate::log::Storage for &Memory {
     fn now(&self) -> Duration {
         self.clock.now()
     }
@@ -409,7 +411,7 @@ impl crate::log::Storage for Rc<Memory> {
     }
 }
 
-impl Sink for Rc<Memory> {
+impl Sink for &Memory {
     fn store(&mut self, payload: record::Payload) -> Result<(), String> {
         if record::reference(&payload.bytes) != payload.reference {
             return Err("the stored output does not match its reference".into());
