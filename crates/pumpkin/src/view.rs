@@ -218,8 +218,6 @@ struct View {
 }
 
 struct Row {
-    record: Record,
-    lost: bool,
     revision: Revision,
     json: JsonRow,
 }
@@ -698,7 +696,6 @@ impl View {
         let revision = Revision::read(&dir);
         if let Some(row) = self.ended.get(id)
             && Some(row.revision) == revision
-            && (!row.lost || row.record.ending()? == Some(Ending::Lost))
         {
             return Ok(Some(row.json.clone()));
         }
@@ -713,7 +710,7 @@ impl View {
             }
             let record = Record::open(&dir)?;
             if let Some(ending) = record.ending()? {
-                return self.ended_row(record, ending, revision).map(Some);
+                return self.ended_row(&record, ending, revision).map(Some);
             }
             Some(record)
         };
@@ -729,20 +726,19 @@ impl View {
             Some(ending) => {
                 let ending = ending.clone();
                 let record = Record::open(held.record.dir())?;
-                self.ended_row(record, ending, revision).map(Some)
+                self.ended_row(&record, ending, revision).map(Some)
             }
         }
     }
 
     fn ended_row(
         &mut self,
-        record: Record,
+        record: &Record,
         ending: Ending,
         revision: Option<Revision>,
     ) -> Result<JsonRow, ReadError> {
         let at = self.at.clone();
         let now = crate::unix_now();
-        let lost = ending == Ending::Lost;
         let used = record.used()?;
         // A lost run, or a reap's record of one, says what it used only in its log, which a row
         // reads only then.
@@ -750,15 +746,13 @@ impl View {
             Some(_) => None,
             None => record.progress()?.progress,
         };
-        let listed = Listed::of(&record, record.task()?, Some(ending), progress, used);
+        let listed = Listed::of(record, record.task()?, Some(ending), progress, used);
         let row = progress::Row::of(record.id(), &listed, now, &at);
         let row = self.membered(row).map_err(ReadError::Failed)?;
         let json = JsonRow::from(listed_json(&row, None));
         if let Some(revision) = revision {
             let id = record.id().to_owned();
             let row = Row {
-                record,
-                lost,
                 revision,
                 json: json.clone(),
             };

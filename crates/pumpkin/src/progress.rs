@@ -220,13 +220,8 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
     } = progress;
     if let Some(work_end) = *work_end {
         if let Some(call) = calls.iter().find(|call| call.of == CallOf::Final) {
-            let name = if call.end.is_some() {
-                "cleanup"
-            } else {
-                "final call"
-            };
             let doing = format!("job {} on {}", call.job, placed(&call.sandbox));
-            let mut phase = call_phase(call, name.to_owned(), doing);
+            let mut phase = call_phase(call, "final call".to_owned(), doing);
             phase.bound = phase.bound.map(|bound| bound.min(*hard_end));
             phase.doing.push_str(&flying);
             return phase;

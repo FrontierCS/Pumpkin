@@ -284,7 +284,7 @@ fn lists_the_last_day() {
 }
 
 #[test]
-fn cleanup_can_outlast_the_final_call_deadline() {
+fn cleanup_outlives_execution_deadlines() {
     let scratch = Scratch::new();
     let id = "20261108-120000-bbbbbbbb";
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -310,14 +310,8 @@ fn cleanup_can_outlast_the_final_call_deadline() {
         json!({"kind":"call_returned","job":0,"returned":outcome["verdict"]["result"]["values"]}),
         json!([{"kind":"finish"}]),
     ));
-    let dir = write_run(
-        &scratch,
-        id,
-        started,
-        &log,
-        Some(outcome),
-        &lease_places(Prices::Both),
-    );
+    let places = lease_places(Prices::Both);
+    let dir = write_run(&scratch, id, started, &log, Some(outcome), &places);
     let row = || {
         let out = scratch
             .pumpkin(&["ls", "--runs", "runs", "--json", id])
@@ -328,15 +322,30 @@ fn cleanup_can_outlast_the_final_call_deadline() {
         listed["runs"][0].take()
     };
     let driver = lock_driver(&dir);
-    let live = row();
-    assert_eq!(live["phase"]["name"], "cleanup");
-    assert_eq!(live["phase"]["bound_seconds"], Value::Null);
-    assert_eq!(live["phase"]["past_bound"], false);
+    let check = || {
+        let live = row();
+        assert_eq!(live["phase"]["name"], "cleanup");
+        assert_eq!(live["phase"]["bound_seconds"], Value::Null);
+        assert_eq!(live["phase"]["past_bound"], false);
+    };
+    check();
     drop(driver);
     let ended = row();
     assert_eq!(ended["state"], "finished");
     assert_eq!(ended["note"], "cleanup unconfirmed");
     assert!(ended["result"].is_array());
+
+    let mut abandoned = Vec::from(started_work(5));
+    abandoned.push(logged(
+        65,
+        json!({"kind":"tick"}),
+        json!([{"kind":"abandon"}]),
+    ));
+    let dir = write_run(&scratch, id, started, &abandoned, None, &places);
+    fs::remove_file(dir.join("outcome.json")).unwrap();
+    let _driver = lock_driver(&dir);
+    check();
+    assert_eq!(row()["steps"], json!([]));
 }
 
 #[test]

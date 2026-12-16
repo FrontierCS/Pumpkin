@@ -112,7 +112,7 @@ impl Clients {
         }
         let local = Record {
             run: &self.run,
-            files: &client.memory.0,
+            files: &client.memory.files,
         };
         Some(local.settled())
     }
@@ -159,7 +159,11 @@ impl Clients {
         }
         if remove {
             assert!(wake.is_none());
-            assert!(self.actors.iter().all(|client| client.memory.0 == *files));
+            assert!(
+                self.actors
+                    .iter()
+                    .all(|client| client.memory.files == *files)
+            );
             self.fate = Fate::Pruned;
             batch.clients.pruned += 1;
             batch.record("pruned", (&self.run, marker.at, now));
@@ -175,7 +179,7 @@ impl Clients {
         assert!(self.fate == Fate::Waiting && self.copied.is_none());
         for client in &self.actors {
             assert!(matches!(client.step, Step::Idle));
-            assert!(client.memory.0.is_empty());
+            assert!(client.memory.files.is_empty());
         }
     }
 
@@ -198,7 +202,7 @@ impl Clients {
             assert!(matches!(client.step, Step::Idle));
             assert!(client.cuts.is_empty() && client.losses.is_empty());
             assert!(
-                client.memory.0 == *files,
+                client.memory.files == *files,
                 "client {} holds a different record",
                 client.id
             );
@@ -360,7 +364,7 @@ impl Client {
                 .iter()
                 .filter_map(|name| {
                     self.memory
-                        .0
+                        .files
                         .get_key_value(Path::new(name))
                         .map(|(key, bytes)| (key.clone(), bytes.clone()))
                 })
@@ -415,7 +419,7 @@ impl Client {
             return Step::Lost(revision);
         }
         let noted = record.note(server.copied, &revision, now);
-        assert_eq!(noted, self.memory.0 == *record.files);
+        assert_eq!(noted, self.memory.files == *record.files);
         batch.clients.accepted += u64::from(noted);
         batch.clients.stale_ack += u64::from(!noted);
         if loss.is_some() {

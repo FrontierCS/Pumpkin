@@ -138,7 +138,7 @@ impl Record<'_> {
         match record::transfer(client, progress, request) {
             Ok(Ok(received)) => {
                 assert!(
-                    client.0 == *self.files,
+                    client.files == *self.files,
                     "a completed copy must match the entire source"
                 );
                 assert!(self.current(&received.revision));
@@ -147,13 +147,13 @@ impl Record<'_> {
             Err(Unanswered::Unreached(reason)) => {
                 assert_eq!(client.has_record(), visible);
                 let old = |name: &Path| previous.and_then(|files| files.get(name));
-                assert!(client.0.iter().all(|(name, data)| {
+                assert!(client.files.iter().all(|(name, data)| {
                     self.files.get(name) == Some(data) || old(name) == Some(data)
                 }));
                 if visible {
                     for name in record::MUTABLE.map(Path::new) {
                         assert_eq!(
-                            client.0.get(name),
+                            client.files.get(name),
                             old(name),
                             "partial refresh of {}",
                             name.display()
@@ -264,9 +264,9 @@ pub(super) fn check(seed: u64, report: Simulation, batch: &mut Batch) {
         }
         exchange(&mut files, history);
         let record = Record { run, files: &files };
-        assert!(files != client.0, "recovery should change the source");
+        assert!(files != client.files, "recovery should change the source");
         if random[31] < 32 {
-            orders::check(&client.0, &old, &record, clean, batch);
+            orders::check(&client.files, &old, &record, clean, batch);
         }
         assert!(
             !record.note(&mut copied, &old, now),

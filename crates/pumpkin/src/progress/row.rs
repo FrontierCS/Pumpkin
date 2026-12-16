@@ -95,7 +95,7 @@ impl Row {
         };
         let (state, phase, note) = match listed {
             Listed::Building => {
-                let phase = unbounded("building", age(runtime::minted(id)), "");
+                let phase = unbounded("building", age(runtime::minted(id)));
                 (State::Building, Some(phase), None)
             }
             Listed::Unstarted => {
@@ -154,10 +154,15 @@ impl Row {
                     .asked
                     .map(|asked| now.since_epoch().saturating_sub(asked));
                 let asked = asked.map(|age| age.as_secs());
-                row.phase = Some(unbounded("publishing", asked, ""));
+                row.phase = Some(unbounded("publishing", asked));
                 return row;
             };
             let at_run = now.since(progress.started);
+            if let Some(end) = progress.end {
+                let elapsed = at_run.saturating_sub(end);
+                row.phase = Some(unbounded("cleanup", Some(elapsed.as_secs())));
+                return row;
+            }
             let cancel = next::of_run("cancel", at, id);
             row.phase = Some(step(phase(progress, at_run), at_run, &cancel));
             row.steps = (children(progress, at_run).into_iter())
@@ -211,13 +216,13 @@ impl Row {
 }
 
 /// A step that has lasted `seconds`, with no bound.
-fn unbounded(name: &str, seconds: Option<u64>, doing: &str) -> Step {
+fn unbounded(name: &str, seconds: Option<u64>) -> Step {
     Step {
         name: name.to_owned(),
         seconds,
         bound_seconds: None,
         past_bound: false,
-        doing: doing.to_owned(),
+        doing: String::new(),
     }
 }
 

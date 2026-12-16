@@ -15,8 +15,9 @@ use super::claim::{self, Ownership};
 use super::{Record, ending, replace, sockets, write_json};
 use crate::System;
 use crate::read_error::read_optional;
-use crate::record::Status;
 use crate::record::reaps::{self, REAPS};
+use crate::record::replace::OUTCOME;
+use crate::record::{self, Status};
 use crate::sandbox::sweep::{Action, Deletions, Release};
 
 /// What [`Record::reap`] deleted.
@@ -51,19 +52,20 @@ impl Record {
         drop(pid);
         let dir = File::open(&self.dir).context(self.dir.display())?;
         dir.lock().context(self.dir.display())?;
-        let status = Status::read(&self.dir)?;
-        let lost = status.is_none();
-        let pending = status.as_ref().is_some_and(Status::pending);
-        let marked = lost.then(|| {
-            let outcome = crate::record::lost();
-            write_json(&System, &self.dir, "outcome.json", &outcome)
-        });
+        let path = self.dir.join(OUTCOME);
+        let saved = ending::read_outcome(&path)?;
+        let lost = saved.is_none();
+        let mut outcome = saved.unwrap_or_else(record::lost);
+        let pending = Status::parse(&path, &outcome)?.pending();
+        let marked = lost.then(|| write_json(&System, &self.dir, OUTCOME, &outcome));
         let with_outcome_error = |error: String| match &marked {
             Some(Err(write)) => format!("{write}; {error}"),
             _ => error,
         };
         let declared = self.reports().map_err(with_outcome_error)?;
-        let (mut journal, undeleted) = self.recover_claims(pending).map_err(with_outcome_error)?;
+        let (mut journal, undeleted) = self
+            .recover_claims(&mut outcome)
+            .map_err(with_outcome_error)?;
         let reached = |name: &Name| providers.iter().any(|(on, _)| *on == name);
         for item in &undeleted {
             let name = item.provider();
@@ -79,7 +81,7 @@ impl Record {
         }
         let mut sandboxes = Vec::new();
         let release = Release::new(providers.iter().copied(), undeleted);
-        let sweep = self.sweep(&run, release, &mut journal, &mut sandboxes);
+        let sweep = self.sweep(&run, release, &mut journal, &mut sandboxes, &mut outcome);
         if let Some(Err(error)) = marked {
             return crate::failed_also(Err(error), sweep);
         }
@@ -92,8 +94,9 @@ impl Record {
             Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
             Some(Err(error)) => return Err(error).context(sockets.display()),
         };
-        if complete && (lost || pending) {
-            self.swept()?;
+        if complete && pending {
+            record::completion(&mut outcome, None)?;
+            write_json(&System, &self.dir, OUTCOME, &outcome)?;
         }
         Ok(Reaped {
             sandboxes,
@@ -105,7 +108,7 @@ impl Record {
 
     fn recover_claims(
         &self,
-        pending: bool,
+        outcome: &mut Value,
     ) -> Result<(claim::Journal<claim::Disk<'static, System>>, Vec<Ownership>), String> {
         let snapshot = claim::recover(&self.dir)?;
         let mut journal = claim::Disk::open(&System, &self.dir, snapshot.writer(&self.id))?;
@@ -123,7 +126,7 @@ impl Record {
             }
             Ok(())
         };
-        if pending && self.restore(restore)? {
+        if self.restore(outcome, restore)? {
             undeleted = Ownership::outstanding(&self.id, claim::snapshot(&self.dir)?, &reaped)?;
         }
         Ok((journal, undeleted))
@@ -135,6 +138,7 @@ impl Record {
         mut release: Release<&dyn Sweep>,
         journal: &mut claim::Journal<impl claim::Storage>,
         sandboxes: &mut Vec<(Name, Vec<SandboxId>)>,
+        outcome: &mut Value,
     ) -> Result<(), String> {
         let mut remembered = Ok(());
         while let Some(step) = release.step() {
@@ -161,7 +165,7 @@ impl Record {
                         })
                     });
                     if !missed.is_empty() {
-                        remembered = self.remember(&missed);
+                        remembered = self.remember(outcome, &missed);
                     }
                 }
                 Action::Delete(ids) => release.deleted(provider.delete(run, ids)),

@@ -53,11 +53,6 @@ pub(crate) fn finish(host: &impl Host, dir: &Path, recorded: Value) -> Result<()
     write_json(host, dir, OUTCOME, &report)
 }
 
-fn report(dir: &Path) -> Result<Value, String> {
-    let path = dir.join(OUTCOME);
-    read_outcome(&path)?.ok_or_else(|| format!("{} disappeared during cleanup", path.display()))
-}
-
 const UNRECORDED: &str = "unrecorded_sandboxes";
 const UNRECORDED_CHECKSUM: &str = "unrecorded_checksum";
 
@@ -69,8 +64,7 @@ fn checksum(run: &str, missed: &Unrecorded) -> Result<Sha256Digest, String> {
 }
 
 impl Record {
-    pub(super) fn remember(&self, missed: &Unrecorded) -> Result<(), String> {
-        let mut value = report(&self.dir)?;
+    pub(super) fn remember(&self, value: &mut Value, missed: &Unrecorded) -> Result<(), String> {
         let fields = value.as_object_mut().ok_or("expected an outcome object")?;
         fields.insert("cleanup".into(), serde_json::json!(Cleanup::Pending));
         fields.insert(UNRECORDED.into(), serde_json::json!(missed));
@@ -78,14 +72,14 @@ impl Record {
             UNRECORDED_CHECKSUM.into(),
             serde_json::json!(checksum(&self.id, missed)?),
         );
-        write_json(&crate::System, &self.dir, OUTCOME, &value)
+        write_json(&crate::System, &self.dir, OUTCOME, value)
     }
 
     pub(super) fn restore(
         &self,
+        value: &mut Value,
         mut save: impl FnMut(&Name, SandboxId) -> Result<(), String>,
     ) -> Result<bool, String> {
-        let mut value = report(&self.dir)?;
         let fields = value.as_object_mut().ok_or("expected an outcome object")?;
         let (ids, digest) = match (
             fields.remove(UNRECORDED),
@@ -107,25 +101,8 @@ impl Record {
         }
         // Transfer the IDs to durable slots before a deletion can leave a removal
         // receipt. Replaying a stale ID after that could target a later allocation.
-        write_json(&crate::System, &self.dir, OUTCOME, &value)?;
+        write_json(&crate::System, &self.dir, OUTCOME, value)?;
         Ok(true)
-    }
-
-    pub(super) fn swept(&self) -> Result<(), String> {
-        let mut value = report(&self.dir)?;
-        record::completion(&mut value, None)?;
-        write_json(&crate::System, &self.dir, OUTCOME, &value)
-    }
-}
-
-impl Status {
-    pub(super) fn read(dir: &Path) -> Result<Option<Self>, ReadError> {
-        let path = dir.join(OUTCOME);
-        let Some(outcome) = read_outcome(&path)? else {
-            return Ok(None);
-        };
-        let state = Self::parse(&path, &outcome).map_err(ReadError::Form)?;
-        Ok(Some(state))
     }
 }
 

@@ -102,7 +102,7 @@ fn retry_at_every_byte_boundary() {
         copy_record(&mut copy, respond, &mut delays).unwrap();
         assert_eq!(delays, [Duration::ZERO]);
         for (name, bytes) in files {
-            assert_eq!(copy.0[Path::new(name)], bytes);
+            assert_eq!(copy.files[Path::new(name)], bytes);
         }
     }
 }
@@ -142,7 +142,7 @@ fn refresh_resends_cleanup_before_the_outcome() {
     file(&mut wire, "outcome.json", b"new");
     finish(&mut wire);
     publish(&mut copy, &wire);
-    assert_eq!(copy.0[Path::new("outcome.json")], b"new");
+    assert_eq!(copy.files[Path::new("outcome.json")], b"new");
 }
 
 #[test]
@@ -158,21 +158,31 @@ fn every_cut_of_a_refresh_keeps_the_previous_cleanup_records() {
     }
     finish(&mut wire);
     let mut copy = Memory::default();
-    copy.0.insert("record.json".into(), b"{}".to_vec());
+    copy.files.insert("record.json".into(), b"{}".to_vec());
     for name in controller_link::record::MUTABLE {
-        copy.0.insert(name.into(), b"old".to_vec());
+        copy.files.insert(name.into(), b"old".to_vec());
     }
-    let before = copy.0.clone();
+    let before = copy.files.clone();
     for cut in 0..wire.len() {
         let result = transfer(&mut copy, &mut || {}, |_| Ok(&wire[..cut]));
         assert!(matches!(result, Err(Unanswered::Unreached(_))));
-        assert_eq!(copy.0, before, "cut after {cut} bytes");
+        assert_eq!(copy.files, before, "cut after {cut} bytes");
     }
+    for blocked in controller_link::record::MUTABLE {
+        copy.files.clone_from(&before);
+        copy.fail_before = Some(blocked);
+        let result = transfer(&mut copy, &mut || {}, |_| Ok(wire.as_slice()));
+        assert!(matches!(result, Err(Unanswered::Failed(_))));
+        assert_eq!(copy.files[Path::new(blocked)], b"old");
+        assert_eq!(copy.files[Path::new("reaps.jsonl")], b"old");
+    }
+    copy.fail_before = None;
+    copy.files.clone_from(&before);
     transfer(&mut copy, &mut || {}, |_| Ok(wire.as_slice()))
         .unwrap()
         .unwrap();
     for name in controller_link::record::MUTABLE {
-        assert_eq!(copy.0[Path::new(name)], b"new");
+        assert_eq!(copy.files[Path::new(name)], b"new");
     }
 }
 
@@ -222,7 +232,7 @@ fn refusal_after_a_cut_preserves_files_without_publishing_the_record() {
     );
     assert_eq!(delays, [Duration::ZERO]);
     assert!(!copy.has_record());
-    assert_eq!(copy.0[Path::new("a")], b"ok");
+    assert_eq!(copy.files[Path::new("a")], b"ok");
 
     file(&mut wire, "unexpected", b"");
     delays.clear();

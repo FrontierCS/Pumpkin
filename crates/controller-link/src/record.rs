@@ -41,8 +41,8 @@ pub struct Stamp {
 pub const MUTABLE: [&str; 4] = [
     ownership::FILE,
     ownership::REDO,
-    "reaps.jsonl",
     "outcome.json",
+    "reaps.jsonl",
 ];
 
 /// A reap can run between the last frame and the acknowledgment. Only
@@ -99,7 +99,7 @@ pub fn changes(
     for name in MUTABLE {
         held.remove(Path::new(name));
     }
-    // Publish a refreshed outcome after its receipts, then make a new copy visible last.
+    // Send the outcome after its receipts, then the marker for a new copy.
     let report = files.remove_entry(Path::new("outcome.json"));
     let marker = files.remove_entry(Path::new("record.json"));
     files
@@ -309,8 +309,8 @@ pub fn transfer<R: Read>(
                 unread: None,
                 writer,
             } => {
-                // New deletion receipts can settle the previous journal even
-                // though the new journal contains another outstanding ID.
+                // Publish deletion receipts last. A reap can also discover
+                // another live ID in the journal or the pending outcome.
                 for (name, update) in MUTABLE.into_iter().zip(updates) {
                     if let Some(complete) = update {
                         complete.place(dest, Path::new(name))?;
