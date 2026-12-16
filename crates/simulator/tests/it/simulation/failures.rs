@@ -1088,6 +1088,10 @@ fn record_and_recovery_delays_must_fit_on_the_host_clock() {
                 Fault::CrashAfterReply,
                 Fault::DelayVerdictDirectory(delay),
                 Fault::DelayVerdictFile(delay),
+                Fault::DelayProviderConnect(delay),
+                Fault::FailInspectionConnect(delay),
+                Fault::DelayProviderRead(delay),
+                Fault::DelayProviderUnlink(delay),
                 Fault::DelayCheckpoint(delay),
                 Fault::DelayTree(runtime::TreeOperation::Stage, delay),
                 Fault::DelayTreeReply(runtime::TreeOperation::Readback, delay),
@@ -1708,4 +1712,199 @@ fn check_partial_output_after_job(fault: Fault) {
     expected.pop();
     assert_eq!(bytes.len(), expected.len());
     assert!(bytes.iter().eq(&expected));
+}
+
+fn local_io(model: &containerd_provider::Simulated, fault: Fault) -> Simulation {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &super::task::single(model),
+            super::schedule(7, Some(fault)),
+            super::agent_calls(),
+            SimulationScript::Direct,
+        )
+        .unwrap()
+    })
+}
+
+#[test]
+fn a_failed_inspection_connection_cannot_answer_the_console_in_the_same_slot() {
+    use containerd::simulation::{Fault as Failure, Rpc};
+    let model = provider();
+    model.daemon.fault.set(Some(Failure::ExitAfterStart));
+    let delay = Duration::from_secs(12);
+    let fault = Fault::FailInspectionConnect(delay);
+    let report = local_io(&model, fault);
+    let at = |event| report.trace.iter().find(|(_, e)| *e == event).unwrap().0;
+    let began = at(Observation::Injected(fault));
+    assert!(at(Observation::Inspect(0)) <= began);
+    let console = at(Observation::Console(0));
+    assert!(began < console && console < began + delay);
+    assert!(at(Observation::Deleted(0)) >= began + delay);
+    let inventory = model.daemon.inventory();
+    // Only the two deletions inspect the task. The console and both sweeps list containers.
+    assert_eq!(inventory.reached[&Rpc::GetTask], 2);
+    assert_eq!(inventory.reached[&Rpc::ListContainers], 3);
+    assert_clean(&inventory);
+}
+
+#[test]
+fn a_late_provider_connection_cannot_resume_a_cancelled_launch() {
+    use containerd::simulation::Rpc;
+    let model = provider();
+    let delay = Duration::from_secs(12);
+    let fault = Fault::DelayProviderConnect(delay);
+    let report = local_io(&model, fault);
+    let held = report
+        .trace
+        .iter()
+        .find(|(_, event)| *event == Observation::Injected(fault))
+        .unwrap()
+        .0;
+    let cancelled = report
+        .trace
+        .iter()
+        .find(|(_, event)| matches!(event, Observation::Close(0) | Observation::CancelCreate(0)))
+        .unwrap()
+        .0;
+    assert!(held < cancelled && cancelled < held + delay);
+    assert!(model.daemon.clock.now() >= held + delay);
+    assert!(
+        !report
+            .trace
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Checkpoint(0) | Observation::Accept(0)))
+    );
+    let inventory = model.daemon.inventory();
+    assert!(!inventory.lifecycle.contains_key(super::AGENT));
+    assert_eq!(inventory.reached[&Rpc::CreateLease], 1);
+    assert!(
+        inventory
+            .live_at_lease
+            .keys()
+            .map(String::as_str)
+            .eq([super::JUDGE])
+    );
+    assert_clean(&inventory);
+}
+
+#[test]
+fn another_run_finishes_during_provider_io() {
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let delay = Duration::from_secs(3);
+        for fault in [
+            Fault::DelayProviderConnect(delay),
+            Fault::DelayProviderRead(delay),
+            Fault::DelayProviderUnlink(delay),
+        ] {
+            let model = provider();
+            if fault == Fault::DelayProviderRead(delay) {
+                model
+                    .daemon
+                    .fault
+                    .set(Some(containerd::simulation::Fault::ExitAfterStart));
+            }
+            let mut held = super::request(placed, bodies, "held", Duration::ZERO);
+            held.schedule.fault = Some(fault);
+            let start = Duration::from_secs(1);
+            let other = super::request(placed, bodies, "other", start);
+            let runs =
+                runtime::simulate_runs(&super::task::single(&model), vec![held, other]).unwrap();
+            let held = runs[0].as_ref().unwrap();
+            let other = runs[1].as_ref().unwrap();
+            let at = |event| held.trace.iter().find(|(_, e)| *e == event).unwrap().0;
+            let began = at(Observation::Injected(fault));
+            let finished = start + other.trace.last().unwrap().0;
+            assert!(
+                began < start && finished < began + delay,
+                "{fault:?} {began:?} {finished:?}"
+            );
+            assert_eq!(
+                other
+                    .outcome
+                    .as_ref()
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .values(),
+                [(Name::from_static("agent"), serde_json::json!("other"))]
+            );
+            assert_eq!(other.deleted, [0, 1]);
+            assert_eq!(other.cleanup_error, None);
+            assert_eq!(held.cleanup_error, None);
+            assert!(at(Observation::Deleted(0)) >= began + delay);
+            match fault {
+                Fault::DelayProviderRead(_) => {
+                    assert!(at(Observation::Console(0)) < began);
+                    assert!(model.daemon.fault.get().is_none());
+                }
+                Fault::DelayProviderUnlink(_) => {
+                    assert!(at(Observation::Delete(0)) < began);
+                    assert!(at(Observation::Deleted(0)) < at(Observation::Accept(1)));
+                }
+                Fault::DelayProviderConnect(_) => {
+                    assert!(at(Observation::Checkpoint(0)) >= began + delay);
+                }
+                _ => unreachable!("this test only delays provider connections, reads and unlinks"),
+            }
+            assert_clean(&model.daemon.inventory());
+        }
+    });
+}
+
+#[test]
+fn a_failed_provider_unlink_keeps_the_container_for_manual_cleanup() {
+    use containerd::simulation::Rpc;
+    let model = provider();
+    let fault = Fault::FailProviderUnlink;
+    let report = local_io(&model, fault);
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::Injected(fault))
+    );
+    let why = report.outcome.as_ref().unwrap_err().to_string();
+    assert!(
+        why.contains("log removal failed") && why.contains("simulation.agent-0.log"),
+        "{why}"
+    );
+    let inventory = model.daemon.inventory();
+    assert_eq!(inventory.logs.len(), 1);
+    assert!(inventory.containers.contains_key(super::AGENT));
+    assert!(!inventory.reached.contains_key(&Rpc::DeleteContainer));
+    drop(inventory);
+    manual_cleanup(&model, &report, "simulation", super::AGENT);
+}
+
+#[test]
+fn a_lost_provider_unlink_completion_recovers_the_container_from_its_claim() {
+    use containerd::simulation::Rpc;
+    let model = provider();
+    let fault = Fault::LoseProviderUnlinkReply;
+    let report = local_io(&model, fault);
+    let index = report
+        .trace
+        .iter()
+        .position(|(_, event)| *event == Observation::Injected(fault))
+        .unwrap();
+    assert!(report.outcome.is_err());
+    assert!(
+        !report.trace[..index]
+            .iter()
+            .any(|(_, event)| matches!(event, Observation::Deleted(_)))
+    );
+    assert!(report.trace[index..].iter().any(|(_, event)| matches!(
+        event,
+        Observation::Recovered {
+            claims: 1,
+            published: false
+        }
+    )));
+    assert_eq!(report.deleted, [0]);
+    let inventory = model.daemon.inventory();
+    assert_eq!(inventory.reached[&Rpc::DeleteContainer], 1);
+    assert_clean(&inventory);
 }

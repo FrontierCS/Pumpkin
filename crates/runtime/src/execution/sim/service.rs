@@ -3,21 +3,93 @@ use std::io;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use provider::operation::Time;
+use provider::operation::{Completion, Peer, Request as Local, Source, Time};
 use provider::simulation::Backend;
 use provider::{SandboxId, UnixTime};
 use schema::ir::Name;
 
 use super::cloud::{Active, Check};
 use super::{
-    Claim, Io, Live, Observation, Ready, ReapCrash, Sandbox, Shutdown, SimulationFault, Stopped,
-    Which, World,
+    Claim, Io, Live, Memory, Observation, Ready, ReapCrash, Sandbox, Shutdown, SimulationFault,
+    Stopped, Which, World,
 };
 use crate::execution::cleanup::{Cleanup, Progress, Reply, Request, Sweep};
 use crate::execution::provision::{Advance, Job, ResultOf, Wait};
 use crate::execution::{commands, ledger};
 use crate::record::claim::Ownership;
 use crate::record::replace::Publication;
+
+pub(super) struct Deferred<'p> {
+    slot: u64,
+    due: Duration,
+    action: Effect<'p>,
+}
+
+enum Effect<'p> {
+    Request(&'p dyn Peer, Local),
+    Reply(Completion),
+}
+
+fn dispatch<'p>(
+    busy: &mut Option<Deferred<'p>>,
+    slot: u64,
+    job: &mut Job<'p, Check<'p>>,
+    storage: &Memory,
+    origin: Duration,
+) -> Result<Option<Completion>, String> {
+    if busy.is_some() {
+        return Ok(None);
+    }
+    let Some(request) = job.request() else {
+        return Ok(None);
+    };
+    let peer = job
+        .peer()
+        .ok_or("simulation requires virtual provider I/O")?;
+    let fault = storage.fault.get();
+    let delay = match (&request, fault) {
+        (Local::Connect(_), Some(SimulationFault::FailInspectionConnect(delay)))
+            if job.inspecting() =>
+        {
+            Some(delay)
+        }
+        (Local::Connect(_), Some(SimulationFault::DelayProviderConnect(delay)))
+        | (Local::Tail { .. }, Some(SimulationFault::DelayProviderRead(delay)))
+        | (Local::Unlink(_), Some(SimulationFault::DelayProviderUnlink(delay))) => Some(delay),
+        _ => None,
+    };
+    if let (Some(delay), Some(fault)) = (delay, fault) {
+        assert!(storage.inject(fault));
+        let due = storage
+            .clock
+            .now()
+            .checked_add(delay)
+            .filter(|due| origin.checked_add(*due).is_some())
+            .ok_or("the provider delay overflows the host clock")?;
+        let action = if matches!(fault, SimulationFault::FailInspectionConnect(_)) {
+            Effect::Reply(Completion::Connected(Err(io::Error::other(
+                "inspection connection failed",
+            ))))
+        } else {
+            Effect::Request(peer, request)
+        };
+        *busy = Some(Deferred { slot, due, action });
+        return Ok(None);
+    }
+    let reply = match request {
+        Local::Unlink(path) if storage.inject(SimulationFault::FailProviderUnlink) => {
+            Completion::Unlinked(path, Err(io::Error::other("log removal failed")))
+        }
+        request => peer.execute(request),
+    };
+    if matches!(reply, Completion::Unlinked(_, Ok(())))
+        && storage.inject(SimulationFault::LoseProviderUnlinkReply)
+    {
+        storage.crashed.set(true);
+        return Ok(None);
+    }
+    Ok(Some(reply))
+}
 
 enum Pending<'a, 'p> {
     Socket(&'a mut Job<'p, Check<'p>>),
@@ -30,23 +102,23 @@ impl Pending<'_, '_> {
         now: Duration,
         timeout: &mut Duration,
         bytes: &mut u64,
+        busy: bool,
     ) -> Result<bool, String> {
         let wait = match self {
-            Self::Socket(job) => {
-                let grant = job
-                    .source()
-                    .simulated()
-                    .ok_or("simulation requires a virtual provider socket")?;
-                match job.wait {
-                    Wait::Saving => return Ok(false),
-                    Wait::Socket(interest, by) if now < by => {
-                        let turn = grant(interest);
-                        *bytes += turn.transferred;
-                        (!turn.ready).then_some(by)
-                    }
-                    _ => None,
+            Self::Socket(job) => match job.wait {
+                Wait::Saving | Wait::Running => return Ok(false),
+                Wait::Queued(_) if busy => return Ok(false),
+                Wait::Socket(interest, by) if now < by => {
+                    let grant = job
+                        .source()
+                        .and_then(Source::simulated)
+                        .ok_or("simulation requires a virtual provider socket")?;
+                    let turn = grant(interest);
+                    *bytes += turn.transferred;
+                    (!turn.ready).then_some(by)
                 }
-            }
+                _ => None,
+            },
             Self::Command(active) => (active.wake > now).then_some(active.wake),
         };
         if let Some(by) = wait {
@@ -78,6 +150,7 @@ impl World<'_> {
         self.logged.clear();
         self.cleanup = None;
         self.writes.clear();
+        self.provider_io = None;
         self.live.clear();
         for (id, peer) in std::mem::take(&mut self.peers) {
             self.snapshots.insert(id, peer.contents());
@@ -168,7 +241,10 @@ impl Shutdown for World<'_> {
         &mut self,
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>> {
-        if self.provision.active.is_empty() && self.cloud.jobs.is_empty() && self.writes.is_empty()
+        if self.provision.active.is_empty()
+            && self.cloud.jobs.is_empty()
+            && self.writes.is_empty()
+            && self.provider_io.is_none()
         {
             return ControlFlow::Break(settled);
         }
@@ -541,7 +617,26 @@ impl<'p> World<'p> {
         local.chain(remote).any(|start| start.claim.is_some())
     }
 
+    fn provider_reply(&mut self, timeout: &mut Duration) {
+        if let Some(io) = &self.provider_io {
+            let left = io.due.saturating_sub(self.now());
+            *timeout = (*timeout).min(left);
+            if left.is_zero()
+                && let Some(io) = self.provider_io.take()
+            {
+                let reply = match io.action {
+                    Effect::Request(peer, request) => peer.execute(request),
+                    Effect::Reply(completion) => completion,
+                };
+                if let Some(job) = self.provision.active.get_mut(&io.slot) {
+                    job.completed(reply);
+                }
+            }
+        }
+    }
+
     pub(super) fn advance(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
+        self.provider_reply(timeout);
         let ready = self.flush_writes(timeout)?;
         if !ready.is_empty() {
             return Ok(ready);
@@ -569,16 +664,26 @@ impl<'p> World<'p> {
                 .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
                 let now = self.storage.clock.now();
-                if !pending.ready(now, timeout, &mut self.socket_bytes)? {
+                let busy = self.provider_io.is_some();
+                if !pending.ready(now, timeout, &mut self.socket_bytes, busy)? {
                     continue;
                 }
                 let result = match pending {
-                    Pending::Socket(job) => job.step(
-                        id,
-                        now,
-                        self.placed,
-                        &mut self.provision.admissions.inventory,
-                    ),
+                    Pending::Socket(job) => {
+                        let inventory = &mut self.provision.admissions.inventory;
+                        if !matches!(job.wait, Wait::Queued(_))
+                            && let Some(done) = job.step(id, now, self.placed, inventory)
+                        {
+                            Some(done)
+                        } else if let Some(reply) =
+                            dispatch(&mut self.provider_io, id, job, &self.storage, self.origin)?
+                        {
+                            job.completed(reply);
+                            job.step(id, now, self.placed, inventory)
+                        } else {
+                            None
+                        }
+                    }
                     Pending::Command(active) => active.step(
                         self.placed,
                         &self.storage,
@@ -590,12 +695,7 @@ impl<'p> World<'p> {
                 match result {
                     Some(Advance::Write(write)) => self.writes.push_back((now, write)),
                     Some(Advance::Done(done)) => {
-                        let mut ready = self.flush_writes(timeout)?;
-                        if recovering || !self.restarted() {
-                            ready.extend(self.finished(id, done)?);
-                            ready.extend(self.flush_writes(timeout)?);
-                        }
-                        return Ok(ready);
+                        return self.deliver(id, done, timeout, recovering);
                     }
                     None => {}
                 }
@@ -606,6 +706,21 @@ impl<'p> World<'p> {
             }
         }
         self.flush_writes(timeout)
+    }
+
+    fn deliver(
+        &mut self,
+        id: u64,
+        done: ResultOf<Check<'p>>,
+        timeout: &mut Duration,
+        recovering: bool,
+    ) -> Result<Vec<Ready>, String> {
+        let mut ready = self.flush_writes(timeout)?;
+        if recovering || !self.restarted() {
+            ready.extend(self.finished(id, done)?);
+            ready.extend(self.flush_writes(timeout)?);
+        }
+        Ok(ready)
     }
 
     fn flush_writes(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {

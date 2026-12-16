@@ -243,3 +243,76 @@ fn a_compute_bound_judge_can_finish_without_io() {
     let report = super::run(7, Setup::Target(&source));
     assert!(report.outcome.unwrap().result.is_ok());
 }
+
+#[test]
+fn a_lost_unlink_reply_during_the_sweep_preserves_the_interruption() {
+    use containerd::simulation::Fault::ExitAfterStart;
+    use runtime::SimulationRecovery::{Leave, ReapAfter};
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let fault = SimulationFault::LoseProviderUnlinkReply;
+        for recovery in [Leave, ReapAfter(Duration::from_secs(2))] {
+            let model = provider();
+            model.daemon.fault.set(Some(ExitAfterStart));
+            let host = SimulationHost {
+                providers: &task::single(&model),
+                epoch: Duration::ZERO,
+                drift_ppm: 0,
+            };
+            let mut run = request(placed, bodies, "held", Duration::ZERO);
+            let id = run.run.clone();
+            run.schedule.fault = Some(fault);
+            run.recovery = recovery;
+            let mut start = Some(run);
+            let mut lost = None;
+            let mut reaping = None;
+            let mut ended = None;
+            simulate_hosts(&[host], 1, |mut turn, batch| {
+                if let Some(run) = start.take() {
+                    batch.push(SimulationSubmission { host: 0, run });
+                    return Some(Duration::from_millis(100));
+                }
+                if turn.now == Duration::from_millis(100) {
+                    assert!(turn.cancel(0));
+                }
+                for event in std::mem::take(&mut turn.events) {
+                    match event {
+                        SimulationEvent::Lost(run) => {
+                            let files = turn.lost_record(run).unwrap();
+                            assert!(model.daemon.inventory().logs.is_empty());
+                            assert_eq!(model.daemon.inventory().containers.len(), 1);
+                            lost = Some((turn.now, files[Path::new(ownership::FILE)].clone()));
+                        }
+                        SimulationEvent::Reaping(_) => reaping = Some(turn.now),
+                        SimulationEvent::Ended { result, .. } => ended = Some(result.unwrap()),
+                    }
+                }
+                None
+            })
+            .unwrap();
+            let report = ended.unwrap();
+            let (at, claims) = lost.unwrap();
+            let interrupted = Stopped::Interrupted(runtime::Signal::Term);
+            assert_eq!(report.outcome, Err(interrupted));
+            let injected = Observation::Injected(fault);
+            assert!(report.trace.iter().any(|(_, event)| *event == injected));
+            match recovery {
+                Leave => {
+                    assert!(reaping.is_none() && report.before_reap.is_none());
+                    assert!(report.cleanup_error.is_some() && report.deleted.is_empty());
+                    assert_eq!(report.files[Path::new(ownership::FILE)], claims);
+                    assert_eq!(report.live, [0].into());
+                    model.delete(&id, &model.list(&id).unwrap()).unwrap();
+                }
+                ReapAfter(delay) => {
+                    assert_eq!(reaping, Some(at + delay));
+                    let before = report.before_reap.unwrap();
+                    assert_eq!(before[Path::new(ownership::FILE)], claims);
+                    assert_eq!(report.cleanup_error, None);
+                    assert_eq!(report.deleted, [0]);
+                    assert!(report.live.is_empty());
+                }
+            }
+            assert_clean(&model.daemon.inventory());
+        }
+    });
+}

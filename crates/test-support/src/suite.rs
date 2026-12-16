@@ -406,16 +406,28 @@ fn time(by: UnixTime) -> Result<Time, String> {
     })
 }
 
-fn finish<T>(
+pub fn finish<T>(
     mut pending: Pending<'_, T>,
     mut checkpoint: impl FnMut(Checkpoint<'_>),
 ) -> Result<T, String> {
+    let mut completion = None;
     loop {
-        match pending.operation.step(Input::Advance(Machine.now())) {
+        let now = Machine.now();
+        let input = match completion.take() {
+            Some(reply) => Input::Complete(now, reply),
+            None => Input::Advance(now),
+        };
+        match pending.step(input) {
             Action::Again => {}
+            Action::Io(request) => {
+                completion = Some(match pending.peer {
+                    Some(peer) => peer.execute(request),
+                    None => request.execute(),
+                });
+            }
             Action::Checkpoint(step) => checkpoint(step),
             Action::Done(result) => return result,
-            Action::Wait(interest, by) => match &pending.source {
+            Action::Wait(interest, by) => match pending.source().unwrap() {
                 Source::Simulated(ready) => assert!(ready(interest).ready),
                 Source::Socket(fd) => {
                     let mut poll = Poll::epoll().context("opening the test poller")?;

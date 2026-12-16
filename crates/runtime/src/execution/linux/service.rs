@@ -4,13 +4,29 @@ use std::ops::Range;
 use std::time::Duration;
 
 use carrier::socket::Poll;
-use provider::operation::{Source, Time};
+use provider::operation::{Completion, Request, Source, Time};
 use stdx::Context as _;
 use stdx::time::Clock as _;
 use tls::streams::Watch as _;
 
+use super::worker::{Wake, Worker};
 use super::{Batch, Host, Linux};
 use crate::execution::provision::{Advance, Job, Wait};
+
+pub(super) type ProviderIo = Worker<(u64, Request), (u64, Completion)>;
+
+pub(super) fn start<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    wake: &Wake,
+) -> Result<ProviderIo, String> {
+    Worker::start(
+        scope,
+        "provider I/O",
+        wake,
+        1,
+        |(id, request): (u64, Request)| (id, request.execute()),
+    )
+}
 
 // Sandbox slots and upstream requests both have monotone, run-local numbers.
 pub(super) const TOKENS: Range<u64> = (Poll::EXTERNAL.start + (1 << 61))..Poll::EXTERNAL.end;
@@ -41,11 +57,27 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         events: &mut Vec<u64>,
         batch: &mut Batch<'_>,
     ) -> Result<(), String> {
+        if let Some(worker) = &mut self.provider_io {
+            match worker.receive() {
+                Ok(Some((id, reply))) => {
+                    if let Some(job) = self.provision.active.get_mut(&id) {
+                        job.completed(reply);
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => self.provider_stopped(why),
+            }
+        }
         let now = self.clock.now();
         let mut runnable = std::collections::BTreeSet::new();
         for token in events.extract_if(.., |id| TOKENS.contains(id)) {
             let id = token - TOKENS.start;
-            if self.provision.active.contains_key(&id) {
+            if self
+                .provision
+                .active
+                .get(&id)
+                .is_some_and(|job| job.wait.interest().is_some())
+            {
                 runnable.insert(id);
             } else {
                 self.poll
@@ -62,7 +94,29 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         for id in runnable {
             self.advance_provider(id, batch)?;
         }
+        if let Some(worker) = &mut self.provider_io
+            && worker.idle()
+            && let Some(request) = self
+                .provision
+                .active
+                .iter_mut()
+                .find_map(|(&id, job)| job.request().map(|request| (id, request)))
+            && let Err(why) = worker.submit(request)
+        {
+            self.provider_stopped(why);
+        }
         Ok(())
+    }
+
+    fn provider_stopped(&mut self, why: String) {
+        if let Some(job) = self
+            .provision
+            .active
+            .values_mut()
+            .find(|job| matches!(job.wait, Wait::Running))
+        {
+            job.completed(Completion::Stopped(why));
+        }
     }
 
     fn advance_provider(&mut self, id: u64, batch: &mut Batch<'_>) -> Result<(), String> {
@@ -85,7 +139,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         );
         let watch = match (previous, job.wait.interest()) {
             (None, Some(interest)) => {
-                let Source::Socket(socket) = job.source() else {
+                let Some(Source::Socket(socket)) = job.source() else {
                     return Err("the live provider did not supply a socket".into());
                 };
                 self.poll.observe(token, socket.clone(), interest)
@@ -123,7 +177,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let mut waiting = Vec::new();
         let mut finished = Vec::new();
         for (id, mut job) in self.provision.active.extract_if(.., |_, job| {
-            job.start().is_some() && !matches!(job.wait, Wait::Saving)
+            job.start().is_some() && job.wait.due().is_some()
         }) {
             loop {
                 match job.step(

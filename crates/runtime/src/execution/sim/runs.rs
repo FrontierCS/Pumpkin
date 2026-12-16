@@ -264,7 +264,11 @@ impl<'w> Task<'w> {
                 .into());
         }
         if let Some(
-            SimulationFault::DelayCheckpoint(delay)
+            SimulationFault::DelayProviderConnect(delay)
+            | SimulationFault::FailInspectionConnect(delay)
+            | SimulationFault::DelayProviderRead(delay)
+            | SimulationFault::DelayProviderUnlink(delay)
+            | SimulationFault::DelayCheckpoint(delay)
             | SimulationFault::DelayModel(_, delay)
             | SimulationFault::DelayModelReply(_, delay)
             | SimulationFault::DelayTree(_, delay)
@@ -356,6 +360,7 @@ impl<'w> Task<'w> {
         drop(driver.reserved);
         world.lost();
         let SimulationRecovery::ReapAfter(delay) = self.recovery else {
+            world.delay = Duration::ZERO;
             return Stage::Leave(Box::new(Done {
                 record: Some(driver.record),
                 outcome: outcome.ok_or_else(|| {
@@ -383,11 +388,23 @@ impl<'w> Task<'w> {
             Stage::Start(bodies) => return self.start(bodies),
             Stage::Running(mut driver, phase) => {
                 let completed = match phase.advance(&mut driver.owner, &mut driver.record, world) {
-                    ControlFlow::Continue(Phase::Shutdown(done)) if world.restarted() => done,
-                    ControlFlow::Continue(phase) => {
+                    ControlFlow::Continue(phase) if !world.restarted() => {
                         return Ok(ControlFlow::Continue(Stage::Running(driver, phase)));
                     }
-                    ControlFlow::Break(done) => done,
+                    ControlFlow::Continue(Phase::Run(_)) => {
+                        Err("the driver stopped before recording a verdict"
+                            .to_owned()
+                            .into())
+                    }
+                    ControlFlow::Continue(Phase::Drain(drain)) => drain.result,
+                    ControlFlow::Continue(
+                        Phase::Shutdown(done)
+                        | Phase::FinishCaptures(done)
+                        | Phase::Sweep {
+                            completed: done, ..
+                        },
+                    )
+                    | ControlFlow::Break(done) => done,
                 };
                 if world.restarted() {
                     return Ok(ControlFlow::Continue(self.lost(*driver, completed)));

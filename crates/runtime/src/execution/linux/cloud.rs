@@ -437,6 +437,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     fn drained(&self) -> bool {
-        !self.pending() && self.cloud.tools.is_empty()
+        !self.pending()
+            && self.cloud.tools.is_empty()
+            && self
+                .provider_io
+                .as_ref()
+                .is_none_or(super::service::ProviderIo::idle)
     }
 }

@@ -59,6 +59,7 @@ enum Scenario {
     ListedAtDeadline,
     Alias,
     LocalDelete,
+    LocalIo,
     InterruptConsole,
     FailFill,
     LostFill,
@@ -79,6 +80,10 @@ impl Scenario {
             ]);
         }
         agents
+    }
+
+    fn local(self) -> bool {
+        matches!(self, Self::LocalDelete | Self::LocalIo)
     }
 
     fn fills(self) -> bool {
@@ -314,7 +319,7 @@ impl Provider for Cloud {
     }
 
     fn meeting(&self) -> Meeting<'_> {
-        if self.scenario == Scenario::LocalDelete {
+        if self.scenario.local() {
             Meeting::Local(self)
         } else if self.scenario.visible() {
             Meeting::Listen {
@@ -999,7 +1004,7 @@ fn exercise_in(runs: &Path, scenario: Scenario) {
         check_fill(cloud);
         return;
     }
-    if scenario == Scenario::LocalDelete {
+    if scenario.local() {
         local::check(cloud);
         return;
     }
@@ -1057,7 +1062,8 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
         | Scenario::FailedConflict
         | Scenario::ListedAtDeadline
         | Scenario::Alias
-        | Scenario::LocalDelete => {
+        | Scenario::LocalDelete
+        | Scenario::LocalIo => {
             check_failed_delete(cloud, &result.unwrap_err().to_string());
         }
         Scenario::Reused => {
@@ -1086,7 +1092,7 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
 fn check_failed_delete(cloud: &Cloud, error: &str) {
     assert!(cloud.failed.get() && !cloud.judge.get());
     assert!(error.contains("cloud"), "{error}");
-    if cloud.scenario == Scenario::LocalDelete {
+    if cloud.scenario.local() {
         assert!(
             error.contains("daemon offline") && error.contains("id-agent-0"),
             "{error}"

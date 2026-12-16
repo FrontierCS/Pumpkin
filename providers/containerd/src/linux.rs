@@ -1,33 +1,28 @@
 use std::collections::BTreeMap;
-use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Read as _, Seek as _, SeekFrom};
+use std::fs::{self, DirBuilder, Permissions};
 use std::num::NonZeroU64;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use containerd::{Client, ImageInfo, Platform, Version, check_cgroup_v2, check_seccomp};
-use provider::operation::{Plan, Prepare, Source};
+use provider::operation::{Plan, Prepare};
 use provider::{
     Assets, ImageRef, Meeting, Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId,
     SandboxdRef, Sweep, Undeleted,
 };
 use schema::ir::{AbsolutePath, Image};
-use schema::sandbox::SANDBOXD_PATH;
 use schema::workflow::{Class, Offers};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stdx::Context as _;
 
 use super::cpus::Cpus;
-use super::plan::{Connection, Service};
+use super::plan::Service;
 use super::{
     AssetCache, HOST, Prepared, RUN_LABEL, cpus, creation, delete, ids, owned_log, run_filter,
 };
 
 const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::MIN.saturating_add(539);
-
-const CONSOLE_TAIL_LINES: usize = 20;
-const CONSOLE_READ_CAP: u64 = 64 << 10;
 
 /// Local sandbox provider backed by a `containerd` daemon over its Unix socket.
 #[derive(Debug)]
@@ -149,9 +144,7 @@ impl Provider for Containerd {
         path: &Path,
         _interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
-        let path = self
-            .mount(path, SANDBOXD_PATH)
-            .context("publishing `sandboxd` failed")?;
+        let path = canonical(path).context("publishing `sandboxd` failed")?;
         Ok(SandboxdRef::from(String::from(path)))
     }
 
@@ -175,7 +168,10 @@ impl<'p> Prepared<'p> {
             .map_err(|error| error.to_string())?;
         let cpus = cpus::shares(&provider.cpus, run, role)?;
         Ok(Self {
-            service: provider,
+            service: Service::Local {
+                path: provider.reached.client.socket(),
+                namespace: provider.reached.client.namespace(),
+            },
             cpus,
             run: run.clone(),
             role: role.name.clone(),
@@ -263,36 +259,15 @@ fn ensure_logs_dir(dir: &Path) -> Result<AbsolutePath, String> {
         .create(dir)
         .context(dir.display())?;
     fs::set_permissions(dir, Permissions::from_mode(0o700)).context(dir.display())?;
-    let canonical = dir.canonicalize().context(dir.display())?;
-    let utf8 = canonical
-        .to_str()
-        .ok_or_else(|| format!("logs directory {} is not valid UTF-8", canonical.display()))?;
-    AbsolutePath::try_from(utf8.to_owned()).context(canonical.display())
+    canonical(dir)
 }
 
-fn tail_log(path: &Path) -> Result<String, String> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
-    };
-    let len = file.metadata().context(path.display())?.len();
-    if len > CONSOLE_READ_CAP {
-        file.seek(SeekFrom::End(-i64::try_from(CONSOLE_READ_CAP).unwrap_or(0)))
-            .context(path.display())?;
-    }
-    let mut bytes = Vec::new();
-    file.take(CONSOLE_READ_CAP)
-        .read_to_end(&mut bytes)
-        .context(path.display())?;
-    let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(CONSOLE_TAIL_LINES);
-    let mut out = lines[start..].join("\n");
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    Ok(out)
+pub(super) fn canonical(path: &Path) -> Result<AbsolutePath, String> {
+    let resolved = path.canonicalize().context(path.display())?;
+    let utf8 = resolved
+        .to_str()
+        .ok_or_else(|| format!("{} is not valid UTF-8", resolved.display()))?;
+    AbsolutePath::try_from(utf8.to_owned()).context(path.display())
 }
 
 impl Prepare for Containerd {
@@ -303,50 +278,5 @@ impl Prepare for Containerd {
         image: &ImageRef,
     ) -> Result<Box<dyn Plan<'p> + 'p>, String> {
         Ok(Box::new(Prepared::live(self, run, role, image)?))
-    }
-}
-
-impl Service for Containerd {
-    fn connect(&self) -> Result<Connection<'_>, String> {
-        let client = &self.reached.client;
-        let path = client.socket();
-        let stream = stdx::net::connect_unix(path).context(path.display())?;
-        let handle = stream
-            .try_clone()
-            .context("watching the containerd socket")?;
-        Ok(Connection {
-            namespace: client.namespace(),
-            source: Source::Socket(std::rc::Rc::new(handle)),
-            stream: Box::new(stream),
-        })
-    }
-
-    fn mount(&self, host: &Path, container: &str) -> Result<AbsolutePath, String> {
-        let resolved = host.canonicalize().map_err(|error| {
-            format!(
-                "{} can't be mounted at {container}: {error}: name a path that exists",
-                host.display()
-            )
-        })?;
-        let Some(utf8) = resolved.to_str() else {
-            return Err(format!(
-                "{} can't be mounted at {container}: name a path of UTF-8",
-                host.display()
-            ));
-        };
-        AbsolutePath::try_from(utf8.to_owned())
-            .map_err(|why| format!("{} can't be mounted at {container}: {why}", host.display()))
-    }
-
-    fn unlink(&self, path: &Path) -> Result<(), String> {
-        match fs::remove_file(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result.context(path.display()),
-        }
-    }
-
-    fn log(&self, id: &SandboxId, path: Option<PathBuf>) -> Result<String, String> {
-        let path = path.unwrap_or_else(|| self.logs_dir.join(format!("{}.log", id.as_str())));
-        tail_log(&path)
     }
 }

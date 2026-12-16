@@ -14,8 +14,7 @@ use containerd::{
     NetworkMode, RunConfig,
 };
 use provider::{
-    Console, Create, Created, HeldAsset, ImageRef, Reservation, Role, RunTag, SandboxId, Sweep,
-    Undeleted,
+    Create, Created, HeldAsset, ImageRef, Reservation, Role, RunTag, SandboxId, Sweep, Undeleted,
 };
 use schema::ir::{AbsolutePath, Argv, Name};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
@@ -148,7 +147,7 @@ impl Sweep for Simulated {
 }
 
 struct Prepared<'p> {
-    service: &'p dyn plan::Service,
+    service: plan::Service<'p>,
     cpus: Vec<String>,
     run: RunTag,
     role: Name,
@@ -179,7 +178,7 @@ impl<'p> Prepared<'p> {
             None => Vec::new(),
         };
         Ok(Self {
-            service: provider,
+            service: plan::Service::Simulated(provider),
             cpus,
             run: run.clone(),
             role: role.name.clone(),
@@ -213,7 +212,7 @@ impl<'p> Prepared<'p> {
         let log_path = self
             .logs
             .join(&RelativePath::try_from(format!("{id}.log"))?);
-        let mounts = build_mounts(create, &dial.dir, self.service)?;
+        let mounts = build_mounts(create, &dial.dir)?;
         let spec = build_spec(
             &id,
             create,
@@ -259,13 +258,15 @@ fn created(id: &SandboxId, result: Result<(), String>) -> Result<Created, String
     })
 }
 
-fn build_mounts(
-    create: &Create,
-    gateway_dir: &Path,
-    service: &dyn plan::Service,
-) -> Result<Vec<BindMount>, String> {
-    let sandboxd_path = service.mount(Path::new(create.sandboxd.as_str()), SANDBOXD_PATH)?;
-    let gateway_path = service.mount(gateway_dir, GATEWAY_DIR)?;
+fn build_mounts(create: &Create, gateway_dir: &Path) -> Result<Vec<BindMount>, String> {
+    let sandboxd_path = AbsolutePath::try_from(create.sandboxd.as_str().to_owned())?;
+    let gateway = gateway_dir.to_str().ok_or_else(|| {
+        format!(
+            "the gateway directory {} must be UTF-8",
+            gateway_dir.display()
+        )
+    })?;
+    let gateway_path = AbsolutePath::try_from(gateway.replace(std::path::MAIN_SEPARATOR, "/"))?;
     let mut mounts = vec![
         BindMount {
             source: sandboxd_path.clone(),
@@ -286,7 +287,7 @@ fn build_mounts(
         });
     }
     for HeldAsset { path, reference } in &create.assets {
-        let source = service.mount(Path::new(reference.as_str()), path.as_str())?;
+        let source = AbsolutePath::try_from(reference.as_str().to_owned())?;
         mounts.push(BindMount {
             source,
             destination: AbsolutePath::from(path),
@@ -383,12 +384,12 @@ fn delete(ids: &[SandboxId], remove: impl Fn(&str) -> Result<(), String>) -> Res
     Undeleted::of(failures.collect())
 }
 
-fn console(
+fn console_log(
     run: &RunTag,
     id: &SandboxId,
     containers: &[ContainerSummary],
-    service: &dyn plan::Service,
-) -> Result<Console, String> {
+    logs: &AbsolutePath,
+) -> Result<PathBuf, String> {
     let Some(found) = containers.iter().find(|c| c.id == id.as_str()) else {
         return Err(format!(
             "container {} is no sandbox of run {}: name one that the run's list finds",
@@ -397,6 +398,5 @@ fn console(
         ));
     };
     let log = owned_log(run, id.as_str(), &found.labels)?;
-    let text = service.log(id, log)?;
-    Ok(Console { text })
+    Ok(log.unwrap_or_else(|| Path::new(logs.as_str()).join(format!("{}.log", id.as_str()))))
 }

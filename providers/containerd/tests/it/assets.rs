@@ -168,6 +168,23 @@ fn fetches_each_digest_once() {
     );
 }
 
+#[test]
+fn fresh_and_reused_assets_resolve_the_cache_directory_at_publication() {
+    let dir = TestDir::new();
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&cache, &alias).unwrap();
+    let port = serving(vec![(CONFIG.0, CONFIG.1)], None, None);
+    let model = files(port, &[(CONFIG.0, CONFIG.2, 3)]);
+    let expected = cache.canonicalize().unwrap().join(digest().hex());
+    for fresh in [true, false] {
+        let asset = publish(&alias, &model, &|| false).unwrap();
+        assert_eq!(asset.fetched, fresh);
+        assert_eq!(Path::new(asset.reference.as_str()), expected);
+    }
+}
+
 // A file that isn't what its asset pins fails the publish, which keeps none of the asset's files.
 #[test]
 fn refuses_what_isnt_pinned() {
@@ -279,4 +296,23 @@ fn replaces_what_a_killed_fetch_left() {
           0555 <digest>/
           0444 <digest>/config.json: {}\n"#]],
     );
+}
+
+#[test]
+fn a_non_utf8_cache_target_is_rejected_before_fetching() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = TestDir::new();
+    let cache = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"invalid-\xff"));
+    fs::create_dir(&cache).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&cache, &alias).unwrap();
+    let (asked, seen) = mpsc::channel();
+    let port = serving(vec![(CONFIG.0, CONFIG.1)], Some(asked), None);
+    let model = files(port, &[(CONFIG.0, CONFIG.2, 3)]);
+    let result = publish(&alias, &model, &|| false);
+    assert!(matches!(result, Err(PublishError::Failed(why)) if why.contains("not valid UTF-8")));
+    assert_eq!(seen.try_iter().count(), 0);
+    assert!(!cache.join(digest().hex()).exists());
 }

@@ -108,6 +108,12 @@ pub enum SimulationFault {
     InterruptAsset,
     /// Delay the first socket connection after the provider returns its sandbox.
     DelayAdmission(Duration),
+    DelayProviderConnect(Duration),
+    FailInspectionConnect(Duration),
+    DelayProviderRead(Duration),
+    DelayProviderUnlink(Duration),
+    FailProviderUnlink,
+    LoseProviderUnlinkReply,
     /// Hold the first ownership checkpoint and all subsequent journal writes.
     DelayCheckpoint(Duration),
     /// Crash after syncing the first ownership checkpoint before delivering its result.

@@ -1,19 +1,23 @@
 //! Resolve the image and the role's reserved CPU shares once, before driving sessions.
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::time::Duration;
 
 use containerd::operation::{Containers, Operation as Rpc, QueryStep, Status, Step as Progress};
 use jiff::Timestamp;
-use provider::operation::{Input, Operation, Pending, Plan, Prepare, Source, Step, Time};
+use provider::operation::{
+    Active, Completion, Input, Operation, Peer, Pending, Plan, Prepare, Request, Socket, Source,
+    Step, Time,
+};
 use provider::{Console, Create, Created, ImageRef, Role, RunTag, SandboxId};
 use schema::ir::AbsolutePath;
 use schema::sandbox::SocketDial;
 use serde_json::Value;
+use stdx::Context as _;
 
 use super::{
-    Prepared, RUN_LABEL, Simulated, checkpoint, console, created, creation, deleted, owned_log,
+    Prepared, RUN_LABEL, Simulated, checkpoint, console_log, created, creation, deleted, owned_log,
 };
 
 impl Prepare for Simulated {
@@ -27,49 +31,79 @@ impl Prepare for Simulated {
     }
 }
 
-pub(super) trait Stream: Read + Write {}
+const CONSOLE_TAIL_LINES: usize = 20;
+const CONSOLE_READ_CAP: u32 = 64 << 10;
+
+trait Stream: Read + Write {}
 impl<S: Read + Write> Stream for S {}
 
-pub(super) struct Connection<'p> {
-    pub(super) namespace: &'p str,
-    pub(super) source: Source,
-    pub(super) stream: Box<dyn Stream + 'p>,
+#[derive(Clone, Copy)]
+pub(super) enum Service<'p> {
+    #[cfg(all(target_os = "linux", feature = "live"))]
+    Local {
+        path: &'p Path,
+        namespace: &'p str,
+    },
+    Simulated(&'p Simulated),
 }
 
-pub(super) trait Service {
-    fn connect(&self) -> Result<Connection<'_>, String>;
-    fn mount(&self, path: &Path, target: &str) -> Result<AbsolutePath, String>;
-    fn unlink(&self, path: &Path) -> Result<(), String>;
-    fn log(&self, id: &SandboxId, path: Option<PathBuf>) -> Result<String, String>;
+impl<'p> Service<'p> {
+    fn open<T, O: Operation<T> + 'p>(
+        self,
+        start: impl FnOnce(Box<dyn Stream + 'p>, &str, Duration) -> Result<O, String> + 'p,
+    ) -> Pending<'p, T> {
+        match self {
+            Self::Simulated(peer) => Pending::connect(
+                Path::new("/containerd.sock"),
+                Some(peer),
+                move |socket, now| {
+                    if !matches!(socket, Socket::Simulated) {
+                        return Err("simulation requires a virtual provider socket".into());
+                    }
+                    let stream = peer.daemon.wire();
+                    let readiness = stream.readiness();
+                    let source = Source::Simulated(Box::new(move |interest| {
+                        provider::operation::SocketTurn {
+                            ready: readiness.ready(interest),
+                            transferred: readiness.take_transferred(),
+                        }
+                    }));
+                    let operation = start(Box::new(stream), containerd::DEFAULT_NAMESPACE, now)?;
+                    Ok(Active {
+                        source,
+                        operation: Box::new(operation),
+                    })
+                },
+            ),
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            Self::Local { path, namespace } => Pending::connect(path, None, move |socket, now| {
+                let Socket::Unix(stream) = socket else {
+                    return Err("containerd requires a Unix socket".into());
+                };
+                let handle = stream
+                    .try_clone()
+                    .context("watching the containerd socket")?;
+                let operation = start(Box::new(stream), namespace, now)?;
+                Ok(Active {
+                    source: Source::Socket(std::rc::Rc::new(handle)),
+                    operation: Box::new(operation),
+                })
+            }),
+        }
+    }
 }
 
-impl Service for Simulated {
-    fn connect(&self) -> Result<Connection<'_>, String> {
-        let stream = self.daemon.wire();
-        let readiness = stream.readiness();
-        Ok(Connection {
-            namespace: containerd::DEFAULT_NAMESPACE,
-            source: Source::Simulated(Box::new(move |interest| provider::operation::SocketTurn {
-                ready: readiness.ready(interest),
-                transferred: readiness.take_transferred(),
-            })),
-            stream: Box::new(stream),
-        })
-    }
-
-    fn mount(&self, path: &Path, _: &str) -> Result<AbsolutePath, String> {
-        let path = Path::new("/").join(path);
-        let path = path.to_str().ok_or("non-UTF-8 mount path")?;
-        AbsolutePath::try_from(path.replace(std::path::MAIN_SEPARATOR, "/"))
-    }
-
-    fn unlink(&self, path: &Path) -> Result<(), String> {
-        self.daemon.unlink(path)
-    }
-
-    fn log(&self, _: &SandboxId, _: Option<PathBuf>) -> Result<String, String> {
-        // The virtual daemon tracks log ownership but no command writes console bytes.
-        Ok(String::new())
+impl Peer for Simulated {
+    fn execute(&self, request: Request) -> Completion {
+        match request {
+            Request::Connect(_) => Completion::Connected(Ok(Socket::Simulated)),
+            // The virtual daemon tracks log ownership but no command writes console bytes.
+            Request::Tail { path, .. } => Completion::Read(path, Ok(Vec::new())),
+            Request::Unlink(path) => {
+                let result = self.daemon.unlink(&path).map_err(io::Error::other);
+                Completion::Unlinked(path, result)
+            }
+        }
     }
 }
 
@@ -86,25 +120,19 @@ impl<'p> Plan<'p> for Prepared<'p> {
             .filter(|left| !left.is_zero())
             .ok_or("creating container timed out before starting")?;
         let config = self.config(request, &dial, timeout)?;
-        let connection = self.service.connect()?;
         let at = Timestamp::UNIX_EPOCH
             .saturating_add(time.unix.since_epoch())
             .unwrap_or(Timestamp::MAX);
-        let rpc = Rpc::create(
-            connection.stream,
-            connection.namespace,
-            &config,
-            RUN_LABEL,
-            at,
-            by,
-        )?;
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(Launch {
+        Ok(self.service.open(move |stream, namespace, now| {
+            if now >= by {
+                return Err("creating container timed out before starting".into());
+            }
+            let rpc = Rpc::create(stream, namespace, &config, RUN_LABEL, at, by)?;
+            Ok(Launch {
                 id: SandboxId::from(config.id),
                 rpc,
-            }),
-        })
+            })
+        }))
     }
 
     fn inventory(
@@ -112,17 +140,11 @@ impl<'p> Plan<'p> for Prepared<'p> {
         run: &RunTag,
         now: Duration,
     ) -> Result<Pending<'p, Vec<SandboxId>>, String> {
-        let connection = self.service.connect()?;
-        let rpc = containerd::operation::Inventory::new(
-            connection.stream,
-            connection.namespace,
-            &super::run_filter(run),
-            now,
-        );
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(Inventory(rpc)),
-        })
+        let filter = super::run_filter(run);
+        Ok(self.service.open(move |stream, namespace, _| {
+            let rpc = containerd::operation::Inventory::new(stream, namespace, &filter, now);
+            Ok(Inventory(rpc))
+        }))
     }
 
     fn confirm(
@@ -133,20 +155,20 @@ impl<'p> Plan<'p> for Prepared<'p> {
         now: Duration,
     ) -> Result<Pending<'p, ()>, String> {
         let at = creation(token)?;
-        let connection = self.service.connect()?;
-        let rpc = Rpc::confirm(
-            connection.stream,
-            connection.namespace,
-            id.as_str(),
-            at,
-            RUN_LABEL,
-            run.as_str(),
-            now,
-        );
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(Confirm(rpc)),
-        })
+        let run = run.clone();
+        let id = id.clone();
+        Ok(self.service.open(move |stream, namespace, _| {
+            let rpc = Rpc::confirm(
+                stream,
+                namespace,
+                id.as_str(),
+                at,
+                RUN_LABEL,
+                run.as_str(),
+                now,
+            );
+            Ok(Confirm(rpc))
+        }))
     }
 
     fn console(
@@ -155,36 +177,21 @@ impl<'p> Plan<'p> for Prepared<'p> {
         id: &SandboxId,
         now: Duration,
     ) -> Result<Pending<'p, Console>, String> {
-        let connection = self.service.connect()?;
-        let rpc = Containers::new(
-            connection.stream,
-            connection.namespace,
-            &super::run_filter(run),
-            now,
-        );
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(ReadConsole {
-                run: run.clone(),
-                id: id.clone(),
-                service: self.service,
-                rpc,
-            }),
-        })
+        let run = run.clone();
+        let id = id.clone();
+        let logs = self.logs.clone();
+        Ok(self.service.open(move |stream, namespace, _| {
+            let rpc = Containers::new(stream, namespace, &super::run_filter(&run), now);
+            Ok(ReadConsole { run, id, logs, rpc })
+        }))
     }
 
     fn ended(&self, id: &SandboxId, time: Time) -> Result<Pending<'p, bool>, String> {
-        let connection = self.service.connect()?;
-        let status = Status::new(
-            connection.stream,
-            connection.namespace,
-            id.as_str(),
-            time.by,
-        );
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(Inspect(status)),
-        })
+        let id = id.clone();
+        Ok(self.service.open(move |stream, namespace, _| {
+            let status = Status::new(stream, namespace, id.as_str(), time.by);
+            Ok(Inspect(status))
+        }))
     }
 
     fn delete(
@@ -193,18 +200,12 @@ impl<'p> Plan<'p> for Prepared<'p> {
         id: &SandboxId,
         now: Duration,
     ) -> Result<Pending<'p, ()>, String> {
-        let service = self.service;
-        let connection = service.connect()?;
-        let rpc = Rpc::remove(connection.stream, connection.namespace, id.as_str(), now);
-        Ok(Pending {
-            source: connection.source,
-            operation: Box::new(Remove {
-                run: run.clone(),
-                id: id.clone(),
-                service,
-                rpc,
-            }),
-        })
+        let run = run.clone();
+        let id = id.clone();
+        Ok(self.service.open(move |stream, namespace, _| {
+            let rpc = Rpc::remove(stream, namespace, id.as_str(), now);
+            Ok(Remove { run, id, rpc })
+        }))
     }
 }
 
@@ -252,29 +253,60 @@ impl Operation<()> for Confirm<'_> {
 struct ReadConsole<'p> {
     run: RunTag,
     id: SandboxId,
-    service: &'p dyn Service,
+    logs: AbsolutePath,
     rpc: Containers<Box<dyn Stream + 'p>>,
 }
 
 impl Operation<Console> for ReadConsole<'_> {
     fn step(&mut self, input: Input) -> Step<'_, Console> {
-        let Input::Advance(now) = input else {
-            return Step::Done(Err("the console read was cancelled".into()));
+        let now = match input {
+            Input::Advance(now) => now,
+            Input::Cancel(_) => return Step::Done(Err("the console read was cancelled".into())),
+            Input::Complete(_, Completion::Read(path, bytes)) => {
+                let bytes = missing(bytes).context(format_args!("reading {}", path.display()));
+                return Step::Done(bytes.map(|bytes| console(&bytes)));
+            }
+            Input::Complete(..) => return Step::Done(Err("expected a console read".into())),
         };
-        query(self.rpc.step(now), |entries| {
-            console(&self.run, &self.id, &entries, self.service)
-        })
+        match self.rpc.step(now) {
+            QueryStep::Again => Step::Again,
+            QueryStep::Wait(interest, by) => Step::Wait(interest, by),
+            QueryStep::Done(result) => match result
+                .and_then(|entries| console_log(&self.run, &self.id, &entries, &self.logs))
+            {
+                Ok(path) => Step::Io(Request::Tail {
+                    path,
+                    bytes: CONSOLE_READ_CAP,
+                }),
+                Err(why) => Step::Done(Err(why)),
+            },
+        }
     }
 }
 
-fn query<T, U>(
-    progress: QueryStep<T>,
-    finish: impl FnOnce(T) -> Result<U, String>,
-) -> Step<'static, U> {
+fn missing<T: Default>(result: io::Result<T>) -> io::Result<T> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        result => result,
+    }
+}
+
+fn console(bytes: &[u8]) -> Console {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(CONSOLE_TAIL_LINES);
+    let mut text = lines[start..].join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    Console { text }
+}
+
+fn query<T, U>(progress: QueryStep<T>, finish: impl FnOnce(T) -> U) -> Step<'static, U> {
     match progress {
         QueryStep::Again => Step::Again,
         QueryStep::Wait(interest, by) => Step::Wait(interest, by),
-        QueryStep::Done(result) => Step::Done(result.and_then(finish)),
+        QueryStep::Done(result) => Step::Done(result.map(finish)),
     }
 }
 
@@ -283,7 +315,7 @@ struct Inspect<'p>(Status<Box<dyn Stream + 'p>>);
 impl Operation<bool> for Inspect<'_> {
     fn step(&mut self, input: Input) -> Step<'_, bool> {
         query(self.0.step(input.now()), |task| {
-            Ok(task.is_none_or(|state| state == containerd::TaskState::Stopped))
+            task.is_none_or(|state| state == containerd::TaskState::Stopped)
         })
     }
 }
@@ -291,13 +323,19 @@ impl Operation<bool> for Inspect<'_> {
 struct Remove<'p> {
     run: RunTag,
     id: SandboxId,
-    service: &'p dyn Service,
     rpc: Rpc<Box<dyn Stream + 'p>>,
 }
 
 impl Operation<()> for Remove<'_> {
     fn step(&mut self, input: Input) -> Step<'_, ()> {
         let id = self.id.as_str();
+        if let Input::Complete(_, reply) = input {
+            let Completion::Unlinked(path, result) = reply else {
+                return Step::Done(Err("expected a log removal".into()));
+            };
+            self.rpc.unlinked(missing(result).context(path.display()));
+            return Step::Again;
+        }
         match self.rpc.step(input.now()) {
             Progress::Again => Step::Again,
             Progress::Wait(interest, by) => Step::Wait(interest, by),
@@ -307,11 +345,7 @@ impl Operation<()> for Remove<'_> {
                 self.rpc.checked(log);
                 Step::Again
             }
-            Progress::Unlink(log) => {
-                let result = self.service.unlink(log);
-                self.rpc.unlinked(result);
-                Step::Again
-            }
+            Progress::Unlink(log) => Step::Io(Request::Unlink(log.to_owned())),
             Progress::Done(result) => Step::Done(deleted(id, result)),
         }
     }
@@ -320,6 +354,6 @@ impl Operation<()> for Remove<'_> {
 struct Inventory<'p>(containerd::operation::Inventory<Box<dyn Stream + 'p>>);
 impl Operation<Vec<SandboxId>> for Inventory<'_> {
     fn step(&mut self, input: Input) -> Step<'_, Vec<SandboxId>> {
-        query(self.0.step(input.now()), |ids| Ok(super::ids(ids)))
+        query(self.0.step(input.now()), super::ids)
     }
 }

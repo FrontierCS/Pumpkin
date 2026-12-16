@@ -168,7 +168,7 @@ impl Release {
 }
 
 pub(super) struct Drain {
-    result: Result<(), Stopped>,
+    pub(super) result: Result<(), Stopped>,
     completions: Vec<Ready>,
     work: Work,
 }

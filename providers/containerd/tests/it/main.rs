@@ -299,6 +299,72 @@ fn simulated_runs_reserve_disjoint_whole_cores_until_release() {
 }
 
 #[test]
+fn the_console_reads_a_bounded_tail_from_the_owned_log() {
+    use std::num::NonZeroUsize;
+
+    use containerd::simulation::Daemon;
+    use containerd_provider::Simulated;
+    use provider::Simulated as _;
+    use provider::operation::{Completion, Peer, Prepare as _, Request};
+
+    struct DiskLog<'a> {
+        host: &'a Simulated,
+        file: PathBuf,
+    }
+
+    impl Peer for DiskLog<'_> {
+        fn execute(&self, request: Request) -> Completion {
+            if let Request::Tail { path, bytes } = request {
+                assert_eq!(path, Path::new("/logs/ours.agent.log"));
+                assert_eq!(bytes, 64 << 10);
+                return Request::Tail {
+                    path: self.file.clone(),
+                    bytes,
+                }
+                .execute();
+            }
+            self.host.execute(request)
+        }
+    }
+
+    let dir = TestDir::new();
+    let host = Simulated::new(Daemon::new(NonZeroUsize::MAX));
+    let request = simulated_create("ours", "agent");
+    let run = &request.run;
+    let _held = host.reserve(run, &[vec![request.role.clone()]]).unwrap();
+    let id = LocalCreates::default()
+        .create(
+            &host,
+            &request,
+            SocketDial {
+                dir: "/gateway".into(),
+            },
+        )
+        .unwrap();
+    let log = DiskLog {
+        host: &host,
+        file: dir.path().join("log"),
+    };
+    let plan = host.prepare(run, &request.role, &request.image).unwrap();
+    let console = || {
+        let mut pending = plan.console(run, &id, Machine.now()).unwrap();
+        pending.peer = Some(&log);
+        test_support::suite::finish(pending, |_| panic!("unexpected console checkpoint"))
+            .unwrap()
+            .text
+    };
+
+    assert_eq!(console(), "");
+    fs::write(&log.file, format!("discarded{}end", "x".repeat(64 << 10))).unwrap();
+    let tail = console();
+    assert_eq!(tail.len(), (64 << 10) + 1);
+    assert!(tail.ends_with("end\n"));
+    fs::write(&log.file, format!("old\n{}end", "line\n".repeat(19))).unwrap();
+    assert_eq!(console(), format!("{}end\n", "line\n".repeat(19)));
+    host.delete(run, &[id]).unwrap();
+}
+
+#[test]
 fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
     use std::num::NonZeroUsize;
 

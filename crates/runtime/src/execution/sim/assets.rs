@@ -72,7 +72,7 @@ impl Assets for Publisher<'_> {
             return Err(PublishError::Failed("asset transfer interrupted".into()));
         }
         Ok(Publication::Ready(PublishedAsset {
-            reference: format!("assets/{}", digest.hex()).into(),
+            reference: format!("/assets/{}", digest.hex()).into(),
             fetched: true,
         }))
     }

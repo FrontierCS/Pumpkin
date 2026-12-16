@@ -46,6 +46,7 @@ struct Linux<'a, 's, 'p, H: Host> {
     provision: Provision<'p, Connection>,
     cleanup: Option<Box<Cleanup>>,
     provider_wake: worker::Wake,
+    provider_io: Option<service::ProviderIo>,
     ledger: ledger::Writer,
     cloud: cloud::Cloud<'s>,
     immediate: Vec<Ready>,
@@ -120,6 +121,9 @@ pub(super) fn with<H: Host + Sync>(
     let outcome = std::thread::scope(|scope| {
         let provider_wake = worker::Wake::new(u64::MAX - 1)?;
         provider_wake.watch(&mut poll)?;
+        let provider_io = (!provision.plans.is_empty())
+            .then(|| service::start(scope, &provider_wake))
+            .transpose()?;
         let ledger =
             ledger::Writer::start(scope, &provider_wake, sandboxes.placed, host, dir, journal)?;
         let tools = tools::Tools::new(scope, &provider_wake, clock)?;
@@ -149,6 +153,7 @@ pub(super) fn with<H: Host + Sync>(
             provision,
             cleanup: None,
             provider_wake,
+            provider_io,
             ledger,
             cloud: cloud::Cloud::new(tools),
             immediate: Vec::new(),

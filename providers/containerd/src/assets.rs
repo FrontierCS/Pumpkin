@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use containerd::READ_ONLY_TMP;
 use provider::{AssetDigest, AssetRef, Assets, Publication, PublishError, PublishedAsset};
 use schema::ir::{AssetFiles, AssetPath};
+use schema::sandbox::RelativePath;
 use stdx::Context as _;
 
 /// Content-addressed local cache of verified, read-only asset directories shared across processes.
@@ -48,14 +49,6 @@ impl Assets for AssetCache {
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Publication<'a>, PublishError> {
         let entry = self.dir.join(digest.hex());
-        let Some(reference) = entry.to_str().map(|entry| AssetRef::from(entry.to_owned())) else {
-            return Err(format!(
-                "{} isn't UTF-8, as the engine's API takes a path: keep the workspace at a path \
-                 of UTF-8",
-                entry.display()
-            )
-            .into());
-        };
         let made = DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -66,10 +59,12 @@ impl Assets for AssetCache {
         // Re-check under the lock in case a concurrent publish finished first.
         if fs::exists(&entry).context(entry.display())? {
             return Ok(Publication::Ready(PublishedAsset {
-                reference,
+                reference: AssetRef::from(String::from(super::linux::canonical(&entry)?)),
                 fetched: false,
             }));
         }
+        let root = super::linux::canonical(&self.dir)?;
+        let path = root.join(&RelativePath::try_from(digest.hex().to_owned())?);
         let staging = Staging {
             dir: self.dir.join(format!(".{}.part", digest.hex())),
             _lock: lock,
@@ -105,7 +100,7 @@ impl Assets for AssetCache {
         ))?;
         sync(&self.dir)?;
         Ok(Publication::Ready(PublishedAsset {
-            reference,
+            reference: AssetRef::from(String::from(path)),
             fetched: true,
         }))
     }

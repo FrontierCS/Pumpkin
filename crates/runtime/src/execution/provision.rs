@@ -6,7 +6,7 @@ use std::io;
 use std::time::Duration;
 
 use placement::{Placed, Placement};
-use provider::operation::{Action, Input, Pending, Source, Time};
+use provider::operation::{Action, Completion, Input, Peer, Pending, Request as Io, Source, Time};
 use provider::{Checkpoint, Create, Created, RunTag, SandboxId, Undeleted};
 use schema::ir::Name;
 use schema::sandbox::SocketDial;
@@ -75,6 +75,9 @@ pub(super) struct Job<'p, C> {
 
 pub(super) enum Wait {
     Ready,
+    Queued(Io),
+    Running,
+    Complete(Completion),
     Socket(Interest, Duration),
     Saving,
     Failed(String),
@@ -84,9 +87,9 @@ impl Wait {
     #[cfg(all(target_os = "linux", feature = "live"))]
     pub(super) fn due(&self) -> Option<Duration> {
         match self {
-            Self::Ready | Self::Failed(_) => Some(Duration::ZERO),
+            Self::Ready | Self::Complete(_) | Self::Failed(_) => Some(Duration::ZERO),
             Self::Socket(_, by) => Some(*by),
-            Self::Saving => None,
+            Self::Saving | Self::Queued(_) | Self::Running => None,
         }
     }
 
@@ -319,16 +322,46 @@ impl<'p, C> Provision<'p, C> {
     }
 }
 
-impl<C> Job<'_, C> {
-    pub(super) fn source(&self) -> &Source {
+impl<'p, C> Job<'p, C> {
+    pub(super) fn source(&self) -> Option<&Source> {
         match &self.work {
-            Work::Create(pending, ..) => &pending.source,
-            Work::Console(pending, _) => &pending.source,
-            Work::Inspect(pending) => &pending.source,
-            Work::Inventory(pending) => &pending.source,
+            Work::Create(pending, ..) => pending.source(),
+            Work::Console(pending, _) => pending.source(),
+            Work::Inspect(pending) => pending.source(),
+            Work::Inventory(pending) => pending.source(),
             Work::Confirm(pending) | Work::Reclaim(pending) | Work::Delete(pending, ..) => {
-                &pending.source
+                pending.source()
             }
+        }
+    }
+
+    pub(super) fn peer(&self) -> Option<&'p dyn Peer> {
+        match &self.work {
+            Work::Create(pending, ..) => pending.peer,
+            Work::Console(pending, _) => pending.peer,
+            Work::Inspect(pending) => pending.peer,
+            Work::Inventory(pending) => pending.peer,
+            Work::Confirm(pending) | Work::Reclaim(pending) | Work::Delete(pending, ..) => {
+                pending.peer
+            }
+        }
+    }
+
+    pub(super) fn request(&mut self) -> Option<Io> {
+        if !matches!(self.wait, Wait::Queued(_)) {
+            return None;
+        }
+        let Wait::Queued(request) = std::mem::replace(&mut self.wait, Wait::Running) else {
+            unreachable!("only queued provider requests can be dispatched")
+        };
+        Some(request)
+    }
+
+    pub(super) fn completed(&mut self, reply: Completion) {
+        // Only one request is in flight. A replacement job in the same slot
+        // cannot have reached Running before this reply was consumed.
+        if matches!(self.wait, Wait::Running) {
+            self.wait = Wait::Complete(reply);
         }
     }
 
@@ -336,6 +369,11 @@ impl<C> Job<'_, C> {
         self.cancelled = true;
         if let Wait::Socket(_, by) = &mut self.wait {
             *by = Duration::ZERO;
+        } else if let Work::Create(pending, ..) = &self.work
+            && pending.connecting()
+        {
+            // A deferred connection has sent no request and holds no claim.
+            self.wait = Wait::Ready;
         }
     }
 
@@ -378,14 +416,17 @@ impl<C> Job<'_, C> {
         };
         self.wait = match start.saved(saved) {
             Ok(()) => Wait::Ready,
-            Err(why) => Wait::Failed(pending.operation.checkpoint_failed(why)),
+            Err(why) => Wait::Failed(pending.checkpoint_failed(why)),
         };
     }
 
     fn resume(&mut self, now: Duration) -> Result<Input, String> {
         match std::mem::replace(&mut self.wait, Wait::Ready) {
             Wait::Failed(why) => return Err(why),
-            Wait::Saving => unreachable!("a checkpoint must complete before resuming the launch"),
+            Wait::Complete(reply) => return Ok(Input::Complete(now, reply)),
+            Wait::Saving | Wait::Queued(_) | Wait::Running => {
+                unreachable!("a pending request must complete before the operation resumes")
+            }
             Wait::Ready | Wait::Socket(..) => {}
         }
         Ok(if self.cancelled {
@@ -407,11 +448,9 @@ impl<C> Job<'_, C> {
             Err(why) => return Some(Advance::Done(ResultOf::Created(Err(why)))),
         };
         let step = match &mut self.work {
-            Work::Create(pending, start, connection) => match pending.operation.step(input) {
+            Work::Create(pending, start, connection) => match pending.step(input) {
                 Action::Checkpoint(Checkpoint::Allocated(_)) if start.claim.is_some() => {
-                    let why = pending
-                        .operation
-                        .checkpoint_failed("duplicate provider creation claim".into());
+                    let why = pending.checkpoint_failed("duplicate provider creation claim".into());
                     return Some(Advance::Done(ResultOf::Created(Err(why))));
                 }
                 Action::Checkpoint(at) => {
@@ -430,29 +469,25 @@ impl<C> Job<'_, C> {
                     }))
                 }),
             },
-            Work::Console(pending, reason) => pending.operation.step(input).map(|console| {
+            Work::Console(pending, reason) => pending.step(input).map(|console| {
                 ResultOf::Console(crate::sandbox::startup_error(
                     std::mem::take(reason),
                     console,
                 ))
             }),
             Work::Inspect(pending) => pending
-                .operation
                 .step(input)
                 .map(|r| ResultOf::Inspected(vec![(slot, r)])),
             Work::Inventory(pending) => pending
-                .operation
                 .step(input)
                 .map(|r| ResultOf::Cleanup(Reply::Listed(r))),
             Work::Confirm(pending) => pending
-                .operation
                 .step(input)
                 .map(|r| ResultOf::Cleanup(Reply::Checked(r))),
             Work::Reclaim(pending) => pending
-                .operation
                 .step(input)
                 .map(|r| ResultOf::Cleanup(Reply::Deleted(r))),
-            Work::Delete(pending, live) => pending.operation.step(input).map(|r| {
+            Work::Delete(pending, live) => pending.step(input).map(|r| {
                 let deleted = match r {
                     Ok(()) => Ok(()),
                     Err(why) => Undeleted::of(vec![(live.sandbox.clone(), why)]),
@@ -463,6 +498,10 @@ impl<C> Job<'_, C> {
         match step {
             Action::Done(result) => Some(Advance::Done(result)),
             Action::Again => None,
+            Action::Io(request) => {
+                self.wait = Wait::Queued(request);
+                None
+            }
             Action::Wait(interest, by) => {
                 self.wait = Wait::Socket(interest, by);
                 None
