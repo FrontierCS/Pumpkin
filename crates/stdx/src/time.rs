@@ -64,6 +64,11 @@ impl Virtual {
         Rc::ptr_eq(&self.elapsed, &other.elapsed) && self.origin == other.origin
     }
 
+    /// Two views can have different origins but still advance together.
+    pub fn independent_of(&self, other: &Self) -> bool {
+        !Rc::ptr_eq(&self.elapsed, &other.elapsed)
+    }
+
     pub fn now(&self) -> Duration {
         self.elapsed.get().saturating_sub(self.origin)
     }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -18,12 +18,24 @@ use crate::execution::owner::Phase;
 use crate::execution::routing;
 use crate::task::Bodies;
 
+mod timeline;
+
+pub use timeline::{
+    SimulationEvent, SimulationHost, SimulationSubmission, SimulationTurn, simulate_hosts,
+};
+
+#[derive(Clone, Copy)]
+pub enum SimulationRecovery {
+    Leave,
+    ReapAfter(Duration),
+}
+
 pub struct SimulationRun<'w> {
     pub run: RunTag,
-    /// Start of this driver on the host clock.
+    /// Start on the scheduler's timeline.
     pub start: Duration,
-    /// Delay between losing the driver and starting recovery.
-    pub reap_after: Duration,
+    /// What an operator does if this driver disappears.
+    pub recovery: SimulationRecovery,
     pub placed: &'w Placed,
     pub bodies: &'w Bodies<'w>,
     pub schedule: Schedule,
@@ -48,7 +60,7 @@ pub fn simulate(
     let run = SimulationRun {
         run: RunTag::try_from("simulation".to_owned())?,
         start: Duration::ZERO,
-        reap_after: Duration::ZERO,
+        recovery: SimulationRecovery::ReapAfter(Duration::ZERO),
         placed,
         bodies,
         schedule,
@@ -86,7 +98,7 @@ pub fn simulate_schedule<'w>(
     capacity: usize,
     poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
-    schedule(providers, capacity, poll)
+    timeline::single(providers, capacity, poll)
 }
 
 struct Routes {
@@ -117,13 +129,14 @@ struct Task<'w> {
     world: World<'w>,
     routes: &'w Routes,
     reap: Option<ReapCrash>,
-    reap_after: Duration,
+    recovery: SimulationRecovery,
 }
 
 enum Stage<'w> {
     Start(&'w Bodies<'w>),
     Running(Box<Driver<'w>>, Phase),
     Settling(Box<Driver<'w>>, Result<(), Stopped>),
+    Leave(Box<Done>),
     Reap(Box<Recovery>),
 }
 
@@ -146,7 +159,7 @@ fn drive(
 ) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
     let count = runs.len();
     let mut initial = runs;
-    schedule(providers, count, |_, submissions| {
+    timeline::single(providers, count, |_, submissions| {
         submissions.append(&mut initial);
         None
     })
@@ -155,25 +168,11 @@ fn drive(
 pub(super) struct Installation<'w> {
     providers: &'w Providers<'w>,
     pub clock: Virtual,
+    epoch: Duration,
+    rate: u32,
 }
 
 impl<'w> Installation<'w> {
-    fn new(providers: &'w Providers<'w>) -> Result<Self, Stopped> {
-        let mut clocks = providers.values().map(|p| p.clock());
-        let clock = clocks
-            .next()
-            .ok_or_else(|| "simulation needs a provider".to_owned())?;
-        if !clocks.all(|other| clock.shares_time_with(&other)) {
-            return Err("simulated providers must share a clock".to_owned().into());
-        }
-        if !clock.now().is_zero() {
-            return Err("simulation needs a fresh provider with its clock at zero"
-                .to_owned()
-                .into());
-        }
-        Ok(Self { providers, clock })
-    }
-
     // Service effects precede observers at the same instant. With no more
     // observers or drivers, future timers need not keep the scheduler alive.
     pub(super) fn advance_to(&self, at: Duration) -> Result<(), String> {
@@ -205,82 +204,6 @@ impl<'w> Installation<'w> {
                 .ok_or_else(|| format!("missing simulated provider `{on}`"))
         })
     }
-}
-
-fn schedule<'w>(
-    providers: &Providers<'_>,
-    capacity: usize,
-    mut poll: impl FnMut(Duration, &mut Vec<SimulationRun<'w>>) -> Option<Duration>,
-) -> Result<Vec<Result<Report, Stopped>>, Stopped> {
-    let installation = Installation::new(providers)?;
-    let clock = &installation.clock;
-    let mut tags = BTreeSet::new();
-    // Owners borrow routing tables across turns. Each submission gets its
-    // own slot, which stays put as later builds finish.
-    let mut routes: Vec<_> = std::iter::repeat_with(|| None).take(capacity).collect();
-    let mut slots = routes.iter_mut().enumerate();
-    let mut queue = BTreeMap::new();
-    let mut results = BTreeMap::new();
-    let mut submissions = Vec::new();
-    let mut submit = |now, queue: &mut BTreeMap<_, _>| -> Result<_, Stopped> {
-        let next = poll(now, &mut submissions);
-        if next.is_some_and(|wake| wake <= now) {
-            return Err("the next submission poll must advance time"
-                .to_owned()
-                .into());
-        }
-        let mut batch = Vec::with_capacity(submissions.len());
-        for run in submissions.drain(..) {
-            if !tags.insert(run.run.as_str().to_owned()) {
-                return Err(format!("duplicate run tag {}", run.run.as_str()).into());
-            }
-            if run.start < now {
-                return Err("the run starts before its submission".to_owned().into());
-            }
-            let (index, slot) = slots
-                .next()
-                .ok_or_else(|| "too many simulation runs".to_owned())?;
-            let key = (run.start, index);
-            let stage = Stage::Start(run.bodies);
-            let task = Task::new(&installation, run, capacity > 1, slot)?;
-            batch.push((key, (task, stage)));
-        }
-        queue.extend(batch);
-        Ok(next)
-    };
-    let mut next = Ok(Some(Duration::ZERO));
-    loop {
-        if let Ok(Some(at)) = next
-            && queue
-                .first_key_value()
-                .is_none_or(|((wake, _), _)| at <= *wake)
-        {
-            installation.advance_to(at)?;
-            next = submit(clock.now(), &mut queue);
-            continue;
-        }
-        let Some(((at, index), (mut task, stage))) = queue.pop_first() else {
-            break;
-        };
-        installation.advance_to(at)?;
-        task.world.delay = Duration::ZERO;
-        let result = match task.step(stage) {
-            Ok(ControlFlow::Continue(stage)) => {
-                if let Some(wake) = clock.now().checked_add(task.world.delay) {
-                    queue.insert((wake, index), (task, stage));
-                    continue;
-                }
-                task.overflow(stage)
-            }
-            Ok(ControlFlow::Break(done)) => {
-                task.world
-                    .report(done.record, done.outcome, done.cleanup_error)
-            }
-            Err(why) => Err(why),
-        };
-        results.insert(index, result);
-    }
-    next.map(|_| results.into_values().collect())
 }
 
 struct Done {
@@ -332,7 +255,10 @@ impl<'w> Task<'w> {
         // A crash or a verdict write can start at the hard end. Reserve
         // time for its delay and leave room to observe completion.
         let room = Duration::MAX.saturating_sub(hard_end);
-        if !run.reap_after.is_zero() && run.reap_after >= room {
+        if let SimulationRecovery::ReapAfter(delay) = run.recovery
+            && !delay.is_zero()
+            && delay >= room
+        {
             return Err("the recovery delay overflows the host clock"
                 .to_owned()
                 .into());
@@ -361,7 +287,7 @@ impl<'w> Task<'w> {
             world,
             routes,
             reap: run.schedule.reap,
-            reap_after: run.reap_after,
+            recovery: run.recovery,
         }))
     }
 
@@ -375,6 +301,11 @@ impl<'w> Task<'w> {
             Stage::Start(_) => return Err(why),
             Stage::Running(driver, _) | Stage::Settling(driver, _) => {
                 (driver.record, self.world.observed(driver.owner))
+            }
+            Stage::Leave(done) => {
+                return self
+                    .world
+                    .report(done.record, done.outcome, done.cleanup_error);
             }
             Stage::Reap(recovery) => (recovery.record, recovery.outcome),
         };
@@ -419,6 +350,33 @@ impl<'w> Task<'w> {
         )))
     }
 
+    fn lost(&mut self, driver: Driver<'w>, completed: Result<(), Stopped>) -> Stage<'w> {
+        let world = &mut self.world;
+        let outcome = world.observed(driver.owner);
+        drop(driver.reserved);
+        world.lost();
+        let SimulationRecovery::ReapAfter(delay) = self.recovery else {
+            return Stage::Leave(Box::new(Done {
+                record: Some(driver.record),
+                outcome: outcome.ok_or_else(|| {
+                    completed.err().unwrap_or_else(|| {
+                        Stopped::Failed("the driver stopped before recording a verdict".into())
+                    })
+                }),
+                cleanup_error: Some(Stopped::Failed(
+                    "the driver stopped without confirming cleanup".into(),
+                )),
+            }));
+        };
+        world.delay = delay;
+        Stage::Reap(Box::new(Recovery {
+            record: driver.record,
+            completed,
+            outcome,
+            state: Reaping::Start(self.reap),
+        }))
+    }
+
     fn step(&mut self, stage: Stage<'w>) -> Result<ControlFlow<Done, Stage<'w>>, Stopped> {
         let world = &mut self.world;
         let (mut driver, completed) = match stage {
@@ -432,15 +390,7 @@ impl<'w> Task<'w> {
                     ControlFlow::Break(done) => done,
                 };
                 if world.restarted() {
-                    let outcome = world.observed(driver.owner);
-                    drop(driver.reserved);
-                    world.delay = self.reap_after;
-                    return Ok(ControlFlow::Continue(Stage::Reap(Box::new(Recovery {
-                        record: driver.record,
-                        completed,
-                        outcome,
-                        state: Reaping::Start(self.reap),
-                    }))));
+                    return Ok(ControlFlow::Continue(self.lost(*driver, completed)));
                 }
                 // Linux joins the log writer before the run releases its reservation.
                 if let Some(delay) = world.until_written() {
@@ -450,6 +400,7 @@ impl<'w> Task<'w> {
                 (driver, completed)
             }
             Stage::Settling(driver, completed) => (driver, completed),
+            Stage::Leave(done) => return Ok(ControlFlow::Break(*done)),
             Stage::Reap(mut recovery) => {
                 let released = match world.recover(recovery.state) {
                     Ok(ControlFlow::Continue(next)) => {

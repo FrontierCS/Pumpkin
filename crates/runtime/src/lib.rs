@@ -34,8 +34,9 @@ pub use budget::{Budgets, budgets};
 pub use driver::*;
 pub use execution::{
     AgentWork, ModelOperation, Observation, ReapCrash, Schedule, SessionCommand, Simulation,
-    SimulationCall, SimulationFault, SimulationRun, SimulationScript, TreeOperation, simulate,
-    simulate_runs, simulate_schedule,
+    SimulationCall, SimulationEvent, SimulationFault, SimulationHost, SimulationRecovery,
+    SimulationRun, SimulationScript, SimulationSubmission, SimulationTurn, TreeOperation, simulate,
+    simulate_hosts, simulate_runs, simulate_schedule,
 };
 pub use interruption::{Signal, Stopped};
 use log::Entry;

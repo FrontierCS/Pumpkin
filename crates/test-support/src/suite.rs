@@ -416,7 +416,7 @@ fn finish<T>(
             Action::Checkpoint(step) => checkpoint(step),
             Action::Done(result) => return result,
             Action::Wait(interest, by) => match &pending.source {
-                Source::Simulated(ready) => assert!(ready(interest)),
+                Source::Simulated(ready) => assert!(ready(interest).ready),
                 Source::Socket(fd) => {
                     let mut poll = Poll::epoll().context("opening the test poller")?;
                     poll.add(0, fd.clone(), interest)

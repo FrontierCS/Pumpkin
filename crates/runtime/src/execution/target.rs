@@ -97,6 +97,13 @@ impl<'a> Target<'a> {
         }
     }
 
+    pub(super) fn computing_fuel(&self) -> Option<u64> {
+        match &self.state {
+            State::Compute(body) => Some(body.remaining_fuel()),
+            State::Waiting(..) | State::Finished => None,
+        }
+    }
+
     pub(super) fn step(&mut self, reply: Option<Reply>, log: &mut Vec<Targeted>) -> Step {
         let (waiting, next) = match (mem::replace(&mut self.state, State::Finished), reply) {
             (State::Compute(body), None) => match body.step() {

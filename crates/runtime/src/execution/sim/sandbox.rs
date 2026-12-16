@@ -50,6 +50,7 @@ struct Guest {
     exits: VecDeque<(i32, ExitStatus)>,
     agent: Option<caller::Agent>,
     fragment: usize,
+    client_bytes: u64,
 }
 
 struct Socket {
@@ -106,6 +107,7 @@ impl super::World<'_> {
             _ => None,
         };
         peer.step(script, &mut self.replies, self.schedule)?;
+        self.socket_bytes += std::mem::take(&mut peer.guest.client_bytes);
         *timeout = Duration::ZERO;
         Ok(())
     }
@@ -149,6 +151,7 @@ impl Sandbox {
                 exits: VecDeque::new(),
                 agent: None,
                 fragment: 0,
+                client_bytes: 0,
             },
         })
     }
@@ -344,6 +347,7 @@ impl Io for Guest {
         }
         let limit = self.fragment.min(buf.len());
         let count = available(&mut socket.input, &mut buf[..limit])?;
+        self.client_bytes += count as u64;
         if socket.input.is_empty() {
             self.sent(id)?;
         }
@@ -369,6 +373,7 @@ impl Io for Guest {
         };
         let count = limit.min(buf.len());
         self.receive(id, &buf[..count])?;
+        self.client_bytes += count as u64;
         Ok(count)
     }
 

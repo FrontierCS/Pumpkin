@@ -703,3 +703,12 @@ fn a_late_model_sync_cannot_reopen_an_expired_session() {
             .finalized
     );
 }
+
+#[test]
+fn a_large_request_can_reach_the_upstream_over_short_writes() {
+    let mut script = Script::streaming(600, &[1], 16);
+    let body = json!({"contents":[{"role":"user","parts":[{"text":"x".repeat(256 * 1024)}]}]});
+    script.body = serde_json::to_vec(&body).unwrap();
+    let report = run(script, 1000, None);
+    delivered(&report, &[false], 16);
+}

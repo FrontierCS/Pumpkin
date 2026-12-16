@@ -165,6 +165,10 @@ impl<'s> Waiting<'s> {
 }
 
 impl<'s> Body<'s> {
+    pub fn remaining_fuel(&self) -> u64 {
+        self.state.fuel
+    }
+
     pub fn step(self) -> Result<Step<'s>, String> {
         let Self { mut state, next } = self;
         // A single bulk memory operation can need more than a slice. Only charge fuel

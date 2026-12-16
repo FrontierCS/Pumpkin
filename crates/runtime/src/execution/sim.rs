@@ -38,7 +38,10 @@ mod tree;
 mod upstream;
 
 use requests::Pending;
-pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
+pub use runs::{
+    SimulationEvent, SimulationHost, SimulationRecovery, SimulationRun, SimulationSubmission,
+    SimulationTurn, simulate, simulate_hosts, simulate_runs, simulate_schedule,
+};
 pub use schedule::{
     AgentWork, ModelOperation, ReapCrash, Schedule, SessionCommand, SimulationCall,
     SimulationFault, SimulationScript, TreeOperation,
@@ -205,6 +208,7 @@ struct World<'w> {
     live: BTreeMap<u64, Live>,
     arrivals: BTreeMap<u64, (Duration, cloud::Check<'w>)>,
     fragments: u64,
+    socket_bytes: u64,
     schedule: u64,
     disk: disk::Disk,
     storage: Rc<Memory>,
@@ -270,6 +274,7 @@ impl<'w> World<'w> {
             providers,
             seed,
             origin,
+            socket_bytes: 0,
             delay: Duration::ZERO,
             sockets,
             hard_end: decision::lasts(placed),
@@ -658,10 +663,13 @@ impl Io for World<'_> {
         else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        self.upstreams
+        let written = self
+            .upstreams
             .get_mut(&id)
             .ok_or(io::ErrorKind::NotConnected)?
-            .write(now, &bytes[..count], model)
+            .write(now, &bytes[..count], model)?;
+        self.socket_bytes += written as u64;
+        Ok(written)
     }
 
     fn upstream_watch(&mut self, id: u64, interest: Option<Interest>) -> io::Result<()> {

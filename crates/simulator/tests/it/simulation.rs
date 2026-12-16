@@ -27,6 +27,7 @@ mod model;
 mod registry;
 #[path = "../../src/task.rs"]
 mod task;
+mod timeline;
 mod transfer;
 
 #[test]
@@ -83,9 +84,9 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
 
 const AGENT_OUTPUT: &str = "quoted \"text\"\nsecond line 🦀\n";
 
-struct Judge(Setup);
+struct Judge<'a>(Setup<'a>);
 
-impl Loader for Judge {
+impl Loader for Judge<'_> {
     fn load(&mut self, file: &Label) -> Result<String, String> {
         assert_eq!(file, &Label::parse("//verify.star")?);
         if matches!(self.0, Setup::Transfer) {
@@ -131,7 +132,7 @@ def final_call(target: Target, outputs):
 }
 
 #[derive(Clone, Copy)]
-enum Setup {
+enum Setup<'a> {
     Complete,
     MissingWorkspace,
     ZeroGrace,
@@ -140,11 +141,11 @@ enum Setup {
     Jobs,
     SharedOutput,
     Transfer,
-    Target(&'static str),
+    Target(&'a str),
 }
 
 fn fixture<T>(
-    setup: Setup,
+    setup: Setup<'_>,
     agents: usize,
     run: impl FnOnce(&Placed, &runtime::task::Bodies<'_>) -> T,
 ) -> T {
@@ -262,7 +263,7 @@ fn job_script(
 
 fn drive(
     seed: u64,
-    setup: Setup,
+    setup: Setup<'_>,
     model: &Simulated,
     calls: Vec<Vec<SimulationCall>>,
 ) -> Result<Simulation, Stopped> {
@@ -300,7 +301,7 @@ fn assert_clean(live: &Inventory) {
 const AGENT: &str = "simulation.agent-0";
 const JUDGE: &str = "simulation.job-0";
 
-fn run(seed: u64, setup: Setup) -> Simulation {
+fn run(seed: u64, setup: Setup<'_>) -> Simulation {
     let model = provider();
     let report = drive(seed, setup, &model, agent_calls()).unwrap();
     let live = model.daemon.inventory();
@@ -400,7 +401,7 @@ fn request<'a>(
     runtime::SimulationRun {
         run: RunTag::try_from(name.to_owned()).unwrap(),
         start,
-        reap_after: Duration::from_secs(2),
+        recovery: runtime::SimulationRecovery::ReapAfter(Duration::from_secs(2)),
         placed,
         bodies,
         schedule: schedule(7, None),

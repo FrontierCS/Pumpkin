@@ -25,7 +25,12 @@ enum Pending<'a, 'p> {
 }
 
 impl Pending<'_, '_> {
-    fn ready(&self, now: Duration, timeout: &mut Duration) -> Result<bool, String> {
+    fn ready(
+        &self,
+        now: Duration,
+        timeout: &mut Duration,
+        bytes: &mut u64,
+    ) -> Result<bool, String> {
         let wait = match self {
             Self::Socket(job) => {
                 let grant = job
@@ -34,7 +39,11 @@ impl Pending<'_, '_> {
                     .ok_or("simulation requires a virtual provider socket")?;
                 match job.wait {
                     Wait::Saving => return Ok(false),
-                    Wait::Socket(interest, by) if now < by && !grant(interest) => Some(by),
+                    Wait::Socket(interest, by) if now < by => {
+                        let turn = grant(interest);
+                        *bytes += turn.transferred;
+                        (!turn.ready).then_some(by)
+                    }
                     _ => None,
                 }
             }
@@ -61,7 +70,7 @@ impl World<'_> {
         why.to_owned().into()
     }
 
-    fn restart(&mut self) -> Result<(), String> {
+    pub(super) fn lost(&mut self) {
         self.storage
             .bytes
             .borrow_mut()
@@ -70,7 +79,6 @@ impl World<'_> {
         self.cleanup = None;
         self.writes.clear();
         self.live.clear();
-        self.disk.restart()?;
         for (id, peer) in std::mem::take(&mut self.peers) {
             self.snapshots.insert(id, peer.contents());
         }
@@ -81,6 +89,10 @@ impl World<'_> {
         self.pending.clear();
         self.tree_request = None;
         self.capture = None;
+    }
+
+    fn restart(&mut self) -> Result<(), String> {
+        self.disk.restart()?;
         let published = self.disk.verdict().is_some();
         if !published {
             self.disk.finish(&crate::record::lost())?;
@@ -112,6 +124,7 @@ impl World<'_> {
             assert_eq!(crash, ReapCrash::AfterReceipt);
             assert!(self.disk.receipts().len() > durable);
             self.storage.observe(Observation::ReapCrash(crash));
+            self.lost();
             self.restart()?;
             return Ok(ControlFlow::Continue(Reaping::Sweeping {
                 durable,
@@ -556,7 +569,7 @@ impl<'p> World<'p> {
                 .map(|active| (active.job.slot, Pending::Command(active)));
             for (id, pending) in sockets.chain(commands).skip(range.start).take(range.len()) {
                 let now = self.storage.clock.now();
-                if !pending.ready(now, timeout)? {
+                if !pending.ready(now, timeout, &mut self.socket_bytes)? {
                     continue;
                 }
                 let result = match pending {

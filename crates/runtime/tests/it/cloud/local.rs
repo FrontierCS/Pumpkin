@@ -66,7 +66,10 @@ impl Operation<Vec<SandboxId>> for Listing {
 
 fn ready<'p, T>(job: impl Operation<T> + 'p) -> Pending<'p, T> {
     Pending {
-        source: Source::Simulated(Box::new(|_| true)),
+        source: Source::Simulated(Box::new(|_| provider::operation::SocketTurn {
+            ready: true,
+            transferred: 0,
+        })),
         operation: Box::new(job),
     }
 }

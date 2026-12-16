@@ -971,7 +971,7 @@ fn record_and_recovery_delays_must_fit_on_the_host_clock() {
                 let mut run = super::request(placed, bodies, "late", start);
                 run.schedule.fault = Some(fault);
                 if fault == Fault::CrashAfterReply {
-                    run.reap_after = delay;
+                    run.recovery = runtime::SimulationRecovery::ReapAfter(delay);
                 }
                 let error =
                     runtime::simulate_runs(&super::task::single(&model), vec![run]).unwrap_err();

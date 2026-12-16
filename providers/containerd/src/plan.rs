@@ -49,7 +49,10 @@ impl Service for Simulated {
         let readiness = stream.readiness();
         Ok(Connection {
             namespace: containerd::DEFAULT_NAMESPACE,
-            source: Source::Simulated(Box::new(move |interest| readiness.ready(interest))),
+            source: Source::Simulated(Box::new(move |interest| provider::operation::SocketTurn {
+                ready: readiness.ready(interest),
+                transferred: readiness.take_transferred(),
+            })),
             stream: Box::new(stream),
         })
     }

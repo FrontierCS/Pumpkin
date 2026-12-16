@@ -241,7 +241,7 @@ impl Scenario<'_> {
         let workflow = |tag: &str, start, fault, pause| SimulationRun {
             run: RunTag::try_from(tag.to_owned()).unwrap(),
             start,
-            reap_after: case.reap_after(),
+            recovery: runtime::SimulationRecovery::ReapAfter(case.reap_after()),
             placed: &task.placed,
             bodies: &bodies,
             schedule: Schedule {

@@ -625,7 +625,7 @@ pub(super) fn overlap(
             ready.push(SimulationRun {
                 run: RunTag::try_from(tag.to_owned()).unwrap(),
                 start: now,
-                reap_after: Duration::from_secs(1),
+                recovery: runtime::SimulationRecovery::ReapAfter(Duration::from_secs(1)),
                 placed,
                 bodies: &bodies[driver],
                 schedule: Schedule {

@@ -31,11 +31,17 @@ pub struct Pending<'a, T> {
 pub enum Source {
     #[cfg(all(target_os = "linux", feature = "live"))]
     Socket(std::rc::Rc<dyn std::os::fd::AsFd>),
-    Simulated(Box<dyn Fn(Interest) -> bool>),
+    Simulated(Box<dyn Fn(Interest) -> SocketTurn>),
+}
+
+pub struct SocketTurn {
+    pub ready: bool,
+    /// Bytes read and written since the previous turn on this socket.
+    pub transferred: u64,
 }
 
 impl Source {
-    pub fn simulated(&self) -> Option<&dyn Fn(Interest) -> bool> {
+    pub fn simulated(&self) -> Option<&dyn Fn(Interest) -> SocketTurn> {
         match self {
             Self::Simulated(ready) => Some(ready.as_ref()),
             #[cfg(all(target_os = "linux", feature = "live"))]

@@ -467,7 +467,7 @@ fn drive(
     let workflow = |tag: &str, start, fault| SimulationRun {
         run: RunTag::try_from(tag.to_owned()).unwrap(),
         start,
-        reap_after: second_start + TICK,
+        recovery: runtime::SimulationRecovery::ReapAfter(second_start + TICK),
         placed: &task.placed,
         bodies: &bodies,
         schedule: Schedule {

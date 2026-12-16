@@ -29,6 +29,7 @@ pub struct Readiness {
     quota: usize,
     incoming: Cell<Incoming>,
     writable: Cell<usize>,
+    transferred: Cell<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +40,15 @@ enum Incoming {
 }
 
 impl Readiness {
+    /// A readiness grant can go unused. Count only the bytes read or written.
+    pub fn take_transferred(&self) -> u64 {
+        self.transferred.take()
+    }
+
+    fn transferred(&self, n: usize) {
+        self.transferred.set(self.transferred.get() + n as u64);
+    }
+
     /// Grant one slice for this turn. A closed connection is ready for EOF or a failed write.
     pub fn ready(&self, interest: Interest) -> bool {
         match self.incoming.get() {
@@ -69,6 +79,7 @@ impl<'a> Wire<'a> {
                 quota: daemon.chunk.get().min(READ_BATCH_LIMIT),
                 incoming: Cell::new(Incoming::Empty),
                 writable: Cell::new(0),
+                transferred: Cell::default(),
             }),
         }
     }
@@ -265,6 +276,7 @@ impl Write for Wire<'_> {
         }
         let n = writable.min(buf.len());
         self.receive(&buf[..n])?;
+        self.readiness.transferred(n);
         self.readiness.writable.set(writable - n);
         if !self.reply.is_empty() && matches!(self.readiness.incoming.get(), Incoming::Empty) {
             self.readiness.incoming.set(Incoming::Buffered(0));
@@ -285,6 +297,7 @@ impl Read for Wire<'_> {
         };
         let n = readable.min(buf.len());
         let n = self.reply.read(&mut buf[..n])?;
+        self.readiness.transferred(n);
         self.readiness.incoming.set(if self.reply.is_empty() {
             Incoming::Empty
         } else {

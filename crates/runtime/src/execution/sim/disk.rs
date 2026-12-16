@@ -101,7 +101,16 @@ impl Disk {
         };
         Self {
             run: run.clone(),
-            files: BTreeMap::new(),
+            files: {
+                let build =
+                    serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "commit": null });
+                let header = record::header(&build, &[]);
+                BTreeMap::from([
+                    ("record.json".into(), format!("{header:#}\n").into_bytes()),
+                    ("driver.pid".into(), b"4242\n".to_vec()),
+                    ("driver.log".into(), Vec::new()),
+                ])
+            },
             journal: Journal {
                 storage,
                 writer: ownership::Writer::new(run.as_str()),
@@ -349,13 +358,7 @@ impl Disk {
         )
     }
 
-    pub(super) fn into_files(mut self) -> BTreeMap<PathBuf, Vec<u8>> {
-        let build = serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "commit": null });
-        let header = record::header(&build, &[]);
-        self.files
-            .insert("record.json".into(), format!("{header:#}\n").into_bytes());
-        self.files.insert("driver.pid".into(), b"4242\n".to_vec());
-        self.files.insert("driver.log".into(), Vec::new());
+    pub(super) fn into_files(self) -> BTreeMap<PathBuf, Vec<u8>> {
         let journal = self.journal.storage;
         with_journal(self.files, journal.bytes, journal.redo)
     }
