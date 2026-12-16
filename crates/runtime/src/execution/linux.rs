@@ -37,7 +37,6 @@ use upstream::Upstreams;
 struct Linux<'a, 's, 'p, H: Host> {
     sandboxes: &'a mut Sandboxes<'s, H>,
     clock: &'a H::Clock,
-    models: model::Pending,
     poll: Poll,
     held: BTreeMap<u64, carrier::Carried>,
     upstreams: Upstreams,
@@ -95,12 +94,14 @@ pub(super) fn with<H: Host + Sync>(
     let outcome = std::thread::scope(|scope| {
         let ledger = ledger::Writer::start(scope, sandboxes.placed, host, dir, journal)?;
         ledger.watch(&mut poll)?;
-        let files = files::Files::start(scope, &mut poll, host, log, dir, &cancelled)?;
+        let models = workflow
+            .roles()
+            .any(|(role, _)| workflow.model(role).is_some());
+        let files = files::Files::start(scope, &mut poll, host, log, dir, &cancelled, models)?;
         let dns = Dns::default();
         let mut linux = Linux {
             sandboxes,
             clock,
-            models: model::Pending::default(),
             private: private
                 .map(|listener| listener.attach(&mut poll))
                 .transpose()
@@ -111,7 +112,7 @@ pub(super) fn with<H: Host + Sync>(
             ledger,
             cloud: cloud::Cloud::default(),
             immediate: Vec::new(),
-            upstreams: Upstreams::new(workflow, dns.clone())
+            upstreams: Upstreams::new(models, dns.clone())
                 .context("loading the upstream resolver")?,
             tunnels: Tunnels::new(dns),
             poll,
@@ -120,9 +121,7 @@ pub(super) fn with<H: Host + Sync>(
             live: BTreeMap::new(),
         };
         let result = run(&mut linux);
-        let settled = linux
-            .files
-            .finish(late, linux.models.take(), &mut linux.sandboxes.logged);
+        let settled = linux.files.finish(late, &mut linux.sandboxes.logged);
         failed_also(result, settled)
     });
     if outcome.is_ok() && late.is_some() {
@@ -352,6 +351,10 @@ impl<H: Host> Linux<'_, '_, '_, H> {
 }
 
 impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
+    fn finish_capture(&mut self) -> Result<Option<model::Completion>, String> {
+        self.files.finish_capture().map(Some)
+    }
+
     fn begin_drain(&mut self) {
         self.files.cancel();
         self.provision.draining = true;
@@ -422,13 +425,8 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         self.files.cancel();
     }
 
-    fn exchange(&self, number: u64) -> Box<dyn model::Captured> {
-        model::polled(
-            self.sandboxes.record,
-            number,
-            self.clock.clone(),
-            self.models.clone(),
-        )
+    fn capture(&mut self, request: model::Request) -> Result<Option<model::Completion>, String> {
+        self.files.capture(request)
     }
 
     fn now(&self) -> Duration {
@@ -441,7 +439,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
 
     fn submit(&mut self, work: Work) -> Result<(), String> {
         match work {
-            Work::Append(batch) => self.files.append(batch, self.models.take()),
+            Work::Append(batch) => self.files.append(batch),
             Work::Load(load) => self.files.load(load),
             Work::Publish(publication) => self
                 .ledger
@@ -505,8 +503,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         self.admissions(&mut events, ready)?;
         self.commands(&mut events, ready)?;
         self.receipts(&mut events, ready)?;
-        self.files
-            .receive(&mut events, ready, &mut self.sandboxes.logged)?;
+        self.files.receive(&mut events, ready)?;
         Ok(())
     }
 

@@ -7,19 +7,8 @@ use carrier::socket::Poll;
 use super::super::{Load, Loaded, Ready, live, trees};
 use super::worker::{Wake, Worker};
 use crate::log::{Append, Failure, Sink};
-use crate::model::Written;
 use crate::record::Stored;
-use crate::{Durable, Entry, Host};
-
-struct Write {
-    models: Vec<Written>,
-    batch: Option<Append>,
-}
-
-struct WrittenBatch {
-    notes: Vec<Entry>,
-    result: Result<(), Failure>,
-}
+use crate::{Entry, Host, model};
 
 enum TreeWork {
     Run(trees::Request),
@@ -34,7 +23,8 @@ enum TreeReply {
 pub(super) struct Files<'a> {
     trees: Worker<TreeWork, TreeReply>,
     cancelled: &'a AtomicBool,
-    writer: Worker<Write, WrittenBatch>,
+    writer: Worker<Append, Result<(), Failure>>,
+    models: Option<Worker<model::Request, model::Completion>>,
     reader: Worker<Load, Loaded>,
     wake: Wake,
 }
@@ -47,19 +37,25 @@ impl<'scope> Files<'scope> {
         mut sink: impl Sink + Send + 'scope,
         dir: &Path,
         cancelled: &'scope AtomicBool,
+        models: bool,
     ) -> Result<Self, String> {
         let wake = Wake::new(u64::MAX)?;
         wake.watch(poll)?;
-        let writer = Worker::start(scope, "log writer", &wake, 1, move |write: Write| {
-            let mut notes = Vec::new();
-            for model in write.models {
-                if let Err(error) = host.sync(&model.file, Durable::Data) {
-                    notes.push(model.failure(&error));
-                }
-            }
-            let result = write.batch.map_or(Ok(()), |batch| batch.write(&mut sink));
-            WrittenBatch { notes, result }
+        let writer = Worker::start(scope, "log writer", &wake, 1, move |batch: Append| {
+            batch.write(&mut sink)
         })?;
+        let models = if models {
+            let mut store = model::Service::new(model::Directory::new(host, dir));
+            Some(Worker::start(
+                scope,
+                "model storage",
+                &wake,
+                1,
+                move |request| store.execute(request),
+            )?)
+        } else {
+            None
+        };
         let mut store = trees::Service::new(live::Files(dir.to_owned()));
         let trees = Worker::start(scope, "tree storage", &wake, 1, move |work| match work {
             TreeWork::Run(request) => TreeReply::Done(store.execute(request)),
@@ -79,6 +75,7 @@ impl<'scope> Files<'scope> {
             trees,
             cancelled,
             writer,
+            models,
             reader,
             wake,
         })
@@ -92,11 +89,26 @@ impl<'scope> Files<'scope> {
         self.take_tree()
     }
 
-    pub(super) fn append(&mut self, batch: Append, models: Vec<Written>) -> Result<(), String> {
-        self.writer.submit(Write {
-            models,
-            batch: Some(batch),
-        })
+    pub(super) fn append(&mut self, batch: Append) -> Result<(), String> {
+        self.writer.submit(batch)
+    }
+
+    pub(super) fn capture(
+        &mut self,
+        request: model::Request,
+    ) -> Result<Option<model::Completion>, String> {
+        let models = self.models.as_mut().ok_or("missing model storage")?;
+        models.submit(request)?;
+        models.receive()
+    }
+
+    pub(super) fn finish_capture(&mut self) -> Result<model::Completion, String> {
+        let models = self.models.as_mut().ok_or("missing model storage")?;
+        if models.idle() {
+            // An earlier error can discard the rest of the poll batch.
+            return Err("the model storage reply was lost".into());
+        }
+        models.finish()
     }
 
     pub(super) fn load(&mut self, load: Load) -> Result<(), String> {
@@ -132,7 +144,6 @@ impl<'scope> Files<'scope> {
         &mut self,
         events: &mut Vec<u64>,
         ready: &mut Vec<Ready>,
-        entries: &mut Vec<Entry>,
     ) -> Result<(), String> {
         self.wake.clear(events)?;
         if !events.is_empty() {
@@ -144,13 +155,15 @@ impl<'scope> Files<'scope> {
         if let Some(loaded) = self.reader.receive()? {
             ready.push(Ready::Loaded(loaded));
         }
+        if let Some(models) = &mut self.models
+            && let Some(done) = models.receive().transpose()
+        {
+            ready.push(Ready::Captured(done));
+        }
         // Complete the log first so an error handling any other event cannot
         // discard an append acknowledgment.
         let result = match self.writer.receive() {
-            Ok(Some(done)) => {
-                entries.extend(done.notes);
-                done.result
-            }
+            Ok(Some(done)) => done,
             Ok(None) => return Ok(()),
             Err(why) => Err(Failure::Lost(why)),
         };
@@ -161,20 +174,15 @@ impl<'scope> Files<'scope> {
     pub(super) fn finish(
         &mut self,
         late: &mut Option<Result<(), Failure>>,
-        models: Vec<Written>,
         entries: &mut Vec<Entry>,
     ) -> Result<(), String> {
         if !self.writer.idle() {
             *late = Some(match self.writer.finish() {
-                Ok(done) => {
-                    entries.extend(done.notes);
-                    done.result
-                }
+                Ok(done) => done,
                 Err(why) => Err(Failure::Lost(why)),
             });
         }
-        let closed = self.close_trees(entries);
-        crate::failed_also(closed, self.sync_models(models, entries))
+        self.close_trees(entries)
     }
 
     fn close_trees(&mut self, entries: &mut Vec<Entry>) -> Result<(), String> {
@@ -191,21 +199,6 @@ impl<'scope> Files<'scope> {
             return Err("the tree storage did not close".into());
         };
         entries.extend(notes.into_iter().map(Entry::Note));
-        Ok(())
-    }
-
-    fn sync_models(
-        &mut self,
-        models: Vec<Written>,
-        entries: &mut Vec<Entry>,
-    ) -> Result<(), String> {
-        if !models.is_empty() {
-            self.writer.submit(Write {
-                models,
-                batch: None,
-            })?;
-            entries.extend(self.writer.finish()?.notes);
-        }
         Ok(())
     }
 }

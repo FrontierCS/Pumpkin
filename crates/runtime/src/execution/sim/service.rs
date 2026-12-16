@@ -80,6 +80,7 @@ impl World<'_> {
         self.upstreams.clear();
         self.pending.clear();
         self.tree_request = None;
+        self.capture = None;
         let published = self.disk.verdict().is_some();
         if !published {
             self.disk.finish(&crate::record::lost())?;
@@ -127,6 +128,10 @@ impl World<'_> {
 }
 
 impl Shutdown for World<'_> {
+    fn finish_capture(&mut self) -> Result<Option<crate::model::Completion>, String> {
+        self.finish_model()
+    }
+
     fn begin_drain(&mut self) {
         self.provision.draining = true;
         self.cloud.inspections.clear();

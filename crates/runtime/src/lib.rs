@@ -4,8 +4,6 @@
 
 use route::Serving;
 use schema::workflow::ByRole;
-#[cfg(all(target_os = "linux", feature = "live"))]
-use stdx::time::Clock;
 use stdx::time::SIGNAL_CHECK as LOOK;
 
 mod body;
@@ -35,8 +33,8 @@ pub use budget::{Budgets, budgets};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use driver::*;
 pub use execution::{
-    Observation, OutputCall, ReapCrash, Schedule, Simulation, SimulationFault, SimulationRun,
-    SimulationScript, TreeOperation, simulate, simulate_runs, simulate_schedule,
+    ModelOperation, Observation, OutputCall, ReapCrash, Schedule, Simulation, SimulationFault,
+    SimulationRun, SimulationScript, TreeOperation, simulate, simulate_runs, simulate_schedule,
 };
 pub use interruption::{Signal, Stopped};
 use log::Entry;

@@ -96,7 +96,9 @@ The portable loop asks its host for time and completions. Linux polls sockets, c
 
 A separate log writer stores each accepted payload before appending the decision that names it. The owner waits for the batch to finish before acting on the decision. A reader checks one payload at a time against its recorded length and digest. Slow reads leave both writers free.
 
-A separate worker collects output trees and stages runner transfers. The owner batches up to 32 tree frames from one socket read. Each source waits for its batch to reach storage before the owner reads more. A runner's destination opens only after the whole source passes its limits and structure checks, so a rejected source cannot replace an existing tree. Model capture and local listener setup can still block the poller.
+A separate worker collects output trees and stages runner transfers. The owner batches tree frames from one socket read. Each source waits for its batch to reach storage before the owner reads more. A runner's destination opens only after the whole source passes its limits and structure checks, so a rejected source cannot replace an existing tree. Local listener setup can still block the poller.
+
+For workflows with model routes, a worker records model exchanges. The owner timestamps response data as it arrives. Before reading more from the same stream, it waits for both the sandbox and the recorder to take the current frame. Other sessions and deadlines continue. The owner releases the end of the response after the log writer acknowledges the exchange.
 
 Cleanup combines each provider's inventory with recorded launches and IDs. An unresolved launch, a failed list or a failed deletion blocks judging. The driver and `Record::reap` share the release decisions. Recovery can finish cleanup without executing a body again.
 

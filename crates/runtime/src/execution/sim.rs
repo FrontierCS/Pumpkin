@@ -24,6 +24,7 @@ use crate::record::claim::Claim;
 use crate::record::{self, Stored};
 
 mod assets;
+mod capture;
 mod cloud;
 mod disk;
 mod files;
@@ -38,7 +39,8 @@ mod upstream;
 use requests::Pending;
 pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
 pub use schedule::{
-    OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript, TreeOperation,
+    ModelOperation, OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript,
+    TreeOperation,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,6 +101,12 @@ pub enum Observation {
     Loaded(u64),
     Stored(PayloadRef),
     Tree(TreeOperation),
+    ModelRecord {
+        number: u64,
+        operation: ModelOperation,
+    },
+    /// Largest total of queued model body bytes, including the pending write.
+    ModelBuffered(u64),
     Inspect(u64),
     Console(u64),
     Accept(u64),
@@ -200,7 +208,8 @@ struct World<'w> {
     disk: disk::Disk,
     storage: Rc<Memory>,
     scripts: BTreeMap<u64, Script>,
-    model_files: Rc<RefCell<crate::model::Memory>>,
+    models: crate::model::Service<capture::Memory>,
+    capture: Option<capture::Pending>,
     responses: VecDeque<Vec<(Duration, Vec<u8>)>>,
     upstreams: BTreeMap<u64, upstream::Socket>,
     images: Option<schema::workflow::ByRole<provider::ImageRef>>,
@@ -280,7 +289,8 @@ impl<'w> World<'w> {
             fragments: seed,
             schedule: seed ^ 0x437b_9859_6575_7ef9,
             scripts,
-            model_files: Rc::default(),
+            models: crate::model::Service::new(capture::Memory::default()),
+            capture: None,
             responses: VecDeque::new(),
             upstreams: BTreeMap::new(),
             storage,
@@ -381,6 +391,10 @@ impl<'w> World<'w> {
     // A signal, failed directory sync or lost reply can leave a linked
     // verdict the owner never acknowledged. Disk::complete checks its bytes.
     fn observed(&self, owner: Owner<'_>) -> Option<Outcome> {
+        let bytes = owner.routing.peak_model_bytes();
+        if bytes != 0 {
+            self.storage.observe(Observation::ModelBuffered(bytes));
+        }
         if let super::Verdict::Publishing(_, outcome) = owner.verdict {
             self.disk.verdict().map(|_| outcome)
         } else {
@@ -409,7 +423,7 @@ impl<'w> World<'w> {
                 )?;
             }
             let mut files = self.trees.files().contents();
-            files.append(&mut self.model_files.borrow_mut().files);
+            files.append(&mut self.models.storage.files);
             files.insert("log.jsonl".into(), self.storage.bytes.take());
             (files, record.events)
         } else {
@@ -596,12 +610,11 @@ impl Io for World<'_> {
         }
     }
 
-    fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured> {
-        crate::model::simulated(
-            Rc::clone(&self.model_files),
-            number,
-            self.storage.clock.clone(),
-        )
+    fn capture(
+        &mut self,
+        request: crate::model::Request,
+    ) -> Result<Option<crate::model::Completion>, String> {
+        self.record_model(request)
     }
 
     fn upstream_open(&mut self, id: u64, endpoint: &Endpoint, by: Duration) -> io::Result<()> {
@@ -752,6 +765,7 @@ impl Io for World<'_> {
         }
         self.completions(start, kind, &mut timeout, ready)?;
         self.tree_ready(&mut timeout, ready);
+        self.model_ready(&mut timeout, ready);
         ready.extend(admission);
         ready.extend(provider);
         self.delay = if ready.is_empty() {

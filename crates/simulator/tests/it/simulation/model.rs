@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use route::Cut;
-use runtime::{Observation, OutputCall, Simulation, SimulationFault as Fault};
+use runtime::{ModelOperation, Observation, OutputCall, Simulation, SimulationFault as Fault};
 use schema::frame;
 use schema::ir::{Name, Sha256Digest};
 use serde_json::{Value, json};
@@ -23,21 +23,7 @@ fn drive(idle: u32, deadline: u64, pauses: &[u64], fault: Option<Fault>) -> Simu
 }
 
 fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
-    let provider = provider();
-    let report = fixture(Setup::Model(deadline), 1, |placed, bodies| {
-        script.run(
-            placed,
-            bodies,
-            &super::task::single(&provider),
-            super::schedule(7, fault),
-            vec![vec![
-                OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),
-                OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), true),
-            ]],
-        )
-    });
-    assert_clean(&provider.daemon.inventory());
-    assert!(report.live.is_empty());
+    let report = exercise(script, deadline, fault, None);
     assert_eq!(
         report
             .outcome
@@ -49,6 +35,34 @@ fn run(script: Script, deadline: u64, fault: Option<Fault>) -> Simulation {
             .values(),
         [(Name::from_static("agent"), json!(AGENT_OUTPUT))]
     );
+    report
+}
+
+fn exercise(
+    script: Script,
+    deadline: u64,
+    fault: Option<Fault>,
+    other: Option<&str>,
+) -> Simulation {
+    let provider = provider();
+    let mut outputs = vec![vec![
+        OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), false),
+        OutputCall::submit(Name::from_static("submit"), AGENT_OUTPUT.into(), true),
+    ]];
+    if let Some(other) = other {
+        outputs.push(super::submit("answer1", other));
+    }
+    let report = fixture(Setup::Model(deadline), outputs.len(), |placed, bodies| {
+        script.run(
+            placed,
+            bodies,
+            &super::task::single(&provider),
+            super::schedule(7, fault),
+            outputs,
+        )
+    });
+    assert_clean(&provider.daemon.inventory());
+    assert!(report.live.is_empty());
     assert_eq!(report.durable, report.files[Path::new("log.jsonl")].len());
     if let Some(fault) = fault {
         assert!(
@@ -355,4 +369,337 @@ fn the_gateway_pause_can_fall_on_either_side_of_the_first_event() {
         assert_eq!(batch["judged"], 1);
         assert_eq!(batch["runner_leases"], 2);
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Logged {
+    event: Option<ModelEvent>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ModelEvent {
+    ModelAnswered {
+        kept: Value,
+        first_byte_ns: String,
+        first_token_ns: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+fn kept(report: &Simulation) -> Value {
+    let mut answers = serde_json::Deserializer::from_slice(&report.files[Path::new("log.jsonl")])
+        .into_iter::<Logged>()
+        .filter_map(|line| match line.unwrap().event {
+            Some(ModelEvent::ModelAnswered {
+                kept,
+                first_byte_ns,
+                first_token_ns,
+            }) => {
+                let byte = first_byte_ns.parse::<u64>().unwrap();
+                let token = first_token_ns.parse::<u64>().unwrap();
+                assert!(byte <= token && token < 1_000_000_000);
+                Some(kept)
+            }
+            _ => None,
+        });
+    let answer = answers.next().unwrap();
+    assert!(answers.next().is_none());
+    answer
+}
+
+#[test]
+fn a_buffered_token_keeps_its_arrival_time_through_storage_and_deadline() {
+    for deadline in [2, 60] {
+        let mut script = Script::streaming(1, &[0], 16);
+        let response = &mut script.responses[0];
+        let (_, token) = response.pop().unwrap();
+        let first = &mut response[0].1;
+        let headers = first.windows(4).position(|b| b == b"\r\n\r\n").unwrap() + 4;
+        first.truncate(headers);
+        let beat = ": heartbeat\n\n";
+        first.extend_from_slice(format!("{:x}\r\n{beat}\r\n", beat.len()).as_bytes());
+        first.extend_from_slice(&token);
+        let fault = Fault::DelayModelReply(ModelOperation::Response, Duration::from_secs(5));
+        let report = run(script, deadline, Some(fault));
+        assert!(
+            report
+                .trace
+                .iter()
+                .any(|(_, event)| *event == Observation::Injected(fault))
+        );
+        let mut reads = report.trace.iter().filter_map(|(at, event)| {
+            matches!(event, Observation::UpstreamRead(0, 1..)).then_some(at.as_nanos())
+        });
+        let arrival = reads.next().unwrap().to_string();
+        assert_eq!(reads.next(), None);
+        let mut answers =
+            serde_json::Deserializer::from_slice(&report.files[Path::new("log.jsonl")])
+                .into_iter::<Logged>()
+                .filter_map(|line| match line.unwrap().event {
+                    Some(ModelEvent::ModelAnswered {
+                        first_byte_ns,
+                        first_token_ns,
+                        ..
+                    }) => Some([first_byte_ns, first_token_ns]),
+                    _ => None,
+                });
+        let [byte, token] = answers.next().unwrap();
+        assert_eq!(byte, arrival);
+        assert_eq!(token, arrival);
+        assert!(answers.next().is_none());
+    }
+}
+
+#[test]
+fn another_agent_can_submit_during_model_file_writes() {
+    submit_during(Fault::DelayModel);
+}
+
+#[test]
+fn another_agent_can_submit_while_model_write_replies_are_delayed() {
+    submit_during(Fault::DelayModelReply);
+}
+
+fn submit_during(delay_model: fn(ModelOperation, Duration) -> Fault) {
+    use ModelOperation::{Request, Response, Sync};
+    use schema::sandbox::op::Receipt;
+
+    let delay = Duration::from_secs(5);
+    for operation in [Request, Response, Sync] {
+        let fault = delay_model(operation, delay);
+        let other = "b".repeat(65_536);
+        let report = exercise(
+            Script::streaming(1, &[0], 16),
+            60,
+            Some(fault),
+            Some(&other),
+        );
+        let mut events = report.trace.iter();
+        let (start, _) = events
+            .find(|(_, event)| *event == Observation::Injected(fault))
+            .unwrap();
+        let (accepted, _) = events
+            .find(|(_, event)| {
+                matches!(
+                    event,
+                    Observation::OutputRead {
+                        slot: 1,
+                        receipt: Some(Receipt::Accepted),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let (complete, _) = events
+            .find(|(_, event)| {
+                matches!(
+                    event,
+                    Observation::ModelRead {
+                        request: 0,
+                        complete: true,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(start < accepted && *accepted < *start + delay && *complete >= *start + delay);
+        assert_eq!(
+            report.files[Path::new("jobs/0/got/2/alternate1")],
+            other.as_bytes()
+        );
+        answers(&report, &[json!({"kind":"forwarded"})]);
+        delivered(&report, &[false], 16);
+        check_buffered(&report, operation);
+        assert!(report.outcome.unwrap().result.is_ok());
+    }
+}
+
+fn check_buffered(report: &Simulation, operation: ModelOperation) {
+    let kept = kept(report);
+    let first = THOUGHT.len() as u64;
+    let second = report.files[Path::new("model/0.response")].len() as u64 - first;
+    let request = kept["request"]["body_bytes"].as_u64().unwrap();
+    let peak = if operation == ModelOperation::Request {
+        request + first
+    } else {
+        request.max(first)
+    };
+    assert!(
+        report
+            .trace
+            .iter()
+            .any(|(_, event)| *event == Observation::ModelBuffered(peak.max(second)))
+    );
+    for part in ["request", "response"] {
+        assert_eq!(
+            kept[part]["bytes"],
+            report.files[Path::new(&format!("model/0.{part}"))].len()
+        );
+    }
+}
+
+#[test]
+fn a_late_response_write_cannot_extend_a_model_deadline() {
+    use ModelOperation::Response;
+    let delay = Duration::from_secs(10);
+    for fault in [
+        Fault::DelayModel(Response, delay),
+        Fault::DelayModelReply(Response, delay),
+    ] {
+        let report = run(Script::streaming(1, &[1], 16), 2, Some(fault));
+        let times = answers(&report, &[json!({"kind":"cut","reason": Cut::Deadline})]);
+        assert_eq!(times.ended[0].as_secs(), 2);
+        assert!(report.trace.last().unwrap().0 >= delay);
+        assert_eq!(
+            report.files[Path::new("model/0.response")],
+            THOUGHT.as_bytes()
+        );
+        assert_eq!(kept(&report)["response"]["bytes"], THOUGHT.len());
+        assert_eq!(report.replies.len(), 1);
+    }
+}
+
+#[test]
+fn a_failed_item_link_keeps_the_original_body_and_removes_its_temporary_file() {
+    let report = run(
+        Script::streaming(1, &[0], 16),
+        60,
+        Some(Fault::FailModelItem),
+    );
+    let sent = serde_json::from_slice::<Value>(incident::REQUEST)
+        .unwrap()
+        .to_string();
+    assert_eq!(report.files[Path::new("model/0.request")], sent.as_bytes());
+    assert!(
+        !report
+            .files
+            .keys()
+            .any(|path| path.starts_with("model/items"))
+    );
+    assert!(kept(&report)["request"].get("items").is_none());
+    delivered(&report, &[false], 16);
+}
+
+#[test]
+fn model_storage_failures_preserve_usage_and_only_claim_confirmed_bytes() {
+    use ModelOperation::{Request, Response, Sync};
+    for op in [Request, Response, Sync] {
+        for fault in [Fault::FailModel(op), Fault::LoseModelReply(op)] {
+            let report = run(Script::streaming(1, &[0], 16), 60, Some(fault));
+            answers(&report, &[json!({"kind":"forwarded"})]);
+            let kept = kept(&report);
+            let log = std::str::from_utf8(&report.files[Path::new("log.jsonl")]).unwrap();
+            assert_eq!(log.matches("model request 0 wasn't kept whole").count(), 1);
+            match fault {
+                Fault::LoseModelReply(_) => {
+                    assert_eq!(kept, json!({}));
+                    assert!(log.contains("model storage stopped before replying"));
+                    let writes = report.trace.iter().filter(|(_, event)| {
+                        *event
+                            == Observation::ModelRecord {
+                                number: 0,
+                                operation: op,
+                            }
+                    });
+                    assert_eq!(writes.count(), 1);
+                }
+                Fault::FailModel(Request) => {
+                    assert_eq!(kept, json!({}));
+                    assert!(!report.files.contains_key(Path::new("model/0.request")));
+                }
+                Fault::FailModel(Response) => {
+                    assert_eq!(kept["response"]["bytes"], 0);
+                    assert_eq!(report.files[Path::new("model/0.response")], b"");
+                }
+                Fault::FailModel(Sync) => {
+                    assert!(log.contains("syncing it failed"));
+                    assert_eq!(
+                        kept["response"]["bytes"],
+                        report.files[Path::new("model/0.response")].len()
+                    );
+                }
+                _ => unreachable!("this table contains only model storage faults"),
+            }
+            assert!(
+                report.outcome.unwrap().agents[0]
+                    .output
+                    .as_ref()
+                    .unwrap()
+                    .finalized
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lost_recording_reply_cannot_claim_a_later_retry() {
+    let report = run(
+        Script::streaming(1, &[2, 0], 16),
+        60,
+        Some(Fault::LoseModelReply(ModelOperation::Sync)),
+    );
+    let cut = Cut::IdleRead {
+        seconds: NonZeroU32::new(1).unwrap(),
+    };
+    let usage = answers(
+        &report,
+        &[
+            json!({"kind":"cut","reason":cut}),
+            json!({"kind":"forwarded"}),
+        ],
+    );
+    assert_eq!((usage.input, usage.output), (236, 86));
+    let log = &report.files[Path::new("log.jsonl")];
+    let answers = serde_json::Deserializer::from_slice(log)
+        .into_iter::<Logged>()
+        .filter_map(|line| match line.unwrap().event {
+            Some(ModelEvent::ModelAnswered { kept, .. }) => Some(kept),
+            _ => None,
+        });
+    assert!(answers.eq([json!({}), json!({})]));
+    assert_eq!(
+        report.files[Path::new("model/0.response")],
+        THOUGHT.as_bytes()
+    );
+    assert!(!report.files.contains_key(Path::new("model/1.response")));
+    assert!(
+        report.outcome.unwrap().agents[0]
+            .output
+            .as_ref()
+            .unwrap()
+            .finalized
+    );
+}
+
+#[test]
+fn a_late_model_sync_cannot_reopen_an_expired_session() {
+    let delay = Duration::from_hours(24);
+    let fault = Fault::DelayModelReply(ModelOperation::Sync, delay);
+    let report = run(Script::streaming(1, &[0], 16), 2, Some(fault));
+    let observed = answers(&report, &[json!({"kind":"forwarded"})]);
+    assert!(observed.ended[0] < Duration::from_secs(1));
+    let at = report
+        .trace
+        .iter()
+        .find(|(_, event)| *event == Observation::Injected(fault))
+        .unwrap()
+        .0;
+    let published = report
+        .trace
+        .iter()
+        .find(|(_, event)| *event == Observation::Published)
+        .unwrap()
+        .0;
+    assert!(at < published && published < at + delay);
+    assert!(report.trace.last().unwrap().0 >= at + delay);
+    assert_eq!(report.replies.len(), 1);
+    assert!(
+        !report.outcome.unwrap().agents[0]
+            .output
+            .as_ref()
+            .unwrap()
+            .finalized
+    );
 }

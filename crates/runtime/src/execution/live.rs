@@ -34,7 +34,11 @@ pub(crate) fn run<H: Host + Sync>(
         .context("opening the run log for append")?;
     let mut late = None;
     let routes = routing::tables(runtime.placed.workflow(), runtime.routes);
-    let routing = routing::Routing::new(&routes, std::mem::take(&mut runtime.budgets));
+    let routing = routing::Routing::new(
+        runtime.placed.workflow(),
+        &routes,
+        std::mem::take(&mut runtime.budgets),
+    );
     let mut owner = Owner::new(runtime.placed, bodies, core, routing);
     let completed = linux::with(
         (sandboxes, plans, private),

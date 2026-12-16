@@ -15,8 +15,9 @@ use schema::sandbox::{ExitStatus, Launch, RelativePath, Root};
 use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
-    Observation, OutputCall, ReapCrash, Report as Simulation, Schedule, SimulationFault,
-    SimulationRun, SimulationScript, TreeOperation, simulate, simulate_runs, simulate_schedule,
+    ModelOperation, Observation, OutputCall, ReapCrash, Report as Simulation, Schedule,
+    SimulationFault, SimulationRun, SimulationScript, TreeOperation, simulate, simulate_runs,
+    simulate_schedule,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;
@@ -180,6 +181,7 @@ struct Endpoint {
 }
 
 enum Ready {
+    Captured(Result<crate::model::Completion, String>),
     Tree(trees::Completion),
     Upstream(u64, io::Result<()>),
     Loaded(Loaded),
@@ -197,7 +199,10 @@ enum Ready {
 trait Io {
     fn tree(&mut self, request: trees::Request) -> Result<Option<trees::Completion>, String>;
     fn cancel_load(&mut self);
-    fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured>;
+    fn capture(
+        &mut self,
+        request: crate::model::Request,
+    ) -> Result<Option<crate::model::Completion>, String>;
     fn upstream_open(&mut self, id: u64, endpoint: &Endpoint, by: Duration) -> io::Result<()>;
     fn upstream_read(&mut self, id: u64, buf: &mut [u8]) -> io::Result<usize>;
     fn upstream_write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize>;
@@ -215,6 +220,7 @@ trait Io {
 }
 
 trait Shutdown: Io {
+    fn finish_capture(&mut self) -> Result<Option<crate::model::Completion>, String>;
     fn begin_drain(&mut self);
     fn drain_providers(
         &mut self,

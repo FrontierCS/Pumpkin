@@ -18,7 +18,10 @@ use stdx::reactor::Interest;
 use super::{Endpoint, Io, Owner, Session, Stage, Which};
 use crate::budget::Budget;
 use crate::log::{Entry, ModelAnswer};
-use crate::model::{self, Captured, Failures};
+use crate::model::{self, Capture, Failures};
+
+mod capture;
+use capture::{Finished, Recordings};
 
 pub(super) struct Table {
     entries: Vec<(Route, Upstream)>,
@@ -54,6 +57,7 @@ pub(super) struct Routing<'w> {
     pub(super) ended: Vec<(u64, u32)>,
     next: u64,
     active: BTreeMap<u64, Exchange<'w>>,
+    recordings: Recordings,
 }
 
 struct Client {
@@ -63,7 +67,7 @@ struct Client {
     role: RoleId,
     caller: Caller,
     owner: Option<AgentId>,
-    capture: Box<dyn Captured>,
+    capture: Capture,
 }
 
 struct Exchange<'w> {
@@ -76,6 +80,8 @@ struct Exchange<'w> {
 enum Wait {
     Upstream,
     Downstream,
+    RecordingAndDownstream,
+    Recording,
     Ready,
     Failed(Cut),
 }
@@ -92,6 +98,7 @@ impl Wait {
 
 impl<'w> Routing<'w> {
     pub(super) fn new(
+        workflow: &Workflow,
         tables: &'w BTreeMap<RoleId, Table>,
         budgets: BTreeMap<RoleId, Budget<'w>>,
     ) -> Self {
@@ -103,6 +110,7 @@ impl<'w> Routing<'w> {
             ended: Vec::new(),
             next: 0,
             active: BTreeMap::new(),
+            recordings: Recordings::new(workflow),
         }
     }
 
@@ -133,19 +141,22 @@ impl<'w> Routing<'w> {
 
     pub(super) fn resume(&mut self, number: u64) {
         // The last write can complete after the run has cancelled the request.
-        if let Some(exchange) = self.active.get_mut(&number)
-            && exchange.wait == Wait::Downstream
-        {
-            exchange.wait = Wait::Ready;
+        if let Some(exchange) = self.active.get_mut(&number) {
+            match exchange.wait {
+                Wait::Downstream => exchange.wait = Wait::Ready,
+                Wait::RecordingAndDownstream => exchange.wait = Wait::Recording,
+                _ => {}
+            }
         }
     }
 
     fn start(
-        &self,
+        &mut self,
         client: &mut Client,
         model: ModelRequest,
         open: bool,
         by: Duration,
+        now: Duration,
     ) -> Result<Transfer<'w>, Box<Rejected>> {
         let role = client.role;
         let caller = client.caller;
@@ -163,13 +174,15 @@ impl<'w> Routing<'w> {
                 allowed
             }
         };
-        Transfer::start(
+        let transfer = Transfer::start(
             &self.tables[&role].entries,
             model,
             admission,
             by,
-            &mut *client.capture,
-        )
+            &mut client.capture.at(now),
+        );
+        self.recordings.start(client.number, &mut client.capture);
+        transfer
     }
 
     fn refuse(&mut self, number: u64, index: usize, core: &Core<'_>) -> Result<(), String> {
@@ -194,14 +207,14 @@ impl<'w> Routing<'w> {
         now: Duration,
         entries: &mut Vec<Entry>,
     ) {
-        self.ended.push((client.slot, client.request));
         let Client {
             number,
             caller,
             role,
             owner,
             capture,
-            ..
+            slot,
+            request,
         } = client;
         let taken = index.map(|index| {
             let (name, api) = &self.tables[&role].names[index];
@@ -238,16 +251,40 @@ impl<'w> Routing<'w> {
         let answered = ModelAnswer {
             taken,
             answer,
-            kept: capture.kept(),
-            first: capture.timed(),
+            kept: serde_json::json!({}),
+            first: capture.first,
             ended: now,
         };
-        entries.push(Entry::ModelAnswered((caller, number), Box::new(answered)));
-        if let Some(failed) = capture.finish() {
-            entries.push(Entry::Note(format!(
-                "model request {number} wasn't kept whole: {failed}"
-            )));
+        let finished = Finished {
+            number,
+            caller,
+            slot,
+            request,
+            answered: Box::new(answered),
+        };
+        self.recordings
+            .finish(finished, capture, entries, &mut self.ended);
+    }
+
+    fn record_data(&mut self, io: &mut dyn Io, number: u64) -> Result<(), String> {
+        let exchange = self
+            .active
+            .get_mut(&number)
+            .ok_or("unknown model exchange")?;
+        let bytes = &mut exchange.client.capture.response;
+        if !bytes.is_empty() {
+            self.recordings.data(number, std::mem::take(bytes));
+            exchange.wait = match exchange.wait {
+                Wait::Downstream => Wait::RecordingAndDownstream,
+                Wait::Ready => Wait::Recording,
+                _ => unreachable!("only a ready stream can produce model data"),
+            };
         }
+        if exchange.wait != Wait::Ready {
+            io.upstream_watch(number, None)
+                .context("pausing a model upstream")?;
+        }
+        Ok(())
     }
 }
 
@@ -301,7 +338,7 @@ impl Owner<'_> {
             number,
             role,
             owner,
-            capture: io.exchange(number),
+            capture: routing.recordings.open(),
         };
         let open = matches!(
             slot.stage,
@@ -313,7 +350,7 @@ impl Owner<'_> {
                 | Stage::Running(_)
         ) && self.core.model_requests_allowed(caller, at)
             && self.core.model_requests_allowed(caller, io.now());
-        let transfer = match routing.start(&mut client, model, open, by) {
+        let transfer = match routing.start(&mut client, model, open, by, io.now()) {
             Ok(transfer) => transfer,
             Err(rejected) => {
                 let index = rejected.entry;
@@ -387,7 +424,10 @@ impl Owner<'_> {
         let mut result = Ok(());
         for (number, mut exchange) in abandoned {
             let index = exchange.transfer.entry();
-            let answer = match exchange.transfer.stop(cause, &mut *exchange.client.capture) {
+            let answer = match exchange
+                .transfer
+                .stop(cause, &mut exchange.client.capture.at(io.now()))
+            {
                 Action::End(answer) => answer,
                 Action::Reject(refusal) => refusal.answer,
                 _ => return Err("the model exchange did not stop".into()),
@@ -442,12 +482,12 @@ impl Owner<'_> {
                 return exchange.written(io, written);
             }
             Action::Read(limit) => return exchange.read(io, limit, Interest::Read),
-            Action::Again => return Ok(()),
+            Action::Again => return routing.record_data(io, number),
             Action::KeyRefused => {
                 routing.refuse(number, index, &self.core)?;
-                return Ok(());
+                return routing.record_data(io, number);
             }
-            Action::Head(head, prefix) => exchange.head(&mut slot.session, head, &prefix)?,
+            Action::Head(head, prefix) => exchange.head(&mut slot.session, head, &prefix, now)?,
             Action::Data(bytes) => {
                 slot.session.model_data(request, bytes, Some(number))?;
                 None
@@ -478,8 +518,7 @@ impl Owner<'_> {
             );
         } else {
             exchange.wait = Wait::Downstream;
-            io.upstream_watch(number, None)
-                .context("pausing a model upstream")?;
+            routing.record_data(io, number)?;
         }
         slot.interest(io, id)
     }
@@ -487,7 +526,7 @@ impl Owner<'_> {
 
 impl Exchange<'_> {
     fn action(&mut self, now: Duration, cancelled: bool) -> Action<'_> {
-        let capture = &mut *self.client.capture;
+        let capture = &mut self.client.capture.at(now);
         if now < self.transfer.deadline() {
             if cancelled {
                 return self.transfer.stop(Cut::Cancelled, capture);
@@ -520,6 +559,7 @@ impl Exchange<'_> {
         session: &mut Session,
         head: route::stream::Head,
         prefix: &[u8],
+        now: Duration,
     ) -> Result<Option<Answer>, String> {
         let number = self.client.number;
         let request = self.client.request;
@@ -532,7 +572,7 @@ impl Exchange<'_> {
             session.model_end(request, true)?;
             let Action::End(answer) = self
                 .transfer
-                .stop(Cut::Downstream, &mut *self.client.capture)
+                .stop(Cut::Downstream, &mut self.client.capture.at(now))
             else {
                 return Err("no upstream response to cut".into());
             };
@@ -550,7 +590,11 @@ impl Exchange<'_> {
         let number = self.client.number;
         match io.upstream_read(number, &mut bytes[..limit]) {
             Ok(n) => {
-                self.transfer.received(io.now(), &bytes[..n]);
+                let at = io.now();
+                if n != 0 {
+                    self.client.capture.arrival = Some(at);
+                }
+                self.transfer.received(at, &bytes[..n]);
                 self.wait = Wait::Ready;
             }
             Err(why) if pending(&why) => {

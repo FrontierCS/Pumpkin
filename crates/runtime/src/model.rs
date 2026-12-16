@@ -9,17 +9,14 @@
 //! run log's `model_answered` line says what an exchange kept, so that the
 //! body can be rebuilt and checked against the digest of what went upstream.
 
-use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::time::Duration;
 
 use decision::{AgentOutcome, Caller, Outcome, WorkEnd};
 use route::{Answer, Apart, Cut, Headers, Keep, Route, Serving, Upstream};
 use schema::ir::{ApiRoute, ModelRoute, Name, Sha256Digest};
 use schema::workflow::{AgentId, ByRole, Sandbox, Workflow};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -29,9 +26,8 @@ mod files;
 mod read;
 
 #[cfg(all(target_os = "linux", feature = "live"))]
-pub(crate) use disk::{Pending, Written, polled};
-pub(crate) use files::Memory;
-use files::Storage;
+pub(crate) use disk::Directory;
+pub(crate) use files::{Service, Storage};
 #[cfg(all(target_os = "linux", feature = "live"))]
 pub use read::*;
 
@@ -295,51 +291,103 @@ fn failure(answer: &Answer) -> Option<String> {
     }
 }
 
-pub(crate) trait Captured: Keep {
-    fn kept(&self) -> Value;
-    fn timed(&self) -> Option<(Duration, Option<Duration>)>;
-    fn finish(self: Box<Self>) -> Option<String>;
+pub(crate) struct Request {
+    pub(crate) number: u64,
+    pub(crate) task: Task,
 }
 
-pub(crate) fn simulated(
-    files: Rc<RefCell<Memory>>,
-    number: u64,
-    clock: stdx::time::Virtual,
-) -> Box<dyn Captured> {
-    let storage = files::Simulated {
-        clock,
-        files,
-        items: 0,
-    };
-    Box::new(Recording::open(storage, number))
+pub(crate) struct Start {
+    body: Box<[u8]>,
+    apart: Option<Apart>,
+    dropped: Vec<String>,
 }
 
-struct Recording<S: Storage> {
-    storage: S,
-    first: Option<(Duration, Option<Duration>)>,
-    number: u64,
-    request: Part<S::File>,
-    response: Part<S::File>,
-    body: Option<Body>,
-    dropped_headers: Vec<String>,
-    failed: Option<String>,
+pub(crate) enum Task {
+    Start(Start),
+    Data(Vec<u8>),
+    Finish,
 }
 
-struct Body {
-    bytes: u64,
-    sha256: Sha256Digest,
-    items: Option<(&'static str, usize)>,
-    whole: Vec<&'static str>,
-}
-
-impl Body {
-    fn of(body: &[u8], items: Option<(&'static str, usize)>, whole: Vec<&'static str>) -> Self {
-        Self {
-            bytes: body.len() as u64,
-            sha256: sha256(body),
-            items,
-            whole,
+impl Task {
+    pub(crate) fn bytes(&self) -> u64 {
+        match self {
+            Self::Start(start) => start.body.len() as u64,
+            Self::Data(bytes) => bytes.len() as u64,
+            Self::Finish => 0,
         }
+    }
+}
+
+pub(crate) enum Completion {
+    Written,
+    Finished { kept: Value, notes: Vec<String> },
+}
+
+// The route borrows the codec's buffers. Keep just this turn's bytes until the
+// storage worker takes them, and timestamp the observations before that wait.
+#[derive(Default)]
+pub(crate) struct Capture {
+    pub(crate) enabled: bool,
+    pub(crate) response: Vec<u8>,
+    pub(crate) first: Option<(Duration, Option<Duration>)>,
+    // One read can contain several chunks. A storage or downstream pause
+    // between decoding two chunks cannot change when their bytes arrived.
+    pub(crate) arrival: Option<Duration>,
+    pub(crate) request: Option<Start>,
+    dropped: Vec<String>,
+}
+
+impl Capture {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn at(&mut self, now: Duration) -> impl Keep + '_ {
+        Frame {
+            now: self.arrival.unwrap_or(now),
+            capture: self,
+        }
+    }
+}
+
+struct Frame<'a> {
+    now: Duration,
+    capture: &'a mut Capture,
+}
+
+impl Keep for Frame<'_> {
+    fn dropped_headers(&mut self, names: Vec<String>) {
+        self.capture.dropped = names;
+    }
+
+    fn request(&mut self, body: &[u8], apart: Option<Apart>) {
+        if !self.capture.enabled {
+            return;
+        }
+        self.capture.request = Some(Start {
+            body: body.into(),
+            apart,
+            dropped: std::mem::take(&mut self.capture.dropped),
+        });
+    }
+
+    fn response(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.capture.first.get_or_insert((self.now, None));
+            if self.capture.enabled {
+                self.capture.response.extend_from_slice(bytes);
+            }
+        }
+    }
+
+    fn first_output(&mut self) {
+        let Some((_, output)) = &mut self.capture.first else {
+            unreachable!("the route reports output only after the bytes that hold it")
+        };
+        assert!(output.replace(self.now).is_none());
     }
 }
 
@@ -347,177 +395,6 @@ fn sha256(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
 }
 
-struct Part<F> {
-    name: &'static str,
-    file: Option<F>,
-    bytes: u64,
-}
-
-impl<F> Part<F> {
-    fn append(
-        &mut self,
-        storage: &impl Storage<File = F>,
-        number: u64,
-        bytes: &[u8],
-        failed: &mut Option<String>,
-    ) {
-        if bytes.is_empty() || failed.is_some() {
-            return;
-        }
-        let written = match &mut self.file {
-            Some(file) => storage.append(file, bytes),
-            None => storage
-                .create(&file_name(number, self.name))
-                .and_then(|made| storage.append(self.file.insert(made), bytes)),
-        };
-        match written {
-            Ok(()) => self.bytes += bytes.len() as u64,
-            Err(error) => *failed = Some(format!("{} {error}", self.name)),
-        }
-    }
-}
-
-impl<S: Storage> Recording<S> {
-    fn open(storage: S, number: u64) -> Self {
-        let part = |name| Part {
-            name,
-            file: None,
-            bytes: 0,
-        };
-        Self {
-            storage,
-            first: None,
-            number,
-            request: part("request"),
-            response: part("response"),
-            body: None,
-            dropped_headers: Vec::new(),
-            failed: None,
-        }
-    }
-
-    /// `body` with its conversation's items and its whole fields replaced by their digests, once
-    /// each is kept in `model/items`. `None` if `body` is no JSON object or an item couldn't be
-    /// kept, and the body is kept as it is.
-    fn kept_apart(&mut self, body: &[u8], apart: Apart) -> Option<(Vec<u8>, Body)> {
-        let Ok(Value::Object(mut fields)) = serde_json::from_slice(body) else {
-            return None;
-        };
-        self.storage.prepare_items().ok()?;
-        let items = match fields.get_mut(apart.conversation) {
-            Some(Value::Array(items)) => {
-                for item in items.iter_mut() {
-                    *item = self.kept_item(item)?;
-                }
-                Some((apart.conversation, items.len()))
-            }
-            _ => None,
-        };
-        let mut whole = Vec::new();
-        for &field in apart.whole {
-            if let Some(value) = fields.get_mut(field) {
-                *value = self.kept_item(value)?;
-                whole.push(field);
-            }
-        }
-        let rest = Value::Object(fields).to_string().into_bytes();
-        Some((rest, Body::of(body, items, whole)))
-    }
-
-    fn kept_item(&mut self, value: &Value) -> Option<Value> {
-        // The body went upstream as `serde_json` writes it, so each item is written alike, and the
-        // body rebuilt from the items' text is the body that went.
-        let text = value.to_string();
-        let digest = sha256(text.as_bytes());
-        self.storage.item(self.number, digest.hex(), text).ok()?;
-        Some(Value::String(digest.as_str().to_owned()))
-    }
-}
-
-impl<S: Storage> Captured for Recording<S> {
-    /// The `kept` of the exchange's `model_answered` line: `request` and `response`, each present
-    /// if the exchange wrote the file and holding its `bytes`. A request that the route read has
-    /// also its `body_bytes` and `body_sha256`, those of the whole body as it went upstream;
-    /// `items`, the conversation's `field` and `count`; `whole`, the fields kept whole, in their
-    /// API's order; and `dropped_headers`.
-    fn kept(&self) -> Value {
-        let mut kept = json!({});
-        for part in [&self.request, &self.response] {
-            if part.file.is_some() {
-                kept[part.name] = json!({ "bytes": part.bytes });
-            }
-        }
-        if let (Some(body), Some(request)) = (&self.body, kept.get_mut("request")) {
-            let Body {
-                bytes,
-                sha256,
-                items,
-                whole,
-            } = body;
-            request["body_bytes"] = json!(bytes);
-            request["body_sha256"] = json!(sha256.hex());
-            if let Some((field, count)) = items {
-                request["items"] = json!({ "field": field, "count": count });
-            }
-            if !whole.is_empty() {
-                request["whole"] = json!(whole);
-            }
-            if !self.dropped_headers.is_empty() {
-                request["dropped_headers"] = json!(self.dropped_headers);
-            }
-        }
-        kept
-    }
-
-    /// When the response's first byte arrived, and its first token of output if that began; `None`
-    /// if no byte did. Both are times since the run started.
-    fn timed(&self) -> Option<(Duration, Option<Duration>)> {
-        self.first
-    }
-
-    /// The polled driver syncs these files with the next log batch and reports
-    /// any sync failures separately from the write failure returned here.
-    fn finish(self: Box<Self>) -> Option<String> {
-        let parts = [self.request, self.response].into_iter();
-        let files = parts.filter_map(|part| part.file);
-        self.storage.queue_sync(files);
-        self.failed
-    }
-}
-
 fn file_name(number: u64, part: &str) -> String {
     format!("{number}.{part}")
-}
-
-impl<S: Storage> Keep for Recording<S> {
-    fn dropped_headers(&mut self, names: Vec<String>) {
-        self.dropped_headers = names;
-    }
-
-    fn request(&mut self, body: &[u8], apart: Option<Apart>) {
-        let unsplit = || (Cow::Borrowed(body), Body::of(body, None, Vec::new()));
-        let (kept, read) = (apart.and_then(|apart| self.kept_apart(body, apart)))
-            .map_or_else(unsplit, |(rest, read)| (Cow::Owned(rest), read));
-        self.body = Some(read);
-        self.request
-            .append(&self.storage, self.number, &kept, &mut self.failed);
-    }
-
-    fn response(&mut self, bytes: &[u8]) {
-        if !bytes.is_empty() && self.first.is_none() {
-            self.first = Some((self.storage.now(), None));
-        }
-        self.response
-            .append(&self.storage, self.number, bytes, &mut self.failed);
-    }
-
-    fn first_output(&mut self) {
-        let Some((first_byte, None)) = self.first else {
-            unreachable!(
-                "the route told the stream's output began before any of its bytes, or twice, \
-                 though it tells it once at most, after the bytes that hold it (`Keep`)"
-            )
-        };
-        self.first = Some((first_byte, Some(self.storage.now())));
-    }
 }

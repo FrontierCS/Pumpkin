@@ -60,6 +60,13 @@ pub enum ReapCrash {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum ModelOperation {
+    Request,
+    Response,
+    Sync,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum TreeOperation {
     LeaseLog,
     Open,
@@ -72,6 +79,11 @@ pub enum TreeOperation {
 /// One fault, applied once at the first matching protocol boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum SimulationFault {
+    DelayModel(ModelOperation, Duration),
+    DelayModelReply(ModelOperation, Duration),
+    FailModel(ModelOperation),
+    FailModelItem,
+    LoseModelReply(ModelOperation),
     DelayTree(TreeOperation, Duration),
     DelayTreeReply(TreeOperation, Duration),
     FailTree(TreeOperation),

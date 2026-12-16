@@ -339,6 +339,8 @@ impl<'w> Task<'w> {
         }
         if let Some(
             SimulationFault::DelayCheckpoint(delay)
+            | SimulationFault::DelayModel(_, delay)
+            | SimulationFault::DelayModelReply(_, delay)
             | SimulationFault::DelayTree(_, delay)
             | SimulationFault::DelayTreeReply(_, delay)
             | SimulationFault::DelayPayload(delay)
@@ -404,7 +406,7 @@ impl<'w> Task<'w> {
             .as_ref()
             .map(crate::Budgets::unspent)
             .unwrap_or_default();
-        let routing = routing::Routing::new(&self.routes.tables, budgets);
+        let routing = routing::Routing::new(placed.workflow(), &self.routes.tables, budgets);
         let owner = Owner::new(placed, bodies, core, routing);
         let driver = Box::new(Driver {
             owner,

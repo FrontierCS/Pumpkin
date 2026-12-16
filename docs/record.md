@@ -115,7 +115,9 @@ For each call, the log keeps:
 
 `model/<n>.request` keeps the body as it went upstream, or as the caller sent it if the route refused it. `model/<n>.response` holds the bytes the upstream sent, even if the route then refused the caller. If the route refused before any upstream bytes arrived, the response file holds that refusal.
 
-Conversation items and repeated fields, such as tool definitions, are stored once by digest under `model/items/`. The route records the names of the headers it dropped, but not their values, so the model provider key stays out of the record.
+Conversation items and repeated fields, such as tool definitions, are stored once by digest under `model/items/`. If the driver cannot store an item separately, it keeps the whole request body instead. The route records the names of the headers it dropped, but not their values, so the model provider key stays out of the record.
+
+If the driver cannot confirm that it saved an exchange, the run log notes the failure. The `kept` field of `model_answered` lists the files and byte counts the recorder confirmed. Reported usage still counts toward the budget.
 
 ## The page
 

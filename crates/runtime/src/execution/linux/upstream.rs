@@ -13,10 +13,7 @@ pub(super) struct Upstreams {
 }
 
 impl Upstreams {
-    pub(super) fn new(workflow: &schema::workflow::Workflow, dns: Dns) -> io::Result<Self> {
-        let enabled = workflow
-            .roles()
-            .any(|(role, _)| workflow.model(role).is_some());
+    pub(super) fn new(enabled: bool, dns: Dns) -> io::Result<Self> {
         let client = if enabled {
             dns.system()?;
             Some(Client::web_pki())

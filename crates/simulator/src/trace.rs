@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use runtime::Observation::{Create, FinalAck, ModelRecord, Recovered, UpstreamRead};
 use runtime::{Observation, Simulation};
 use serde::Serialize;
 use sha2::Digest as _;
@@ -129,8 +130,6 @@ impl Batch {
     }
 
     fn hash(&mut self, at: Duration, observation: &Observation) {
-        use Observation::{FinalAck, Recovered, UpstreamRead};
-
         self.digest.update(at.as_nanos().to_le_bytes());
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
@@ -142,7 +141,7 @@ impl Batch {
             Observation::Reaped => self.frame("reaped", 0, &[]),
             Recovered { claims, published } => self.record("recovered", (claims, published)),
             Observation::Truncated { before, after } => self.record("truncated", (before, after)),
-            Observation::Create {
+            Create {
                 id,
                 sandbox,
                 ops,
@@ -154,6 +153,8 @@ impl Batch {
             Observation::Load { id, payload } => self.record("load", (id, payload)),
             Observation::Loaded(id) => self.record("loaded", id),
             Observation::Stored(payload) => self.record("stored", payload),
+            Observation::ModelBuffered(bytes) => self.record("model-buffered", bytes),
+            ModelRecord { number, operation } => self.record("model-record", (number, operation)),
             Observation::Tree(operation) => self.record("tree", operation),
             Observation::Inspect(id) => self.frame("inspect", *id, &[]),
             Observation::Console(id) => self.frame("console", *id, &[]),

@@ -104,6 +104,7 @@ pub(super) enum Phase {
     Run(Box<Turns>),
     Shutdown(Result<(), Stopped>),
     Drain(Drain),
+    FinishCaptures(Result<(), Stopped>),
     Sweep {
         completed: Result<(), Stopped>,
         sweep: Sweep,
@@ -134,13 +135,25 @@ impl Phase {
             }
             Self::Shutdown(completed) => owner.shutdown(io, completed),
             Self::Drain(drain) => owner.drain(io, drain),
+            Self::FinishCaptures(completed) => {
+                return if owner.routing.finish_captures(io, &mut owner.entries) {
+                    ControlFlow::Break(completed)
+                } else {
+                    ControlFlow::Continue(Self::FinishCaptures(completed))
+                };
+            }
             Self::Sweep { completed, sweep } => {
                 return match sweep.advance(io) {
                     ControlFlow::Continue(sweep) => {
                         ControlFlow::Continue(Self::Sweep { completed, sweep })
                     }
                     ControlFlow::Break(done) => {
-                        ControlFlow::Break(crate::failed_also(completed, done))
+                        let result = crate::failed_also(completed, done);
+                        if owner.routing.captures_idle() {
+                            ControlFlow::Break(result)
+                        } else {
+                            ControlFlow::Continue(Self::FinishCaptures(result))
+                        }
                     }
                 };
             }
@@ -229,6 +242,7 @@ impl<'w> Owner<'w> {
                 return Ok(ControlFlow::Break(()));
             }
             let mut record = self.step(io)?;
+            self.routing.start_captures(io, &mut self.entries);
             if record.is_some() || !self.entries.is_empty() || !self.refusals.is_empty() {
                 *appending = self.record(io, log, record.as_mut())?;
                 *pending = record.map(|decision| decision.effects);
@@ -248,6 +262,7 @@ impl<'w> Owner<'w> {
             }
         }
         self.start_trees(io)?;
+        self.routing.start_captures(io, &mut self.entries);
         let wait = self.wait_time(io.now(), *appending, pending.is_some());
         io.wait(wait, batch)?;
         for ready in batch.drain(..) {
@@ -805,6 +820,7 @@ impl<'w> Owner<'w> {
                 return io.hold_connection(id).map_err(|why| why.to_string());
             }
             Ready::Loaded(..) | Ready::WorkFinished(Ok(())) if expired => return Ok(()),
+            Ready::Captured(done) => self.routing.captured(done, &mut self.entries),
             Ready::Tree(done) if expired => self.trees.completed(done.key),
             Ready::Tree(completion) => self.tree_ready(io, completion, None)?,
             Ready::Published(result) => {
