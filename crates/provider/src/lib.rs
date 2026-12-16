@@ -35,6 +35,12 @@ pub trait Simulated {
     fn backend(&self) -> simulation::Backend<'_>;
     fn clock(&self) -> stdx::time::Virtual;
 
+    /// Apply effects due through `now`, even after the issuing driver exits.
+    /// Return the next strictly later wake on the installation clock.
+    fn advance(&self, _now: std::time::Duration) -> Option<std::time::Duration> {
+        None
+    }
+
     fn assets(&self) -> Option<&dyn Assets> {
         None
     }

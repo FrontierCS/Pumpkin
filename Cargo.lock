@@ -1241,6 +1241,7 @@ dependencies = [
  "ec2",
  "ec2-boot",
  "gateway",
+ "jiff",
  "lang",
  "modal",
  "oci",

@@ -363,10 +363,7 @@ pub(super) fn assigned(receipt: &ownership::Receipt) -> (&Name, &str) {
     (provider, id)
 }
 
-pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> bool {
-    if !report.live.is_empty() || report.cleanup_error.is_some() {
-        return false;
-    }
+pub(super) fn reaped(report: &Simulation) -> BTreeSet<(String, Name, String)> {
     let mut removed = BTreeSet::new();
     if let Some(receipts) = report.files.get(Path::new("reaps.jsonl")) {
         for Removal::Removed {
@@ -381,6 +378,14 @@ pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> 
             }
         }
     }
+    removed
+}
+
+pub(super) fn released(report: &Simulation, inventory: &ownership::Snapshot) -> bool {
+    if !report.live.is_empty() || report.cleanup_error.is_some() {
+        return false;
+    }
+    let removed = reaped(report);
     inventory.slots.iter().all(|(name, slot)| match slot {
         ownership::Receipt::Launch { .. } | ownership::Receipt::Pending { .. } => false,
         ownership::Receipt::Created {

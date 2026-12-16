@@ -196,6 +196,7 @@ impl Batch {
             Observation::Close(id) => self.frame("close", *id, &[]),
             Observation::Delete(id) => self.frame("delete", *id, &[]),
             Observation::Deleted(id) => self.frame("deleted", *id, &[]),
+            Observation::ReleaseRecorded(id) => self.frame("release-recorded", *id, &[]),
             Observation::Reclaimed { provider, id } => self.record("reclaimed", (provider, id)),
             Observation::FinishWork => self.frame("finish-work", 0, &[]),
         }

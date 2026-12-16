@@ -23,6 +23,7 @@ containerd = { path = "../containerd", default-features = false }
 containerd-provider = { path = "../../providers/containerd", default-features = false }
 decision = { path = "../decision" }
 gateway = { path = "../gateway" }
+jiff.workspace = true
 lang = { path = "../lang" }
 placement = { path = "../placement" }
 provider = { path = "../provider", default-features = false }

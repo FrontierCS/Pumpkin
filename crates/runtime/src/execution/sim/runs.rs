@@ -174,6 +174,26 @@ impl<'w> Installation<'w> {
         Ok(Self { providers, clock })
     }
 
+    // Service effects precede observers at the same instant. With no more
+    // observers or drivers, future timers need not keep the scheduler alive.
+    pub(super) fn advance_to(&self, at: Duration) -> Result<(), String> {
+        loop {
+            let now = self.clock.now();
+            let wake = self.providers.values().filter_map(|p| p.advance(now)).min();
+            if wake.is_some_and(|wake| wake <= now) {
+                return Err("the next provider wake must advance time".to_owned());
+            }
+            if now >= at {
+                return Ok(());
+            }
+            let until = wake.map_or(at, |next| next.min(at));
+            self.clock.elapse(until.saturating_sub(now));
+            if self.clock.now() != until {
+                return Err("provider clock cannot reach the next wake".to_owned());
+            }
+        }
+    }
+
     pub(super) fn select(
         &self,
         placed: &Placed,
@@ -235,14 +255,14 @@ fn schedule<'w>(
                 .first_key_value()
                 .is_none_or(|((wake, _), _)| at <= *wake)
         {
-            clock.elapse(at.saturating_sub(clock.now()));
+            installation.advance_to(at)?;
             next = submit(clock.now(), &mut queue);
             continue;
         }
         let Some(((at, index), (mut task, stage))) = queue.pop_first() else {
             break;
         };
-        clock.elapse(at.saturating_sub(clock.now()));
+        installation.advance_to(at)?;
         task.world.delay = Duration::ZERO;
         let result = match task.step(stage) {
             Ok(ControlFlow::Continue(stage)) => {
@@ -287,7 +307,7 @@ impl Done {
 
 impl<'w> Task<'w> {
     fn new(
-        installation: &Installation<'w>,
+        installation: &'w Installation<'w>,
         run: SimulationRun<'w>,
         shared: bool,
         slot: &'w mut Option<Routes>,

@@ -840,9 +840,96 @@ fn replay_mixed(seed: &str, case: &str) {
 }
 
 #[test]
+fn a_relative_clock_can_run_out_of_time_before_the_next_observation() {
+    let mut model = provider();
+    let clock = &mut model.daemon.clock;
+    let offset = Duration::from_nanos(1);
+    clock.elapse(offset);
+    *clock = clock.since(offset);
+    let result = runtime::simulate_schedule(&task::single(&model), 0, |now, _| {
+        assert!(now.is_zero());
+        Some(Duration::MAX)
+    });
+    assert!(result.unwrap_err().to_string().contains("cannot reach"));
+}
+
+#[test]
+fn a_service_outlives_the_driver_but_cannot_extend_the_observation_window() {
+    use std::cell::Cell;
+
+    struct Alarm {
+        daemon: Simulated,
+        every: Duration,
+        next: Cell<Duration>,
+    }
+
+    impl provider::Simulated for Alarm {
+        fn clock(&self) -> stdx::time::Virtual {
+            self.daemon.clock()
+        }
+
+        fn backend(&self) -> provider::simulation::Backend<'_> {
+            self.daemon.backend()
+        }
+
+        fn advance(&self, now: Duration) -> Option<Duration> {
+            assert_eq!(self.clock().now(), now);
+            let next = self.next.get();
+            assert!(now <= next);
+            if next == now {
+                self.next.set(now + self.every);
+            }
+            Some(self.next.get())
+        }
+    }
+
+    let day = Duration::from_hours(24);
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let alarm = Alarm {
+            daemon: provider(),
+            every: day,
+            next: Cell::new(Duration::from_nanos(1)),
+        };
+        let mut providers = task::single(&alarm.daemon);
+        providers.insert(Name::from_static("timer"), &alarm);
+        let runs = vec![request(placed, bodies, "busy", Duration::ZERO)];
+        let results = runtime::simulate_runs(&providers, runs).unwrap();
+        let report = results[0].as_ref().unwrap();
+        assert!(report.outcome.as_ref().unwrap().result.is_ok());
+        assert_eq!(alarm.next.get(), day + Duration::from_nanos(1));
+    });
+    for every in [day, Duration::ZERO] {
+        let alarm = Alarm {
+            daemon: provider(),
+            every,
+            next: Cell::new(day),
+        };
+        let mut polls = 0;
+        let result = runtime::simulate_schedule(&task::single(&alarm), 0, |now, _| {
+            polls += 1;
+            if now.is_zero() {
+                return Some(250 * day);
+            }
+            assert_eq!(now, 250 * day);
+            assert_eq!(alarm.next.get(), 251 * day);
+            None
+        });
+        if every.is_zero() {
+            assert!(result.is_err());
+            assert_eq!(polls, 1);
+        } else {
+            assert_eq!(result.unwrap().len(), 0);
+            assert_eq!(polls, 2);
+            assert_eq!(alarm.next.get(), 251 * day);
+        }
+    }
+}
+
+#[test]
 fn judging_waits_for_both_providers_in_either_release_order() {
     replay_mixed("0", "ModalFirst");
     replay_mixed("16", "Ec2First");
+    replay_mixed("128", "SlowConfirmation");
     replay_mixed("8", "RunpodFirst");
     replay_mixed("24", "DaytonaFirst");
 }
@@ -861,6 +948,21 @@ fn a_lost_deletion_reply_blocks_judging_on_another_provider() {
 #[test]
 fn recovery_reclaims_both_providers_launches_after_driver_loss() {
     replay_mixed("80", "LostDriver");
+    replay_mixed("144", "LateCommit");
+}
+
+#[test]
+fn a_later_reap_distinguishes_confirmed_timeout_from_an_unavailable_id() {
+    replay_mixed("160", "GuestTimer");
+    replay_mixed("176", "BackupTimer");
+    replay_mixed("192", "AgedOut");
+    replay_mixed("208", "PostVerdict");
+}
+
+#[test]
+fn unclaimed_launches_can_outlive_their_driver_and_expire_before_reap() {
+    replay_mixed("224", "Unprotected");
+    replay_mixed("240", "ExpiredLaunch");
 }
 
 #[test]
@@ -884,6 +986,7 @@ fn a_missing_sandbox_after_a_lost_reply_leaves_an_outstanding_claim() {
 fn recovery_matches_both_runs_and_launch_names_after_stale_listings() {
     replay_mixed("40", "LostLaunches");
     replay_mixed("88", "HostedDriverLoss");
+    replay_mixed("336", "ConcurrentReap");
 }
 
 #[test]

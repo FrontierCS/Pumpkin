@@ -144,6 +144,8 @@ pub enum Observation {
     Close(u64),
     Delete(u64),
     Deleted(u64),
+    /// The sandbox's deletion was confirmed and its receipt was synced.
+    ReleaseRecorded(u64),
     /// A sweep confirmed release without a local allocation record.
     Reclaimed {
         provider: Name,
@@ -172,6 +174,7 @@ struct Model {
 }
 
 struct World<'w> {
+    installation: &'w runs::Installation<'w>,
     origin: Duration,
     delay: Duration,
     sockets: PathBuf,
@@ -214,7 +217,7 @@ impl<'w> World<'w> {
         origin: Duration,
         outputs: Vec<Vec<OutputCall>>,
         placed: &'w Placed,
-        installation: &runs::Installation<'w>,
+        installation: &'w runs::Installation<'w>,
         run: RunTag,
         sockets: PathBuf,
     ) -> Result<Self, String> {
@@ -250,6 +253,7 @@ impl<'w> World<'w> {
             );
         }
         Ok(Self {
+            installation,
             placed,
             providers,
             seed,
@@ -539,16 +543,21 @@ impl<'w> World<'w> {
         Ok(())
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self) -> Result<(), String> {
         // A compute-only turn must still move the clock towards pending deadlines.
         self.schedule = self
             .schedule
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1);
         let delay = self.schedule.to_be_bytes()[0];
-        self.storage
+        let elapsed = Duration::from_nanos(500 + u64::from(delay) * 4);
+        let at = self
+            .installation
             .clock
-            .elapse(Duration::from_nanos(500 + u64::from(delay) * 4));
+            .now()
+            .checked_add(elapsed)
+            .ok_or("the driver's turn overflows the host clock")?;
+        self.installation.advance_to(at)
     }
 }
 
@@ -702,7 +711,7 @@ impl Io for World<'_> {
         {
             return Err(self.crash("the driver stopped after checkpointing a pending create"));
         }
-        self.tick();
+        self.tick()?;
         let [_, start, _, _, kind, ..] = self.schedule.to_be_bytes();
         self.check_interrupt(&mut timeout)?;
         if let Some(fault @ SimulationFault::HardEndAfter(at)) = self.storage.fault.get()

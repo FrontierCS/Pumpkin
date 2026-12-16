@@ -172,9 +172,8 @@ impl Shutdown for World<'_> {
         {
             return ControlFlow::Break(settled);
         }
-        self.tick();
         let mut timeout = Duration::MAX;
-        let ready = match self.advance(&mut timeout) {
+        let ready = match self.tick().and_then(|()| self.advance(&mut timeout)) {
             Ok(ready) => ready,
             Err(why) => return ControlFlow::Break(crate::failed_also(settled, Err(why))),
         };
@@ -237,7 +236,7 @@ impl Shutdown for World<'_> {
         completions: &mut Vec<Ready>,
     ) -> Result<Vec<u64>, String> {
         let until = self.now().saturating_add(timeout);
-        self.tick();
+        self.tick()?;
         let mut left = until.saturating_sub(self.now());
         self.guests(&mut left).map_err(|why| why.to_string())?;
         completions.extend(self.advance(&mut left)?);
@@ -832,7 +831,12 @@ impl<'p> World<'p> {
                 let made = self.provision.admissions.persisted(id, &claim, result)?;
                 ready.extend(self.created(id, Ok(made))?);
             }
-            ledger::Reply::Deleted(id, result) => ready.push(Ready::Deleted(id, result)),
+            ledger::Reply::Deleted(id, result) => {
+                if result.is_ok() {
+                    self.storage.observe(Observation::ReleaseRecorded(id));
+                }
+                ready.push(Ready::Deleted(id, result));
+            }
             ledger::Reply::Sweep(cleanup, _) => {
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }

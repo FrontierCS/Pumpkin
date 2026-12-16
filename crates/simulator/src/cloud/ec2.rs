@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stdx::time::Virtual;
 
-use super::{Allocation, Batch, Case, Cloud, Fault, Lookup, Stats, Visibility};
+use super::{
+    Allocation, Batch, COMMIT, Case, Change, Cloud, Effect, Effects, End, Fault, Lookup, REPLY,
+    Stats, Visibility,
+};
 use crate::task::Task;
 
 pub(super) const REGION: &str = "us-west-1";
@@ -97,12 +100,22 @@ pub(super) struct Aws<'w> {
 #[derive(Default)]
 struct State {
     instances: BTreeMap<String, Instance>,
+    effects: Effects<Action>,
+    observed: Vec<Effect>,
     assets: BTreeMap<AssetDigest, Cached>,
     schedules: BTreeMap<String, String>,
     scheduled: u64,
     commands: u64,
     delay: Delay,
     lookup: Lookup,
+}
+
+enum Action {
+    Start,
+    Arm { schedule: String, at: Duration },
+    Fire(String),
+    End(End),
+    Forget,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -153,14 +166,18 @@ struct Cached {
 }
 
 enum Guest {
-    Starting(Box<ec2_boot::Start>),
+    Requested(Box<ec2_boot::Start>),
+    Stalled,
     Running(Vec<containerd::BindMount>),
-    Failed(String),
-    Deleted,
+    Stopping,
+    Terminated,
+    Forgotten,
 }
 
 struct Instance {
     guest: Guest,
+    hard_end: Duration,
+    console: Option<String>,
     name: Name,
     role: Name,
     owner: String,
@@ -170,7 +187,21 @@ struct Instance {
 
 impl Instance {
     fn terminated(&self) -> bool {
-        matches!(self.guest, Guest::Failed(_) | Guest::Deleted)
+        matches!(self.guest, Guest::Terminated | Guest::Forgotten)
+    }
+
+    fn status(&self, stale: bool) -> &'static str {
+        if self.terminated() || (stale && self.name == Name::from_static("agent-0")) {
+            "terminated"
+        } else if matches!(self.guest, Guest::Stopping) {
+            "shutting-down"
+        } else {
+            "running"
+        }
+    }
+
+    fn visible(&self) -> bool {
+        !matches!(self.guest, Guest::Requested(_) | Guest::Forgotten)
     }
 }
 
@@ -203,6 +234,15 @@ impl<'w> Aws<'w> {
         self.case.fault == fault && !self.injected.replace(true)
     }
 
+    pub(super) fn running(&self, run: &str) -> usize {
+        self.state
+            .borrow()
+            .instances
+            .values()
+            .filter(|i| i.owner == run && i.visible() && !i.terminated())
+            .count()
+    }
+
     pub(super) fn check(self, interrupted: usize, report: &runtime::Simulation) -> Stats {
         let mut state = self.state.into_inner();
         if !state.instances.is_empty() {
@@ -233,10 +273,12 @@ impl<'w> Aws<'w> {
         }
         assert_eq!(state.schedules, BTreeMap::new());
         Stats {
+            effects: state.observed,
             launches: state
                 .instances
                 .into_iter()
                 .map(|(id, instance)| Allocation {
+                    run: instance.owner,
                     name: instance.name,
                     role: instance.role,
                     id,
@@ -306,6 +348,10 @@ impl Simulated for Aws<'_> {
     fn clock(&self) -> Virtual {
         self.clock.clone()
     }
+
+    fn advance(&self, now: Duration) -> Option<Duration> {
+        self.state.borrow_mut().advance(self, now)
+    }
 }
 
 #[derive(Deserialize)]
@@ -353,9 +399,9 @@ impl Peer for Aws<'_> {
         let late = matches!(call, Call::RunInstances) && self.inject(Fault::LateLaunch);
         let first_list =
             self.case.visibility == Visibility::SlowList && self.state.borrow().lookup.lists == 0;
-        let mut delay = Duration::from_millis(1);
+        let mut delay = REPLY;
         let output = self
-            .answer(now, &call, &args, &mut delay)
+            .answer(self.clock.now(), &call, &args, &mut delay)
             .map(|value| value.to_string().into_bytes());
         Reply {
             delay: if late {
@@ -376,6 +422,35 @@ impl Peer for Aws<'_> {
 }
 
 impl Aws<'_> {
+    fn check_boot(&self, name: &str, boot: &ec2_boot::Start, delay: &mut Duration) -> &Name {
+        let role = super::role(self.task.placed.workflow(), name);
+        match self.case.visibility {
+            Visibility::Staggered if role.name != Name::from_static("board") => {
+                *delay = Duration::from_secs(1);
+            }
+            Visibility::LaterStart(duration) if role.name == Name::from_static("alternate") => {
+                *delay = duration;
+            }
+            _ => {}
+        }
+        assert_eq!(
+            boot.role_image,
+            reference(self.region, &role.image).as_str()
+        );
+        assert_eq!(boot.user, role.user);
+        assert_eq!(
+            schema::ir::Resources::from(boot.resources),
+            role.needs.resources()
+        );
+        assert_eq!(boot.assets.len(), role.assets.len());
+        assert_eq!(boot.sandboxd_image, self.sandboxd().as_str());
+        assert_eq!(
+            boot.gateway,
+            std::net::SocketAddrV4::new([10, 1, 1, 1].into(), 1234)
+        );
+        &role.name
+    }
+
     fn answer(
         &self,
         now: Duration,
@@ -400,6 +475,8 @@ impl Aws<'_> {
         };
         match call {
             Call::RunInstances => {
+                *delay = self.case.visibility.commit().max(REPLY);
+                assert_eq!(arg("--instance-initiated-shutdown-behavior"), "terminate");
                 let id = state.launch(
                     self,
                     arg("--user-data"),
@@ -418,9 +495,8 @@ impl Aws<'_> {
             }
             Call::TerminateInstances => {
                 state.lookup.check(self.case);
-                let instance = state.instances.get_mut(arg("--instance-ids")).unwrap();
-                assert_eq!(instance.owner, "simulation");
-                instance.guest = Guest::Deleted;
+                let id = arg("--instance-ids");
+                state.terminate(now, id);
                 if self.inject(Fault::LostDelete) {
                     return Err(lost());
                 }
@@ -429,29 +505,22 @@ impl Aws<'_> {
             Call::GetConsoleOutput => {
                 let instance = &state.instances[arg("--instance-id")];
                 assert_eq!(instance.owner, "simulation");
-                let message = match &instance.guest {
-                    Guest::Failed(why) => why.as_str(),
-                    Guest::Starting(_) | Guest::Running(_) | Guest::Deleted => "started",
-                };
+                let message = instance.console.as_deref().unwrap_or("started");
                 Ok(json!({"Output": format!("{} {message}", ec2_boot::CONSOLE_PREFIX)}))
             }
             Call::CreateSchedule => {
-                state.schedule(arg("--name"), arg("--target"));
+                assert_eq!(arg("--schedule-expression-timezone"), "UTC");
+                assert_eq!(arg("--action-after-completion"), "DELETE");
+                assert_eq!(arg("--flexible-time-window"), "Mode=OFF");
+                state.schedule(
+                    now,
+                    arg("--name"),
+                    arg("--target"),
+                    arg("--schedule-expression"),
+                );
                 Ok(json!({}))
             }
-            Call::DeleteSchedule => {
-                let Some(id) = state.schedules.remove(arg("--name")) else {
-                    return Err(Failure {
-                        message: "schedule not found".into(),
-                        cause: Cause::Exited {
-                            code: Some(254),
-                            stderr: br#"{"Code":"ResourceNotFoundException"}"#.to_vec(),
-                        },
-                    });
-                };
-                assert!(state.instances[&id].terminated());
-                Ok(json!({}))
-            }
+            Call::DeleteSchedule => state.unschedule(arg("--name")),
         }
     }
 }
@@ -475,14 +544,153 @@ struct Tag {
 }
 
 impl State {
-    fn schedule(&mut self, name: &str, target: &str) {
-        let target: Value = serde_json::from_str(target).unwrap();
-        let input: Value = serde_json::from_str(target["Input"].as_str().unwrap()).unwrap();
-        let id = input["InstanceIds"][0].as_str().unwrap();
-        assert!(!self.instances[id].terminated());
-        assert!(!self.schedules.values().any(|target| target == id));
-        assert!(self.schedules.insert(name.into(), id.into()).is_none());
-        self.scheduled += 1;
+    fn terminate(&mut self, now: Duration, id: &str) {
+        let instance = self.instances.get_mut(id).unwrap();
+        assert_ne!(id, FOREIGN);
+        assert!(instance.visible() && !instance.terminated());
+        instance.guest = Guest::Stopping;
+        self.effects
+            .schedule(now + COMMIT, id, Action::End(End::Deleted));
+    }
+
+    fn unschedule(&mut self, name: &str) -> Result<Value, Failure> {
+        let Some(id) = self.schedules.remove(name) else {
+            return Err(Failure {
+                message: "schedule not found".into(),
+                cause: Cause::Exited {
+                    code: Some(254),
+                    stderr: br#"{"Code":"ResourceNotFoundException"}"#.to_vec(),
+                },
+            });
+        };
+        assert!(self.instances[&id].terminated());
+        Ok(json!({}))
+    }
+
+    fn boot(&mut self, aws: &Aws<'_>, at: Duration, id: &str) {
+        let instance = self.instances.get_mut(id).unwrap();
+        let Guest::Requested(boot) = &instance.guest else {
+            unreachable!("the instance can boot only once")
+        };
+        instance.guest = if aws.case.visibility == Visibility::StalledBoot {
+            Guest::Stalled
+        } else {
+            match Self::mounts(&self.assets, boot, aws) {
+                Ok(mounts) => {
+                    if aws.case.visibility != Visibility::MissedPoweroff {
+                        self.effects.schedule(
+                            instance.hard_end.max(at),
+                            id,
+                            Action::End(End::Poweroff),
+                        );
+                    }
+                    Guest::Running(mounts)
+                }
+                Err(why) => {
+                    instance.console = Some(why);
+                    self.effects.schedule(
+                        at + Duration::from_millis(100),
+                        id,
+                        Action::End(End::BootFailed),
+                    );
+                    Guest::Stopping
+                }
+            }
+        };
+    }
+
+    fn advance(&mut self, aws: &Aws<'_>, now: Duration) -> Option<Duration> {
+        while let Some(Effect { at, id, change }) = self.effects.due(now) {
+            let change = match change {
+                Action::Start => {
+                    self.boot(aws, at, &id);
+                    Change::Created
+                }
+                Action::Arm {
+                    schedule,
+                    at: minute,
+                } => {
+                    assert!(!self.schedules.values().any(|target| target == &id));
+                    assert!(
+                        self.schedules
+                            .insert(schedule.clone(), id.clone())
+                            .is_none()
+                    );
+                    self.scheduled += 1;
+                    // A target invocation can occur anywhere in the scheduled minute.
+                    self.effects.schedule(
+                        minute + Duration::from_secs(37),
+                        &id,
+                        Action::Fire(schedule),
+                    );
+                    Change::Armed(minute)
+                }
+                Action::Fire(schedule) => {
+                    if let Some(target) = self.schedules.remove(&schedule) {
+                        assert_eq!(target, id);
+                        self.effects
+                            .schedule(at + COMMIT, &id, Action::End(End::Scheduler));
+                    }
+                    continue;
+                }
+                Action::End(cause) => {
+                    let instance = self.instances.get_mut(&id).unwrap();
+                    if instance.terminated() {
+                        continue;
+                    }
+                    instance.guest = Guest::Terminated;
+                    if aws.case.visibility == Visibility::Forgotten {
+                        self.effects
+                            .schedule(at + Duration::from_hours(1), &id, Action::Forget);
+                    }
+                    Change::Ended(cause)
+                }
+                Action::Forget => {
+                    let instance = self.instances.get_mut(&id).unwrap();
+                    assert!(instance.terminated());
+                    instance.guest = Guest::Forgotten;
+                    Change::Forgotten
+                }
+            };
+            self.observed.push(Effect { at, id, change });
+        }
+        self.effects.wake()
+    }
+
+    fn schedule(&mut self, now: Duration, name: &str, target: &str, expression: &str) {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Target {
+            arn: String,
+            input: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Input {
+            instance_ids: [String; 1],
+        }
+        let target: Target = serde_json::from_str(target).unwrap();
+        assert_eq!(
+            target.arn,
+            "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances"
+        );
+        let Input { instance_ids: [id] } = serde_json::from_str(&target.input).unwrap();
+        let instance = &self.instances[&id];
+        assert!(instance.visible() && !instance.terminated());
+        assert_eq!(name, format!("{}.{id}", instance.owner));
+        let date = jiff::civil::DateTime::strptime("at(%Y-%m-%dT%H:%M:%S)", expression).unwrap();
+        let stamp = jiff::tz::Offset::UTC.to_timestamp(date).unwrap();
+        let at = Duration::from_secs(stamp.as_second().try_into().unwrap());
+        assert!(at >= instance.hard_end && at < instance.hard_end + Duration::from_mins(1));
+        assert!(at.as_secs().is_multiple_of(60));
+        self.effects.schedule(
+            now + COMMIT,
+            &id,
+            Action::Arm {
+                schedule: name.into(),
+                at,
+            },
+        );
     }
 
     fn launch(
@@ -493,6 +701,7 @@ impl State {
         token: &str,
         delay: &mut Duration,
     ) -> String {
+        assert!(!input.contains("assets.invalid"));
         let boot = ec2_boot::start_in(input).unwrap();
         assert!(boot.pulls_by_unix_seconds <= boot.hard_end_unix_seconds);
         let specs: Vec<Resource> = serde_json::from_str(specifications).unwrap();
@@ -510,26 +719,8 @@ impl State {
                 .value
                 .as_str()
         };
-        let role = super::role(aws.task.placed.workflow(), tag("pumpkin:role"));
-        match aws.case.visibility {
-            Visibility::Staggered if role.name != Name::from_static("board") => {
-                *delay = Duration::from_secs(1);
-            }
-            Visibility::LaterStart(duration) if role.name == Name::from_static("alternate") => {
-                *delay = duration;
-            }
-            _ => {}
-        }
-        assert_eq!(boot.role_image, reference(aws.region, &role.image).as_str());
-        assert!(!input.contains("assets.invalid"));
-        assert_eq!(boot.assets.len(), role.assets.len());
-        assert_eq!(boot.sandboxd_image, aws.sandboxd().as_str());
-        assert_eq!(
-            boot.gateway,
-            std::net::SocketAddrV4::new([10, 1, 1, 1].into(), 1234)
-        );
+        let role = aws.check_boot(tag("pumpkin:role"), &boot, delay);
         let owner = tag("pumpkin:run");
-        assert_eq!(owner, "simulation");
         assert_eq!(token.len(), 64);
         assert!(
             self.instances
@@ -540,18 +731,31 @@ impl State {
             assert!(
                 self.instances
                     .iter()
-                    .all(|(id, instance)| id == FOREIGN || instance.terminated()),
+                    .all(|(_, instance)| instance.owner != owner || instance.terminated()),
                 "the judge started before work cleanup"
             );
-            assert!(self.schedules.is_empty());
+            assert!(
+                self.schedules
+                    .values()
+                    .all(|id| self.instances[id].owner != owner)
+            );
         }
-        let name = tag("Name").strip_prefix("simulation.").unwrap();
+        let name = tag("Name")
+            .strip_prefix(owner)
+            .unwrap()
+            .strip_prefix('.')
+            .unwrap();
         let id = self.allocate(
             owner,
             name.to_owned().try_into().unwrap(),
-            role.name.clone(),
+            role.clone(),
             token,
             boot,
+        );
+        self.effects.schedule(
+            aws.clock.now() + aws.case.visibility.commit(),
+            &id,
+            Action::Start,
         );
         if aws.inject(Fault::MalformedId) {
             "i-invalid".to_owned()
@@ -598,6 +802,8 @@ impl State {
                 Instance {
                     owner: "other-run".into(),
                     guest: Guest::Running(Vec::new()),
+                    hard_end: Duration::MAX,
+                    console: None,
                     name: name.clone(),
                     role: role.clone(),
                     token: "f".repeat(64),
@@ -608,7 +814,9 @@ impl State {
         let next = u32::try_from(self.instances.len()).unwrap();
         let id = format!("i-{next:08x}");
         let instance = Instance {
-            guest: Guest::Starting(Box::new(boot)),
+            hard_end: Duration::from_secs(boot.hard_end_unix_seconds),
+            guest: Guest::Requested(Box::new(boot)),
+            console: None,
             name,
             role,
             owner: owner.to_owned(),
@@ -634,12 +842,12 @@ impl State {
         }
         let visibility = aws.case.visibility;
         let hidden = match (owner, ids, token) {
-            (Some("simulation"), None, None) => self.lookup.hide_list(visibility),
-            (Some("simulation"), None, Some(token)) => {
+            (Some(_), None, None) => self.lookup.hide_list(visibility),
+            (Some(owner), None, Some(token)) => {
                 assert!(
                     self.instances
                         .values()
-                        .any(|instance| instance.token == token && instance.owner == "simulation"),
+                        .any(|instance| instance.token == token && instance.owner == owner),
                     "looking up a token that this run never launched"
                 );
                 self.lookup.hide_name(visibility, now)
@@ -661,7 +869,8 @@ impl State {
         let stale = visibility == Visibility::SlowList && self.lookup.lists == 1 && ids.is_none();
         let mut found = Vec::new();
         for (id, instance) in &self.instances {
-            if (stale && instance.name == Name::from_static("agent-1"))
+            if !instance.visible()
+                || (stale && instance.name == Name::from_static("agent-1"))
                 || (hidden && id == FIRST)
                 || token.is_some_and(|token| token != instance.token)
                 || owner.is_some_and(|run| run != instance.owner)
@@ -676,14 +885,15 @@ impl State {
             {
                 self.delay.cleanup(instance, aws);
             }
-            let ended =
-                instance.terminated() || (stale && instance.name == Name::from_static("agent-0"));
             found.push(json!({
                 "InstanceId": id,
                 "ClientToken": instance.token,
-                "State": {"Name": if ended { "terminated" } else { "running" }},
+                "State": {"Name": instance.status(stale)},
                 "Tags": [{"Key": "pumpkin:run", "Value": instance.owner}]
             }));
+        }
+        if token.is_some() && found.is_empty() {
+            self.lookup.missed += 1;
         }
         json!({"Reservations": [{"Instances": found}]})
     }
@@ -691,18 +901,9 @@ impl State {
 
 impl PrivatePeer for Aws<'_> {
     fn boot(&self, id: &SandboxId) -> Option<Duration> {
-        let mut state = self.state.borrow_mut();
-        let State {
-            instances, assets, ..
-        } = &mut *state;
-        let instance = instances.get_mut(id.as_str()).unwrap();
-        if let Guest::Starting(boot) = &instance.guest {
-            instance.guest = match State::mounts(assets, boot, self) {
-                Ok(mounts) => Guest::Running(mounts),
-                Err(why) => Guest::Failed(why),
-            };
-        }
-        if instance.terminated() {
+        let state = self.state.borrow();
+        let instance = &state.instances[id.as_str()];
+        if !matches!(instance.guest, Guest::Running(_)) {
             return None;
         }
         if self.case.visibility != Visibility::SlowList {

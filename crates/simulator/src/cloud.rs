@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,6 +13,65 @@ mod ec2;
 pub(super) mod hosted;
 pub(super) mod mixed;
 mod modal;
+
+const COMMIT: Duration = Duration::from_micros(250);
+const REPLY: Duration = Duration::from_millis(1);
+
+// The service owns these effects. Dropping a command loses its reply but
+// cannot withdraw an operation that the service has already accepted.
+struct Effects<E>(VecDeque<Effect<E>>);
+
+impl<E> Default for Effects<E> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<E> Effects<E> {
+    fn schedule(&mut self, at: Duration, id: &str, change: E) {
+        let index = self.0.partition_point(|event| event.at <= at);
+        self.0.insert(
+            index,
+            Effect {
+                at,
+                id: id.to_owned(),
+                change,
+            },
+        );
+    }
+
+    fn due(&mut self, now: Duration) -> Option<Effect<E>> {
+        self.0.pop_front_if(|event| event.at <= now)
+    }
+
+    fn wake(&self) -> Option<Duration> {
+        self.0.front().map(|event| event.at)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum End {
+    Deleted,
+    BootFailed,
+    Poweroff,
+    Scheduler,
+    Timeout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+enum Change {
+    Created,
+    Armed(Duration),
+    Ended(End),
+    Forgotten,
+}
+
+#[derive(Debug, Serialize)]
+struct Effect<E = Change> {
+    at: Duration,
+    id: String,
+    change: E,
+}
 
 fn role<'w>(workflow: &'w Workflow, name: &str) -> &'w Role {
     workflow
@@ -50,6 +110,21 @@ enum Visibility {
     MissOnce,
     NextSweep,
     ListedOnly,
+    SlowCommit,
+    SlowReply,
+    MissedPoweroff,
+    StalledBoot,
+    Forgotten,
+}
+
+impl Visibility {
+    fn commit(self) -> Duration {
+        if self == Self::SlowCommit {
+            Duration::from_millis(1500)
+        } else {
+            COMMIT
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -75,13 +150,11 @@ impl Lookup {
         assert!(now > self.last);
         self.last = now;
         self.attempts += 1;
-        let hidden = match visibility {
+        match visibility {
             Visibility::MissOnce => self.attempts == 1,
             Visibility::NextSweep | Visibility::ListedOnly => self.lists == 1,
             _ => false,
-        };
-        self.missed += u64::from(hidden);
-        hidden
+        }
     }
 
     fn check(self, case: Cloud) {
@@ -105,6 +178,7 @@ impl Lookup {
 
 #[derive(Serialize)]
 struct Allocation {
+    run: String,
     name: Name,
     role: Name,
     id: String,
@@ -113,6 +187,7 @@ struct Allocation {
 #[derive(Default, Serialize)]
 struct Stats {
     launches: Vec<Allocation>,
+    effects: Vec<Effect>,
     deleted: u64,
     live: u64,
     commands: u64,
@@ -122,6 +197,11 @@ struct Stats {
 
 impl Stats {
     fn check_claims(&self, report: &runtime::Simulation, work: usize, fault: Fault) {
+        assert!(
+            self.launches
+                .iter()
+                .all(|launch| launch.run == "simulation")
+        );
         let mut dispatched = report.trace.iter().filter_map(|(_, event)| match event {
             Observation::Dispatch(name) => Some(name),
             _ => None,

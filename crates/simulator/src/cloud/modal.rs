@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use stdx::time::Virtual;
 
-use super::{Allocation, Cloud, Fault, Stats, Visibility};
+use super::{
+    Allocation, COMMIT, Change, Cloud, Effect, Effects, End, Fault, REPLY, Stats, Visibility,
+};
 use crate::task::Task;
 
 pub(super) fn settings() -> Settings {
@@ -43,11 +45,20 @@ struct Workspace {
     case: Cloud,
     stats: Stats,
     live: BTreeMap<String, Tunnel>,
-    setups: Vec<Name>,
+    finished: BTreeMap<String, String>,
+    effects: Effects<Action>,
+    setups: BTreeMap<String, Vec<Name>>,
     stalled: Option<Duration>,
 }
 
+enum Action {
+    Start(Box<Tunnel>, Duration),
+    End(End),
+    Forget,
+}
+
 struct Tunnel {
+    run: String,
     name: Name,
     grant: RegistrationGrant,
     first: bool,
@@ -153,6 +164,24 @@ struct Launch {
     ports: Vec<u16>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    cpu_millis: u64,
+    memory_mib: u64,
+    gpu: Option<String>,
+    source: String,
+    hard_end_ns: u64,
+}
+
+impl Launch {
+    fn check(&self, task: &Task) {
+        let role = super::role(task.placed.workflow(), self.role.as_str());
+        assert_eq!(self.image, format!("im-{}", role.image.hex()));
+        assert_eq!(self.cpu_millis, role.needs.cpu_millis.get());
+        assert_eq!(self.memory_mib << 20, role.needs.memory_bytes.get());
+        assert_eq!(self.gpu.is_some(), role.needs.gpu.is_some());
+        assert_eq!(self.source, "192.0.2.8/32");
+        let user = format!("{}:{}", role.user.uid, role.user.gid);
+        assert!(self.args.windows(2).any(|pair| pair == ["--user", &user]));
+    }
 }
 
 #[derive(Deserialize)]
@@ -179,16 +208,31 @@ impl<'w> Modal<'w> {
                 case,
                 stats: Stats::default(),
                 live: BTreeMap::new(),
-                setups: Vec::new(),
+                finished: BTreeMap::new(),
+                effects: Effects::default(),
+                setups: BTreeMap::new(),
                 stalled: None,
             }),
         }
     }
 
+    pub(super) fn running(&self, run: &str) -> usize {
+        self.workspace
+            .borrow()
+            .live
+            .values()
+            .filter(|t| t.run == run)
+            .count()
+    }
+
     fn setup(&self, workspace: &mut Workspace, setup: Setup, by: Duration) -> Value {
         let tunnel = workspace.live.get_mut(&setup.id).unwrap();
         assert_eq!(tunnel.name, setup.name);
-        workspace.setups.push(setup.name);
+        workspace
+            .setups
+            .entry(tunnel.run.clone())
+            .or_default()
+            .push(setup.name);
         let Stage::Allocated {
             role,
             ports,
@@ -231,6 +275,10 @@ impl<'w> Modal<'w> {
         use runtime::SimulationFault;
 
         let workspace = self.workspace.into_inner();
+        let setups = workspace
+            .setups
+            .get("simulation")
+            .map_or(&[][..], Vec::as_slice);
         match fault {
             Some(
                 SimulationFault::InterruptAfter(_)
@@ -238,15 +286,15 @@ impl<'w> Modal<'w> {
                 | SimulationFault::CrashAfterFailedRepair
                 | SimulationFault::CrashAfterDispatch(_),
             ) => {
-                assert_eq!(workspace.setups, Vec::new());
+                assert_eq!(setups, []);
             }
             Some(SimulationFault::FailAllocationWrite) => {
-                assert!(!workspace.setups.contains(&workspace.stats.launches[0].name));
+                assert!(!setups.contains(&workspace.stats.launches[0].name));
             }
             _ => {}
         }
         if workspace.case.visibility == Visibility::DelayedLaunch {
-            assert_eq!(workspace.setups.len(), 2);
+            assert_eq!(setups.len(), 2);
             super::cancelled_setup(
                 report,
                 &Name::from_static("agent-0"),
@@ -276,9 +324,73 @@ impl Simulated for Modal<'_> {
     fn clock(&self) -> Virtual {
         self.clock.clone()
     }
+
+    fn advance(&self, now: Duration) -> Option<Duration> {
+        self.workspace.borrow_mut().advance(now)
+    }
 }
 
 impl Workspace {
+    fn advance(&mut self, now: Duration) -> Option<Duration> {
+        while let Some(Effect { at, id, change }) = self.effects.due(now) {
+            let change = match change {
+                Action::Start(tunnel, timeout) => {
+                    assert!(self.live.insert(id.clone(), *tunnel).is_none());
+                    self.effects
+                        .schedule(at + timeout, &id, Action::End(End::Timeout));
+                    Change::Created
+                }
+                Action::End(cause) => {
+                    let Some(tunnel) = self.live.remove(&id) else {
+                        continue;
+                    };
+                    if let Stage::Ready {
+                        relay: Some(relay), ..
+                    } = tunnel.stage
+                    {
+                        assert!(relay.members.is_empty(), "a companion was never admitted");
+                    }
+                    self.finished.insert(id.clone(), tunnel.run);
+                    self.stats.deleted += 1;
+                    if self.case.visibility == Visibility::Forgotten {
+                        self.effects
+                            .schedule(at + Duration::from_hours(1), &id, Action::Forget);
+                    }
+                    Change::Ended(cause)
+                }
+                Action::Forget => {
+                    assert!(self.finished.remove(&id).is_some());
+                    Change::Forgotten
+                }
+            };
+            self.stats.effects.push(Effect { at, id, change });
+        }
+        self.effects.wake()
+    }
+
+    fn delay(&mut self, call: &Call, now: Duration, by: Duration) -> Duration {
+        let visibility = self.case.visibility;
+        let late = matches!(call, Call::Create(_)) && self.inject(Fault::LateLaunch);
+        let stalled = visibility == Visibility::DelayedLaunch
+            && matches!(call, Call::Setup(setup) if setup.name == Name::from_static("agent-0"));
+        if stalled {
+            assert!(self.stalled.replace(by).is_none());
+        }
+        if late || stalled {
+            by.saturating_sub(now)
+        } else if matches!(
+            visibility,
+            Visibility::DelayedDelete | Visibility::SlowReply
+        ) && matches!(call, Call::Delete { .. })
+        {
+            Duration::from_secs(1)
+        } else if matches!(call, Call::Create(_)) {
+            visibility.commit().max(REPLY)
+        } else {
+            REPLY
+        }
+    }
+
     fn inject(&mut self, fault: Fault) -> bool {
         let hit = self.case.fault == fault && !self.stats.injected;
         self.stats.injected |= hit;
@@ -287,6 +399,7 @@ impl Workspace {
 
     fn launch(
         &mut self,
+        run: String,
         launch: Launch,
         now: Duration,
         delay: Duration,
@@ -294,6 +407,12 @@ impl Workspace {
     ) -> Option<Value> {
         if self.inject(Fault::Unsent) {
             return Some(json!({"unsent": "the sandboxd file has changed"}));
+        }
+        let seconds = Duration::from_nanos(launch.hard_end_ns)
+            .saturating_sub(now)
+            .as_secs();
+        if !(1..=86_400).contains(&seconds) {
+            return Some(json!({"unsent": "outside Modal's timeout range"}));
         }
         let Launch {
             name,
@@ -305,31 +424,37 @@ impl Workspace {
         } = launch;
         if role == Name::from_static("final_judge") {
             assert!(
-                self.live.is_empty(),
+                self.live.values().all(|tunnel| tunnel.run != run),
                 "the judge started before work cleanup"
             );
         }
         let grant = RegistrationGrant::try_from(env.remove(SANDBOXD_GRANT).unwrap()).unwrap();
         let id = format!("sb-{}", self.stats.launches.len() + 1);
         self.stats.launches.push(Allocation {
+            run: run.clone(),
             name: name.clone(),
             role: role.clone(),
             id: id.clone(),
         });
         let first = self.stats.launches.len() == 1;
-        self.live.insert(
-            id.clone(),
-            Tunnel {
-                name,
-                grant,
-                first,
-                stage: Stage::Allocated {
-                    role,
-                    ports,
-                    args,
-                    by,
-                },
-            },
+        self.effects.schedule(
+            now + self.case.visibility.commit(),
+            &id,
+            Action::Start(
+                Box::new(Tunnel {
+                    run,
+                    name,
+                    grant,
+                    first,
+                    stage: Stage::Allocated {
+                        role,
+                        ports,
+                        args,
+                        by,
+                    },
+                }),
+                Duration::from_secs(seconds),
+            ),
         );
         (!self.inject(Fault::LostLaunch)).then(|| json!({"ok": {
                     "id": id,
@@ -337,20 +462,27 @@ impl Workspace {
                 }}))
     }
 
-    fn delete(&mut self, ids: Vec<String>) {
+    fn delete(&mut self, run: &str, ids: Vec<String>, now: Duration) -> Value {
         self.stats.lookup.check(self.case);
+        let after = if self.case.visibility == Visibility::DelayedDelete {
+            Duration::from_millis(500)
+        } else {
+            COMMIT
+        };
+        let mut failed = BTreeMap::new();
         for id in ids {
             assert!(self.stats.launches.iter().any(|launch| launch.id == id));
-            if let Some(tunnel) = self.live.remove(&id) {
-                if let Stage::Ready {
-                    relay: Some(relay), ..
-                } = tunnel.stage
-                {
-                    assert!(relay.members.is_empty(), "a companion was never admitted");
-                }
-                self.stats.deleted += 1;
+            if let Some(tunnel) = self.live.get(&id) {
+                assert_eq!(tunnel.run, run);
+                self.effects
+                    .schedule(now + after, &id, Action::End(End::Deleted));
+            } else if let Some(owner) = self.finished.get(&id) {
+                assert_eq!(owner, run);
+            } else {
+                failed.insert(id, "NotFoundError");
             }
         }
+        json!({"ok": {"failed": failed}})
     }
 }
 
@@ -373,54 +505,55 @@ impl Peer for Modal<'_> {
     fn execute(&self, now: Duration, command: &Command) -> Reply {
         assert_eq!(command.program, "uv");
         let request: Request = serde_json::from_slice(command.input.as_deref().unwrap()).unwrap();
-        assert_eq!(request.run, "simulation");
         let mut workspace = self.workspace.borrow_mut();
+        let at = self.clock.now();
         workspace.stats.commands += 1;
         let visibility = workspace.case.visibility;
-        let late = matches!(request.call, Call::Create(_)) && workspace.inject(Fault::LateLaunch);
-        let stalled = visibility == Visibility::DelayedLaunch
-            && matches!(&request.call, Call::Setup(setup) if setup.name == Name::from_static("agent-0"));
-        if stalled {
-            assert!(workspace.stalled.replace(command.by).is_none());
-        }
-        let delay = if late || stalled {
-            command.by.saturating_sub(now)
-        } else if visibility == Visibility::DelayedDelete
-            && matches!(request.call, Call::Delete { .. })
-        {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_millis(1)
-        };
+        let delay = workspace.delay(&request.call, now, command.by);
         let answer = match request.call {
             Call::Create(launch) => {
-                let role = super::role(self.task.placed.workflow(), launch.role.as_str());
-                assert_eq!(launch.image, format!("im-{}", role.image.hex()));
-                workspace.launch(launch, now, delay, command.by)
+                launch.check(self.task);
+                workspace.launch(request.run, launch, at, delay, command.by)
             }
-            Call::Setup(setup) => Some(self.setup(&mut workspace, setup, command.by)),
+            Call::Setup(setup) => {
+                assert_eq!(workspace.live[&setup.id].run, request.run);
+                Some(self.setup(&mut workspace, setup, command.by))
+            }
             Call::Locate { name } => {
                 let hidden = workspace.stats.lookup.hide_name(visibility, now);
                 let ids = workspace
                     .live
                     .iter()
-                    .filter(|(_, tunnel)| tunnel.name == name && !hidden)
+                    .filter(|(_, tunnel)| {
+                        tunnel.run == request.run && tunnel.name == name && !hidden
+                    })
                     .map(|(id, _)| id)
                     .collect::<Vec<_>>();
-                Some(json!({"ok": ids}))
+                let missing = ids.is_empty();
+                let answer = json!({"ok": ids});
+                workspace.stats.lookup.missed += u64::from(missing);
+                Some(answer)
             }
             Call::List => {
                 let hidden = workspace.stats.lookup.hide_list(visibility);
-                let listed: Vec<_> = workspace.live.keys().filter(|_| !hidden).collect();
+                let listed: Vec<_> = workspace
+                    .live
+                    .iter()
+                    .filter(|(_, tunnel)| tunnel.run == request.run && !hidden)
+                    .map(|(id, _)| id)
+                    .collect();
                 Some(json!({"ok": listed}))
             }
             Call::Ended { ids } => {
-                assert!(ids.iter().all(|id| workspace.live.contains_key(id)));
-                Some(json!({"ok": []}))
+                let ended: Vec<_> = ids
+                    .iter()
+                    .filter(|id| workspace.finished.get(*id) == Some(&request.run))
+                    .collect();
+                Some(json!({"ok": ended}))
             }
             Call::Delete { ids } => {
-                workspace.delete(ids);
-                (!workspace.inject(Fault::LostDelete)).then(|| json!({"ok": {"failed": {}}}))
+                let answer = workspace.delete(&request.run, ids, at);
+                (!workspace.inject(Fault::LostDelete)).then_some(answer)
             }
             Call::Console { id } => Some(if workspace.live.contains_key(&id) {
                 json!({"ok": ""})
