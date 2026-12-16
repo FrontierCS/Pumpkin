@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use runtime::Observation::{Create, FinalAck, ModelRecord, Recovered, UpstreamRead};
+use runtime::Observation::{Create, FinalAck, LocalRefusal, ModelRecord, Recovered, UpstreamRead};
 use runtime::{Observation, Simulation};
 use serde::Serialize;
 use sha2::Digest as _;
@@ -134,6 +134,7 @@ impl Batch {
         match observation {
             Observation::Injected(fault) => self.record("fault", fault),
             Observation::WaitFailed { job, message } => self.record("wait-failed", (job, message)),
+            LocalRefusal { slot, message } => self.record("local-refusal", (slot, message)),
             Observation::JobRead(job) => self.frame("job-read", *job, &[]),
             Observation::JobEnded(job) => self.frame("job-ended", *job, &[]),
             Observation::JobWait { job, pending } => self.record("job-wait", (job, pending)),
@@ -175,9 +176,7 @@ impl Batch {
             Observation::Accept(id) => self.frame("accept", *id, &[]),
             Observation::Read(id, data) => self.frame("read", *id, data),
             Observation::Write(id, data) => self.frame("write", *id, data),
-            Observation::Blocked(id, Interest::Read) => self.frame("blocked-read", *id, &[]),
-            Observation::Blocked(id, Interest::Write) => self.frame("blocked-write", *id, &[]),
-            Observation::Blocked(id, Interest::Both) => self.frame("blocked-both", *id, &[]),
+            Observation::Blocked(id, interest) => self.frame(blocked(*interest), *id, &[]),
             Observation::UpstreamOpen {
                 id,
                 host,
@@ -237,5 +236,13 @@ impl Batch {
             self.frame("contents", 0, bytes);
         }
         self.frame("end", 0, &[]);
+    }
+}
+
+fn blocked(interest: Interest) -> &'static str {
+    match interest {
+        Interest::Read => "blocked-read",
+        Interest::Write => "blocked-write",
+        Interest::Both => "blocked-both",
     }
 }

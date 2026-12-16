@@ -87,3 +87,9 @@ fn resource_and_final_body_limits() {
         json!({"caller_type":1, "memory":1, "payload":1, "role_name":1, "placement":1, "capacity":1})
     );
 }
+
+#[test]
+fn the_sandbox_and_the_grant_enforce_different_byte_limits() {
+    assert_eq!(replay(32, 1)["executions"], json!({"oversized_file": 1}));
+    assert_eq!(replay(36, 1)["executions"], json!({"oversized_output": 1}));
+}

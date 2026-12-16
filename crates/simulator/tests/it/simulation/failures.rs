@@ -11,6 +11,51 @@ use stdx::reactor::Interest;
 
 use super::{AGENT_OUTPUT, Setup, assert_clean, fixture, provider};
 
+#[test]
+fn rejecting_a_file_over_the_protocol_limit_leaves_the_next_call_usable() {
+    let model = provider();
+    let mut calls = super::submit("submit", "this file grew");
+    calls.extend(super::submit("submit", AGENT_OUTPUT));
+    let report = fixture(Setup::Complete, 1, |placed, bodies| {
+        runtime::simulate(
+            placed,
+            bodies,
+            &super::task::single(&model),
+            super::schedule(7, Some(Fault::OversizedFile)),
+            vec![calls],
+            SimulationScript::Direct,
+        )
+        .unwrap()
+    });
+    let limit = sandbox::MAX_OP_PAYLOAD_BYTES;
+    let expected = format!("/workspace/output holds more than {limit} bytes: send at most that");
+    assert!(report.trace.iter().any(|(_, observation)| matches!(
+        observation, Observation::LocalRefusal {slot: 0, message} if message == &expected
+    )));
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|(_, event, _)| matches!(event, Event::OpArrived { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(report.replies.len(), 1);
+    assert_eq!(report.payloads.len(), 1);
+    let outcome = report.outcome.unwrap();
+    let selected = outcome.agents[0].output.as_ref().unwrap();
+    assert!(selected.finalized);
+    assert_eq!(
+        report.payloads[&selected.payload.digest].as_ref(),
+        AGENT_OUTPUT.as_bytes()
+    );
+    assert_eq!(
+        outcome.result.unwrap().values(),
+        [(Name::from_static("agent"), serde_json::json!(AGENT_OUTPUT))]
+    );
+    assert_clean(&model.daemon.inventory());
+}
+
 fn inject(fault: Fault) -> Simulation {
     let model = provider();
     let setup = if fault == Fault::DelayedLaunch {

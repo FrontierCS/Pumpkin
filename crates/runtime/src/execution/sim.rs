@@ -72,6 +72,10 @@ pub enum Observation {
     ReapCrash(ReapCrash),
     Reaped,
     JobRead(u64),
+    LocalRefusal {
+        slot: u64,
+        message: String,
+    },
     WaitFailed {
         job: Option<u64>,
         message: String,

@@ -59,19 +59,13 @@ impl Opening {
                 Some(file) => file,
                 None => io.payload(&path)?,
             };
-            let name = || String::from_utf8_lossy(&path);
             let limit = MAX_OP_PAYLOAD_BYTES + 1 - self.payload.len() as u64;
             let count = file
                 .by_ref()
                 .take(limit.min(MAX_BODY_BYTES as u64))
                 .read_to_end(&mut self.payload)
-                .map_err(|why| format!("{}: {why}", name()))?;
-            if self.payload.len() as u64 > MAX_OP_PAYLOAD_BYTES {
-                return Err(format!(
-                    "{} holds more than {MAX_OP_PAYLOAD_BYTES} bytes: send at most that",
-                    name()
-                ));
-            }
+                .map_err(|why| format!("{}: {why}", String::from_utf8_lossy(&path)))?;
+            crate::control::check_payload(&path, self.payload.len() as u64)?;
             if count == MAX_BODY_BYTES {
                 self.phase = Phase::Reading(call, path, Some(file));
                 return Ok(self);

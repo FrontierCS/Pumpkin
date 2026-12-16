@@ -460,3 +460,54 @@ fn oversized_response_headers_can_still_be_cut() {
     );
     channel.model_end_sent(1).unwrap();
 }
+
+fn call(op: u32, size: u64) -> FromSandbox {
+    FromSandbox::Op {
+        op,
+        call: OpCall::Call {
+            grant: Name::from_static("answer"),
+            arguments: BTreeMap::new(),
+        },
+        size,
+    }
+}
+
+#[test]
+fn a_refusal_drains_the_declared_payload_before_the_next_call() {
+    let mut channel = greeted(Channel::new(0));
+    let limit = OpPayloadLimit::try_from(3).unwrap();
+    channel.start(launch(), Some(limit)).unwrap();
+    let data = FromSandbox::OpData { op: 0 };
+    assert!(receive(&mut channel, &call(0, 4), &[]).is_none());
+    assert!(receive(&mut channel, &data, b"abc").is_none());
+    let Some(Notice::Op(Complete::Refused(refusal))) = receive(&mut channel, &data, b"d") else {
+        panic!("the extra byte must refuse the complete call");
+    };
+    assert_eq!(refusal.size(), 4);
+    assert_eq!(refusal.payload_limit(), limit);
+    channel.refuse(refusal).unwrap();
+    channel.reply_sent();
+    assert!(receive(&mut channel, &call(1, 3), &[]).is_none());
+    let Some(Notice::Op(Complete::Op(op))) =
+        receive(&mut channel, &FromSandbox::OpData { op: 1 }, b"xyz")
+    else {
+        panic!("the next call fits exactly");
+    };
+    assert_eq!(op.payload, b"xyz");
+}
+
+#[test]
+fn a_false_size_or_a_size_beyond_the_protocol_breaks_the_channel() {
+    use schema::sandbox::MAX_OP_PAYLOAD_BYTES;
+    let mut channel = launching(Channel::new(0));
+    assert!(receive(&mut channel, &call(0, MAX_OP_PAYLOAD_BYTES), &[]).is_none());
+    let mut channel = launching(Channel::new(0));
+    let header = frame::encode(&call(0, MAX_OP_PAYLOAD_BYTES + 1), &[]).unwrap();
+    let error = channel.receive(&mut header.as_slice()).unwrap_err();
+    assert!(error.contains("more than the protocol"), "{error}");
+    let mut channel = launching(Channel::new(0));
+    assert!(receive(&mut channel, &call(0, 1), &[]).is_none());
+    let data = frame::encode(&FromSandbox::OpData { op: 0 }, b"xy").unwrap();
+    let error = channel.receive(&mut data.as_slice()).unwrap_err();
+    assert!(error.contains("past its size"), "{error}");
+}

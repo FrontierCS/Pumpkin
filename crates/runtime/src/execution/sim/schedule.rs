@@ -121,6 +121,8 @@ pub enum SimulationFault {
     },
     TruncateOutput,
     StallOutput,
+    /// The first payload file has grown beyond the protocol limit when opened.
+    OversizedFile,
     /// Hold the first accepted payload before saving its bytes.
     DelayPayload(Duration),
     /// Fail the payload sync before installing its digest.

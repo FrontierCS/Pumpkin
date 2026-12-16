@@ -256,7 +256,10 @@ impl Guest {
             }
             Local::Closed(Caller::Control(kind, wire)) => {
                 let reply = match decode(&wire) {
-                    Ok(answer) => answer,
+                    Ok(Ok(answer)) => answer,
+                    Ok(Err(why)) => {
+                        return self.local_refusal(kind, why, script);
+                    }
                     Err(error)
                         if error.kind() == io::ErrorKind::UnexpectedEof
                             && let Kind::Job(job) = kind =>
@@ -273,7 +276,14 @@ impl Guest {
                         self.memory.observe(Observation::InspectorRead(self.id));
                         self.join(script)?;
                     }
-                    Kind::Output(index) => self.output_reply(index, &reply, script)?,
+                    Kind::Output(index) => {
+                        let receipt = match &reply {
+                            OpReply::Call(CallReply::Output(output)) => Some(output.returned),
+                            OpReply::Refused { .. } => None,
+                            _ => return Err(io::ErrorKind::InvalidData.into()),
+                        };
+                        self.output_reply(index, receipt, script)?;
+                    }
                     Kind::Job(job) => self.job_reply(job, &reply, script)?,
                     Kind::Session => self.session_reply(&reply, script)?,
                 }
@@ -485,17 +495,34 @@ impl Guest {
         Ok(())
     }
 
+    fn local_refusal(
+        &mut self,
+        kind: Kind,
+        message: String,
+        script: &mut Script,
+    ) -> io::Result<()> {
+        match kind {
+            Kind::Job(job) => {
+                self.fail_wait(job.wait, Failure::Rejected(message));
+                Ok(())
+            }
+            Kind::Output(index) => {
+                self.memory.observe(Observation::LocalRefusal {
+                    slot: self.id,
+                    message,
+                });
+                self.output_reply(index, None, script)
+            }
+            _ => Err(io::Error::other(message)),
+        }
+    }
+
     fn output_reply(
         &mut self,
         index: usize,
-        reply: &OpReply,
+        receipt: Option<Receipt>,
         script: &mut Script,
     ) -> io::Result<()> {
-        let receipt = match reply {
-            OpReply::Call(CallReply::Output(output)) => Some(output.returned),
-            OpReply::Refused { .. } => None,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        };
         self.memory.observe(Observation::OutputRead {
             slot: self.id,
             index,
@@ -585,10 +612,10 @@ impl Guest {
     }
 }
 
-fn decode(mut bytes: &[u8]) -> io::Result<OpReply> {
+fn decode(mut bytes: &[u8]) -> io::Result<Result<OpReply, String>> {
     let reply = control::read_reply(&mut bytes)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     if !bytes.is_empty() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reply.map_err(io::Error::other)
+    Ok(reply)
 }

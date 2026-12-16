@@ -444,6 +444,12 @@ impl Host for Guest {
             b"/workspace/second" => &self.next_payload,
             _ => unreachable!("the scripted caller uses only the two output files"),
         };
+        let size = if self.memory.inject(SimulationFault::OversizedFile) {
+            schema::sandbox::MAX_OP_PAYLOAD_BYTES + 1
+        } else {
+            bytes.len() as u64
+        };
+        sandboxd::control::check_payload(path, size)?;
         Ok(Box::new(Cursor::new(Rc::clone(bytes))))
     }
 

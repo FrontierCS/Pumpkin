@@ -7,7 +7,9 @@ use containerd::simulation::Daemon;
 use containerd_provider::Simulated;
 use decision::{Action, Event, Failure, JobId};
 use lang::{Args, Bounds};
-use runtime::{Schedule, Simulation, SimulationCall, SimulationScript, task};
+use runtime::{
+    Observation, Schedule, Simulation, SimulationCall, SimulationFault, SimulationScript, task,
+};
 use schema::ir::{Name, OutputMode};
 use schema::sandbox::op::{
     CallReply, FailureCode, Grant, JobReply, JobState, OpReply, OpsReply, OutputReply, Receipt,
@@ -19,10 +21,14 @@ use serde_json::json;
 use super::{Batch, Example, Files, builder};
 use crate::task::single;
 
+const OUTPUT_LIMIT: usize = 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Case {
     Success,
+    OversizedFile,
+    OversizedOutput,
     MaxDepth,
     MissingArgument,
     PayloadResult,
@@ -32,12 +38,14 @@ pub(super) enum Case {
 
 impl Case {
     pub(super) fn draw(n: u64) -> Self {
-        match n % 8 {
-            3 => Self::MaxDepth,
-            4 => Self::MissingArgument,
-            5 => Self::PayloadResult,
-            6 => Self::FinalCaller,
-            7 => Self::ResultDepth,
+        match n % 16 {
+            8 => Self::OversizedFile,
+            9 => Self::OversizedOutput,
+            3 | 11 => Self::MaxDepth,
+            4 | 12 => Self::MissingArgument,
+            5 | 13 => Self::PayloadResult,
+            6 | 14 => Self::FinalCaller,
+            7 | 15 => Self::ResultDepth,
             _ => Self::Success,
         }
     }
@@ -120,20 +128,22 @@ def judge({handle}, outputs, *, role: str):
         let provider = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
         let bodies = task::Bodies::new(&loaded.sources, args).unwrap();
         let text = format!("{}\n{}={seed}", example.agent, example.text);
+        let answer = |bytes| SimulationCall::submit(Name::from_static("answer"), bytes, true);
+        let mut calls = Vec::new();
+        if self == Self::OversizedOutput {
+            calls.push(answer(vec![0; OUTPUT_LIMIT + 1]));
+        }
+        calls.push(answer(text.as_bytes().to_vec()));
         let report = runtime::simulate(
             &built.placed,
             &bodies,
             &single(&provider),
             Schedule {
                 seed,
-                fault: None,
+                fault: (self == Self::OversizedFile).then_some(SimulationFault::OversizedFile),
                 reap: None,
             },
-            vec![vec![SimulationCall::submit(
-                Name::from_static("answer"),
-                text.as_bytes().to_vec(),
-                true,
-            )]],
+            vec![calls],
             SimulationScript::Work {
                 agents: BTreeMap::from([(
                     Name::try_from(example.agent.clone()).unwrap(),
@@ -156,6 +166,23 @@ def judge({handle}, outputs, *, role: str):
         batch.additional_run(Duration::ZERO, &report);
     }
 
+    fn check_inspection(self, example: &Example, report: &Simulation) {
+        let mut inspections = report.replies.iter().filter_map(|reply| match reply {
+            OpReply::Ops(ops) => Some(ops),
+            _ => None,
+        });
+        // An error can end the agent before the concurrent inspector reads its reply.
+        if let Some(ops) = inspections.next() {
+            self.check_grants(example, ops);
+            assert!(inspections.next().is_none());
+        } else {
+            assert!(matches!(
+                self,
+                Self::MissingArgument | Self::PayloadResult | Self::OversizedFile
+            ));
+        }
+    }
+
     fn check_grants(self, example: &Example, ops: &OpsReply) {
         assert_eq!(ops.role.as_str(), example.agent);
         assert_eq!(ops.remaining_seconds, 119);
@@ -168,25 +195,18 @@ def judge({handle}, outputs, *, role: str):
         assert_eq!(job.calls.unwrap().get(), 1);
         assert_eq!(job.cumulative_seconds, None);
         assert_eq!(job.call_timeout_seconds.get(), 30);
-        assert_eq!(job.payload_max_bytes.get(), 64 << 20);
+        assert_eq!(
+            job.payload_max_bytes.get(),
+            schema::sandbox::MAX_OP_PAYLOAD_BYTES
+        );
         assert_eq!(job.arguments, example.arguments(self));
         assert_eq!(output.name.as_str(), "answer");
         assert_eq!(output.mode, OutputMode::Submit);
-        assert_eq!(output.payload_max_bytes, 1024);
+        assert_eq!(output.payload_max_bytes, OUTPUT_LIMIT as u64);
     }
 
     fn check_job(self, example: &Example, text: &str, report: &Simulation) {
-        let mut inspections = report.replies.iter().filter_map(|reply| match reply {
-            OpReply::Ops(ops) => Some(ops),
-            _ => None,
-        });
-        // An error can end the agent before the concurrent inspector reads its reply.
-        if let Some(ops) = inspections.next() {
-            self.check_grants(example, ops);
-            assert!(inspections.next().is_none());
-        } else {
-            assert!(matches!(self, Self::MissingArgument | Self::PayloadResult));
-        }
+        self.check_inspection(example, report);
         let mut replies = report
             .replies
             .iter()
@@ -197,6 +217,12 @@ def judge({handle}, outputs, *, role: str):
             .flat_map(|(_, _, actions)| actions)
             .filter(|action| matches!(action, Action::StartCall { .. }))
             .count();
+        if self == Self::OversizedFile {
+            assert_eq!(starts, 0);
+            assert_eq!(replies.next(), None);
+            check_file_refusal(report);
+            return;
+        }
         if self == Self::MissingArgument {
             assert_eq!(starts, 0);
             assert!(
@@ -227,6 +253,9 @@ def judge({handle}, outputs, *, role: str):
         };
         assert_eq!(status.job, 0);
         assert_eq!(status.remaining, remaining);
+        if self == Self::OversizedOutput {
+            check_output_refusal(report, replies.next().unwrap());
+        }
         if self != Self::PayloadResult {
             assert_eq!(
                 replies.next(),
@@ -265,7 +294,10 @@ def judge({handle}, outputs, *, role: str):
     fn check_final(self, example: &Example, text: &str, report: &Simulation) {
         let outcome = report.outcome.as_ref().unwrap();
         let result = &outcome.result;
-        if !matches!(self, Self::MissingArgument | Self::PayloadResult) {
+        if !matches!(
+            self,
+            Self::MissingArgument | Self::PayloadResult | Self::OversizedFile
+        ) {
             assert!(outcome.agents[0].output.as_ref().unwrap().finalized);
             assert_eq!(
                 report.sandboxes[&2][Path::new("/workspace/result")],
@@ -273,7 +305,7 @@ def judge({handle}, outputs, *, role: str):
             );
         }
         match self {
-            Self::Success | Self::MaxDepth => {
+            Self::Success | Self::OversizedOutput | Self::MaxDepth => {
                 let answer = if self == Self::MaxDepth {
                     (1..120).fold(json!(0), |v, _| serde_json::Value::Array(vec![v]))
                 } else {
@@ -291,7 +323,7 @@ def judge({handle}, outputs, *, role: str):
                     ]
                 );
             }
-            Self::MissingArgument | Self::PayloadResult => {
+            Self::MissingArgument | Self::PayloadResult | Self::OversizedFile => {
                 assert!(outcome.agents[0].output.is_none());
                 assert_eq!(
                     result.as_ref().unwrap().values(),
@@ -311,4 +343,45 @@ def judge({handle}, outputs, *, role: str):
             }
         }
     }
+}
+
+fn check_file_refusal(report: &Simulation) {
+    let limit = schema::sandbox::MAX_OP_PAYLOAD_BYTES;
+    let expected = format!("/workspace/output holds more than {limit} bytes: send at most that");
+    assert!(report.trace.iter().any(|(_, event)| matches!(
+        event, Observation::WaitFailed {job: None, message} if message == &expected
+    )));
+    assert!(!report.events.iter().any(|(_, event, _)| matches!(
+        event,
+        Event::OpArrived {
+            request: decision::Request::Call { .. },
+            ..
+        }
+    )));
+    assert_eq!(
+        report.outcome.as_ref().unwrap().agents[0].work_end,
+        decision::WorkEnd::AgentExited(schema::sandbox::ExitStatus::Code(1))
+    );
+}
+
+fn check_output_refusal(report: &Simulation, reply: &OpReply) {
+    let size = (OUTPUT_LIMIT + 1) as u64;
+    let expected = format!("{size} bytes, over `answer`'s limit of {OUTPUT_LIMIT}");
+    assert!(matches!(reply, OpReply::Refused{message, busy:false} if message.contains(&expected)));
+    let payload = report
+        .events
+        .iter()
+        .find_map(|(_, event, _)| match event {
+            Event::OpArrived {
+                request:
+                    decision::Request::Call {
+                        function, payload, ..
+                    },
+                ..
+            } if function.as_str() == "answer" => Some(payload),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(payload.size, size);
+    assert!(!report.payloads.contains_key(&payload.digest));
 }

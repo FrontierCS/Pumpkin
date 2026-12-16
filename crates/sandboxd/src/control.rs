@@ -4,12 +4,24 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io;
 
 use schema::frame;
+use schema::sandbox::MAX_OP_PAYLOAD_BYTES;
 use schema::sandbox::op::{
     CallReply, JobState, OpCall, OpReply, OutputReply, Receipt, StatusReply, WireReply,
 };
 use serde::{Deserialize, Serialize};
 
 pub mod wait;
+
+/// Check both the advertised size at open and the bytes read. The file can grow.
+pub fn check_payload(path: &[u8], bytes: u64) -> Result<(), String> {
+    if bytes > MAX_OP_PAYLOAD_BYTES {
+        let path = String::from_utf8_lossy(path);
+        return Err(format!(
+            "{path} holds more than {MAX_OP_PAYLOAD_BYTES} bytes: send at most that"
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

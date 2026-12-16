@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
-use schema::sandbox::{CONTROL_SOCKET, MAX_OP_PAYLOAD_BYTES};
+use schema::sandbox::CONTROL_SOCKET;
 use stdx::Context;
 
 use crate::sys;
@@ -45,11 +45,6 @@ pub(crate) fn payload(body: &[u8]) -> Result<Box<dyn Read>, String> {
         ));
     }
     let file = sys::open_regular(path, OpenOptions::new().read(true))?;
-    if file.metadata().context(path.display())?.len() > MAX_OP_PAYLOAD_BYTES {
-        return Err(format!(
-            "{} holds more than {MAX_OP_PAYLOAD_BYTES} bytes: send at most that",
-            path.display()
-        ));
-    }
+    sandboxd::control::check_payload(body, file.metadata().context(path.display())?.len())?;
     Ok(Box::new(file))
 }
