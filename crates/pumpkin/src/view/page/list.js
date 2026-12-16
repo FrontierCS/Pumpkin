@@ -96,13 +96,12 @@ export async function runsView() {
   // filled when the run's page has been read.
   /** @type {Map<string, HTMLTableRowElement>} */
   const opened = new Map();
-  // The row under each live run whose log started over, which says what the view found of it,
-  // made once and changed after.
+  // Show a warning below the row when the last cell holds the phase or the result toggle.
   /** @type {Map<string, HTMLTableRowElement>} */
   const notes = new Map();
   const note = (/** @type {ListedRun | Unlisted} */ run) => {
-    const said = run.error === undefined ? run.started_over : undefined;
-    if (said === undefined) {
+    const said = run.error === undefined && (run.started_over || (run.result !== null && run.note));
+    if (!said) {
       notes.delete(run.id);
       return [];
     }
@@ -210,8 +209,7 @@ export async function runsView() {
       membered = members;
       head.replaceChildren(...columns().map(([name, cls]) => h("th", { class: cls }, name)));
     }
-    // Each run's row, under it the row that says its log started over, if it did, and the row of
-    // its result, if that is open.
+    // Keep the warning visible when the result is open.
     const shown = runs.flatMap((run, index) => {
       const detail = opened.get(run.id);
       if (detail) /** @type {HTMLTableCellElement} */ (detail.firstElementChild).colSpan = columns().length;

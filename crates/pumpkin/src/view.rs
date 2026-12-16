@@ -15,6 +15,7 @@
 //! origin.
 
 mod asked;
+mod cache;
 mod cancel;
 mod failure;
 mod http;
@@ -40,6 +41,7 @@ use serde_json::{Value, json};
 use stdx::Context;
 
 use self::asked::{Asked, START, allowed, asked};
+use self::cache::Revision;
 use self::failure::Failures;
 pub(crate) use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
@@ -217,8 +219,8 @@ struct View {
 
 struct Row {
     record: Record,
-    /// Whether the run ended as lost, which a record that later ends otherwise supersedes.
     lost: bool,
+    revision: Revision,
     json: JsonRow,
 }
 
@@ -691,16 +693,19 @@ impl View {
     }
 
     fn row(&mut self, id: &str) -> Result<Option<JsonRow>, ReadError> {
-        if let Some(row) = self.ended.get(id) {
-            if !row.lost || row.record.ending()? == Some(Ending::Lost) {
-                return Ok(Some(row.json.clone()));
-            }
-            self.ended.remove(id);
+        let dir = self.runs.join(id);
+        // Sample before reading the row so a concurrent reap invalidates it on the next poll.
+        let revision = Revision::read(&dir);
+        if let Some(row) = self.ended.get(id)
+            && Some(row.revision) == revision
+            && (!row.lost || row.record.ending()? == Some(Ending::Lost))
+        {
+            return Ok(Some(row.json.clone()));
         }
+        self.ended.remove(id);
         let record = if self.held.contains_key(id) {
             None
         } else {
-            let dir = self.runs.join(id);
             let has = dir.join("record.json").try_exists();
             let has = has.map_err(|error| ReadError::Failed(format!("{}: {error}", dir.display())));
             if !has? {
@@ -708,7 +713,7 @@ impl View {
             }
             let record = Record::open(&dir)?;
             if let Some(ending) = record.ending()? {
-                return self.ended_row(record, ending).map(Some);
+                return self.ended_row(record, ending, revision).map(Some);
             }
             Some(record)
         };
@@ -724,12 +729,17 @@ impl View {
             Some(ending) => {
                 let ending = ending.clone();
                 let record = Record::open(held.record.dir())?;
-                self.ended_row(record, ending).map(Some)
+                self.ended_row(record, ending, revision).map(Some)
             }
         }
     }
 
-    fn ended_row(&mut self, record: Record, ending: Ending) -> Result<JsonRow, ReadError> {
+    fn ended_row(
+        &mut self,
+        record: Record,
+        ending: Ending,
+        revision: Option<Revision>,
+    ) -> Result<JsonRow, ReadError> {
         let at = self.at.clone();
         let now = crate::unix_now();
         let lost = ending == Ending::Lost;
@@ -742,15 +752,18 @@ impl View {
         };
         let listed = Listed::of(&record, record.task()?, Some(ending), progress, used);
         let row = progress::Row::of(record.id(), &listed, now, &at);
-        let id = record.id().to_owned();
         let row = self.membered(row).map_err(ReadError::Failed)?;
         let json = JsonRow::from(listed_json(&row, None));
-        let row = Row {
-            record,
-            lost,
-            json: json.clone(),
-        };
-        self.ended.insert(id, row);
+        if let Some(revision) = revision {
+            let id = record.id().to_owned();
+            let row = Row {
+                record,
+                lost,
+                revision,
+                json: json.clone(),
+            };
+            self.ended.insert(id, row);
+        }
         Ok(json)
     }
 

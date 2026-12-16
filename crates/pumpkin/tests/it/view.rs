@@ -225,6 +225,10 @@ fn wait_and_refreshed_view_count_reaped_sandboxes() {
     super::write_journal(&dir, [("jobs/0".into(), judge)]);
     let served = Served::start(&scratch);
     let run = || served.get(&format!("/api/runs/{id}"));
+    let listed = || served.get("/api/runs")["runs"][0].take();
+    let pending = listed();
+    assert_eq!(pending["note"], "cleanup unconfirmed");
+    assert_eq!(pending["result"], run()["result"]["values"]);
     let deleted = |run: &Value| {
         let lanes = run["lanes"].as_array().unwrap();
         let judge = lanes.iter().find(|lane| lane["of"] == "final").unwrap();
@@ -250,8 +254,21 @@ fn wait_and_refreshed_view_count_reaped_sandboxes() {
     let summary = String::from_utf8(waited.stderr).unwrap();
     assert!(summary.contains("1 created, all deleted"), "{summary}");
     assert_eq!(deleted(&run()), true);
+    let mut settled = pending.clone();
+    settled["note"] = Value::Null;
+    assert_eq!(listed(), settled);
     drop(reaping);
     assert_eq!(deleted(&run()), true);
+    assert_eq!(listed(), settled);
+
+    let judge = super::created("judge", Some(ownership::Deletion::Failed));
+    let discovered = super::created("later", None);
+    super::write_journal(
+        &dir,
+        [("jobs/0".into(), judge), ("jobs/1".into(), discovered)],
+    );
+    assert!(!record.settled_copy().unwrap());
+    assert_eq!(listed(), pending);
 }
 
 #[test]
