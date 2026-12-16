@@ -180,7 +180,10 @@ classes = { box = {cpu_millis = 1000, memory_bytes = 1073741824, startup_seconds
     let mut pending = returned(1.0);
     pending["cleanup"] = json!("pending");
     let aws = json!({"runtime":"ec2","region":"us-west-1","account":"123456789012","timer":{"group":"pumpkin"}});
-    let modal = json!({"runtime":"modal","workspace":"original"});
+    let modal = json!({
+        "runtime":"modal", "workspace":"original",
+        "environment":{"name":"main","id":"en-main"}
+    });
     let changed = json!({
         "runtime":"ec2", "region":"us-west-2", "account":"123456789012",
         "timer":{"group":"pumpkin"}

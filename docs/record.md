@@ -52,7 +52,7 @@ To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `pr
 
 - Containerd uses the recorded socket and namespace. Keep the original daemon at that address.
 - EC2 checks the AWS account, region and scheduler group.
-- Modal checks the workspace name and the recorded environment's name and ID. A change to the profile's default environment does not redirect cleanup. For older records that name only the workspace, set the profile to the original environment before reaping. Pumpkin cannot verify which environment those runs used.
+- Modal checks the workspace name and the recorded environment's name and ID. A change to the profile's default environment does not redirect cleanup.
 
 ## Reading the outcome
 

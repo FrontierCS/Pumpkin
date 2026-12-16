@@ -462,17 +462,16 @@ fn lost_launch_lookup_retries_only_an_empty_result_within_one_deadline() {
 }
 
 #[test]
-fn cleanup_distinguishes_environment_changes_from_older_records() {
+fn cleanup_requires_the_recorded_environment() {
     let report = |environment| {
         serde_json::from_value::<modal::Report>(json!({
             "workspace": "team",
             "environment": environment
         }))
     };
-    let legacy = serde_json::from_value::<modal::Report>(json!({"workspace":"team"})).unwrap();
+    assert!(serde_json::from_value::<modal::Report>(json!({"workspace":"team"})).is_err());
     let original = report(json!({"name":"work","id":"en-work"})).unwrap();
     let replacement = report(json!({"name":"work","id":"en-replacement"})).unwrap();
-    assert!(legacy != original);
     assert!(original != replacement);
     for malformed in [
         Value::Null,

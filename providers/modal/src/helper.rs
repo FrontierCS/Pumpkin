@@ -168,7 +168,7 @@ pub(super) struct Script {
 #[derive(Clone, Copy)]
 pub(super) enum Workspace<'a> {
     Current,
-    Recorded(Option<&'a Environment>),
+    Recorded(&'a Environment),
 }
 
 impl Script {
@@ -200,7 +200,7 @@ impl Script {
                 })
                 .ok_or("checking the Modal workspace was interrupted")?
             }
-            Workspace::Recorded(env) => command::execute(&command(env), Duration::ZERO),
+            Workspace::Recorded(env) => command::execute(&command(Some(env)), Duration::ZERO),
         };
         answer(request.name(), output, EXPECTED)
     }

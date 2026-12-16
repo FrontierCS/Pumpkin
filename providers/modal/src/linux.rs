@@ -80,17 +80,11 @@ pub struct Modal {
     pub(super) fills: Fills,
 }
 
-/// The identity needed to reopen a run's inventory. Older reports
-/// recorded only the workspace, so only an omitted environment is valid there.
+/// The identity needed to reopen a run's inventory.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub struct Report {
     workspace: String,
-    #[serde(default, deserialize_with = "recorded")]
-    environment: Option<Environment>,
-}
-
-fn recorded<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Environment>, D::Error> {
-    Environment::deserialize(input).map(Some)
+    environment: Environment,
 }
 
 impl Modal {
@@ -136,13 +130,13 @@ impl Modal {
         config: Option<&Path>,
         script: &Path,
         dir: &Path,
-        report: Report,
+        report: &Report,
     ) -> Result<impl Sweep + use<>, String> {
         let config = config
             .map(|path| ConfigFile::try_from(path.to_owned()))
             .transpose()?;
         let script = Script::new(settings, script, dir, config);
-        let identity = script.identify(Workspace::Recorded(report.environment.as_ref()))?;
+        let identity = script.identify(Workspace::Recorded(&report.environment))?;
         if identity.workspace != report.workspace {
             return Err(
                 "the Modal profile does not reach the run's recorded workspace: use a \
@@ -150,10 +144,7 @@ impl Modal {
                     .into(),
             );
         }
-        if report
-            .environment
-            .is_some_and(|recorded| recorded != identity.environment)
-        {
+        if report.environment != identity.environment {
             return Err("the Modal profile does not reach the run's recorded environment".into());
         }
         Ok(provider::command::reaper(Helper {

@@ -326,7 +326,7 @@ impl Report {
             (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
                 let script = modal_helper()?;
                 let dir = Workspace::find()?.modal();
-                let reached = Modal::reach(settings, modal_config, &script, &dir, report)?;
+                let reached = Modal::reach(settings, modal_config, &script, &dir, &report)?;
                 Ok(Box::new(reached))
             }
             _ => Err(
