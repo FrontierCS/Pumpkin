@@ -101,8 +101,7 @@ fn inject(fault: Fault) -> Simulation {
                 Fault::CrashAfterReply
                 | Fault::LoseListenerReply(_)
                 | Fault::LoseLinkedVerdict
-                | Fault::LoseVerdictFile
-                | Fault::CrashAfterCheckpoint,
+                | Fault::LoseVerdictFile,
                 _,
             ) => {
                 serde_json::json!({"state": "failed", "reason": "its driver ended without an outcome"})
@@ -1304,6 +1303,10 @@ fn stopping_after_a_create_checkpoint_keeps_the_claim_for_recovery() {
         assert_clean(&live);
         let why = report.outcome.unwrap_err().to_string();
         assert!(why.contains("simulation.agent-0 is still pending"), "{why}");
+        let saved: Value =
+            serde_json::from_slice(&report.files[Path::new("outcome.json")]).unwrap();
+        assert_eq!(saved["state"], "failed");
+        assert_eq!(saved["cleanup"], "pending");
     }
 }
 

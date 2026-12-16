@@ -80,6 +80,7 @@ fn cancels() {
             pumpkin: run 20261108-120300-0c000004 was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run 20261108-120300-0c000004 failed: its driver ended without an outcome; its record is <scratch>/runs/20261108-120300-0c000004
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/task.star
-            pumpkin: to remove what it left once its provider can be reached: pumpkin reap --runs <scratch>/runs"#]],
+            pumpkin: run 20261108-120300-0c000004 cleanup is pending (the driver ended without confirming cleanup)
+            pumpkin: to retry cleanup: pumpkin reap --runs <scratch>/runs"#]],
     );
 }

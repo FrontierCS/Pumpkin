@@ -238,7 +238,7 @@ fn wait_and_refreshed_view_count_reaped_sandboxes() {
     let aws = schema::ir::Name::from_static("aws");
     let result = record.reap(&[(&aws, &provider)]).unwrap();
     assert_eq!(result.failed, None);
-    assert!(record.ended_clean().unwrap());
+    assert!(record.settled_copy().unwrap());
     // Another reap can hold the directory while a reader checks the previous one's receipts.
     let reaping = File::open(&dir).unwrap();
     reaping.lock().unwrap();

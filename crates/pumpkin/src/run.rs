@@ -114,7 +114,7 @@ fn unstarted(
         if let Some(record) = record {
             let recorded = record.dir().join("outcome.json");
             if recorded.try_exists().context(recorded.display())? {
-                printed.print(record.dir())?;
+                printed.print(record)?;
             }
         }
         return Ok(Exit::Failure);

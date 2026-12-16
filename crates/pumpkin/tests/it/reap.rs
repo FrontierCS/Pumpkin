@@ -302,7 +302,8 @@ fn reaps_providers() {
             pumpkin: run 20261108-120800-0a000009 was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: run 20261108-120800-0a000009 failed: its driver ended without an outcome; its record is <scratch>/runs/20261108-120800-0a000009
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml
-            pumpkin: to remove what it left once its provider can be reached: pumpkin reap --runs <scratch>/runs
+            pumpkin: run 20261108-120800-0a000009 cleanup is pending (the driver ended without confirming cleanup)
+            pumpkin: to retry cleanup: pumpkin reap --runs <scratch>/runs
             $ PATH=<scratch>/nowhere pumpkin reap --runs runs
             exit status: Some(3)
             pumpkin: run 20261108-120800-0a000009's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: `aws --version` didn't start: No such file or directory (os error 2): install AWS CLI v2 on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120800-0a000009, to stop reaping it

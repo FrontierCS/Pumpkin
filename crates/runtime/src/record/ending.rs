@@ -1,17 +1,20 @@
 //! How a run ended, as its `outcome.json` says, read in full or as far as its state alone.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 
-use schema::ir::Name;
+use provider::SandboxId;
+use schema::ir::{Name, Sha256Digest};
 use serde::Deserialize;
 use serde_json::Value;
+use stdx::Context as _;
 
 use super::atomic::OUTCOME;
 use super::{Record, write_json};
 use crate::log::{self, outcome};
 use crate::read_error::{ReadError, form, read_optional};
-pub(super) use crate::record::{Cleanup, State};
+use crate::record::{Cleanup, State, UNRECORDED, UNRECORDED_CHECKSUM};
 use crate::{Host, Stopped, record};
 
 #[derive(Clone, Copy)]
@@ -25,27 +28,33 @@ impl Record {
     /// A reap can mark a lost run as failed or add deletion receipts to a stopped run.
     pub fn settled_copy(&self) -> Result<bool, String> {
         let outcome = read_optional(&self.dir.join(OUTCOME))?;
+        self.settled_from(outcome.as_deref())
+    }
+
+    fn settled_from(&self, outcome: Option<&[u8]>) -> Result<bool, String> {
         let reaped = read_optional(&self.dir.join(record::reaps::REAPS))?;
         record::settled(
             &self.id,
-            outcome.as_deref(),
+            outcome,
             || record::claim::snapshot(&self.dir).map_err(String::from),
             reaped.as_deref().unwrap_or_default(),
         )
     }
 
-    /// Why cleanup is still pending in these `outcome.json` bytes. A successful
-    /// reap leaves the driver's original error in the record.
-    pub fn pending_cleanup(bytes: &[u8]) -> Result<Option<String>, serde_json::Error> {
+    /// Match the exact outcome shown to the caller against the cleanup receipts.
+    pub fn pending_cleanup(&self, bytes: &[u8]) -> Result<Option<String>, String> {
         #[derive(Deserialize)]
         struct Report {
             #[serde(default)]
             cleanup: Cleanup,
             cleanup_error: Option<String>,
         }
-        let report: Report = serde_json::from_slice(bytes)?;
+        if self.settled_from(Some(bytes))? {
+            return Ok(None);
+        }
+        let report: Report = serde_json::from_slice(bytes).context(OUTCOME)?;
         Ok(match report.cleanup {
-            Cleanup::Complete => None,
+            Cleanup::Complete => Some("the record still shows outstanding sandboxes".to_owned()),
             Cleanup::Pending => Some(
                 report
                     .cleanup_error
@@ -61,10 +70,63 @@ pub(crate) fn finish(host: &impl Host, dir: &Path, recorded: Value) -> Result<()
     write_json(host, dir, OUTCOME, &report)
 }
 
-pub(super) fn swept(dir: &Path) -> Result<(), String> {
+fn report(dir: &Path) -> Result<Value, String> {
     let path = dir.join(OUTCOME);
-    let mut value = read_outcome(&path)?
-        .ok_or_else(|| format!("{} disappeared during cleanup", path.display()))?;
+    read_outcome(&path)?.ok_or_else(|| format!("{} disappeared during cleanup", path.display()))
+}
+
+pub(super) type Unrecorded = BTreeMap<Name, Vec<String>>;
+
+fn checksum(run: &str, missed: &Unrecorded) -> Result<Sha256Digest, String> {
+    let bytes = serde_json::to_vec(&(run, missed)).context(UNRECORDED)?;
+    Ok(record::reference(&bytes).digest)
+}
+
+pub(super) fn remember(dir: &Path, run: &str, missed: &Unrecorded) -> Result<(), String> {
+    let mut value = report(dir)?;
+    let fields = value.as_object_mut().ok_or("expected an outcome object")?;
+    fields.insert("cleanup".into(), serde_json::json!(Cleanup::Pending));
+    fields.insert(UNRECORDED.into(), serde_json::json!(missed));
+    fields.insert(
+        UNRECORDED_CHECKSUM.into(),
+        serde_json::json!(checksum(run, missed)?),
+    );
+    write_json(&crate::System, dir, OUTCOME, &value)
+}
+
+pub(super) fn restore(
+    dir: &Path,
+    run: &str,
+    mut save: impl FnMut(&Name, SandboxId) -> Result<(), String>,
+) -> Result<bool, String> {
+    let mut value = report(dir)?;
+    let fields = value.as_object_mut().ok_or("expected an outcome object")?;
+    let (ids, digest) = match (
+        fields.remove(UNRECORDED),
+        fields.remove(UNRECORDED_CHECKSUM),
+    ) {
+        (None, None) => return Ok(false),
+        (Some(ids), Some(digest)) => (ids, digest),
+        _ => return Err("incomplete unrecorded sandbox list or checksum".into()),
+    };
+    let missed: Unrecorded = serde_json::from_value(ids).context(UNRECORDED)?;
+    let saved: Sha256Digest = serde_json::from_value(digest).context(UNRECORDED_CHECKSUM)?;
+    if saved != checksum(run, &missed)? {
+        return Err("invalid unrecorded sandbox checksum".into());
+    }
+    for (name, ids) in missed {
+        for id in ids {
+            save(&name, id.into())?;
+        }
+    }
+    // Transfer the IDs to durable slots before a deletion can leave a removal
+    // receipt. Replaying a stale ID after that could target a later allocation.
+    write_json(&crate::System, dir, OUTCOME, &value)?;
+    Ok(true)
+}
+
+pub(super) fn swept(dir: &Path) -> Result<(), String> {
+    let mut value = report(dir)?;
     record::completion(&mut value, None)?;
     write_json(&crate::System, dir, OUTCOME, &value)
 }

@@ -44,18 +44,11 @@ pub(crate) fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
             record.dir().display()
         ));
     }
-    let reached = report_run(Scope::Local.ended(&record)??, named)?;
+    let status = report_run(Scope::Local.ended(&record)??, named)?;
     // Exit status reflects whether the run ended and every provider was reached.
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named, record.args())?;
-    if !reached {
-        advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(named),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
+    Ok(status)
 }
 
 pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
@@ -159,11 +152,12 @@ pub(crate) enum Reaping {
     Other { id: String, build: String },
 }
 
-pub(crate) fn report_run(run: RunReaped, at: &next::At) -> Result<bool, String> {
+pub(crate) fn report_run(run: RunReaped, at: &next::At) -> Result<Exit, String> {
     say_run(&run, at);
     match run.failed {
         Some(failed) => Err(failed),
-        None => Ok(run.reached()),
+        None if run.reached() => Ok(Exit::Success),
+        None => Ok(Exit::Partial),
     }
 }
 

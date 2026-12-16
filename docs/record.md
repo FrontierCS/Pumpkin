@@ -38,6 +38,8 @@ Each nonblank line pairs a checksum with an update. For each `slot`, the last `r
 
 The driver tries to delete each allocation once. A failed deletion can leave the sandbox running, even if a later listing omits its ID. Before deleting a sandbox found only in a listing, Pumpkin records its provider and ID in a fresh `listed/<offset>` slot. Check the journal and run `pumpkin reap` to try again.
 
+If a reap cannot save a slot, it leaves the sandbox alone and tries to save its provider and ID under `unrecorded_sandboxes` in `outcome.json`. Cleanup stays pending. After fixing the write error, run `pumpkin reap` again. It checks `unrecorded_checksum` against the run ID and the full list of providers and sandbox IDs. It then moves these IDs into the journal before trying to delete them, even if they no longer appear in the listing.
+
 Configured providers can share an inventory. The same ID can also name different allocations in two regions. Pumpkin keeps explicit claims separate by provider name. If another provider lists an ID the driver has already handled, the driver records that sighting separately for an operator. It does the same when several providers list an ID that no claim identifies. Verify the accounts and regions before reaping. The next reap checks each recorded provider separately.
 
 A reap records confirmed removals in `reaps.jsonl`. Each checksum covers the run ID, provider, sandbox ID, removal time and ownership slots. A receipt clears only the created sandboxes in those slots. A provider may reuse an ID for a later launch.
@@ -62,7 +64,7 @@ The `verdict` records the final call. If its `kind` is `returned`, the result ho
 
 The driver publishes `outcome.json` with `cleanup` set to `pending` before it deletes the final sandbox. It can then add usage, driver measurements and a cleanup error. It cannot change the verdict or agent results. While the driver holds the lock, `pumpkin wait` keeps following a pending result. If cleanup is still pending when the driver exits, `wait` reports the verdict and exits with status 1.
 
-If the driver exits without an outcome, a reap marks the run failed before cleanup, even if the log contains the final call's return. A successful reap clears pending cleanup and preserves any `cleanup_error` from the driver. It never reruns the workflow.
+If the driver exits without an outcome, a reap marks the run failed with `cleanup` set to `pending`, even if the log contains the final call's return. Cleanup stays pending until a reap successfully sweeps every recorded provider, even when the journal lists no sandboxes. A successful reap preserves any `cleanup_error` from the driver. It never reruns the workflow.
 
 `pumpkin wait --outcome` prints the whole outcome. After the README's [Hello run](../README.md#start), set `run_id` to the ID it printed, and show the verdict from the Pumpkin checkout:
 

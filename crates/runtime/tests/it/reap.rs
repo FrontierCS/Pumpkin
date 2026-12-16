@@ -130,13 +130,185 @@ fn a_malformed_provider_report_prevents_cleanup() {
 
 #[test]
 fn an_unreached_provider_can_still_hold_an_unrecorded_sandbox() {
+    for reached in [false, true] {
+        let runs = TestDir::new();
+        let record = lost_run(&runs, &[]);
+        let dir = record.dir();
+        let reports = json!({"providers": {PROVIDER: {"report": null}}});
+        fs::write(dir.join("provider.json"), reports.to_string()).unwrap();
+        let name = Name::from_static(PROVIDER);
+        let provider = Inventory {
+            live: RefCell::new(vec!["late".to_owned().into()]),
+            list_down: Cell::new(true),
+            blocked: Cell::new(None),
+        };
+        let reap = || Record::open(dir).unwrap().reap(&[(&name, &provider)]);
+        let remove = || Record::remove(dir, || Ok(true), |_| ()).unwrap();
+        let outcome = || {
+            serde_json::from_slice::<Value>(&fs::read(dir.join("outcome.json")).unwrap()).unwrap()
+        };
+        let pending = || {
+            assert!(!record.settled_copy().unwrap());
+            assert_eq!(remove(), None);
+            let saved = outcome();
+            assert_eq!(saved["state"], "failed");
+            assert_eq!(saved["cleanup"], "pending");
+        };
+        let result = if reached { reap() } else { record.reap(&[]) }.unwrap();
+        assert!(result.lost && result.sockets.is_none() && dir.join("sockets").is_dir());
+        if reached {
+            assert!(result.failed.unwrap().contains("list unavailable"));
+        } else {
+            assert_eq!(result.failed, None);
+        }
+        pending();
+
+        provider.list_down.set(false);
+        let temporary = dir.join(".outcome.json.partial");
+        fs::create_dir(&temporary).unwrap();
+        assert!(reap().unwrap_err().contains(".outcome.json.partial"));
+        assert!(provider.live.borrow().is_empty());
+        assert!(dir.join("reaps.jsonl").is_file());
+        fs::remove_dir(temporary).unwrap();
+        pending();
+        assert!(!record.reap(&[]).unwrap().lost);
+        pending();
+
+        let done = reap().unwrap();
+        assert!(!done.lost && done.failed.is_none());
+        assert_eq!(
+            outcome(),
+            json!({"state": "failed", "reason": "its driver ended without an outcome"})
+        );
+        assert!(record.settled_copy().unwrap());
+        assert_eq!(remove(), Some(()));
+    }
+}
+
+#[test]
+fn a_failed_discovery_keeps_the_record_until_a_full_sweep() {
+    for original in [
+        None,
+        Some(json!({"state":"finished", "verdict":{"new":"opaque"}, "cleanup_error":"earlier"})),
+        Some(json!({"state": "failed", "reason": "stopped"})),
+        Some(json!({"state": "interrupted", "signal": "SIGTERM"})),
+    ] {
+        let runs = TestDir::new();
+        let record = lost_run(&runs, &[]);
+        let dir = record.dir();
+        let reports = json!({"providers": {PROVIDER: {"report": null}}});
+        fs::write(dir.join("provider.json"), reports.to_string()).unwrap();
+        let path = dir.join("outcome.json");
+        if let Some(report) = &original {
+            fs::write(&path, report.to_string()).unwrap();
+        }
+        let redo = dir.join(ownership::REDO);
+        fs::remove_file(&redo).unwrap();
+        std::os::unix::fs::symlink("/dev/full", &redo).unwrap();
+        let mut provider = Noting {
+            listing: vec!["late-listed".to_owned().into(), "other".to_owned().into()],
+            ..Noting::default()
+        };
+        let name = Name::from_static(PROVIDER);
+        let first = record.reap(&[(&name, &provider)]).unwrap();
+        assert_eq!(first.lost, original.is_none());
+        let failure = first.failed.unwrap();
+        assert!(
+            failure.contains("late-listed") && failure.contains("writing sandbox ownership"),
+            "{failure}"
+        );
+        assert_eq!(provider.deletes.take(), Vec::<String>::new());
+        assert!(!record.settled_copy().unwrap());
+        assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["cleanup"], "pending");
+        assert_eq!(
+            saved["unrecorded_sandboxes"],
+            json!({PROVIDER: ["late-listed", "other"]})
+        );
+
+        fs::remove_file(&redo).unwrap();
+        fs::File::create_new(redo).unwrap();
+        provider.listing.clear();
+        let temporary = dir.join(".outcome.json.partial");
+        fs::create_dir(&temporary).unwrap();
+        let error = record.reap(&[(&name, &provider)]).unwrap_err();
+        assert!(error.contains(".outcome.json.partial"), "{error}");
+        assert_eq!(provider.deletes.take(), Vec::<String>::new());
+        let journal = fs::read(dir.join(ownership::FILE)).unwrap();
+        fs::remove_dir(&temporary).unwrap();
+        let reopened = Record::open(dir).unwrap();
+        assert!(!reopened.reap(&[]).unwrap().lost);
+        assert!(!reopened.settled_copy().unwrap());
+        let retry = reopened.reap(&[(&name, &provider)]).unwrap();
+        assert_eq!(retry.failed, None);
+        assert_eq!(provider.deletes.take(), ["late-listed, other"]);
+        assert_eq!(fs::read(dir.join(ownership::FILE)).unwrap(), journal);
+        assert!(record.settled_copy().unwrap());
+        if let Some(original) = original {
+            let restored: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(restored, original);
+        }
+        fs::create_dir(temporary).unwrap();
+        assert_eq!(record.reap(&[(&name, &provider)]).unwrap().failed, None);
+        assert_eq!(provider.deletes.take(), Vec::<String>::new());
+        provider.listing.push("late-listed".to_owned().into());
+        assert_eq!(record.reap(&[(&name, &provider)]).unwrap().failed, None);
+        assert_eq!(provider.deletes.take(), ["late-listed"]);
+    }
+}
+
+#[test]
+fn damaged_discoveries_cannot_authorize_deletion_or_pruning() {
     let runs = TestDir::new();
     let record = lost_run(&runs, &[]);
-    let reports = json!({"providers": {PROVIDER: {"report": null}}});
-    fs::write(record.dir().join("provider.json"), reports.to_string()).unwrap();
-    let result = record.reap(&[]).unwrap();
-    assert!(result.failed.is_none() && result.sockets.is_none());
-    assert!(record.dir().join("sockets").is_dir());
+    let dir = record.dir();
+    let name = Name::from_static(PROVIDER);
+    let mut provider = Noting {
+        listing: vec!["late-listed".to_owned().into()],
+        ..Noting::default()
+    };
+    let redo = dir.join(ownership::REDO);
+    fs::remove_file(&redo).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &redo).unwrap();
+    let failed = record.reap(&[(&name, &provider)]).unwrap().failed.unwrap();
+    assert!(failed.contains("late-listed"), "{failed}");
+    fs::remove_file(&redo).unwrap();
+    fs::File::create_new(redo).unwrap();
+    provider.listing.clear();
+
+    let path = dir.join("outcome.json");
+    let saved = fs::read_to_string(&path).unwrap();
+    let journal = fs::read(dir.join(ownership::FILE)).unwrap();
+    for damaged in [
+        saved.replace("late-listed", "late-listee"),
+        saved.replace(PROVIDER, "another"),
+        saved.replace("unrecorded_sandboxes", "unknown"),
+        saved.replace("unrecorded_checksum", "unknown"),
+        saved.replace("sha256:", "unknown:"),
+        saved.replace("cleanup", "unknown"),
+    ] {
+        assert_ne!(damaged, saved);
+        fs::write(&path, &damaged).unwrap();
+        assert!(record.reap(&[(&name, &provider)]).is_err());
+        assert_eq!(provider.deletes.take(), Vec::<String>::new());
+        assert_eq!(fs::read(dir.join(ownership::FILE)).unwrap(), journal);
+        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+        assert!(!matches!(
+            Record::remove(dir, || Ok(true), |_| ()),
+            Ok(Some(()))
+        ));
+    }
+
+    let other = runs.path().join("20261108-121200-0a00000e");
+    begin_record(&other).unwrap();
+    fs::write(other.join("driver.pid"), "4242\n").unwrap();
+    fs::write(other.join("outcome.json"), &saved).unwrap();
+    let copied = Record::open(&other).unwrap();
+    let why = copied.reap(&[(&name, &provider)]).unwrap_err();
+    assert!(why.contains("checksum"), "{why}");
+    assert_eq!(provider.deletes.take(), Vec::<String>::new());
+    assert_eq!(Record::remove(&other, || Ok(true), |_| ()).unwrap(), None);
 }
 
 #[test]
@@ -223,7 +395,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
         partial.sandboxes,
         [(name.clone(), vec![SandboxId::from("box0".to_owned())])]
     );
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
     let path = dir.join("reaps.jsonl");
     let line = fs::read_to_string(&path).unwrap();
     let receipt: Value = serde_json::from_str(&line).unwrap();
@@ -242,7 +414,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
     ] {
         assert_ne!(damaged, line);
         fs::write(&path, &damaged).unwrap();
-        assert!(record.ended_clean().unwrap_err().contains("reaps.jsonl"));
+        assert!(record.settled_copy().unwrap_err().contains("reaps.jsonl"));
         assert!(reap().unwrap_err().contains("reaps.jsonl"));
         assert!(Record::remove(dir, || Ok(true), |_| ()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
@@ -252,7 +424,7 @@ fn a_damaged_removal_cannot_clear_another_sandbox() {
     begin_record(&other).unwrap();
     fs::write(other.join("outcome.json"), r#"{"state":"finished"}"#).unwrap();
     fs::write(other.join("reaps.jsonl"), line).unwrap();
-    assert!(Record::open(&other).unwrap().ended_clean().is_err());
+    assert!(Record::open(&other).unwrap().settled_copy().is_err());
 }
 
 #[test]
@@ -265,7 +437,7 @@ fn a_removal_only_clears_the_created_sandbox_on_its_provider() {
     let provider = Noting::default();
     let reap = || record.reap(&[(&name, &provider)]);
     assert!(reap().unwrap().failed.is_none());
-    assert!(record.ended_clean().unwrap());
+    assert!(record.settled_copy().unwrap());
 
     let file = fs::File::create(dir.join(ownership::FILE)).unwrap();
     ownership::initialize(&file).unwrap();
@@ -291,7 +463,7 @@ fn a_removal_only_clears_the_created_sandbox_on_its_provider() {
                 file.write_all_at(bytes, at)
             })
             .unwrap();
-        assert!(!record.ended_clean().unwrap());
+        assert!(!record.settled_copy().unwrap());
     }
     assert!(reap().unwrap().failed.unwrap().contains("still pending"));
     assert_eq!(provider.deletes.take(), ["box"]);
@@ -319,7 +491,7 @@ fn a_published_answer_survives_driver_loss_and_cleanup_retries() {
     };
     assert_eq!(record.wait(|| drop(pid)).unwrap(), expected);
     assert_eq!(record.ending().unwrap().as_ref(), Some(&expected));
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
     assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
 
     let name = Name::from_static(PROVIDER);
@@ -334,21 +506,21 @@ fn a_published_answer_survives_driver_loss_and_cleanup_retries() {
     assert!(!blocked.lost && blocked.failed.unwrap().contains("delete unavailable"));
     assert_eq!(blocked.sandboxes, Vec::new());
     assert_eq!(report(), answer);
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
     provider.blocked.set(None);
     let temporary = dir.join(".outcome.json.partial");
     fs::create_dir(&temporary).unwrap();
     assert!(reap().unwrap_err().contains(".outcome.json.partial"));
     assert!(provider.live.borrow().is_empty());
     assert_eq!(report(), answer);
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
     fs::remove_dir(&temporary).unwrap();
     let done = reap().unwrap();
     assert!(!done.lost && done.failed.is_none());
     let mut completed = answer;
     completed.as_object_mut().unwrap().remove("cleanup");
     assert_eq!(report(), completed);
-    assert!(record.ended_clean().unwrap());
+    assert!(record.settled_copy().unwrap());
     assert_eq!(
         record.wait(|| panic!("the driver is gone")).unwrap(),
         expected
@@ -414,14 +586,14 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     assert_eq!(second.sandboxes, Vec::new());
     assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(!dir.join("reaps.jsonl").exists());
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
     assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
     assert!(record.reap(&[]).unwrap().sockets.is_none());
     assert!(dir.join("sockets").is_dir());
     provider.list_down.set(false);
     let last = reap().unwrap();
     assert!(last.failed.is_none());
-    assert!(record.ended_clean().unwrap());
+    assert!(record.settled_copy().unwrap());
     assert_eq!(last.sandboxes, [(name.clone(), vec![late, a, b])]);
     assert!(provider.live.borrow().is_empty());
     assert_eq!(last.sockets, Some(dir.join("sockets")));
@@ -552,7 +724,6 @@ fn check_recovery(delayed: Receipt, located: &Located, finished: bool) {
         matches!(&snapshot.slots["jobs/1"], Receipt::Created { id: assigned, .. } if assigned == id)
     );
     assert!(!record.settled_copy().unwrap());
-    assert!(!record.ended_clean().unwrap());
     assert_eq!(Record::remove(dir, || Ok(true), |_| ()).unwrap(), None);
 
     if located.list_failed {
@@ -569,7 +740,6 @@ fn check_recovery(delayed: Receipt, located: &Located, finished: bool) {
     assert!(reap(&provider).failed.is_none());
     assert_eq!(provider.deletes.take(), [id]);
     assert!(record.settled_copy().unwrap());
-    assert_eq!(record.ended_clean().unwrap(), finished);
     let later = fs::read(&receipts).unwrap();
     let new = later.strip_prefix(earlier.as_slice()).unwrap();
     assert_eq!(
@@ -579,6 +749,11 @@ fn check_recovery(delayed: Receipt, located: &Located, finished: bool) {
     // A cut during refresh can leave new removals beside the old journal.
     let original = Snapshot::read(ENDED, copy.as_slice()).unwrap();
     let report = fs::read(outcome).unwrap();
+    let state = if finished { "finished" } else { "failed" };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&report).unwrap()["state"],
+        state
+    );
     assert!(!runtime::settled(ENDED, Some(&report), || Ok(original), &later).unwrap());
     assert!(reap(&provider).failed.is_none());
     assert_eq!(provider.deletes.take(), Vec::<String>::new());

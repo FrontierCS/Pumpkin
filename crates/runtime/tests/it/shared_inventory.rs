@@ -94,7 +94,7 @@ fn a_listing_cannot_erase_another_providers_launch() {
     let partial = record.reap(&[(&first, &account)]).unwrap();
     assert!(partial.failed.is_none());
     assert_eq!(*account.live.borrow(), std::slice::from_ref(&uncertain));
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
 
     let reap = || {
         record
@@ -103,10 +103,10 @@ fn a_listing_cannot_erase_another_providers_launch() {
     };
     assert!(reap().failed.unwrap().contains("launch not visible"));
     assert_eq!(*account.live.borrow(), [uncertain]);
-    assert!(!record.ended_clean().unwrap());
+    assert!(!record.settled_copy().unwrap());
 
     account.available.set(true);
     assert!(reap().failed.is_none());
     assert!(account.live.borrow().is_empty());
-    assert!(record.ended_clean().unwrap());
+    assert!(record.settled_copy().unwrap());
 }

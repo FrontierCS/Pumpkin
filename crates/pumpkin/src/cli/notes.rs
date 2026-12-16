@@ -229,7 +229,7 @@ pub(super) const NOTES: &[Notes] = &[
         statuses: &[
             Status {
                 exit: Exit::Success,
-                about: "The run has ended, and nothing that it left remains.",
+                about: "The job ended. A run made by another build may still need cleanup with that build.",
             },
             Status {
                 exit: Exit::Partial,
@@ -294,7 +294,7 @@ pub(super) const NOTES: &[Notes] = &[
         statuses: &[
             Status {
                 exit: Exit::Success,
-                about: "Nothing that the runs left remains.",
+                about: "Cleanup succeeded for the runs this build could reap. Other builds may have runs left.",
             },
             Status {
                 exit: Exit::Partial,

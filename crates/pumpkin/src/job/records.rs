@@ -20,7 +20,9 @@ use tempfile::NamedTempFile;
 use super::{JOBS, ids};
 use crate::{counted, say, size};
 
-const COPIED: &str = "copied";
+// Older builds prune on the timestamp of `copied` alone. They must
+// never treat an acknowledgment of a pending revision as final.
+const COPIED: &str = "copied-v2";
 
 pub(crate) fn mark_copied(
     home: &Path,

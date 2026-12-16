@@ -284,6 +284,62 @@ fn lists_the_last_day() {
 }
 
 #[test]
+fn cleanup_can_outlast_the_final_call_deadline() {
+    let scratch = Scratch::new();
+    let id = "20261108-120000-bbbbbbbb";
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let started = now.checked_sub(Duration::from_secs(135)).unwrap();
+    let mut outcome = returned(7.0);
+    outcome["cleanup"] = json!("pending");
+    let start =
+        json!([{"kind":"start_final_call","job":0,"selections":[],"timeout_ns":"60000000000"}]);
+    let mut log = Vec::from(started_work(5));
+    log.push(super::agent_exited(8));
+    log.push(logged(
+        10,
+        json!({"kind":"agent_torn_down","caller":"agent-0"}),
+        start,
+    ));
+    log.push(logged(
+        11,
+        json!({"kind":"call_started","job":0}),
+        json!([]),
+    ));
+    log.push(logged(
+        70,
+        json!({"kind":"call_returned","job":0,"returned":outcome["verdict"]["result"]["values"]}),
+        json!([{"kind":"finish"}]),
+    ));
+    let dir = write_run(
+        &scratch,
+        id,
+        started,
+        &log,
+        Some(outcome),
+        &lease_places(Prices::Both),
+    );
+    let row = || {
+        let out = scratch
+            .pumpkin(&["ls", "--runs", "runs", "--json", id])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mut listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        listed["runs"][0].take()
+    };
+    let driver = lock_driver(&dir);
+    let live = row();
+    assert_eq!(live["phase"]["name"], "cleanup");
+    assert_eq!(live["phase"]["bound_seconds"], Value::Null);
+    assert_eq!(live["phase"]["past_bound"], false);
+    drop(driver);
+    let ended = row();
+    assert_eq!(ended["state"], "finished");
+    assert_eq!(ended["note"], "cleanup unconfirmed");
+    assert!(ended["result"].is_array());
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the cases and their snapshot"

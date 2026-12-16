@@ -407,7 +407,7 @@ impl<'w> World<'w> {
     }
 
     // A signal, failed directory sync or lost reply can leave a linked
-    // verdict the owner never acknowledged. Disk::complete checks its bytes.
+    // verdict the owner never acknowledged. The report checks its bytes.
     fn observed(&self, owner: Owner<'_>) -> Option<Outcome> {
         let bytes = owner.routing.peak_model_bytes();
         if bytes != 0 {
@@ -446,11 +446,27 @@ impl<'w> World<'w> {
                 .into_iter()
                 .map(|(id, peer)| (id, peer.contents())),
         );
-        self.disk.complete(
-            self.placed.workflow(),
-            outcome.as_ref(),
-            cleanup_error.as_ref(),
-        )?;
+        let workflow = self.placed.workflow();
+        if let Ok(value) = &outcome {
+            let published = match &self.before_reap {
+                Some(files) => files
+                    .get(Path::new(record::replace::OUTCOME))
+                    .map(Vec::as_slice),
+                None => self.disk.verdict(),
+            };
+            assert_eq!(
+                published,
+                Some(record::publication(workflow, value)?.as_slice())
+            );
+        }
+        if !self.disk.crashed {
+            let ended = match &cleanup_error {
+                Some(error) => Err(error),
+                None => outcome.as_ref(),
+            };
+            self.disk
+                .complete(crate::log::outcome_json(workflow, ended))?;
+        }
         files.extend(self.disk.into_files());
         Ok(Report {
             outcome,

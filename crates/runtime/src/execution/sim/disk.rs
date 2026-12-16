@@ -13,11 +13,11 @@ use super::{Memory, Observation, SimulationFault, World};
 use crate::execution::cleanup::Receipts;
 use crate::execution::ledger;
 use crate::log::Sink;
+use crate::record;
 use crate::record::claim::{Claim, Journal, Ownership, Storage};
 use crate::record::reaps::{self, REAPS};
 use crate::record::replace::{self, OUTCOME, Step};
 use crate::sandbox::sweep::Deletions;
-use crate::{Stopped, record};
 
 pub(super) struct Disk {
     pub(super) dispatched: usize,
@@ -180,8 +180,17 @@ impl Disk {
         Snapshot::read(self.run.as_str(), &self.journal.storage.bytes[..]).context(ownership::FILE)
     }
 
-    pub(super) fn restart(&mut self) -> Result<(), String> {
+    pub(super) fn restart(&mut self) -> Result<bool, String> {
         self.publication = Write::New;
+        let published = self.verdict().is_some();
+        if !published {
+            self.finish(&record::lost())?;
+        }
+        assert!(
+            serde_json::from_slice::<record::State>(&self.files[Path::new(OUTCOME)])
+                .context(OUTCOME)?
+                .pending()
+        );
         self.journal.storage.pending = None;
         assert!(matches!(
             self.journal.storage.fault.take(),
@@ -206,7 +215,7 @@ impl Disk {
             Ok::<_, String>(restored)
         })?;
         self.journal.writer = snapshot.writer(self.run.as_str());
-        Ok(())
+        Ok(published)
     }
 
     pub(super) fn check_dispatch(&self, which: super::Which, placed: &placement::Placed) {
@@ -310,45 +319,23 @@ impl Disk {
         self.files.get(Path::new(OUTCOME)).map(Vec::as_slice)
     }
 
-    pub(super) fn finish(&mut self, outcome: &serde_json::Value) -> Result<(), String> {
+    fn finish(&mut self, outcome: &serde_json::Value) -> Result<(), String> {
         self.replace(Path::new(""), OUTCOME, format!("{outcome:#}\n").as_bytes())
     }
 
-    pub(super) fn complete(
-        &mut self,
-        workflow: &schema::workflow::Workflow,
-        outcome: Result<&decision::Outcome, &Stopped>,
-        cleanup_error: Option<&Stopped>,
-    ) -> Result<(), String> {
-        let path = Path::new(record::replace::OUTCOME);
-        if let Ok(value) = outcome {
-            assert_eq!(
-                self.verdict(),
-                Some(record::publication(workflow, value)?.as_slice())
-            );
-        }
+    pub(super) fn swept(&mut self) -> Result<(), String> {
+        let mut value = serde_json::from_slice(&self.files[Path::new(OUTCOME)]).context(OUTCOME)?;
+        record::completion(&mut value, None)?;
+        self.finish(&value)
+    }
+
+    pub(super) fn complete(&mut self, recorded: serde_json::Value) -> Result<(), String> {
         let saved = self
             .verdict()
             .map(serde_json::from_slice)
             .transpose()
-            .map_err(|error| error.to_string())?;
-        if self.crashed {
-            if cleanup_error.is_none()
-                && let Some(mut value) = saved
-                && record::State::parse(path, &value)?.pending()
-            {
-                record::completion(&mut value, None)?;
-                self.finish(&value)?;
-            }
-        } else {
-            let ended = match cleanup_error {
-                Some(error) => Err(error),
-                None => outcome,
-            };
-            let recorded = crate::log::outcome_json(workflow, ended);
-            self.finish(&record::final_report(path, saved, recorded)?)?;
-        }
-        Ok(())
+            .context(OUTCOME)?;
+        self.finish(&record::final_report(Path::new(OUTCOME), saved, recorded)?)
     }
 
     pub(super) fn before_reap(&self) -> BTreeMap<PathBuf, Vec<u8>> {

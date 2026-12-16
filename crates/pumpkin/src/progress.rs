@@ -100,10 +100,15 @@ pub(crate) enum Listed {
 
 pub(crate) struct Run {
     task: Option<String>,
-    ending: Option<Ending>,
+    ending: Option<Ended>,
     progress: Option<Progress>,
     used: Option<Used>,
     asked: Option<Duration>,
+}
+
+struct Ended {
+    how: Ending,
+    cleanup_pending: bool,
 }
 
 impl Listed {
@@ -130,6 +135,10 @@ impl Listed {
         progress: Option<Progress>,
         used: Option<Used>,
     ) -> Self {
+        let ending = ending.map(|how| Ended {
+            cleanup_pending: how != Ending::Lost && !record.settled_copy().unwrap_or(false),
+            how,
+        });
         Self::Run(Box::new(Run {
             task,
             ending,
@@ -209,16 +218,18 @@ fn phase(progress: &Progress, at: Duration) -> Phase {
         work_end,
         ..
     } = progress;
-    // Once the work phase has ended, the core ends the run by its hard end.
     if let Some(work_end) = *work_end {
         if let Some(call) = calls.iter().find(|call| call.of == CallOf::Final) {
-            return Phase {
-                name: "final call".to_owned(),
-                since: call.sandbox.asked,
-                // The core collects what the final call left by the hard end at the latest.
-                bound: call_bound(call).map(|bound| bound.min(*hard_end)),
-                doing: on(call) + &flying,
+            let name = if call.end.is_some() {
+                "cleanup"
+            } else {
+                "final call"
             };
+            let doing = format!("job {} on {}", call.job, placed(&call.sandbox));
+            let mut phase = call_phase(call, name.to_owned(), doing);
+            phase.bound = phase.bound.map(|bound| bound.min(*hard_end));
+            phase.doing.push_str(&flying);
+            return phase;
         }
         let agents = agents
             .values()
@@ -266,7 +277,12 @@ fn children(progress: &Progress, at: Duration) -> Vec<Phase> {
         .filter(|(call, _)| call.sandbox.gone.is_none())
         .map(|(call, function)| {
             let asked = call.sandbox.asked;
-            ((asked, asked), call_phase(call, function))
+            let mut doing = format!("{function} call on {}", placed(&call.sandbox));
+            if let Some(caller) = call.caller {
+                let _ = write!(doing, " for {}", caller_lane(caller));
+            }
+            let phase = call_phase(call, format!("job {}", call.job), doing);
+            ((asked, asked), phase)
         });
     let leases = progress.leases.iter();
     let leases = leases
@@ -315,13 +331,12 @@ fn children(progress: &Progress, at: Duration) -> Vec<Phase> {
     children.into_iter().map(|(_, child)| child).collect()
 }
 
-fn call_phase(call: &CallSpan, function: &str) -> Phase {
-    let mut doing = format!("{function} call on {}", placed(&call.sandbox));
-    if let Some(caller) = call.caller {
-        let _ = write!(doing, " for {}", caller_lane(caller));
-    }
+fn call_phase(call: &CallSpan, name: String, mut doing: String) -> Phase {
     let (since, bound) = if let Some((at, ..)) = &call.end {
-        let _ = write!(doing, ", {}", releasing(call));
+        let _ = write!(doing, ", ended: {}", call_end(call));
+        if call.sandbox.gone.is_none() {
+            doing.push_str("; its sandbox isn't gone yet");
+        }
         (*at, None)
     } else {
         if call.sandbox.started.is_none() {
@@ -330,7 +345,7 @@ fn call_phase(call: &CallSpan, function: &str) -> Phase {
         (call.sandbox.asked, call_bound(call))
     };
     Phase {
-        name: format!("job {}", call.job),
+        name,
         since,
         bound,
         doing,
@@ -356,20 +371,6 @@ pub(crate) fn sorted(progress: &Progress, lease: &LeaseSpan) -> (Duration, Durat
     let asked = lease.sandbox.asked;
     let call = (progress.calls.iter()).find(|call| CallerName::Job(call.job) == lease.holder);
     (call.map_or(asked, |call| call.sandbox.asked), asked)
-}
-
-fn on(call: &CallSpan) -> String {
-    let state = match (&call.end, call.sandbox.started) {
-        (Some(_), _) => format!(", {}", releasing(call)),
-        (None, Some(_)) => String::new(),
-        (None, None) => ", starting".to_owned(),
-    };
-    format!("job {} on {}{state}", call.job, placed(&call.sandbox))
-}
-
-// What a call whose end has come, and whose sandbox is still being deleted, is doing.
-fn releasing(call: &CallSpan) -> String {
-    format!("ended: {}; its sandbox isn't gone yet", call_end(call))
 }
 
 fn place(place: Option<&Place>) -> String {

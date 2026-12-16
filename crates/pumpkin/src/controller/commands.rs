@@ -315,16 +315,18 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
                 |build| format!("pumpkin {build}"),
             );
             say(format_args!(
-                "stopped job {id} on controller `{name}`; copied its record to {}: read it with {writer}",
-                copy.display()
+                "stopped job {id} on controller `{name}` and copied its record to {}. \
+                 Cleanup is unconfirmed. Use {writer} to run `{}`",
+                copy.display(),
+                next::reap(&at)
             ));
             return Ok(Exit::Success);
         }
         CancelAnswer::Ended { reaped } => reaping::report_run(reaped, &at),
         CancelAnswer::EndedUnreaped { message } => Err(message),
     };
-    let reached_all = match reaped {
-        Ok(reached_all) => reached_all,
+    let status = match reaped {
+        Ok(status) => status,
         Err(message) => {
             if let Err(error) = reached.copy(&build, &id) {
                 say(error);
@@ -333,14 +335,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
         }
     };
     said_here(&mut reached, &build, &id, None, None, Printed::Nothing)?;
-    if !reached_all {
-        crate::advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(&at),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
+    Ok(status)
 }
 
 /// Removes on the controller what runs left, as `pumpkin reap` does there.

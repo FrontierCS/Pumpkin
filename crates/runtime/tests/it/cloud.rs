@@ -1070,7 +1070,7 @@ fn check_result(cloud: &Cloud, result: Result<decision::Outcome, runtime::Stoppe
             assert!(
                 matches!(result.unwrap().result, Err(decision::Failure::Error(why)) if why.contains("startup failed"))
             );
-            assert!(Record::open(&cloud.record).unwrap().ended_clean().unwrap());
+            assert!(Record::open(&cloud.record).unwrap().settled_copy().unwrap());
         }
         Scenario::ConflictingClaim
         | Scenario::Conflict(_)

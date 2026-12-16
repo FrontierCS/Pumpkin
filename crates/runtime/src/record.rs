@@ -20,6 +20,8 @@ pub use disk::*;
 pub(super) use payload::{Payload, read as read_payload, reference};
 
 const RECORD_VERSION: &str = "pumpkin.record/v2";
+const UNRECORDED: &str = "unrecorded_sandboxes";
+const UNRECORDED_CHECKSUM: &str = "unrecorded_checksum";
 
 pub(super) fn header(pumpkin: &Value, args: &[String]) -> Value {
     json!({ "record_version": RECORD_VERSION, "pumpkin": pumpkin, "args": args })
@@ -41,23 +43,37 @@ pub(crate) enum State {
         #[serde(default)]
         cleanup: Cleanup,
     },
-    Failed,
-    Interrupted,
+    Failed {
+        #[serde(default)]
+        cleanup: Cleanup,
+    },
+    Interrupted {
+        #[serde(default)]
+        cleanup: Cleanup,
+    },
 }
 
 impl State {
-    pub(crate) fn parse(path: &Path, value: &Value) -> Result<Self, String> {
-        Self::deserialize(value)
-            .map_err(|error| format!("{} doesn't read: {error}", path.display()))
+    fn parse(path: &Path, value: &Value) -> Result<Self, String> {
+        let state = Self::deserialize(value)
+            .map_err(|error| format!("{} doesn't read: {error}", path.display()))?;
+        if !state.pending()
+            && (value.get(UNRECORDED).is_some() || value.get(UNRECORDED_CHECKSUM).is_some())
+        {
+            return Err(format!(
+                "{} has unrecorded sandboxes without pending cleanup",
+                path.display()
+            ));
+        }
+        Ok(state)
     }
 
     pub(crate) fn pending(&self) -> bool {
-        matches!(
-            self,
-            Self::Finished {
-                cleanup: Cleanup::Pending
-            }
-        )
+        match self {
+            Self::Finished { cleanup }
+            | Self::Failed { cleanup }
+            | Self::Interrupted { cleanup } => matches!(cleanup, Cleanup::Pending),
+        }
     }
 }
 
@@ -72,12 +88,17 @@ pub fn settled(
     let Some(outcome) = outcome else {
         return Ok(false);
     };
-    let state: State = serde_json::from_slice(outcome).context("outcome.json")?;
+    let value = serde_json::from_slice(outcome).context(replace::OUTCOME)?;
+    let state = State::parse(Path::new(replace::OUTCOME), &value)?;
     Ok(!state.pending() && claim::Ownership::outstanding(run, journal()?, reaped)?.is_empty())
 }
 
 pub(crate) fn lost() -> Value {
-    json!({"state":"failed","reason":"its driver ended without an outcome"})
+    json!({
+        "state": "failed",
+        "reason": "its driver ended without an outcome",
+        "cleanup": Cleanup::Pending,
+    })
 }
 
 pub(crate) fn publication(workflow: &Workflow, result: &Outcome) -> Result<Vec<u8>, String> {
@@ -98,12 +119,15 @@ pub(crate) fn final_report(
     let Some(mut published) = published else {
         return Ok(recorded);
     };
-    if !State::parse(path, &published)?.pending() {
+    let State::Finished {
+        cleanup: Cleanup::Pending,
+    } = State::parse(path, &published)?
+    else {
         return Err(format!(
             "{} already holds the run's final report",
             path.display()
         ));
-    }
+    };
     let error = match State::parse(path, &recorded)? {
         State::Finished { .. } => {
             if published["verdict"] != recorded["verdict"]
@@ -116,8 +140,8 @@ pub(crate) fn final_report(
             }
             None
         }
-        State::Failed => Some(recorded["reason"].take()),
-        State::Interrupted => Some(recorded["signal"].take()),
+        State::Failed { .. } => Some(recorded["reason"].take()),
+        State::Interrupted { .. } => Some(recorded["signal"].take()),
     };
     completion(&mut published, error)?;
     for field in ["usage", "driver"] {

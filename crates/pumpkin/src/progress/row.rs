@@ -40,8 +40,6 @@ pub(crate) struct Row {
     /// The values that a finished run's final call returned, in their order. A run that finished
     /// without a result has none.
     pub(crate) result: Option<Vec<Returned>>,
-    /// What a row says in place of a phase or a result. It says why a job's run never started, or
-    /// which build made a record that this one can't read.
     pub(crate) note: Option<String>,
     /// What of the run's log this `pumpkin` can't read, as `progress::unread` says it, if any.
     pub(crate) unread: Option<String>,
@@ -167,7 +165,10 @@ impl Row {
                 .collect();
             return row;
         };
-        row.state = match ending {
+        if ending.cleanup_pending {
+            row.note = Some("cleanup unconfirmed".to_owned());
+        }
+        row.state = match &ending.how {
             Ending::Returned { values } => {
                 let values = values.iter().map(|(name, value)| Returned {
                     name: name.clone(),

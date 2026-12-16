@@ -1543,6 +1543,29 @@ fn cancel_stops_the_unit_once() {
 }
 
 #[test]
+fn stopping_another_builds_job_names_the_cleanup_command() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0e000009");
+    ended_job(&scratch, &id, "");
+    let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    let mut header: serde_json::Value =
+        serde_json::from_slice(&fs::read(record.join("record.json")).unwrap()).unwrap();
+    header["pumpkin"] = json!({"version":"1.2.3"});
+    fs::write(record.join("record.json"), header.to_string()).unwrap();
+    let cancelled = on_client(&scratch, &client, &["cancel", &id])
+        .output()
+        .unwrap();
+    let advice = String::from_utf8(cancelled.stderr).unwrap();
+    assert!(cancelled.status.success(), "{advice}");
+    assert!(advice.contains("Cleanup is unconfirmed"), "{advice}");
+    assert!(
+        advice.contains("Use pumpkin 1.2.3 to run `pumpkin reap --controller alice`"),
+        "{advice}"
+    );
+}
+
+#[test]
 fn cancel_copies_the_record_when_reaping_fails() {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);
@@ -2425,6 +2448,37 @@ fn wait_refreshes_the_pending_copy_by_its_full_id() {
     assert_eq!(calls(&scratch), "the calls: none");
 }
 
+#[test]
+fn a_later_discovery_is_visible_beside_an_offline_copy() {
+    let scratch = Scratch::new();
+    let client = connected_client(&scratch);
+    let id = id_ago(0, "0e00000b");
+    ended_job(&scratch, &id, "");
+    let args = ["wait", "--controller", "alice", "--outcome", &id];
+    let wait = || on_client(&scratch, &client, &args);
+    let cached = wait().output().unwrap();
+    assert!(cached.status.success(), "{cached:?}");
+
+    let remote = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
+    super::write_journal(
+        &remote,
+        [("listed/4096".into(), super::created("late", None))],
+    );
+    let listing = ls_ran(&scratch, &client, &["--controller", "alice", &id]);
+    assert!(listing.contains("cleanup unconfirmed"), "{listing}");
+
+    let workspace = scratch.0.join("fresh/.pumpkin");
+    found_at(&workspace.join("controller/alice.us-west-1"));
+    let fresh = wait()
+        .env("PUMPKIN_WORKSPACE", &workspace)
+        .output()
+        .unwrap();
+    assert_eq!(fresh.status.code(), Some(1), "{fresh:?}");
+    let message = String::from_utf8(fresh.stderr).unwrap();
+    assert!(message.contains("cleanup is pending"), "{message}");
+    assert_eq!(fresh.stdout, cached.stdout);
+}
+
 fn reap_sandbox(dir: &Path, id: &str) {
     super::write_journal(dir, [("jobs/0".into(), super::created(id, None))]);
     reap(dir);
@@ -2475,7 +2529,16 @@ fn wait_refreshes_lost_and_unreaped_copies_then_reads_them_offline() {
             output.stdout
         };
         assert_eq!(wait(), expected);
-        let marker = scratch.0.join(format!("home/jobs/{id}/copied"));
+        if stopped.is_some() {
+            let pending = on_client(&scratch, &client, &["wait", "--outcome", &id])
+                .output()
+                .unwrap();
+            let message = String::from_utf8(pending.stderr).unwrap();
+            assert!(message.contains("cleanup is pending"), "{message}");
+            assert!(message.contains("pumpkin reap --controller alice"));
+        }
+        let marker = scratch.0.join(format!("home/jobs/{id}/copied-v2"));
+        assert!(!scratch.0.join(format!("home/jobs/{id}/copied")).exists());
         let revision: serde_json::Value =
             serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
         reap(&record);
@@ -3183,7 +3246,7 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
     let record = scratch.0.join(format!("home/.pumpkin/runs/{id}"));
     let runs = scratch.0.join("repo/.pumpkin/runs/alice");
     let copy = runs.join(&id);
-    let copied = scratch.0.join(format!("home/jobs/{id}/copied"));
+    let copied = scratch.0.join(format!("home/jobs/{id}/copied-v2"));
     let mut wait = on_client(&scratch, &client, &["wait", &id]);
 
     let left = |suffix: &str| runs.join(format!(".{id}.{suffix}"));

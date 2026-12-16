@@ -12,10 +12,10 @@ use serde_json::{Map, Value};
 use stdx::Context;
 
 use super::claim::{self, Ownership};
-use super::ending::{self, Cleanup, State};
-use super::{Record, replace, sockets, write_json};
+use super::{Record, ending, replace, sockets, write_json};
 use crate::System;
 use crate::read_error::read_optional;
+use crate::record::State;
 use crate::record::reaps::{self, REAPS};
 use crate::sandbox::sweep::{Action, Deletions, Release};
 
@@ -53,6 +53,7 @@ impl Record {
         dir.lock().context(self.dir.display())?;
         let state = State::read(&self.dir)?;
         let lost = state.is_none();
+        let pending = state.as_ref().is_some_and(State::pending);
         let marked = lost.then(|| {
             let outcome = crate::record::lost();
             write_json(&System, &self.dir, "outcome.json", &outcome)
@@ -62,7 +63,7 @@ impl Record {
             _ => error,
         };
         let declared = self.reports().map_err(with_outcome_error)?;
-        let (mut journal, undeleted) = self.recover_claims().map_err(with_outcome_error)?;
+        let (mut journal, undeleted) = self.recover_claims(pending).map_err(with_outcome_error)?;
         let reached = |name: &Name| providers.iter().any(|(on, _)| *on == name);
         for item in &undeleted {
             let name = item.provider();
@@ -91,7 +92,7 @@ impl Record {
             Some(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
             Some(Err(error)) => return Err(error).context(sockets.display()),
         };
-        if complete && state.as_ref().is_some_and(State::pending) {
+        if complete && (lost || pending) {
             ending::swept(&self.dir)?;
         }
         Ok(Reaped {
@@ -102,28 +103,30 @@ impl Record {
         })
     }
 
-    /// Whether the record holds a verdict, with cleanup complete and every recorded
-    /// sandbox deleted. A late create can still appear after the last sweep.
-    pub fn ended_clean(&self) -> Result<bool, String> {
-        let complete = matches!(
-            State::read(&self.dir)?,
-            Some(State::Finished {
-                cleanup: Cleanup::Complete
-            })
-        );
-        Ok(complete && self.undeleted()?.is_empty())
-    }
-
     fn recover_claims(
         &self,
+        pending: bool,
     ) -> Result<(claim::Journal<claim::Disk<'static, System>>, Vec<Ownership>), String> {
         let snapshot = claim::recover(&self.dir)?;
-        let journal = claim::Disk::open(&System, &self.dir, snapshot.writer(&self.id))?;
+        let mut journal = claim::Disk::open(&System, &self.dir, snapshot.writer(&self.id))?;
         let reaped = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
-        Ok((
-            journal,
-            Ownership::outstanding(&self.id, snapshot, &reaped)?,
-        ))
+        let mut undeleted = Ownership::outstanding(&self.id, snapshot, &reaped)?;
+        let restore = |name: &Name, id| {
+            let recorded = undeleted.iter().any(|item| match item {
+                Ownership::Assigned(claim) => {
+                    claim.known() && &claim.provider == name && claim.id == id
+                }
+                Ownership::Launch(_) => false,
+            });
+            if !recorded {
+                journal.discover(name, &id)?;
+            }
+            Ok(())
+        };
+        if pending && ending::restore(&self.dir, &self.id, restore)? {
+            undeleted = self.undeleted()?;
+        }
+        Ok((journal, undeleted))
     }
 
     fn undeleted(&self) -> Result<Vec<Ownership>, String> {
@@ -138,6 +141,7 @@ impl Record {
         journal: &mut claim::Journal<impl claim::Storage>,
         sandboxes: &mut Vec<(Name, Vec<SandboxId>)>,
     ) -> Result<(), String> {
+        let mut remembered = Ok(());
         while let Some(step) = release.step() {
             let provider = step.provider;
             match step.action {
@@ -151,14 +155,27 @@ impl Record {
                     release.checked(result);
                 }
                 Action::Persist(claim) => release.checked(journal.persist(claim)),
-                Action::Discover(_) => release.discover(|name, id| journal.discover(name, id)),
+                Action::Discover(_) => {
+                    let mut missed = ending::Unrecorded::new();
+                    release.discover(|name, id| {
+                        journal.discover(name, id).inspect_err(|_| {
+                            missed
+                                .entry(name.clone())
+                                .or_default()
+                                .push(id.as_str().to_owned());
+                        })
+                    });
+                    if !missed.is_empty() {
+                        remembered = ending::remember(&self.dir, &self.id, &missed);
+                    }
+                }
                 Action::Delete(ids) => release.deleted(provider.delete(run, ids)),
                 Action::Record(batch) => {
                     release.checked(self.note_reaped(step.name, batch, sandboxes));
                 }
             }
         }
-        release.finish()
+        crate::failed_also(release.finish(), remembered)
     }
 
     fn note_reaped(

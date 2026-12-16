@@ -24,13 +24,13 @@ pub(crate) enum Printed {
 
 impl Printed {
     /// A reap can replace the report. Decide the exit status from the same bytes we print.
-    pub(crate) fn print(self, dir: &Path) -> Result<Option<String>, String> {
-        let recorded = dir.join("outcome.json");
+    pub(crate) fn print(self, record: &Record) -> Result<Option<String>, String> {
+        let recorded = record.dir().join("outcome.json");
         let bytes = fs::read(&recorded).context(recorded.display())?;
         if matches!(self, Self::Outcome) {
             print(&bytes).context("printing the outcome failed")?;
         }
-        Record::pending_cleanup(&bytes).context(recorded.display())
+        record.pending_cleanup(&bytes).context(recorded.display())
     }
 }
 
@@ -149,18 +149,10 @@ pub(crate) fn end(
             return Ok(Exit::Failure);
         }
     };
-    let pending = printed.print(record.dir())?;
+    let pending = printed.print(record)?;
     summarize(record);
     say(closing(id, &how, record.dir()));
     again(record, args);
-    let pending = match pending {
-        None if matches!(ending, Ending::Returned { .. } | Ending::NoResult(_))
-            && !record.ended_clean()? =>
-        {
-            Some("the record still shows outstanding sandboxes".to_owned())
-        }
-        reason => reason,
-    };
     if let Some(reason) = pending {
         say(format_args!("run {id} cleanup is pending ({reason})"));
         advise("retry cleanup", &next::reap(at));

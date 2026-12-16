@@ -602,7 +602,12 @@ impl Case {
             serde_json::from_slice(&report.files[Path::new("outcome.json")]).unwrap();
         let expected = match (self.fault, report.outcome.as_ref().unwrap_err()) {
             (Some(fault), _) if crashes(fault) => {
-                json!({"state": "failed", "reason": "its driver ended without an outcome"})
+                let mut lost =
+                    json!({"state": "failed", "reason": "its driver ended without an outcome"});
+                if !record::released(report, &record::inventory(&report.files, "simulation")) {
+                    lost["cleanup"] = json!("pending");
+                }
+                lost
             }
             (_, Stopped::Failed(reason)) => json!({"state": "failed", "reason": reason}),
             (_, Stopped::Interrupted(signal)) => json!({"state": "interrupted", "signal": signal}),

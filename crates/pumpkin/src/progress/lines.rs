@@ -377,22 +377,24 @@ fn ended_section(rows: &[&Row], membered: bool, layout: &Layout, paint: &Paint) 
         let _ = write!(line, "  {}", paint.on(dim_if_none(&ran), &ran));
         let usd = format!("{:>width$}", spent(row.spent), width = widths.usd);
         let _ = write!(line, "  {}", paint.on(dim_if_none(&usd), &usd));
+        if let Some(note) = &row.note {
+            let _ = write!(line, "  {}", paint.on(DIM, note));
+        }
         // What the plain line has taken so far: styles take no column.
         let taken = anstream::adapter::strip_str(&line)
             .to_string()
             .chars()
             .count()
             + 2;
-        let rest = match (&row.result, &row.note) {
-            (Some(values), _) => {
+        let rest = match &row.result {
+            Some(values) => {
                 let room = layout.width.map(|width| width.saturating_sub(taken));
                 let (shown, left) = fitted(values, room, paint);
                 left_out |= left > 0;
                 shown
             }
-            (None, Some(note)) => paint.on(DIM, note),
-            (None, None) if row.state == State::Finished => paint.on(DIM, "no result"),
-            (None, None) => String::new(),
+            None if row.state == State::Finished => paint.on(DIM, "no result"),
+            None => String::new(),
         };
         if !rest.is_empty() {
             let _ = write!(line, "  {rest}");

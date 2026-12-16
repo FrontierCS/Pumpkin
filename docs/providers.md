@@ -103,6 +103,8 @@ An AWS controller relies on BuildKit's garbage collection to manage its build ca
 
 Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, which would keep them on this machine's records. `wait` copies a completed run's record to `.pumpkin/runs/<name>/`, where it can be read offline. `view --runs .pumpkin/runs/<name>` serves the copies in a browser.
 
+`wait` refreshes a copy while cleanup is pending. Once the copy shows that cleanup finished, `wait` can reuse it offline. If a later `reap` finds more sandboxes, use `ls --controller <name> <run-id>` to check the controller's record. To fetch a new copy, run `wait` from a workspace that has no copy of that run.
+
 `ls` reports controller uptime (host uptime in a containerd controller), jobs and disk usage, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
 
 `view` starts a stopped EC2 controller. While the controller is unreachable, the page says so, keeps retrying, and offers a "Start it" button for a stopped EC2 controller.

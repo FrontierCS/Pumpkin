@@ -167,11 +167,7 @@ impl World<'_> {
     }
 
     fn restart(&mut self) -> Result<(), String> {
-        self.disk.restart()?;
-        let published = self.disk.verdict().is_some();
-        if !published {
-            self.disk.finish(&crate::record::lost())?;
-        }
+        let published = self.disk.restart()?;
         self.replan()?;
         let claims = self.disk.claims()?.len();
         self.storage
@@ -210,6 +206,7 @@ impl World<'_> {
             self.disk.claims()?.is_empty(),
             "the reap left an outstanding sandbox claim"
         );
+        self.disk.swept()?;
         self.storage.observe(Observation::Reaped);
         Ok(ControlFlow::Break(()))
     }
