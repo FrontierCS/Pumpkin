@@ -139,7 +139,8 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
     if case == SlowListing {
         second.classes = ec2::envelope(REGION, 37888).classes();
     }
-    let task = prepare(seed, &args, [(WEST, west.offer()), (on.clone(), second)]);
+    let offers = [(WEST, west.offer()), (on.clone(), second)];
+    let task = prepare(seed, batch, &args, offers);
     let clock = Virtual::default();
     let aws = ec2::Aws::on(west, &task, clock.clone(), ec2::REGION, &ec2::settings());
     // Cross both a date boundary and a leap day with the real UTC scheduler expression.
@@ -340,7 +341,12 @@ pub(super) fn outputs() -> Vec<Vec<SimulationCall>> {
         .into()
 }
 
-pub(super) fn prepare(seed: u64, args: &Args, offers: [(Name, task::Offer); 2]) -> task::Task {
+pub(super) fn prepare(
+    seed: u64,
+    batch: &mut Batch,
+    args: &Args,
+    offers: [(Name, task::Offer); 2],
+) -> task::Task {
     let [first, second] = offers.each_ref().map(|(name, _)| name.clone());
     let task = Workload {
         profile: Profile::Boundary,
@@ -356,6 +362,7 @@ pub(super) fn prepare(seed: u64, args: &Args, offers: [(Name, task::Offer); 2]) 
         BTreeMap::from(offers),
         |_, _, _| {},
     );
+    batch.built(seed, &task);
     for (role, sandbox) in task.placed.workflow().roles() {
         let expected = match sandbox.name.as_str() {
             "solver" | "worker" => &first,

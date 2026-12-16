@@ -412,6 +412,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
     let args = Args::parse(["mixed=true", "leased=true"]).unwrap();
     let task = mixed::prepare(
         seed,
+        batch,
         &args,
         [
             (RUNPOD, offer(Platform::Runpod, case)),

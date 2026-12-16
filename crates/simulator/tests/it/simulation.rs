@@ -981,6 +981,23 @@ fn replay_requires_one_generated_case_and_whole_bytes() {
     assert!(error.reported().contains("--only"), "{error}");
 }
 
+#[test]
+fn provider_replays_include_build_contention_and_driver_loss() {
+    for suite in ["mixed", "hosted"] {
+        let complete = focused(suite, "0");
+        let interrupted = focused(suite, "1");
+        assert_eq!(complete["images_built"], 4);
+        assert_eq!(complete["build_cache_hits"], 2);
+        assert_eq!(complete["contended_locks"], 3);
+        assert_eq!(complete["builder_retries"], 0);
+        assert_eq!(interrupted["images_built"], 3);
+        assert_eq!(interrupted["build_cache_hits"], 0);
+        assert_eq!(interrupted["contended_locks"], 1);
+        assert_ne!(complete["trace_sha256"], interrupted["trace_sha256"]);
+        assert_eq!(focused(suite, "60")["builder_retries"], 1);
+    }
+}
+
 fn replay_mixed(seed: &str, case: &str) {
     assert_eq!(focused("mixed", seed)["mixed_providers"], json!({case: 1}));
 }
