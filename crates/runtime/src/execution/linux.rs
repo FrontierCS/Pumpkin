@@ -123,8 +123,7 @@ pub(super) fn with<H: Host + Sync>(
     let mut poll = poller()?;
     let workflow = sandboxes.workflow();
     let (journal, inventory) = ownership;
-    let mut provision = Provision::new(plans);
-    provision.admissions.inventory = inventory;
+    let provision = Provision::new(plans, inventory);
     let host = sandboxes.host;
     let dir = sandboxes.record;
     let cancelled = AtomicBool::new(false);
@@ -394,11 +393,9 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .live
             .remove(&id)
             .ok_or_else(|| format!("unknown sandbox {id}"))?;
-        self.provision.admissions.inventory.deleting(
-            self.sandboxes.placed,
-            live.which,
-            &live.sandbox,
-        );
+        self.provision
+            .inventory
+            .deleting(self.sandboxes.placed, live.which, &live.sandbox);
         if let Some(service) = self.sandboxes.operations(live.which.role()) {
             self.cloud
                 .submit(Job::delete(id, service, self.sandboxes.run, live));
@@ -556,11 +553,9 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         let timeout = timeout.min(self.clock.look().unwrap_or(LOOK)).min(LOOK);
         self.start_listener()?;
         let timeout = self.next_wait(timeout)?;
-        let timeout = self.cloud.prepare(
-            self.clock.now(),
-            timeout,
-            &mut self.provision.admissions.inventory,
-        );
+        let timeout = self
+            .cloud
+            .prepare(self.clock.now(), timeout, &mut self.provision.inventory);
         let mut events = self
             .poll
             .wait(timeout)
@@ -647,7 +642,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.held.remove(&id);
         self.withdraw(id)?;
-        self.provision.admissions.cancel(id);
+        self.provision.cancel_admission(id);
         self.cancel_inspection(id)?;
         if let Some(job) = self.provision.active.get_mut(&id) {
             job.cancel();

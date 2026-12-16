@@ -282,7 +282,7 @@ impl<'w> World<'w> {
             provider_io: None,
             reap: None,
             before_reap: None,
-            provision: Provision::new(BTreeMap::new()),
+            provision: Provision::new(BTreeMap::new(), crate::sandbox::Inventory::default()),
             disk: disk::Disk::new(&run),
             run,
             live: BTreeMap::new(),
@@ -826,7 +826,7 @@ impl Io for World<'_> {
         if let Some(failure) = self.provision.listeners.cancel(id) {
             self.pending.push_front(Pending::Failed(failure));
         }
-        self.provision.admissions.cancel(id);
+        self.provision.cancel_admission(id);
         self.cancel_inspection(id);
         if let Some(job) = self.provision.active.get_mut(&id) {
             job.cancel();

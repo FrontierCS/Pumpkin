@@ -15,13 +15,14 @@ use stdx::reactor::Interest;
 
 use super::cleanup::{Reply, Request};
 use super::{Ready, Which, ledger};
-use crate::sandbox::{Plans, Start};
+use crate::sandbox::{Inventory, Plans, Saved, Start};
 
 pub(super) struct Provision<'p, C> {
     pub listeners: super::listener::Listeners,
     pub plans: Plans<'p>,
     pub active: BTreeMap<u64, Job<'p, C>>,
-    pub admissions: ledger::Admissions<C>,
+    pub inventory: Inventory,
+    pub(super) persisting: BTreeMap<u64, ledger::Assigned<C>>,
     pub waiting: BTreeMap<u64, Watch>,
     pub draining: bool,
 }
@@ -128,12 +129,13 @@ pub(super) enum ResultOf<C> {
 }
 
 impl<'p, C> Provision<'p, C> {
-    pub(super) fn new(plans: Plans<'p>) -> Self {
+    pub(super) fn new(plans: Plans<'p>, inventory: Inventory) -> Self {
         Self {
             listeners: super::listener::Listeners::default(),
             plans,
             active: BTreeMap::new(),
-            admissions: ledger::Admissions::default(),
+            inventory,
+            persisting: BTreeMap::new(),
             waiting: BTreeMap::new(),
             draining: false,
         }
@@ -224,6 +226,19 @@ impl<'p, C> Provision<'p, C> {
         )
     }
 
+    pub(super) fn socket_saved(&mut self, id: u64, saved: Saved) -> Result<(), String> {
+        let job = self.active.get_mut(&id).ok_or("missing local checkpoint")?;
+        assert!(matches!(job.wait, Wait::Saving));
+        let Work::Create(pending, start, _) = &mut job.work else {
+            unreachable!("only a launch can be waiting for a checkpoint")
+        };
+        job.wait = match start.saved(saved) {
+            Ok(()) => Wait::Ready,
+            Err(why) => Wait::Failed(pending.checkpoint_failed(why)),
+        };
+        Ok(())
+    }
+
     pub(super) fn cleanup(
         &mut self,
         id: u64,
@@ -299,13 +314,9 @@ impl<'p, C> Provision<'p, C> {
             }
             Err(why) => {
                 let deleted = Undeleted::of(vec![(live.sandbox.clone(), why)]);
-                let removals = self.admissions.inventory.after_delete(
-                    placed,
-                    logged,
-                    live.which,
-                    &live.sandbox,
-                    deleted,
-                );
+                let removals =
+                    self.inventory
+                        .after_delete(placed, logged, live.which, &live.sandbox, deleted);
                 Ok(Some(ledger::Request::Deleted(id, removals)))
             }
         }
@@ -411,17 +422,6 @@ impl<'p, C> Job<'p, C> {
         }
     }
 
-    pub(super) fn saved(&mut self, saved: crate::sandbox::Saved) {
-        assert!(matches!(self.wait, Wait::Saving));
-        let Work::Create(pending, start, _) = &mut self.work else {
-            unreachable!("only a launch can be waiting for a checkpoint")
-        };
-        self.wait = match start.saved(saved) {
-            Ok(()) => Wait::Ready,
-            Err(why) => Wait::Failed(pending.checkpoint_failed(why)),
-        };
-    }
-
     fn resume(&mut self, now: Duration) -> Result<Input, String> {
         match std::mem::replace(&mut self.wait, Wait::Ready) {
             Wait::Failed(why) => return Err(why),
@@ -443,7 +443,7 @@ impl<'p, C> Job<'p, C> {
         slot: u64,
         now: Duration,
         placed: &Placed,
-        inventory: &mut crate::sandbox::Inventory,
+        inventory: &mut Inventory,
     ) -> Option<Advance<C>> {
         let input = match self.resume(now) {
             Ok(input) => input,

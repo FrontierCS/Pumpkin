@@ -89,7 +89,7 @@ impl<'p> World<'p> {
                 plans.insert(id, prepare.prepare(&self.run, &role, &image)?);
             }
         }
-        self.provision = Provision::new(plans);
+        self.provision = Provision::new(plans, crate::sandbox::Inventory::default());
         Ok(())
     }
 

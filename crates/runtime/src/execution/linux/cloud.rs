@@ -160,7 +160,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         if self.pending() || self.cleanup.is_some() {
             return Err("cleanup began with an outstanding provider operation".into());
         }
-        let known = self.provision.admissions.inventory.outstanding().collect();
+        let known = self.provision.inventory.outstanding().collect();
         let cleanup = Cleanup::new(slot, self.sandboxes.placed, known)?;
         self.advance_sweep(Box::new(cleanup))
     }
@@ -185,7 +185,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             Progress::Waiting => self.cleanup = Some(cleanup),
             Progress::Record => self.ledger.submit(Request::Receipt(
                 cleanup,
-                std::mem::take(&mut self.provision.admissions.inventory),
+                std::mem::take(&mut self.provision.inventory),
             ))?,
             Progress::Done(result) => return Ok(Some(result)),
         }
@@ -201,7 +201,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     fn receive(&mut self, mut reply: Reply, ready: &mut Vec<Ready>) -> Result<(), String> {
-        reply.apply(&mut self.provision.admissions.inventory);
+        reply.apply(&mut self.provision.inventory);
         match reply {
             Reply::Published(result) => ready.push(Ready::Published(result)),
             Reply::Issued(handle, result) => self
@@ -216,14 +216,9 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 .get_mut(&handle)
                 .ok_or("missing launch claim")?
                 .saved(saved)?,
-            Reply::Socket(id, saved) => self
-                .provision
-                .active
-                .get_mut(&id)
-                .ok_or("missing local checkpoint")?
-                .saved(saved),
+            Reply::Socket(id, saved) => self.provision.socket_saved(id, saved)?,
             Reply::Persisted(id, claim, result) => {
-                let made = self.provision.admissions.persisted(id, &claim, result)?;
+                let made = self.provision.persisted(id, &claim, result)?;
                 ready.extend(self.register(id, Ok(made))?);
             }
             Reply::Deleted(id, result) => ready.push(Ready::Deleted(id, result)),
@@ -268,7 +263,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                 self.clock.now(),
                 handle,
                 self.sandboxes.placed,
-                &mut self.provision.admissions.inventory,
+                &mut self.provision.inventory,
             ) else {
                 continue;
             };
@@ -309,7 +304,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         match result {
             ResultOf::Created(result) => {
                 let start = start.ok_or("missing launch state")?;
-                match self.provision.admissions.begin(
+                match self.provision.created(
                     id,
                     start,
                     self.clock.now(),
@@ -326,11 +321,11 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             }
             ResultOf::Cleanup(reply) => {
                 let mut cleanup = self.cleanup.take().ok_or("unexpected cleanup result")?;
-                cleanup.complete(reply, &self.provision.admissions.inventory);
+                cleanup.complete(reply, &self.provision.inventory);
                 ready.extend(self.advance_sweep(cleanup)?.map(Ready::WorkFinished));
             }
             ResultOf::Deleted(live, deleted) => {
-                let removals = self.provision.admissions.inventory.after_delete(
+                let removals = self.provision.inventory.after_delete(
                     self.sandboxes.placed,
                     &mut self.sandboxes.logged,
                     live.which,
@@ -375,7 +370,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         let timeout = self.cloud.prepare(
             self.clock.now(),
             self.provider_wait(upper),
-            &mut self.provision.admissions.inventory,
+            &mut self.provision.inventory,
         );
         let mut events = self
             .poll

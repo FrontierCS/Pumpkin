@@ -278,24 +278,20 @@ impl Shutdown for World<'_> {
             assert!(cleanup.is_err(), "a failed ID repair must block cleanup");
             let remaining = disk.claims()?;
             assert!(
-                self.provision
-                    .admissions
-                    .inventory
-                    .outstanding()
-                    .any(|item| {
-                        let Ownership::Assigned(claim) = item else {
-                            return false;
-                        };
-                        claim.allocated()
-                            && self
-                                .resources
-                                .get(&claim.provider)
-                                .is_some_and(|slots| slots.contains_key(claim.id.as_str()))
-                            && remaining.iter().any(|item| {
-                                matches!(item, Ownership::Launch(launch)
+                self.provision.inventory.outstanding().any(|item| {
+                    let Ownership::Assigned(claim) = item else {
+                        return false;
+                    };
+                    claim.allocated()
+                        && self
+                            .resources
+                            .get(&claim.provider)
+                            .is_some_and(|slots| slots.contains_key(claim.id.as_str()))
+                        && remaining.iter().any(|item| {
+                            matches!(item, Ownership::Launch(launch)
                                 if launch.slot == claim.slot)
-                            })
-                    }),
+                        })
+                }),
                 "the unwritten sandbox must remain live with a durable launch intent"
             );
             self.disk.crashed = true;
@@ -357,7 +353,7 @@ impl<'p> World<'p> {
         let known = if self.disk.crashed {
             self.disk.claims()?
         } else {
-            self.provision.admissions.inventory.outstanding().collect()
+            self.provision.inventory.outstanding().collect()
         };
         let cleanup = Cleanup::new(id, self.placed, known)?;
         Ok(self.advance_cleanup(Box::new(cleanup)))
@@ -384,7 +380,7 @@ impl<'p> World<'p> {
                 }
                 Progress::Record if restarted => cleanup.record(self),
                 Progress::Record => {
-                    let inventory = std::mem::take(&mut self.provision.admissions.inventory);
+                    let inventory = std::mem::take(&mut self.provision.inventory);
                     self.enqueue(ledger::Request::Receipt(cleanup, inventory));
                     return None;
                 }
@@ -459,7 +455,7 @@ impl<'p> World<'p> {
         }
     }
 
-    fn created(
+    fn register(
         &mut self,
         id: u64,
         result: ledger::Registration<Check<'p>>,
@@ -600,7 +596,6 @@ impl<'p> World<'p> {
         self.storage.observe(Observation::Delete(id));
         let live = self.live.get(&id).ok_or("unknown simulated sandbox")?;
         self.provision
-            .admissions
             .inventory
             .deleting(self.placed, live.which, &live.sandbox);
         if let Some(remote) = self.remote(live.which.role()) {
@@ -681,7 +676,7 @@ impl<'p> World<'p> {
                 if !pending.ready(now, timeout, &mut self.socket_bytes, io.is_some())? {
                     continue;
                 }
-                let inventory = &mut self.provision.admissions.inventory;
+                let inventory = &mut self.provision.inventory;
                 let disk = &mut self.disk;
                 let result = match pending {
                     Pending::Socket(job) => {
@@ -816,7 +811,7 @@ impl<'p> World<'p> {
                         return Ok(ready);
                     }
                 }
-                cleanup.complete(reply, &self.provision.admissions.inventory);
+                cleanup.complete(reply, &self.provision.inventory);
                 ready.extend(self.advance_cleanup(cleanup).map(Ready::WorkFinished));
             }
             ResultOf::Console(reason) => ready.push(Ready::AdmissionFailed(id, reason)),
@@ -829,7 +824,7 @@ impl<'p> World<'p> {
             }
             ResultOf::Created(result) => {
                 let start = start.ok_or("missing launch state")?;
-                match self.provision.admissions.begin(
+                match self.provision.created(
                     id,
                     start,
                     self.now(),
@@ -838,7 +833,7 @@ impl<'p> World<'p> {
                     &mut self.logged,
                 )? {
                     ledger::Next::Persist(request) => self.enqueue(request),
-                    ledger::Next::Registered(made) => ready.extend(self.created(id, made)?),
+                    ledger::Next::Registered(made) => ready.extend(self.register(id, made)?),
                 }
             }
             ResultOf::Deleted(request, deleted) => {
@@ -866,7 +861,7 @@ impl<'p> World<'p> {
         if deleted.is_ok() {
             self.deleted(&self.placed.placement(which.role()).provider, key)?;
         }
-        let removals = self.provision.admissions.inventory.after_delete(
+        let removals = self.provision.inventory.after_delete(
             self.placed,
             &mut self.logged,
             which,
@@ -908,7 +903,7 @@ impl<'p> World<'p> {
             ControlFlow::Continue(next) => return Ok(Some(next)),
             ControlFlow::Break(reply) => reply,
         };
-        reply.apply(&mut self.provision.admissions.inventory);
+        reply.apply(&mut self.provision.inventory);
         if let ledger::Reply::Command(id, saved) | ledger::Reply::Socket(id, saved) = &reply {
             if let Some(claim) = saved.claim.as_ref().filter(|c| c.allocated()) {
                 assert_eq!(
@@ -966,15 +961,10 @@ impl<'p> World<'p> {
                     active.wake = due;
                 }
             }
-            ledger::Reply::Socket(id, saved) => self
-                .provision
-                .active
-                .get_mut(&id)
-                .ok_or("missing local checkpoint")?
-                .saved(saved),
+            ledger::Reply::Socket(id, saved) => self.provision.socket_saved(id, saved)?,
             ledger::Reply::Persisted(id, claim, result) => {
-                let made = self.provision.admissions.persisted(id, &claim, result)?;
-                ready.extend(self.created(id, Ok(made))?);
+                let made = self.provision.persisted(id, &claim, result)?;
+                ready.extend(self.register(id, Ok(made))?);
             }
             ledger::Reply::Deleted(id, result) => {
                 if result.is_ok() {

@@ -1,6 +1,5 @@
 //! A slot has at most one write in flight. Keep the inventory with
 //! the driver so unrelated receipts cannot delay an already known ID.
-use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +7,7 @@ use std::time::Duration;
 use provider::Created;
 
 use super::cleanup::Cleanup;
-use super::provision::Live;
+use super::provision::{Live, Provision};
 use crate::Entry;
 use crate::record::claim::{Claim, Journal, Launch, Storage};
 use crate::record::replace::{Publication, Step};
@@ -93,28 +92,14 @@ pub(super) struct Assigned<C> {
 
 pub(super) type Registration<C> = Result<Assigned<C>, crate::sandbox::StartFailure>;
 
-pub(super) struct Admissions<C> {
-    pub inventory: Inventory,
-    waiting: BTreeMap<u64, Assigned<C>>,
-}
-
-impl<C> Default for Admissions<C> {
-    fn default() -> Self {
-        Self {
-            inventory: Inventory::default(),
-            waiting: BTreeMap::new(),
-        }
-    }
-}
-
-impl<C> Admissions<C> {
-    pub(super) fn cancel(&mut self, id: u64) {
-        if let Some(admission) = self.waiting.get_mut(&id) {
+impl<C> Provision<'_, C> {
+    pub(super) fn cancel_admission(&mut self, id: u64) {
+        if let Some(admission) = self.persisting.get_mut(&id) {
             admission.cancel();
         }
     }
 
-    pub(super) fn begin(
+    pub(super) fn created(
         &mut self,
         id: u64,
         start: Start,
@@ -143,7 +128,7 @@ impl<C> Admissions<C> {
             Creation::Assigned { id, connection } => Next::Registered(Ok(assigned(id, connection))),
             Creation::Persist { claim, connection } => {
                 super::register(
-                    &mut self.waiting,
+                    &mut self.persisting,
                     id,
                     assigned(claim.id.clone(), connection),
                 );
@@ -159,7 +144,7 @@ impl<C> Admissions<C> {
         result: Result<(), String>,
     ) -> Result<Assigned<C>, String> {
         let admission = self
-            .waiting
+            .persisting
             .remove(&id)
             .ok_or("missing sandbox admission")?;
         result.map_err(|why| match &admission.connection {

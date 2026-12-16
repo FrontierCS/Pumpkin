@@ -135,7 +135,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             id,
             now,
             self.sandboxes.placed,
-            &mut self.provision.admissions.inventory,
+            &mut self.provision.inventory,
         );
         let watch = match (previous, job.wait.interest()) {
             (None, Some(interest)) => {
@@ -184,7 +184,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
                     id,
                     self.clock.now(),
                     self.sandboxes.placed,
-                    &mut self.provision.admissions.inventory,
+                    &mut self.provision.inventory,
                 ) {
                     Some(Advance::Write(write)) => {
                         self.ledger.submit(write)?;
