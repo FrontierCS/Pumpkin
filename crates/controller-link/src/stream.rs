@@ -1,8 +1,14 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 use schema::frame;
+use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+// Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
+// record keeps is at most what the gateway takes of a request.
+pub(super) const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
+const _: () = assert!(MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES);
 
 /// The head of an answer, or of a refusal.
 #[derive(Serialize, Deserialize)]
@@ -29,6 +35,41 @@ pub enum Unanswered {
     Failed(String),
 }
 
+/// The message of each frame of a request or answer's multipart body.
+#[derive(Serialize, Deserialize)]
+pub struct Part;
+
+pub fn write_parts(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    for part in body.chunks(frame::MAX_BODY_BYTES) {
+        frame::write(output, &Part, part)?;
+    }
+    Ok(())
+}
+
+/// The body of an answer whose head gives it as of `body_bytes`.
+pub fn body(input: &mut impl Read, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
+    if body_bytes > MAX_ANSWER_BODY_BYTES {
+        return Err(Unanswered::Failed(format!(
+            "its answer's body is of {body_bytes} bytes: expected {} MiB at most",
+            MAX_ANSWER_BODY_BYTES / 1024 / 1024
+        )));
+    }
+    let mut body = Vec::new();
+    while (body.len() as u64) < body_bytes {
+        let (Part, part) = read(input, "the answer's body")?;
+        let left = body_bytes - body.len() as u64;
+        if part.is_empty() || part.len() as u64 > left {
+            return Err(Unanswered::Failed(format!(
+                "a part of its answer's body is of {} bytes: expected 1 to {left}, what is \
+                 left of the body that the answer gives",
+                part.len()
+            )));
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(body)
+}
+
 /// The next frame of a streamed answer, or the peer's refusal at that point.
 pub fn item<H: DeserializeOwned>(
     input: &mut impl Read,
@@ -41,7 +82,19 @@ pub fn item<H: DeserializeOwned>(
     }
 }
 
-pub fn read<T: DeserializeOwned>(
+/// The message of the next frame, which has no body. `what` names it.
+pub fn head<T: DeserializeOwned>(input: &mut impl Read, what: &str) -> Result<T, Unanswered> {
+    let (message, body) = read(input, what)?;
+    if !body.is_empty() {
+        return Err(Unanswered::Failed(format!(
+            "{what} has a {}-byte body: expected none",
+            body.len()
+        )));
+    }
+    Ok(message)
+}
+
+fn read<T: DeserializeOwned>(
     input: &mut impl Read,
     what: &str,
 ) -> Result<(T, Vec<u8>), Unanswered> {

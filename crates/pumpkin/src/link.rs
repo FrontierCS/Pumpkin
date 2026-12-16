@@ -23,16 +23,17 @@ mod said;
 pub(crate) mod store;
 
 use std::io::{self, BufReader, Read, Write};
+use std::ops::ControlFlow;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
+use controller_link::follow::{Finished, Follower, Output};
 use controller_link::record;
-use controller_link::stream::{self, Head, Unanswered};
+use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
 use members::Member;
-use schema::frame::{self, MAX_BODY_BYTES};
+use schema::frame;
 use schema::ir::Sha256Digest;
-use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -43,11 +44,6 @@ use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
 use crate::{config, manifest, workspace};
-
-// Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
-// record keeps is at most what the gateway takes of a request.
-const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
-const _: () = assert!(MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES);
 
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
@@ -130,16 +126,6 @@ impl Ask {
         store::Parts::new(input, bytes as u64).read_to_end(&mut body)?;
         Ok(body)
     }
-}
-
-/// A job's log in frame bodies, milestones, then its ending.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Followed {
-    Logged,
-    Said { body_bytes: u64 },
-    Ran { writer: Option<String> },
-    Unstarted,
 }
 
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
@@ -571,10 +557,6 @@ pub(crate) struct Viewed {
     pub(crate) body: Vec<u8>,
 }
 
-/// The message of each frame of an answer's body: the frame's body is the next part of it.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Part;
-
 /// Writes the answer to `request` that `answering` gives, or the refusal of the message it
 /// returns.
 pub(crate) fn answer<R: Request>(
@@ -591,13 +573,6 @@ pub(crate) fn answer<R: Request>(
     };
     frame::write(output, &head, &[])?;
     write_parts(output, &body)
-}
-
-pub(crate) fn write_parts(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
-    for part in body.chunks(MAX_BODY_BYTES) {
-        frame::write(output, &Part, part)?;
-    }
-    Ok(())
 }
 
 /// Writes `head`, which `value`'s JSON is the body of, given its length, then that body.
@@ -779,10 +754,19 @@ impl Link {
         }
     }
 
-    pub(crate) fn item<H: DeserializeOwned>(
+    pub(crate) fn read_follow(
         &mut self,
-    ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
-        stream::item(&mut self.stdout)
+        follower: &mut Follower,
+        mut show: impl FnMut(Output<'_>),
+        progress: &mut dyn FnMut(),
+    ) -> Result<Result<Finished, String>, Unanswered> {
+        loop {
+            if let ControlFlow::Break(answer) =
+                follower.read(&mut self.stdout, &mut show, progress)?
+            {
+                return Ok(answer);
+            }
+        }
     }
 
     pub(crate) fn receive_copy(
@@ -804,7 +788,7 @@ impl Link {
     /// The next frame of a streamed answer, which has no body, or the peer's refusal at that
     /// point.
     fn item_head<H: DeserializeOwned>(&mut self) -> Result<Result<H, String>, Unanswered> {
-        let item = self.item()?;
+        let item = stream::item(&mut self.stdout)?;
         match item {
             Ok((head, body)) if body.is_empty() => Ok(Ok(head)),
             Ok((_, body)) => Err(Unanswered::Failed(format!(
@@ -822,40 +806,12 @@ impl Link {
             .map_err(|error| Unanswered::Failed(format!("{what} doesn't read: {error}")))
     }
 
-    /// The body of an answer whose head gives it as of `body_bytes`.
-    pub(crate) fn body(&mut self, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
-        if body_bytes > MAX_ANSWER_BODY_BYTES {
-            return Err(Unanswered::Failed(format!(
-                "its answer's body is of {body_bytes} bytes: expected {} MiB at most",
-                MAX_ANSWER_BODY_BYTES / 1024 / 1024
-            )));
-        }
-        let mut body = Vec::new();
-        while (body.len() as u64) < body_bytes {
-            let (Part, part) = stream::read(&mut self.stdout, "the answer's body")?;
-            let left = body_bytes - body.len() as u64;
-            if part.is_empty() || part.len() as u64 > left {
-                return Err(Unanswered::Failed(format!(
-                    "a part of its answer's body is of {} bytes: expected 1 to {left}, what is \
-                     left of the body that the answer gives",
-                    part.len()
-                )));
-            }
-            body.extend_from_slice(&part);
-        }
-        Ok(body)
+    fn body(&mut self, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
+        stream::body(&mut self.stdout, body_bytes)
     }
 
-    /// The message of the next frame, which has no body; `what` names it.
     fn received<T: DeserializeOwned>(&mut self, what: &str) -> Result<T, Unanswered> {
-        let (message, body) = stream::read(&mut self.stdout, what)?;
-        if !body.is_empty() {
-            return Err(Unanswered::Failed(format!(
-                "{what} has a {}-byte body: expected none",
-                body.len()
-            )));
-        }
-        Ok(message)
+        stream::head(&mut self.stdout, what)
     }
 }
 
