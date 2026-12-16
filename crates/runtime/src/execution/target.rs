@@ -47,8 +47,14 @@ enum Pending {
     Stdin(Run, PayloadRef),
     Input(Run, PayloadRef),
     Start(Run, Option<PayloadRef>),
-    Exit { command: u64, capture: bool },
-    Logs(Result<(), String>),
+    Exit {
+        command: u64,
+        capture: bool,
+    },
+    Logs {
+        command: u64,
+        status: Result<(), String>,
+    },
     Capture(u64),
 }
 
@@ -69,6 +75,7 @@ pub(super) enum Outstanding {
         stdin: Option<PayloadRef>,
     },
     Running(u64),
+    Logs(u64),
 }
 
 enum Next {
@@ -177,12 +184,10 @@ impl<'a> Target<'a> {
             },
             Pending::Exit { command, .. } => Outstanding::Running(command),
             Pending::Reserve(..) => Outstanding::Transfer { reserve: true },
-            Pending::Put(..)
-            | Pending::Get(_)
-            | Pending::Directory(..)
-            | Pending::Input(..)
-            | Pending::Logs(_)
-            | Pending::Capture(_) => Outstanding::Transfer { reserve: false },
+            Pending::Put(..) | Pending::Get(_) | Pending::Directory(..) | Pending::Input(..) => {
+                Outstanding::Transfer { reserve: false }
+            }
+            Pending::Logs { command, .. } | Pending::Capture(command) => Outstanding::Logs(command),
         }
     }
 
@@ -407,7 +412,12 @@ impl<'a> Target<'a> {
                 }))
             }
             Pending::Exit { command, capture } => exited(self.shared, command, capture, reply, log),
-            Pending::Logs(status) => status.map(|()| Next::Answer(Answer::Done)),
+            Pending::Logs { command, status } => {
+                if let Reply::Failed(reason) = reply {
+                    log.push(Targeted::IncompleteLog { command, reason });
+                }
+                status.map(|()| Next::Answer(Answer::Done))
+            }
             Pending::Capture(command) => captured(command, reply),
         }
     }
@@ -448,14 +458,15 @@ fn exited(
     });
     // Always collect the logs. Only a successful capture needs
     // their contents before the body can continue.
+    let logs = |status| Pending::Logs { command, status };
     let after = match (capture, status) {
-        (false, _) => Pending::Logs(Ok(())),
+        (false, _) => logs(Ok(())),
         (true, ExitStatus::Code(0)) => Pending::Capture(command),
         (true, ExitStatus::Code(code)) => {
-            Pending::Logs(Err(format!("command {command} exited with code {code}")))
+            logs(Err(format!("command {command} exited with code {code}")))
         }
         (true, ExitStatus::Signal(signal)) => {
-            Pending::Logs(Err(format!("command {command} ended by signal {signal}")))
+            logs(Err(format!("command {command} ended by signal {signal}")))
         }
     };
     let collect = output(shared, command, matches!(after, Pending::Capture(_)));

@@ -1620,7 +1620,7 @@ fn a_runner_command_cannot_start_after_its_lease_expires() {
 }
 
 fn job(seed: u64, payload: Vec<u8>, fault: Option<Fault>, wait: Duration) -> Simulation {
-    fixture(Setup::Jobs, 1, |placed, bodies| {
+    fixture(Setup::Job("return {}"), 1, |placed, bodies| {
         let provider = provider();
         let report = runtime::simulate(
             placed,
@@ -1648,6 +1648,57 @@ fn completed_job(seed: u64, payload: Vec<u8>, fault: Option<Fault>) -> Simulatio
         })
     )));
     report
+}
+
+#[test]
+fn a_lost_command_log_is_reported_without_changing_the_job_result() {
+    let body = "target.run([\"cat\"])\n    return {}";
+    fixture(Setup::Job(body), 1, |placed, bodies| {
+        // At the short deadline the caller stops waiting after the command
+        // has exited but before the shared target has collected its logs.
+        let cancelled = Duration::from_micros(64);
+        for wait in [Duration::from_secs(60), cancelled] {
+            for fault in [None, Some(Fault::FailTree(runtime::TreeOperation::Open))] {
+                let model = provider();
+                let report = runtime::simulate(
+                    placed,
+                    bodies,
+                    &super::task::single(&model),
+                    super::schedule(7, fault),
+                    super::agent_calls(),
+                    super::job_script("agent", "train", "payload", wait),
+                )
+                .unwrap();
+                assert_clean(&model.daemon.inventory());
+                if wait == cancelled {
+                    assert!(report.events.iter().any(|(_, event, _)| matches!(event,
+                    Event::CallFailed { job: decision::JobId(0), reason, .. } if reason == "the call was stopped"
+                )));
+                } else {
+                    assert!(report.events.iter().any(|(_, event, _)| matches!(
+                        event,
+                        Event::CallReturned {
+                            job: decision::JobId(0),
+                            ..
+                        }
+                    )));
+                }
+                let log = std::str::from_utf8(&report.files[Path::new("log.jsonl")]).unwrap();
+                assert_eq!(
+                    log.matches("job 0's command 0 log is incomplete").count(),
+                    usize::from(fault.is_some())
+                );
+                assert_eq!(
+                    log.contains("the tree storage operation failed"),
+                    fault.is_some()
+                );
+                for stream in ["stdout", "stderr"] {
+                    let file = format!("jobs/0/log/0/command.{stream}");
+                    assert_eq!(report.files.contains_key(Path::new(&file)), fault.is_none());
+                }
+            }
+        }
+    });
 }
 
 #[test]

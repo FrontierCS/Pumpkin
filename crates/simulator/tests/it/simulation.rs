@@ -104,14 +104,10 @@ def final_call(target: Target, outputs):
 "#
             .into());
         }
-        if matches!(self.0, Setup::Jobs) {
-            return Ok("def train(target: Target, payload: Payload):
-    return {}
-
-def final_call(target: Target, outputs):
-    return {}
-"
-            .into());
+        if let Setup::Job(body) = self.0 {
+            return Ok(format!(
+                "def train(target: Target, payload: Payload):\n    {body}\n\ndef final_call(target: Target, outputs):\n    return {{}}\n"
+            ));
         }
         if let Setup::Target(call) = self.0 {
             return Ok(format!(
@@ -139,7 +135,7 @@ enum Setup<'a> {
     ZeroGrace,
     SaveOnly,
     Model(u64),
-    Jobs,
+    Job(&'a str),
     SharedOutput,
     Transfer,
     Target(&'a str),
@@ -151,7 +147,7 @@ fn fixture<T>(
     run: impl FnOnce(&Placed, &runtime::task::Bodies<'_>) -> T,
 ) -> T {
     let mut ir = test_support::unrouted();
-    let jobs = matches!(setup, Setup::Jobs | Setup::SharedOutput);
+    let jobs = matches!(setup, Setup::Job(_) | Setup::SharedOutput);
     if jobs {
         ir["roles"][1]["runtime"]["target"]["lifetime"] = json!("work_phase");
         ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"]["body"]["file"] =
@@ -604,7 +600,7 @@ fn a_signal_during_readback_still_collects_the_shared_targets_output() {
 
 #[test]
 fn interrupted_collection_does_not_delay_another_driver() {
-    fixture(Setup::Jobs, 1, |placed, bodies| {
+    fixture(Setup::Job("return {}"), 1, |placed, bodies| {
         fixture(Setup::Complete, 1, |other, scripts| {
             for start in [4500, 5100] {
                 let model = provider();

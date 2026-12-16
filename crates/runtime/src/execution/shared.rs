@@ -144,14 +144,13 @@ impl Release {
                     return Err(format!("stopping the shared call's command failed: {why}"));
                 }
             },
-            (Wait::Logs(command, end), reply) => {
-                if let Reply::Failed(why) = reply {
-                    log(Entry::Note(format!(
-                        "job {}'s command log is incomplete: {why}",
-                        self.job.0
-                    )));
+            (wait @ (Wait::Logs(command, _) | Wait::Client(Outstanding::Logs(command))), reply) => {
+                if let Reply::Failed(reason) = reply {
+                    log(target(Targeted::IncompleteLog { command, reason }));
                 }
-                log(target(Targeted::Ended { command, end }));
+                if let Wait::Logs(_, end) = wait {
+                    log(target(Targeted::Ended { command, end }));
+                }
                 ready()
             }
             (Wait::Clear, Reply::Done) => {

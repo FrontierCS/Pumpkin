@@ -196,7 +196,7 @@ impl<S: Storage> Encoder<S> {
                 at,
                 json!({ "kind": "container_met", "sandbox": sandbox, "container": container }),
             ),
-            Entry::Target(job, targeted, at) => (at, targeted.event(job)),
+            Entry::Target(job, targeted, at) => return targeted.write(self, job, at),
         };
         self.observed(at, event, Vec::new())
     }
@@ -334,7 +334,10 @@ pub(super) enum Entry {
 /// `target_get` hold it.
 pub(super) enum Targeted {
     /// The call's payload is now at `path` in the target; `put` names it by its size and digest.
-    Put { path: AbsolutePath, put: PayloadRef },
+    Put {
+        path: AbsolutePath,
+        put: PayloadRef,
+    },
     /// A command has started, the body's `command`th, whose output the job's `log/<command>`
     /// holds once it exits.
     Run {
@@ -344,14 +347,35 @@ pub(super) enum Targeted {
     },
     /// The body's `command`th command exited, as `end` says; one that its call's end cut short
     /// has none.
-    Ended { command: u64, end: CommandEnd },
+    Ended {
+        command: u64,
+        end: CommandEnd,
+    },
+    IncompleteLog {
+        command: u64,
+        reason: String,
+    },
     /// The body got the file at `path`, which `got` names by its size and digest.
-    Get { path: AbsolutePath, got: PayloadRef },
+    Get {
+        path: AbsolutePath,
+        got: PayloadRef,
+    },
 }
 
 impl Targeted {
-    fn event(self, job: JobId) -> Value {
+    fn write(
+        self,
+        log: &mut Encoder<impl Storage>,
+        job: JobId,
+        at: Duration,
+    ) -> Result<(), String> {
         let mut event = match self {
+            Self::IncompleteLog { command, reason } => {
+                return log.note(&format!(
+                    "job {}'s command {command} log is incomplete: {reason}",
+                    job.0
+                ));
+            }
             Self::Put { path, put } => json!({
                 "kind": "target_put", "path": path, "digest": put.digest, "bytes": put.size,
             }),
@@ -374,7 +398,7 @@ impl Targeted {
             }),
         };
         event["job"] = json!(job);
-        event
+        log.observed(at, event, Vec::new())
     }
 }
 
