@@ -8,6 +8,11 @@ _ROUNDS = arg("rounds", int, default = 10)
 ROUNDS = _ROUNDS if _ROUNDS >= 1 and _ROUNDS <= MAX_ROUNDS else fail("rounds must be 1 to {}".format(MAX_ROUNDS))
 ROUND_SECONDS = arg("round_seconds", int, default = 3 * 60 * 60)
 CPUS = arg("cpus", int, default = 8)
+_MODEL = arg("model", str, default = "claude-fable-5-2")
+_EFFORT = arg("effort", str, default = "xhigh")
+_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+MODEL = _MODEL if _MODEL and not _MODEL.startswith("-") else fail("give a Claude model name")
+EFFORT = _EFFORT if _EFFORT in _EFFORTS else fail("choose an effort from " + ", ".join(_EFFORTS))
 
 # The owner of the secret file, so that Claude Code's user can read it.
 UID = arg("uid", int, default = 1000)
@@ -48,7 +53,14 @@ workflow(
             "image": IMAGE,
             "user": {"uid": UID, "gid": UID},
             "needs": {"cpu_millis": CPUS * 1000, "memory_bytes": CPUS * 2 * GiB},
-            "runtime": {"runner": {"cwd": "/work", "env": ["TMPDIR=/work/tmp"]}},
+            "runtime": {"runner": {
+                "cwd": "/work",
+                "env": [
+                    "TMPDIR=/work/tmp",
+                    "RALPH_MODEL=" + MODEL,
+                    "RALPH_EFFORT=" + EFFORT,
+                ],
+            }},
             "trusted": {"secrets": ["claude_code_oauth_token"]},
         },
     ],

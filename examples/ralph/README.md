@@ -1,6 +1,6 @@
 # Ralph loop on Pumpkin
 
-This task runs a bounded Ralph loop on this repository as one Pumpkin run. It is for the operator who improves Pumpkin with Claude Code between releases. Each round starts Claude Code 2.1.348 (Opus 5.5, `xhigh` effort) in a fresh local sandbox. The session gets the same prompt, [PROMPT.md](PROMPT.md), and a clone of the last verified commit, and nothing from earlier rounds. The final call runs the rounds and verifies each result on its own sandbox. It accepts a clean descendant commit, and stops on a failure, a usage limit, or a round that changes nothing.
+This task runs a bounded Ralph loop on this repository as one Pumpkin run. It is for the operator who improves Pumpkin with Claude Code between releases. Each round starts Claude Code 2.1.348 in a fresh local sandbox. The session gets the same prompt, [PROMPT.md](PROMPT.md), and a clone of the last verified commit, and nothing from earlier rounds. The final call runs the rounds and verifies each result on its own sandbox. It accepts a clean descendant commit, and stops on a failure, a usage limit, or a round that changes nothing.
 
 Claude Code signs in with the owner's subscription, directly to Anthropic. So its sandbox is a trusted role: it shares the host's network and reads one secret file, read-only, at `/run/secrets/claude_code_oauth_token`. The task names the secret but never holds it, so the token stays out of the source, image, and record. Only a machine whose configuration has `[containerd.trusted]` places a trusted role.
 
@@ -20,6 +20,8 @@ printf '\n[containerd.trusted.secrets]\nclaude_code_oauth_token = "%s"\n' "$HOME
 ## A batch
 
 From a clean checkout, bundle the commit to start from, then run. Use `--arg rounds=1` for a smoke test.
+
+The default is Fable 5.2 at `xhigh` effort. Set `--arg model=claude-fable-5-2` and `--arg effort=xhigh` to choose the model and effort for every round in the run. Claude Code accepts `low`, `medium`, `high`, `xhigh` and `max` for effort.
 
 ```sh
 git bundle create examples/ralph/seed.bundle HEAD

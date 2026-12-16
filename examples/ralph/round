@@ -18,7 +18,7 @@ export GIT_COMMITTER_NAME=Claude GIT_COMMITTER_EMAIL=noreply@anthropic.com
 # The token stays out of arguments and files: Claude Code reads it from its environment.
 CLAUDE_CODE_OAUTH_TOKEN=$(cat /run/secrets/claude_code_oauth_token) || report failed "the token is unreadable"
 export CLAUDE_CODE_OAUTH_TOKEN
-claude --print --model claude-opus-5-5 --effort xhigh --dangerously-skip-permissions \
+claude --print --model "$RALPH_MODEL" --effort "$RALPH_EFFORT" --dangerously-skip-permissions \
     --output-format text </opt/ralph/PROMPT.md >"$out/claude.txt" 2>"$out/claude.err"
 status=$?
 unset CLAUDE_CODE_OAUTH_TOKEN
