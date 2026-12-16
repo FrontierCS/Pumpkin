@@ -5082,9 +5082,9 @@ fn keywords_hold_data() {
     }
 }
 
-struct PlanTestFiles(&'static str);
+struct PlanTestFiles<'s>(&'s str);
 
-impl Loader for PlanTestFiles {
+impl Loader for PlanTestFiles<'_> {
     fn load(&mut self, label: &Label) -> Result<String, String> {
         match label.path() {
             "task.star" => Ok(self.0.to_owned()),
@@ -5221,11 +5221,207 @@ fn plan_image_uses_and_skips_unused() {
             (4, "other".to_owned()),
         ]
     );
-    // Literal low-hex digest stays untouched and never collides with Plan indices.
     assert_eq!(
         built_workflow.ir().roles[1].image.as_str(),
         "sha256:00000000000000000000000000000000000000000000000000000000000000ff"
     );
+}
+
+fn image_plan([runner, companion, judge]: [&str; 3]) -> lang::Plan {
+    let source = IMAGE_USES_WORKFLOW
+        .replace("UNUSED =", "FIRST =")
+        .replace(
+            r#""image": LITERAL_LOW_HEX"#,
+            &format!(r#""image": {runner}"#),
+        )
+        .replace(r#""image": COMPANION"#, &format!(r#""image": {companion}"#))
+        .replace(r#""image": LITERAL_JUDGE"#, &format!(r#""image": {judge}"#))
+        .replace("OTHER_USED]", "FIRST]");
+    lang::evaluate(
+        &Label::parse("//task.star").unwrap(),
+        &mut PlanTestFiles(&source),
+        &Args::parse([]).unwrap(),
+        Bounds::WORKFLOW,
+    )
+    .unwrap()
+}
+
+fn role_images(workflow: &Workflow) -> [&ir::Image; 3] {
+    let roles = &workflow.ir().roles;
+    let ir::Runtime::Runner(runner) = &roles[1].runtime else {
+        panic!("the second role must be the runner")
+    };
+    [
+        &roles[1].image,
+        &runner.companions[0].image,
+        &roles[2].image,
+    ]
+}
+
+#[test]
+fn plan_distinguishes_literal_images_from_declarations() {
+    let one = test_digest(1);
+    let six = test_digest(6);
+    let built_id = test_digest(0xb000);
+    for index in 0..3 {
+        let mut images = [
+            format!(r#""{one}""#),
+            format!(r#""{six}""#),
+            String::from("FIRST"),
+        ];
+        images.swap(index, 2);
+        let plan = image_plan(images.each_ref().map(String::as_str));
+        let (checked, _) = plan.check(|_, _| Vec::new()).unwrap();
+        let draft = role_images(&checked)[index];
+        assert_ne!(draft, &one);
+        assert_ne!(draft, &six);
+        let mut expected = [&one, &six, draft];
+        expected.swap(index, 2);
+        assert_eq!(role_images(&checked), expected);
+        assert_eq!(
+            checked.agents().next().unwrap().command.argv.args()[1],
+            draft.as_str()
+        );
+
+        let mut resolver = DagProbeResolver::new([]);
+        let targeted = plan.with_targets(|_, _| Ok::<_, ()>(())).unwrap().unwrap();
+        let built = targeted.resolve(JOBS, &mut resolver).unwrap();
+        expected[index] = &built_id;
+        assert_eq!(role_images(&built), expected);
+        assert_eq!(
+            built.agents().next().unwrap().command.argv.args()[1],
+            built_id.as_str()
+        );
+    }
+}
+
+#[test]
+fn plan_refuses_a_runner_using_the_targets_image() {
+    for image in ["FIRST", "LITERAL_LOW_HEX"] {
+        let plan = image_plan([image, "COMPANION", image]);
+        let problem = plan.check(|_, _| Vec::new()).unwrap_err();
+        assert!(
+            problem.to_string().contains("runs target `judge`'s image"),
+            "{problem}"
+        );
+        let failure = plan.local().err().unwrap();
+        assert_eq!(failure.to_string(), problem.to_string());
+    }
+    for (cached, digest) in [(false, 0xb000), (true, 0xc000)] {
+        let judge = format!(r#""{}""#, test_digest(digest));
+        let plan = image_plan(["FIRST", "COMPANION", &judge]);
+        plan.check(|_, _| Vec::new()).unwrap();
+        let mut resolver = DagProbeResolver::new(cached.then_some(0));
+        let problem = plan.resolve(JOBS, &mut resolver).unwrap_err();
+        assert!(
+            problem.to_string().contains("runs target `judge`'s image"),
+            "{problem}"
+        );
+        assert!(
+            problem.to_string().contains(test_digest(digest).as_str()),
+            "{problem}"
+        );
+    }
+}
+
+#[test]
+fn plan_reserves_digests_before_reading_the_ir() {
+    let [model, path, parent, key, default, later] = [1, 2, 3, 4, 5, 6].map(test_digest);
+    let library = format!(
+        r#"
+def work(t, p, digest: str = "{default}"):
+    return {{"digest": digest}}
+
+def finish(t, outputs, *, data):
+    return {{}}
+"#
+    );
+    let entry = format!(
+        r#"
+load("//lib/parts.star", "AGENT", "FINAL_TARGET", "FINAL")
+load("//lib.star", "work", "finish")
+
+IMAGE = image("Dockerfile", context = "//images")
+JOB = {{"body": work, "target": "worker", "call_timeout_seconds": 1, "payload_max_bytes": 1}}
+RUNTIME = AGENT["runtime"]["agent"] | {{
+    "egress": {{"model": [{{"api": "chat", "models": [IMAGE, "{model}"]}}]}},
+    "grants": [{{"name": "job", "job": JOB}}],
+}}
+FILE = {{"size": 0, "url": "https://example.org/data", "sha256": AGENT["image"]}}
+PATHS = (IMAGE, "{path}", "{parent}/child", "{later}/child")
+ASSETS = [{{"path": "/data", "files": [FILE | {{"path": p}} for p in PATHS]}}]
+workflow(
+    name = "mixed",
+    roles = [
+        AGENT | {{"image": IMAGE, "runtime": {{"agent": RUNTIME}}, "assets": ASSETS}},
+        FINAL_TARGET | {{"name": "worker"}},
+        FINAL_TARGET,
+    ],
+    final = FINAL | {{"body": finish, "keywords": {{"data": {{"{key}": IMAGE}}}}}},
+    deadline_seconds = 1,
+)
+"#
+    );
+    let mut sources = Sources {
+        held: &[("task.star", &entry), ("lib.star", &library)],
+        files: &files(),
+    };
+    let plan = lang::evaluate(
+        &Label::parse("//task.star").unwrap(),
+        &mut sources,
+        &Args::parse([]).unwrap(),
+        Bounds::WORKFLOW,
+    )
+    .unwrap();
+    let (checked, _) = plan.check(|_, _| Vec::new()).unwrap();
+    let image = &checked.ir().roles[0].image;
+    for reserved in [&model, &path, &parent, &key, &default, &later] {
+        assert_ne!(image, reserved);
+    }
+    assert_eq!(
+        checked.final_call().keywords["data"][key.as_str()],
+        image.as_str()
+    );
+    let (_, job) = checked.job_functions().next().unwrap();
+    let argument = &job.body.arguments[&ir::Name::from_static("digest")];
+    assert_eq!(
+        argument,
+        &ir::Argument::Str {
+            default: Some(default.to_string())
+        }
+    );
+    let built = plan.resolve(JOBS, &mut DagProbeResolver::new([])).unwrap();
+    assert_eq!(built.ir().roles[0].image, test_digest(0xb000));
+    assert_eq!(
+        built.final_call().keywords["data"][key.as_str()],
+        test_digest(0xb000).as_str()
+    );
+}
+
+#[test]
+fn plan_visits_shared_values_once_before_reporting_an_invalid_role() {
+    use std::fmt::Write as _;
+
+    let mut source = String::from("x0 = image(\"Dockerfile\", context = \"//images\")\n");
+    for n in 0..96 {
+        let expr = match n % 3 {
+            0 => format!("[x{n}, x{n}]"),
+            1 => format!("(x{n}, x{n})"),
+            _ => format!("{{\"a\": x{n}, \"b\": x{n}}}"),
+        };
+        writeln!(source, "x{} = {expr}", n + 1).unwrap();
+    }
+    source
+        .push_str("workflow(name = \"bad\", roles = [x96], final = None, deadline_seconds = 1)\n");
+    let plan = lang::evaluate(
+        &Label::parse("//task.star").unwrap(),
+        &mut PlanTestFiles(&source),
+        &Args::parse([]).unwrap(),
+        Bounds::WORKFLOW,
+    )
+    .unwrap();
+    let error = plan.check(|_, _| Vec::new()).unwrap_err();
+    assert!(error.to_string().contains("the IR's /roles/0"), "{error}");
 }
 
 const THREE_NODE_DAG_WORKFLOW: &str = r#"

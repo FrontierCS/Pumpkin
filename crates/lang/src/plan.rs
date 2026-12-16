@@ -17,7 +17,7 @@ use schema::sandbox::RelativePath;
 use schema::workflow::{RoleId, Workflow};
 
 use crate::problem::{Fault, Finding, Problem, Problems, Sources, list};
-use crate::value::{ImageId, Span, Value};
+use crate::value::{ImageId, Key, Kind, Span, Value};
 use crate::{Args, Label, SourceMap};
 
 /// Where a declared image is directly referenced in the workflow's IR.
@@ -189,6 +189,7 @@ pub struct Plan {
     sources: Sources,
     workflow: WorkflowCall,
     images: Vec<Declaration>,
+    stand_ins: Vec<Option<ir::Image>>,
 }
 
 impl Plan {
@@ -204,6 +205,7 @@ impl Plan {
         let problems = match planned.workflow {
             Some(workflow) if undeclared.is_empty() => {
                 return Ok(Self {
+                    stand_ins: stand_ins(&workflow.fields, planned.images.len()),
                     sources,
                     workflow,
                     images: planned.images,
@@ -272,9 +274,7 @@ impl Plan {
             let found = recipes(recipe, &names).into_iter();
             problems.extend(found.map(|message| Problem::At(place.fault(message))));
         }
-        let stand_ins: Vec<Option<ir::Image>> =
-            (0..self.images.len()).map(|i| Some(stand_in(i))).collect();
-        match self.workflow_with_refs(&stand_ins) {
+        match self.workflow_with_refs(&self.stand_ins) {
             Ok((workflow, map, _)) if problems.is_empty() => Ok((workflow, map)),
             Ok(_) => Err(Problems::new(self.sources.clone(), problems)),
             Err(found) => {
@@ -296,9 +296,8 @@ impl Plan {
         mut assign: impl FnMut(&[ImageUse], &[&T]) -> Result<T, E>,
     ) -> Result<Result<TargetedPlan<T>, E>, Problems> {
         let count = self.images.len();
-        let stand_ins: Vec<Option<ir::Image>> = (0..count).map(|i| Some(stand_in(i))).collect();
         let (workflow, _, refs) = self
-            .workflow_with_refs(&stand_ins)
+            .workflow_with_refs(&self.stand_ins)
             .map_err(|problems| Problems::new(self.sources.clone(), problems))?;
         let mut uses: Vec<Vec<ImageUse>> = alloc::vec![Vec::new(); count];
         for (pointer, id) in refs {
@@ -624,10 +623,73 @@ fn declared<'p, B>(image: &'p Image, done: &'p [Option<B>]) -> Declared<'p, B> {
     }
 }
 
-// The ID that stands for the image at `place` among a plan's before it is built: a manifest
-// digest, as a built one's is, and no other image's.
-fn stand_in(place: usize) -> ir::Image {
-    match ir::Image::try_from(format!("sha256:{:064x}", place + 1)) {
+// The IR checks uniqueness while it decodes fields such as model lists and
+// asset paths. Assign every declaration a distinct digest before decoding.
+fn stand_ins(fields: &Value, count: usize) -> Vec<Option<ir::Image>> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut reserved = Reserved::default();
+    reserved.visit(fields);
+    (1_u64..)
+        .filter(|n| !reserved.numbers.contains(n))
+        .take(count)
+        .map(|n| Some(stand_in(n)))
+        .collect()
+}
+
+#[derive(Default)]
+struct Reserved {
+    // Immutable backing allocations stay alive throughout the walk. Use addresses
+    // only for membership, since a shared value can have exponentially many paths.
+    seen: BTreeSet<*const ()>,
+    numbers: BTreeSet<u64>,
+}
+
+impl Reserved {
+    fn first<T>(&mut self, items: &[T]) -> bool {
+        !items.is_empty() && self.seen.insert(items.as_ptr().cast())
+    }
+
+    fn visit(&mut self, value: &Value) {
+        match &value.kind {
+            Kind::Str(text) => self.text(text),
+            Kind::List(items) | Kind::Tuple(items) if self.first(items) => {
+                for item in items.iter() {
+                    self.visit(item);
+                }
+            }
+            Kind::Dict(entries) if self.first(entries) => {
+                for entry in entries.iter() {
+                    if let Key::Str(text) = &entry.key {
+                        self.text(text);
+                    }
+                    self.visit(&entry.value);
+                }
+            }
+            Kind::Function(function) if self.first(&function.defaults) => {
+                for default in function.defaults.iter().flatten() {
+                    self.visit(default);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        // A file named by an image cannot also be an asset file's parent.
+        if let Some(rest) = text.strip_prefix("sha256:")
+            && matches!(rest.as_bytes().get(64), None | Some(b'/'))
+            && let Some(hex) = rest.get(..64)
+            && let Ok(number) = u64::from_str_radix(hex, 16)
+        {
+            self.numbers.insert(number);
+        }
+    }
+}
+
+fn stand_in(number: u64) -> ir::Image {
+    match ir::Image::try_from(format!("sha256:{number:064x}")) {
         Ok(image) => image,
         Err(error) => unreachable!(
             "`sha256:` and 64 lowercase hexadecimal digits are an image's manifest digest, yet \
