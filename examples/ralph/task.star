@@ -17,7 +17,7 @@ EFFORT = _EFFORT if _EFFORT in _EFFORTS else fail("choose an effort from " + ", 
 # The owner of the secret file, so that Claude Code's user can read it.
 UID = arg("uid", int, default = 1000)
 
-IMAGE = image("Dockerfile")
+IMAGE = image("Dockerfile", args = {"RALPH_UID": str(UID)})
 
 workflow(
     name = "examples/ralph",

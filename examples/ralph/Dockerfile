@@ -18,6 +18,8 @@ RUN rm --force /etc/apt/sources.list.d/debian.sources && printf 'deb [check-vali
 # against its channel's manifest. Any user may add others, since a round may change the pins.
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN --mount=type=bind,from=rustup,target=/mnt/rustup /mnt/rustup/rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.99.1 --component clippy,rustfmt --target wasm32-unknown-unknown,x86_64-unknown-linux-musl && rustup toolchain install nightly-2026-11-07 --profile minimal --component rustfmt && chmod --recursive a+rwX /opt/rustup /opt/cargo
+ARG RALPH_UID
+RUN getent passwd "$RALPH_UID" >/dev/null || useradd --uid "$RALPH_UID" --home-dir /pumpkin/home --no-create-home --shell /bin/bash ralph
 COPY --from=claude-code /claude /usr/local/bin/claude
 COPY round verify PROMPT.md seed.bundle /opt/ralph/
 RUN chmod 0555 /usr/local/bin/claude /opt/ralph/round /opt/ralph/verify && chmod 0444 /opt/ralph/PROMPT.md /opt/ralph/seed.bundle && mkdir --mode=1777 /work
