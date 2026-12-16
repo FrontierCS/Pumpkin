@@ -16,8 +16,8 @@ use schema::workflow::{AgentId, TargetId, Workflow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::Stopped;
 use super::sandbox::Deleted;
+use super::{Stopped, failed_also};
 
 pub(super) mod outcome;
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -133,7 +133,11 @@ impl<S: Storage> Encoder<S> {
         self.observed(answered.ended, event, Vec::new())
     }
 
-    pub(super) fn entry(&mut self, entry: Entry) -> Result<(), String> {
+    pub(super) fn drain(&mut self, entries: &mut Vec<Entry>) -> Result<(), String> {
+        self.write_entries(entries.drain(..))
+    }
+
+    fn entry(&mut self, entry: Entry) -> Result<(), String> {
         let (at, event) = match entry {
             Entry::Note(note) => return self.note(&note),
             Entry::AgentCollected(id) => return self.told(agent_event("agent_collected", id)),
@@ -233,8 +237,38 @@ impl<S: Storage> Encoder<S> {
         self.append(record)
     }
 
-    pub(super) fn note(&mut self, note: &str) -> Result<(), String> {
+    fn note(&mut self, note: &str) -> Result<(), String> {
         self.append(json!({ "note": note }))
+    }
+
+    pub(super) fn finish<T>(
+        &mut self,
+        mut outcome: Result<T, Stopped>,
+        logged: Vec<Entry>,
+        sync: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<T, Stopped> {
+        if let Err(interrupted @ Stopped::Interrupted(_)) = &outcome {
+            let noted = self.note(&format!("the run {interrupted}"));
+            outcome = failed_also(outcome, noted);
+        }
+        if !self.incomplete() {
+            outcome = failed_also(outcome, self.write_entries(logged));
+        }
+        if let Err(failed @ Stopped::Failed(_)) = &outcome
+            && !self.incomplete()
+        {
+            let noted = self.note(&format!("the run {failed}"));
+            outcome = failed_also(outcome, noted);
+        }
+        // Sync even lines that triggered no action before writing the final report.
+        failed_also(outcome, sync(self))
+    }
+
+    fn write_entries(&mut self, logged: impl IntoIterator<Item = Entry>) -> Result<(), String> {
+        for entry in logged {
+            self.entry(entry)?;
+        }
+        Ok(())
     }
 }
 

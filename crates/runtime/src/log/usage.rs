@@ -27,16 +27,7 @@ pub(crate) struct Report {
 }
 
 impl<H: Host> Log<'_, H> {
-    pub(crate) fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
-        // An interruption is already recorded when the loop observes it.
-        let noted = match &outcome {
-            Err(failed @ Stopped::Failed(_)) if !self.incomplete() => {
-                self.note(&format!("the run {failed}"))
-            }
-            _ => Ok(()),
-        };
-        // Even lines that led to no action must last before publishing the outcome.
-        let outcome = failed_also(failed_also(outcome, noted), self.sync());
+    pub(crate) fn report(self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
         match super::progress(dir) {
             Ok(readout) => {
                 let partial = self.incomplete() || !readout.unread.is_empty();

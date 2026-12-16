@@ -19,7 +19,7 @@ use stdx::reactor::Interest;
 
 use super::provision::{Live, Provision};
 use super::{Bytes, Endpoint, Entry, Io, Journal, Owner, Ready, Shutdown, Stopped, Which, Work};
-use crate::log::{Encoder, Sink as _, Storage};
+use crate::log::{Encoder, Storage};
 use crate::record::claim::Claim;
 use crate::record::{self, Stored};
 
@@ -432,13 +432,7 @@ impl<'w> World<'w> {
         outcome: Result<Outcome, Stopped>,
         cleanup_error: Option<Stopped>,
     ) -> Result<Report, Stopped> {
-        let (mut files, events) = if let Some(mut record) = record {
-            if !self.disk.crashed {
-                self.flush(
-                    &mut record,
-                    outcome.as_ref().err().or(cleanup_error.as_ref()),
-                )?;
-            }
+        let (mut files, events) = if let Some(record) = record {
             let mut files = self.trees.files().contents();
             files.append(&mut self.models.storage.files);
             files.insert("log.jsonl".into(), self.storage.bytes.take());
@@ -478,35 +472,32 @@ impl<'w> World<'w> {
         })
     }
 
-    fn flush(&mut self, record: &mut Record<'_>, stopped: Option<&Stopped>) -> Result<(), String> {
+    fn flush(
+        &mut self,
+        record: &mut Record<'_>,
+        result: Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
         let before = self.storage.bytes.borrow().len();
-        if !record.log.incomplete() {
-            if let Some(error @ Stopped::Interrupted(_)) = stopped {
-                record.log.note(&format!("the run {error}"))?;
-            }
-            for entry in self.logged.drain(..) {
-                record.log.entry(entry)?;
-            }
-            if let Some(error @ Stopped::Failed(_)) = stopped {
-                record.log.note(&format!("the run {error}"))?;
-            }
-        }
-        let line = self.storage.bytes.borrow()[before..].to_vec();
-        let appended = !line.is_empty();
-        if appended {
-            self.storage.observe(Observation::Append {
-                line,
-                durable: true,
-            });
-        }
-        let durable = self.storage.durable.get();
-        self.storage.sync().map_err(|why| why.to_string())?;
-        if appended {
-            self.storage.observe(Observation::Appended);
-        } else if self.storage.durable.get() != durable {
-            self.storage.observe(Observation::Synced);
-        }
-        Ok(())
+        record
+            .log
+            .finish(result, std::mem::take(&mut self.logged), |log| {
+                let durable = self.storage.durable.get();
+                let line = self.storage.bytes.borrow()[before..].to_vec();
+                let appended = !line.is_empty();
+                if appended {
+                    self.storage.observe(Observation::Append {
+                        line,
+                        durable: true,
+                    });
+                }
+                log.sync()?;
+                if appended {
+                    self.storage.observe(Observation::Appended);
+                } else if self.storage.durable.get() != durable {
+                    self.storage.observe(Observation::Synced);
+                }
+                Ok(())
+            })
     }
 
     // Consume a deterministic part of a frame, sometimes none even after a

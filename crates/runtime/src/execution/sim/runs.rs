@@ -458,9 +458,11 @@ impl<'w> Task<'w> {
         };
         let settled = world.settle(&mut driver.record, &mut driver.owner);
         let result = crate::failed_also(completed, settled);
+        let outcome = world.observed(driver.owner);
+        let result = world.flush(&mut driver.record, result);
         Ok(ControlFlow::Break(Done::recorded(
             driver.record,
-            world.observed(driver.owner),
+            outcome,
             result,
         )))
     }

@@ -461,6 +461,31 @@ fn an_unsynced_receipt_never_reaches_the_agent() {
 }
 
 #[test]
+fn the_log_records_an_interrupt_before_cleanup_and_a_failure_after_it() {
+    for fault in [Fault::InterruptAppend, Fault::Sync] {
+        let report = inject(fault);
+        let log = &report.files[Path::new("log.jsonl")];
+        assert_eq!(report.durable, log.len());
+        assert_eq!(report.replies, []);
+        let lines = serde_json::Deserializer::from_slice(log)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let [.., first, last] = lines.as_slice() else {
+            panic!("missing the log's final entries")
+        };
+        let stopped = report.outcome.unwrap_err();
+        let (note, deletion) = match (fault, &stopped) {
+            (Fault::InterruptAppend, runtime::Stopped::Interrupted(_)) => (first, last),
+            (Fault::Sync, runtime::Stopped::Failed(_)) => (last, first),
+            _ => panic!("{fault:?} stopped the run with {stopped}"),
+        };
+        assert_eq!(note["note"], format!("the run {stopped}"));
+        assert_eq!(deletion["event"]["kind"], "sandbox_deleted");
+    }
+}
+
+#[test]
 fn a_short_append_keeps_the_complete_line_before_the_failed_receipt() {
     fixture(Setup::Complete, 2, |placed, bodies| {
         let model = provider();

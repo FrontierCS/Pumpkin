@@ -211,9 +211,8 @@ impl<H: Host + Sync> Run<'_, H> {
             private,
             (core, actions),
         );
-        let outcome = runtime.note_interrupt(outcome);
-        let outcome = failed_also(outcome, runtime.settle(sandboxes.logged));
-        Ok(runtime.log.finish(&self.dir, outcome))
+        let outcome = runtime.log.finish(outcome, sandboxes.logged, Log::sync);
+        Ok(runtime.log.report(&self.dir, outcome))
     }
 }
 
@@ -224,23 +223,4 @@ pub(crate) struct Runtime<'r, H: Host> {
     pub(crate) clock: H::Clock,
     pub(crate) unix_start: UnixTime,
     pub(crate) log: Log<'r, H>,
-}
-
-impl<H: Host> Runtime<'_, H> {
-    fn note_interrupt<T>(&mut self, result: Result<T, Stopped>) -> Result<T, Stopped> {
-        if let Err(interrupted @ Stopped::Interrupted(_)) = &result {
-            let noted = self.log.note(&format!("the run {interrupted}"));
-            return failed_also(result, noted);
-        }
-        result
-    }
-
-    fn settle(&mut self, logged: Vec<log::Entry>) -> Result<(), String> {
-        if !self.log.incomplete() {
-            for entry in logged {
-                self.log.entry(entry)?;
-            }
-        }
-        Ok(())
-    }
 }

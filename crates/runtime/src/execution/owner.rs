@@ -515,9 +515,7 @@ impl<'w> Owner<'w> {
         let encoder = log.encoder();
         encoder.begin_batch();
         for entries in [io.entries(), &mut self.entries] {
-            for entry in entries.drain(..) {
-                encoder.entry(entry)?;
-            }
+            encoder.drain(entries)?;
         }
         for (caller, refused) in &self.refusals {
             encoder.refused(*caller, refused)?;

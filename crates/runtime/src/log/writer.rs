@@ -230,11 +230,11 @@ impl<S: Storage> Encoder<S> {
         self.recorded(next, result)
     }
 
-    pub(crate) fn incomplete(&self) -> bool {
+    pub(super) fn incomplete(&self) -> bool {
         matches!(self.output, Output::Failed)
     }
 
-    pub(super) fn sync(&mut self) -> Result<(), String> {
+    pub(crate) fn sync(&mut self) -> Result<(), String> {
         match &mut self.output {
             Output::Building { batch, .. } => {
                 batch.durable = true;
