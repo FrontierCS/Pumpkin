@@ -8,7 +8,7 @@ ADD --checksum=sha256:4b9d91c439fe61367d06c797a894a59838b82b8b381425660361cf04cf
 
 # Rustup 1.29.0's installer, by the SHA-256 that its release publishes beside it.
 FROM scratch AS rustup
-ADD --checksum=sha256:4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10 https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-gnu/rustup-init /rustup-init
+ADD --chmod=0555 --checksum=sha256:4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10 https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-gnu/rustup-init /rustup-init
 
 # Debian 12's slim image of 2026-10-27, by the digest of its index, with the packages of Debian's
 # snapshot of that day, which apt checks against Debian's keys.
