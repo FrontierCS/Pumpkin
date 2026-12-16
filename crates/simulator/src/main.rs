@@ -36,6 +36,7 @@ mod faults;
 mod incident;
 mod language;
 mod model;
+mod offers;
 mod output;
 mod record;
 mod registry;
@@ -68,6 +69,7 @@ struct Options {
 enum Suite {
     Driver,
     Language,
+    Offers,
     Topology,
     Mixed,
     Hosted,
@@ -89,6 +91,7 @@ impl Suite {
                 case.run(seed, batch);
             }
             Self::Language => language::run(seed, batch, choices),
+            Self::Offers => offers::run(seed, batch, choices),
             Self::Topology => topology::run(seed, batch, choices),
             Self::Mixed => cloud::mixed::run(seed, batch),
             Self::Hosted => cloud::hosted::run(seed, batch),
@@ -112,6 +115,7 @@ fn workloads(seed: u64, options: &Options, batch: &mut Batch) {
     Suite::Language.run(seed, batch, None);
     match seed % 16 {
         0 => Suite::Mixed.run(seed, batch, None),
+        1 | 9 => Suite::Offers.run(seed, batch, None),
         8 => Suite::Hosted.run(seed, batch, None),
         3 | 11 => Suite::Topology.run(seed, batch, None),
         _ => {}
@@ -156,6 +160,7 @@ struct Batch {
     contended_locks: u64,
     models: model::Stats,
     language: language::Stats,
+    offers: offers::Stats,
     topology: topology::Stats,
     copies: copy::Stats,
     outputs: output::Stats,

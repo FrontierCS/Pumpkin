@@ -82,7 +82,7 @@ pub fn capacity<P>(
     placed: &Placed,
     providers: &ByProvider<P>,
     mut refused: Vec<ParseError>,
-    check: impl Fn(&P, &[Vec<Role>]) -> Result<(), String>,
+    mut check: impl FnMut(&P, &[Vec<Role>]) -> Result<(), String>,
 ) -> Result<(), ParseErrors> {
     for (name, provider) in providers.iter() {
         if let Err(why) = check(provider, &crate::sandbox::phases(placed, name)) {
