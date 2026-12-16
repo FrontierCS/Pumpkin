@@ -55,8 +55,9 @@ pub trait Simulated {
 /// An instance may implement it alone, reached for a sweep without being fit to run on; its
 /// calls are bounded, and rest only on what the platform holds, as [`Provider`]'s are.
 pub trait Sweep {
-    /// Find a dispatched launch whose reply was lost. An empty listing cannot
-    /// rule out a sandbox that has yet to become visible.
+    /// Resolve a launch recorded before dispatch. The driver may have died
+    /// before sending it or before receiving the reply. An empty listing
+    /// cannot rule out a sandbox that has yet to become visible.
     fn locate(&self, _run: &RunTag, _name: &schema::ir::Name) -> Result<SandboxId, String> {
         Err("this provider cannot locate a launch by name".into())
     }
@@ -139,8 +140,8 @@ pub trait Provider {
 }
 
 /// The sandbox operations and credentials for each way of reaching the gateway.
-/// Each create has one [deadline](Create::by) and must enforce the sandbox's
-/// [hard end](Create::hard_end) even if the driver dies.
+/// Each launch has one [startup deadline](Create::by). The provider uses
+/// the [hard end](Create::hard_end) to set any shutdown timers it supports.
 #[derive(Clone, Copy)]
 pub enum Meeting<'p> {
     /// On the gateway's host, each dialing a socket of its own.

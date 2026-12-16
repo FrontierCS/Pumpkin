@@ -86,7 +86,7 @@ pub struct Create {
     /// [`MODEL_PORT`](schema::sandbox::MODEL_PORT).
     pub model: bool,
     /// The sandbox's hard end by this host's clock, at most the run's hard end.
-    /// It bounds how long the sandbox runs should the run's driver die.
+    /// After driver loss, when the sandbox stops depends on the provider.
     pub hard_end: UnixTime,
     /// When the run stops waiting for the sandbox to start, by this host's clock,
     /// at most the hard end.

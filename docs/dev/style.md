@@ -32,7 +32,7 @@ When a caller sets a deadline for an operation, pass it through every step. With
 
 For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../crates/pumpkin/src/link/store.rs)
 
-When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A container creation RPC that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If containerd registers it after the run's last sweep, a later `pumpkin reap` finds it. [Containerd create](../../providers/containerd/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
+When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. Before asking containerd to create a lease, container or task, the driver records the container ID and the pending operation. If the reply is lost, cleanup checks that operation and the run label before releasing the slot. [Containerd create](../../providers/containerd/src/plan.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox/sweep.rs)
 
 ## Errors and assertions
 
@@ -58,7 +58,7 @@ At OS and kernel boundaries, rely on documented contracts and non-mutating opera
 
 After deleting a variant, branch, or helper, trace surviving callers and callees until nothing remains to collapse: parameters where every caller passes the same value, tuple return elements every caller discards, visibility wider than the item's callers need, and sibling helpers that now repeat the same work.
 
-For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
+For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox and returns a reason for each deletion it cannot confirm. It can count an absent sandbox as deleted only if it can rule out a hidden or late launch. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
 
 ## Performance
 

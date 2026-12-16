@@ -30,9 +30,10 @@ pub struct NamedSession {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
-    /// The runner role that each lease starts afresh. Distinct agents may lease the same runner
-    /// role. A target's session names a runner no other session names. An agent's runner, and
-    /// each of its [companions](super::RunnerRuntime::companions), has an image no target has.
+    /// Each lease starts a fresh sandbox of this runner role. An agent can name a runner
+    /// in at most one session. Other agents can name the same runner. A target's session
+    /// has its runner to itself. No target can share an image with an agent's runner or
+    /// any of its [companions](super::RunnerRuntime::companions).
     pub runner: Name,
     /// The most leases open at once, each until its runner is gone.
     pub instances: NonZeroU32,

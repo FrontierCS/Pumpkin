@@ -33,6 +33,7 @@ A target's `sessions` key gives its body sessions too, with fresh quotas for eac
 - A job function or the final call names every target, and a session names every runner, so no role goes unused.
 - An agent names a `per_call` target in at most one of its job functions. Other agents can name that target too.
 - The final call's target is a `per_call` target that no job function names, so the final call has its target to itself.
+- An agent can name a runner in at most one session. Other agents can name the same runner.
 - A target's session names a runner that no other session names.
 - No target has the image of a runner that an agent leases, or of that runner's companions.
 

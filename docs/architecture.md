@@ -92,7 +92,9 @@ The driver, simulator and cleanup tools use one journal format. Live readers fol
 
 `Run::prepare` reserves resources and opens the record. In `execution`, one `Owner` advances worker slices, sessions, transfers, model requests and provider operations. Workers yield requests and hold no sandbox handles. The owner can discard a worker and still close its sessions and release its resources.
 
-The portable loop asks its host for time and completions. Linux polls sockets, child processes and file completions together. One writer per run serializes ownership updates and verdict publication. A launch waits for its durable intent. After allocation, shutdown safeguards can run while the writer saves the ID. Setup waits for both.
+The portable loop asks its host for time and completions. Linux polls sockets, child processes and file completions together. Linux worker threads start provider commands and handle filesystem requests. The owner can cancel a queued launch. Once a worker accepts it, cleanup must account for a possible allocation even if the reply is lost.
+
+One writer per run serializes ownership updates and verdict publication. A launch waits for its durable intent. After allocation, shutdown safeguards can run while the writer saves the ID. Setup waits for both.
 
 A separate log writer stores each accepted payload before appending the decision that names it. The owner waits for the batch to finish before acting on the decision. A reader checks one payload at a time against its recorded length and digest. Slow reads leave both writers free.
 
@@ -106,7 +108,7 @@ Cleanup combines each provider's inventory with recorded launches and IDs. An un
 
 ### `crates/simulator`
 
-The simulator uses the same task loader, placement and build scheduler. `runtime::simulate` runs the WebAssembly workers and execution loop with a virtual clock and scripted peers. Each seed checks the resulting actions, records and provider resources.
+The simulator uses the same task loader, placement, build scheduler and execution loop. One scheduler drives the WebAssembly workers, scripted providers and clients on virtual hosts. A provider can finish a request after the driver dies. A client can copy the record before or after an operator reaps the run. Checks compare the replies, durable records and provider resources across those transitions.
 
 ### `crates/pumpkin`, `crates/controller-link`, `crates/install`, `crates/members`, `crates/retention`
 

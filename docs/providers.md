@@ -71,7 +71,7 @@ The driver abandons an unfinished run at the hard end. Cleanup can take longer. 
 
 Pumpkin requires 1 to 86,400 whole seconds left before the sandbox's hard end to start a Modal launch. The helper checks again when it calls the SDK and requests the remaining whole seconds as the timeout. The SDK and service can take time to launch the sandbox, so that timeout can expire after the hard end.
 
-The driver starts the final call only after it confirms release of the work sandboxes. If a launch reply was lost, an empty list alone cannot establish that nothing started. When the driver cannot confirm cleanup, the run stops. Retry cleanup with `pumpkin reap`.
+The driver starts the final call only after it confirms release of the work sandboxes. A crash can leave a recorded launch without a reply, even if the driver never sent the request. An empty list alone cannot establish that nothing started. If cleanup is uncertain, check the run tag and the recorded names and IDs. Run `pumpkin reap` to request cleanup and check any unresolved launches with the provider.
 
 ## The controller
 
