@@ -13,7 +13,7 @@ ADD --chmod=0555 --checksum=sha256:4acc9acc76d5079515b46346a485974457b5a79893cfb
 # Debian 12's slim image of 2026-10-27, by the digest of its index, with the packages of Debian's
 # snapshot of that day, which apt checks against Debian's keys.
 FROM debian@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
-RUN rm --force /etc/apt/sources.list.d/debian.sources && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261027T000000Z bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261027T000000Z bookworm-security main\n' >/etc/apt/sources.list && apt-get update && apt-get install --yes --no-install-recommends bash ca-certificates curl gcc git jq libc6-dev make tar xz-utils && rm --recursive --force /var/lib/apt/lists/*
+RUN rm --force /etc/apt/sources.list.d/debian.sources && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261027T000000Z bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261027T000000Z bookworm-security main\n' >/etc/apt/sources.list && apt-get update && apt-get install --yes --no-install-recommends bash ca-certificates curl gcc git jq libc6-dev make openssh-client procps ripgrep tar unzip xz-utils && rm --recursive --force /var/lib/apt/lists/*
 # Rustup installs the toolchains of `rust-toolchain.toml` and `cargo xtask fmt`, checking each
 # against its channel's manifest. Any user may add others, since a round may change the pins.
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

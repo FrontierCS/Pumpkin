@@ -57,6 +57,7 @@ workflow(
                 "cwd": "/work",
                 "env": [
                     "TMPDIR=/work/tmp",
+                    "XDG_CACHE_HOME=/work/cache",
                     "RALPH_MODEL=" + MODEL,
                     "RALPH_EFFORT=" + EFFORT,
                 ],
