@@ -627,7 +627,7 @@ fn a_failed_driver_holds_its_reservation_until_the_last_write_returns() {
     fixture(Setup::Complete, 2, |placed, bodies| {
         for fault in [Fault::DelayPayload(delay), Fault::DelayAppendReply(delay)] {
             let model = provider();
-            model.daemon.fault.set(Some(Before(DeleteContainer)));
+            model.daemon.arm(Before(DeleteContainer), 0);
             let mut first = super::request(placed, bodies, "first", Duration::ZERO);
             first.outputs = vec![
                 super::submit("unknown", ""),
@@ -643,7 +643,7 @@ fn a_failed_driver_holds_its_reservation_until_the_last_write_returns() {
             let reports = runtime::simulate_runs(&super::task::single(&model), runs).unwrap();
             let report = reports[0].as_ref().unwrap();
             assert!(report.outcome.is_err());
-            assert_eq!(model.daemon.fault.get(), None);
+            assert_eq!(model.daemon.inventory().pending_fault(), None);
             let at = |event: &Observation| report.trace.iter().find(|(_, e)| e == event).unwrap().0;
             let due = at(&Observation::Injected(fault)) + delay;
             assert!(at(&Observation::Delete(0)) < due);
@@ -1363,10 +1363,7 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
     use containerd_provider::Simulated;
 
     let model = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
-    model
-        .daemon
-        .fault
-        .set(Some(Failure::Before(Rpc::RemoveSnapshot)));
+    model.daemon.arm(Failure::Before(Rpc::RemoveSnapshot), 0);
     let report = fixture(Setup::Complete, 2, |placed, bodies| {
         runtime::simulate(
             placed,
@@ -1382,8 +1379,8 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
         .unwrap()
     });
     assert!(report.outcome.is_err());
-    assert_eq!(model.daemon.fault.get(), None);
     let live = model.daemon.inventory();
+    assert_eq!(live.pending_fault(), None);
     let held = live.faulted_id.clone().unwrap();
     assert!(live.containers.keys().eq([&held]));
     assert!(live.snapshots.keys().eq([&held]));
@@ -1400,16 +1397,11 @@ fn a_failed_delete_lets_the_other_delete_finish_before_the_sweep() {
 
 #[test]
 fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
+    use containerd::simulation::Fault::After;
     use containerd::simulation::Rpc;
 
     let model = provider();
-    model.daemon.skip.set(1);
-    model
-        .daemon
-        .fault
-        .set(Some(containerd::simulation::Fault::After(
-            Rpc::DeleteContainer,
-        )));
+    model.daemon.arm(After(Rpc::DeleteContainer), 1);
     let report = fixture(Setup::Complete, 1, |placed, bodies| {
         runtime::simulate(
             placed,
@@ -1422,7 +1414,8 @@ fn a_lost_judge_delete_reply_preserves_the_published_verdict() {
         .unwrap()
     });
     let inventory = model.daemon.inventory();
-    assert_eq!(model.daemon.skip.get(), 0);
+    assert_eq!(inventory.pending_fault(), None);
+    assert_eq!(inventory.faulted_id.as_deref(), Some(super::JUDGE));
     assert_eq!(inventory.lost_replies, [Rpc::DeleteContainer]);
     assert_clean(&inventory);
     assert_eq!(inventory.reached[&Rpc::GetContainer], 2);
@@ -1815,7 +1808,7 @@ fn local_io(model: &containerd_provider::Simulated, fault: Fault) -> Simulation 
 fn a_failed_inspection_connection_cannot_answer_the_console_in_the_same_slot() {
     use containerd::simulation::{Fault as Failure, Rpc};
     let model = provider();
-    model.daemon.fault.set(Some(Failure::ExitAfterStart));
+    model.daemon.arm(Failure::ExitAfterStart, 0);
     let delay = Duration::from_secs(12);
     let fault = Fault::FailInspectionConnect(delay);
     let report = local_io(&model, fault);
@@ -1885,8 +1878,7 @@ fn another_run_finishes_during_provider_io() {
             if fault == Fault::DelayProviderRead(delay) {
                 model
                     .daemon
-                    .fault
-                    .set(Some(containerd::simulation::Fault::ExitAfterStart));
+                    .arm(containerd::simulation::Fault::ExitAfterStart, 0);
             }
             let mut held = super::request(placed, bodies, "held", Duration::ZERO);
             held.schedule.fault = Some(fault);
@@ -1921,7 +1913,7 @@ fn another_run_finishes_during_provider_io() {
             match fault {
                 Fault::DelayProviderRead(_) => {
                     assert!(at(Observation::Console(0)) < began);
-                    assert!(model.daemon.fault.get().is_none());
+                    assert!(model.daemon.inventory().pending_fault().is_none());
                 }
                 Fault::DelayProviderUnlink(_) => {
                     assert!(at(Observation::Delete(0)) < began);

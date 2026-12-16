@@ -392,7 +392,7 @@ fn a_late_container_and_a_lost_lease_delete_reply_can_be_swept() {
         let dial = SocketDial {
             dir: "/gateway".into(),
         };
-        provider.daemon.fault.set(Some(fault));
+        provider.daemon.arm(fault, 0);
         let why = local.create(&provider, &create, dial).unwrap_err();
         assert!(why.contains(action), "{why}");
         assert_eq!(provider.daemon.inventory().lost_replies, [lost]);

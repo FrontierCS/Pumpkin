@@ -1,6 +1,6 @@
 //! Container lifecycle calls over a fragmented byte stream and a virtual clock.
 
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -99,6 +99,11 @@ pub enum Fault {
     },
 }
 
+struct PendingFault {
+    fault: Fault,
+    skip: usize,
+}
+
 #[derive(Default)]
 pub struct Inventory {
     pub reached: BTreeMap<Rpc, u64>,
@@ -116,14 +121,12 @@ pub struct Inventory {
     pub tasks: BTreeMap<String, p::Process>,
     pub logs: BTreeSet<String>,
     pub pins: BTreeMap<String, BTreeSet<String>>,
+    pending_fault: Option<PendingFault>,
     pending: BTreeMap<String, p::Container>,
     invisible: BTreeMap<String, NonZeroU32>,
 }
 
 pub struct Daemon {
-    pub fault: Cell<Option<Fault>>,
-    /// Number of matching requests to let through before injecting the fault.
-    pub skip: Cell<u64>,
     state: RefCell<Inventory>,
     pub clock: stdx::time::Virtual,
     chunk: NonZeroUsize,
@@ -132,30 +135,15 @@ pub struct Daemon {
 impl Daemon {
     pub fn new(chunk: NonZeroUsize) -> Self {
         Self {
-            fault: Cell::default(),
-            skip: Cell::default(),
             state: RefCell::default(),
             clock: stdx::time::Virtual::default(),
             chunk,
         }
     }
 
-    fn fault_for(&self, rpc: Rpc) -> Option<Fault> {
-        let fault = self.fault.get()?;
-        let target = match fault {
-            Fault::Before(target) | Fault::After(target) => target,
-            Fault::DelayedContainer => Rpc::CreateContainer,
-            Fault::RejectTask | Fault::DelayedTask { .. } => Rpc::CreateTask,
-            Fault::ExitAfterStart => Rpc::StartTask,
-        };
-        if rpc != target {
-            return None;
-        }
-        if let Some(remaining) = self.skip.get().checked_sub(1) {
-            self.skip.set(remaining);
-            return None;
-        }
-        Some(fault)
+    /// Let `skip` matching requests through before injecting the fault.
+    pub fn arm(&self, fault: Fault, skip: usize) {
+        self.state.borrow_mut().pending_fault = Some(PendingFault { fault, skip });
     }
 
     pub fn running(&self, id: &str) -> bool {
@@ -275,6 +263,33 @@ fn selected<T: Clone>(
 }
 
 impl Inventory {
+    pub fn pending_fault(&self) -> Option<Fault> {
+        self.pending_fault.as_ref().map(|pending| pending.fault)
+    }
+
+    fn fault_for(&mut self, rpc: Rpc) -> Option<Fault> {
+        let pending = self.pending_fault.as_mut()?;
+        let target = match pending.fault {
+            Fault::Before(target) | Fault::After(target) => target,
+            Fault::DelayedContainer => Rpc::CreateContainer,
+            Fault::RejectTask | Fault::DelayedTask { .. } => Rpc::CreateTask,
+            Fault::ExitAfterStart => Rpc::StartTask,
+        };
+        if rpc != target {
+            return None;
+        }
+        if pending.skip > 0 {
+            pending.skip -= 1;
+            return None;
+        }
+        Some(pending.fault)
+    }
+
+    fn record_fault(&mut self, id: Option<String>) {
+        self.faulted_id = id;
+        self.pending_fault = None;
+    }
+
     fn unlink(&mut self, path: &Path) -> Result<(), String> {
         let path = AbsolutePath::try_from(path.to_str().ok_or("non-UTF-8 log path")?.to_owned())?;
         self.logs.remove(&file_stdio_uri(&path));

@@ -319,7 +319,7 @@ fn a_lost_unlink_reply_during_the_sweep_preserves_the_interruption() {
         let fault = SimulationFault::LoseProviderUnlinkReply;
         for recovery in [Leave, ReapAfter(Duration::from_secs(2))] {
             let model = provider();
-            model.daemon.fault.set(Some(ExitAfterStart));
+            model.daemon.arm(ExitAfterStart, 0);
             let host = SimulationHost {
                 providers: &task::single(&model),
                 epoch: Duration::ZERO,

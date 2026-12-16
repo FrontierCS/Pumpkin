@@ -86,7 +86,7 @@ fn cancelling_a_task_create_before_and_after_its_rejection() {
     let config = tracked_config();
     for received in [false, true] {
         let daemon = Daemon::new(std::num::NonZeroUsize::MIN);
-        daemon.fault.set(Some(Fault::RejectTask));
+        daemon.arm(Fault::RejectTask, 0);
         let wire = daemon.wire();
         let ready = wire.readiness();
         let mut create = create(wire, &config).unwrap();
@@ -97,7 +97,9 @@ fn cancelling_a_task_create_before_and_after_its_rejection() {
                 Step::Again => continue,
                 Step::Checkpoint(at) => saved = at,
                 Step::Wait(interest, _) => {
-                    if daemon.fault.get().is_some() || received && interest == Interest::Read {
+                    if daemon.inventory().pending_fault().is_some()
+                        || received && interest == Interest::Read
+                    {
                         assert!(ready.ready(interest));
                         continue;
                     }
@@ -107,7 +109,7 @@ fn cancelling_a_task_create_before_and_after_its_rejection() {
             }
             // Stop at the first wait after dispatch, or let the rejection arrive
             // and stop before the next write to the daemon.
-            if daemon.fault.get().is_none() {
+            if daemon.inventory().pending_fault().is_none() {
                 create.cancel(daemon.clock.now());
                 cancelled = true;
             }
@@ -158,7 +160,7 @@ fn the_owner_controls_progress_and_deadlines_on_a_fragmented_connection() {
         let stop = matches!(case, Case::Expire | Case::Cancel);
         let daemon = Daemon::new(NonZeroUsize::MIN);
         if matches!(case, Case::LostReply) {
-            daemon.fault.set(Some(Fault::After(Rpc::CreateTask)));
+            daemon.arm(Fault::After(Rpc::CreateTask), 0);
         }
         let wire = daemon.wire();
         let ready = wire.readiness();
@@ -190,7 +192,7 @@ fn the_owner_controls_progress_and_deadlines_on_a_fragmented_connection() {
                 Step::Check(_) | Step::Unlink(_) => panic!("unexpected removal during create"),
             }
         };
-        assert_eq!(daemon.fault.get(), None);
+        assert_eq!(daemon.inventory().pending_fault(), None);
         assert_eq!(result.is_ok(), matches!(case, Case::Complete), "{result:?}");
         assert_eq!(daemon.inventory().tasks.contains_key(&config.id), !stop);
         if matches!(case, Case::Expire) {

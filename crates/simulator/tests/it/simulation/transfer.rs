@@ -79,8 +79,9 @@ fn transfer(
             runtime::SimulationScript::Direct,
         )
     })?;
-    assert_eq!(model.daemon.fault.get(), None);
-    assert_clean(&model.daemon.inventory());
+    let inventory = model.daemon.inventory();
+    assert_eq!(inventory.pending_fault(), None);
+    assert_clean(&inventory);
     Ok(report)
 }
 
@@ -113,8 +114,7 @@ fn a_lost_start_reply_preserves_a_final_failure_but_never_frees_a_runner() {
     // The agent starts first, followed by the final target, then the runner.
     let lost_start = |skip| {
         let model = provider();
-        model.daemon.fault.set(Some(Fault::After(Rpc::StartTask)));
-        model.daemon.skip.set(skip);
+        model.daemon.arm(Fault::After(Rpc::StartTask), skip);
         transfer(7, &model, None).unwrap()
     };
     let judge = lost_start(1);

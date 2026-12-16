@@ -228,11 +228,10 @@ task("{lifetime}", {calls}, {total}, {timeout}, {life}, {}, {}, {})
         let bodies = bodies::Bodies::new(&task.sources, &args).unwrap();
         let model = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
         if matches!(self.scenario, JobCalls | JobWithLease) {
-            model
-                .daemon
-                .fault
-                .set(Some(containerd::simulation::Fault::ExitAfterStart));
-            model.daemon.skip.set(workflow.agents().len() as u64);
+            model.daemon.arm(
+                containerd::simulation::Fault::ExitAfterStart,
+                workflow.agents().len(),
+            );
         }
         let schedule = Schedule {
             seed: self.seed,
@@ -249,8 +248,8 @@ task("{lifetime}", {calls}, {total}, {timeout}, {life}, {}, {}, {})
             script,
         )
         .unwrap();
-        assert_eq!(model.daemon.fault.get(), None);
         let inventory = model.daemon.inventory();
+        assert_eq!(inventory.pending_fault(), None);
         assert!(inventory.tasks.is_empty() && inventory.containers.is_empty());
         assert!(inventory.leases.is_empty() && inventory.snapshots.is_empty());
         self.check(&report, &mut batch.quotas);

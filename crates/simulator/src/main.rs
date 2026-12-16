@@ -547,7 +547,7 @@ impl Case {
                     self.workload.agents + self.runners + usize::from(self.shared()),
                     chunk,
                 );
-                let injected = provider.daemon.fault.get().is_some();
+                let injected = provider.daemon.inventory().pending_fault().is_some();
                 let report = self.simulate(&task, &bodies, &task::single(&provider));
                 let failed = scenario.check(&provider, self, &report, batch);
                 Checked {

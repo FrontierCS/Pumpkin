@@ -162,9 +162,13 @@ impl Scenario {
 
     pub(super) fn model(self, before_judge_delete: usize, chunk: NonZeroUsize) -> Simulated {
         let daemon = Daemon::new(chunk);
-        daemon.fault.set(self.fault());
-        if matches!(self, Self::FinalDelete) {
-            daemon.skip.set(before_judge_delete as u64);
+        if let Some(fault) = self.fault() {
+            let skip = if matches!(self, Self::FinalDelete) {
+                before_judge_delete
+            } else {
+                0
+            };
+            daemon.arm(fault, skip);
         }
         Simulated::new(daemon)
     }
@@ -181,8 +185,7 @@ impl Scenario {
         let injected = case.fault;
         let state = model.daemon.inventory();
         crate::shrink::context(&state.faulted_id);
-        assert_eq!(model.daemon.fault.get(), None, "fault never reached");
-        assert_eq!(model.daemon.skip.get(), 0);
+        assert_eq!(state.pending_fault(), None, "fault never reached");
         check_leases(&state, runners);
         let failed = self.hit(&state, agents);
         if let Some(index) = failed {

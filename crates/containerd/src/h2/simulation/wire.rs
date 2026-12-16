@@ -164,9 +164,9 @@ impl<'a> Wire<'a> {
             .ok_or(ErrorKind::InvalidData)?;
         let mut state = self.daemon.state.borrow_mut();
         *state.reached.entry(rpc).or_default() += 1;
-        let fault = self.daemon.fault_for(rpc);
+        let fault = state.fault_for(rpc);
         if fault == Some(Fault::Before(rpc)) {
-            state.faulted_id = rpc.resource(payload).map_err(Error::other)?;
+            state.record_fault(rpc.resource(payload).map_err(Error::other)?);
             self.cut();
             return Ok(());
         }
@@ -187,7 +187,7 @@ impl<'a> Wire<'a> {
             Some(Fault::After(_) | Fault::DelayedTask { .. } | Fault::DelayedContainer)
         );
         if result.is_ok() && lose_reply {
-            state.faulted_id = rpc.resource(payload).map_err(Error::other)?;
+            state.record_fault(rpc.resource(payload).map_err(Error::other)?);
             state.lost_replies.push(rpc);
             self.cut();
         } else {
@@ -196,8 +196,7 @@ impl<'a> Wire<'a> {
                 (Some(Fault::RejectTask), Err(Rejected::Unknown))
                     | (Some(Fault::ExitAfterStart), Ok(_))
             ) {
-                state.faulted_id = rpc.resource(payload).map_err(Error::other)?;
-                self.daemon.fault.set(None);
+                state.record_fault(rpc.resource(payload).map_err(Error::other)?);
             }
             self.response(id, result);
         }
@@ -206,7 +205,6 @@ impl<'a> Wire<'a> {
     }
 
     fn cut(&mut self) {
-        self.daemon.fault.set(None);
         self.readiness.incoming.set(Incoming::Closed);
         self.reply.clear();
     }

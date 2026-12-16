@@ -529,9 +529,12 @@ fn another_run_can_finish_between_driver_loss_and_recovery() {
 fn a_second_submission_cannot_sweep_a_hidden_task() {
     fixture(Setup::Complete, 1, |placed, bodies| {
         let model = provider();
-        model.daemon.fault.set(Some(Fault::DelayedTask {
-            invisible: NonZeroU32::new(2).unwrap(),
-        }));
+        model.daemon.arm(
+            Fault::DelayedTask {
+                invisible: NonZeroU32::new(2).unwrap(),
+            },
+            0,
+        );
         let first = simulate(
             placed,
             bodies,
@@ -1498,10 +1501,10 @@ fn replay_in_a_fresh_process() {
 }
 
 fn faulted(model: &Simulated, fault: Fault) -> Result<Simulation, Stopped> {
-    model.daemon.fault.set(Some(fault));
+    model.daemon.arm(fault, 0);
     let report = drive(7, Setup::Complete, model, agent_calls());
-    assert_eq!(model.daemon.fault.get(), None, "missed {fault:?}");
     let state = model.daemon.inventory();
+    assert_eq!(state.pending_fault(), None, "missed {fault:?}");
     let lost = match fault {
         Fault::After(rpc) => Some(rpc),
         Fault::DelayedTask { .. } => Some(Rpc::CreateTask),
