@@ -5,6 +5,8 @@ use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::retry::Attempt;
+
 // Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
 // record keeps is at most what the gateway takes of a request.
 pub(super) const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
@@ -33,6 +35,22 @@ pub enum Unanswered {
     /// `ssh` didn't run, or what arrived is no frame that `serve` sends, which asking again would
     /// meet again: why.
     Failed(String),
+}
+
+/// A cancel or reap may have taken effect even if the reply was cut. Only a cut
+/// needs recovery advice. A refusal carries the controller's own explanation.
+pub fn once<T, C>(
+    request: impl FnOnce() -> Result<Attempt<Result<T, String>, C>, String>,
+    on_cut: impl FnOnce(String) -> String,
+) -> Result<T, String> {
+    match request()? {
+        Attempt::Done(answer) => answer,
+        Attempt::Cut { reason, .. } => Err(on_cut(reason)),
+    }
+}
+
+pub fn refuse(output: &mut impl Write, message: String) -> io::Result<()> {
+    frame::write(output, &Head::<()>::Refused { message }, &[])
 }
 
 /// The message of each frame of a request or answer's multipart body.
@@ -70,8 +88,38 @@ pub fn body(input: &mut impl Read, body_bytes: u64) -> Result<Vec<u8>, Unanswere
     Ok(body)
 }
 
+pub mod json {
+    use std::io::{self, Read, Write};
+
+    use schema::frame;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    use super::Unanswered;
+
+    pub fn write<H: Serialize>(
+        output: &mut impl Write,
+        head: impl FnOnce(u64) -> H,
+        value: &impl Serialize,
+    ) -> io::Result<()> {
+        let body = serde_json::to_vec(value)?;
+        frame::write(output, &head(body.len() as u64), &[])?;
+        super::write_parts(output, &body)
+    }
+
+    pub fn read<T: DeserializeOwned>(
+        input: &mut impl Read,
+        body_bytes: u64,
+        what: &str,
+    ) -> Result<T, Unanswered> {
+        let body = super::body(input, body_bytes)?;
+        serde_json::from_slice(&body)
+            .map_err(|error| Unanswered::Failed(format!("{what} doesn't read: {error}")))
+    }
+}
+
 /// The next frame of a streamed answer, or the peer's refusal at that point.
-pub fn item<H: DeserializeOwned>(
+pub(super) fn item<H: DeserializeOwned>(
     input: &mut impl Read,
 ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
     let (head, body) = read(input, "the answer")?;
@@ -79,6 +127,20 @@ pub fn item<H: DeserializeOwned>(
         Head::Answered(item) => Ok(Ok((item, body))),
         Head::Refused { message } if body.is_empty() => Ok(Err(message)),
         Head::Refused { .. } => Err(Unanswered::Failed("a refusal has a body".to_owned())),
+    }
+}
+
+/// An item with any payload in separate frames, or the peer's refusal at that point.
+pub fn item_head<H: DeserializeOwned>(
+    input: &mut impl Read,
+) -> Result<Result<H, String>, Unanswered> {
+    match item(input)? {
+        Ok((head, body)) if body.is_empty() => Ok(Ok(head)),
+        Ok((_, body)) => Err(Unanswered::Failed(format!(
+            "an item of its answer has a {}-byte body: expected none",
+            body.len()
+        ))),
+        Err(message) => Ok(Err(message)),
     }
 }
 

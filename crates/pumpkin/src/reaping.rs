@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use containerd_provider::Containerd;
+use controller_link::cancel::RunReaped;
 use ec2::Ec2;
 use modal::Modal;
 use provider::{SandboxId, Sweep};
@@ -43,7 +44,7 @@ pub(crate) fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
             record.dir().display()
         ));
     }
-    let reached = Scope::Local.ended(&record)??.said(named)?;
+    let reached = report_run(Scope::Local.ended(&record)??, named)?;
     // Exit status reflects whether the run ended and every provider was reached.
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named, record.args())?;
@@ -158,71 +159,50 @@ pub(crate) enum Reaping {
     Other { id: String, build: String },
 }
 
-#[derive(Serialize, Deserialize)]
-pub(crate) struct RunReaped {
-    id: String,
-    record: String,
-    unreached: Vec<(Name, String)>,
-    sandboxes: Vec<(Name, Vec<String>)>,
-    sockets: Option<String>,
-    lost: bool,
-    failed: Option<String>,
+pub(crate) fn report_run(run: RunReaped, at: &next::At) -> Result<bool, String> {
+    say_run(&run, at);
+    match run.failed {
+        Some(failed) => Err(failed),
+        None => Ok(run.reached()),
+    }
 }
 
-impl RunReaped {
-    fn left(&self) -> bool {
-        !self.sandboxes.is_empty() || self.sockets.is_some() || self.lost
+fn say_run(run: &RunReaped, at: &next::At) {
+    let RunReaped {
+        id,
+        record,
+        unreached,
+        sandboxes,
+        sockets,
+        lost,
+        failed: _,
+    } = run;
+    for (name, error) in unreached {
+        say(format_args!(
+            "run {id}'s sandboxes on provider `{name}`, if it left any, can't be \
+             removed, as it can't be reached: {error}; once it can be, `{}` removes \
+             them, and if it is gone for good, remove the record, {record}, to stop \
+             reaping it",
+            next::reap(at),
+        ));
     }
-
-    fn reached(&self) -> bool {
-        self.unreached.is_empty()
+    for (name, ids) in sandboxes {
+        let sandboxes = counted(ids.len(), "sandbox");
+        say(format_args!(
+            "provider `{name}` confirmed removal of {sandboxes} ({}) for run {id}",
+            ids.join(", ")
+        ));
     }
-
-    pub(crate) fn said(self, at: &next::At) -> Result<bool, String> {
-        self.say(at);
-        match self.failed {
-            Some(failed) => Err(failed),
-            None => Ok(self.unreached.is_empty()),
-        }
+    if let Some(sockets) = sockets {
+        say(format_args!(
+            "run {id} left its socket directory, now removed: {sockets}"
+        ));
     }
-
-    fn say(&self, at: &next::At) {
-        let Self {
-            id,
-            record,
-            unreached,
-            sandboxes,
-            sockets,
-            lost,
-            failed: _,
-        } = self;
-        for (name, error) in unreached {
-            say(format_args!(
-                "run {id}'s sandboxes on provider `{name}`, if it left any, can't be \
-                 removed, as it can't be reached: {error}; once it can be, `{}` removes \
-                 them, and if it is gone for good, remove the record, {record}, to stop \
-                 reaping it",
-                next::reap(at),
-            ));
-        }
-        for (name, ids) in sandboxes {
-            let sandboxes = counted(ids.len(), "sandbox");
-            say(format_args!(
-                "provider `{name}` confirmed removal of {sandboxes} ({}) for run {id}",
-                ids.join(", ")
-            ));
-        }
-        if let Some(sockets) = sockets {
-            say(format_args!(
-                "run {id} left its socket directory, now removed: {sockets}"
-            ));
-        }
-        if *lost {
-            say(format_args!(
-                "run {id} was lost, as its driver ended without an outcome.json: it is now recorded \
-                 as failed"
-            ));
-        }
+    if *lost {
+        say(format_args!(
+            "run {id} was lost, as its driver ended without an outcome.json: it is now recorded \
+             as failed"
+        ));
     }
 }
 
@@ -237,7 +217,7 @@ impl ReapedRuns {
     pub(crate) fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
         match reaping {
             Reaping::Reaped(run) => {
-                run.say(at);
+                say_run(&run, at);
                 if let Some(failed) = &run.failed {
                     say(failed);
                     self.unreaped.push(run.id);

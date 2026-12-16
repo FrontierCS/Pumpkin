@@ -16,7 +16,7 @@ use super::{Name, Reached};
 use crate::cli::Exit;
 use crate::ending::Printed;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
-use crate::reaping::{ReapedRuns, STOPPING};
+use crate::reaping::{self, ReapedRuns, STOPPING};
 use crate::workspace::Workspace;
 use crate::{cli, config, next, say};
 
@@ -289,7 +289,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
         &build,
         |link| {
             link.send(&ask, modal.as_deref().unwrap_or_default())?;
-            CancelAnswer::read(link, || say(format_args!("stopping run {id}: {STOPPING}")))
+            link.read_cancel(|| say(format_args!("stopping run {id}: {STOPPING}")))
         },
         |reason| {
             format!(
@@ -320,7 +320,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
             ));
             return Ok(Exit::Success);
         }
-        CancelAnswer::Ended { reaped } => reaped.said(&at),
+        CancelAnswer::Ended { reaped } => reaping::report_run(reaped, &at),
         CancelAnswer::EndedUnreaped { message } => Err(message),
     };
     let reached_all = match reaped {

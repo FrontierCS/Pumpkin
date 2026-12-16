@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use controller_link::retry::{self, AGAIN, Attempt};
-use controller_link::stream::Unanswered;
+use controller_link::stream::{self, Unanswered};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Failure, Run};
@@ -231,10 +231,10 @@ impl Reached {
         ask: impl FnOnce(&mut Link) -> Result<Result<T, String>, Unanswered>,
         on_cut: impl FnOnce(String) -> String,
     ) -> Result<T, String> {
-        match self.attempt(build, |reached, linked, _| linked.stream(reached, ask))? {
-            Attempt::Done(answer) => answer,
-            Attempt::Cut { reason, .. } => Err(on_cut(reason)),
-        }
+        stream::once(
+            || self.attempt(build, |reached, linked, _| linked.stream(reached, ask)),
+            on_cut,
+        )
     }
 
     /// Keeps a link to this build across requests, asking again after a cut. `what` names the
