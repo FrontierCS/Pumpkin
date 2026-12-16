@@ -229,7 +229,8 @@ impl<'ir> Parser<'ir> {
         };
         for (index, path) in all.iter().enumerate() {
             let earlier = all[..index].iter().position(|earlier| earlier == path);
-            let file = (dirs.len()..all.len()).find(|&file| path.is_below(all[file]));
+            let file =
+                (dirs.len()..all.len()).find(|&file| all[file].is_ancestor_of(path.as_str()));
             // The role's sandboxes hold each asset read-only, so nothing can be put there.
             let asset = assets.iter().find(|asset| asset.path.holds(path.as_str()));
             let message = match (earlier, file, asset) {
@@ -251,6 +252,16 @@ impl<'ir> Parser<'ir> {
                     format!(
                         "`{path}` {at} where the role holds an asset read-only: put it outside \
                          every asset"
+                    )
+                }
+                (None, None, None)
+                    if index >= dirs.len()
+                        && let Some(asset) =
+                            assets.iter().find(|a| path.is_ancestor_of(a.path.as_str())) =>
+                {
+                    format!(
+                        "`{path}` is a file above the asset at `{}`: put the asset in a directory",
+                        asset.path
                     )
                 }
                 (None, None, None) => continue,

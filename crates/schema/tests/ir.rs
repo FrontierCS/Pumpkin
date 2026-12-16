@@ -1462,6 +1462,8 @@ fn asset_paths() {
             assets(json!([asset("/opt/a", 'a'), asset("/opt/a", 'b')])),
             assets(json!([asset("/opt/a", 'a'), asset("/opt/a/b", 'b')])),
             assets(json!([asset("/opt/a/b", 'a'), asset("/opt/a", 'b')])),
+            assets(json!([asset("/workspace/.codex/config.toml.d", 'a')])),
+            assets(json!([asset("/workspace/.codex/config.toml/weights", 'a')])),
             assets(json!([
                 asset("/workspace/.tmp", 'a'),
                 asset("/workspace/.codex/x", 'a')
@@ -1476,6 +1478,9 @@ fn asset_paths() {
               --> roles[0].assets[1].path
             error: `/opt/a` holds `/opt/a/b`, the path of /roles/0/assets/0: hold each asset outside the others
               --> roles[0].assets[1].path
+            parsed
+            error: `/workspace/.codex/config.toml` is a file above the asset at `/workspace/.codex/config.toml/weights`: put the asset in a directory
+              --> roles[0].runtime.agent.files[0].path
             error: `/workspace/.tmp` is where the role holds an asset read-only: put it outside every asset
               --> roles[0].runtime.agent.dirs[1].path
             error: `/workspace/.codex` is below `/workspace`, where the role holds an asset read-only: put it outside every asset
