@@ -83,6 +83,56 @@ fn a_detached_session_keeps_its_connection_without_hangup_wakeups() -> io::Resul
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_resumed_session_reads_the_bytes_that_arrived_while_it_was_paused() -> io::Result<()> {
+    use stdx::reactor::Interest;
+
+    each_poll(|mut poll| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut peer = TcpStream::connect(listener.local_addr()?)?;
+        poll.connect(1, listener.accept()?.0)?;
+        for byte in [1, 2] {
+            poll.pause(1)?;
+            peer.write_all(&[byte])?;
+            assert_eq!(poll.wait(Duration::ZERO)?, [] as [u64; 0]);
+            poll.interest(1, Interest::Read)?;
+            assert_eq!(poll.wait(HUNG)?, [1]);
+            let mut read = [0];
+            assert_eq!(poll.read(1, &mut read)?, 1);
+            assert_eq!(read, [byte]);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_a_paused_session_releases_the_connection_unless_detached() -> io::Result<()> {
+    each_poll(|mut poll| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        for id in [1, 2] {
+            let mut peer = TcpStream::connect(listener.local_addr()?)?;
+            peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+            poll.connect(id, listener.accept()?.0)?;
+            poll.pause(id)?;
+            assert_eq!(poll.wait(Duration::ZERO)?, [] as [u64; 0]);
+            let mut byte = [0];
+            if id == 1 {
+                poll.close(id)?;
+            } else {
+                let stream = poll.detach(id)?.unwrap();
+                poll.close(id)?;
+                (&stream).write_all(b"x")?;
+                peer.read_exact(&mut byte)?;
+                assert_eq!(&byte, b"x");
+            }
+            assert_eq!(peer.read(&mut byte)?, 0);
+        }
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn socket_poll_serves_another_peer_while_a_write_is_blocked() -> io::Result<()> {
     each_poll(blocked_writer)
 }

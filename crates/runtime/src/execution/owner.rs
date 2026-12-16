@@ -12,8 +12,8 @@ use worker::Context;
 use super::cleanup::Sweep;
 use super::shared::Drain;
 use super::{
-    Asked, Call, Collector, Destination, Incoming, Io, Journal, Owner, Ready, Reply, Session,
-    Shutdown, Slot, Stage, Stopped, Target, Verdict, Which, Work,
+    Asked, Call, Collector, Incoming, Io, Journal, Owner, Ready, Reply, Session, Shutdown, Slot,
+    Stage, Stopped, Target, Verdict, Which, Work,
 };
 use crate::log::{Encoder, Failure, Storage};
 use crate::op::Question;
@@ -27,7 +27,7 @@ struct Effects {
 }
 
 impl Effects {
-    fn stops(&self, slot: &Slot<'_, impl Destination>) -> bool {
+    fn stops(&self, slot: &Slot<'_>) -> bool {
         self.actions.iter().any(|action| match action {
             Action::TearDownAgent { agent } => {
                 matches!(slot.which, Which::Agent(id) if id == *agent)
@@ -117,7 +117,7 @@ impl Phase {
 
     pub(super) fn advance(
         self,
-        owner: &mut Owner<'_, impl Destination>,
+        owner: &mut Owner<'_>,
         record: &mut impl Journal,
         io: &mut dyn Shutdown,
     ) -> ControlFlow<Result<(), Stopped>, Self> {
@@ -182,7 +182,7 @@ impl Turns {
     }
 }
 
-impl<'w, D: Destination> Owner<'w, D> {
+impl<'w> Owner<'w> {
     fn turn(
         &mut self,
         io: &mut dyn Io,
@@ -238,6 +238,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 self.compute_target(io, job, None)?;
             }
         }
+        self.start_trees(io)?;
         let wait = self.wait_time(io.now(), *appending, pending.is_some());
         io.wait(wait, batch)?;
         for ready in batch.drain(..) {
@@ -253,6 +254,7 @@ impl<'w, D: Destination> Owner<'w, D> {
                 }
                 other => self.ready(io, other, pending.as_ref(), held_starts)?,
             }
+            self.start_trees(io)?;
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -281,7 +283,6 @@ impl<'w, D: Destination> Owner<'w, D> {
         late: Option<Result<(), Failure>>,
         logged: &mut Vec<crate::Entry>,
     ) -> Result<(), String> {
-        self.discard_transfers();
         self.entries.extend(
             self.events
                 .drain(..)
@@ -301,6 +302,7 @@ impl<'w, D: Destination> Owner<'w, D> {
 
     fn drained(&self) -> bool {
         self.verdict.published()
+            && self.trees.idle()
             && self.slots.is_empty()
             && self.events.is_empty()
             && self.entries.is_empty()
@@ -742,8 +744,8 @@ impl<'w, D: Destination> Owner<'w, D> {
             container: Container::Main,
             by,
             session: Session::new(id, limit, self.workflow().model(which.role()).is_some()),
-            writes: false,
-            collector: Collector::new(self.destinations.clone(), which, self.workflow()),
+            watch: Some(stdx::reactor::Interest::Read),
+            collector: Collector::new(id, which, self.workflow()),
             stage: Stage::Creating,
         };
         super::register(&mut self.slots, id, slot);
@@ -784,19 +786,18 @@ impl<'w, D: Destination> Owner<'w, D> {
         held_starts: &mut Vec<u64>,
     ) -> Result<(), String> {
         let observed = io.now();
-        if observed < self.core.hard_end() {
+        let expired = observed >= self.core.hard_end();
+        if !expired {
             self.expire(io, observed)?;
-        } else {
-            match event {
-                // A late caller can remain readable for the entire pending write.
-                Ready::Socket(id) => {
-                    return io.hold_connection(id).map_err(|why| why.to_string());
-                }
-                Ready::Loaded(..) | Ready::WorkFinished(_) => return Ok(()),
-                _ => {}
-            }
         }
         match event {
+            // A late caller can remain readable for the entire pending write.
+            Ready::Socket(id) if expired => {
+                return io.hold_connection(id).map_err(|why| why.to_string());
+            }
+            Ready::Loaded(..) | Ready::WorkFinished(_) if expired => return Ok(()),
+            Ready::Tree(done) if expired => self.trees.completed(done.key),
+            Ready::Tree(completion) => self.tree_ready(io, completion, None)?,
             Ready::Published(result) => {
                 result?;
                 self.published(io)?;
@@ -925,8 +926,8 @@ impl<'w, D: Destination> Owner<'w, D> {
                     container: Container::Companion(companion.name.clone()),
                     by,
                     session: Session::new(id, None, false),
-                    writes: false,
-                    collector: Collector::new(self.destinations.clone(), which, workflow),
+                    watch: Some(stdx::reactor::Interest::Read),
+                    collector: Collector::new(id, which, workflow),
                     stage: Stage::Hello,
                 };
                 super::register(&mut self.slots, id, slot);

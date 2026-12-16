@@ -155,11 +155,11 @@ impl Tunnels {
         self.streams.write(id, bytes)
     }
 
-    pub(super) fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
+    pub(super) fn interest(&mut self, id: u64, interest: Option<Interest>) -> io::Result<()> {
         if matches!(self.slots.get(&id), Some(Slot::Failed(_))) {
             return Ok(());
         }
-        self.streams.watch(id, Some(interest))
+        self.streams.watch(id, interest)
     }
 
     pub(super) fn hold(&mut self, id: u64) -> io::Result<()> {

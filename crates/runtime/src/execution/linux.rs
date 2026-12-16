@@ -365,7 +365,7 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
         &mut self,
         timeout: Duration,
         completions: &mut Vec<Ready>,
-    ) -> Result<Vec<u64>, String> {
+    ) -> Result<Vec<Ready>, String> {
         let timeout = self
             .tunnels
             .prepare(&mut self.poll, self.clock.now(), timeout)
@@ -381,15 +381,24 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
                 sockets.push(id);
             }
         }
-        // File completions drain separately after the sockets.
+        let mut ready = Vec::new();
+        self.files.tree_ready(&mut sockets, &mut ready)?;
         for token in sockets.extract_if(.., |token| *token >= Poll::EXTERNAL.start) {
             self.poll.close(token).context("closing an unused watch")?;
         }
-        Ok(sockets)
+        ready.extend(sockets.into_iter().map(Ready::Socket));
+        Ok(ready)
     }
 }
 
 impl<H: Host> Io for Linux<'_, '_, '_, H> {
+    fn tree(
+        &mut self,
+        request: super::trees::Request,
+    ) -> Result<Option<super::trees::Completion>, String> {
+        self.files.tree(request)
+    }
+
     fn cancel_load(&mut self) {
         self.files.cancel();
     }
@@ -517,14 +526,17 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         self.poll.write(id, bytes)
     }
 
-    fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
+    fn interest(&mut self, id: u64, interest: Option<Interest>) -> io::Result<()> {
         if self.tunnels.contains(id) {
             return self.tunnels.interest(id, interest);
         }
         if self.held.contains_key(&id) {
             return Ok(());
         }
-        self.poll.interest(id, interest)
+        match interest {
+            Some(interest) => self.poll.interest(id, interest),
+            None => self.poll.pause(id),
+        }
     }
 
     fn hold_connection(&mut self, id: u64) -> io::Result<()> {

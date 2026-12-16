@@ -2,7 +2,6 @@
 //! leave even a destination marked for replacement untouched.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::io;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,18 +9,17 @@ use std::time::Duration;
 use decision::{Caller, Direction, Event, LeaseId};
 use gateway::channel::Notice;
 use schema::ir::AbsolutePath;
+use schema::sandbox::Root;
 use schema::sandbox::op::TransferEnd;
-use schema::sandbox::tree::{self, Limits, Modes, Receiver};
-use schema::sandbox::{Entry, Root};
+use schema::sandbox::tree::Limits;
 use schema::workflow::ContainerId;
-use stdx::Context;
 
-use super::{Destination, Incoming, Io, Owner, Session, Stage, collect, leases};
+use super::{Incoming, Io, Owner, Slot, Stage, leases, trees};
 use crate::sandbox::ENTRIES;
 
-pub(super) type Transfers<T> = VecDeque<Transfer<T>>;
+pub(super) type Transfers = VecDeque<Transfer>;
 
-pub(super) struct Transfer<T: tree::Destination> {
+pub(super) struct Transfer {
     lease: LeaseId,
     number: u64,
     holder: u64,
@@ -32,31 +30,38 @@ pub(super) struct Transfer<T: tree::Destination> {
     root: Root,
     by: Duration,
     staging: PathBuf,
-    phase: Phase<T>,
-    entries: VecDeque<Entry>,
+    phase: Phase,
     count: u64,
     bytes: u64,
 }
 
-enum Phase<T: tree::Destination> {
+enum Phase {
     Waiting(Limits),
-    Collecting(Receiver<T>),
+    Collecting,
     Collected,
     Putting,
+    Reading,
     Confirm,
 }
 
-impl<T: tree::Destination> Transfer<T> {
+impl Transfer {
+    fn key(&self) -> trees::Key {
+        trees::Key::Transfer {
+            lease: self.lease,
+            number: self.number,
+        }
+    }
+
     fn stream(&self) -> Option<u64> {
         match self.phase {
             Phase::Waiting(_) | Phase::Collected => None,
-            Phase::Collecting(_) => Some(self.source),
-            Phase::Putting | Phase::Confirm => Some(self.sink),
+            Phase::Collecting => Some(self.source),
+            Phase::Putting | Phase::Reading | Phase::Confirm => Some(self.sink),
         }
     }
 
     fn failure(&self, reason: &str) -> String {
-        if matches!(self.phase, Phase::Waiting(_) | Phase::Collecting(_)) {
+        if matches!(self.phase, Phase::Waiting(_) | Phase::Collecting) {
             return format!("collecting {} failed: {reason}", self.from);
         }
         let (place, rule) = if self.sink == self.holder {
@@ -75,61 +80,30 @@ impl<T: tree::Destination> Transfer<T> {
         )
     }
 
-    fn receive(&mut self, part: Notice) -> io::Result<()> {
-        match (&mut self.phase, part) {
-            (Phase::Collecting(tree), Notice::Entry(entry)) => {
-                collect::receive_entry(tree, &entry)?;
-                if let Entry::File { size, .. } = &entry {
-                    self.bytes += size;
-                }
-                self.count += 1;
-                // Preserve source order and modes even if the staging umask differs.
-                self.entries.push_back(entry);
-                Ok(())
-            }
-            (Phase::Collecting(tree), Notice::Data(bytes)) => tree.data(&bytes),
-            (phase, Notice::End) => {
-                let Phase::Collecting(tree) = std::mem::replace(phase, Phase::Collected) else {
-                    return Err(io::Error::other("no source tree is in progress"));
-                };
-                tree.finish()
-            }
-            _ => Err(io::Error::other("expected a tree frame")),
-        }
-    }
-
-    fn advance(
-        &mut self,
-        files: &mut impl Destination<Tree = T>,
-        session: &mut Session,
-    ) -> Result<(), String> {
-        match &mut self.phase {
+    fn advance(&mut self, trees: &mut trees::Queue, slot: &mut Slot<'_>) -> Result<(), String> {
+        let key = self.key();
+        match self.phase {
             Phase::Waiting(limits) => {
-                let tree = files.directory(&self.staging)?;
-                let receiver = Receiver::new(tree, *limits, Modes::Umasked);
-                session.collect(self.from.clone())?;
-                self.phase = Phase::Collecting(receiver);
+                slot.session.collect(self.from.clone())?;
+                slot.collector.stage(key);
+                trees.push(key, trees::Task::Open(self.staging.clone(), limits));
+                self.phase = Phase::Collecting;
             }
             Phase::Collected => {
-                session.put_staged(self.to.clone(), self.root)?;
+                slot.session.put_staged(self.to.clone(), self.root)?;
                 self.phase = Phase::Putting;
             }
             Phase::Putting => {
-                if !session.staged_frame(&mut self.entries, |path| {
-                    files
-                        .staged(&self.staging.join(path.as_str()))
-                        .context(format_args!("{path} can't be read back on the host"))
-                })? {
-                    self.phase = Phase::Confirm;
-                }
+                trees.push(key, trees::Task::Next);
+                self.phase = Phase::Reading;
             }
-            Phase::Collecting(_) | Phase::Confirm => {}
+            Phase::Collecting | Phase::Reading | Phase::Confirm => {}
         }
         Ok(())
     }
 }
 
-impl<D: Destination> Owner<'_, D> {
+impl Owner<'_> {
     #[expect(clippy::too_many_arguments, reason = "the fields of Action::Transfer")]
     pub(super) fn transfer(
         &mut self,
@@ -177,7 +151,6 @@ impl<D: Destination> Owner<'_, D> {
                 bytes: max_bytes.get(),
                 entries: ENTRIES,
             }),
-            entries: VecDeque::new(),
             count: 0,
             bytes: 0,
         });
@@ -227,17 +200,14 @@ impl<D: Destination> Owner<'_, D> {
                         transfer.source
                     }
                     Phase::Collected | Phase::Putting => transfer.sink,
-                    Phase::Collecting(_) | Phase::Confirm => {
+                    Phase::Collecting | Phase::Reading | Phase::Confirm => {
                         index += 1;
                         continue;
                     }
                 };
                 let slot = self.slots.get_mut(&id).ok_or("no transfer endpoint")?;
-                if slot.session.flushed()
-                    && (transfer.stream().is_some() || !slot.session.pending())
-                {
-                    if let Err(error) = transfer.advance(&mut self.destinations, &mut slot.session)
-                    {
+                if slot.session.flushed() && (transfer.stream().is_some() || !slot.busy()) {
+                    if let Err(error) = transfer.advance(&mut self.trees, slot) {
                         let why = transfer.failure(&error);
                         self.abort_transfer(io, index, why)?;
                         continue;
@@ -248,6 +218,57 @@ impl<D: Destination> Owner<'_, D> {
             index += 1;
         }
         Ok(())
+    }
+
+    pub(super) fn transfer_ready(
+        &mut self,
+        io: &mut dyn Io,
+        key: trees::Key,
+        reply: trees::Reply,
+    ) -> Result<(), String> {
+        let Some(index) = self.transfers.iter().position(|t| t.key() == key) else {
+            return Ok(());
+        };
+        let transfer = &mut self.transfers[index];
+        if io.now() >= transfer.by {
+            let why = transfer.failure("the sandbox didn't answer before the request's deadline");
+            return self.abort_transfer(io, index, why);
+        }
+        let id = transfer
+            .stream()
+            .ok_or("tree completion without a transfer stream")?;
+        let slot = self.slots.get_mut(&id).ok_or("missing transfer endpoint")?;
+        match (&transfer.phase, reply) {
+            (Phase::Collecting, trees::Reply::Accepted) => slot.collector.accepted()?,
+            (Phase::Collecting, trees::Reply::Staged { entries, bytes }) => {
+                slot.collector.finish();
+                transfer.count = entries;
+                transfer.bytes = bytes;
+                transfer.phase = Phase::Collected;
+            }
+            (Phase::Reading, trees::Reply::Part(part)) => {
+                let last = part.is_none();
+                if let Err(why) = slot.session.staged_frame(part) {
+                    let why = transfer.failure(&why);
+                    return self.abort_transfer(io, index, why);
+                }
+                transfer.phase = if last { Phase::Confirm } else { Phase::Putting };
+                return slot.interest(io, id);
+            }
+            (_, trees::Reply::Invalid(why)) => {
+                return self.disconnected(
+                    io,
+                    id,
+                    format!("the sandbox sent a malformed tree: {why}"),
+                );
+            }
+            (_, trees::Reply::Failed(why)) => {
+                let why = transfer.failure(&why);
+                return self.abort_transfer(io, index, why);
+            }
+            _ => return Err("unexpected transfer completion".into()),
+        }
+        self.resume_input(io, id)
     }
 
     pub(super) fn transfer_notice(
@@ -261,21 +282,6 @@ impl<D: Destination> Owner<'_, D> {
         };
         let transfer = &mut self.transfers[index];
         let end = match notice {
-            Notice::Entry(_) | Notice::Data(_) | Notice::End => {
-                if let Err(error) = transfer.receive(notice) {
-                    if error.kind() == io::ErrorKind::InvalidData {
-                        self.disconnected(
-                            io,
-                            id,
-                            format!("the sandbox sent a malformed tree: {error}"),
-                        )?;
-                    } else {
-                        let why = transfer.failure(&error.to_string());
-                        self.abort_transfer(io, index, why)?;
-                    }
-                }
-                return Ok(None);
-            }
             Notice::Failed(why) => TransferEnd::Failed(transfer.failure(&why)),
             Notice::Done => TransferEnd::Moved {
                 entries: transfer.count,
@@ -291,7 +297,7 @@ impl<D: Destination> Owner<'_, D> {
         if let Some(index) = self.transfers.iter().position(|t| t.lease == lease) {
             let transfer = &self.transfers[index];
             let why = match transfer.phase {
-                Phase::Waiting(_) | Phase::Collecting(_) => {
+                Phase::Waiting(_) | Phase::Collecting => {
                     transfer.failure("stopped before the tree was whole")
                 }
                 _ => format!("{} holds only part of the tree", transfer.to),
@@ -325,7 +331,9 @@ impl<D: Destination> Owner<'_, D> {
     fn abort_transfer(&mut self, io: &mut dyn Io, index: usize, why: String) -> Result<(), String> {
         if let Some(id) = self.transfers[index].stream() {
             let slot = self.slots.get_mut(&id).ok_or("no transfer endpoint")?;
-            slot.session.cancel_tree()?;
+            if slot.session.pending() {
+                slot.session.cancel_tree()?;
+            }
             slot.interest(io, id)?;
         }
         self.complete_transfer(io, index, TransferEnd::Failed(why))
@@ -333,7 +341,7 @@ impl<D: Destination> Owner<'_, D> {
 
     fn complete_transfer(
         &mut self,
-        io: &dyn Io,
+        io: &mut dyn Io,
         index: usize,
         end: TransferEnd,
     ) -> Result<(), String> {
@@ -341,26 +349,17 @@ impl<D: Destination> Owner<'_, D> {
             .transfers
             .remove(index)
             .ok_or("no transfer to complete")?;
-        self.discard_transfer(&transfer);
+        if !matches!(transfer.phase, Phase::Waiting(_)) {
+            self.trees.retire(transfer.key());
+        }
         self.transferred(io, transfer.lease, transfer.number, end);
-        Ok(())
-    }
-
-    pub(super) fn discard_transfers(&mut self) {
-        while let Some(transfer) = self.transfers.pop_front() {
-            self.discard_transfer(&transfer);
-        }
-    }
-
-    fn discard_transfer(&mut self, transfer: &Transfer<D::Tree>) {
-        if !matches!(transfer.phase, Phase::Waiting(_))
-            && let Err(error) = self.destinations.discard(&transfer.staging)
+        if matches!(transfer.phase, Phase::Collecting)
+            && let Some(slot) = self.slots.get_mut(&transfer.source)
         {
-            self.entries.push(crate::Entry::Note(format!(
-                "{} can't be removed: {error}",
-                transfer.staging.display()
-            )));
+            slot.collector.finish();
+            self.resume_input(io, transfer.source)?;
         }
+        Ok(())
     }
 
     fn transferred(&mut self, io: &dyn Io, lease: LeaseId, transfer: u64, end: TransferEnd) {

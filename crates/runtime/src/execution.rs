@@ -5,7 +5,7 @@ use std::io;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use collect::{Collector, Destination};
+use collect::Collector;
 use decision::{CallResult, Caller, Core, Event, JobId, Outcome, PayloadRef};
 use journal::Journal;
 use placement::Placed;
@@ -16,7 +16,7 @@ use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
     Observation, OutputCall, ReapCrash, Report as Simulation, Schedule, SimulationFault,
-    SimulationRun, SimulationScript, simulate, simulate_runs, simulate_schedule,
+    SimulationRun, SimulationScript, TreeOperation, simulate, simulate_runs, simulate_schedule,
 };
 use stdx::Context as _;
 use stdx::reactor::Interest;
@@ -52,6 +52,7 @@ mod sim;
 mod slots;
 mod target;
 mod transfer;
+mod trees;
 
 type Bytes = Box<[u8]>;
 
@@ -179,6 +180,7 @@ struct Endpoint {
 }
 
 enum Ready {
+    Tree(trees::Completion),
     Upstream(u64, io::Result<()>),
     Loaded(Loaded),
     Appended(Result<(), crate::log::Failure>),
@@ -193,6 +195,7 @@ enum Ready {
 }
 
 trait Io {
+    fn tree(&mut self, request: trees::Request) -> Result<Option<trees::Completion>, String>;
     fn cancel_load(&mut self);
     fn exchange(&self, number: u64) -> Box<dyn crate::model::Captured>;
     fn upstream_open(&mut self, id: u64, endpoint: &Endpoint, by: Duration) -> io::Result<()>;
@@ -206,7 +209,7 @@ trait Io {
     fn wait(&mut self, timeout: Duration, ready: &mut Vec<Ready>) -> Result<(), Stopped>;
     fn read(&mut self, id: u64, buf: &mut [u8]) -> io::Result<usize>;
     fn write(&mut self, id: u64, bytes: &[u8]) -> io::Result<usize>;
-    fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()>;
+    fn interest(&mut self, id: u64, interest: Option<Interest>) -> io::Result<()>;
     fn hold_connection(&mut self, id: u64) -> io::Result<()>;
     fn close(&mut self, id: u64) -> io::Result<()>;
 }
@@ -226,22 +229,22 @@ trait Shutdown: Io {
         &mut self,
         timeout: Duration,
         completions: &mut Vec<Ready>,
-    ) -> Result<Vec<u64>, String>;
+    ) -> Result<Vec<Ready>, String>;
 }
 
-struct Owner<'w, D: Destination> {
+struct Owner<'w> {
     placed: &'w Placed,
     bodies: &'w Bodies<'w>,
     routing: routing::Routing<'w>,
     core: Core<'w>,
     tick_due: Duration,
-    destinations: D,
+    trees: trees::Queue,
     next_id: u64,
-    slots: BTreeMap<u64, Slot<'w, D>>,
+    slots: BTreeMap<u64, Slot<'w>>,
     callers: BTreeMap<Caller, Binding<'w>>,
     shared: BTreeMap<TargetId, u64>,
     leases: BTreeMap<decision::LeaseId, leases::Lease>,
-    transfers: transfer::Transfers<D::Tree>,
+    transfers: transfer::Transfers,
     waiting: usize,
     waiters: BTreeMap<decision::LeaseId, crate::scoped::Waiter>,
     results: Results,
@@ -288,14 +291,14 @@ struct Binding<'w> {
     pending: Option<Box<Call<'w>>>,
 }
 
-struct Slot<'w, D: Destination> {
+struct Slot<'w> {
     owner: Option<AgentId>,
     which: Which,
     container: Container,
     by: Duration,
     session: Session,
-    writes: bool,
-    collector: Collector<D>,
+    watch: Option<Interest>,
+    collector: Collector,
     stage: Stage<'w>,
 }
 
@@ -332,12 +335,11 @@ struct Call<'w> {
     target: Target<'w>,
 }
 
-impl<'w, D: Destination> Owner<'w, D> {
+impl<'w> Owner<'w> {
     fn new(
         placed: &'w Placed,
         bodies: &'w Bodies<'w>,
         core: Core<'w>,
-        destinations: D,
         routing: routing::Routing<'w>,
     ) -> Self {
         Self {
@@ -345,7 +347,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             bodies,
             tick_due: core.tick_due(),
             core,
-            destinations,
+            trees: trees::Queue::new(placed.workflow()),
             routing,
             next_id: 0,
             slots: BTreeMap::new(),

@@ -12,9 +12,7 @@ use schema::sandbox::{Entry, Launch, RelativePath, Root, command_env, dir_mode, 
 use schema::workflow::{ContainerId, SessionId};
 
 use super::shared::Confirmation;
-use super::{
-    Command, Destination, Incoming, Io, Owner, Part, Reply, Stage, Which, command_dir, target,
-};
+use super::{Command, Incoming, Io, Owner, Part, Reply, Stage, Which, command_dir, target};
 use crate::log;
 
 pub(super) struct Lease {
@@ -285,7 +283,7 @@ impl Logs {
     }
 }
 
-impl<D: Destination> Owner<'_, D> {
+impl Owner<'_> {
     pub(super) fn start_lease(
         &mut self,
         io: &mut dyn Io,
@@ -397,7 +395,7 @@ impl<D: Destination> Owner<'_, D> {
             root: Root::Kept,
             parts: vec![Part::Dir(dir, dir_mode())],
         };
-        if let Err(why) = slot.send(put) {
+        if let Err(why) = slot.send(&mut self.trees, put) {
             return self.disconnected(io, id, why);
         }
         slot.interest(io, id)
@@ -429,7 +427,7 @@ impl<D: Destination> Owner<'_, D> {
                 if matches!(command, Command::Collect(_)) {
                     slot.by = active.collect;
                 }
-                if let Err(why) = slot.send(command) {
+                if let Err(why) = slot.send(&mut self.trees, command) {
                     return self.disconnected(io, id, why);
                 }
                 slot.interest(io, id)?;
@@ -466,13 +464,14 @@ impl<D: Destination> Owner<'_, D> {
         };
         *runner = Runner::Killing(run, Confirmation::Both);
         slot.by = self.leases[&lease].start;
-        if let Err(why) = slot.send(Command::Kill) {
+        if let Err(why) = slot.send(&mut self.trees, Command::Kill) {
             return self.disconnected(io, id, why);
         }
         slot.interest(io, id)
     }
 
     pub(super) fn close_lease(&mut self, io: &mut dyn Io, lease: LeaseId) -> Result<(), String> {
+        self.trees.cancel_lease_log(lease);
         self.cut_transfer(io, lease)?;
         let Some(active) = self.leases.get_mut(&lease) else {
             return Ok(());

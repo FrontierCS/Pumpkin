@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::net::TcpStream;
 use std::ops::Range;
@@ -16,6 +17,7 @@ use crate::Carried;
 /// [`Self::EXTERNAL`]. Retire it on close, since a batch can still contain it.
 pub struct Poll {
     sources: reactor::Poll<Source>,
+    paused: BTreeMap<u64, Carried>,
 }
 
 enum Source {
@@ -44,12 +46,14 @@ impl Poll {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             sources: reactor::Poll::epoll()?,
+            paused: BTreeMap::new(),
         })
     }
 
     pub fn ring() -> io::Result<Self> {
         Ok(Self {
             sources: reactor::Poll::ring()?,
+            paused: BTreeMap::new(),
         })
     }
 
@@ -87,6 +91,9 @@ impl Poll {
         if id >= Self::EXTERNAL.start {
             return Err(ErrorKind::InvalidInput.into());
         }
+        if self.paused.contains_key(&id) {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
         self.sources.add(id, source, Interest::Read)
     }
 
@@ -117,9 +124,26 @@ impl Poll {
         self.session(id, Source::Connected(Carried::unix(stream)))
     }
 
+    /// Suspend wakeups until the next interest change. The poller keeps
+    /// ownership so closing the session also closes a paused connection.
+    pub fn pause(&mut self, id: u64) -> io::Result<()> {
+        if !self.paused.contains_key(&id) {
+            let stream = self.take_stream(id)?.ok_or(ErrorKind::NotConnected)?;
+            self.paused.insert(id, stream);
+        }
+        Ok(())
+    }
+
     /// Stop polling a connected session without closing it. A failed
     /// admission may have left no stream to detach.
     pub fn detach(&mut self, id: u64) -> io::Result<Option<Carried>> {
+        match self.paused.remove(&id) {
+            Some(stream) => Ok(Some(stream)),
+            None => self.take_stream(id),
+        }
+    }
+
+    fn take_stream(&mut self, id: u64) -> io::Result<Option<Carried>> {
         if !matches!(self.sources.get(id), Some(Source::Connected(_))) {
             return Ok(None);
         }
@@ -141,7 +165,10 @@ impl Poll {
         match self.sources.get(id) {
             Some(Source::Connected(stream)) => Ok(stream),
             Some(Source::Listening(_) | Source::Watch(_)) => Err(ErrorKind::NotConnected.into()),
-            None => Err(ErrorKind::NotFound.into()),
+            None => self
+                .paused
+                .get(&id)
+                .ok_or_else(|| ErrorKind::NotFound.into()),
         }
     }
 }
@@ -156,13 +183,18 @@ impl Watch for Poll {
 
     fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
         if !Self::EXTERNAL.contains(&id) {
+            if let Some(stream) = self.paused.remove(&id) {
+                return self.sources.add(id, Source::Connected(stream), interest);
+            }
             self.stream(id)?;
         }
         self.sources.interest(id, interest)
     }
 
     fn close(&mut self, id: u64) -> io::Result<()> {
-        self.sources.remove(id)?;
+        if self.paused.remove(&id).is_none() {
+            self.sources.remove(id)?;
+        }
         Ok(())
     }
 }

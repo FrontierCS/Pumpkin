@@ -79,6 +79,7 @@ impl World<'_> {
         self.arrivals.clear();
         self.upstreams.clear();
         self.pending.clear();
+        self.tree_request = None;
         let published = self.disk.verdict().is_some();
         if !published {
             self.disk.finish(&crate::record::lost())?;
@@ -215,7 +216,7 @@ impl Shutdown for World<'_> {
         &mut self,
         timeout: Duration,
         completions: &mut Vec<Ready>,
-    ) -> Result<Vec<u64>, String> {
+    ) -> Result<Vec<Ready>, String> {
         let until = self.now().saturating_add(timeout);
         self.tick()?;
         let mut left = until.saturating_sub(self.now());
@@ -223,16 +224,12 @@ impl Shutdown for World<'_> {
         completions.extend(self.advance(&mut left)?);
         let mut ready = Vec::new();
         self.ready(&mut left, &mut ready);
+        ready.retain(|event| matches!(event, Ready::Socket(_)));
+        self.tree_ready(&mut left, &mut ready);
         if ready.is_empty() {
             self.delay = left;
         }
-        Ok(ready
-            .into_iter()
-            .filter_map(|event| match event {
-                Ready::Socket(id) => Some(id),
-                _ => None,
-            })
-            .collect())
+        Ok(ready)
     }
 }
 

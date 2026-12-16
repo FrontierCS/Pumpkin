@@ -129,7 +129,7 @@ impl Batch {
     }
 
     fn hash(&mut self, at: Duration, observation: &Observation) {
-        use Observation::{FinalAck, Recovered};
+        use Observation::{FinalAck, Recovered, UpstreamRead};
 
         self.digest.update(at.as_nanos().to_le_bytes());
         match observation {
@@ -154,6 +154,7 @@ impl Batch {
             Observation::Load { id, payload } => self.record("load", (id, payload)),
             Observation::Loaded(id) => self.record("loaded", id),
             Observation::Stored(payload) => self.record("stored", payload),
+            Observation::Tree(operation) => self.record("tree", operation),
             Observation::Inspect(id) => self.frame("inspect", *id, &[]),
             Observation::Console(id) => self.frame("console", *id, &[]),
             FinalAck { slot, remaining } => self.record("final-ack", (slot, remaining)),
@@ -182,9 +183,7 @@ impl Batch {
                 port,
                 secure,
             } => self.record("upstream-open", (id, host, port, secure)),
-            Observation::UpstreamRead(id, size) => {
-                self.frame("upstream-read", *id, &(*size as u64).to_le_bytes());
-            }
+            UpstreamRead(id, n) => self.frame("upstream-read", *id, &(*n as u64).to_le_bytes()),
             Observation::UpstreamClose(id) => self.frame("upstream-close", *id, &[]),
             Observation::Append { line, durable } => self.frame("append", (*durable).into(), line),
             Observation::Appended => self.frame("appended", 0, &[]),

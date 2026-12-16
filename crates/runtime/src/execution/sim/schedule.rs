@@ -59,9 +59,23 @@ pub enum ReapCrash {
     AfterReceipt,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum TreeOperation {
+    LeaseLog,
+    Open,
+    Write,
+    Readback,
+    Stage,
+    ReadStaged,
+}
+
 /// One fault, applied once at the first matching protocol boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum SimulationFault {
+    DelayTree(TreeOperation, Duration),
+    DelayTreeReply(TreeOperation, Duration),
+    FailTree(TreeOperation),
+    LoseTreeReply(TreeOperation),
     InterruptAsset,
     /// Delay the first socket connection after the provider returns its sandbox.
     DelayAdmission(Duration),

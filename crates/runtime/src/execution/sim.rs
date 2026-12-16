@@ -32,11 +32,14 @@ mod runs;
 mod sandbox;
 mod schedule;
 mod service;
+mod tree;
 mod upstream;
 
 use requests::Pending;
 pub use runs::{SimulationRun, simulate, simulate_runs, simulate_schedule};
-pub use schedule::{OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript};
+pub use schedule::{
+    OutputCall, ReapCrash, Schedule, SimulationFault, SimulationScript, TreeOperation,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
@@ -95,6 +98,7 @@ pub enum Observation {
     },
     Loaded(u64),
     Stored(PayloadRef),
+    Tree(TreeOperation),
     Inspect(u64),
     Console(u64),
     Accept(u64),
@@ -202,6 +206,8 @@ struct World<'w> {
     images: Option<schema::workflow::ByRole<provider::ImageRef>>,
     assets: crate::sandbox::assets::Held,
     pending: VecDeque<Pending>,
+    trees: super::trees::Service<Files>,
+    tree_request: Option<tree::Pending>,
     logged: Vec<Entry>,
     peers: BTreeMap<u64, Sandbox>,
     // Only the observer maps provider receipts back to pre-crash slot numbers.
@@ -281,6 +287,8 @@ impl<'w> World<'w> {
             images: None,
             assets: BTreeMap::new(),
             pending: VecDeque::new(),
+            trees: super::trees::Service::new(Files::default()),
+            tree_request: None,
             logged: Vec::new(),
             peers: BTreeMap::new(),
             resources: BTreeMap::new(),
@@ -362,7 +370,6 @@ impl<'w> World<'w> {
         }
         Ok(Record {
             log,
-            files: Files::default(),
             events: Vec::new(),
         })
     }
@@ -373,7 +380,7 @@ impl<'w> World<'w> {
 
     // A signal, failed directory sync or lost reply can leave a linked
     // verdict the owner never acknowledged. Disk::complete checks its bytes.
-    fn observed(&self, owner: Owner<'_, Files>) -> Option<Outcome> {
+    fn observed(&self, owner: Owner<'_>) -> Option<Outcome> {
         if let super::Verdict::Publishing(_, outcome) = owner.verdict {
             self.disk.verdict().map(|_| outcome)
         } else {
@@ -381,8 +388,9 @@ impl<'w> World<'w> {
         }
     }
 
-    fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_, Files>) -> Result<(), String> {
+    fn settle(&mut self, record: &mut Record, owner: &mut Owner<'_>) -> Result<(), String> {
         let late = self.finish_append();
+        self.finish_trees();
         owner.settle(&mut record.log, late, &mut self.logged)
     }
 
@@ -400,7 +408,7 @@ impl<'w> World<'w> {
                     outcome.as_ref().err().or(cleanup_error.as_ref()),
                 )?;
             }
-            let mut files = record.files.contents();
+            let mut files = self.trees.files().contents();
             files.append(&mut self.model_files.borrow_mut().files);
             files.insert("log.jsonl".into(), self.storage.bytes.take());
             (files, record.events)
@@ -566,6 +574,13 @@ impl<'w> World<'w> {
 }
 
 impl Io for World<'_> {
+    fn tree(
+        &mut self,
+        request: super::trees::Request,
+    ) -> Result<Option<super::trees::Completion>, String> {
+        self.submit_tree(request)
+    }
+
     fn cancel_load(&mut self) {
         let now = self.now();
         for pending in &mut self.pending {
@@ -736,6 +751,7 @@ impl Io for World<'_> {
                 .into());
         }
         self.completions(start, kind, &mut timeout, ready)?;
+        self.tree_ready(&mut timeout, ready);
         ready.extend(admission);
         ready.extend(provider);
         self.delay = if ready.is_empty() {
@@ -770,10 +786,8 @@ impl Io for World<'_> {
         peer.write(bytes, count)
     }
 
-    fn interest(&mut self, id: u64, interest: Interest) -> io::Result<()> {
-        if let Some(watch) = &mut self.peer(id)?.interest {
-            *watch = interest;
-        }
+    fn interest(&mut self, id: u64, interest: Option<Interest>) -> io::Result<()> {
+        self.peer(id)?.interest = interest;
         Ok(())
     }
 
@@ -861,7 +875,6 @@ impl Memory {
 }
 
 struct Record {
-    files: Files,
     log: Encoder<Rc<Memory>>,
     events: Vec<(Duration, Event, Vec<Action>)>,
 }

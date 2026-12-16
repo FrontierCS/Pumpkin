@@ -4,7 +4,7 @@ use std::thread::Scope;
 
 use carrier::socket::Poll;
 
-use super::super::{Load, Loaded, Ready};
+use super::super::{Load, Loaded, Ready, live, trees};
 use super::worker::{Wake, Worker};
 use crate::log::{Append, Failure, Sink};
 use crate::model::Written;
@@ -21,7 +21,18 @@ struct WrittenBatch {
     result: Result<(), Failure>,
 }
 
+enum TreeWork {
+    Run(trees::Request),
+    Close,
+}
+
+enum TreeReply {
+    Done(trees::Completion),
+    Closed(Vec<String>),
+}
+
 pub(super) struct Files<'a> {
+    trees: Worker<TreeWork, TreeReply>,
     cancelled: &'a AtomicBool,
     writer: Worker<Write, WrittenBatch>,
     reader: Worker<Load, Loaded>,
@@ -49,6 +60,11 @@ impl<'scope> Files<'scope> {
             let result = write.batch.map_or(Ok(()), |batch| batch.write(&mut sink));
             WrittenBatch { notes, result }
         })?;
+        let mut store = trees::Service::new(live::Files(dir.to_owned()));
+        let trees = Worker::start(scope, "tree storage", &wake, 1, move |work| match work {
+            TreeWork::Run(request) => TreeReply::Done(store.execute(request)),
+            TreeWork::Close => TreeReply::Closed(store.close()),
+        })?;
         let dir = dir.join("payloads");
         let reader = Worker::start(scope, "payload reader", &wake, 1, move |load: Load| {
             let stored = Stored::in_dir(&dir, load.payload);
@@ -60,11 +76,20 @@ impl<'scope> Files<'scope> {
             }
         })?;
         Ok(Self {
+            trees,
             cancelled,
             writer,
             reader,
             wake,
         })
+    }
+
+    pub(super) fn tree(
+        &mut self,
+        request: trees::Request,
+    ) -> Result<Option<trees::Completion>, String> {
+        self.trees.submit(TreeWork::Run(request))?;
+        self.take_tree()
     }
 
     pub(super) fn append(&mut self, batch: Append, models: Vec<Written>) -> Result<(), String> {
@@ -83,6 +108,26 @@ impl<'scope> Files<'scope> {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
+    fn take_tree(&mut self) -> Result<Option<trees::Completion>, String> {
+        match self.trees.receive()? {
+            Some(TreeReply::Done(reply)) => Ok(Some(reply)),
+            Some(TreeReply::Closed(_)) => Err("tree storage closed unexpectedly".into()),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn tree_ready(
+        &mut self,
+        events: &mut Vec<u64>,
+        ready: &mut Vec<Ready>,
+    ) -> Result<(), String> {
+        self.wake.clear(events)?;
+        if let Some(reply) = self.take_tree()? {
+            ready.push(Ready::Tree(reply));
+        }
+        Ok(())
+    }
+
     pub(super) fn receive(
         &mut self,
         events: &mut Vec<u64>,
@@ -92,6 +137,9 @@ impl<'scope> Files<'scope> {
         self.wake.clear(events)?;
         if !events.is_empty() {
             return Err("unrecognized execution poll token".into());
+        }
+        if let Some(done) = self.take_tree()? {
+            ready.push(Ready::Tree(done));
         }
         if let Some(loaded) = self.reader.receive()? {
             ready.push(Ready::Loaded(loaded));
@@ -125,6 +173,32 @@ impl<'scope> Files<'scope> {
                 Err(why) => Err(Failure::Lost(why)),
             });
         }
+        let closed = self.close_trees(entries);
+        crate::failed_also(closed, self.sync_models(models, entries))
+    }
+
+    fn close_trees(&mut self, entries: &mut Vec<Entry>) -> Result<(), String> {
+        if !self.trees.idle()
+            && let TreeReply::Done(trees::Completion {
+                reply: trees::Reply::Retired(Err(why)),
+                ..
+            }) = self.trees.finish()?
+        {
+            entries.push(Entry::Note(why));
+        }
+        self.trees.submit(TreeWork::Close)?;
+        let TreeReply::Closed(notes) = self.trees.finish()? else {
+            return Err("the tree storage did not close".into());
+        };
+        entries.extend(notes.into_iter().map(Entry::Note));
+        Ok(())
+    }
+
+    fn sync_models(
+        &mut self,
+        models: Vec<Written>,
+        entries: &mut Vec<Entry>,
+    ) -> Result<(), String> {
         if !models.is_empty() {
             self.writer.submit(Write {
                 models,

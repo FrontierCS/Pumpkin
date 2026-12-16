@@ -75,6 +75,17 @@ impl Loader for Judge {
         if matches!(self.0, Setup::Transfer) {
             return Ok(transfer::BODY.into());
         }
+        if matches!(self.0, Setup::SharedOutput) {
+            return Ok(r#"def train(target: Target, payload: Payload):
+    target.put("/pumpkin/out/marker", payload)
+    target.get("/pumpkin/out/marker")
+    return {}
+
+def final_call(target: Target, outputs):
+    return {}
+"#
+            .into());
+        }
         if matches!(self.0, Setup::Jobs) {
             return Ok("def train(target: Target, payload: Payload):
     return {}
@@ -111,6 +122,7 @@ enum Setup {
     SaveOnly,
     Model(u64),
     Jobs,
+    SharedOutput,
     Transfer,
     Target(&'static str),
 }
@@ -121,7 +133,8 @@ fn fixture<T>(
     run: impl FnOnce(&Placed, &runtime::task::Bodies<'_>) -> T,
 ) -> T {
     let mut ir = test_support::unrouted();
-    if matches!(setup, Setup::Jobs) {
+    let jobs = matches!(setup, Setup::Jobs | Setup::SharedOutput);
+    if jobs {
         ir["roles"][1]["runtime"]["target"]["lifetime"] = json!("work_phase");
         ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"]["body"]["file"] =
             json!("//verify.star");
@@ -148,7 +161,7 @@ fn fixture<T>(
     }
     if matches!(setup, Setup::SaveOnly) {
         agent["grants"] = json!([{"name":"draft", "output":"save"}]);
-    } else if !matches!(setup, Setup::Jobs) {
+    } else if !jobs {
         agent["grants"] = json!([{"name":"submit", "output":"submit"}]);
     }
     let roles = ir["roles"].as_array_mut().unwrap();
@@ -508,6 +521,46 @@ fn a_second_submission_cannot_sweep_a_hidden_task() {
         let state = model.daemon.inventory();
         assert_eq!(state.reached, seen);
         assert!(state.tasks.contains_key(AGENT));
+    });
+}
+
+#[test]
+fn a_signal_during_readback_still_collects_the_shared_targets_output() {
+    fixture(Setup::SharedOutput, 1, |placed, bodies| {
+        let run = |fault| {
+            let model = provider();
+            let report = simulate(
+                placed,
+                bodies,
+                &task::single(&model),
+                schedule(7, fault),
+                agent_calls(),
+                runtime::SimulationScript::Jobs {
+                    grants: vec![Name::from_static("train")],
+                    wait: Duration::from_mins(1),
+                },
+            )
+            .unwrap();
+            assert_clean(&model.daemon.inventory());
+            report
+        };
+        let normal = run(None);
+        let at = normal
+            .trace
+            .iter()
+            .find_map(|(at, event)| {
+                matches!(event, Observation::Tree(runtime::TreeOperation::Open)).then_some(*at)
+            })
+            .unwrap();
+        let report = run(Some(runtime::SimulationFault::InterruptAfter(at)));
+        assert_eq!(
+            report.outcome.unwrap_err(),
+            Stopped::Interrupted(runtime::Signal::Term)
+        );
+        for path in ["jobs/0/got/1/marker", "shared/trainer/out/marker"] {
+            assert_eq!(report.files[Path::new(path)], AGENT_OUTPUT.as_bytes());
+        }
+        assert!(report.trace.last().unwrap().0 < Duration::from_secs(1));
     });
 }
 

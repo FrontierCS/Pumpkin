@@ -950,6 +950,8 @@ fn record_and_recovery_delays_must_fit_on_the_host_clock() {
                 Fault::DelayVerdictDirectory(delay),
                 Fault::DelayVerdictFile(delay),
                 Fault::DelayCheckpoint(delay),
+                Fault::DelayTree(runtime::TreeOperation::Stage, delay),
+                Fault::DelayTreeReply(runtime::TreeOperation::Readback, delay),
                 Fault::DelayPayload(delay),
                 Fault::DelayAppendReply(delay),
                 Fault::DelayLoad(delay),

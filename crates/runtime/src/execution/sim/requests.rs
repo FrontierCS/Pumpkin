@@ -21,7 +21,7 @@ impl Pending {
 }
 
 impl World<'_> {
-    fn delayed(&self, delay: Duration) -> Result<Duration, String> {
+    pub(super) fn delayed(&self, delay: Duration) -> Result<Duration, String> {
         self.now()
             .checked_add(delay)
             .filter(|at| self.origin.checked_add(*at).is_some())
@@ -68,10 +68,16 @@ impl World<'_> {
 
     pub(super) fn until_written(&self) -> Option<Duration> {
         let now = self.now();
-        self.pending.iter().find_map(|work| match work {
+        let append = self.pending.iter().find_map(|work| match work {
             Pending::Append(at, _) | Pending::Written(at) if *at > now => at.checked_sub(now),
             _ => None,
-        })
+        });
+        let tree = self
+            .tree_request
+            .as_ref()
+            .filter(|task| task.due > now)
+            .and_then(|task| task.due.checked_sub(now));
+        append.max(tree)
     }
 
     pub(super) fn finish_append(&mut self) -> Option<Result<(), Failure>> {

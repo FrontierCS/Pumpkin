@@ -3,7 +3,7 @@ use gateway::channel::Notice;
 
 use super::*;
 
-impl<D: Destination> Slot<'_, D> {
+impl Slot<'_> {
     // The creation receipt still owns cleanup, even after the caller stops waiting.
     pub(super) fn cancel_start(&mut self, hard_end: Duration) -> Result<Which, String> {
         if !matches!(self.stage, Stage::Creating) {
@@ -15,18 +15,18 @@ impl<D: Destination> Slot<'_, D> {
     }
 
     pub(super) fn interest(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
-        let writes = !self.session.output().is_empty();
-        if self.writes != writes {
-            let interest = if matches!(self.stage, Stage::Refusing(_)) {
-                Interest::Write
-            } else if writes {
-                Interest::Both
-            } else {
-                Interest::Read
-            };
+        let read = !self.collector.blocked() && !matches!(self.stage, Stage::Refusing(_));
+        let write = !self.session.output().is_empty();
+        let interest = match (read, write) {
+            (true, true) => Some(Interest::Both),
+            (true, false) => Some(Interest::Read),
+            (false, true) => Some(Interest::Write),
+            (false, false) => None,
+        };
+        if interest != self.watch {
             io.interest(id, interest)
                 .context("setting socket interest")?;
-            self.writes = writes;
+            self.watch = interest;
         }
         Ok(())
     }
@@ -43,9 +43,17 @@ impl<D: Destination> Slot<'_, D> {
         }
     }
 
-    pub(super) fn send(&mut self, command: Command) -> Result<(), String> {
+    pub(super) fn busy(&self) -> bool {
+        self.session.pending() || self.collector.busy()
+    }
+
+    pub(super) fn send(
+        &mut self,
+        trees: &mut trees::Queue,
+        command: Command,
+    ) -> Result<(), String> {
         if let Command::Collect(collection) = &command {
-            self.collector.begin(collection)?;
+            self.collector.begin(trees, collection)?;
         }
         self.session.send(command)
     }
@@ -67,9 +75,36 @@ impl<D: Destination> Slot<'_, D> {
         }
         trees
     }
+
+    // Batch only frames already in this read. Defer any following message or
+    // framing error until the worker has checked the preceding entries.
+    fn parts(&mut self, first: trees::Part, input: &mut &[u8]) -> Vec<trees::Part> {
+        use trees::Part;
+        let mut parts = vec![first];
+        while !input.is_empty() && parts.len() < 32 {
+            match self.session.receive(input) {
+                Ok(Some(Notice::Entry(entry))) => parts.push(Part::Entry(entry)),
+                Ok(Some(Notice::Data(bytes))) => parts.push(Part::Data(bytes)),
+                Ok(None) => {}
+                next => {
+                    self.collector.following = next.transpose().map(Box::new);
+                    break;
+                }
+            }
+        }
+        if let Stage::Lease(leases::Runner::Logs(_, _, logs)) = &mut self.stage {
+            for part in &parts {
+                match part {
+                    Part::Entry(entry) => logs.entry(entry),
+                    Part::Data(bytes) => logs.data(bytes),
+                }
+            }
+        }
+        parts
+    }
 }
 
-impl<D: Destination> Owner<'_, D> {
+impl Owner<'_> {
     pub(super) fn socket(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
         let Some(slot) = self.slots.get_mut(&id) else {
             return Ok(());
@@ -94,8 +129,11 @@ impl<D: Destination> Owner<'_, D> {
             Ok(None) => {}
         }
         slot.interest(io, id)?;
+        if slot.collector.blocked() {
+            return Ok(());
+        }
         let mut bytes = [0_u8; 16 * 1024];
-        let mut input = match io.read(id, &mut bytes) {
+        let input = match io.read(id, &mut bytes) {
             Ok(0) => {
                 let why = slot
                     .session
@@ -108,18 +146,40 @@ impl<D: Destination> Owner<'_, D> {
             Err(error) if pending(&error) => return Ok(()),
             Err(error) => return self.disconnected(io, id, error.to_string()),
         };
-        while !input.is_empty() {
-            let Some(slot) = self.slots.get_mut(&id) else {
+        self.input(io, id, input)
+    }
+
+    pub(super) fn resume_input(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return Ok(());
+        };
+        let buffered = std::mem::take(&mut slot.collector.buffered);
+        self.input(io, id, &buffered)
+    }
+
+    fn input(&mut self, io: &mut dyn Io, id: u64, mut input: &[u8]) -> Result<(), String> {
+        while let Some(slot) = self.slots.get_mut(&id) {
+            if slot.collector.blocked() {
+                assert!(
+                    slot.collector.buffered.is_empty(),
+                    "only one socket read can wait for a tree write"
+                );
+                slot.collector.buffered.extend_from_slice(input);
                 break;
-            };
+            }
             if matches!(
                 slot.stage,
                 Stage::Deleting | Stage::AwaitingPublication | Stage::Refusing(_)
             ) {
                 break;
             }
-            match slot.session.receive(&mut input) {
-                Ok(Some(notice)) => self.notice(io, id, notice)?,
+            let next = match slot.collector.following.take() {
+                Some(notice) => (*notice).map(Some),
+                None if input.is_empty() => break,
+                None => slot.session.receive(&mut input),
+            };
+            match next {
+                Ok(Some(notice)) => self.notice(io, id, notice, &mut input)?,
                 Ok(None) => {}
                 Err(why) => return self.disconnected(io, id, why),
             }
@@ -132,7 +192,13 @@ impl<D: Destination> Owner<'_, D> {
         Ok(())
     }
 
-    fn notice(&mut self, io: &mut dyn Io, id: u64, notice: Notice) -> Result<(), String> {
+    fn notice(
+        &mut self,
+        io: &mut dyn Io,
+        id: u64,
+        notice: Notice,
+        input: &mut &[u8],
+    ) -> Result<(), String> {
         let Some(notice) = self.transfer_notice(io, id, notice)? else {
             return Ok(());
         };
@@ -175,35 +241,36 @@ impl<D: Destination> Owner<'_, D> {
                 return self.op(io, id, which, op);
             }
             Notice::Entry(entry) => {
-                if let Stage::Lease(leases::Runner::Logs(_, _, logs)) = &mut slot.stage {
-                    logs.entry(&entry);
-                }
-                return match slot.collector.entry(entry) {
-                    Err(why) => self.disconnected(io, id, why),
-                    Ok(()) => Ok(()),
-                };
+                let parts = slot.parts(trees::Part::Entry(entry), input);
+                return self.tree_part(io, id, Some(parts));
             }
             Notice::Data(bytes) => {
-                if let Stage::Lease(leases::Runner::Logs(_, _, logs)) = &mut slot.stage {
-                    logs.data(&bytes);
-                }
-                return match slot.collector.data(&bytes) {
-                    Err(why) => self.disconnected(io, id, why),
-                    Ok(()) => Ok(()),
-                };
+                let parts = slot.parts(trees::Part::Data(bytes), input);
+                return self.tree_part(io, id, Some(parts));
             }
-            Notice::End => match slot.collector.end() {
-                Ok(reply) => reply,
-                Err(why) => return self.disconnected(io, id, why),
-            },
+            Notice::End => return self.tree_part(io, id, None),
             Notice::Done => Reply::Done,
             Notice::Exited(status) => Reply::Exited(status),
             Notice::Failed(why) => {
-                slot.collector.failed();
+                slot.collector.cancel(&mut self.trees);
                 Reply::Failed(why)
             }
         };
         self.reply(io, id, reply)
+    }
+
+    fn tree_part(
+        &mut self,
+        io: &mut dyn Io,
+        id: u64,
+        part: Option<Vec<trees::Part>>,
+    ) -> Result<(), String> {
+        let slot = self.slots.get_mut(&id).ok_or("missing collection slot")?;
+        match slot.collector.part(&mut self.trees, part) {
+            Ok(Some(reply)) => self.reply(io, id, reply),
+            Ok(None) => Ok(()),
+            Err(why) => self.disconnected(io, id, why),
+        }
     }
 
     fn hello(
@@ -281,7 +348,7 @@ impl<D: Destination> Owner<'_, D> {
             return Err("unexpected setup reply".into());
         };
         if let Some(command) = commands.pop_front() {
-            return match slot.send(command) {
+            return match slot.send(&mut self.trees, command) {
                 Ok(()) => Ok(()),
                 Err(why) => self.disconnected(io, id, why),
             };
@@ -311,26 +378,22 @@ impl<D: Destination> Owner<'_, D> {
             }
             Which::Lease(lease, ..) => {
                 slot.stage = Stage::Lease(leases::Runner::Idle);
-                slot.by = self.core.hard_end();
-                if !self
+                if self
                     .leases
                     .get_mut(&lease)
                     .ok_or("unknown runner")?
                     .prepared()
                 {
-                    return Ok(());
-                }
-                let record = slot.which.record_dir(self.placed.workflow());
-                let logs = std::path::Path::new(&record).join(schema::sandbox::log_dir().as_str());
-                if let Err(why) = self.destinations.directory(&logs) {
-                    return self.disconnected(
-                        io,
-                        id,
-                        format!("the lease's log can't be made in the record: {why}"),
+                    let record = slot.which.record_dir(self.placed.workflow());
+                    let logs =
+                        std::path::Path::new(&record).join(schema::sandbox::log_dir().as_str());
+                    self.trees.push(
+                        trees::Key::LeaseLog { slot: id, lease },
+                        trees::Task::Prepare(logs),
                     );
+                } else {
+                    slot.by = self.core.hard_end();
                 }
-                self.events
-                    .push_back((io.now(), Incoming::Decision(Event::LeaseReady { lease })));
                 Ok(())
             }
         }
@@ -369,7 +432,8 @@ impl<D: Destination> Owner<'_, D> {
             };
             if matches!(slot.stage, Stage::Prepared) {
                 let role = self.placed.workflow().agent_by_id(agent);
-                if let Err(why) = slot.send(Command::Start(session::launch(role))) {
+                if let Err(why) = slot.send(&mut self.trees, Command::Start(session::launch(role)))
+                {
                     failed.push((id, why));
                     continue;
                 }
@@ -387,7 +451,7 @@ impl<D: Destination> Owner<'_, D> {
         Ok(())
     }
 
-    fn reply(&mut self, io: &mut dyn Io, id: u64, reply: Reply) -> Result<(), String> {
+    pub(super) fn reply(&mut self, io: &mut dyn Io, id: u64, reply: Reply) -> Result<(), String> {
         let slot = self.slots.get_mut(&id).ok_or("reply for absent sandbox")?;
         match (&slot.stage, reply) {
             (Stage::Preparing(_), Reply::Done) => self.prepare(io, id),
@@ -511,12 +575,12 @@ impl<D: Destination> Owner<'_, D> {
             call.target.discard();
             return self.timeout(io, id, job);
         }
-        if slot.session.pending() {
+        if slot.busy() {
             self.blocked.push_back((job, command));
             return Ok(());
         }
-        if let Err(why) = slot.send(command) {
-            slot.collector.failed();
+        if let Err(why) = slot.send(&mut self.trees, command) {
+            slot.collector.cancel(&mut self.trees);
             return self.disconnected(io, id, why);
         }
         slot.interest(io, id)
@@ -570,6 +634,12 @@ impl<D: Destination> Owner<'_, D> {
         if let Stage::Running(call) = &slot.stage {
             self.reads.cancel(io, call.job);
         }
+        if slot.collector.busy() {
+            if slot.session.pending() {
+                slot.session.cancel_tree()?;
+            }
+            slot.collector.cancel(&mut self.trees);
+        }
         let remaining = slot.collections();
         if remaining.is_empty() {
             return self.delete(io, id);
@@ -591,10 +661,10 @@ impl<D: Destination> Owner<'_, D> {
         if !connected {
             return self.delete(io, id);
         }
-        if let Err(why) = slot.send(Command::Freeze) {
+        if let Err(why) = slot.send(&mut self.trees, Command::Freeze) {
             return self.disconnected(io, id, why);
         }
-        slot.interest(io, id)
+        self.resume_input(io, id)
     }
 
     fn collect_next(&mut self, io: &mut dyn Io, id: u64) -> Result<(), String> {
@@ -609,7 +679,7 @@ impl<D: Destination> Owner<'_, D> {
         };
         *freezing = false;
         if let Some(tree) = remaining.pop_front() {
-            if let Err(why) = slot.send(Command::Collect(tree)) {
+            if let Err(why) = slot.send(&mut self.trees, Command::Collect(tree)) {
                 self.entries.push(Entry::Note(why));
                 return self.delete(io, id);
             }
@@ -630,6 +700,7 @@ impl<D: Destination> Owner<'_, D> {
         if matches!(slot.stage, Stage::Deleting) {
             return Ok(());
         }
+        slot.collector.cancel(&mut self.trees);
         if let Which::Call(job, ..) = slot.which
             && let Stage::Closing { result, .. } = &mut slot.stage
             && let Some(result) = result.take()
@@ -705,6 +776,10 @@ impl<D: Destination> Owner<'_, D> {
         id: u64,
         reason: String,
     ) -> Result<(), String> {
+        if let Some(slot) = self.slots.get_mut(&id) {
+            slot.collector.buffered.clear();
+            slot.collector.following = None;
+        }
         self.drop_transfers(io, id, &reason)?;
         let slot = self.slots.get(&id).ok_or("lost an unknown sandbox")?;
         let which = slot.which;

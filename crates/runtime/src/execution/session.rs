@@ -11,8 +11,8 @@ use schema::frame;
 use schema::ir::AbsolutePath;
 use schema::sandbox::op::OpReply;
 use schema::sandbox::{
-    Entry, HelloReply, Launch, MAX_MODEL_REQUESTS_IN_FLIGHT, OpPayloadLimit, RelativePath, Root,
-    command_stdin, dir_mode, file_mode, pumpkin_dir, pumpkin_subdirs,
+    Entry, HelloReply, Launch, MAX_MODEL_REQUESTS_IN_FLIGHT, OpPayloadLimit, Root, command_stdin,
+    dir_mode, file_mode, pumpkin_dir, pumpkin_subdirs,
 };
 use schema::workflow::Agent;
 use stdx::Context;
@@ -50,7 +50,7 @@ enum Model {
 
 enum Put {
     Inline(IntoIter<Part>, Option<io::Take<Cursor<Bytes>>>),
-    Staged(Option<io::Take<Box<dyn Read>>>),
+    Staged,
 }
 
 impl Session {
@@ -145,7 +145,7 @@ impl Session {
     }
 
     pub(super) fn put_staged(&mut self, dir: AbsolutePath, root: Root) -> Result<(), String> {
-        self.put(dir, root, Put::Staged(None))
+        self.put(dir, root, Put::Staged)
     }
 
     fn put(&mut self, dir: AbsolutePath, root: Root, put: Put) -> Result<(), String> {
@@ -157,36 +157,34 @@ impl Session {
         self.queue(Kind::Message, frame)
     }
 
-    pub(super) fn staged_frame(
-        &mut self,
-        entries: &mut VecDeque<Entry>,
-        open: impl FnOnce(&RelativePath) -> Result<Box<dyn Read>, String>,
-    ) -> Result<bool, String> {
-        let Some(Put::Staged(file)) = &mut self.put else {
+    pub(super) fn staged_frame(&mut self, part: Option<super::trees::Part>) -> Result<(), String> {
+        if !matches!(self.put, Some(Put::Staged)) {
             return Err("there is no staged put".into());
+        }
+        let frame = match part {
+            Some(super::trees::Part::Entry(entry)) => Some(
+                self.channel
+                    .entry(entry)
+                    .context("encoding a staged entry")?,
+            ),
+            Some(super::trees::Part::Data(bytes)) => Some(
+                self.channel
+                    .data(&bytes)
+                    .context("encoding a staged file")?,
+            ),
+            None => None,
         };
-        let next = put_frame(&self.channel, file, |file| {
-            let entry = entries.pop_front();
-            if let Some(Entry::File { path, size, .. }) = &entry
-                && *size != 0
-            {
-                *file = Some(open(path)?.take(*size));
-            }
-            Ok(entry)
-        })?;
-        self.queue_part(next)
+        self.queue_part(frame)
     }
 
-    fn queue_part(&mut self, next: Option<Vec<u8>>) -> Result<bool, String> {
-        let more = next.is_some();
+    fn queue_part(&mut self, next: Option<Vec<u8>>) -> Result<(), String> {
         let frame = if let Some(bytes) = next {
             bytes
         } else {
             self.put = None;
             self.channel.end().context("ending the put failed")?
         };
-        self.queue(Kind::Message, frame)?;
-        Ok(more)
+        self.queue(Kind::Message, frame)
     }
 
     pub(super) fn cancel_tree(&mut self) -> Result<(), String> {

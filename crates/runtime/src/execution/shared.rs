@@ -14,8 +14,8 @@ use stdx::Context as _;
 
 use super::target::{self, Outstanding};
 use super::{
-    Call, Collector, Command, Destination, Entry, Incoming, Io, Owner, Ready, Reply, Shutdown,
-    Stage, Stopped, Targeted, Which, slots,
+    Call, Command, Entry, Incoming, Io, Owner, Ready, Reply, Shutdown, Stage, Stopped, Targeted,
+    Which, slots,
 };
 use crate::body::{Cut, Stdin};
 
@@ -178,7 +178,7 @@ struct Work {
     sockets: BTreeSet<u64>,
 }
 
-impl<D: Destination> Owner<'_, D> {
+impl Owner<'_> {
     pub(super) fn shutdown(
         &mut self,
         io: &mut dyn Shutdown,
@@ -245,6 +245,7 @@ impl<D: Destination> Owner<'_, D> {
         for &id in &sockets {
             self.drop_transfers(io, id, "the run was interrupted")?;
         }
+        self.trees.keep(&sockets);
         io.stop_work(&sockets)
             .context("stopping work before collection")?;
         for &id in &sockets {
@@ -266,7 +267,7 @@ impl<D: Destination> Owner<'_, D> {
             if matches!(self.slots[&id].stage, Stage::Idle(_)) {
                 self.retire(io, id, None)?;
             }
-            let slot = &self.slots[&id];
+            let slot = self.slots.get_mut(&id).ok_or("missing cleanup session")?;
             if matches!(slot.stage, Stage::Deleting) {
                 continue;
             }
@@ -274,6 +275,7 @@ impl<D: Destination> Owner<'_, D> {
                 .by
                 .min(self.core.hard_end())
                 .min(start.saturating_add(self.placed.startup(slot.which.role())));
+            slot.by = due;
             if io.now() >= due {
                 self.delete(io, id)?;
             } else {
@@ -288,15 +290,23 @@ impl<D: Destination> Owner<'_, D> {
         if wait.is_zero() {
             return Ok(ControlFlow::Continue(()));
         }
-        for id in io
+        if let Some(done) = self.trees.start(io)? {
+            // An immediate completion can close a socket or free a work
+            // target for collection. Recompute the wait in either case.
+            self.tree_ready(io, done, Some(sockets))?;
+            return Ok(ControlFlow::Continue(()));
+        }
+        for event in io
             .wait_for_cleanup(wait, completions)
             .context("waiting for work target output")?
         {
-            if io.now() >= until {
-                break;
-            }
-            if sockets.contains(&id) {
-                self.socket(io, id)?;
+            match event {
+                Ready::Tree(done) => self.tree_ready(io, done, Some(sockets))?,
+                Ready::Socket(id) if io.now() < until && sockets.contains(&id) => {
+                    self.socket(io, id)?;
+                }
+                Ready::Socket(_) => {}
+                _ => return Err("unexpected cleanup completion".into()),
             }
         }
         Ok(ControlFlow::Continue(()))
@@ -314,7 +324,7 @@ impl<D: Destination> Owner<'_, D> {
     }
 }
 
-impl<'w, D: Destination> Owner<'w, D> {
+impl<'w> Owner<'w> {
     pub(super) fn shared_call(
         &mut self,
         io: &mut dyn Io,
@@ -326,11 +336,8 @@ impl<'w, D: Destination> Owner<'w, D> {
             && let Stage::Idle(stdin) = &mut slot.stage
         {
             call.target.stdin = mem::take(stdin);
-            slot.collector = Collector::new(
-                self.destinations.clone(),
-                Which::Call(call.job, target, 0),
-                self.placed.workflow(),
-            );
+            slot.collector
+                .retarget(Which::Call(call.job, target, 0), self.placed.workflow());
             self.bind(Caller::Job(call.job), id, None);
             return self.run_call(io, id, call);
         }
@@ -412,7 +419,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             Err(why) => self.disconnected(io, id, why),
             Ok(Next::Wait) => Ok(()),
             Ok(Next::Send(command)) => {
-                if let Err(why) = slot.send(command) {
+                if let Err(why) = slot.send(&mut self.trees, command) {
                     return self.disconnected(io, id, why);
                 }
                 slot.interest(io, id)
@@ -420,11 +427,7 @@ impl<'w, D: Destination> Owner<'w, D> {
             Ok(Next::Done) => {
                 slot.by = self.core.hard_end();
                 let owner = slot.owner.take();
-                slot.collector = Collector::new(
-                    self.destinations.clone(),
-                    slot.which,
-                    self.placed.workflow(),
-                );
+                slot.collector.retarget(slot.which, self.placed.workflow());
                 let stdin = mem::take(&mut release.stdin);
                 let Stage::Releasing(release) = mem::replace(&mut slot.stage, Stage::Idle(stdin))
                 else {

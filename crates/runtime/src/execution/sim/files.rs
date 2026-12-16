@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -12,12 +12,18 @@ use schema::sandbox::{
     Entry, FromSandbox, Launch, RESULT_MAX_BYTES, RelativePath, Root, dir_mode, file_mode,
 };
 
-use super::super::collect::Destination;
+use super::super::trees::Destination;
 
 #[derive(Clone, Default)]
 pub(super) struct Files {
     root: PathBuf,
-    nodes: Rc<RefCell<BTreeMap<PathBuf, Node>>>,
+    nodes: Rc<RefCell<Storage>>,
+}
+
+#[derive(Default)]
+struct Storage {
+    paths: BTreeMap<PathBuf, Node>,
+    fail: bool,
 }
 
 enum Node {
@@ -26,9 +32,25 @@ enum Node {
 }
 
 impl Files {
+    pub(super) fn fail_next(&self) {
+        self.nodes.borrow_mut().fail = true;
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        !std::mem::take(&mut self.nodes.borrow_mut().fail)
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if std::mem::take(&mut self.nodes.borrow_mut().fail) {
+            return Err(io::Error::other("the tree storage operation failed"));
+        }
+        Ok(())
+    }
+
     pub(super) fn contents(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         self.nodes
             .borrow()
+            .paths
             .iter()
             .filter_map(|(path, node)| match node {
                 Node::Directory(_) => None,
@@ -38,7 +60,7 @@ impl Files {
     }
 
     pub(super) fn open(&self, path: &Path, policy: Root) -> io::Result<Self> {
-        let mut nodes = self.nodes.borrow_mut();
+        let nodes = &mut self.nodes.borrow_mut().paths;
         match policy {
             Root::New if nodes.contains_key(path) => {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -66,13 +88,13 @@ impl Files {
             Data(PathBuf, std::ops::Range<usize>),
         }
         let mut frames = Vec::new();
-        let nodes = self.nodes.borrow();
+        let nodes = &self.nodes.borrow().paths;
         let file = match nodes.get(path) {
             Some(Node::File(..)) => true,
             Some(Node::Directory(_)) => false,
             None => return Err(io::ErrorKind::NotFound.into()),
         };
-        for (key, node) in nodes.iter() {
+        for (key, node) in nodes {
             let name = if file && key == path {
                 Path::new(key.file_name().ok_or(io::ErrorKind::InvalidInput)?)
             } else if key != path
@@ -105,7 +127,7 @@ impl Files {
             let frame = match part {
                 Part::Entry(entry) => frame::encode(&FromSandbox::Entry { stream, entry }, &[]),
                 Part::Data(key, range) => {
-                    let nodes = files.borrow();
+                    let nodes = &files.borrow().paths;
                     let data = match nodes.get(&key) {
                         Some(Node::File(_, bytes)) => bytes.get(range),
                         _ => None,
@@ -138,7 +160,7 @@ impl Files {
 
     fn child(&self, path: &RelativePath, node: Node) -> io::Result<PathBuf> {
         let path = self.root.join(path.as_str());
-        let mut nodes = self.nodes.borrow_mut();
+        let nodes = &mut self.nodes.borrow_mut().paths;
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         if !matches!(nodes.get(parent), Some(Node::Directory(_))) {
             return Err(io::ErrorKind::NotFound.into());
@@ -156,13 +178,16 @@ impl Files {
 
 impl Destination for Files {
     type Tree = Self;
+    type Reader = Cursor<Vec<u8>>;
 
     fn directory(&mut self, path: &Path) -> Result<Self, String> {
+        self.check().map_err(|why| why.to_string())?;
         self.open(path, Root::New).map_err(|why| why.to_string())
     }
 
-    fn readback(&mut self, path: &Path) -> Result<Vec<u8>, String> {
-        match self.nodes.borrow().get(path) {
+    fn readback(&self, path: &Path) -> Result<Vec<u8>, String> {
+        self.check().map_err(|why| why.to_string())?;
+        match self.nodes.borrow().paths.get(path) {
             Some(Node::File(_, bytes)) if bytes.len() as u64 <= RESULT_MAX_BYTES + 1 => {
                 Ok(bytes.clone())
             }
@@ -171,9 +196,10 @@ impl Destination for Files {
         }
     }
 
-    fn staged(&self, path: &Path) -> io::Result<Box<dyn Read>> {
-        match self.nodes.borrow_mut().get_mut(path) {
-            Some(Node::File(_, bytes)) => Ok(Box::new(Cursor::new(std::mem::take(bytes)))),
+    fn staged(&self, path: &Path) -> io::Result<Self::Reader> {
+        self.check()?;
+        match self.nodes.borrow_mut().paths.get_mut(path) {
+            Some(Node::File(_, bytes)) => Ok(Cursor::new(std::mem::take(bytes))),
             _ => Err(io::ErrorKind::NotFound.into()),
         }
     }
@@ -181,6 +207,7 @@ impl Destination for Files {
     fn discard(&self, root: &Path) -> io::Result<()> {
         self.nodes
             .borrow_mut()
+            .paths
             .retain(|path, _| !path.starts_with(root));
         Ok(())
     }
@@ -204,7 +231,8 @@ impl tree::Destination for Files {
 
 impl Write for Files {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut nodes = self.nodes.borrow_mut();
+        self.check()?;
+        let nodes = &mut self.nodes.borrow_mut().paths;
         let Some(Node::File(_, file)) = nodes.get_mut(&self.root) else {
             return Err(io::ErrorKind::NotFound.into());
         };

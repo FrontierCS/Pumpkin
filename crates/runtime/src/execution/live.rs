@@ -9,7 +9,8 @@ use schema::sandbox::RESULT_MAX_BYTES;
 use stdx::Context;
 
 use super::owner::Phase;
-use super::{Destination, Owner, linux, routing};
+use super::trees::Destination;
+use super::{Owner, linux, routing};
 use crate::task::Bodies;
 use crate::{Host, Runtime, Stopped};
 
@@ -31,13 +32,7 @@ pub(crate) fn run<H: Host + Sync>(
     let mut late = None;
     let routes = routing::tables(runtime.placed.workflow(), runtime.routes);
     let routing = routing::Routing::new(&routes, std::mem::take(&mut runtime.budgets));
-    let mut owner = Owner::new(
-        runtime.placed,
-        bodies,
-        core,
-        Files(runtime.dir.to_owned()),
-        routing,
-    );
+    let mut owner = Owner::new(runtime.placed, bodies, core, routing);
     let completed = linux::with(
         (sandboxes, plans, private),
         journal,
@@ -62,11 +57,11 @@ pub(crate) fn run<H: Host + Sync>(
         .ok_or_else(|| Stopped::Failed("the run ended without a verdict".into()))
 }
 
-#[derive(Clone)]
-struct Files(PathBuf);
+pub(super) struct Files(pub(super) PathBuf);
 
 impl Destination for Files {
     type Tree = PathBuf;
+    type Reader = fs::File;
 
     fn directory(&mut self, path: &Path) -> Result<Self::Tree, String> {
         let root = self.0.join(path);
@@ -77,7 +72,7 @@ impl Destination for Files {
         Ok(root)
     }
 
-    fn readback(&mut self, path: &Path) -> Result<Vec<u8>, String> {
+    fn readback(&self, path: &Path) -> Result<Vec<u8>, String> {
         let path = self.0.join(path);
         let file = fs::File::open(&path).context(path.display())?;
         let mut bytes = Vec::new();
@@ -87,8 +82,8 @@ impl Destination for Files {
         Ok(bytes)
     }
 
-    fn staged(&self, path: &Path) -> io::Result<Box<dyn Read>> {
-        Ok(Box::new(fs::File::open(self.0.join(path))?))
+    fn staged(&self, path: &Path) -> io::Result<Self::Reader> {
+        fs::File::open(self.0.join(path))
     }
 
     fn discard(&self, root: &Path) -> io::Result<()> {

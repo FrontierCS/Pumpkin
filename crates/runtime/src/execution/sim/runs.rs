@@ -11,8 +11,8 @@ use stdx::time::Virtual;
 
 use super::service::Reaping;
 use super::{
-    Files, OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationFault,
-    SimulationScript, Stopped, World,
+    OutputCall, Owner, ReapCrash, Record, Report, Schedule, SimulationFault, SimulationScript,
+    Stopped, World,
 };
 use crate::execution::owner::Phase;
 use crate::execution::routing;
@@ -135,7 +135,7 @@ struct Recovery {
 }
 
 struct Driver<'w> {
-    owner: Owner<'w, Files>,
+    owner: Owner<'w>,
     record: Record,
     reserved: ByProvider<Reservation>,
 }
@@ -339,6 +339,8 @@ impl<'w> Task<'w> {
         }
         if let Some(
             SimulationFault::DelayCheckpoint(delay)
+            | SimulationFault::DelayTree(_, delay)
+            | SimulationFault::DelayTreeReply(_, delay)
             | SimulationFault::DelayPayload(delay)
             | SimulationFault::DelayAppendReply(delay)
             | SimulationFault::DelayLoad(delay)
@@ -403,7 +405,7 @@ impl<'w> Task<'w> {
             .map(crate::Budgets::unspent)
             .unwrap_or_default();
         let routing = routing::Routing::new(&self.routes.tables, budgets);
-        let owner = Owner::new(placed, bodies, core, record.files.clone(), routing);
+        let owner = Owner::new(placed, bodies, core, routing);
         let driver = Box::new(Driver {
             owner,
             record,

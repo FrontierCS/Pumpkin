@@ -15,7 +15,7 @@ use schema::workflow::{AgentId, ByRole, RoleId, Workflow};
 use stdx::Context as _;
 use stdx::reactor::Interest;
 
-use super::{Destination, Endpoint, Io, Owner, Session, Stage, Which};
+use super::{Endpoint, Io, Owner, Session, Stage, Which};
 use crate::budget::Budget;
 use crate::log::{Entry, ModelAnswer};
 use crate::model::{self, Captured, Failures};
@@ -251,7 +251,7 @@ impl<'w> Routing<'w> {
     }
 }
 
-impl<D: Destination> Owner<'_, D> {
+impl Owner<'_> {
     pub(super) fn recorded_models(
         &mut self,
         io: &mut dyn Io,
