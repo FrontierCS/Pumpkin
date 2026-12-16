@@ -140,6 +140,9 @@ pub struct Role {
     /// it declares them, and none for any other role. [`fits`](crate::Provider::fits) refuses
     /// more than its sandbox holds.
     pub companions: usize,
+    /// The role's access beyond its sandbox's confinement, which only a class that offers it
+    /// ([`Offers::trusted`](schema::workflow::Offers::trusted)) is given.
+    pub trusted: Option<schema::ir::Trusted>,
 }
 
 /// What a provider's `publish_image` made of a role's image, for the role's creates to name: a

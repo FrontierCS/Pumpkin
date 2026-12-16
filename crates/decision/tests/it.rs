@@ -236,6 +236,7 @@ fn offered() -> BTreeMap<Name, BTreeMap<Name, Class>> {
             cpu_model,
             companions: true,
             assets: false,
+            trusted: false,
         };
         let declared = Class {
             offers,

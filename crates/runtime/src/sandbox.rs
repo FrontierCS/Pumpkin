@@ -108,6 +108,7 @@ pub(crate) fn provider_role(workflow: &Workflow, role: RoleId, instances: NonZer
         resources: sandbox.needs.resources(),
         instances,
         companions: workflow.companions(role),
+        trusted: sandbox.trusted.clone(),
     }
 }
 

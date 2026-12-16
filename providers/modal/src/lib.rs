@@ -197,6 +197,7 @@ impl TryFrom<ClassTable> for SandboxClass {
             cpu_model: None,
             companions: true,
             assets: true,
+            trusted: false,
         };
         let class = Class {
             offers,
@@ -225,6 +226,7 @@ impl From<SandboxClass> for ClassTable {
             cpu_model: _,
             companions: _,
             assets: _,
+            trusted: _,
         } = offers;
         Self {
             gpu,

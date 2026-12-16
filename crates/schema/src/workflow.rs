@@ -261,6 +261,9 @@ pub struct Offers {
     pub companions: bool,
     /// Whether each sandbox holds a role's assets ([`ir::Role::assets`](crate::ir::Role::assets)).
     pub assets: bool,
+    /// Whether a sandbox can be given a trusted role's access
+    /// ([`ir::Role::trusted`](crate::ir::Role::trusted)).
+    pub trusted: bool,
 }
 
 /// A role of any kind, by its place among the IR's roles.
@@ -474,6 +477,7 @@ pub struct Sandbox {
     pub assets: Vec<Asset>,
     pub user: User,
     pub needs: Needs,
+    pub trusted: Option<ir::Trusted>,
     /// The role's place in the IR, where placing it reports what is wrong.
     pub(crate) at: JsonPointer,
 }

@@ -19,7 +19,8 @@ use stdx::Context as _;
 use super::cpus::Cpus;
 use super::plan::Service;
 use super::{
-    AssetCache, HOST, Prepared, RUN_LABEL, cpus, creation, delete, ids, owned_log, run_filter,
+    AssetCache, HOST, Prepared, RUN_LABEL, Secrets, cpus, creation, delete, ids, owned_log,
+    run_filter,
 };
 
 const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::MIN.saturating_add(539);
@@ -32,18 +33,26 @@ pub struct Containerd {
     cpus: Cpus,
     assets: AssetCache,
     logs_dir: PathBuf,
+    secrets: Option<Secrets>,
 }
 
 impl Containerd {
     /// Checks cgroup v2 (`cpuset` included), seccomp, and host resources, then returns a provider.
-    pub fn connect(client: Client, assets: AssetCache, logs_dir: PathBuf) -> Result<Self, String> {
+    /// It holds trusted roles only if given `secrets`, the files they may name.
+    pub fn connect(
+        client: Client,
+        assets: AssetCache,
+        logs_dir: PathBuf,
+        secrets: Option<Secrets>,
+    ) -> Result<Self, String> {
         check_cgroup_v2(true)?;
         check_seccomp()?;
         let version = client.version();
         let memory_bytes = host_memory_bytes()?;
         let id = ledger_id(client.socket(), client.namespace());
         let cpus = Cpus::of_machine(&id)?;
-        let offers = HOST.offers(cpus.cpu_millis(), memory_bytes, cpus::flags()?);
+        let host = super::host(secrets.is_some());
+        let offers = host.offers(cpus.cpu_millis(), memory_bytes, cpus::flags()?);
         let ready = ready(client.socket(), client.namespace(), version, offers);
         Ok(Self {
             reached: Reached { client },
@@ -51,6 +60,7 @@ impl Containerd {
             cpus,
             assets,
             logs_dir,
+            secrets,
         })
     }
 
@@ -181,6 +191,7 @@ impl<'p> Prepared<'p> {
             env: image.env,
             cwd: image.working_dir,
             logs: ensure_logs_dir(&provider.logs_dir)?,
+            secrets: provider.secrets.as_ref(),
         })
     }
 }

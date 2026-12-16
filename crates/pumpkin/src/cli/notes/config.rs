@@ -110,6 +110,14 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
                         Defaults to `pumpkin`.",
                 keys: &[],
             },
+            Row {
+                literal: "trusted.secrets",
+                about: "Optional table of secret names to absolute file paths. With \
+                        [containerd.trusted], a role marked `trusted` shares the host's network \
+                        and reads each secret it names, read-only, at `/run/secrets/<name>`. \
+                        Without it, no role is trusted.",
+                keys: &[],
+            },
         ],
     },
     Part {

@@ -898,6 +898,7 @@ fn prepare(record: PathBuf, scenario: Scenario) -> (Cloud, Workflow) {
             cpu_model: None,
             companions: false,
             assets: scenario.fills(),
+            trusted: false,
         },
         startup_seconds: 30.try_into().unwrap(),
         usd_per_hour: None,

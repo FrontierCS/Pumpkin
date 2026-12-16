@@ -17,7 +17,9 @@ use provider::{
     Create, Created, HeldAsset, ImageRef, Reservation, Role, RunTag, SandboxId, Sweep, Undeleted,
 };
 use schema::ir::{AbsolutePath, Argv, Name};
-use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
+use schema::sandbox::{
+    RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial, secret_path,
+};
 use schema::workflow::Class;
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -49,13 +51,27 @@ pub const HOST: placement::Host = placement::Host {
     },
     companions: false,
     assets: true,
+    trusted: false,
 };
+
+/// [`HOST`], holding trusted roles if the configuration gives them secrets.
+pub fn host(trusted: bool) -> placement::Host {
+    placement::Host { trusted, ..HOST }
+}
 
 const GATEWAY_DIR: &str = "/.pumpkin/gateway";
 
 const RUN_LABEL: &str = "pumpkin.run";
 const ROLE_LABEL: &str = "pumpkin.role";
 const LOG_LABEL: &str = "pumpkin.log";
+
+/// The secret files of the machine's configuration that a trusted role may name, by name. A
+/// provider without them gives no role a trusted role's access.
+pub type Secrets = BTreeMap<Name, AbsolutePath>;
+
+// What a sandbox on the host's network reads to resolve names, as Docker's host network mode
+// gives it.
+const HOST_NETWORK_FILES: [&str; 2] = ["/etc/resolv.conf", "/etc/hosts"];
 
 const DEFAULT_PATH_ENV: &str = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -157,6 +173,7 @@ struct Prepared<'p> {
     env: Vec<String>,
     cwd: AbsolutePath,
     logs: AbsolutePath,
+    secrets: Option<&'p Secrets>,
 }
 
 impl<'p> Prepared<'p> {
@@ -188,6 +205,7 @@ impl<'p> Prepared<'p> {
             env: Vec::new(),
             cwd: AbsolutePath::root(),
             logs: AbsolutePath::from_static("/logs"),
+            secrets: None,
         })
     }
 
@@ -212,7 +230,7 @@ impl<'p> Prepared<'p> {
         let log_path = self
             .logs
             .join(&RelativePath::try_from(format!("{id}.log"))?);
-        let mounts = build_mounts(create, &dial.dir)?;
+        let mounts = build_mounts(create, &dial.dir, self.secrets)?;
         let spec = build_spec(
             &id,
             create,
@@ -258,7 +276,11 @@ fn created(id: &SandboxId, result: Result<(), String>) -> Result<Created, String
     })
 }
 
-fn build_mounts(create: &Create, gateway_dir: &Path) -> Result<Vec<BindMount>, String> {
+fn build_mounts(
+    create: &Create,
+    gateway_dir: &Path,
+    secrets: Option<&Secrets>,
+) -> Result<Vec<BindMount>, String> {
     let sandboxd_path = AbsolutePath::try_from(create.sandboxd.as_str().to_owned())?;
     let gateway = gateway_dir.to_str().ok_or_else(|| {
         format!(
@@ -293,6 +315,37 @@ fn build_mounts(create: &Create, gateway_dir: &Path) -> Result<Vec<BindMount>, S
             destination: AbsolutePath::from(path),
             read_only: true,
         });
+    }
+    if let Some(trusted) = &create.role.trusted {
+        let Some(secrets) = secrets else {
+            return Err(format!(
+                "role `{}` is trusted, and the configuration trusts no role: add \
+                 `[containerd.trusted]`, or remove the role's `trusted`",
+                create.role.name
+            ));
+        };
+        for file in HOST_NETWORK_FILES {
+            let path = AbsolutePath::try_from(file.to_owned())?;
+            mounts.push(BindMount {
+                source: path.clone(),
+                destination: path,
+                read_only: true,
+            });
+        }
+        for name in &trusted.secrets {
+            let source = secrets.get(name).ok_or_else(|| {
+                format!(
+                    "role `{}` needs secret `{name}`, which `[containerd.trusted.secrets]` \
+                     doesn't name: add its file there",
+                    create.role.name
+                )
+            })?;
+            mounts.push(BindMount {
+                source: source.clone(),
+                destination: secret_path(name),
+                read_only: true,
+            });
+        }
     }
     Ok(mounts)
 }
@@ -332,7 +385,11 @@ fn build_spec(
             cpuset: Some(cpuset),
             memory_bytes: role.resources.memory_bytes.into(),
             pids_limit: DEFAULT_PIDS_LIMIT,
-            network: NetworkMode::None,
+            network: if role.trusted.is_some() {
+                NetworkMode::Host
+            } else {
+                NetworkMode::None
+            },
         },
         argv,
         cwd,

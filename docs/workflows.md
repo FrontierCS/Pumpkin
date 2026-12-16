@@ -14,6 +14,8 @@ Each role is a template for sandboxes: an image, a non-root user, and the resour
 
 A role's [assets](../crates/schema/src/ir/asset.rs) are pinned files mounted read-only in each sandbox's `main` container. All three [providers](providers.md) support assets.
 
+A `trusted` role, such as `"trusted": {"secrets": ["token"]}`, shares the host's network and reads each named secret file from the machine's configuration at `/run/secrets/<name>`. Only local containerd with `[containerd.trusted]` places it, so give it only code you trust with the host's network. [Ralph](../examples/ralph/README.md) uses one for Claude Code's subscription login.
+
 A role's image is built from its [recipe](glossary.md#recipe), a Dockerfile. Pin base images by digest, downloaded files by checksum, and Git repositories by full commit. Otherwise the image's tag, a digest of its inputs, would not name what the image holds. `pumpkin check` refuses other fetches but cannot see what a `RUN` command downloads. So download files in a `FROM scratch AS <name>` stage with an `ADD --checksum` for each, and read them with `RUN --mount=type=bind,from=<name>` or `COPY --from=<name>`.
 
 Every sandbox has a [`/pumpkin` directory](../crates/schema/src/sandbox.rs). In it, `in/` holds the agent's standard input and `out/` holds files to collect in the record. Commands use `home/` as their `HOME`, and Pumpkin collects their output under `log/`.

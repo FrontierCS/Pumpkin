@@ -29,6 +29,8 @@ The containerd provider runs confined containers on local `containerd` (`[contai
 
 It must be the only provider in the configuration, paired with `[buildkit]` and `[containerd]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
 
+With `[containerd.trusted]`, a role marked `trusted` instead shares the host's network and reads the secret files it names. Run `pumpkin help config` for the keys.
+
 Each container dials a Unix socket that the driver exposes to that sandbox alone. Each run reserves whole cores until it ends. If too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
 
 ## The EC2 provider

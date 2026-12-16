@@ -124,6 +124,7 @@ impl<'ir> Parser<'ir> {
                 user,
                 needs,
                 runtime,
+                trusted,
             } = role;
             self.assets(&at, assets);
             match Needs::try_from(needs) {
@@ -133,6 +134,7 @@ impl<'ir> Parser<'ir> {
                     assets: assets.clone(),
                     user: *user,
                     needs,
+                    trusted: trusted.clone(),
                     at: at.clone(),
                 }),
                 Err(message) => {

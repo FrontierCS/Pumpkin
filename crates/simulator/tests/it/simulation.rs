@@ -208,6 +208,7 @@ fn fixture<T>(
             cpu_model: None,
             companions: false,
             assets: false,
+            trusted: false,
         },
         startup_seconds: NonZeroU64::new(10).unwrap(),
         usd_per_hour: None,

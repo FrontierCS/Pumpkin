@@ -55,6 +55,8 @@ pub enum NetworkMode {
     None,
     /// Existing persisted network namespace at this host path (e.g. EC2).
     Namespace(AbsolutePath),
+    /// The host's own network, for a trusted role.
+    Host,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,6 +417,7 @@ fn build_namespaces(network: &NetworkMode) -> Vec<OciNamespace<'_>> {
     let net_path = match network {
         NetworkMode::None => None,
         NetworkMode::Namespace(path) => Some(path.as_str()),
+        NetworkMode::Host => return namespaces,
     };
     namespaces.push(OciNamespace {
         kind: "network",

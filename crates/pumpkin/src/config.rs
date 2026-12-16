@@ -184,6 +184,16 @@ pub(crate) struct ContainerdConfig {
     pub(crate) socket: PathBuf,
     #[serde(default = "default_containerd_namespace")]
     pub(crate) namespace: String,
+    /// Present, a role may be trusted: given the host's network, and the secret files that
+    /// `secrets` names.
+    pub(crate) trusted: Option<TrustedConfig>,
+}
+
+// Without `deny_unknown_fields`, as `Tables`.
+#[derive(Deserialize)]
+pub(crate) struct TrustedConfig {
+    #[serde(default)]
+    pub(crate) secrets: containerd_provider::Secrets,
 }
 
 fn default_containerd_socket() -> PathBuf {

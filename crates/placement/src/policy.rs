@@ -62,6 +62,8 @@ pub struct Host {
     pub policy: Policy,
     pub companions: bool,
     pub assets: bool,
+    /// Whether the host can give a trusted role's access; see [`Offers::trusted`].
+    pub trusted: bool,
 }
 
 impl Host {
@@ -79,6 +81,7 @@ impl Host {
             cpu_model: None,
             companions: self.companions,
             assets: self.assets,
+            trusted: self.trusted,
         }
     }
 }

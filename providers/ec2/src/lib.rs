@@ -89,6 +89,7 @@ impl Settings {
                 cpu_model: class.cpu_model.clone(),
                 companions: false,
                 assets: true,
+                trusted: false,
             };
             let class = Class {
                 offers,

@@ -57,6 +57,7 @@ fn offered() -> Providers {
         cpu_model: None,
         companions: false,
         assets: false,
+        trusted: false,
     };
     let h100 = |count, cpus, memory_gib| {
         let model = valid("NVIDIA H100 80GB HBM3");

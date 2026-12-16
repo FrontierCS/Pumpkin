@@ -183,6 +183,7 @@ enum Feature {
     Companions(usize),
     Assets,
     AssetPath { index: usize },
+    Trusted,
 }
 
 impl Feature {
@@ -210,6 +211,7 @@ impl Feature {
                 at.token("assets").token(index).token("path"),
                 Some(sandbox.assets[*index].path.to_string()),
             ),
+            Self::Trusted => (at.token("trusted"), Some("trusted".to_owned())),
         }
     }
 }
@@ -220,9 +222,9 @@ fn features(
     policy: Policy,
     facts: Facts<'_>,
 ) -> Vec<(Feature, String)> {
-    let (holds_companions, holds_assets) = match facts {
-        Facts::Declared(offers) => (offers.companions, offers.assets),
-        Facts::Unmeasured(host) => (host.companions, host.assets),
+    let (holds_companions, holds_assets, holds_trusted) = match facts {
+        Facts::Declared(offers) => (offers.companions, offers.assets, offers.trusted),
+        Facts::Unmeasured(host) => (host.companions, host.assets, host.trusted),
     };
     let mut reasons = Vec::new();
     if companions > 0 {
@@ -250,6 +252,9 @@ fn features(
                 ));
             }
         }
+    }
+    if sandbox.trusted.is_some() && !holds_trusted {
+        reasons.push((Feature::Trusted, "holds no trusted role".to_owned()));
     }
     reasons
 }

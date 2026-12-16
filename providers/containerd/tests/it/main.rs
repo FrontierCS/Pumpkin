@@ -428,6 +428,7 @@ fn interrupted_image_publish() {
         client,
         AssetCache::new(&dir.path().join("assets")),
         dir.path().join("logs"),
+        None,
     )
     .unwrap();
     let image = Image::try_from(format!("sha256:{}", "0".repeat(64))).unwrap();
@@ -439,7 +440,7 @@ fn connected() -> &'static Result<Containerd, String> {
     static PROVIDER: OnceLock<Result<Containerd, String>> = OnceLock::new();
     PROVIDER.get_or_init(|| {
         let client = reached().as_ref().map_err(String::clone)?.clone();
-        Containerd::connect(client, cache(), logs_dir())
+        Containerd::connect(client, cache(), logs_dir(), None)
     })
 }
 
@@ -877,6 +878,7 @@ impl Subject for Platform {
             client().clone(),
             cache(),
             logs_dir(),
+            None,
         )?))
     }
 

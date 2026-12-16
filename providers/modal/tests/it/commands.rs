@@ -61,6 +61,7 @@ fn launch(
             },
             instances: NonZeroU32::MIN,
             companions: 0,
+            trusted: None,
         },
         instance: 0,
         class: Name::from_static("cpu"),

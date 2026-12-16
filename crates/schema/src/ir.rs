@@ -90,6 +90,23 @@ pub struct Role {
     pub user: User,
     pub needs: Needs,
     pub runtime: Runtime,
+    /// Access beyond the sandbox's confinement, for code that the operator trusts. Absent, none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<Trusted>,
+}
+
+/// What a trusted role's sandboxes get beyond their confinement.
+///
+/// Each shares the host's network and holds each named secret file of the machine's
+/// configuration, read-only at [`secret_path`](crate::sandbox::secret_path). The role fits only a
+/// class that holds trusted roles ([`Offers::trusted`](crate::workflow::Offers::trusted)). The IR,
+/// which the record keeps, names the secrets but never holds them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trusted {
+    /// Absent, none.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub secrets: BTreeSet<Name>,
 }
 
 /// A numeric user and group, neither of them root.

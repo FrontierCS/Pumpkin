@@ -1,0 +1,72 @@
+#!/bin/bash
+# The verifier's steps, on the final call's target, which keeps the last verified commit as
+# branch `ralph` of /work/repo.git and the loop's state in /work/state.
+set -o errexit -o nounset
+repo=/work/repo.git
+state=/work/state
+git() { command git -C "$repo" "$@"; }
+handoff() {
+    rm --recursive --force /work/handoff
+    mkdir --parents /work/handoff
+    git bundle create --quiet /work/handoff/project.bundle ralph
+}
+stop() {
+    printf '%s\n' "$1" >"$state/stopped"
+}
+case $1 in
+seed)
+    mkdir --parents "$state"
+    command git init --quiet --bare "$repo"
+    git fetch --quiet /opt/ralph/seed.bundle +HEAD:refs/heads/ralph
+    git symbolic-ref HEAD refs/heads/ralph
+    git rev-parse ralph >"$state/seed"
+    mkdir --parents /work/rounds
+    handoff
+    ;;
+next)
+    if [ -e "$state/stopped" ]; then echo stop; else echo go; fi
+    ;;
+accept)
+    n=$2
+    base=$(git rev-parse ralph)
+    record() {
+        jq --null-input --arg round "$n" --arg verdict "$1" --arg detail "$2" --arg base "$base" \
+            --arg head "${3:-$base}" --arg commits "${4:-0}" --arg stat "${5:-}" \
+            '{round: $round, verdict: $verdict, detail: $detail, base: $base, head: $head, commits: $commits, stat: $stat}' \
+            >"$state/round-$n.json"
+        [ "$1" = accepted ] || stop "$1 in round $n: $2"
+        exit 0
+    }
+    report=$(find "/work/rounds/$n" -name report.json -print -quit)
+    [ -n "$report" ] || record failed "the round ended without a report"
+    status=$(jq --raw-output .status "$report")
+    detail=$(jq --raw-output .detail "$report")
+    case $status in
+    ok) ;;
+    quota) record quota "$detail" ;;
+    *) record failed "$detail" ;;
+    esac
+    bundle=$(find "/work/rounds/$n" -name project.bundle -print -quit)
+    [ -n "$bundle" ] && git bundle verify --quiet "$bundle" >/dev/null 2>&1 || record failed "the result bundle doesn't verify"
+    git fetch --quiet "$bundle" "+HEAD:refs/rounds/$n" || record failed "the result bundle has no HEAD"
+    head=$(git rev-parse "refs/rounds/$n")
+    [ "$head" = "$detail" ] || record failed "the bundle's HEAD isn't the reported commit"
+    [ "$head" != "$base" ] || record converged "no change"
+    git merge-base --is-ancestor "$base" "$head" || record failed "$head doesn't descend from $base"
+    commits=$(git rev-list --count "$base..$head")
+    stat=$(git diff --shortstat "$base" "$head")
+    git update-ref refs/heads/ralph "$head" "$base"
+    handoff
+    record accepted "$(git log --format='%h %s' "$base..$head" | head --lines 20)" "$head" "$commits" "$stat"
+    ;;
+report)
+    seed=$(cat "$state/seed")
+    head=$(git rev-parse ralph)
+    stopped=$(cat "$state/stopped" 2>/dev/null || echo "ran every round")
+    rounds=$(find "$state" -name 'round-*.json' | wc --lines)
+    jq --null-input --arg rounds "$rounds" --arg seed "$seed" --arg head "$head" \
+        --arg commits "$(git rev-list --count "$seed..$head")" \
+        --arg stat "$(git diff --shortstat "$seed" "$head")" --arg stopped "$stopped" \
+        '{rounds: $rounds, commits: $commits, lines: $stat, seed: $seed, head: $head, stopped: $stopped}'
+    ;;
+esac

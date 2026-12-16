@@ -381,7 +381,7 @@ fn prepare_local<'e>(
         containerd: cd_config,
         provider,
     } = local;
-    containerd_provider::HOST
+    containerd_provider::host(cd_config.trusted.is_some())
         .check(&task.workflow, &provider)
         .map_err(|errors| misplaced(errors, &task.source_map, offered))?;
     let buildkit = buildkit_slot.insert(crate::buildkit_builder(bk_config, reader)?);
@@ -393,7 +393,8 @@ fn prepare_local<'e>(
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let workspace = Workspace::find()?;
     let assets = AssetCache::new(&workspace.assets());
-    let local = Containerd::connect(client.clone(), assets, workspace.containerd_logs())
+    let secrets = (cd_config.trusted.as_ref()).map(|trusted| trusted.secrets.clone());
+    let local = Containerd::connect(client.clone(), assets, workspace.containerd_logs(), secrets)
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let (task, placed_on) = task
         .place(
@@ -577,7 +578,11 @@ pub(crate) fn check_placement(
 ) -> Result<(), String> {
     let offered = Offered::Here { entry, config };
     match execution {
-        config::Execution::Local { provider, .. } => containerd_provider::HOST
+        config::Execution::Local {
+            provider,
+            containerd,
+            ..
+        } => containerd_provider::host(containerd.trusted.is_some())
             .check(&task.workflow, provider)
             .map_err(|errors| misplaced(errors, &task.source_map, &offered)),
         config::Execution::Remote { providers, .. } => {

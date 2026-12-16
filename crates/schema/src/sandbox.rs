@@ -166,6 +166,14 @@ pub fn command_stderr() -> RelativePath {
     log_dir().join(&const { RelativePath::from_static("command.stderr") })
 }
 
+/// Where a trusted role's sandbox holds the secret file `name` of the machine's configuration
+/// ([`Trusted::secrets`](crate::ir::Trusted::secrets)), read-only: below `/run/secrets`, where
+/// Docker and Compose put theirs.
+pub fn secret_path(name: &crate::ir::Name) -> AbsolutePath {
+    AbsolutePath::try_from(format!("/run/secrets/{name}"))
+        .unwrap_or_else(|why| unreachable!("a name is one path component: {why}"))
+}
+
 /// `in/command.stdin`, which the agent's command reads its standard input from, if its runtime
 /// gives one ([`AgentRuntime::stdin`](crate::ir::AgentRuntime::stdin)).
 pub fn command_stdin() -> RelativePath {
