@@ -229,10 +229,14 @@ impl Graph {
                 let author = &workflow.sandbox(grant.holder.role()).name;
                 let queue = queued.get_mut(author.as_str()).unwrap();
                 let call = queue.pop_front().unwrap();
-                assert_eq!(grant.name.as_str(), format!("ask{}", call.key));
+                assert_eq!(grant.name.as_str(), format!("ask{}", call.key), "{author}");
                 let role = workflow.sandbox(grant.target.role());
-                assert_eq!(role.name.as_str(), format!("site{}", call.target));
-                assert_eq!(arguments, &call.arguments());
+                assert_eq!(
+                    role.name.as_str(),
+                    format!("site{}", call.target),
+                    "{author}"
+                );
+                assert_eq!(arguments, &call.arguments(), "{author} {}", grant.name);
                 assert_eq!(*timeout, Duration::from_secs(45));
                 let bytes = call.input(call.step);
                 assert_eq!(payload.size, bytes.len() as u64);
@@ -303,18 +307,22 @@ impl Graph {
             assert_eq!(workflow.sandbox(agent.agent.role()).name, *name);
             let mode = expected.remove(name.as_str()).unwrap().output;
             *stats.outputs.entry(mode).or_default() += 1;
-            assert_eq!(agent.work_end, WorkEnd::AgentExited(ExitStatus::Code(0)));
-            assert!(agent.route_failure.is_none());
+            assert_eq!(
+                agent.work_end,
+                WorkEnd::AgentExited(ExitStatus::Code(0)),
+                "{name}"
+            );
+            assert!(agent.route_failure.is_none(), "{name}");
             let answer = match mode {
                 Output::Absent | Output::Finish => None,
                 Output::Empty => Some(String::new()),
                 _ => Some(format!("answer={name}\n")),
             };
-            assert_eq!(*value, json!(answer));
-            assert_eq!(agent.output.is_some(), answer.is_some());
+            assert_eq!(*value, json!(answer), "{name} {mode:?}");
+            assert_eq!(agent.output.is_some(), answer.is_some(), "{name} {mode:?}");
             if let Some(bytes) = answer {
                 let output = agent.output.as_ref().unwrap();
-                assert_eq!(output.finalized, mode != Output::Save);
+                assert_eq!(output.finalized, mode != Output::Save, "{name} {mode:?}");
                 assert_eq!(
                     report.payloads[&output.payload.digest].as_ref(),
                     bytes.as_bytes()

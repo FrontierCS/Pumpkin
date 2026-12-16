@@ -99,7 +99,7 @@ def judge({handle}, outputs, *, role: str):
     ) {
         let peer = example.args(Some("variant=alternate")).unwrap();
         let built = builder::check(
-            seed,
+            crate::competition(seed),
             loaded.workflow,
             loaded.plan,
             |same| {

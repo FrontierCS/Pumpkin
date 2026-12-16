@@ -506,10 +506,7 @@ impl<'w> World<'w> {
     // Consume a deterministic part of a frame, sometimes none even after a
     // readiness notification. Socket interest must stay armed across retries.
     fn fragment(&mut self, offered: usize) -> usize {
-        self.fragments = self
-            .fragments
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
+        self.fragments = stdx::lcg_next(self.fragments);
         let byte = self.fragments.to_be_bytes()[0];
         if byte < 32 {
             0
@@ -579,10 +576,7 @@ impl<'w> World<'w> {
 
     fn tick(&mut self) -> Result<(), String> {
         // A compute-only turn must still move the clock towards pending deadlines.
-        self.schedule = self
-            .schedule
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
+        self.schedule = stdx::lcg_next(self.schedule);
         let delay = self.schedule.to_be_bytes()[0];
         let elapsed = Duration::from_nanos(500 + u64::from(delay) * 4);
         let at = self

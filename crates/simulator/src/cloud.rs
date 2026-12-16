@@ -476,6 +476,7 @@ impl Cloud {
         }
         self.check(&report, &stats, interrupted, case);
         let failed = self.failed(&report, case, batch);
+        crate::shrink::context(failed);
         Checked {
             report,
             failed,

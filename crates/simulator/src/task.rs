@@ -187,7 +187,7 @@ TIMEOUT = {timeout}
 
     pub(super) fn prepare(
         self,
-        seed: u64,
+        competition: builder::Competition,
         args: &Args,
         offers: BTreeMap<Name, Offer>,
         overlap: impl FnOnce(&mut builder::Builds<'_>, &bodies::Sources, &Args),
@@ -220,7 +220,7 @@ TIMEOUT = {timeout}
         )
         .unwrap();
         let built = builder::check(
-            seed,
+            competition,
             task.workflow,
             task.plan,
             |same| {

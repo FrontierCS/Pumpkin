@@ -131,6 +131,7 @@ impl Case {
 
 pub(crate) fn run(seed: u64, batch: &mut Batch) {
     let case = draw(seed);
+    crate::shrink::context(case);
     let [west, other] = services(case);
     let on = if case == SlowListing { EAST } else { MODAL };
     let args = Args::parse(["mixed=true", "leased=true"]).unwrap();
@@ -349,7 +350,12 @@ pub(super) fn prepare(seed: u64, args: &Args, offers: [(Name, task::Offer); 2]) 
         deadline: 300,
         grace: 60,
     }
-    .prepare(seed, args, BTreeMap::from(offers), |_, _, _| {});
+    .prepare(
+        crate::competition(seed),
+        args,
+        BTreeMap::from(offers),
+        |_, _, _| {},
+    );
     for (role, sandbox) in task.placed.workflow().roles() {
         let expected = match sandbox.name.as_str() {
             "solver" | "worker" => &first,

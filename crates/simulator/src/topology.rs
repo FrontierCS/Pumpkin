@@ -11,9 +11,8 @@ use lang::Args;
 use runtime::{Schedule, Simulation, SimulationScript};
 use schema::ir::Name;
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 
-use super::{Batch, cloud, task};
+use super::{Batch, Draw, cloud, shrink, task};
 
 mod check;
 mod source;
@@ -95,17 +94,7 @@ impl Runner {
     }
 }
 
-struct Draw(u64);
-
 impl Draw {
-    fn below(&mut self, bound: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        usize::from(self.0.to_be_bytes()[0]) % bound
-    }
-
     fn runner(&mut self, platform: Platform) -> Runner {
         let companions = match platform {
             Platform::Containerd => 0,
@@ -114,12 +103,6 @@ impl Draw {
         Runner {
             companions,
             select: self.below(companions + 1),
-        }
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in 1..items.len() {
-            items.swap(i, self.below(i + 1));
         }
     }
 }
@@ -238,10 +221,10 @@ impl Graph {
     }
 }
 
-pub(super) fn run(seed: u64, batch: &mut Batch) {
-    let bits = Sha256::digest(seed.to_be_bytes());
-    let mut draw = Draw(u64::from_be_bytes(bits[..8].try_into().unwrap()));
+pub(super) fn run(seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
+    let mut draw = Draw::new(seed, choices);
     let graph = Graph::draw(&mut draw);
+    shrink::context(graph.platform);
     let args = Args::parse([]).unwrap();
     let task = graph.build(&mut draw, &args, batch);
     let report = graph.simulate(seed, &task, &args, batch);

@@ -37,19 +37,29 @@ fn overlapping_builds_share_locks_and_recover_after_a_driver_stops() {
     for seed in 0..40u64 {
         let work = task::Workload::draw(&Sha256::digest(seed.to_le_bytes()));
         let mut paired = false;
-        let one = work.prepare(seed, &args, task::Offer::local(), |builds, _, peer| {
-            assert!(builds.running());
-            let mut next = Some(builds.start());
-            while let Some(now) = next {
-                next = builds.advance(now, |index, placed, _| {
-                    if index == 0 {
-                        paired = true;
-                        worker::check(placed.workflow(), peer).unwrap();
-                    }
-                });
-            }
-        });
-        let two = work.prepare(seed, &args, task::Offer::local(), |_, _, _| {});
+        let one = work.prepare(
+            builder::Competition::draw(seed),
+            &args,
+            task::Offer::local(),
+            |builds, _, peer| {
+                assert!(builds.running());
+                let mut next = Some(builds.start());
+                while let Some(now) = next {
+                    next = builds.advance(now, |index, placed, _| {
+                        if index == 0 {
+                            paired = true;
+                            worker::check(placed.workflow(), peer).unwrap();
+                        }
+                    });
+                }
+            },
+        );
+        let two = work.prepare(
+            builder::Competition::draw(seed),
+            &args,
+            task::Offer::local(),
+            |_, _, _| {},
+        );
         let image = &one.placed.workflow().ir().roles[0].image;
         one.store.verify(image, None).unwrap();
         if seed == 0 {
@@ -898,14 +908,68 @@ fn failed_setup_tears_down_the_agent_once_before_judging() {
 }
 
 fn replay(seed: &str) -> serde_json::Value {
+    simulator(&["--seed", seed, "--count", "1"]).unwrap()
+}
+
+fn simulator(args: &[&str]) -> Result<serde_json::Value, process::Failure> {
     let mut command = process::command(env!("CARGO_BIN_EXE_simulator"), Environment::Inherited);
-    command.args(["--seed", seed, "--count", "1"]);
+    command.args(args);
     let output = process::run(
         &mut command,
         Run::new(Bound::Within(Duration::from_secs(4)), Echo::Silent),
-    )
-    .unwrap();
-    serde_json::from_slice(&output.stdout).unwrap()
+    )?;
+    Ok(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+#[test]
+fn reduced_choices_rebuild_and_check_the_workflow() {
+    let replay = |suite, choices| {
+        simulator(&["--seed", "6", "--count", "1", "--only", suite, choices]).unwrap()
+    };
+    let graph = replay("topology", "--choices=000101");
+    assert_eq!(graph, replay("topology", "--choices=0001010000"));
+    assert_eq!(graph["topology"]["agents"], json!({"2": 1}));
+    assert_eq!(
+        graph["topology"]["outputs"],
+        json!({"empty": 1, "absent": 1})
+    );
+    assert_eq!(graph["topology"]["images"], 2);
+    let language = replay("language", "--choices=");
+    assert_eq!(language["language"]["operations"], json!({"affine": 2}));
+    assert_eq!(
+        language["language"]["rejections"],
+        json!({"private_load": 1})
+    );
+    let driver = replay("driver", "--choices=");
+    assert_eq!(driver["workloads"], json!({"hello": 1}));
+    assert_eq!(driver["faults"], json!({"Before(CreateLease)": 1}));
+}
+
+#[test]
+fn replay_requires_one_generated_case_and_whole_bytes() {
+    for (suite, count, choices, expected) in [
+        ("topology", "2", "00", "--count 1"),
+        ("mixed", "1", "", "generated workload"),
+        ("driver", "1", "0", "hexadecimal"),
+        ("language", "1", "+0", "hexadecimal"),
+        ("driver", "1", &"00".repeat(33), "32 choice bytes"),
+        ("topology", "1", &"00".repeat(257), "256 hexadecimal"),
+    ] {
+        let result = simulator(&[
+            "--seed",
+            "0",
+            "--count",
+            count,
+            "--only",
+            suite,
+            "--choices",
+            choices,
+        ]);
+        let error = result.unwrap_err();
+        assert!(error.reported().contains(expected), "{error}");
+    }
+    let error = simulator(&["--seed", "0", "--count", "1", "--choices="]).unwrap_err();
+    assert!(error.reported().contains("--only"), "{error}");
 }
 
 fn replay_mixed(seed: &str, case: &str) {

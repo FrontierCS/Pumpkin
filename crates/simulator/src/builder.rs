@@ -345,9 +345,10 @@ pub(super) fn recipe(recipe: &lang::Recipe, contexts: &[&str]) -> Vec<String> {
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Scenario {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scenario {
     Complete,
+    RetrySolver,
     CrashBeforePublish,
     CrashAfterPublish,
     CancelBuilder,
@@ -397,26 +398,63 @@ pub(super) fn graph(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Competition {
+    pub(super) scenario: Scenario,
+    width: NonZeroUsize,
+    jobs: NonZeroUsize,
+    same: bool,
+}
+
+impl Competition {
+    pub(super) fn draw(seed: u64) -> Self {
+        use Scenario::{
+            CancelBuilder, CancelWaiter, Complete, CrashAfterPublish, CrashBeforePublish,
+        };
+        let scenarios = [
+            Complete,
+            CrashBeforePublish,
+            CrashAfterPublish,
+            CancelBuilder,
+            CancelWaiter,
+        ];
+        let index = usize::try_from(seed % scenarios.len() as u64).unwrap();
+        let scenario = scenarios[index];
+        let limits = seed / scenarios.len() as u64;
+        let width = NonZeroUsize::new(1 + usize::from(limits & 1 != 0)).unwrap();
+        let same = limits & 2 != 0;
+        let jobs = NonZeroUsize::new(1 + usize::from(limits & 4 != 0)).unwrap();
+        // With two job slots but one builder, the distinct solver builds run
+        // in sequence. The second driver can disappear after the first finishes.
+        let scenario = if scenario == Complete && !same && jobs > width && limits & 8 != 0 {
+            Scenario::RetrySolver
+        } else {
+            scenario
+        };
+        Self {
+            scenario,
+            width,
+            jobs,
+            same,
+        }
+    }
+}
+
 pub(super) fn check(
-    seed: u64,
+    competition: Competition,
     placed: Placed,
     plan: Plan,
     replay: impl Fn(bool) -> Plan,
     overlap: impl FnOnce(&mut Builds<'_>, bool),
 ) -> BuiltTask {
-    let scenario = match seed % 5 {
-        0 => Scenario::Complete,
-        1 => Scenario::CrashBeforePublish,
-        2 => Scenario::CrashAfterPublish,
-        3 => Scenario::CancelBuilder,
-        _ => Scenario::CancelWaiter,
-    };
-    let limits = seed / 5;
-    let width = NonZeroUsize::new(1 + usize::from(limits & 1 != 0)).unwrap();
-    let same = limits & 2 != 0;
+    let Competition {
+        scenario,
+        width,
+        jobs,
+        same,
+    } = competition;
     let delay = Duration::from_millis(7);
     let builder = Builder::new(width, delay);
-    let jobs = NonZeroUsize::new(1 + usize::from(limits & 4 != 0)).unwrap();
     // The plan whose sources and placement the run holds must survive either failure.
     let survivor = usize::from(scenario != Scenario::CancelWaiter);
     let peer = replay(same);
@@ -425,10 +463,7 @@ pub(super) fn check(
     } else {
         [peer, plan]
     };
-    // With two job slots but one builder, the distinct solver builds run
-    // in sequence. The second driver can disappear after the first finishes.
-    let lose = scenario == Scenario::Complete && !same && jobs > width && limits & 8 != 0;
-    let retry = lose.then(|| Retry {
+    let retry = (scenario == Scenario::RetrySolver).then(|| Retry {
         placed: placed.clone(),
         plan: replay(true),
         jobs,
@@ -442,7 +477,7 @@ pub(super) fn check(
         turns: 0,
         retry,
     };
-    if scenario == Scenario::Complete {
+    if matches!(scenario, Scenario::Complete | Scenario::RetrySolver) {
         overlap(&mut builds, same);
     }
     let mut now = builds.start();
@@ -487,7 +522,7 @@ fn contend(
     builder.advance(delay.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(builder.due(), Some(delay));
     match scenario {
-        Scenario::Complete => vec![first, second],
+        Scenario::Complete | Scenario::RetrySolver => vec![first, second],
         Scenario::CrashBeforePublish | Scenario::CrashAfterPublish => {
             if scenario == Scenario::CrashAfterPublish {
                 builder.advance(delay);
@@ -610,6 +645,26 @@ impl<'w> Builds<'w> {
     }
 }
 
+fn verify_retry(trace: &[Observation], expected: bool) {
+    let lost = trace.iter().find(|entry| entry.event == Event::Lost);
+    assert_eq!(lost.is_some(), expected);
+    if let Some(lost) = lost {
+        use Event::{Locked, Lost, Published, Queued, Released, Started, Uploaded};
+        let stages = trace
+            .iter()
+            .filter(|e| e.digest == lost.digest && e.event != Event::Contended)
+            .map(|e| e.event)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stages,
+            [
+                Locked, Queued, Started, Uploaded, Lost, Released, Locked, Queued, Started,
+                Uploaded, Published, Released
+            ]
+        );
+    }
+}
+
 fn verify(
     trace: &[Observation],
     scenario: Scenario,
@@ -628,28 +683,14 @@ fn verify(
         .iter()
         .filter(|entry| entry.event == Event::Published)
         .collect();
-    let both = scenario == Scenario::Complete;
+    let both = matches!(scenario, Scenario::Complete | Scenario::RetrySolver);
     assert_eq!(published.len(), if both && !same { 4 } else { 3 });
     assert!(published.iter().all(|entry| entry.at >= delay));
-    let lost = trace.iter().find(|entry| entry.event == Event::Lost);
-    if let Some(lost) = lost {
-        use Event::{Locked, Lost, Published, Queued, Released, Started, Uploaded};
-        let stages = trace
-            .iter()
-            .filter(|e| e.digest == lost.digest && e.event != Event::Contended)
-            .map(|e| e.event)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            stages,
-            [
-                Locked, Queued, Started, Uploaded, Lost, Released, Locked, Queued, Started,
-                Uploaded, Published, Released
-            ]
-        );
-    }
+    verify_retry(trace, scenario == Scenario::RetrySolver);
     let expected_hits = match scenario {
         Scenario::Complete if same => 3,
-        Scenario::Complete => 2 + 2 * usize::from(lost.is_some()),
+        Scenario::Complete => 2,
+        Scenario::RetrySolver => 4,
         Scenario::CrashAfterPublish => initial,
         _ => 0,
     };
@@ -685,6 +726,8 @@ fn verify(
     match scenario {
         Scenario::CrashBeforePublish | Scenario::CancelBuilder => assert_eq!(winners, 0),
         Scenario::CrashAfterPublish => assert_eq!(winners, initial),
-        Scenario::CancelWaiter | Scenario::Complete => assert_eq!(winners, 3),
+        Scenario::CancelWaiter | Scenario::Complete | Scenario::RetrySolver => {
+            assert_eq!(winners, 3);
+        }
     }
 }

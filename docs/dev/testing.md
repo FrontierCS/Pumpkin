@@ -15,7 +15,9 @@ cargo run --release --locked --package simulator -- --seed 7 --count 1
 
 The simulator evaluates Starlark, places the workflow and runs the production build and execution logic with scripted peers. It checks what callers observe against the generated inputs. When you add a case, check that the relevant operation happened and that it had the expected effect. For a rejection, check its cause and where it occurred.
 
-A stopped workflow can be an expected result. A failed check exits with an error and prints the seed. Replay that seed at the same revision. To compare the `trace_sha256` of a JSON line, use that line's whole `seed` and `count` range and the same `--only` selection. The digest covers the checked workflow, builds, I/O, decisions and durable results.
+A stopped workflow can be an expected result. A failed check prints the original replay and exits with an error. The simulator tries simpler inputs in fresh processes. If one fails the same check with the same message and scenario, it also prints a smaller replay. Use the printed arguments at the same revision. Keep `--choices` when present, even when empty. It supplies hexadecimal bytes to the generator, which reads zeros after the last byte.
+
+To compare `trace_sha256`, replay the whole `seed` and `count` range for that line with the same `--only` and `--choices` options. The digest covers the checked workflow, builds, I/O, decisions and durable results.
 
 Use live tests for Linux I/O, image builds, container execution, credentials, TLS and service guarantees. Runpod and Daytona have simulated peers only. The simulator supplies their command jobs and replies. A real adapter must establish guest identity, enforce resource and network limits and bound sandbox lifetimes after driver loss.
 

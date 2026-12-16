@@ -179,9 +179,10 @@ impl Scenario {
         let agents = case.workload.agents;
         let runners = case.runners;
         let injected = case.fault;
+        let state = model.daemon.inventory();
+        crate::shrink::context(&state.faulted_id);
         assert_eq!(model.daemon.fault.get(), None, "fault never reached");
         assert_eq!(model.daemon.skip.get(), 0);
-        let state = model.daemon.inventory();
         check_leases(&state, runners);
         let failed = self.hit(&state, agents);
         if let Some(index) = failed {
@@ -595,6 +596,7 @@ pub(super) fn overlap(
     let bodies = args.map(|args| runtime::task::Bodies::new(sources, args).unwrap());
     let host = Simulated::new(Daemon::new(NonZeroUsize::new(127).unwrap()));
     let crash = seed.is_multiple_of(2);
+    crate::shrink::context(crash.then_some(SimulationFault::CrashAfterVerdict));
     let mut starts = Vec::new();
     let mut build_turns = Vec::new();
     let reports = runtime::simulate_schedule(&super::task::single(&host), 2, |now, ready| {

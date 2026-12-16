@@ -401,6 +401,7 @@ pub(crate) fn run(seed: u64, batch: &mut Batch) {
         6 => RemappedPort,
         _ => RejectedPreview,
     };
+    crate::shrink::context(case);
     let args = Args::parse(["mixed=true", "leased=true"]).unwrap();
     let task = mixed::prepare(
         seed,

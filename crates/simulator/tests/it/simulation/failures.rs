@@ -1293,7 +1293,12 @@ fn paused_starts(
         grace: 0,
     };
     let args = lang::Args::parse(args.iter().copied()).unwrap();
-    let task = work.prepare(7, &args, task::Offer::local(), |_, _, _| {});
+    let task = work.prepare(
+        super::builder::Competition::draw(7),
+        &args,
+        task::Offer::local(),
+        |_, _, _| {},
+    );
     let bodies = runtime::task::Bodies::new(&task.sources, &args).unwrap();
     // First block the entire frame until after expiry. Replay with the socket
     // ready for the last byte at the exact deadline the owner observed.

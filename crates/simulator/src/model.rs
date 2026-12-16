@@ -20,7 +20,7 @@ use super::{Answer, builder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Exchange {
+pub(super) enum Exchange {
     Short,
     Unauthorized,
     InvalidKey,
@@ -47,7 +47,7 @@ impl Exchange {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Model {
-    exchange: Exchange,
+    pub(super) exchange: Exchange,
     size: usize,
     pub(super) draft: Answer,
     pub(super) submit: Answer,

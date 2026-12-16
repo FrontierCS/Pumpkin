@@ -9,10 +9,9 @@ use runtime::task;
 use schema::ir::{Argument, Name};
 use serde::Serialize;
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 
 use super::task::Offer;
-use super::{Batch, builder};
+use super::{Batch, builder, shrink};
 
 mod execute;
 mod formula;
@@ -56,8 +55,8 @@ struct Example {
 }
 
 impl Example {
-    fn draw(seed: u64, call: execute::Case) -> Self {
-        let draw = Sha256::digest(seed.to_le_bytes());
+    fn draw(seed: u64, call: execute::Case, choices: Option<&[u8]>) -> Self {
+        let draw = shrink::bytes(seed, choices);
         let package = format!("tasks/task-{seed:x}");
         let entry = Label::parse(&format!("//{package}/task.star")).unwrap();
         let agent = "a".repeat(1 + usize::from(draw[0] % 64));
@@ -199,14 +198,15 @@ fn load(files: Files, entry: &Label, args: &Args) -> Result<task::Task<Files>, l
     .unwrap()
 }
 
-pub(super) fn run(seed: u64, batch: &mut Batch) {
+pub(super) fn run(seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
     let rejection = reject::Error::draw(seed);
     let call = if rejection.is_some() {
         execute::Case::Success
     } else {
         execute::Case::draw(seed / 4)
     };
-    let mut example = Example::draw(seed, call);
+    shrink::context((rejection, call));
+    let mut example = Example::draw(seed, call, choices);
     if let Some(error) = rejection {
         error.boundary(&mut example);
     }

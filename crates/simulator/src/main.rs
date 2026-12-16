@@ -6,7 +6,6 @@
     reason = "a broken fixture or violated invariant fails the campaign at the current seed"
 )]
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write as _};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -27,6 +26,7 @@ use schema::workflow::Workflow;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use shrink::{Choices, Draw};
 use task::{Profile, ROLES, Workload};
 mod builder;
 mod cloud;
@@ -39,6 +39,7 @@ mod model;
 mod output;
 mod record;
 mod registry;
+mod shrink;
 mod task;
 mod topology;
 mod trace;
@@ -55,9 +56,15 @@ struct Options {
     /// Exercise one workload family on every seed.
     #[arg(long)]
     only: Option<Suite>,
+    /// Replay one case with hexadecimal generator bytes. Missing bytes are zero.
+    #[arg(long, requires = "only")]
+    choices: Option<Choices>,
+    #[arg(long, hide = true, requires = "only")]
+    #[arg(value_parser = |s: &str| Sha256Digest::try_from(s.to_owned()))]
+    probe: Option<Sha256Digest>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum Suite {
     Driver,
     Language,
@@ -67,56 +74,61 @@ enum Suite {
 }
 
 impl Suite {
-    fn run(self, seed: u64, batch: &mut Batch) {
-        match self {
-            Self::Driver => Case::new(seed).run(seed, batch),
-            Self::Language => language::run(seed, batch),
-            Self::Topology => topology::run(seed, batch),
+    fn run(self, seed: u64, batch: &mut Batch, choices: Option<&[u8]>) {
+        shrink::track(seed, self, || match self {
+            Self::Driver => {
+                let case = Case::new(seed, choices);
+                let exchange = case.model.map(|m| m.exchange);
+                // All-zero size draws can otherwise turn small replies into multi-frame ones.
+                let split = case.answers.iter().any(|a| a.length > MAX_BODY_BYTES);
+                let faults = (case.fault, case.schedule().reap, exchange, split);
+                match case.platform {
+                    Platform::Containerd(scenario, _) => shrink::context((scenario, faults)),
+                    Platform::Cloud(cloud) => shrink::context((cloud, faults)),
+                }
+                case.run(seed, batch);
+            }
+            Self::Language => language::run(seed, batch, choices),
+            Self::Topology => topology::run(seed, batch, choices),
             Self::Mixed => cloud::mixed::run(seed, batch),
             Self::Hosted => cloud::hosted::run(seed, batch),
-        }
+        });
     }
 }
 
-fn workloads(seed: u64, only: Option<Suite>, batch: &mut Batch) {
-    if let Some(suite) = only {
-        suite.run(seed, batch);
+fn competition(seed: u64) -> builder::Competition {
+    let competition = builder::Competition::draw(seed);
+    shrink::context(competition.scenario);
+    competition
+}
+
+fn workloads(seed: u64, options: &Options, batch: &mut Batch) {
+    if let Some(suite) = options.only {
+        let choices = options.choices.as_ref().map(|c| c.0.as_slice());
+        suite.run(seed, batch, choices);
         return;
     }
-    Suite::Driver.run(seed, batch);
-    Suite::Language.run(seed, batch);
+    Suite::Driver.run(seed, batch, None);
+    Suite::Language.run(seed, batch, None);
     match seed % 16 {
-        0 => Suite::Mixed.run(seed, batch),
-        8 => Suite::Hosted.run(seed, batch),
-        3 | 11 => Suite::Topology.run(seed, batch),
+        0 => Suite::Mixed.run(seed, batch, None),
+        8 => Suite::Hosted.run(seed, batch, None),
+        3 | 11 => Suite::Topology.run(seed, batch, None),
         _ => {}
     }
 }
 
 fn main() -> Result<(), String> {
-    let Options { seed, count, only } = Options::parse();
-    let last = seed
-        .checked_add(count.get() - 1)
+    let options = Options::parse();
+    let last = options
+        .seed
+        .checked_add(options.count.get() - 1)
         .ok_or("the seed range overflows u64")?;
-    thread_local! { static CURRENT: Cell<u64> = const { Cell::new(0) }; }
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |failure| {
-        hook(failure);
-        let seed = CURRENT.get();
-        let filter = only
-            .and_then(|suite| suite.to_possible_value())
-            .map(|value| format!(" --only {}", value.get_name()))
-            .unwrap_or_default();
-        let _ = writeln!(io::stderr(), "replay --seed {seed} --count 1{filter}");
-        if only.is_none_or(|suite| suite == Suite::Driver) {
-            let _ = writeln!(io::stderr(), "{:?}", Case::new(seed));
-        }
-    }));
+    shrink::install(&options)?;
     let mut batch = Batch::default();
     let mut output = io::stdout().lock();
-    for seed in seed..=last {
-        CURRENT.set(seed);
-        workloads(seed, only, &mut batch);
+    for seed in options.seed..=last {
+        workloads(seed, &options, &mut batch);
         batch.count += 1;
         if batch.count == 1_000 || seed == last {
             batch.seed = seed - (batch.count - 1);
@@ -369,8 +381,8 @@ impl Case {
         }
     }
 
-    fn new(seed: u64) -> Self {
-        let b = Sha256::digest(seed.to_le_bytes());
+    fn new(seed: u64, choices: Option<&[u8]>) -> Self {
+        let b = shrink::bytes(seed, choices);
         let mut workload = Workload::draw(&b);
         let answers = Answer::draw(workload, &b);
         let (scenario, fault) = Self::faults(&b, workload, answers[0].length);
@@ -489,17 +501,21 @@ impl Case {
         Args::parse(options.into_iter().flatten()).unwrap()
     }
 
-    fn run(&self, seed: u64, batch: &mut Batch) {
-        let args = self.arguments();
+    fn prepare(&self, seed: u64, args: &Args, batch: &mut Batch) -> task::Task {
+        let competition = competition(seed);
         let offer = match self.platform {
             Platform::Containerd(..) => task::Offer::local(),
             Platform::Cloud(cloud) => cloud.offer().alone(),
         };
-        let task = self
-            .workload
-            .prepare(seed, &args, offer, |builds, sources, peer| {
-                daemon::overlap(self, builds, sources, [peer, &args], batch);
-            });
+        self.workload
+            .prepare(competition, args, offer, |builds, sources, peer| {
+                daemon::overlap(self, builds, sources, [peer, args], batch);
+            })
+    }
+
+    fn run(&self, seed: u64, batch: &mut Batch) {
+        let args = self.arguments();
+        let task = self.prepare(seed, &args, batch);
         let started = batch.built(seed, &task);
         let bodies = bodies::Bodies::new(&task.sources, &args).unwrap();
         let Checked {
@@ -890,12 +906,12 @@ impl Case {
         let mut scores = BTreeSet::new();
         let mut selected = 0;
         for (i, (agent, actual)) in workflow.agents().zip(&outcome.agents).enumerate() {
+            let name = Name::from_static(ROLES[i]);
             assert_eq!(actual.agent, agent.id);
             let interrupted = i == 0 && draft_only;
             if !interrupted {
-                assert_eq!(actual.route_failure, None);
+                assert_eq!(actual.route_failure, None, "{name}");
             }
-            let name = Name::from_static(ROLES[i]);
             let mut score = None;
             if self.submitted(i, failed, &actual.work_end, batch) {
                 over_limit |= self.answers[i].length > work.limit;
@@ -920,7 +936,7 @@ impl Case {
                     batch.wrong_answers += u64::from(points == 0);
                 }
             }
-            assert_eq!(actual.output.is_some(), score.is_some());
+            assert_eq!(actual.output.is_some(), score.is_some(), "{name}");
             verdict.push((name, json!(score)));
         }
         assert!(report.payloads.keys().eq(&checked.stored));

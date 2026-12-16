@@ -18,6 +18,14 @@ pub mod slots;
 pub mod terminal;
 pub mod time;
 
+/// Advance the 64-bit linear congruential generator used by simulation.
+/// Take the high bits for short draws. The low bit alternates every step.
+#[must_use]
+pub const fn lcg_next(state: u64) -> u64 {
+    const MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+    state.wrapping_mul(MULTIPLIER).wrapping_add(1)
+}
+
 /// Prefixes an error with what failed, as `<context>: <error>`, rendering it as a `String`.
 ///
 /// ```

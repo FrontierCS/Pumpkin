@@ -74,8 +74,8 @@ impl Graph {
                 }
                 Observation::OutputSent { slot, index } => {
                     let caller = slots.get_mut(&slot).unwrap();
-                    assert_eq!(index, caller.sent);
-                    assert_eq!(caller.read, caller.sent);
+                    assert_eq!(index, caller.sent, "{}", caller.role.name);
+                    assert_eq!(caller.read, caller.sent, "{}", caller.role.name);
                     caller.sent += 1;
                 }
                 Observation::OutputRead {
@@ -84,14 +84,14 @@ impl Graph {
                     receipt,
                 } => {
                     let caller = slots.get_mut(&slot).unwrap();
-                    assert_eq!(index, caller.read);
-                    assert_eq!(caller.sent, caller.read + 1);
+                    assert_eq!(index, caller.read, "{}", caller.role.name);
+                    assert_eq!(caller.sent, caller.read + 1, "{}", caller.role.name);
                     let expected = caller.agent.output.receipts()[index];
-                    assert_eq!(receipt, Some(expected));
+                    assert_eq!(receipt, Some(expected), "{} {index}", caller.role.name);
                     let Some(OpReply::Call(CallReply::Output(reply))) = replies.next() else {
                         unreachable!("slot {slot} read the reply to output {index}")
                     };
-                    assert_eq!(reply.returned, expected);
+                    assert_eq!(reply.returned, expected, "{} {index}", caller.role.name);
                     caller.read += 1;
                 }
                 _ => {}
@@ -99,12 +99,14 @@ impl Graph {
         }
         assert!(replies.next().is_none());
         for caller in slots.values() {
+            let name = &caller.role.name;
             assert_eq!(
                 caller.inspections,
-                caller.agent.grants.iter().map(|g| g.calls).sum::<usize>()
+                caller.agent.grants.iter().map(|g| g.calls).sum::<usize>(),
+                "{name}"
             );
-            assert_eq!(caller.sent, caller.read);
-            assert_eq!(caller.read, caller.agent.output.receipts().len());
+            assert_eq!(caller.sent, caller.read, "{name}");
+            assert_eq!(caller.read, caller.agent.output.receipts().len(), "{name}");
         }
     }
 
