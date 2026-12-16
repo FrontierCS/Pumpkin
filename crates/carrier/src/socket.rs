@@ -76,26 +76,34 @@ pub fn dial(path: &Path) -> io::Result<Carried> {
     UnixStream::connect(path).map(Carried::unix)
 }
 
-/// Drop the listener after accepting the first connection to unlink its path.
+/// Dropping a listener unlinks its path unless the caller took it with [`Self::defer_unlink`].
 #[derive(Debug)]
 pub struct SocketListener {
     listener: UnixListener,
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 impl SocketListener {
     fn bind(dir: &Path) -> io::Result<Self> {
         let handle = File::open(dir)?;
         let fd = handle.as_raw_fd();
+        let short = format!("{OPEN_FILES}/{fd}/{SOCKET_NAME}");
         let socket = Self {
-            listener: UnixListener::bind(format!("{OPEN_FILES}/{fd}/{SOCKET_NAME}"))?,
-            path: dir.join(SOCKET_NAME),
+            listener: UnixListener::bind(&short)?,
+            path: Some(dir.join(SOCKET_NAME)),
         };
         socket.listener.set_nonblocking(true)?;
         // Any user may connect, since a sandbox's user is not the gateway's; only the
         // sandbox can reach `dir`.
-        fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o666))?;
+        fs::set_permissions(short, fs::Permissions::from_mode(0o666))?;
         Ok(socket)
+    }
+
+    /// Transfer responsibility for unlinking the socket to a file worker.
+    pub fn defer_unlink(&mut self) -> io::Result<PathBuf> {
+        self.path
+            .take()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
     pub fn accept(&self) -> io::Result<UnixStream> {
@@ -111,6 +119,8 @@ impl AsFd for SocketListener {
 
 impl Drop for SocketListener {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
     }
 }

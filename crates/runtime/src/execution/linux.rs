@@ -27,6 +27,7 @@ use crate::{Host, LOOK, Stopped, failed_also, interruption, model};
 mod cloud;
 mod files;
 mod ledger;
+mod listener;
 mod service;
 mod tools;
 mod tunnel;
@@ -46,13 +47,18 @@ struct Linux<'a, 's, 'p, H: Host> {
     provision: Provision<'p, Connection>,
     cleanup: Option<Box<Cleanup>>,
     provider_wake: worker::Wake,
-    provider_io: Option<service::ProviderIo>,
+    local: Option<Local>,
     ledger: ledger::Writer,
     cloud: cloud::Cloud<'s>,
     immediate: Vec<Ready>,
     files: files::Files<'a>,
     live: BTreeMap<u64, Live>,
     private: Option<Admissions>,
+}
+
+struct Local {
+    provider: service::ProviderIo,
+    listeners: listener::Worker,
 }
 
 // A completed operation can fail without preventing the remaining operations
@@ -90,6 +96,14 @@ fn unavailable(error: &io::Error) -> bool {
     )
 }
 
+fn poller() -> Result<Poll, String> {
+    match Poll::ring() {
+        Err(error) if unavailable(&error) => Poll::new(),
+        result => result,
+    }
+    .context("opening the execution poller")
+}
+
 pub(super) fn with<H: Host + Sync>(
     (sandboxes, plans, private): (
         &mut Sandboxes<'_, H>,
@@ -106,11 +120,7 @@ pub(super) fn with<H: Host + Sync>(
     late: &mut Option<Result<(), Failure>>,
     run: impl FnOnce(&mut dyn Shutdown) -> Result<(), Stopped>,
 ) -> Result<(), Stopped> {
-    let mut poll = match Poll::ring() {
-        Err(error) if unavailable(&error) => Poll::new(),
-        result => result,
-    }
-    .context("opening the execution poller")?;
+    let mut poll = poller()?;
     let workflow = sandboxes.workflow();
     let (journal, inventory) = ownership;
     let mut provision = Provision::new(plans);
@@ -121,9 +131,14 @@ pub(super) fn with<H: Host + Sync>(
     let outcome = std::thread::scope(|scope| {
         let provider_wake = worker::Wake::new(u64::MAX - 1)?;
         provider_wake.watch(&mut poll)?;
-        let provider_io = (!provision.plans.is_empty())
-            .then(|| service::start(scope, &provider_wake))
-            .transpose()?;
+        let local = if provision.plans.is_empty() {
+            None
+        } else {
+            Some(Local {
+                provider: service::start(scope, &provider_wake)?,
+                listeners: listener::start(scope, &provider_wake, sandboxes.sockets())?,
+            })
+        };
         let ledger =
             ledger::Writer::start(scope, &provider_wake, sandboxes.placed, host, dir, journal)?;
         let tools = tools::Tools::new(scope, &provider_wake, clock)?;
@@ -153,7 +168,7 @@ pub(super) fn with<H: Host + Sync>(
             provision,
             cleanup: None,
             provider_wake,
-            provider_io,
+            local,
             ledger,
             cloud: cloud::Cloud::new(tools),
             immediate: Vec::new(),
@@ -274,7 +289,15 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             {
                 Ok(None)
             }
-            connected => self.admitted(id, connected),
+            Ok(()) => {
+                self.cancel_inspection(id)
+                    .context("retiring the socket inspection")?;
+                self.provision.waiting.remove(&id);
+                self.poll.pause(id).context("holding the accepted socket")?;
+                self.provision.listeners.accept(id);
+                Ok(None)
+            }
+            Err(error) => self.admitted(id, Err(error)),
         }
     }
 
@@ -342,6 +365,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     fn withdraw(&mut self, id: u64) -> io::Result<()> {
+        self.immediate.extend(self.provision.listeners.cancel(id));
         self.tunnels.cancel(&mut self.poll, id)?;
         if let Some(private) = &mut self.private {
             private.cancel(&mut self.poll, id)?;
@@ -350,6 +374,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
     }
 
     fn dispose(&mut self, id: u64, reason: &str) -> Result<Option<Ready>, String> {
+        self.provision.listeners.close(id);
         let live = self.live.get(&id).ok_or("missing sandbox registration")?;
         let run = self.sandboxes.run;
         self.provision
@@ -402,19 +427,21 @@ impl<H: Host> Shutdown for Linux<'_, '_, '_, H> {
     fn begin_drain(&mut self) {
         self.files.cancel();
         self.provision.draining = true;
+        self.provision.listeners.drain();
         self.provision.active.retain(|_, job| job.drain());
         self.cloud.begin_drain();
     }
 
     fn drain_providers(
         &mut self,
+        wait: super::cleanup::WaitFor,
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>> {
-        ControlFlow::Break(failed_also(settled, self.wait_for_providers()))
+        ControlFlow::Break(failed_also(settled, self.wait_for_providers(wait)))
     }
 
-    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String> {
-        self.begin_sweep(0)
+    fn start_sweep(&mut self) -> Result<(), String> {
+        self.begin_sweep(0)?.unwrap_or(Ok(()))
     }
 
     fn stop_work(&mut self, keep: &BTreeSet<u64>) -> io::Result<()> {
@@ -509,6 +536,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
                 if self.provision.draining {
                     return Ok(());
                 }
+                self.provision.listeners.close(id);
                 self.poll
                     .close(id)
                     .context("closing the sandbox's socket")?;
@@ -526,6 +554,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
     fn wait(&mut self, timeout: Duration, ready: &mut Vec<Ready>) -> Result<(), Stopped> {
         interruption::check()?;
         let timeout = timeout.min(self.clock.look().unwrap_or(LOOK)).min(LOOK);
+        self.start_listener()?;
         let timeout = self.next_wait(timeout)?;
         let timeout = self.cloud.prepare(
             self.clock.now(),
@@ -544,6 +573,7 @@ impl<H: Host> Io for Linux<'_, '_, '_, H> {
         for id in events.extract_if(.., |id| *id < Poll::EXTERNAL.start) {
             ready.extend(self.socket_ready(id)?);
         }
+        self.complete_listener(ready)?;
         Batch::collect(ready, |batch| self.providers(&mut events, batch))?;
         if !self.upstreams.streams.is_empty() {
             self.upstreams

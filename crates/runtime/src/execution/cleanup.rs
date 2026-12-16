@@ -150,6 +150,12 @@ pub(super) enum Progress {
     Done(Result<(), String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitFor {
+    Providers,
+    All,
+}
+
 pub(super) enum Sweep {
     Drain(Result<(), String>),
     Verify {
@@ -165,25 +171,18 @@ impl Sweep {
     ) -> ControlFlow<Result<(), String>, Self> {
         let (drained, cleanup) = match self {
             Self::Drain(result) => {
-                let drained = match io.drain_providers(result) {
+                let drained = match io.drain_providers(WaitFor::Providers, result) {
                     ControlFlow::Continue(result) => {
                         return ControlFlow::Continue(Self::Drain(result));
                     }
                     ControlFlow::Break(done) => done,
                 };
-                let cleanup = match io.start_sweep() {
-                    Ok(Some(done)) => done,
-                    Ok(None) => {
-                        return ControlFlow::Continue(Self::Verify {
-                            drained,
-                            cleanup: Ok(()),
-                        });
-                    }
-                    Err(why) => Err(why),
-                };
-                (drained, cleanup)
+                return ControlFlow::Continue(Self::Verify {
+                    drained,
+                    cleanup: io.start_sweep(),
+                });
             }
-            Self::Verify { drained, cleanup } => match io.drain_providers(cleanup) {
+            Self::Verify { drained, cleanup } => match io.drain_providers(WaitFor::All, cleanup) {
                 ControlFlow::Continue(cleanup) => {
                     return ControlFlow::Continue(Self::Verify { drained, cleanup });
                 }

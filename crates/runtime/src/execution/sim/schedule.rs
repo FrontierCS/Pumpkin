@@ -93,9 +93,18 @@ pub enum TreeOperation {
     ReadStaged,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum ListenerOperation {
+    Bind,
+    Unlink,
+}
+
 /// One fault, applied once at the first matching protocol boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum SimulationFault {
+    DelayListenerReply(ListenerOperation, Duration),
+    FailListener(ListenerOperation),
+    LoseListenerReply(ListenerOperation),
     DelayModel(ModelOperation, Duration),
     DelayModelReply(ModelOperation, Duration),
     FailModel(ModelOperation),

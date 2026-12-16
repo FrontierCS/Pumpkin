@@ -269,6 +269,7 @@ impl<'w> Task<'w> {
             | SimulationFault::DelayProviderRead(delay)
             | SimulationFault::DelayProviderUnlink(delay)
             | SimulationFault::DelayCheckpoint(delay)
+            | SimulationFault::DelayListenerReply(_, delay)
             | SimulationFault::DelayModel(_, delay)
             | SimulationFault::DelayModelReply(_, delay)
             | SimulationFault::DelayTree(_, delay)

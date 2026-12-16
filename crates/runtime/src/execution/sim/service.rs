@@ -13,7 +13,7 @@ use super::{
     Claim, Io, Live, Memory, Observation, Ready, ReapCrash, Sandbox, Shutdown, SimulationFault,
     Stopped, Which, World,
 };
-use crate::execution::cleanup::{Cleanup, Progress, Reply, Request, Sweep};
+use crate::execution::cleanup::{Cleanup, Progress, Reply, Request, Sweep, WaitFor};
 use crate::execution::provision::{Advance, Job, ResultOf, Wait};
 use crate::execution::{commands, ledger};
 use crate::record::claim::Ownership;
@@ -160,6 +160,7 @@ impl World<'_> {
         self.arrivals.clear();
         self.upstreams.clear();
         self.pending.clear();
+        self.listener = None;
         self.tree_request = None;
         self.capture = None;
     }
@@ -220,6 +221,7 @@ impl Shutdown for World<'_> {
 
     fn begin_drain(&mut self) {
         self.provision.draining = true;
+        self.provision.listeners.drain();
         self.cloud.inspections.clear();
         self.provision.active.retain(|&id, job| {
             if job.start().is_some() {
@@ -239,12 +241,15 @@ impl Shutdown for World<'_> {
     // may still need to roll back a checkpoint for an unsent request.
     fn drain_providers(
         &mut self,
+        wait: WaitFor,
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>> {
         if self.provision.active.is_empty()
             && self.cloud.jobs.is_empty()
             && self.writes.is_empty()
             && self.provider_io.is_none()
+            && (wait == WaitFor::Providers
+                || (self.listener.is_none() && self.provision.listeners.idle()))
         {
             return ControlFlow::Break(settled);
         }
@@ -262,8 +267,8 @@ impl Shutdown for World<'_> {
         ))
     }
 
-    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String> {
-        self.verify(0)
+    fn start_sweep(&mut self) -> Result<(), String> {
+        self.verify(0)?.unwrap_or(Ok(()))
     }
 
     fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
@@ -436,14 +441,14 @@ impl<'p> World<'p> {
             (self.unix(by), self.unix(expires)),
         );
         create.assets = self.assets.get(&which.role()).cloned().unwrap_or_default();
-        self.launch(id, which, &create, self.time(by))
+        self.launch(id, which, create, self.time(by))
     }
 
     fn unix(&self, at: Duration) -> UnixTime {
         UnixTime::after_epoch(self.origin.saturating_add(at))
     }
 
-    fn time(&self, by: Duration) -> Time {
+    pub(super) fn time(&self, by: Duration) -> Time {
         let now = self.now();
         Time {
             machine: self.origin.saturating_add(now),
@@ -465,7 +470,10 @@ impl<'p> World<'p> {
             connection,
         } = match result {
             Ok(assigned) => assigned,
-            Err(failure) => return Ok(Some(Ready::StartFailed(id, failure))),
+            Err(failure) => {
+                self.provision.listeners.close(id);
+                return Ok(Some(Ready::StartFailed(id, failure)));
+            }
         };
         let which = live.which;
         if !allocated {
@@ -535,6 +543,11 @@ impl<'p> World<'p> {
                         return Err(format!("sandbox socket {member} was created twice"));
                     }
                 }
+                if self.provision.plans.contains_key(&which.role()) {
+                    self.peer(id).map_err(|e| e.to_string())?.interest = None;
+                    self.provision.listeners.accept(id);
+                    return Ok(None);
+                }
                 return Ok(Some(Ready::Connected(id)));
             }
             *timeout = (*timeout).min(at.saturating_sub(now));
@@ -563,6 +576,7 @@ impl<'p> World<'p> {
     }
 
     pub(super) fn dispose(&mut self, id: u64, reason: &str) -> Result<Option<Ready>, String> {
+        self.provision.listeners.close(id);
         self.arrivals.remove(&id);
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.close();
@@ -581,6 +595,7 @@ impl<'p> World<'p> {
     }
 
     pub(super) fn delete(&mut self, id: u64) -> Result<(), String> {
+        self.provision.listeners.close(id);
         self.storage.observe(Observation::Delete(id));
         let live = self.live.get(&id).ok_or("unknown simulated sandbox")?;
         self.provision
@@ -635,7 +650,7 @@ impl<'p> World<'p> {
         }
     }
 
-    pub(super) fn advance(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
+    pub(super) fn providers(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
         self.provider_reply(timeout);
         let ready = self.flush_writes(timeout)?;
         if !ready.is_empty() {

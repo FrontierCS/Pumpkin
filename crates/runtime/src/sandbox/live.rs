@@ -106,7 +106,7 @@ pub(crate) struct Published<'p> {
 pub(crate) struct Sandboxes<'p, H: Host> {
     pub(crate) run: &'p RunTag,
     pub(crate) placed: &'p Placed,
-    published: Published<'p>,
+    published: &'p Published<'p>,
     dialer: &'p Dialer,
     pub(crate) record: &'p Path,
     pub(crate) host: &'p H,
@@ -179,7 +179,7 @@ impl<'p> Published<'p> {
 
 impl<'p, H: Host> Sandboxes<'p, H> {
     pub(crate) fn new(
-        published: Published<'p>,
+        published: &'p Published<'p>,
         run: &'p RunTag,
         placed: &'p Placed,
         record: &'p Path,
@@ -195,6 +195,10 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             host,
             logged: Vec::new(),
         }
+    }
+
+    pub(crate) fn sockets(&self) -> &'p Sockets {
+        &self.published.sockets
     }
 
     fn hosting(&self, role: RoleId) -> &Hosting<'p> {

@@ -3,7 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use decision::{Action, Event, WorkEnd};
-use runtime::{Observation, Simulation, SimulationFault as Fault, SimulationScript};
+use runtime::{
+    ListenerOperation, Observation, Simulation, SimulationFault as Fault, SimulationScript,
+};
 use schema::ir::Name;
 use schema::sandbox::op::{CallReply, OpCall, OpReply, OutputReply, Receipt};
 use schema::sandbox::{self, FromSandbox, HelloReply};
@@ -97,6 +99,7 @@ fn inject(fault: Fault) -> Simulation {
         let expected = match (fault, stopped) {
             (
                 Fault::CrashAfterReply
+                | Fault::LoseListenerReply(_)
                 | Fault::LoseLinkedVerdict
                 | Fault::LoseVerdictFile
                 | Fault::CrashAfterCheckpoint,
@@ -195,6 +198,11 @@ fn no_output(report: &Simulation) {
 }
 
 fn failed_start(report: &Simulation) {
+    assert_eq!(report.deleted, [0, 1]);
+    failed_agent(report);
+}
+
+fn failed_agent(report: &Simulation) {
     no_output(report);
     let startup: Vec<_> = report
         .events
@@ -220,7 +228,6 @@ fn failed_start(report: &Simulation) {
         outcome.result.as_ref().unwrap().values(),
         [(Name::from_static("agent"), Value::Null)]
     );
-    assert_eq!(report.deleted, [0, 1]);
     assert_eq!(report.cleanup_error, None);
 }
 
@@ -712,41 +719,113 @@ fn late_receipt_keeps_the_output_without_reopening_a_finished_agent() {
 }
 
 #[test]
-fn another_run_finishes_while_the_judge_waits_for_its_payload() {
+fn another_run_finishes_while_a_file_or_socket_operation_is_outstanding() {
     fixture(Setup::Complete, 1, |placed, bodies| {
-        let model = provider();
-        let mut held = super::request(placed, bodies, "held", Duration::ZERO);
         let delay = Duration::from_secs(5);
-        let fault = Fault::DelayLoad(delay);
-        held.schedule.fault = Some(fault);
-        let start = Duration::from_secs(1);
-        let other = super::request(placed, bodies, "other", start);
-        let reports =
-            runtime::simulate_runs(&super::task::single(&model), vec![held, other]).unwrap();
-        let held = reports[0].as_ref().unwrap();
-        let other = reports[1].as_ref().unwrap();
-        let began = held
-            .trace
-            .iter()
-            .find(|(_, e)| *e == Observation::Injected(fault))
-            .unwrap()
-            .0;
-        let completed = held
-            .trace
-            .iter()
-            .find(|(_, e)| *e == Observation::Loaded(0))
-            .unwrap()
-            .0;
-        assert!(began < start);
-        assert!(start + other.trace.last().unwrap().0 < completed);
-        assert!(began + delay <= completed);
-        for (run, name) in [(held, "held"), (other, "other")] {
-            assert_eq!(run.files[Path::new("jobs/0/got/1/agent")], name.as_bytes());
-            assert_eq!(run.cleanup_error, None);
-            assert!(run.outcome.as_ref().unwrap().result.is_ok());
+        for fault in [
+            Fault::DelayLoad(delay),
+            Fault::DelayListenerReply(ListenerOperation::Bind, delay),
+            Fault::DelayListenerReply(ListenerOperation::Unlink, delay),
+        ] {
+            let model = provider();
+            let mut held = super::request(placed, bodies, "held", Duration::ZERO);
+            held.schedule.fault = Some(fault);
+            let start = Duration::from_secs(1);
+            let other = super::request(placed, bodies, "other", start);
+            let reports =
+                runtime::simulate_runs(&super::task::single(&model), vec![held, other]).unwrap();
+            let held = reports[0].as_ref().unwrap();
+            let other = reports[1].as_ref().unwrap();
+            let began = held
+                .trace
+                .iter()
+                .find(|(_, e)| *e == Observation::Injected(fault))
+                .unwrap()
+                .0;
+            let completed = held
+                .trace
+                .iter()
+                .find(|(_, e)| {
+                    matches!(
+                        (fault, e),
+                        (Fault::DelayLoad(_), Observation::Loaded(0))
+                            | (
+                                Fault::DelayListenerReply(ListenerOperation::Bind, _),
+                                Observation::Checkpoint(0)
+                            )
+                            | (
+                                Fault::DelayListenerReply(ListenerOperation::Unlink, _),
+                                Observation::Read(0, _)
+                            )
+                    )
+                })
+                .unwrap()
+                .0;
+            assert!(began < start);
+            assert!(start + other.trace.last().unwrap().0 < completed);
+            assert!(began + delay <= completed);
+            for (run, name) in [(held, "held"), (other, "other")] {
+                assert_eq!(run.files[Path::new("jobs/0/got/1/agent")], name.as_bytes());
+                assert_eq!(run.cleanup_error, None);
+                assert!(run.outcome.as_ref().unwrap().result.is_ok());
+            }
+            assert_clean(&model.daemon.inventory());
         }
-        assert_clean(&model.daemon.inventory());
     });
+}
+
+#[test]
+fn listener_failures_keep_the_agent_off_the_session() {
+    use ListenerOperation::{Bind, Unlink};
+
+    for op in [Bind, Unlink] {
+        for fault in [
+            Fault::FailListener(op),
+            Fault::LoseListenerReply(op),
+            Fault::DelayListenerReply(op, Duration::from_secs(15)),
+        ] {
+            let report = inject(fault);
+            let observed = |expected| {
+                report
+                    .trace
+                    .iter()
+                    .filter(|(_, event)| *event == expected)
+                    .count()
+            };
+            assert_eq!(observed(Observation::Listener(0, op)), 1);
+            assert_eq!(observed(Observation::Checkpoint(0)) > 0, op == Unlink);
+            assert!(
+                !report
+                    .trace
+                    .iter()
+                    .any(|(_, event)| matches!(event, Observation::Read(0, _)))
+            );
+            if fault == Fault::LoseListenerReply(op) {
+                assert!(report.outcome.is_err());
+                assert_eq!(observed(Observation::Reaped), 1);
+            } else {
+                failed_agent(&report);
+                match op {
+                    Bind => assert_eq!(report.deleted, [1]),
+                    Unlink => {
+                        assert_eq!(report.deleted, [0, 1]);
+                        if let Fault::DelayListenerReply(_, delay) = fault {
+                            let at =
+                                |event| report.trace.iter().find(|(_, e)| *e == event).unwrap().0;
+                            assert!(
+                                at(Observation::Delete(0))
+                                    < at(Observation::Injected(fault)) + delay
+                            );
+                        }
+                    }
+                }
+                assert_eq!(
+                    observed(Observation::Listener(0, Unlink)),
+                    usize::from(fault != Fault::FailListener(Bind))
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1132,28 +1211,32 @@ fn record_and_recovery_delays_must_fit_on_the_host_clock() {
     });
 }
 
-#[test]
-fn an_interrupt_before_task_dispatch_rolls_back_the_checkpoint() {
-    let baseline = super::run(7, Setup::Complete);
+pub(super) fn before_task_dispatch() -> Duration {
     // The third checkpoint authorizes Tasks/Create. Its predecessor proves
     // that the task cannot appear after teardown.
-    let at = baseline
+    super::run(7, Setup::Complete)
         .trace
         .iter()
         .filter_map(|(at, event)| matches!(event, Observation::Checkpoint(0)).then_some(*at))
         .nth(2)
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn an_interrupt_before_task_dispatch_rolls_back_the_checkpoint() {
+    let at = before_task_dispatch();
     let report = inject(Fault::InterruptAfter(at));
     assert_eq!(
         report.outcome.unwrap_err(),
         runtime::Stopped::Interrupted(runtime::Signal::Term)
     );
-    assert!(report.trace.windows(4).any(|events| matches!(
+    assert!(report.trace.windows(5).any(|events| matches!(
         events,
         [
             (_, Observation::Checkpoint(0)),
             (_, Observation::Injected(Fault::InterruptAfter(_))),
             (_, Observation::CancelCreate(0)),
+            (_, Observation::Listener(0, ListenerOperation::Unlink)),
             (_, Observation::Checkpoint(0))
         ]
     )));

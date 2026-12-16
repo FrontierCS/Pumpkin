@@ -8,7 +8,7 @@ use stdx::{Context as _, Deadline};
 
 use super::tools::Tools;
 use super::{Batch, Connection, Host, Linux, Ready};
-use crate::execution::cleanup::{Cleanup, Progress};
+use crate::execution::cleanup::{Cleanup, Progress, WaitFor};
 use crate::execution::commands::{Action, Job, Spawn};
 use crate::execution::ledger::{Next, Reply, Request};
 use crate::execution::provision::ResultOf;
@@ -110,15 +110,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         );
         let launch = match meeting {
             Meeting::Local(_) => {
-                let (dial, listener) = self.sandboxes.listen(&request.name)?;
-                return self.provision.create(
-                    slot,
-                    which,
-                    &request,
-                    dial,
-                    Connection::Listening(listener),
-                    self.time(by),
-                );
+                self.provision.listeners.open(slot, which, request, by);
+                return Ok(());
             }
             Meeting::Private(service) => {
                 let time = self.time(by);
@@ -378,6 +371,7 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         upper: Duration,
         batch: &mut Batch<'_>,
     ) -> Result<Vec<u64>, String> {
+        self.start_listener()?;
         let timeout = self.cloud.prepare(
             self.clock.now(),
             self.provider_wait(upper),
@@ -388,21 +382,22 @@ impl<H: Host> Linux<'_, '_, '_, H> {
             .wait(timeout)
             .context("waiting for provider commands")?;
         self.provider_wake.clear(&mut events)?;
+        self.complete_listener(batch.ready)?;
         self.commands(&mut events, batch)?;
         self.providers(&mut events, batch)?;
         self.receipts(batch)?;
         Ok(events)
     }
 
-    pub(super) fn wait_for_providers(&mut self) -> Result<(), String> {
+    pub(super) fn wait_for_providers(&mut self, wait: WaitFor) -> Result<(), String> {
         let mut result = self.cancel_starts();
-        if self.drained() {
+        if self.drained(wait) {
             return result;
         }
         if let Err(why) = self.rearm() {
             return crate::failed_also(result, Err(why));
         }
-        while !self.drained() {
+        while !self.drained(wait) {
             let mut ready = Vec::new();
             let mut batch = Batch {
                 ready: &mut ready,
@@ -436,12 +431,13 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         !self.provision.active.is_empty() || !self.cloud.jobs.is_empty() || !self.ledger.idle()
     }
 
-    fn drained(&self) -> bool {
+    fn drained(&self, wait: WaitFor) -> bool {
         !self.pending()
             && self.cloud.tools.is_empty()
-            && self
-                .provider_io
-                .as_ref()
-                .is_none_or(super::service::ProviderIo::idle)
+            && self.local.as_ref().is_none_or(|local| {
+                local.provider.idle()
+                    && (wait == WaitFor::Providers
+                        || (self.provision.listeners.idle() && local.listeners.idle()))
+            })
     }
 }

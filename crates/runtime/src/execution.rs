@@ -15,8 +15,8 @@ use schema::sandbox::{ExitStatus, Launch, RelativePath, Root};
 use schema::workflow::{AgentId, TargetId, Workflow};
 use session::Session;
 pub use sim::{
-    AgentWork, ModelOperation, Observation, ReapCrash, Report as Simulation, Schedule,
-    SessionCommand, SimulationCall, SimulationEvent, SimulationFault, SimulationHost,
+    AgentWork, ListenerOperation, ModelOperation, Observation, ReapCrash, Report as Simulation,
+    Schedule, SessionCommand, SimulationCall, SimulationEvent, SimulationFault, SimulationHost,
     SimulationRecovery, SimulationRun, SimulationScript, SimulationSubmission, SimulationTurn,
     TreeOperation, simulate, simulate_hosts, simulate_runs, simulate_schedule,
 };
@@ -41,6 +41,7 @@ mod leases;
 mod ledger;
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod linux;
+mod listener;
 #[cfg(all(target_os = "linux", feature = "live"))]
 mod live;
 #[cfg(all(target_os = "linux", feature = "live"))]
@@ -225,9 +226,10 @@ trait Shutdown: Io {
     fn begin_drain(&mut self);
     fn drain_providers(
         &mut self,
+        wait: cleanup::WaitFor,
         settled: Result<(), String>,
     ) -> ControlFlow<Result<(), String>, Result<(), String>>;
-    fn start_sweep(&mut self) -> Result<Option<Result<(), String>>, String>;
+    fn start_sweep(&mut self) -> Result<(), String>;
     fn finish_sweep(&self, cleanup: Result<(), String>) -> Result<(), String> {
         cleanup
     }

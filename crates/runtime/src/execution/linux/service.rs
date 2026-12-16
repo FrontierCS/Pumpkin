@@ -57,8 +57,8 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         events: &mut Vec<u64>,
         batch: &mut Batch<'_>,
     ) -> Result<(), String> {
-        if let Some(worker) = &mut self.provider_io {
-            match worker.receive() {
+        if let Some(local) = &mut self.local {
+            match local.provider.receive() {
                 Ok(Some((id, reply))) => {
                     if let Some(job) = self.provision.active.get_mut(&id) {
                         job.completed(reply);
@@ -94,14 +94,14 @@ impl<H: Host> Linux<'_, '_, '_, H> {
         for id in runnable {
             self.advance_provider(id, batch)?;
         }
-        if let Some(worker) = &mut self.provider_io
-            && worker.idle()
+        if let Some(local) = &mut self.local
+            && local.provider.idle()
             && let Some(request) = self
                 .provision
                 .active
                 .iter_mut()
                 .find_map(|(&id, job)| job.request().map(|request| (id, request)))
-            && let Err(why) = worker.submit(request)
+            && let Err(why) = local.provider.submit(request)
         {
             self.provider_stopped(why);
         }

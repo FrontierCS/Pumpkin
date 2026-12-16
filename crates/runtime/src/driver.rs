@@ -187,7 +187,7 @@ impl<H: Host + Sync> Run<'_, H> {
         let clock = host.start();
         let unix = UnixTime::of(clock.realtime())?;
         let mut sandboxes =
-            Sandboxes::new(published, &self.id, &self.placed, &self.dir, host, dialer);
+            Sandboxes::new(&published, &self.id, &self.placed, &self.dir, host, dialer);
         let log = Log::create(host, clock.clone(), &self.dir, published_assets)?;
         let mut runtime = Runtime {
             placed: &self.placed,

@@ -7,8 +7,6 @@ use carrier::socket::SocketListener;
 use carrier::tunnel::{Handshake, Unreached};
 use placement::{ByProvider, Placed};
 use provider::{Admits, CompanionImages, ListenDials, Meeting, Provider};
-use schema::ir::Name;
-use schema::sandbox::SocketDial;
 use schema::workflow::RunnerId;
 
 use super::{Hosting, Sandboxes, Which};
@@ -22,13 +20,6 @@ pub(crate) enum Connection {
 }
 
 impl<H: Host> Sandboxes<'_, H> {
-    pub(crate) fn listen(&self, name: &Name) -> Result<(SocketDial, SocketListener), String> {
-        self.published
-            .sockets
-            .listen(name)
-            .map_err(|error| error.to_string())
-    }
-
     pub(crate) fn issue_tunnels(
         &self,
         which: Which,

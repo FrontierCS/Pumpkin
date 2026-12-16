@@ -11,6 +11,73 @@ use serde_json::Value;
 use super::{Setup, assert_clean, fixture, provider, request, task};
 
 #[test]
+fn a_failed_socket_removal_cannot_interrupt_launch_rollback() {
+    use runtime::ListenerOperation::Unlink;
+
+    fixture(Setup::Complete, 1, |placed, bodies| {
+        let start = || request(placed, bodies, "simulation", Duration::ZERO);
+        let at = super::failures::before_task_dispatch();
+        for fault in [
+            SimulationFault::FailListener(Unlink),
+            SimulationFault::DelayListenerReply(Unlink, Duration::from_secs(15)),
+        ] {
+            let model = provider();
+            let host = SimulationHost {
+                providers: &task::single(&model),
+                epoch: Duration::ZERO,
+                drift_ppm: 0,
+            };
+            let mut finished = false;
+            simulate_hosts(&[host], 1, |mut turn, batch| {
+                if turn.now.is_zero() {
+                    let mut run = start();
+                    run.schedule.fault = Some(fault);
+                    batch.push(SimulationSubmission { host: 0, run });
+                    return Some(at);
+                }
+                if turn.now == at {
+                    assert!(turn.cancel(0));
+                }
+                for event in turn.events {
+                    let SimulationEvent::Ended { result, .. } = event else {
+                        panic!("cancelling a run must not restart it");
+                    };
+                    let report = result.unwrap();
+                    assert_clean(&model.daemon.inventory());
+                    assert_eq!(
+                        report.outcome.unwrap_err(),
+                        Stopped::Interrupted(runtime::Signal::Term)
+                    );
+                    let mut events = report.trace.iter().map(|(_, event)| event);
+                    assert!(events.any(|event| *event == Observation::Injected(fault)));
+                    assert!(events.any(|event| *event == Observation::Checkpoint(0)));
+                    if let SimulationFault::DelayListenerReply(_, delay) = fault {
+                        let state = model.daemon.inventory();
+                        let removed = state.lifecycle["simulation.agent-0"]
+                            .iter()
+                            .find_map(|(time, rpc)| {
+                                (*rpc == containerd::simulation::Rpc::DeleteContainer)
+                                    .then_some(*time)
+                            })
+                            .unwrap();
+                        assert!(removed < at + delay);
+                        assert!(turn.now >= at + delay);
+                    } else {
+                        let log =
+                            std::str::from_utf8(&report.files[Path::new("log.jsonl")]).unwrap();
+                        assert!(log.contains("the local listener failed to Unlink"));
+                    }
+                    finished = true;
+                }
+                None
+            })
+            .unwrap();
+            assert!(finished);
+        }
+    });
+}
+
+#[test]
 fn a_paused_driver_receives_cancellation_while_another_host_finishes() {
     fixture(Setup::Complete, 1, |placed, bodies| {
         let first = provider();

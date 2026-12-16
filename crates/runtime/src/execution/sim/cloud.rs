@@ -125,24 +125,21 @@ impl<'p> World<'p> {
         &mut self,
         id: u64,
         which: Which,
-        request: &Create,
+        request: Create,
         time: Time,
     ) -> Result<(), String> {
         assert_eq!(which.name(), request.name);
         let start = Start::new(which, time.now, time.by);
         match self.backend(which.role()) {
             Backend::Local(_) => {
-                let dial = schema::sandbox::SocketDial {
-                    dir: self.sockets.join(request.name.as_str()),
-                };
-                self.provision
-                    .create(id, which, request, dial, Box::new(|_| Ok(())), time)
+                self.provision.listeners.open(id, which, request, time.by);
+                Ok(())
             }
             Backend::Private { service, peer } => {
                 let dial = PrivateDial {
                     gateway: ([10, 1, 1, 1], 1234).into(),
                 };
-                let job = service.start(request, dial, time)?;
+                let job = service.start(&request, dial, time)?;
                 let job = Job::launch(id, start, job, move |(made, check)| {
                     let admit: Check<'p> = Box::new(move |id| {
                         let (identity, address) = peer.identity(id)?;
@@ -154,7 +151,7 @@ impl<'p> World<'p> {
             }
             Backend::Tunnel { service, peer } => {
                 let seed = self.seed;
-                let main = grant(seed, request, "main");
+                let main = grant(seed, &request, "main");
                 let (dials, registrations) = tunnel::issue(
                     (
                         Listening {
@@ -164,7 +161,7 @@ impl<'p> World<'p> {
                     ),
                     self.cloud.companions.get(&which.role()),
                     |name| {
-                        let grant = grant(seed, request, name.as_str());
+                        let grant = grant(seed, &request, name.as_str());
                         let identity = identity(&grant);
                         Ok::<_, String>((
                             Relayed {
@@ -175,7 +172,7 @@ impl<'p> World<'p> {
                         ))
                     },
                 )?;
-                let job = service.start(request, dials, time)?;
+                let job = service.start(&request, dials, time)?;
 
                 let job = Job::launch(id, start, job, move |made| {
                     let connections =

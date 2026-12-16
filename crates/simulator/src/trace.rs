@@ -173,6 +173,7 @@ impl Batch {
                 bytes,
             } => self.record("model-read", (request, complete, bytes)),
             Observation::SandboxTurn(id) => self.frame("guest", *id, &[]),
+            Observation::Listener(id, op) => self.record("listener", (id, op)),
             Observation::Accept(id) => self.frame("accept", *id, &[]),
             Observation::Read(id, data) => self.frame("read", *id, data),
             Observation::Write(id, data) => self.frame("write", *id, data),

@@ -29,6 +29,7 @@ mod capture;
 mod cloud;
 mod disk;
 mod files;
+mod listener;
 mod requests;
 mod runs;
 mod sandbox;
@@ -43,8 +44,8 @@ pub use runs::{
     SimulationTurn, simulate, simulate_hosts, simulate_runs, simulate_schedule,
 };
 pub use schedule::{
-    AgentWork, ModelOperation, ReapCrash, Schedule, SessionCommand, SimulationCall,
-    SimulationFault, SimulationScript, TreeOperation,
+    AgentWork, ListenerOperation, ModelOperation, ReapCrash, Schedule, SessionCommand,
+    SimulationCall, SimulationFault, SimulationScript, TreeOperation,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -115,6 +116,7 @@ pub enum Observation {
     },
     /// Largest total of queued model body bytes, including the pending write.
     ModelBuffered(u64),
+    Listener(u64, ListenerOperation),
     Inspect(u64),
     Console(u64),
     Accept(u64),
@@ -199,6 +201,7 @@ struct World<'w> {
     origin: Duration,
     delay: Duration,
     sockets: PathBuf,
+    listener: Option<(Duration, super::listener::Completion<()>)>,
     placed: &'w Placed,
     providers: ByProvider<&'w dyn Simulated>,
     seed: u64,
@@ -283,6 +286,7 @@ impl<'w> World<'w> {
             socket_bytes: 0,
             delay: Duration::ZERO,
             sockets,
+            listener: None,
             hard_end: decision::lasts(placed),
             cloud: cloud::Cloud::default(),
             cleanup: None,
@@ -596,6 +600,12 @@ impl<'w> World<'w> {
         Ok(())
     }
 
+    fn advance(&mut self, timeout: &mut Duration) -> Result<Vec<Ready>, String> {
+        let mut ready = self.listeners(timeout)?;
+        ready.extend(self.providers(timeout)?);
+        Ok(ready)
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         // A compute-only turn must still move the clock towards pending deadlines.
         self.schedule = stdx::lcg_next(self.schedule);
@@ -842,6 +852,9 @@ impl Io for World<'_> {
 
     fn close(&mut self, id: u64) -> io::Result<()> {
         self.storage.observe(Observation::Close(id));
+        if let Some(failure) = self.provision.listeners.cancel(id) {
+            self.pending.push_front(Pending::Failed(failure));
+        }
         self.provision.admissions.cancel(id);
         self.cancel_inspection(id);
         if let Some(job) = self.provision.active.get_mut(&id) {
