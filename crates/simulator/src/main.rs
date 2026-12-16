@@ -34,6 +34,7 @@ mod copy;
 mod daemon;
 mod faults;
 mod incident;
+mod language;
 mod model;
 mod output;
 mod record;
@@ -73,6 +74,7 @@ fn main() -> Result<(), String> {
     for seed in seed..=last {
         CURRENT.set(seed);
         Case::new(seed).run(seed, &mut batch);
+        language::run(seed, &mut batch);
         if seed.is_multiple_of(16) {
             cloud::mixed::run(seed, &mut batch);
         }
@@ -105,6 +107,7 @@ struct Batch {
     build_cache_hits: u64,
     contended_locks: u64,
     models: model::Stats,
+    language: language::Stats,
     copies: copy::Stats,
     outputs: output::Stats,
     asset_runs: u64,

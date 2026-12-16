@@ -33,6 +33,14 @@ Each JSON line summarizes up to 1,000 seeds. A failed check prints the seed to r
 
 In judged runs, `outputs.replaced` counts saves that changed previously saved bytes. `outputs.raced` counts pairs of calls to the same sandbox where both requests reached sandboxd before either client read its reply. Its two entries count which client finished sending first. Replay seed 77 for a save racing a finish, or 84 for a second save cut short on the wire.
 
+### Generated Starlark tasks
+
+Each seed also checks a generated task. Its entry and bodies load the same calculation through aliases and up to three intervening files. The source combines two to eight operations. The simulator computes each intermediate value independently in Rust and compares the full list with the checked agent input and job keywords. It checks the typed caller defaults and the files read once by the loader. The `language` summary counts those checks separately from the other workflow's results.
+
+Every fourth seed also builds and runs this task on simulated containerd. Replay seed 0 for a job that echoes its payload through `target.capture` and a judge that puts and reads the saved bytes. Seeds 12 and 28 return results at and just above the depth limit of 120. Seed 16 omits a required job argument. In seed 20 a job tries to return its payload handle. In both cases the agent submits nothing and the judge sees an absent output. In seed 24 the judge tries to name its caller. The simulator checks each reply or failure and the files the calls left behind before counting `language.executions`.
+
+The other seeds make one change to the checked task and require a specific refusal. Replay 17 and 18 for nesting and active-call limits, 19 for an unknown recipe stage, 21 for a body given as a dict, 22 for a nonfinite keyword and 33 for the expression budget. Seed 30 exceeds the offered CPU. Seed 31 places each role but exceeds the available cores during work. The source, arguments, observations and diagnostics contribute to `trace_sha256`.
+
 ### Runpod and Daytona simulations
 
 Seeds 8 and 24 place one agent and the runner on Runpod, the other agent and the judge on Daytona. They reverse the release order. The simulator checks the inventory while the slower service still holds its allocation. [Runpod termination](https://docs.runpod.io/api-reference-v2/pods/terminate-a-pod) returns 204 on deletion. [Daytona deletion](https://www.daytona.com/docs/api/daytona/sandboxes) returns 202 on acceptance. The job waits for the sandbox's status to reach `deleted`. Seed 56 returns a pending status. On retry the simulated helper checks status by ID and waits for completion without sending another DELETE.
