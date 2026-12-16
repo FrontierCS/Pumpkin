@@ -58,10 +58,11 @@ impl Terraform {
 
 fn command(terraform: &Path) -> Command {
     // Isolate Terraform from user settings, such as `TF_CLI_ARGS` and a CLI configuration file, and
-    // from HashiCorp's update checks. Keep PATH for `fmt -diff`.
+    // from HashiCorp's update checks. Keep PATH for `fmt -diff` and TMPDIR for
+    // provider sockets in sandboxes where /tmp is read-only.
     // https://github.com/hashicorp/web-unified-docs/blob/45e8f63984f52111e8efbb7610095c195d31427a/content/terraform/v1.15.x/docs/cli/config/environment-variables.mdx#L161-L163
     // https://github.com/hashicorp/web-unified-docs/blob/45e8f63984f52111e8efbb7610095c195d31427a/content/terraform/v1.15.x/docs/cli/commands/index.mdx#L154-L155
-    let mut terraform = process::command(terraform, Environment::Only(&["PATH"]));
+    let mut terraform = process::command(terraform, Environment::Only(&["PATH", "TMPDIR"]));
     terraform
         .current_dir(root())
         .env("TF_CLI_CONFIG_FILE", "/dev/null")
