@@ -892,6 +892,7 @@ fn dropping_building_terminates_process_group_and_releases_lock() {
     let build_body = r#"sleep 30 &
         echo $! > "$STATE/grandchild.pid"
         echo $$ > "$STATE/child.pid"
+        : > "$STATE/started"
         wait"#;
     let _env = install_fake_buildctl(dir.path(), build_body);
     let buildkit = connect_fake_buildkit(dir.path());
@@ -925,7 +926,7 @@ fn dropping_building_terminates_process_group_and_releases_lock() {
     };
     wait_until(
         Duration::from_secs(5),
-        || state.join("child.pid").exists() && state.join("grandchild.pid").exists(),
+        || state.join("started").exists(),
         "child and grandchild pids",
     );
     let (child_pid, grandchild_pid) = (
