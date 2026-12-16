@@ -2,17 +2,11 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::{AsFd, BorrowedFd};
 
-use rustix::rand::{GetRandomFlags, getrandom};
-
 use super::Questions;
 use crate::reactor::Interest;
 
 pub(super) fn ids() -> io::Result<[u16; 2]> {
-    let mut bytes = [0; 4];
-    if getrandom(&mut bytes, GetRandomFlags::NONBLOCK)? != bytes.len() {
-        return Err(ErrorKind::UnexpectedEof.into());
-    }
-    let [a, b, c, d] = bytes;
+    let [a, b, c, d] = crate::random_bytes()?;
     let first = u16::from_be_bytes([a, b]);
     let second = u16::from_be_bytes([c, d]);
     Ok([first, if second == first { !first } else { second }])

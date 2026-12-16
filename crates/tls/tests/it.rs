@@ -481,6 +481,39 @@ mod transport {
     }
 
     #[test]
+    fn resolver_errors_stay_with_hostnames() -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let destination = Destination {
+            host: "localhost",
+            port: listener.local_addr()?.port(),
+            client: None,
+        };
+        let error = io::Error::new(ErrorKind::InvalidData, "/etc/hosts exceeds 1 MiB");
+        let dns = Err(error);
+        let mut poll = Poll::epoll()?;
+        for _ in 0..2 {
+            let mut streams = Streams::new(0..1, Dns::Snapshot(&dns));
+            let setup = streams.check_resolver().unwrap_err();
+            assert_eq!(setup.kind(), ErrorKind::InvalidData);
+            let failed = streams
+                .open(&mut poll, 0, destination, Duration::ZERO, HUNG)
+                .unwrap_err();
+            assert_eq!(failed.kind(), ErrorKind::InvalidData);
+            assert_eq!(failed.to_string(), "/etc/hosts exceeds 1 MiB");
+            let literal = Destination {
+                host: "127.0.0.1",
+                ..destination
+            };
+            streams.open(&mut poll, 0, literal, Duration::ZERO, HUNG)?;
+            let mut events = poll.wait(HUNG)?;
+            let ready = streams.advance(&mut poll, Duration::ZERO, &mut events)?;
+            assert!(ready[&0].is_ok());
+            streams.close(&mut poll, 0)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn connection_deadlines_retire_only_the_expired_stream() -> io::Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let destination = Destination {
@@ -490,7 +523,7 @@ mod transport {
         };
         let mut poll = Poll::epoll()?;
         let secs = Duration::from_secs;
-        let mut streams = Streams::new(10..12, Dns::default()).connect_timeout(secs(30));
+        let mut streams = Streams::new(10..12, Dns::System).connect_timeout(secs(30));
         streams.open(&mut poll, 0, destination, secs(5), secs(90))?;
         streams.open(&mut poll, 1, destination, secs(5), secs(8))?;
         assert_eq!(streams.prepare(&mut poll, secs(5), HUNG)?, secs(3));

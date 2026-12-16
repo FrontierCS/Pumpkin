@@ -21,7 +21,7 @@ pub struct Body {
 
 struct Socket {
     poll: Poll<Rc<dyn AsFd>>,
-    streams: Streams,
+    streams: Streams<'static>,
     by: Duration,
     idle: Duration,
 }
@@ -45,7 +45,7 @@ pub fn send(
     let now = Machine.now();
     let by = now.saturating_add(timeout);
     let mut poll = Poll::epoll()?;
-    let mut streams = Streams::new(0..1, Dns::default()).connect_timeout(Duration::from_secs(30));
+    let mut streams = Streams::new(0..1, Dns::System).connect_timeout(Duration::from_secs(30));
     streams.open(&mut poll, 0, destination, now, by)?;
     let mut socket = Socket {
         poll,

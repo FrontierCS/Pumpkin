@@ -37,22 +37,36 @@ impl Watch for Poll<Rc<dyn AsFd>> {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct Dns(Rc<std::cell::OnceCell<Resolver>>);
+/// Literal IPs bypass the resolver even when loading the snapshot failed.
+#[derive(Clone, Copy)]
+pub enum Dns<'a> {
+    System,
+    Snapshot(&'a io::Result<Resolver>),
+}
 
-impl Dns {
-    pub fn system(&self) -> io::Result<&Resolver> {
-        if let Some(loaded) = self.0.get() {
-            return Ok(loaded);
+impl<'a> Dns<'a> {
+    fn snapshot(self) -> io::Result<Option<&'a Resolver>> {
+        match self {
+            Self::System => Ok(None),
+            Self::Snapshot(Ok(resolver)) => Ok(Some(resolver)),
+            Self::Snapshot(Err(error)) => Err(match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::new(error.kind(), error.to_string()),
+            }),
         }
-        let loaded = Resolver::system()?;
-        Ok(self.0.get_or_init(|| loaded))
+    }
+
+    fn lookup(self, host: &str, port: u16, now: Duration, by: Duration) -> io::Result<Lookup> {
+        match self.snapshot()? {
+            Some(resolver) => resolver.start(host, port, now, by),
+            None => Resolver::system()?.start(host, port, now, by),
+        }
     }
 }
 
-pub struct Streams {
+pub struct Streams<'a> {
     tokens: std::ops::Range<u64>,
-    dns: Dns,
+    dns: Dns<'a>,
     connect_timeout: Duration,
     peers: BTreeMap<u64, Peer>,
 }
@@ -97,15 +111,20 @@ struct Stream {
     registered: Option<Interest>,
 }
 
-impl Streams {
+impl<'a> Streams<'a> {
     /// Reserve a disjoint range of poll tokens. Stream `id` uses `tokens.start + id`.
-    pub fn new(tokens: std::ops::Range<u64>, dns: Dns) -> Self {
+    pub fn new(tokens: std::ops::Range<u64>, dns: Dns<'a>) -> Self {
         Self {
             tokens,
             dns,
             connect_timeout: CONNECT_TIMEOUT,
             peers: BTreeMap::new(),
         }
+    }
+
+    /// Fail before a retry loop if the shared resolver could not be loaded.
+    pub fn check_resolver(&self) -> io::Result<()> {
+        self.dns.snapshot().map(drop)
     }
 
     /// Bound the time after resolution across address attempts and TLS negotiation.
@@ -147,12 +166,10 @@ impl Streams {
         });
         let lookup = match host.parse() {
             Ok(ip) => Lookup::Ready(vec![SocketAddr::new(ip, port)]),
-            Err(_) => self.dns.system()?.start(
-                host,
-                port,
-                now,
-                by.min(now.saturating_add(RESOLVE_TIMEOUT)),
-            )?,
+            Err(_) => {
+                self.dns
+                    .lookup(host, port, now, by.min(now.saturating_add(RESOLVE_TIMEOUT)))?
+            }
         };
         let peer = match lookup {
             Lookup::Ready(addresses) => connect(addresses, server, now, by, self.connect_timeout)?,

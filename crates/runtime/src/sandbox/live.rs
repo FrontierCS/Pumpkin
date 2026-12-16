@@ -203,6 +203,13 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             .get(&self.placed.placement(role).provider)
     }
 
+    pub(crate) fn uses_tunnels(&self) -> bool {
+        self.published
+            .providers
+            .iter()
+            .any(|(_, host)| matches!(host.meeting, Meeting::Listen { .. }))
+    }
+
     pub(crate) fn operations(&self, role: RoleId) -> Option<&'p dyn provider::command::Operations> {
         match self.hosting(role).meeting {
             Meeting::Local(_) => None,

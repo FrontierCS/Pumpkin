@@ -7,23 +7,17 @@ use tls::streams::{Destination, Dns, Streams};
 
 use super::{Endpoint, Ready};
 
-pub(super) struct Upstreams {
-    pub(super) streams: Streams,
+pub(super) struct Upstreams<'a> {
+    pub(super) streams: Streams<'a>,
     client: Option<Client>,
 }
 
-impl Upstreams {
-    pub(super) fn new(enabled: bool, dns: Dns) -> io::Result<Self> {
-        let client = if enabled {
-            dns.system()?;
-            Some(Client::web_pki())
-        } else {
-            None
-        };
-        Ok(Self {
+impl<'a> Upstreams<'a> {
+    pub(super) fn new(enabled: bool, dns: Dns<'a>) -> Self {
+        Self {
             streams: Streams::new(Poll::EXTERNAL.start..super::tunnel::TOKENS.start, dns),
-            client,
-        })
+            client: enabled.then(Client::web_pki),
+        }
     }
 
     pub(super) fn open(

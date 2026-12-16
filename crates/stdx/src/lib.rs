@@ -18,6 +18,18 @@ pub mod slots;
 pub mod terminal;
 pub mod time;
 
+/// Get random bytes from Linux, returning `WouldBlock` until the generator is ready.
+#[cfg(all(target_os = "linux", feature = "live"))]
+pub fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+    use rustix::rand::{GetRandomFlags, getrandom};
+
+    let mut bytes = [0; N];
+    if getrandom(&mut bytes, GetRandomFlags::NONBLOCK)? != N {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(bytes)
+}
+
 /// Advance the 64-bit linear congruential generator used by simulation.
 /// Take the high bits for short draws. The low bit alternates every step.
 #[must_use]

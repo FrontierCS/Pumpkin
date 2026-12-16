@@ -10,6 +10,7 @@ use carrier::attested::{Admissions, Listener};
 use carrier::socket::Poll;
 use provider::UnixTime;
 use stdx::Context as _;
+use stdx::net::dns::Resolver;
 use stdx::reactor::Interest;
 use stdx::time::Clock as _;
 use tls::streams::{Dns, Watch as _};
@@ -39,8 +40,8 @@ struct Linux<'a, 's, 'p, H: Host> {
     clock: &'a H::Clock,
     poll: Poll,
     held: BTreeMap<u64, carrier::Carried>,
-    upstreams: Upstreams,
-    tunnels: Tunnels,
+    upstreams: Upstreams<'a>,
+    tunnels: Tunnels<'a>,
     origin: UnixTime,
     provision: Provision<'p, Connection>,
     cleanup: Option<Box<Cleanup>>,
@@ -98,7 +99,17 @@ pub(super) fn with<H: Host + Sync>(
             .roles()
             .any(|(role, _)| workflow.model(role).is_some());
         let files = files::Files::start(scope, &mut poll, host, log, dir, &cancelled, models)?;
-        let dns = Dns::default();
+        let snapshot = if models || sandboxes.uses_tunnels() {
+            // A tunnel needs DNS only if its provider returns an endpoint.
+            let resolver = Resolver::system();
+            if models {
+                resolver.as_ref().context("loading the upstream resolver")?;
+            }
+            Some(resolver)
+        } else {
+            None
+        };
+        let dns = snapshot.as_ref().map_or(Dns::System, Dns::Snapshot);
         let mut linux = Linux {
             sandboxes,
             clock,
@@ -112,8 +123,7 @@ pub(super) fn with<H: Host + Sync>(
             ledger,
             cloud: cloud::Cloud::default(),
             immediate: Vec::new(),
-            upstreams: Upstreams::new(models, dns.clone())
-                .context("loading the upstream resolver")?,
+            upstreams: Upstreams::new(models, dns),
             tunnels: Tunnels::new(dns),
             poll,
             held: BTreeMap::new(),

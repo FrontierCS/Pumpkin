@@ -16,8 +16,8 @@ use crate::sandbox::tunnel::Registrations;
 pub(super) const TOKENS: Range<u64> =
     (Poll::EXTERNAL.start + (1 << 59))..super::tools::TOKENS.start;
 
-pub(super) struct Tunnels {
-    streams: Streams,
+pub(super) struct Tunnels<'a> {
+    streams: Streams<'a>,
     slots: BTreeMap<u64, Slot>,
 }
 
@@ -57,8 +57,8 @@ impl Slot {
     }
 }
 
-impl Tunnels {
-    pub(super) fn new(dns: Dns) -> Self {
+impl<'a> Tunnels<'a> {
+    pub(super) fn new(dns: Dns<'a>) -> Self {
         Self {
             streams: Streams::new(TOKENS, dns),
             slots: BTreeMap::new(),
@@ -72,6 +72,7 @@ impl Tunnels {
         dials: Registrations<Handshake>,
         now: Duration,
     ) -> io::Result<()> {
+        self.streams.check_resolver()?;
         let end = main
             .checked_add(1 + dials.companions.len() as u64)
             .filter(|&end| end <= TOKENS.end - TOKENS.start)
@@ -276,7 +277,7 @@ fn failed(group: &Range<u64>, container: &Container, error: io::Error) -> io::Er
 }
 
 fn step(
-    streams: &mut Streams,
+    streams: &mut Streams<'_>,
     poll: &mut Poll,
     id: u64,
     dial: &mut Handshake,

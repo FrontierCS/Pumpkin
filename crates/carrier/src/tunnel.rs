@@ -1,8 +1,7 @@
 //! A listening sandbox authenticates the gateway by its registration grant.
 //! A companion runs its own TLS session inside its sandbox’s relay.
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
@@ -22,8 +21,6 @@ use crate::{Carried, context, tell};
 mod handshake;
 mod relay;
 mod relayed;
-
-const RANDOM: &str = "/dev/urandom";
 
 // A dial that fails is tried again after this wait, which doubles up to `REDIAL_MOST`. It starts
 // as gRPC's connection backoff does, at its INITIAL_BACKOFF of 1 s:
@@ -90,17 +87,9 @@ enum DialError {
 }
 
 fn random_grant() -> io::Result<RegistrationGrant> {
-    let mut bytes = [0; REGISTRATION_GRANT_BYTES];
-    File::open(RANDOM)
-        .and_then(|mut random| random.read_exact(&mut bytes))
-        .map_err(|error| {
-            let what = format_args!(
-                "the kernel's random source {RANDOM} can't be read: expected it to give a \
-                 registration grant's bytes"
-            );
-            context(what, &error)
-        })?;
-    Ok(RegistrationGrant::from(bytes))
+    stdx::random_bytes::<REGISTRATION_GRANT_BYTES>()
+        .map(RegistrationGrant::from)
+        .map_err(|error| context("generating the registration grant failed", &error))
 }
 
 /// Admits the first peer that presents `grant` on `listener`, by `by`: the sandbox's half.
