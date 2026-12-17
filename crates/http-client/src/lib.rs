@@ -12,7 +12,6 @@ use ureq_proto::{BodyMode, Error};
 mod location;
 pub use location::redirect;
 
-#[cfg(all(target_os = "linux", feature = "live"))]
 pub mod live;
 
 const MAX_HEAD_BYTES: usize = 64 * 1024;

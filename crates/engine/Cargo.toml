@@ -19,7 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-http-client = { path = "../http-client", features = ["live"] }
+http-client = { path = "../http-client" }
 tls = { path = "../tls" }
 rustls.workspace = true
 

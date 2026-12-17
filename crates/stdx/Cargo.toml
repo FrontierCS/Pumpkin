@@ -8,15 +8,10 @@ publish.workspace = true
 [lib]
 test = false
 
-[features]
-default = ["live"]
-live = ["dep:io-uring", "dep:libc", "dep:rustix", "dep:simple-dns"]
-
-[target.'cfg(target_os = "linux")'.dependencies]
-io-uring = { workspace = true, optional = true }
-libc = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["event", "net", "process", "rand", "time"], optional = true }
-simple-dns = { workspace = true, optional = true }
+[dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["event", "net", "process", "rand", "time"] }
+simple-dns.workspace = true
 
 [dev-dependencies]
 expect-test.workspace = true

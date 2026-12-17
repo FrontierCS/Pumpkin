@@ -11,7 +11,7 @@ doctest = false
 
 [dependencies]
 containerd = { path = "../../crates/containerd" }
-http-client = { path = "../../crates/http-client", features = ["live"] }
+http-client = { path = "../../crates/http-client" }
 placement = { path = "../../crates/placement" }
 provider = { path = "../../crates/provider" }
 schema = { path = "../../crates/schema" }

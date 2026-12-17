@@ -24,12 +24,10 @@ pub trait Clock: Clone {
     fn look(&self) -> Option<Duration>;
 }
 
-#[cfg(all(target_os = "linux", feature = "live"))]
 /// The machine's monotonic clock, whose origin the kernel sets, at its boot.
 #[derive(Clone, Copy, Debug)]
 pub struct Machine;
 
-#[cfg(all(target_os = "linux", feature = "live"))]
 impl Clock for Machine {
     fn now(&self) -> Duration {
         // `Instant`'s clock on Linux, which `Instant` doesn't give as a time since its origin.
