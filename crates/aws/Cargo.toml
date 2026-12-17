@@ -10,7 +10,7 @@ test = false
 doctest = false
 
 [dependencies]
-http-client = { path = "../http-client", features = ["live"] }
+http-client = { path = "../http-client" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }
 serde.workspace = true

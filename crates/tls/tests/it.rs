@@ -488,7 +488,7 @@ mod transport {
             port: listener.local_addr()?.port(),
             client: None,
         };
-        let mut poll = Poll::epoll()?;
+        let mut poll = Poll::new()?;
         let secs = Duration::from_secs;
         let mut streams = Streams::new(10..12, Dns::default()).connect_timeout(secs(30));
         streams.open(&mut poll, 0, destination, secs(5), secs(90))?;
