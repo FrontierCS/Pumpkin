@@ -33,6 +33,7 @@ pub(crate) use controller_link::stream::refuse;
 use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
 use controller_link::{cancel, record};
 use members::Member;
+use progress::{Listing, Unlisted};
 use schema::frame;
 use schema::ir::Sha256Digest;
 use serde::de::DeserializeOwned;
@@ -41,7 +42,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
-use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
 use crate::{config, manifest};
@@ -132,7 +132,7 @@ impl Ask {
 }
 
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
-/// none, as `ls` lists them, with those that ended before [`crate::progress::listed_since`] by
+/// none, as `ls` lists them, with those that ended before [`progress::listed_since`] by
 /// `serve`'s clock named only as older. Their commands to run next name `controller`, the client's
 /// name for the controller.
 #[derive(Serialize, Deserialize)]

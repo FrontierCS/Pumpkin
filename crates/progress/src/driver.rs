@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use runtime::{DriverUse, JobUse, ReadError};
+use schema::words::size;
 use stdx::terminal::Text;
 
 use super::model::seconds;
@@ -35,12 +36,12 @@ pub(super) fn summarize(summary: &mut String, used: &Result<Option<DriverUse>, R
 }
 
 /// The driver's CPU time, as its figure says it.
-pub(crate) fn cpu(used: &DriverUse) -> String {
+pub fn cpu(used: &DriverUse) -> String {
     value(used.cpu, seconds)
 }
 
 /// The figures of `used`: the driver's, then its job's, if it ran as a controller's job.
-pub(crate) fn figures(used: &DriverUse) -> (Vec<Figure>, Option<Vec<Figure>>) {
+pub fn figures(used: &DriverUse) -> (Vec<Figure>, Option<Vec<Figure>>) {
     let DriverUse {
         cpu: _,
         children_cpu,
@@ -50,10 +51,7 @@ pub(crate) fn figures(used: &DriverUse) -> (Vec<Figure>, Option<Vec<Figure>>) {
     let driver = vec![
         ("CPU".to_owned(), cpu(used)),
         ("children's CPU".to_owned(), value(*children_cpu, seconds)),
-        (
-            "peak memory".to_owned(),
-            value(*peak_memory_bytes, crate::size),
-        ),
+        ("peak memory".to_owned(), value(*peak_memory_bytes, size)),
     ];
     let job = job.as_ref().map(|job| {
         let JobUse {
@@ -64,10 +62,7 @@ pub(crate) fn figures(used: &DriverUse) -> (Vec<Figure>, Option<Vec<Figure>>) {
         } = job;
         vec![
             ("CPU".to_owned(), value(*cpu, seconds)),
-            (
-                "peak memory".to_owned(),
-                value(*peak_memory_bytes, crate::size),
-            ),
+            ("peak memory".to_owned(), value(*peak_memory_bytes, size)),
             (
                 "peak tasks".to_owned(),
                 value(*peak_tasks_count, |count| count.to_string()),

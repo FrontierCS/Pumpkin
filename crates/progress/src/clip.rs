@@ -4,7 +4,7 @@
 use std::fmt;
 
 /// `shown` as text, cut to at most `bytes`. Its formatting stops at the cut.
-pub(crate) fn clipped(shown: impl fmt::Display, bytes: usize) -> String {
+pub fn clipped(shown: impl fmt::Display, bytes: usize) -> String {
     let mut clip = Clip::new(bytes);
     let _ = fmt::Write::write_fmt(&mut clip, format_args!("{shown}"));
     clip.text()

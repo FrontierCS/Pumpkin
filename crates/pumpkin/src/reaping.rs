@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use containerd_provider::Containerd;
 use ec2::Ec2;
 use modal::Modal;
+use progress::ending::{Printed, end};
 use provider::{SandboxId, Sweep, Unusable};
 use runtime::{Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
@@ -16,7 +17,6 @@ use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::ending::{Printed, end};
 use crate::{cli, config, controller, counted, default_config, found, modal_helper, runs_dir};
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";

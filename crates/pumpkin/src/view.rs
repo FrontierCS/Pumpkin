@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use progress::Listed;
 use provider::{RunTag, UnixTime};
 use runtime::{Ending, LogFold, ReadError, Readout, Record};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
@@ -50,7 +51,6 @@ use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
 use crate::controller::{Unviewed, Viewing};
 use crate::link::{ViewRequest, Viewed};
-use crate::progress::{self, Listed};
 use crate::{cli, config};
 
 /// The most runs in one reply of the run list; `next` says where the following reply begins.

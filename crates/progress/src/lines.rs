@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use anstyle::Style;
+use schema::words::counted;
 use serde::Serialize;
 use serde_json::Value;
 use stdx::terminal::Text;
@@ -258,14 +259,14 @@ fn spent(spent: Option<Spent>) -> String {
 }
 
 /// How long `step` has lasted, as the time column shows it.
-pub(crate) fn time(step: &Step) -> String {
+pub fn time(step: &Step) -> String {
     (step.seconds).map_or("-".to_owned(), |seconds| {
         column_span(Duration::from_secs(seconds))
     })
 }
 
 /// The bound of `step`, as `of 30m`, or nothing if it has none.
-pub(crate) fn bound(step: &Step) -> String {
+pub fn bound(step: &Step) -> String {
     (step.bound_seconds).map_or_else(String::new, |bound| {
         format!("of {}", span(Duration::from_secs(bound)))
     })
@@ -478,13 +479,13 @@ fn totals(rows: &[&Row], hidden: &Hidden, at: &next::At, paint: &Paint) -> Optio
     }
     let every = format!("{} --all", next::of_runs("ls", at));
     if rows.is_empty() {
-        let older = crate::counted(hidden.older, "older run");
+        let older = counted(hidden.older, "older run");
         return (hidden.older > 0).then(|| {
             format!("no run is live, or ended within a day · to list the {older}: {every}")
         });
     }
     if hidden.older > 0 {
-        let older = crate::counted(hidden.older, "older run");
+        let older = counted(hidden.older, "older run");
         parts.push(format!("to list the {older} too: {every}"));
     }
     let mut counts: BTreeMap<State, usize> = BTreeMap::new();
@@ -525,7 +526,7 @@ fn totals(rows: &[&Row], hidden: &Hidden, at: &next::At, paint: &Paint) -> Optio
         }
         states.push(shown);
     }
-    let runs = crate::counted(rows.len(), "run");
+    let runs = counted(rows.len(), "run");
     let mut said = vec![format!("{runs}: {}", states.join(", "))];
     if let Some(cost) = cost {
         said.push(usd(cost, partial));

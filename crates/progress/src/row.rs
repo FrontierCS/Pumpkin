@@ -17,15 +17,15 @@ use super::{Listed, Phase, Run, State, Unread, children, phase};
 
 /// A run in a listing, made at one time, with its commands naming where its runs are.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Row {
-    pub(crate) id: String,
+pub struct Row {
+    pub id: String,
     /// The member whose job the run is, on a controller whose job names one.
-    pub(crate) member: Option<Member>,
+    pub member: Option<Member>,
     /// The run's workflow's name, once its record has an `ir.json`.
-    pub(crate) task: Option<String>,
-    pub(crate) state: State,
+    pub task: Option<String>,
+    pub state: State,
     /// What a live run, or a job yet to start one, is doing.
-    pub(crate) phase: Option<Step>,
+    pub phase: Option<Step>,
     /// Under a live run's phase, each of its agents, calls and leases that hasn't ended, in the
     /// order they began.
     pub(crate) steps: Vec<Step>,
@@ -39,19 +39,19 @@ pub(crate) struct Row {
     pub(crate) tokens: Option<Tokens>,
     /// The values that a finished run's final call returned, in their order. A run that finished
     /// without a result has none.
-    pub(crate) result: Option<Vec<Returned>>,
+    pub result: Option<Vec<Returned>>,
     /// What a row says in place of a phase or a result. It says why a job's run never started, or
     /// which build made a record that this one can't read.
     pub(crate) note: Option<String>,
     /// What of the run's log this `pumpkin` can't read, as `progress::unread` says it, if any.
-    pub(crate) unread: Option<String>,
+    pub unread: Option<String>,
 }
 
 /// A step of a live run: its phase, or one of its agents, calls and leases.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Step {
+pub struct Step {
     /// The phase's name, such as `work`, or the step's, such as `job 0`.
-    pub(crate) name: String,
+    pub name: String,
     /// How long the step has lasted, if the record says since when.
     pub(crate) seconds: Option<u64>,
     /// How long the step may last in all, if it has a bound.
@@ -60,7 +60,7 @@ pub(crate) struct Step {
     /// command that stops the run.
     pub(crate) past_bound: bool,
     /// What the step is doing, in words. It is empty if there is nothing to add to its name.
-    pub(crate) doing: String,
+    pub doing: String,
 }
 
 /// What a run cost in US dollars, as far as its record says.
@@ -76,7 +76,7 @@ pub(crate) struct Spent {
 /// The tokens of a run's model requests. `input` and `output` are `None` if requests were made and
 /// no response reported its tokens, which is not none used.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct Tokens {
+pub struct Tokens {
     pub(crate) input: Option<u64>,
     pub(crate) output: Option<u64>,
     pub(crate) cached: Option<u64>,
@@ -84,14 +84,14 @@ pub(crate) struct Tokens {
 
 /// A value of a run's result, by its name.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Returned {
+pub struct Returned {
     pub(crate) name: Name,
     pub(crate) value: Value,
 }
 
 impl Row {
     /// The row of run `id`, `listed`, at `now`, with its commands naming where `at` says.
-    pub(crate) fn of(id: &str, listed: &Listed, now: UnixTime, at: &next::At) -> Self {
+    pub fn of(id: &str, listed: &Listed, now: UnixTime, at: &next::At) -> Self {
         let age = |asked: Option<Duration>| {
             asked.map(|asked| now.since_epoch().saturating_sub(asked).as_secs())
         };
@@ -206,7 +206,7 @@ impl Row {
     }
 
     /// Whether the run is live, or its job is yet to start it.
-    pub(crate) fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.state.live()
     }
 }
@@ -273,7 +273,7 @@ impl Spent {
 
 impl Tokens {
     /// The tokens of `requests` model requests, as `tokens` counts them.
-    pub(crate) fn of(tokens: &runtime::Tokens, requests: u64) -> Self {
+    pub fn of(tokens: &runtime::Tokens, requests: u64) -> Self {
         let runtime::Tokens {
             reported,
             input,

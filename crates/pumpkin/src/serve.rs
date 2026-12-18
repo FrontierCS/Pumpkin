@@ -21,6 +21,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use members::Member;
+use progress::{Entry, Listing, Row, Unlisted};
 use provider::{RunTag, UnixTime};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
@@ -35,7 +36,6 @@ use crate::link::{
     Listed, Owner,
 };
 use crate::manifest::store::{Missing, PutAnswer};
-use crate::progress::{self, Entry, Listing, Row, Unlisted};
 use crate::view::Answering;
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so

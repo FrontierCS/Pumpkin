@@ -10,10 +10,11 @@ use std::collections::BTreeMap;
 
 use runtime::{Cost, ModelUse, Priced, Progress, TokenPrices, TokensCost};
 use schema::ir::{self, ApiRoute, ModelBudget, ModelName, Models};
+use schema::words::counted;
 use serde::Serialize;
 
 #[derive(Serialize)]
-pub(crate) struct Summary {
+pub struct Summary {
     shown: String,
     pub(super) said: String,
 }
@@ -72,13 +73,13 @@ pub(super) fn tokens(model: &ModelUse, prices: &BTreeMap<String, TokenPrices>) -
         }
         (None, Some(owners), None) => format!("; {owners} tokens lack a price"),
         (None, Some(owners), Some(count)) => {
-            let responses = crate::counted(count, "response");
+            let responses = counted(count, "response");
             format!(
                 "; {owners} tokens lack a price, and {responses} of priced models reported none"
             )
         }
         (None, None, Some(count)) => {
-            let responses = crate::counted(count, "response");
+            let responses = counted(count, "response");
             format!("; {responses} of priced models reported no tokens")
         }
         (None, None, None) => String::new(),

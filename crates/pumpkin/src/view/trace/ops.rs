@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::nanos;
-use crate::progress;
 
 #[derive(Default)]
 pub(in crate::view) struct Ops {

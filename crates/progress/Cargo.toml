@@ -1,0 +1,26 @@
+[package]
+name = "progress"
+version.workspace = true
+description = "The words and rows that say what a run is doing or did, and how a command follows a run to its end"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+members = { path = "../members" }
+provider = { path = "../provider" }
+runtime = { path = "../runtime" }
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+voice = { path = "../voice" }
+workspace = { path = "../workspace" }
+anstream.workspace = true
+anstyle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

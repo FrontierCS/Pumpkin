@@ -22,14 +22,12 @@ mod config;
 mod controller;
 mod deployment;
 mod driver;
-mod ending;
 mod host;
 mod iam;
 mod job;
 mod keydir;
 mod link;
 mod manifest;
-mod progress;
 mod reaping;
 mod run;
 mod sandboxd;
@@ -39,7 +37,7 @@ mod style;
 mod view;
 mod whole;
 
-use ending::{end, follow};
+use progress::ending::{end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reaping::{cancel, reap};
 use run::{driver_run, run, start};
@@ -207,7 +205,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
-            let args = ending::here(&record, None, Some(&name.to_string()))?;
+            let args = here(&record, None, Some(&name.to_string()))?;
             let at = next::At::Controller(name.to_string());
             return end(&record, &ending, printed, &at, &args);
         }

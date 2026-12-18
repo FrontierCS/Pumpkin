@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use progress::listing::{listed_in, printed_listing, said_beside};
+use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
 use tempfile::TempDir;
 use voice::{Exit, next, say};
@@ -13,8 +15,6 @@ use super::linking::Build;
 use super::{Name, Reached};
 use crate::config;
 use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
-use crate::progress::listing::{listed_in, printed_listing, said_beside};
-use crate::progress::{Entry, Listing, Unlisted};
 
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a
 // listing as they are now.
@@ -38,7 +38,7 @@ pub(crate) fn ls(
 ) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
     let now = UnixTime::now();
-    let since = crate::progress::listed_since(prefixes, all, now);
+    let since = progress::listed_since(prefixes, all, now);
     let Answers {
         health,
         mut listing,
@@ -147,7 +147,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
     };
     format!(
         "controller `{name}`: up {}, {}, {disk}{drain}",
-        crate::progress::span(Duration::from_secs(*up_seconds)),
+        progress::span(Duration::from_secs(*up_seconds)),
         crate::counted(jobs, "job")
     )
 }
@@ -161,6 +161,6 @@ fn said_when(began: UnixTime) {
     say(format_args!(
         "the runs are listed as they were at {began_at} UTC, {} ago, as \
          the listing took that long to arrive",
-        crate::progress::span(took)
+        progress::span(took)
     ));
 }

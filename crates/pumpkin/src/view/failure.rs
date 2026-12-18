@@ -13,7 +13,6 @@ use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use super::talk::{MODEL, Talk};
-use crate::progress;
 
 /// How many failed model requests of a run are held, the last ones: a run retries the requests
 /// that fail, a lane's track on a page is about a thousand pixels wide, and a mark is ten.

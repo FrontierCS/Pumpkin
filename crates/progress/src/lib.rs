@@ -2,8 +2,8 @@
 //! its record: the rows of `ls`, a run's summary and the milestones that following it says.
 //!
 //! `view` says of a run what these say, so the page and `ls` never differ. A listing's rows are
-//! in [`row`], and its lines in [`lines`](mod@lines). The words for what a run cost are in
-//! [`cost`].
+//! in `row`, and its lines in `lines`. The words for what a run cost are in `cost`. [`listing`]
+//! lists a runs directory, and [`ending`] follows a run to its end and says how it ended.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,6 +16,7 @@ use runtime::{
     Sandbox, Used, Writer,
 };
 use schema::ir::Name;
+use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use stdx::terminal::Text;
@@ -24,22 +25,26 @@ mod agent;
 mod child;
 mod clip;
 mod cost;
-pub(crate) mod driver;
+pub mod driver;
+pub mod ending;
 mod lines;
-pub(crate) mod listing;
+pub mod listing;
 mod model;
 mod row;
 
-pub(crate) use agent::{caller_lane, line as agent_line};
+pub use agent::{caller_lane, line as agent_line};
 use child::{call_end, call_name, command, lease_end, lease_name, over_budget};
-pub(crate) use child::{called, leased};
+pub use child::{called, leased};
 use clip::Clip;
-pub(crate) use clip::clipped;
+pub use clip::clipped;
+pub use cost::Summary as CostSummary;
 use cost::usd;
-pub(crate) use lines::{Layout, Scope, bound, json, lines, time};
-pub(crate) use model::median;
+use lines::{Layout, Scope, json, lines};
+pub use lines::{bound, time};
+pub use model::median;
 use model::model;
-pub(crate) use row::{Row, Spent, Step, Tokens};
+use row::Spent;
+pub use row::{Returned, Row, Step, Tokens};
 
 /// How long after a run ended `ls` lists it without a prefix that names it: what is live, and
 /// how the runs of the last day ended, are what a person asks it for.
@@ -47,37 +52,37 @@ const LISTED_FOR: Duration = Duration::from_hours(24);
 
 /// The time before which an ended run isn't listed: none, if `prefixes` name runs or `every` asks
 /// for each run.
-pub(crate) fn listed_since(prefixes: &[String], every: bool, now: UnixTime) -> Option<UnixTime> {
+pub fn listed_since(prefixes: &[String], every: bool, now: UnixTime) -> Option<UnixTime> {
     let since = || UnixTime::after_epoch(now.since_epoch().saturating_sub(LISTED_FOR));
     (prefixes.is_empty() && !every).then(since)
 }
 
 /// The runs that `ls` lists, by id.
 #[derive(Default, Serialize, Deserialize)]
-pub(crate) struct Listing {
-    pub(crate) runs: BTreeMap<String, Entry>,
+pub struct Listing {
+    pub runs: BTreeMap<String, Entry>,
 }
 
 /// A run that `ls` can't list, and why, as `ls` says it. `unread` is what of the run's log this
 /// `pumpkin` can't read, as a row's is, if it read the log before it failed.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Unlisted {
-    pub(crate) id: String,
-    pub(crate) unread: Option<String>,
-    pub(crate) message: String,
+pub struct Unlisted {
+    pub id: String,
+    pub unread: Option<String>,
+    pub message: String,
 }
 
 /// A run in a listing.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Entry {
+pub enum Entry {
     Row(Box<Row>),
     /// A run that ended before `listed_since`, which `ls` counts, but doesn't read.
     Older,
 }
 
 impl Entry {
-    pub(crate) fn row(&self) -> Option<&Row> {
+    pub fn row(&self) -> Option<&Row> {
         match self {
             Self::Row(row) => Some(row),
             Self::Older => None,
@@ -87,7 +92,7 @@ impl Entry {
 
 /// A run as `ls` shows it: a job of a controller that has yet to start the run, or a run that
 /// has a record.
-pub(crate) enum Listed {
+pub enum Listed {
     /// A job on the controller whose unit is still running before its run has a record.
     Building,
     /// A job on the controller that has ended, whose run has no record in the controller's runs
@@ -100,14 +105,14 @@ pub(crate) enum Listed {
 }
 
 /// The build that made a record that this `pumpkin` can't read.
-pub(crate) enum Unread {
+pub enum Unread {
     /// A build shown as a [`runtime::Build`] is.
     Build(String),
     /// A build from before records named theirs.
     Older,
 }
 
-pub(crate) struct Run {
+pub struct Run {
     task: Option<String>,
     ending: Option<Ending>,
     progress: Option<Progress>,
@@ -118,7 +123,7 @@ pub(crate) struct Run {
 impl Listed {
     /// The run in `dir`, whose record failed to read with `error`, if the record is in a form
     /// that this build doesn't read and another build made it; else `error`.
-    pub(crate) fn unread(dir: &Path, error: ReadError) -> Result<Self, String> {
+    pub fn unread(dir: &Path, error: ReadError) -> Result<Self, String> {
         match error {
             // A record that couldn't be read says nothing of its form, whoever made it.
             ReadError::Failed(error) => Err(error),
@@ -133,7 +138,7 @@ impl Listed {
 
     /// The run of `record`, with what its record says: its workflow's name, how it ended, what
     /// its log says, and what its driver recorded that it used, at its end.
-    pub(crate) fn of(
+    pub fn of(
         record: &Record,
         task: Option<String>,
         ending: Option<Ending>,
@@ -153,7 +158,7 @@ impl Listed {
 /// What a run is doing or how it ended, by name, and in the order that the totals list them.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum State {
+pub enum State {
     Building,
     Running,
     Finished,
@@ -165,7 +170,7 @@ pub(crate) enum State {
 }
 
 impl State {
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Building => "building",
             Self::Running => "running",
@@ -192,11 +197,11 @@ impl State {
     }
 }
 
-pub(crate) fn unread(unread: &[runtime::Unread]) -> Option<String> {
+pub fn unread(unread: &[runtime::Unread]) -> Option<String> {
     let first = unread.first()?;
     Some(format!(
         "{} of its log can't be read by this pumpkin, the first at {}",
-        crate::counted(unread.len(), "part"),
+        counted(unread.len(), "part"),
         Text::line(&first.to_string())
     ))
 }
@@ -362,7 +367,7 @@ fn call_bound(call: &CallSpan) -> Option<Duration> {
 
 /// When the sandbox of `lease`, of the run whose log says `progress`, comes among the run's: under
 /// the call that holds it, if one does, by when the core began each.
-pub(crate) fn sorted(progress: &Progress, lease: &LeaseSpan) -> (Duration, Duration) {
+pub fn sorted(progress: &Progress, lease: &LeaseSpan) -> (Duration, Duration) {
     let asked = lease.sandbox.asked;
     let call = (progress.calls.iter()).find(|call| CallerName::Job(call.job) == lease.holder);
     (call.map_or(asked, |call| call.sandbox.asked), asked)
@@ -388,7 +393,7 @@ fn place(place: Option<&Place>) -> String {
     })
 }
 
-pub(crate) fn placed(sandbox: &Sandbox) -> String {
+pub fn placed(sandbox: &Sandbox) -> String {
     format!("{}{}", place(sandbox.place.as_ref()), gpus(sandbox))
 }
 
@@ -439,11 +444,11 @@ const RESULT_SHOWN_BYTES: usize = 140;
 // Pumpkin's own reasons say what is wrong, then what to do. They run to a few hundred bytes, and a
 // bound of 140 would cut off what to do. A body may also fail with a command's 1 MiB of output.
 // 8 KiB holds each reason that Pumpkin writes, and a page that shows many cut ones stays light.
-pub(crate) const TEXT_SHOWN_BYTES: usize = 8 * 1024;
+pub const TEXT_SHOWN_BYTES: usize = 8 * 1024;
 
-/// `values` as `name=value`, separated by spaces, cut after [`RESULT_SHOWN_BYTES`]: a number with
+/// `values` as `name=value`, separated by spaces, cut after `RESULT_SHOWN_BYTES`: a number with
 /// two decimals, four if it is below one, and no trailing zero; any other value as compact JSON.
-pub(crate) fn shown_values(values: &[(Name, Value)]) -> String {
+pub fn shown_values(values: &[(Name, Value)]) -> String {
     let mut shown = Clip::new(RESULT_SHOWN_BYTES);
     for (index, (name, value)) in values.iter().enumerate() {
         let space = if index == 0 { "" } else { " " };
@@ -469,7 +474,7 @@ fn number_shown(number: f64) -> String {
 
 /// How a call that failed for `reason` ended, in words: `failed: ` and the reason, escaped onto
 /// one line and cut after [`TEXT_SHOWN_BYTES`].
-pub(crate) fn call_failed(reason: &str) -> String {
+pub fn call_failed(reason: &str) -> String {
     format!("failed: {}", clipped(Text::line(reason), TEXT_SHOWN_BYTES))
 }
 
@@ -482,8 +487,8 @@ fn result(values: &[(Name, Value)]) -> String {
     }
 }
 
-/// [`column_span`] without a trailing `00s` or `00m`, such as `3m` or `2h`.
-pub(crate) fn span(span: Duration) -> String {
+/// `column_span` without a trailing `00s` or `00m`, such as `3m` or `2h`.
+pub fn span(span: Duration) -> String {
     let column = column_span(span);
     let sentence = (column.strip_suffix("00s")).or_else(|| column.strip_suffix("00m"));
     sentence.map_or_else(|| column.clone(), str::to_owned)
@@ -500,13 +505,13 @@ pub(crate) fn column_span(span: Duration) -> String {
     }
 }
 
-pub(crate) struct Summary {
-    pub(crate) text: Option<String>,
-    pub(crate) cost: Option<cost::Summary>,
-    pub(crate) driver: Option<runtime::DriverUse>,
+pub struct Summary {
+    pub text: Option<String>,
+    pub cost: Option<CostSummary>,
+    pub driver: Option<runtime::DriverUse>,
 }
 
-pub(crate) fn summary_of(record: &Record, readout: &Readout) -> Summary {
+pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
     let Readout { progress, unread } = readout;
     let unread = self::unread(unread);
     let driver = record.driver_use();
@@ -624,7 +629,7 @@ fn shared_summary(summary: &mut String, progress: &Progress) {
     }
 }
 
-pub(crate) fn work_target_line(service: &runtime::SharedSpan) -> String {
+pub fn work_target_line(service: &runtime::SharedSpan) -> String {
     let state = if let Some(reason) = &service.failure {
         format!("failed: {}", Text::line(reason))
     } else if service.sandbox.gone.is_some() {

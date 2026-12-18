@@ -8,6 +8,7 @@ use runtime::{CallEnd, CallOf, CallSpan, Closed, Direction, LeaseSpan, Work};
 use schema::ir::Container;
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, TransferEnd};
+use schema::words::counted;
 use stdx::terminal::Text;
 
 use super::{clipped, placed, result, span};
@@ -41,7 +42,7 @@ pub(super) fn call_end(call: &CallSpan) -> String {
 }
 
 /// The line of a call.
-pub(crate) fn called(call: &CallSpan) -> String {
+pub fn called(call: &CallSpan) -> String {
     let Some(at) = ended(call) else {
         return format!(
             "{} on {}, which never ended",
@@ -82,12 +83,12 @@ pub(super) fn over_budget(call: &CallSpan) -> String {
         return String::new();
     };
     let role = call.role.as_deref().unwrap_or("its role");
-    let barred = crate::counted(count.get(), "model request");
+    let barred = counted(count.get(), "model request");
     format!("; {barred} barred by {role}'s model budget")
 }
 
 /// The line of a lease; `now` is a time since the run started, by which an open one is charged.
-pub(crate) fn leased(lease: &LeaseSpan, now: Duration) -> String {
+pub fn leased(lease: &LeaseSpan, now: Duration) -> String {
     let on = format!("{} on {}", lease_name(lease), placed(&lease.sandbox));
     let Some(gone) = lease.sandbox.gone else {
         return format!("{on}, which never ended");
@@ -98,7 +99,7 @@ pub(crate) fn leased(lease: &LeaseSpan, now: Duration) -> String {
         span(gone.saturating_sub(lease.sandbox.asked)),
         span(lease.charged(now)),
         span(lease.busy(now)),
-        crate::counted(commands, "command")
+        counted(commands, "command")
     );
     if let Some(last) = &lease.last {
         let _ = write!(line, ", the last {}", command(last));
@@ -163,8 +164,8 @@ pub(super) fn command(work: &Work) -> String {
             let ended = end.as_ref().map(|end| match end {
                 TransferEnd::Moved { entries, bytes } => format!(
                     "moved {}, {}",
-                    crate::counted(*entries, "entry"),
-                    crate::counted(*bytes, "byte")
+                    counted(*entries, "entry"),
+                    counted(*bytes, "byte")
                 ),
                 TransferEnd::Failed(reason) => format!("failed: {}", Text::line(reason)),
             });

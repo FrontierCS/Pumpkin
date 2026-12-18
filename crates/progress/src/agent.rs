@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use runtime::{AgentSpan, CallerName};
+use schema::words::counted;
 use stdx::terminal::Text;
 
 use super::child::exited;
@@ -30,7 +31,7 @@ fn phase(
             doing: format!("{who} on {on}") + &flying,
         };
     };
-    let requests = crate::counted(model.requests, "model request");
+    let requests = counted(model.requests, "model request");
     // What wasn't good: each stated failure, and each status once one isn't a whole 2xx.
     let statuses = answered(model).filter(|_| model.not_2xx > 0);
     let not_good: Vec<String> = failed_upstream(model).into_iter().chain(statuses).collect();
@@ -58,11 +59,11 @@ fn phase(
     }
 }
 
-pub(crate) fn caller_lane(caller: CallerName) -> String {
+pub fn caller_lane(caller: CallerName) -> String {
     caller.to_string().replace('-', " ")
 }
 
-pub(crate) fn line(agent: &AgentSpan) -> String {
+pub fn line(agent: &AgentSpan) -> String {
     let mut line = format!("{} on {}", agent.role, placed(&agent.sandbox));
     if let Some(started) = agent.sandbox.started {
         let _ = write!(line, ", started at {}", clock(started));
@@ -97,7 +98,7 @@ pub(super) fn work(progress: &runtime::Progress, at: Duration) -> Phase {
             bound: progress
                 .deadline
                 .map(|deadline| started.saturating_add(deadline)),
-            doing: format!("{} working{flying}", crate::counted(working, "agent")),
+            doing: format!("{} working{flying}", counted(working, "agent")),
         },
         None => Phase {
             name: "starting".to_owned(),
@@ -106,7 +107,7 @@ pub(super) fn work(progress: &runtime::Progress, at: Duration) -> Phase {
                 .values()
                 .filter_map(|agent| agent.sandbox.startup)
                 .max(),
-            doing: crate::counted(agents.len(), "agent") + &flying,
+            doing: counted(agents.len(), "agent") + &flying,
         },
     }
 }

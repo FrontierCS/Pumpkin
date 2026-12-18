@@ -11,11 +11,9 @@ use serde_json::Value;
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 
-use crate::progress;
-
 /// What a command that says how a run ended prints on the standard output.
 #[derive(Clone, Copy)]
-pub(crate) enum Printed {
+pub enum Printed {
     /// The run's `outcome.json`, the file's bytes.
     Outcome,
     Nothing,
@@ -24,7 +22,7 @@ pub(crate) enum Printed {
 impl Printed {
     /// Prints what `self` asks for of the run whose record is `dir`, which fails if that is an
     /// `outcome.json` the record lacks.
-    pub(crate) fn print(self, dir: &Path) -> Result<(), String> {
+    pub fn print(self, dir: &Path) -> Result<(), String> {
         match self {
             Self::Outcome => {
                 let recorded = dir.join("outcome.json");
@@ -36,10 +34,11 @@ impl Printed {
     }
 }
 
-/// Says how `record`'s run ended, following it first if it is live, after printing what
-/// `printed` asks for. `command` is the command that follows it, which the following names, and
-/// `at` is where the commands to run next find it.
-pub(crate) fn follow(
+/// Says how `record`'s run ended, following it first if it is live.
+///
+/// It prints what `printed` asks for before it says how the run ended. `command` is the command
+/// that follows it, which the following names, and `at` is where the commands to run next find it.
+pub fn follow(
     record: &Record,
     command: &str,
     at: &next::At,
@@ -64,16 +63,18 @@ const FIRST_FOLLOW_POLL: Duration = Duration::from_millis(10);
 const LAST_FOLLOW_POLL: Duration = Duration::from_secs(1);
 
 /// The pauses between a follower's polls.
-pub(crate) struct Polls(Duration);
+pub struct Polls(Duration);
 
-impl Polls {
-    pub(crate) const fn new() -> Self {
+impl Default for Polls {
+    fn default() -> Self {
         Self(FIRST_FOLLOW_POLL)
     }
+}
 
+impl Polls {
     /// The pause before the next poll: `FIRST_FOLLOW_POLL` at first and after a restart, then
     /// twice the last, up to `LAST_FOLLOW_POLL`.
-    pub(crate) fn pause(&mut self) -> Duration {
+    pub fn pause(&mut self) -> Duration {
         let pause = self.0;
         self.0 = (pause * 2).min(LAST_FOLLOW_POLL);
         pause
@@ -82,15 +83,16 @@ impl Polls {
     /// Makes the next pause the first again, as more is likely soon after something new.
     // As gRPC resets its connection backoff once a connection has worked:
     // https://github.com/grpc/grpc/blob/785ff9afd6410c535a44690e7cca1f81228d8851/doc/connection-backoff.md#L49-L55
-    pub(crate) const fn restart(&mut self) {
+    pub const fn restart(&mut self) {
         self.0 = FIRST_FOLLOW_POLL;
     }
 }
 
-/// Waits until the run of `record`, which was live, has ended, or been lost, and returns how;
-/// says each of its milestones meanwhile, once, and the parts of its log that can't be read, if
-/// any, to the operator.
-pub(crate) fn followed(record: &Record) -> Result<Ending, String> {
+/// Waits until the run of `record`, which was live, has ended, or been lost, and returns how.
+///
+/// Meanwhile it says each of the run's milestones, once, and the parts of its log that can't be
+/// read, if any, to the operator.
+pub fn followed(record: &Record) -> Result<Ending, String> {
     milestones(
         record,
         |message| {
@@ -104,7 +106,7 @@ pub(crate) fn followed(record: &Record) -> Result<Ending, String> {
     )
 }
 
-pub(crate) fn milestones(
+pub fn milestones(
     record: &Record,
     mut tell_reader: impl FnMut(&dyn fmt::Display) -> Result<(), String>,
     mut wait: impl FnMut(Duration) -> Result<(), String>,
@@ -112,7 +114,7 @@ pub(crate) fn milestones(
     let mut said = std::collections::BTreeSet::new();
     let mut said_unread = false;
     let mut log = record.fold();
-    let mut polls = Polls::new();
+    let mut polls = Polls::default();
     let mut read_out: Option<Instant> = None;
     loop {
         // How it ended first, so that the log read after holds every milestone before the end.
@@ -130,12 +132,12 @@ pub(crate) fn milestones(
         if ending.is_some() || read_out.is_none_or(|at| at.elapsed() >= LAST_FOLLOW_POLL) {
             read_out = Some(Instant::now());
             let runtime::Readout { progress, unread } = log.readout()?;
-            if !said_unread && let Some(unread) = progress::unread(&unread) {
+            if !said_unread && let Some(unread) = crate::unread(&unread) {
                 tell_reader(&format_args!("run {}: {unread}", record.id()))?;
                 said_unread = true;
             }
             if let Some(progress) = progress {
-                for milestone in progress::milestones(&progress) {
+                for milestone in crate::milestones(&progress) {
                     if said.insert(milestone.clone()) {
                         tell_reader(&milestone)?;
                     }
@@ -149,7 +151,7 @@ pub(crate) fn milestones(
     }
 }
 
-pub(crate) fn following(record: &Record, command: &str) {
+pub fn following(record: &Record, command: &str) {
     say(format_args!(
         "following run {}, recorded in {}: ending `pumpkin {command}` does not stop it",
         record.id(),
@@ -157,11 +159,12 @@ pub(crate) fn following(record: &Record, command: &str) {
     ));
 }
 
-/// Prints what `printed` asks for, then says how the run ended, with the commands to run next,
-/// and gives the exit status: success if the run finished with a result, [`Exit::Partial`] if it
+/// Prints what `printed` asks for, then says how the run ended, with the commands to run next.
+///
+/// It gives the exit status: success if the run finished with a result, [`Exit::Partial`] if it
 /// finished without one, and failure if it failed, was interrupted or was lost. `args` are those
 /// that run it again.
-pub(crate) fn end(
+pub fn end(
     record: &Record,
     ending: &Ending,
     printed: Printed,
@@ -195,7 +198,7 @@ pub(crate) fn end(
 fn summarize(record: &Record) {
     match record.progress() {
         Ok(readout) => {
-            if let Some(summary) = progress::summary_of(record, &readout).text {
+            if let Some(summary) = crate::summary_of(record, &readout).text {
                 say(summary);
             }
         }
@@ -214,25 +217,13 @@ fn again(record: &Record, args: &[String]) {
     advise("run it again", &next::run_again(args));
 }
 
-pub(crate) fn returned(values: &[(Name, Value)]) -> String {
-    if values.is_empty() {
-        "finished with a result".to_owned()
-    } else {
-        let shown = progress::shown_values(values);
-        format!("finished with a result ({shown})")
-    }
-}
-
-pub(crate) fn closing(id: &str, how: &str, dir: &Path) -> String {
-    format!("run {id} {how}; its record is {}", dir.display())
-}
-
-/// The command line of a run that went to the controller, for this machine: the task's entry as
-/// its path in this machine's repository, whose files the run's tree holds where the repository
-/// does, `config`, if given, in place of the `--config` it had, and `controller`, if given, by
-/// `--controller`. A record whose command doesn't end with an entry below the run's tree on the
-/// controller gives its command as it is.
-pub(crate) fn here(
+/// The command line of a run that went to the controller, for this machine.
+///
+/// The task's entry is its path in this machine's repository, whose files the run's tree holds
+/// where the repository does; `config`, if given, replaces the `--config` it had; and `controller`,
+/// if given, is named by `--controller`. A record whose command doesn't end with an entry below the
+/// run's tree on the controller gives its command as it is.
+pub fn here(
     record: &Record,
     config: Option<&str>,
     controller: Option<&str>,
@@ -267,4 +258,17 @@ pub(crate) fn here(
     let entry = workspace::Workspace::find()?.repository().join(below);
     words.push(entry.to_string_lossy().into_owned());
     Ok(words)
+}
+
+pub fn returned(values: &[(Name, Value)]) -> String {
+    if values.is_empty() {
+        "finished with a result".to_owned()
+    } else {
+        let shown = crate::shown_values(values);
+        format!("finished with a result ({shown})")
+    }
+}
+
+pub fn closing(id: &str, how: &str, dir: &Path) -> String {
+    format!("run {id} {how}; its record is {}", dir.display())
 }

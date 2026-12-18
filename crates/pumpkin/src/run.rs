@@ -18,6 +18,7 @@ use engine::{BuildKit, Registry, RegistryTarget};
 use lang::SourceMap;
 use modal::Modal;
 use placement::{ByProvider, Placed};
+use progress::ending::{Printed, closing, end, follow, followed, following};
 use provider::{Provider, RunTag};
 use runtime::{Budgets, ModelRoutes, Record, Recorded, Run, System, TokenPrices};
 use rustix::process::{Resource, Signal};
@@ -30,7 +31,6 @@ use workspace::{Workspace, absolute_utf8};
 
 use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
-use crate::ending::{Printed, closing, end, follow, followed, following};
 use crate::sandboxd::Sandboxd;
 use crate::{
     Reader, arg_flags, cli, closing_problems, config, config_path, controller, driver, job,

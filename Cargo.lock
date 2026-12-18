@@ -815,6 +815,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "progress"
+version = "0.0.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "members",
+ "provider",
+ "runtime",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
+]
+
+[[package]]
 name = "prost"
 version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -853,7 +870,6 @@ name = "pumpkin"
 version = "0.0.0"
 dependencies = [
  "anstream",
- "anstyle",
  "anstyle-svg",
  "aws",
  "carrier",
@@ -874,6 +890,7 @@ dependencies = [
  "miniz_oxide",
  "modal",
  "placement",
+ "progress",
  "provider",
  "recipe",
  "retention",

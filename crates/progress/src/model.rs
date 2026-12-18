@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use schema::words::counted;
+
 use super::{cost, span};
 
 pub(super) fn model(
     model: &runtime::ModelUse,
     prices: Option<&BTreeMap<String, runtime::TokenPrices>>,
 ) -> String {
-    let requests = crate::counted(
+    let requests = counted(
         usize::try_from(model.requests).unwrap_or(usize::MAX),
         "request",
     );
@@ -60,7 +62,7 @@ pub(super) fn model(
         let _ = write!(line, " ({reasoning} reasoning)");
     }
     if *reported < model.requests {
-        let responses = crate::counted(*reported, "response");
+        let responses = counted(*reported, "response");
         let _ = write!(line, ", as {responses} reported them");
     }
     if let Some(prices) = prices {
@@ -81,7 +83,7 @@ fn timed(model: &runtime::ModelUse) -> String {
             seconds(first_token)
         )
     });
-    let good = crate::counted(model.took.len(), "good answer");
+    let good = counted(model.took.len(), "good answer");
     format!(
         "; of {good}, by the median, {first_token}{} to the end",
         seconds(took)
@@ -90,7 +92,7 @@ fn timed(model: &runtime::ModelUse) -> String {
 
 /// The median of `spans`, the mean of the middle two if there are two, or `None` if there are
 /// none.
-pub(crate) fn median(spans: &[Duration]) -> Option<Duration> {
+pub fn median(spans: &[Duration]) -> Option<Duration> {
     if spans.is_empty() {
         return None;
     }

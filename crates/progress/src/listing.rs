@@ -12,7 +12,7 @@ use super::{Entry, Layout, Listed, Listing, Row, Scope, State, Unlisted, lines};
 
 /// Prints `listing` and `unlisted`, the runs it couldn't list, as `ls` does. Its runs that ended
 /// before `since` are older. It prints JSON if `json`, else lines laid out for the standard output.
-pub(crate) fn printed_listing(
+pub fn printed_listing(
     listing: &Listing,
     unlisted: &[Unlisted],
     at: &next::At,
@@ -48,7 +48,7 @@ pub(crate) fn printed_listing(
 
 /// Says what `ls` says before the table of `listing`, by id: each run that `unlisted` holds, and
 /// what of each run's log this `pumpkin` can't read.
-pub(crate) fn said_beside(listing: &Listing, unlisted: &[Unlisted]) {
+pub fn said_beside(listing: &Listing, unlisted: &[Unlisted]) {
     let unread = listing.runs.iter().filter_map(|(id, entry)| {
         let unread = entry.row()?.unread.as_ref()?;
         Some((id, format!("run {id}: {unread}")))
@@ -67,11 +67,12 @@ pub(crate) fn said_beside(listing: &Listing, unlisted: &[Unlisted]) {
 }
 
 /// The runs of `runs` whose ids start with one of `prefixes`, or every run if there are none, and
-/// those that can't be listed. A run that ended before `since` is listed as older, and one that
-/// another build made and this can't read is an `unread` row. Each row is made at `now`, with its
-/// commands naming the runs where `at` says. A `runs` that is missing is an empty listing unless
-/// it was `given` by `--runs`.
-pub(crate) fn listed_in(
+/// those that can't be listed.
+///
+/// A run that ended before `since` is listed as older, and one that another build made and this
+/// can't read is an `unread` row. Each row is made at `now`, with its commands naming the runs
+/// where `at` says. A `runs` that is missing is an empty listing unless it was `given` by `--runs`.
+pub fn listed_in(
     runs: &Path,
     given: bool,
     prefixes: &[String],
@@ -146,7 +147,7 @@ fn ended(dir: &Path) -> Result<Option<UnixTime>, ReadError> {
 }
 
 /// Whether `id` starts with one of `prefixes`, or there are none, as [`listed_in`] picks a run.
-pub(crate) fn picked(prefixes: &[String], id: &str) -> bool {
+pub fn picked(prefixes: &[String], id: &str) -> bool {
     prefixed(prefixes, id)
 }
 

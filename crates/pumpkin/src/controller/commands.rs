@@ -7,6 +7,7 @@
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
+use progress::ending::{Printed, here};
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 use voice::{Exit, next, say};
@@ -15,7 +16,6 @@ use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
-use crate::ending::Printed;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::ReapedRuns;
 use crate::{cli, config};
@@ -225,8 +225,8 @@ fn said_here(
             next::of_run("wait", &at, id)
         ));
     };
-    let args = crate::ending::here(&record, config, Some(&name.to_string()))?;
-    crate::end(&record, &ending, printed, &at, &args)
+    let args = here(&record, config, Some(&name.to_string()))?;
+    progress::ending::end(&record, &ending, printed, &at, &args)
 }
 
 /// Stops the run that `run` names on the controller and copies its record once it has ended.

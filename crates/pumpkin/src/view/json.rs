@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::time::Duration;
 
+use progress::{Listed, Row, ending};
 use provider::UnixTime;
 use runtime::{
     CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, StartPhase, Tokens,
@@ -16,7 +17,6 @@ use voice::next;
 use super::failure::{self, Failures};
 use super::talk::Talk;
 use super::{Held, when};
-use crate::progress::{self, Listed, Row};
 
 /// How many marks at most a lane's answers and failures are drawn as across the run's time: a
 /// lane's track on a page is about a thousand pixels wide, and a run makes thousands of requests.
@@ -112,7 +112,7 @@ fn result_json(ending: Option<&Ending>) -> Value {
 
 fn how(ending: &Ending) -> String {
     match ending {
-        Ending::Returned { values } => crate::ending::returned(values),
+        Ending::Returned { values } => progress::ending::returned(values),
         Ending::NoResult(why) => why.clone(),
         Ending::Stopped(stopped) => stopped.to_string(),
         Ending::Lost => "is lost: its driver ended without writing outcome.json".to_owned(),
@@ -222,7 +222,7 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "log_epoch": held.log_epoch,
     });
     if again {
-        run["again"] = match crate::ending::here(record, None, None) {
+        run["again"] = match ending::here(record, None, None) {
             Ok(args) => json!({ "command": next::run_again(&args) }),
             Err(error) => json!({ "error": error }),
         };
