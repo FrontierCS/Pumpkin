@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::net::SocketAddr;
@@ -33,6 +33,10 @@ const LISTED_TIMEOUT: Duration = Duration::from_secs(200);
 const TERMINATED_TIMEOUT: Duration = Duration::from_mins(10);
 
 const DESCRIBE_EVERY: Duration = Duration::from_secs(5);
+
+// EC2 accepts at most 200 filter values per request.
+// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/Using_Filtering.html
+const FILTER_VALUES: usize = 200;
 
 impl Ec2<'_> {
     /// Launches an instance, sets its hard-end timer, and waits until EC2 lists it.
@@ -257,34 +261,28 @@ impl Sweep for Reached {
         Ok(listed.collect())
     }
 
+    /// Bounds each `aws` command that looks up owners, terminates an instance or deletes a timer
+    /// by a [`Bound::Call`] of its own, so a throttled command can't use up the time of the ones
+    /// after it. Bounds the wait for the terminations by `TERMINATED_TIMEOUT` in all. So deleting
+    /// n instances takes at most (2n + ⌈n / `FILTER_VALUES`⌉) × [`Bound::Call`] +
+    /// `TERMINATED_TIMEOUT`.
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
         let asked = ids
             .iter()
             .map(|id| InstanceId::try_from(id.as_str().to_owned()));
         let asked: BTreeSet<InstanceId> = asked.filter_map(Result::ok).collect();
-        if asked.is_empty() {
-            return Ok(());
-        }
-        let unfound = format_args!(
-            "looking up {} failed, so no instance was terminated",
-            shown(&asked)
-        );
+        let asked: Vec<&InstanceId> = asked.iter().collect();
+        let mut failures = Vec::new();
         // Describe by ID alone so another run's instance is detected and rejected by tag check.
-        let found = (self.described(&[ids_filter(&asked)], Bound::Call)).context(unfound);
-        let found = match found {
-            Ok(found) => found,
-            Err(why) => {
-                let failed = asked.iter().map(|id| (id.sandbox(), why.clone()));
-                return Undeleted::of(failed.collect());
-            }
-        };
-        let (mut ending, mut failures) = (BTreeSet::new(), Vec::new());
+        let found = self.described_each(Lookup::Owners, &asked, &mut failures);
         // Only delete timers for instances confirmed terminated or expired from EC2 describe.
-        let mut ended: BTreeSet<&InstanceId> = (asked.iter())
-            .filter(|id| !found.iter().any(|found| found.instance_id == **id))
-            .collect();
-        for found in &found {
-            let id = &found.instance_id;
+        let mut ended = BTreeSet::new();
+        let (mut ending, mut unterminated) = (BTreeSet::new(), Vec::new());
+        for (id, found) in found {
+            let Some(found) = found else {
+                ended.insert(id);
+                continue;
+            };
             match found.state.name {
                 // Check before tags because EC2 drops tags from terminated instances after a delay.
                 State::Terminated => {
@@ -302,23 +300,20 @@ impl Sweep for Reached {
                     ending.insert(id);
                 }
                 State::Pending | State::Running | State::Stopping | State::Stopped => {
-                    // Terminate individually because batch `terminate-instances` is all-or-nothing.
-                    match self.terminate(id, Bound::Call) {
-                        Ok(()) => {
-                            ending.insert(id);
-                        }
-                        Err(left) => failures.push((id.sandbox(), left)),
-                    }
+                    unterminated.push(id);
                 }
             }
         }
-        match self.terminated(ending.clone()) {
-            Ok(()) => ended.extend(ending),
-            Err((left, why)) => {
-                failures.extend(left.iter().map(|id| (id.sandbox(), why.clone())));
-                ended.extend(ending.difference(&left));
+        // Terminate individually because batch `terminate-instances` is all-or-nothing.
+        for id in unterminated {
+            match self.terminate(id, Bound::Call) {
+                Ok(()) => {
+                    ending.insert(id);
+                }
+                Err(left) => failures.push((id.sandbox(), left)),
             }
         }
+        ended.extend(self.terminated(ending, &mut failures));
         let untimed = ended.into_iter().map(|id| {
             let unset = self.unset_timer(run, id);
             unset.map_err(|why| (id.sandbox(), why))
@@ -342,39 +337,71 @@ impl Reached {
         ))
     }
 
+    /// Waits until EC2 describes each of `ids` as terminated, or no longer describes it, and
+    /// returns those it did. Each other ID goes to `failures`, with why.
     fn terminated<'i>(
         &self,
-        mut ids: BTreeSet<&'i InstanceId>,
-    ) -> Result<(), (BTreeSet<&'i InstanceId>, String)> {
+        ids: BTreeSet<&'i InstanceId>,
+        failures: &mut Vec<(SandboxId, String)>,
+    ) -> Vec<&'i InstanceId> {
         let by = Deadline::after(TERMINATED_TIMEOUT);
-        while !ids.is_empty() {
-            let waiting = format_args!("waiting for {} to be terminated failed", shown(&ids));
-            let found =
-                (self.described(&[ids_filter(ids.iter().copied())], Bound::Call)).context(waiting);
-            let found = match found {
-                Ok(found) => found,
-                Err(why) => return Err((ids, why)),
-            };
-            let unterminated: BTreeSet<&InstanceId> = (found.iter())
-                .filter(|found| !matches!(found.state.name, State::Terminated))
-                .map(|found| &found.instance_id)
-                .collect();
-            ids.retain(|id| unterminated.contains(id));
-            if ids.is_empty() {
-                break;
+        let mut ended = Vec::new();
+        let mut waiting: Vec<&InstanceId> = ids.into_iter().collect();
+        while !waiting.is_empty() {
+            let found = self.described_each(Lookup::Termination(by), &waiting, failures);
+            waiting.clear();
+            for (id, found) in found {
+                if found.is_none_or(|found| matches!(found.state.name, State::Terminated)) {
+                    ended.push(id);
+                } else {
+                    waiting.push(id);
+                }
             }
-            let Some(left) = by.remaining() else {
-                let why = format!(
-                    "EC2 didn't describe {} as terminated within {} s of the delete's \
-                     terminations: expected it to end each by then, and each may still run",
-                    shown(&ids),
-                    TERMINATED_TIMEOUT.as_secs()
-                );
-                return Err((ids, why));
-            };
-            thread::sleep(left.min(DESCRIBE_EVERY));
+            // Once `by` has passed, the next lookup fails each instance still waiting.
+            if !waiting.is_empty()
+                && let Some(left) = by.remaining()
+            {
+                thread::sleep(left.min(DESCRIBE_EVERY));
+            }
         }
-        Ok(())
+        ended
+    }
+
+    /// Describes `ids` by ID, in batches that EC2 accepts, and returns each ID of a batch that
+    /// EC2 described, with its instance unless EC2 found none. Each other ID goes to `failures`,
+    /// with why: those of a batch that failed, and for a wait, those it had no time left to send.
+    fn described_each<'i>(
+        &self,
+        lookup: Lookup,
+        ids: &[&'i InstanceId],
+        failures: &mut Vec<(SandboxId, String)>,
+    ) -> Vec<(&'i InstanceId, Option<ListedInstance>)> {
+        let mut found = Vec::new();
+        for batch in ids.chunks(FILTER_VALUES) {
+            let bound = match lookup {
+                Lookup::Owners => Bound::Call,
+                Lookup::Termination(by) if by.remaining().is_some() => Bound::By(by),
+                Lookup::Termination(_) => {
+                    let why = wait_expired(batch);
+                    failures.extend(batch.iter().map(|id| (id.sandbox(), why.clone())));
+                    continue;
+                }
+            };
+            let filter = ids_filter(batch.iter().copied());
+            let listed = match self.described(&[filter], bound) {
+                Ok(listed) => listed,
+                Err(why) => {
+                    let why = lookup.failed(batch, &why);
+                    failures.extend(batch.iter().map(|id| (id.sandbox(), why.clone())));
+                    continue;
+                }
+            };
+            let mut listed: BTreeMap<String, ListedInstance> = (listed.into_iter())
+                .map(|found| (found.instance_id.0.clone(), found))
+                .collect();
+            found.extend(batch.iter().map(|&id| (id, listed.remove(id.0.as_str()))));
+        }
+        found
     }
 
     fn described(&self, filters: &[String], bound: Bound) -> Result<Vec<ListedInstance>, String> {
@@ -422,9 +449,37 @@ fn ids_filter<'a>(ids: impl IntoIterator<Item = &'a InstanceId>) -> String {
     format!("Name=instance-id,Values={}", ids.join(","))
 }
 
-fn shown(ids: &BTreeSet<impl fmt::Display>) -> String {
+fn shown(ids: &[&InstanceId]) -> String {
     let shown: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
     shown.join(", ")
+}
+
+fn wait_expired(ids: &[&InstanceId]) -> String {
+    format!(
+        "EC2 didn't describe {} as terminated within {} s of the delete's terminations: expected \
+         it to end each by then, and each may still run",
+        shown(ids),
+        TERMINATED_TIMEOUT.as_secs()
+    )
+}
+
+/// Why a delete describes instances, which bounds each batch's call and names its failure.
+#[derive(Clone, Copy)]
+enum Lookup {
+    /// To check their owners, each batch's call killed at its own [`Bound::Call`].
+    Owners,
+    /// To wait for their termination, each batch's call killed at the wait's deadline.
+    Termination(Deadline),
+}
+
+impl Lookup {
+    fn failed(self, ids: &[&InstanceId], why: &str) -> String {
+        let ids = shown(ids);
+        match self {
+            Self::Owners => format!("looking up {ids} failed, so those instances were left: {why}"),
+            Self::Termination(_) => format!("waiting for {ids} to be terminated failed: {why}"),
+        }
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]

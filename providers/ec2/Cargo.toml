@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+test-support = { path = "../../crates/test-support" }
 expect-test.workspace = true
 
 [lints]
