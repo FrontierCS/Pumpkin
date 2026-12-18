@@ -57,7 +57,7 @@ pub(crate) fn mark_copied(
 fn current(dir: &Path, revision: &Revision) -> Result<bool, String> {
     revision.matches(|name| {
         let path = dir.join(name);
-        match controller_protocol::link::copy::open_file(&path) {
+        match crate::serve::open_file(&path) {
             Ok(file) => Ok(Some(file)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).context(path.display()),

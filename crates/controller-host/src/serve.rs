@@ -11,6 +11,7 @@
 //! job it starts names that member, its listings name each job's, and it cancels another member's
 //! job only when asked to.
 
+mod body;
 mod copy;
 mod follow;
 mod reaping;
@@ -38,6 +39,8 @@ use schema::frame;
 use stdx::Context as _;
 use view::Answering;
 use voice::{Exit, next, say};
+
+pub(crate) use self::copy::open_file;
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so
 /// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.
@@ -75,7 +78,7 @@ fn requests(
             Err(error) => return invalid_request(output, error),
         };
         marks.mark();
-        let body = match ask.read_buffered_body(input) {
+        let body = match body::buffered(&ask, input) {
             Ok(body) => body,
             Err(error) => return invalid_request(output, error),
         };
@@ -182,7 +185,7 @@ fn receive_put(
     put: &link::store::Put,
     input: &mut impl io::Read,
 ) -> io::Result<Result<PutAnswer, String>> {
-    let mut parts = link::store::Parts::new(input, put.body_bytes()?);
+    let mut parts = body::Parts::new(input, put.body_bytes()?);
     let stored = crate::job::store::put(
         &home.join(crate::job::STORE),
         &put.digest,
@@ -199,13 +202,13 @@ fn receive_group(
     puts: &[link::store::Put],
     input: &mut impl io::Read,
 ) -> io::Result<Vec<u8>> {
-    link::store::check_group(puts)?;
+    body::check_group(puts)?;
     // A refusal can fill the return pipe while the client is still writing the group's bodies.
     let mut answers = Vec::new();
     let mut failed = false;
     for put in puts {
         if failed {
-            link::store::Parts::new(input, put.body_bytes()?).finish()?;
+            body::Parts::new(input, put.body_bytes()?).finish()?;
         } else {
             let stored = receive_put(home, put, input)?;
             failed = !matches!(stored, Ok(PutAnswer::Stored));

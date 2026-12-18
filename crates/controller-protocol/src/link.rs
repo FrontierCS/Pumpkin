@@ -24,7 +24,7 @@ use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
 use controller_link::cancel;
-use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
+use controller_link::stream::{self, Head, Unanswered, write_parts};
 use members::Member;
 use progress::{Listing, Unlisted};
 use reap::{Reaping, RunReaped};
@@ -115,14 +115,6 @@ impl Ask {
             ));
         }
         Ok(bytes)
-    }
-
-    /// Reads the buffered body before the request takes effect. A `Put` streams its own body.
-    pub fn read_buffered_body(&self, input: &mut impl Read) -> io::Result<Vec<u8>> {
-        let bytes = self.buffered_bytes()?;
-        let mut body = Vec::new();
-        store::Parts::new(input, bytes as u64).read_to_end(&mut body)?;
-        Ok(body)
     }
 }
 

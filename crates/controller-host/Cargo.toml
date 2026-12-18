@@ -31,6 +31,7 @@ stdx = { path = "../stdx" }
 view = { path = "../view" }
 voice = { path = "../voice" }
 workspace = { path = "../workspace" }
+libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true

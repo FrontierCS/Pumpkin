@@ -1,14 +1,14 @@
 //! An ended record can be copied even when this build cannot read it. Its driver's lock is what
 //! says that it ended. The copy's last file is the one by which a reader recognizes a record.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
 use controller_link::record::{self, Entries, Source, Stamp};
 use controller_link::stream::refuse;
-use controller_protocol::link::copy::{CopyRequest, entries, open_file, stamp_of};
+use controller_protocol::link::copy::{CopyRequest, RECORD_ENTRIES, stamp_of, walk};
 use provider::RunTag;
 use runtime::Record;
 use schema::ir::Mode;
@@ -87,4 +87,36 @@ impl Source for Disk<'_> {
             Ok(runtime::Writer::This | runtime::Writer::Older) | Err(_) => None,
         }
     }
+}
+
+pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+fn entries(root: &Path) -> Result<Entries, String> {
+    let mut found = Entries::default();
+    walk(root, |entry| {
+        match entry {
+            Ok((path, meta)) if meta.is_dir() => found.dirs.push(path),
+            Ok((path, meta)) if meta.is_file() => {
+                found.files.insert(path, stamp_of(&meta));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                found.unread.get_or_insert(error);
+            }
+        }
+        if found.dirs.len() + found.files.len() > RECORD_ENTRIES {
+            return Err(format!(
+                "{} holds over {RECORD_ENTRIES} files and directories: pack the largest \
+                 directories into archives and copy the record again",
+                root.display()
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(found)
 }

@@ -2,11 +2,11 @@
 //! Paths travel as Unix names, including ones that aren't UTF-8.
 
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use controller_link::record::{Entries, Revision, Stamp};
+use controller_link::record::{Revision, Stamp};
 use controller_link::stream::Unanswered;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
@@ -57,43 +57,11 @@ impl Request for CopiedRequest {
     }
 }
 
-pub fn open_file(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
 pub fn stamp_of(metadata: &fs::Metadata) -> Stamp {
     Stamp {
         size_bytes: metadata.len(),
         modified_seconds: metadata.mtime(),
     }
-}
-
-pub fn entries(root: &Path) -> Result<Entries, String> {
-    let mut found = Entries::default();
-    walk(root, |entry| {
-        match entry {
-            Ok((path, meta)) if meta.is_dir() => found.dirs.push(path),
-            Ok((path, meta)) if meta.is_file() => {
-                found.files.insert(path, stamp_of(&meta));
-            }
-            Ok(_) => {}
-            Err(error) => {
-                found.unread.get_or_insert(error);
-            }
-        }
-        if found.dirs.len() + found.files.len() > RECORD_ENTRIES {
-            return Err(format!(
-                "{} holds over {RECORD_ENTRIES} files and directories: pack the largest \
-                 directories into archives and copy the record again",
-                root.display()
-            ));
-        }
-        Ok(())
-    })?;
-    Ok(found)
 }
 
 /// Gives `visit` each file and directory below `root`, by its path below `root`, with its metadata,

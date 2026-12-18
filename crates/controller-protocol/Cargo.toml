@@ -21,7 +21,6 @@ schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 view = { path = "../view" }
 workspace = { path = "../workspace" }
-libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
