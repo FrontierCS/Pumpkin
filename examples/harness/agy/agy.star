@@ -1,4 +1,4 @@
-"""agy, Google's Antigravity CLI, as an agent's harness: `agy` adds agy 1.5.16 to an agent's image
+"""agy, Google's Antigravity CLI, as an agent's harness: `agy` adds agy 1.6.0 to an agent's image
 and writes the runtime of one unattended `antigravity --print`, with the route to its model.
 
 agy works in its workspace, and keeps its home (`HOME`), with its settings, its conversations and
@@ -11,9 +11,9 @@ The route allows the agent's model alone: it refuses a request agy makes on any 
 """
 
 # Where `layer/Dockerfile` installs agy.
-_ROOT = "/harness/agy-1.5.16"
+_ROOT = "/harness/agy-1.6.0"
 
-# The models agy 1.5.16 starts on that the Gemini API serves under the name agy asks it for, each
+# The models agy 1.6.0 starts on that the Gemini API serves under the name agy asks it for, each
 # with the thinking levels agy runs it at.
 _EFFORTS = {
     "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],

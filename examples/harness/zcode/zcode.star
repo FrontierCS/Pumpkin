@@ -1,18 +1,18 @@
-"""ZCode, Z.ai's coding agent, as an agent's harness: `zcode` adds ZCode 0.16.9 to an agent's image
+"""ZCode, Z.ai's coding agent, as an agent's harness: `zcode` adds ZCode 0.18.0 to an agent's image
 and writes the runtime of one unattended `zcode --prompt`, with the route to its model.
 
 ZCode works in its workspace, and keeps its home (`HOME`), with its configuration, its sessions
 and its other data (`ZCODE_DATA_BASE_DIR`), and its temporary files (`TMPDIR`) in a directory of
-its own there. It writes its last message to its standard output and an error to its standard
-error. It reaches the model only at the endpoint `sandboxd` serves, `MODEL_URL`, on the Chat
-Completions API, through the one provider its provider file names, with a stand-in key: the host
-holds the key, and the route passes no client's.
+its own there. It writes each turn's last message to its standard output and an error to its
+standard error. It reaches the model only at the endpoint `sandboxd` serves, `MODEL_URL`, on the
+Chat Completions API, through the one provider its provider file names, with a stand-in key: the
+host holds the key, and the route passes no client's.
 """
 
 load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs ZCode.
-_ROOT = "/harness/zcode-0.16.9"
+_ROOT = "/harness/zcode-0.18.0"
 
 # The reasoning levels the provider file offers, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "high", "max"]
@@ -132,11 +132,12 @@ def zcode(
         ),
         "runtime": {"agent": {
             "command": {
-                # ZCode on `node`, started directly (`node.star` says why). `--prompt` runs one
-                # turn, unattended, on the prompt, which the option takes whole, whatever it begins
-                # with, given as `--prompt=<text>`; and, by default, it writes only its last
-                # message to its standard output, and an error to its standard error
-                # (https://github.com/zai-org/ZCode/blob/29628c9acdb81b703bbd4080c207a0e7ce5e276e/apps/zcode-cli/packages/cli/src/prompt-command.ts#L418-L422).
+                # ZCode on `node`, started directly (`node.star` says why). `--prompt` runs
+                # unattended, on the prompt, which the option takes whole, whatever it begins with,
+                # given as `--prompt=<text>`; and, by default, it writes only each turn's last
+                # message to its standard output, the prompt's turn and any turn that work it left
+                # in the background starts, and an error to its standard error
+                # (https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/cli/src/prompt-command.ts#L464-L468).
                 # It asks no one for permission (`--mode yolo`), for the agent's sandbox confines
                 # it, and offers no web search or fetch, which reach past the model.
                 "argv": [
