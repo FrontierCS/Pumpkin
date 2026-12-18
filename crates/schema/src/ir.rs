@@ -41,6 +41,29 @@ pub use values::{
     Image, JsonPointer, Mode, ModelName, Models, Name, RolePath, Sha256Digest, WorkflowName,
 };
 
+/// A struct that a body is read into, [`Body`] or [`FinalBody`].
+///
+/// A reader that builds the IR from a task's values reads either from a function that a `def`
+/// makes, so that the task can't give the body a signature of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyStruct {
+    /// A job's body, which takes its caller's arguments.
+    Job,
+    /// The final call's body, which has no caller to give it any.
+    Final,
+}
+
+impl BodyStruct {
+    /// The body struct whose name, as it gives `serde`'s `deserialize_struct`, is `name`.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "Body" => Some(Self::Job),
+            "FinalBody" => Some(Self::Final),
+            _ => None,
+        }
+    }
+}
+
 /// The IR's root: a workflow as written, which [`crate::workflow::Workflow::parse`] checks.
 ///
 /// During work each agent calls its grants, leases runners and may save an output. The

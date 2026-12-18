@@ -4,10 +4,11 @@
 //!
 //! The kinds map one to one: a dict to a struct, or to an enum as its one key, the kind, and
 //! that key's value (`{"job": {…}}`); a list or a tuple to a sequence; a string to a string,
-//! which the IR's types check; an int to an integer, which they range-check; a float to a float;
-//! a bool to a bool; `None` to an absent option; an image to the string of its ID; and a function
-//! that a `def` makes to a body, the dict of its file's label and its name. Any other function is
-//! no data.
+//! which the IR's types check; an int to an integer, which they range-check; a finite float to a
+//! float; a bool to a bool; `None` to an absent option; and an image to the string of its ID.
+//! A body ([`ir::BodyStruct`]) is read from a function that a `def` makes, and from nothing
+//! else, as the dict of its file's label, its name and, for a job's, the arguments its definition
+//! declares. A function anywhere else is no data.
 //! Messages say what `serde` names in the language's words: an int type, for one, by the ints it
 //! holds.
 //!
@@ -368,8 +369,8 @@ fn words(expected: &dyn de::Expected) -> String {
 }
 
 /// A [`Value`] that `serde` reads as the IR's JSON would be read: an image is its ID, a string,
-/// and a function that a `def` makes is its body, `{"file": …, "def": …}`, its file's label in
-/// `sources`.
+/// and where the IR takes a body, a function that a `def` makes is that body, `{"file": …, "def":
+/// …}`, with its file's label in `sources`.
 struct De<'v, 'm> {
     value: &'v Value,
     /// Where `value` is in the IR.
@@ -470,7 +471,11 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
             Kind::None => visitor.visit_unit(),
             Kind::Bool(bool) => visitor.visit_bool(*bool),
             Kind::Int(int) => visitor.visit_i64(*int),
-            Kind::Float(float) => visitor.visit_f64(*float),
+            Kind::Float(float) if float.is_finite() => visitor.visit_f64(*float),
+            Kind::Float(_) => Err(Error::new(Message::Invalid {
+                found: self.value.shown(),
+                expected: String::from("a finite float"),
+            })),
             Kind::Str(text) => visitor.visit_str(text),
             Kind::Image(image) => {
                 let resolved = self.image(*image)?;
@@ -478,8 +483,9 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
             }
             Kind::List(items) | Kind::Tuple(items) => seq(self, items, visitor),
             Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
-            Kind::Function(function) => self.body(function, true, visitor),
-            Kind::Builtin(_) | Kind::Module(_) | Kind::Hosted(_) => Err(self.mismatch("data")),
+            Kind::Function(_) | Kind::Builtin(_) | Kind::Module(_) | Kind::Hosted(_) => {
+                Err(self.mismatch("JSON data: a dict, list, string, int, float, bool or None"))
+            }
         }
     }
 
@@ -578,21 +584,23 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match &self.value.kind {
             Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
-            Kind::Function(function) => self.body(function, true, visitor),
             _ => Err(self.mismatch("a dict")),
         }
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
         self,
-        _name: &'static str,
-        fields: &'static [&'static str],
+        name: &'static str,
+        _fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match &self.value.kind {
-            Kind::Function(function) => self.body(function, fields.contains(&"arguments"), visitor),
-            _ => self.deserialize_map(visitor),
-        }
+        let Some(body) = ir::BodyStruct::named(name) else {
+            return self.deserialize_map(visitor);
+        };
+        let Kind::Function(function) = &self.value.kind else {
+            return Err(self.mismatch("a function defined with `def` in a loaded file"));
+        };
+        self.body(function, body == ir::BodyStruct::Job, visitor)
     }
 
     fn deserialize_enum<V: Visitor<'de>>(
