@@ -19,7 +19,7 @@ use provider::{
 };
 use schema::ir::{AssetFiles, AssetPath, Image, Name};
 use schema::sandbox::SocketDial;
-use schema::workflow::{Class, Offers};
+use schema::workflow::{Class, Offers, StartupSeconds};
 use serde_json::json;
 
 const NOTHING: &str = "the stand-in provider runs nothing: test only placing, preparing or reaping";
@@ -46,7 +46,7 @@ impl Sim {
         };
         let class = Class {
             offers,
-            startup_seconds: NonZeroU64::new(30).unwrap(),
+            startup_seconds: StartupSeconds::new(30).unwrap(),
             usd_per_hour: None,
         };
         Self {

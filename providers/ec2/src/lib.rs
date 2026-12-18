@@ -23,7 +23,7 @@ use provider::{
 };
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
 use schema::sandbox::PrivateDial;
-use schema::workflow::{Class, Offers, UsdPerHour};
+use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -36,7 +36,8 @@ mod launch;
 mod user_data;
 
 // Default startup budget: launch + boot + containerd/pulls + container start + sandboxd dial.
-const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
+const STARTUP_SECONDS: StartupSeconds =
+    StartupSeconds::new(600 + 300 + 300 + 240 + 180 + 120).unwrap();
 
 const MILLIS_PER_CPU: NonZeroU64 = NonZeroU64::new(ir::MILLIS_PER_CPU).unwrap();
 
@@ -144,7 +145,7 @@ struct InstanceClass {
     cpu_model: Option<CpuModel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     usd_per_hour: Option<UsdPerHour>,
-    startup_seconds: Option<NonZeroU64>,
+    startup_seconds: Option<StartupSeconds>,
 }
 
 impl InstanceClass {

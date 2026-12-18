@@ -172,8 +172,8 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
                          model is offered only to roles that need it. `usd_per_hour` is what an \
                          instance costs an hour. With it, `ls` and a run's summary price the \
                          class's sandboxes. `startup_seconds` is the most seconds that an \
-                         instance's start may take, its images' pulls included. Without it, the \
-                         start may take 1740 seconds.",
+                         instance's start may take, its images' pulls included, at most a day. \
+                         Without it, the start may take 1740 seconds.",
                     ),
                     (
                         "images",
@@ -218,7 +218,7 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
                     (
                         "classes",
                         "Sandbox classes, by name. `cpu_millis` and `memory_bytes` are upper limits \
-                         for each role. `startup_seconds` bounds sandbox startup time. A class \
+                         for each role. `startup_seconds` bounds sandbox startup time, at most a day. A class \
                          with a GPU has `gpu`, as Modal names one, such as \"H100!\", or \
                          \"A100-80GB:2\" for two. It then has `gpu_model`, the model as nvidia-smi \
                          names it, such as \"NVIDIA H100 80GB HBM3\". A class with a GPU is \

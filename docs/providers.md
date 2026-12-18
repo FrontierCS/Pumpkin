@@ -58,6 +58,8 @@ A run's [hard end](glossary.md#hard-end) is the latest time any of its sandboxes
 - the longest `finalize_grace_seconds` among its agents;
 - the final call's `timeout_seconds` and its class's `startup_seconds`.
 
+`pumpkin check` refuses a workflow whose deadline, longest finalize grace and final timeout add up to over 30 days, and a provider refuses a class whose `startup_seconds` is over a day, so a hard end always fits the providers' timers.
+
 EC2 and Modal end each sandbox by the hard end even if the driver dies. At the hard end, an EC2 instance powers itself off, which terminates it. An EventBridge Scheduler schedule terminates it within two minutes after. Modal ends each sandbox at a timeout that Pumpkin sets to the hard end. The containerd provider sets no timer. A container ends when its driver exits, so a hung driver keeps it running.
 
 ## The controller
