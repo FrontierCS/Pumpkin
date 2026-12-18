@@ -51,6 +51,8 @@ mod helper;
 mod images;
 mod sandboxes;
 
+pub use helper::helper_beside;
+
 /// The provider's settings, in a table such as [the crate's](crate#settings).
 // Without `deny_unknown_fields`, so that a reader of settings may ignore a key that a later
 // version adds. A reader that refuses such a key finds it through `serde_ignored`.

@@ -16,7 +16,7 @@ use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::{counted, modal_helper};
+use crate::counted;
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 
@@ -343,7 +343,9 @@ impl Remote {
                 Ok(Box::new(reached))
             }
             (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
-                let script = modal_helper().map_err(Unusable::Refused)?;
+                let pumpkin = workspace::exe("expected Modal's helper beside it");
+                let script = pumpkin.and_then(|pumpkin| modal::helper_beside(&pumpkin));
+                let script = script.map_err(Unusable::Refused)?;
                 let dir = Workspace::find().map_err(Unusable::Refused)?.modal();
                 let reached = Modal::reach(settings, modal_config, &script, &dir, &report)?;
                 Ok(Box::new(reached))

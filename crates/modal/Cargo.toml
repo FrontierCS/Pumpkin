@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 engine = { path = "../engine" }
+install = { path = "../install" }
 placement = { path = "../placement" }
 provider = { path = "../provider" }
 schema = { path = "../schema" }

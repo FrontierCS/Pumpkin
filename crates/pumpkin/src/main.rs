@@ -450,22 +450,6 @@ fn config_path(given: Option<String>) -> Result<PathBuf, String> {
     given.map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))
 }
 
-fn modal_helper() -> Result<PathBuf, String> {
-    let pumpkin = workspace::exe("expected Modal's helper beside it")?;
-    let helper = pumpkin.with_file_name(install::File::ModalHelper.name());
-    let lock = pumpkin.with_file_name(install::File::ModalLock.name());
-    for file in [&helper, &lock] {
-        if !file.is_file() {
-            return Err(format!(
-                "{} doesn't exist: expected Modal's helper and its lock beside `pumpkin`, as \
-                 `cargo xtask build` puts them",
-                file.display()
-            ));
-        }
-    }
-    Ok(helper)
-}
-
 fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {
     let problems = counted(count, "problem");
     format!("{has} {problems}")

@@ -33,8 +33,8 @@ use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
 use crate::{
-    Reader, arg_flags, cli, closing_problems, config_path, controller, driver, job, modal_helper,
-    runs_dir, star, task_problems,
+    Reader, arg_flags, cli, closing_problems, config_path, controller, driver, job, runs_dir, star,
+    task_problems,
 };
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {
@@ -313,7 +313,8 @@ fn connect_remote<'e>(
             Ok((Connected::Ec2(ec2), target))
         }
         config::RemoteKind::Modal { settings, registry } => {
-            let helper = modal_helper()?;
+            let pumpkin = workspace::exe("expected Modal's helper beside it")?;
+            let helper = modal::helper_beside(&pumpkin)?;
             let registry = Registry::new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
