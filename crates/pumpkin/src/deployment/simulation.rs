@@ -6,9 +6,9 @@
 
 use aws::iam::{Allow, Filling, Simulation, Unallowed, simulate};
 use aws::{Cli, Problem};
+use iam::{CHECK, Principal};
 
 use super::Found;
-use crate::iam::{CHECK, Principal};
 
 /// Checks that IAM allows each of `principals`, each with its ARN, each of its statements, filled
 /// by `filling`. A statement whose placeholder has no value goes unchecked.

@@ -16,14 +16,13 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use ::aws::Cli;
+use config::{Find, Interface};
 use view::{Remote, Unviewed, Viewed};
 use voice::say;
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
 use super::{Address, CONNECT_TIMEOUT, Located, Reached};
-use crate::config;
-use crate::config::{Find, Interface};
 use crate::link::ViewRequest;
 
 /// What one request over one link came to.
@@ -259,7 +258,7 @@ fn connected<'a>(
 /// the first of its host's addresses that takes one, or why not.
 fn probed(address: &Address) -> io::Result<()> {
     let mut last = None;
-    for socket in (address.host.as_str(), address.port).to_socket_addrs()? {
+    for socket in (address.host(), address.port()).to_socket_addrs()? {
         match TcpStream::connect_timeout(&socket, CONNECT_TIMEOUT) {
             Ok(_) => return Ok(()),
             Err(error) => last = Some(error),

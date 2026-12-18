@@ -9,6 +9,7 @@ use std::time::Duration;
 use controller_link::cancel;
 use members::Member;
 use provider::RunTag;
+use reap::Scope;
 use runtime::Writer;
 use schema::frame;
 use stdx::Context as _;
@@ -17,7 +18,6 @@ use tempfile::NamedTempFile;
 use voice::next;
 
 use crate::link::{self, CancelAnswer, CancelRequest, ReapHead, ReapRequest};
-use crate::reaping::Scope;
 use crate::{cli, job};
 
 /// Answers `request`, as [`cancelled`] does, or refuses it.
@@ -90,7 +90,7 @@ fn cancelled(
     }
     let modal = modal(request.modal_bytes.map(|_| body))?;
     let (record, _) = crate::found(cli::RunName::Prefix(id.to_owned()), None)?;
-    if crate::reaping::signalled(&record)? {
+    if reap::signalled(&record)? {
         cancel::stopping(output).context("writing that the run stops failed")?;
     }
     let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));

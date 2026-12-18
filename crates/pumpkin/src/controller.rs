@@ -14,16 +14,16 @@ mod viewing;
 
 use std::fmt;
 use std::fs::{self, File, TryLockError};
-use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 pub(crate) use commands::{cancel, reap, run, wait};
+use config::controller::{Address, Name};
+use config::{Find, Interface};
 pub(crate) use listing::ls;
 use location::{Found, Located, Location};
-use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 use stdx::process::Environment;
 pub(crate) use viewing::Viewing;
@@ -32,7 +32,6 @@ use workspace::Workspace;
 
 use self::aws::{find, kept};
 pub(crate) use self::aws::{instances, live, tag, tagged};
-use crate::config::{self, Find, Interface};
 
 /// The controller's user, which runs every Pumpkin process there.
 pub(crate) const USER: &str = "pumpkin";
@@ -42,115 +41,6 @@ const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
 // Eight openings, after Ansible's backoff for a connection that did not get through.
 // https://github.com/ansible/ansible/blob/2a4acd774aec2625b09cca2284cb2a08654e4cdd/lib/ansible/plugins/connection/ssh.py#L550-L610
 const OPENINGS: u32 = 8;
-
-/// A controller's name, as a client's `[controllers.<name>]` names it: the `name` of its settings'
-/// `[deployment]`, as `deploy/aws` was applied with it. It starts with a letter, so it is never a
-/// run's id, which starts with a digit.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
-pub(crate) struct Name(String);
-
-impl TryFrom<String> for Name {
-    type Error = String;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        let bytes = name.as_bytes();
-        let allowed =
-            |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-        let fits = (1..=16).contains(&bytes.len())
-            && bytes.first().is_some_and(u8::is_ascii_lowercase)
-            && bytes.last() != Some(&b'-')
-            && bytes.iter().all(allowed);
-        if !fits {
-            return Err(format!(
-                "`{}` is not a controller's name: give the `name` of its settings' `[deployment]`, \
-                 1 to 16 of a-z, 0-9 and `-`, starting with a letter and ending with no `-`",
-                name.escape_debug()
-            ));
-        }
-        Ok(Self(name))
-    }
-}
-
-impl Name {
-    fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<Name> for String {
-    fn from(name: Name) -> Self {
-        name.0
-    }
-}
-
-impl AsRef<Path> for Name {
-    fn as_ref(&self) -> &Path {
-        Path::new(&self.0)
-    }
-}
-
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-/// Where a controller's `sshd` listens, as `[controllers.<name>] address` names it: a host, by its
-/// name or its IP address, and a port.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
-pub(crate) struct Address {
-    /// A name of letters, digits, `.` and `-` that starts with a letter or a digit, or an IP
-    /// address, without brackets, so never an option of `ssh`.
-    host: String,
-    port: u16,
-}
-
-impl TryFrom<String> for Address {
-    type Error = String;
-
-    fn try_from(address: String) -> Result<Self, Self::Error> {
-        let parsed = match address.parse::<SocketAddr>() {
-            // An address's scope, as of a link-local IPv6 address, is no part of a host.
-            Ok(SocketAddr::V6(socket)) if socket.scope_id() != 0 => None,
-            Ok(socket) => Some((socket.ip().to_string(), socket.port())),
-            Err(_) => address.rsplit_once(':').and_then(|(host, port)| {
-                let bytes = host.as_bytes();
-                let allowed =
-                    |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-');
-                let fits = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-                    && bytes.iter().all(allowed);
-                fits.then_some((host.to_owned(), port.parse().ok()?))
-            }),
-        };
-        match parsed {
-            Some((host, port)) if port != 0 => Ok(Self { host, port }),
-            _ => Err(format!(
-                "`{}` is not a controller's address: give its host and the port of its `sshd`, \
-                 such as `lab.example.org:2222` or `192.0.2.1:2222`",
-                address.escape_debug()
-            )),
-        }
-    }
-}
-
-impl From<Address> for String {
-    fn from(address: Address) -> Self {
-        address.to_string()
-    }
-}
-
-impl fmt::Display for Address {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { host, port } = self;
-        if host.contains(':') {
-            write!(f, "[{host}]:{port}")
-        } else {
-            write!(f, "{host}:{port}")
-        }
-    }
-}
 
 /// The directory of this machine's copies of the records of controller `name`'s runs, `<name>` in
 /// the default runs directory, so that no two controllers' copies, nor this machine's own runs,
@@ -229,7 +119,7 @@ impl Reached {
                 interface: Interface::PublicIp,
             } => format!("{name}.{}.public_ip", region.as_str()),
             // As `ssh` names a host at a port other than 22 in `known_hosts`.
-            Find::Address(address) => format!("[{}]:{}", address.host, address.port),
+            Find::Address(address) => format!("[{}]:{}", address.host(), address.port()),
         };
         let location = Location::new(Workspace::find()?.controller().join(&alias))?;
         let kept = kept()?;
@@ -308,9 +198,9 @@ impl Reached {
         ssh.args(self.ssh_options());
         let host = match at {
             Located::Ec2 { address, .. } => address.to_string(),
-            Located::Address(Address { host, port }) => {
-                ssh.args(["-o".to_owned(), format!("Port={port}")]);
-                host.clone()
+            Located::Address(address) => {
+                ssh.args(["-o".to_owned(), format!("Port={}", address.port())]);
+                address.host().to_owned()
             }
         };
         ssh.arg(format!("{USER}@{host}")).arg(remote);

@@ -17,15 +17,15 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use engine::prune::{HIGH_PERCENT, Held};
+use iam::JOB;
 use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
 use voice::{Exit, say};
 
-use crate::iam::JOB;
+use crate::cli;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::{cli, config};
 
 mod installs;
 mod records;
@@ -90,7 +90,7 @@ pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus>
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = job;
-    let home = crate::home("run the job as the controller's user")?;
+    let home = workspace::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
     materialize(&home, &id, &tree, &working)?;
     let jobs = jobs::tmpfs()?;
@@ -251,7 +251,7 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
 fn assemble(
     target: &crate::host::Target,
     sent: &Path,
-) -> Result<(String, crate::controller::Name), String> {
+) -> Result<(String, config::controller::Name), String> {
     let settings = target.settings();
     let value = settings.read(&JOB.settings)?;
     let named = format!("the controller's settings, {settings},");

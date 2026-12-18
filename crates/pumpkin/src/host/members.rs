@@ -5,10 +5,10 @@
 
 use std::path::Path;
 
+use iam::HOST;
 use members::Members;
 use voice::Exit;
 
-use crate::iam::HOST;
 use crate::job::{Deployment, Source};
 
 const DIR: &str = "/etc/ssh/pumpkin";

@@ -253,6 +253,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
+name = "config"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "carrier",
+ "containerd",
+ "ec2",
+ "engine",
+ "modal",
+ "route",
+ "runtime",
+ "schema",
+ "serde",
+ "serde_ignored",
+ "stdx",
+ "toml",
+ "workspace",
+]
+
+[[package]]
 name = "containerd"
 version = "0.0.0"
 dependencies = [
@@ -547,6 +567,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iam"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "ec2",
+]
+
+[[package]]
 name = "install"
 version = "0.0.0"
 
@@ -703,6 +731,7 @@ version = "0.0.0"
 dependencies = [
  "engine",
  "expect-test",
+ "install",
  "placement",
  "provider",
  "schema",
@@ -882,6 +911,7 @@ dependencies = [
  "aws",
  "carrier",
  "clap",
+ "config",
  "containerd",
  "containerd-provider",
  "controller-link",
@@ -889,6 +919,7 @@ dependencies = [
  "engine",
  "expect-test",
  "guide",
+ "iam",
  "install",
  "jiff",
  "jobs",
@@ -901,17 +932,17 @@ dependencies = [
  "placement",
  "progress",
  "provider",
- "recipe",
+ "reap",
  "retention",
  "route",
  "runtime",
  "rustix",
  "schema",
  "serde",
- "serde_ignored",
  "serde_json",
  "sha2",
  "stdx",
+ "task",
  "tempfile",
  "test-support",
  "tls",
@@ -942,6 +973,25 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
+]
+
+[[package]]
+name = "reap"
+version = "0.0.0"
+dependencies = [
+ "config",
+ "containerd-provider",
+ "ec2",
+ "modal",
+ "provider",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
 ]
 
 [[package]]
@@ -1230,6 +1280,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "task"
+version = "0.0.0"
+dependencies = [
+ "containerd",
+ "engine",
+ "install",
+ "lang",
+ "placement",
+ "recipe",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
 ]
 
 [[package]]

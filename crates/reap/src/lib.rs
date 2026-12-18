@@ -7,54 +7,19 @@ use std::path::{Path, PathBuf};
 use containerd_provider::Containerd;
 use ec2::Ec2;
 use modal::Modal;
-use progress::ending::{Printed, end};
 use provider::{SandboxId, Sweep, Unusable};
 use runtime::{Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
+use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::{cli, config, controller, counted, default_config, found, modal_helper, runs_dir};
+pub const STOPPING: &str = "it ends once its sandboxes are deleted";
 
-pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
-
-pub(crate) fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
-    let cli::Cancel {
-        run,
-        runs,
-        controller,
-        any_member,
-    } = flags;
-    if let Some((client, prefix)) = crate::client_of(&run, runs.as_ref(), controller)? {
-        return controller::cancel(&client, prefix, any_member);
-    }
-    let (record, runs) = found(run, runs)?;
-    let named = &next::At::Runs(runs);
-    if signalled(&record)? {
-        say(format_args!(
-            "stopping run {}, recorded in {}: {STOPPING}",
-            record.id(),
-            record.dir().display()
-        ));
-    }
-    let reached = Scope::Local.ended(&record)??.said(named)?;
-    // Exit status reflects whether the run ended and every provider was reached.
-    let ending = record.wait(|| {})?;
-    end(&record, &ending, Printed::Nothing, named, record.args())?;
-    if !reached {
-        advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(named),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
-}
-
-pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
+pub fn signalled(record: &Record) -> Result<bool, String> {
     let id = record.id();
     let Some(pid) = record.driver()? else {
         return Ok(false);
@@ -77,33 +42,18 @@ pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
 /// Whose runs a reap serves: this machine's, or a client's on the controller, with the Modal
 /// configuration file that the client sent, if any.
 #[derive(Clone, Copy)]
-pub(crate) enum Scope<'a> {
+pub enum Scope<'a> {
     Local,
     Controller(Option<&'a Path>),
 }
 
-/// Reaps ended or lost runs, leaving live runs to their drivers.
-pub(crate) fn reap(flags: cli::Reap) -> Result<Exit, String> {
-    let cli::Reap { runs, controller } = flags;
-    if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
-    {
-        return controller::reap(&client);
-    }
-    let (runs, absolute) = runs_dir(runs)?;
-    let named = &next::At::Runs(absolute);
-    let mut swept = ReapedRuns::default();
-    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
-    Ok(swept.report(named))
-}
-
 impl Scope<'_> {
-    pub(crate) fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
+    pub fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
         record.wait(|| {})?;
         Ok(reaped(record, &mut Reaching::new(self)))
     }
 
-    pub(crate) fn sweep(
+    pub fn sweep(
         self,
         runs: &Path,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
@@ -159,14 +109,14 @@ impl Scope<'_> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Reaping {
+pub enum Reaping {
     Reaped(RunReaped),
     Unreaped { id: String, message: String },
     Other { id: String, build: Option<String> },
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct RunReaped {
+pub struct RunReaped {
     id: String,
     record: String,
     unreached: Vec<(Name, String)>,
@@ -188,7 +138,7 @@ impl RunReaped {
         self.unreached.is_empty()
     }
 
-    pub(crate) fn said(self, at: &next::At) -> Result<bool, String> {
+    pub fn said(self, at: &next::At) -> Result<bool, String> {
         self.say(at);
         if let Some(failed) = self.failed {
             return Err(failed);
@@ -260,14 +210,14 @@ impl RunReaped {
 }
 
 #[derive(Default)]
-pub(crate) struct ReapedRuns {
+pub struct ReapedRuns {
     unreaped: Vec<String>,
     unreached: Vec<String>,
     others: BTreeMap<String, Vec<String>>,
 }
 
 impl ReapedRuns {
-    pub(crate) fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
+    pub fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
         match reaping {
             Reaping::Reaped(run) => {
                 run.say(at);
@@ -300,7 +250,7 @@ impl ReapedRuns {
         Ok(())
     }
 
-    pub(crate) fn report(self, at: &next::At) -> Exit {
+    pub fn report(self, at: &next::At) -> Exit {
         let Self {
             unreaped,
             unreached,
@@ -392,7 +342,9 @@ impl Remote {
                 Ok(Box::new(reached))
             }
             (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
-                let script = modal_helper().map_err(Unusable::Refused)?;
+                let pumpkin = workspace::exe("expected Modal's helper beside it");
+                let script = pumpkin.and_then(|pumpkin| modal::helper_beside(&pumpkin));
+                let script = script.map_err(Unusable::Refused)?;
                 let dir = Workspace::find().map_err(Unusable::Refused)?.modal();
                 let reached = Modal::reach(settings, modal_config, &script, &dir, &report)?;
                 Ok(Box::new(reached))
@@ -512,8 +464,8 @@ fn run_config(record: &Record) -> Result<PathBuf, String> {
     let at = flags.iter().position(|flag| flag == "--config");
     match at.and_then(|at| flags.get(at + 1)) {
         Some(config) => Ok(PathBuf::from(config)),
-        // `default_config` only fails when `HOME` is unset or empty.
-        None => default_config().map_err(|_| {
+        // `default_path` only fails when `HOME` is unset or empty.
+        None => config::default_path().map_err(|_| {
             "its record names no `--config`, so it ran on the default configuration, which HOME \
              places, but HOME is unset or empty: set it as it was when the run ran"
                 .to_owned()

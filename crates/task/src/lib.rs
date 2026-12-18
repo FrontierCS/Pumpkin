@@ -1,6 +1,12 @@
-//! Resolve task paths below the nearest `PUMPKIN.star` without following
-//! symbolic links. Keep the paths a controller needs to reproduce the task.
-//! Only the standard library catalog can supply a `@pumpkin//` source.
+//! A task as `pumpkin` reads it: evaluated, its images built, its bodies called, and its files
+//! formatted.
+//!
+//! A task's files are below its root, the nearest directory that holds [`MARKER`]. Its paths
+//! resolve there without following symbolic links, and [`reached`] keeps those that a controller
+//! needs to reproduce the task. Only the standard library catalog can supply a `@pumpkin//`
+//! source. [`checked`] evaluates a task with `lang` and checks it, and its [`TaskImages`] build its
+//! images. [`bodies`] gives the runtime the workflow's bodies, and [`style`] formats and lints
+//! `.star` files with the formatter beside `pumpkin`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt as _;
@@ -11,24 +17,29 @@ use engine::BuildContext;
 use lang::{Args, Label, Loader, Plan, Problems, Recipe, SourceMap};
 use recipe::Given;
 use schema::ir::Image;
+use schema::words::counted;
 use schema::workflow::Workflow;
+use stdx::terminal::Text;
+use voice::show;
 
+pub mod bodies;
 mod build;
+pub mod style;
 
-pub(crate) use build::BuildMode;
+pub use build::BuildMode;
 
-use crate::bodies::{self, Keeping, Sources};
+use crate::bodies::{Keeping, Sources};
 use crate::style::Formatter;
 
 /// The file at a task's root, where its `//` labels start.
-pub(crate) const MARKER: &str = "PUMPKIN.star";
+pub const MARKER: &str = "PUMPKIN.star";
 
 #[derive(Clone)]
 /// A task's entry file, as the operator named it: a path whose name ends in `.star`.
-pub(crate) struct Entry(String);
+pub struct Entry(String);
 
 impl Entry {
-    pub(crate) fn parse(path: String) -> Result<Self, String> {
+    pub fn parse(path: String) -> Result<Self, String> {
         let star = Path::new(&path)
             .file_name()
             .is_some_and(|name| name.as_bytes().ends_with(b".star"));
@@ -41,7 +52,7 @@ impl Entry {
         Ok(Self(path))
     }
 
-    pub(crate) fn path(&self) -> &str {
+    pub fn path(&self) -> &str {
         &self.0
     }
 }
@@ -286,15 +297,15 @@ fn comments_only(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) struct Reach {
-    pub(crate) root: PathBuf,
-    pub(crate) paths: BTreeSet<String>,
-    pub(crate) workflow: Workflow,
+pub struct Reach {
+    pub root: PathBuf,
+    pub paths: BTreeSet<String>,
+    pub workflow: Workflow,
 }
 
 /// Collects the paths a controller needs to reproduce the task's workspace.
-pub(crate) fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, String> {
-    checked(
+pub fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, String> {
+    evaluated(
         entry,
         args,
         |Task {
@@ -311,20 +322,20 @@ pub(crate) fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Proble
     )
 }
 
-pub(crate) struct Checked {
-    pub(crate) lint: Result<(), Problems>,
-    pub(crate) workflow: Workflow,
-    pub(crate) source_map: SourceMap,
+pub struct Checked {
+    pub lint: Result<(), Problems>,
+    pub workflow: Workflow,
+    pub source_map: SourceMap,
 }
 
 /// Returns the workflow even when lint finds problems so the caller can also report
 /// configuration errors.
-pub(crate) fn check(
+pub fn check(
     entry: &Entry,
     args: &Args,
     formatter: &Formatter,
 ) -> Result<Result<Checked, Problems>, String> {
-    checked(
+    evaluated(
         entry,
         args,
         |Task {
@@ -348,13 +359,13 @@ pub(crate) fn check(
 /// An engine tag for each image the task built or found in the cache.
 pub(crate) type Tags = BTreeMap<Image, String>;
 
-pub(crate) struct Task<'r> {
-    pub(crate) workflow: Workflow,
-    pub(crate) source_map: SourceMap,
-    pub(crate) images: TaskImages<'r>,
+pub struct Task<'r> {
+    pub workflow: Workflow,
+    pub source_map: SourceMap,
+    pub images: TaskImages<'r>,
 }
 
-pub(crate) struct TaskImages<'r> {
+pub struct TaskImages<'r> {
     root: &'r Root,
     plan: Plan,
     sources: Sources,
@@ -364,7 +375,15 @@ pub(crate) struct TaskImages<'r> {
 ///
 /// The outer error is a failure outside the task, such as a file that can't be read; the inner is
 /// the task's own problems, which `then` never sees.
-pub(crate) fn checked<T: Send>(
+pub fn checked<T: Send>(
+    entry: &Entry,
+    args: &Args,
+    then: impl FnOnce(Task<'_>) -> Result<Result<T, Problems>, String> + Send,
+) -> Result<Result<T, Problems>, String> {
+    evaluated(entry, args, then)
+}
+
+fn evaluated<T: Send>(
     entry: &Entry,
     args: &Args,
     then: impl FnOnce(Task<'_>) -> Result<Result<T, Problems>, String> + Send,
@@ -404,4 +423,20 @@ fn evaluating<T: Send>(evaluate: impl FnOnce() -> T + Send) -> Result<T, String>
     // limit makes it, which may be less.
     stdx::on_stack("evaluation", lang::STACK_BYTES, evaluate)
         .map_err(|error| format!("a thread to evaluate the task on can't be started: {error}"))
+}
+
+pub fn arg_flags(args: &Args) -> impl Iterator<Item = String> {
+    let flags = args
+        .iter()
+        .map(|(name, value)| ["--arg".to_owned(), format!("{name}={value}")]);
+    flags.flatten()
+}
+
+/// Says `problems`, those of the task at `entry`, and gives the line that closes them.
+pub fn problems(entry: &Entry, problems: &Problems) -> String {
+    // Each problem reads as its first line names its place and those after show it, so only the
+    // line that closes them is said as `pumpkin`'s.
+    show(&Text::escaped(&format!("{problems}\n")));
+    let count = counted(problems.count(), "problem");
+    format!("{entry}: the task has {count}")
 }

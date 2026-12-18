@@ -9,17 +9,18 @@
 // https://github.com/kubernetes/kubernetes/blob/a866cbe2e5bbaa01cfd5e969aa3e033f3282a8a2/cmd/kubeadm/app/cmd/cmd.go#L37
 // https://github.com/kubernetes/kubernetes/blob/a866cbe2e5bbaa01cfd5e969aa3e033f3282a8a2/staging/src/k8s.io/kubectl/pkg/cmd/cmd.go#L273
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::iter;
 use std::path::PathBuf;
 
 use aws::ParameterArn;
-use clap::{CommandFactory as _, FromArgMatches as _, Parser};
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use clap::{Arg, CommandFactory as _, FromArgMatches as _, Parser};
+use iam::Principal;
 
 use super::notes::ADMIN;
 use super::{Command, Program, Refusal, first_word, flagged, noted, printed};
 use crate::host::{Kind, Target};
-use crate::iam::{self, Principal};
 
 /// The name that makes `pumpkin` run as `pumpkin-admin`. An install holds a link to `pumpkin` by
 /// that name.
@@ -76,7 +77,7 @@ enum Parsed {
     #[command(after_help = iam::placeholders())]
     Policy {
         /// The principal whose policy to print.
-        #[arg(value_name = "principal")]
+        #[arg(value_name = "principal", value_parser = Principals::new())]
         principal: Principal,
     },
     /// Stop the controller once it has been idle for 30 minutes.
@@ -106,6 +107,46 @@ enum Parsed {
         #[arg(value_name = "dir")]
         dir: PathBuf,
     },
+}
+
+/// The parser of `policy`'s principal, by its name, whose help lists each principal with what it
+/// is.
+#[derive(Clone)]
+struct Principals(PossibleValuesParser);
+
+impl Principals {
+    fn new() -> Self {
+        let named = (Principal::ALL.iter())
+            .map(|principal| PossibleValue::new(principal.name()).help(principal.about()));
+        Self(PossibleValuesParser::new(named))
+    }
+}
+
+impl TypedValueParser for Principals {
+    type Value = Principal;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<Principal, clap::Error> {
+        // A name that isn't UTF-8 is refused by its lossy text, among the principals' names, as
+        // clap refuses a value of a `ValueEnum`:
+        // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/builder/value_parser.rs#L1110-L1118
+        let name = self
+            .0
+            .parse_ref(cmd, arg, OsStr::new(&*value.to_string_lossy()))?;
+        let found = (Principal::ALL.iter()).find(|principal| principal.name() == name);
+        let Some(principal) = found else {
+            unreachable!("the parser admits only a principal's name");
+        };
+        Ok(*principal)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        self.0.possible_values()
+    }
 }
 
 /// The admin's command line, with the examples and statuses that end each help.

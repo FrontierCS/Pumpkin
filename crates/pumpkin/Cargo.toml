@@ -13,11 +13,13 @@ test = false
 [dependencies]
 aws = { path = "../aws" }
 carrier = { path = "../carrier" }
+config = { path = "../config" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../containerd-provider" }
 controller-link = { path = "../controller-link" }
 ec2 = { path = "../ec2" }
 engine = { path = "../engine" }
+iam = { path = "../iam" }
 install = { path = "../install" }
 jobs = { path = "../jobs" }
 lang = { path = "../lang" }
@@ -26,12 +28,13 @@ modal = { path = "../modal" }
 placement = { path = "../placement" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }
-recipe = { path = "../recipe" }
+reap = { path = "../reap" }
 retention = { path = "../retention" }
 route = { path = "../route" }
 runtime = { path = "../runtime" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
+task = { path = "../task" }
 tls = { path = "../tls" }
 view = { path = "../view" }
 voice = { path = "../voice" }
@@ -41,7 +44,6 @@ jiff.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
-serde_ignored.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

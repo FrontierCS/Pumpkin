@@ -14,13 +14,13 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use iam::HOST;
 pub(crate) use pin::ReleasePin;
 use stdx::process::{Bound, Echo, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
 use super::Target;
-use crate::iam::HOST;
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";

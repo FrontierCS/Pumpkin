@@ -39,11 +39,12 @@ pub(super) fn known(path: &Path, text: &str, unknown: &[Vec<Step>]) -> Result<()
     ))
 }
 
-/// Removes from `tables` each key that no table of a configuration takes, and returns their names,
-/// as [`removed`] gives them. Fails if `tables` isn't a configuration once they are gone. The error
-/// says where as `toml` does: by the keys that lead there, without an enum's variant, such as a
-/// provider's kind.
-pub(crate) fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
+/// Removes from `tables` each key that no table of a configuration takes, and returns their names.
+///
+/// The names are as `removed` gives them. Fails if `tables` isn't a configuration once they are
+/// gone. The error says where as `toml` does: by the keys that lead there, without an enum's
+/// variant, such as a provider's kind.
+pub fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, String> {
     // `toml` puts the keys on a line of their own, and ends with a newline.
     let shown = |error: toml::de::Error| error.to_string().trim_end().replace('\n', " ");
     let (_, unknown) = self::tables(tables.clone()).map_err(shown)?;
@@ -59,7 +60,7 @@ pub(crate) fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, St
 /// The edit that a configuration with `[controller]`, the table `single`, needs.
 fn single_controller(single: &toml::Value) -> String {
     let name = single.get("name").and_then(toml::Value::as_str);
-    let name = name.filter(|name| crate::controller::Name::try_from((*name).to_owned()).is_ok());
+    let name = name.filter(|name| super::controller::Name::try_from((*name).to_owned()).is_ok());
     let name = name.unwrap_or("<name>");
     format!(
         "a configuration names each controller in `[controllers.<name>]`, not `[controller]`: \

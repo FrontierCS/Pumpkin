@@ -13,31 +13,25 @@ pub(crate) use schema::words::{counted, size};
 use stdx::Context;
 use stdx::terminal::Text;
 use view::Remote as _;
-use voice::{Exit, next, print_painted, say, show};
+use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
-mod bodies;
 mod cli;
-mod config;
 mod controller;
 mod deployment;
 mod driver;
 mod host;
-mod iam;
 mod job;
 mod keydir;
 mod link;
 mod manifest;
-mod reaping;
 mod run;
 mod sandboxd;
 mod serve;
-mod star;
-mod style;
 
-use progress::ending::{end, follow, here};
+use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
-use reaping::{cancel, reap};
+use reap::{ReapedRuns, STOPPING, Scope, signalled};
 use run::{driver_run, run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
@@ -77,7 +71,7 @@ fn main() -> Exit {
         Ok(cli::Command::Cancel(flags)) => cancel(flags),
         Ok(cli::Command::Reap(flags)) => reap(flags),
         Ok(cli::Command::Check(flags)) => check(flags),
-        Ok(cli::Command::Fmt(flags)) => style::fmt(flags),
+        Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
         Ok(cli::Command::Job(flags)) => job::job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
@@ -172,7 +166,7 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
 fn client_of<'r>(
     run: &'r cli::RunName,
     runs: Option<&String>,
-    controller: Option<controller::Name>,
+    controller: Option<config::controller::Name>,
 ) -> Result<Option<(config::Client, &'r str)>, String> {
     if runs.is_some() {
         return Ok(None);
@@ -211,6 +205,54 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     }
     let (record, runs) = found(run, runs)?;
     follow(&record, "wait", &next::At::Runs(runs), printed)
+}
+
+fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
+    let cli::Cancel {
+        run,
+        runs,
+        controller,
+        any_member,
+    } = flags;
+    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
+        return controller::cancel(&client, prefix, any_member);
+    }
+    let (record, runs) = found(run, runs)?;
+    let named = &next::At::Runs(runs);
+    if signalled(&record)? {
+        say(format_args!(
+            "stopping run {}, recorded in {}: {STOPPING}",
+            record.id(),
+            record.dir().display()
+        ));
+    }
+    let reached = Scope::Local.ended(&record)??.said(named)?;
+    // Exit status reflects whether the run ended and every provider was reached.
+    let ending = record.wait(|| {})?;
+    end(&record, &ending, Printed::Nothing, named, record.args())?;
+    if !reached {
+        advise(
+            "remove what it left once its provider can be reached",
+            &next::reap(named),
+        );
+        return Ok(Exit::Partial);
+    }
+    Ok(Exit::Success)
+}
+
+/// Reaps ended or lost runs, leaving live runs to their drivers.
+fn reap(flags: cli::Reap) -> Result<Exit, String> {
+    let cli::Reap { runs, controller } = flags;
+    if runs.is_none()
+        && let Some(client) = config::client(None, controller.as_ref())?
+    {
+        return controller::reap(&client);
+    }
+    let (runs, absolute) = runs_dir(runs)?;
+    let named = &next::At::Runs(absolute);
+    let mut swept = ReapedRuns::default();
+    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
+    Ok(swept.report(named))
 }
 
 fn ls(flags: cli::Ls) -> Result<Exit, String> {
@@ -299,19 +341,19 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
         args: cli::TaskArgs(args),
         config,
     } = flags;
-    let formatter = style::Formatter::beside()?;
+    let formatter = task::style::Formatter::beside()?;
     let settings = check_config(config.as_deref())?;
     let mut failed = Vec::new();
     for entry in &entries {
-        match star::check(entry, &args, &formatter) {
-            Ok(Ok(star::Checked {
+        match task::check(entry, &args, &formatter) {
+            Ok(Ok(task::Checked {
                 lint,
                 workflow,
                 source_map,
             })) => {
                 let mut passed = true;
                 if let Err(problems) = lint {
-                    say(task_problems(entry, &problems));
+                    say(task::problems(entry, &problems));
                     passed = false;
                 }
                 if let Some((path, config)) = &settings {
@@ -337,7 +379,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                     continue;
                 }
             }
-            Ok(Err(problems)) => say(task_problems(entry, &problems)),
+            Ok(Err(problems)) => say(task::problems(entry, &problems)),
             Err(error) => say(format_args!("{entry}: {error}")),
         }
         failed.push(entry);
@@ -345,7 +387,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     if failed.is_empty() {
         return Ok(Exit::Success);
     }
-    let mut flags = arg_flags(&args).collect::<Vec<String>>();
+    let mut flags = task::arg_flags(&args).collect::<Vec<String>>();
     if let Some(config) = &config {
         flags.extend([
             "--config".to_owned(),
@@ -364,7 +406,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
 fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForCheck)>, String> {
     let path = match config {
         Some(config) => PathBuf::from(config),
-        None => match default_config() {
+        None => match config::default_path() {
             // If the lookup fails, try reading the file so the operator sees the error.
             Ok(path) if path.try_exists().unwrap_or(true) => path,
             Ok(_) | Err(_) => return Ok(None),
@@ -374,18 +416,52 @@ fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForChec
     Ok(Some((path, config)))
 }
 
-fn arg_flags(args: &lang::Args) -> impl Iterator<Item = String> {
-    let flags = args
-        .iter()
-        .map(|(name, value)| ["--arg".to_owned(), format!("{name}={value}")]);
-    flags.flatten()
-}
-
-fn task_problems(entry: &star::Entry, problems: &lang::Problems) -> String {
-    // Each problem reads as its first line names its place and those after show it, so only the
-    // line that closes them is said as `pumpkin`'s.
-    show(&Text::escaped(&format!("{problems}\n")));
-    closing_problems(format_args!("{entry}: the task has"), problems.count())
+fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
+    let cli::Fmt { paths, check } = flags;
+    let formatter = task::style::Formatter::beside()?;
+    let mut files = Vec::new();
+    if paths.is_empty() {
+        task::style::star_files(Path::new("."), &mut files)?;
+        // Said by their paths below the working directory, as `.` adds nothing to them.
+        for file in &mut files {
+            if let Ok(below) = file.strip_prefix(".") {
+                *file = below.to_owned();
+            }
+        }
+    }
+    for path in &paths {
+        task::style::star_files(Path::new(path), &mut files)?;
+    }
+    let mut failed = Vec::new();
+    for file in files {
+        let problem = match task::style::formatted(&formatter, &file, check) {
+            Ok(false) if check => format!("{}: the file isn't formatted", file.display()),
+            Ok(_) => continue,
+            Err(problem) => problem,
+        };
+        say(problem);
+        failed.push(file);
+    }
+    if failed.is_empty() {
+        return Ok(Exit::Success);
+    }
+    let failed: Result<Vec<String>, String> = (failed.iter())
+        .map(|file| match file.to_str() {
+            Some(file) => workspace::absolute_utf8(file, "the file"),
+            None => Err(format!(
+                "{} isn't UTF-8, as the commands that `pumpkin` says to run next name it: give \
+                 it a name that is",
+                file.display()
+            )),
+        })
+        .collect();
+    let failed = failed?;
+    let them = if failed.len() == 1 { "it" } else { "them" };
+    let again = if check { "" } else { " again" };
+    Err(format!(
+        "to format {them}{again}: {}",
+        next::again("fmt", &[], &failed)
+    ))
 }
 
 fn default_runs() -> Result<String, String> {
@@ -401,36 +477,7 @@ fn default_runs() -> Result<String, String> {
 }
 
 fn config_path(given: Option<String>) -> Result<PathBuf, String> {
-    given.map_or_else(default_config, |config| Ok(PathBuf::from(config)))
-}
-
-fn default_config() -> Result<PathBuf, String> {
-    Ok(home("name the configuration with `--config`")?.join(".config/pumpkin/pumpkin.toml"))
-}
-
-/// The home directory, `HOME`; failing without one, the error says what the operator can do
-/// `instead`.
-fn home(instead: &str) -> Result<PathBuf, String> {
-    // From `HOME` alone, not `XDG_CONFIG_HOME`, so configuration lookup takes no extra variable.
-    let home = env::var_os("HOME").filter(|home| !home.is_empty());
-    home.map(PathBuf::from)
-        .ok_or_else(|| format!("HOME is unset or empty: set it, or {instead}"))
-}
-
-fn modal_helper() -> Result<PathBuf, String> {
-    let pumpkin = workspace::exe("expected Modal's helper beside it")?;
-    let helper = pumpkin.with_file_name(install::File::ModalHelper.name());
-    let lock = pumpkin.with_file_name(install::File::ModalLock.name());
-    for file in [&helper, &lock] {
-        if !file.is_file() {
-            return Err(format!(
-                "{} doesn't exist: expected Modal's helper and its lock beside `pumpkin`, as \
-                 `cargo xtask build` puts them",
-                file.display()
-            ));
-        }
-    }
-    Ok(helper)
+    given.map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))
 }
 
 fn closing_problems(has: fmt::Arguments<'_>, count: usize) -> String {

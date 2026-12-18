@@ -46,7 +46,7 @@ const UPTIME: &str = "/proc/uptime";
 
 /// Answers a client's link on the standard input and output, as the module says, for `member`.
 pub(crate) fn serve(member: &Member) -> Result<Exit, String> {
-    let home = crate::home("run `serve` as the controller's user, whose home holds the runs")?;
+    let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
     let mut marks = Marks::default();
     marks.mark();
     let stdin = io::stdin().as_fd().try_clone_to_owned();
@@ -295,7 +295,7 @@ pub(crate) fn up_seconds() -> Result<u64, String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
-    let drain = crate::job::drain_status(&crate::iam::JOB.settings)
+    let drain = crate::job::drain_status(&iam::JOB.settings)
         .and_then(|status| status.drain)
         .map(HealthDrain::from);
     Ok(Health {

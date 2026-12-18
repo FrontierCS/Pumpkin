@@ -12,13 +12,12 @@
 
 mod envelope;
 
+use config::controller::Name;
 pub(crate) use envelope::{Drain, NEWEST, OLDEST, Taken, Version, drained, take};
 use serde::Deserialize;
 use voice::say;
 
 use super::Source;
-use crate::config;
-use crate::controller::Name;
 use crate::host::ReleasePin;
 
 /// The `[deployment]` of a controller's settings, which the deployment wrote.

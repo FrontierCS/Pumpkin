@@ -1,6 +1,7 @@
-//! The workflow's bodies, as a check reads them and a run calls them: each evaluation of a body's
-//! file reads the text that the workflow's evaluation read, with the same args, so that it gives
-//! the same function, whatever changed on disk since.
+//! The workflow's bodies, as a check reads them and a run calls them.
+//!
+//! Each evaluation of a body's file reads the text that the workflow's evaluation read, with the
+//! same args, so that it gives the same function, whatever changed on disk since.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ use serde_json::{Map, Value};
 
 /// The text of each file that the workflow's evaluation read, by its label.
 #[derive(Default)]
-pub(crate) struct Sources(BTreeMap<Label, String>);
+pub struct Sources(BTreeMap<Label, String>);
 
 impl Loader for &Sources {
     fn load(&mut self, label: &Label) -> Result<String, String> {
@@ -47,7 +48,7 @@ impl<'l, L: Loader> Keeping<'l, L> {
 
 impl Sources {
     /// The text of each file, by its label.
-    pub(crate) fn texts(&self) -> &BTreeMap<Label, String> {
+    pub fn texts(&self) -> &BTreeMap<Label, String> {
         &self.0
     }
 }
@@ -101,16 +102,16 @@ fn body<'b>(file: &'b Label, def: &'b Name, keywords: &'b Map<String, Value>) ->
 }
 
 /// The bodies of the workflow that a run runs, each called on an evaluation of its file afresh,
-/// as [`check`] has checked it.
-pub(crate) struct Bodies<'a> {
+/// as `check` has checked it.
+pub struct Bodies<'a> {
     sources: &'a Sources,
     args: &'a Args,
 }
 
 impl<'a> Bodies<'a> {
-    /// The bodies of the workflow evaluated with `args`, whose files `sources` holds, as [`check`]
+    /// The bodies of the workflow evaluated with `args`, whose files `sources` holds, as `check`
     /// gives them.
-    pub(crate) fn new(sources: &'a Sources, args: &'a Args) -> Self {
+    pub fn new(sources: &'a Sources, args: &'a Args) -> Self {
         Self { sources, args }
     }
 
