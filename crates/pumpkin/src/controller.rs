@@ -31,7 +31,6 @@ use voice::{next, say};
 use workspace::Workspace;
 
 use self::aws::{find, kept};
-pub(crate) use self::aws::{instances, live, tag, tagged};
 
 /// The controller's user, which runs every Pumpkin process there.
 pub(crate) const USER: &str = "pumpkin";

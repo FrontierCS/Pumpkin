@@ -8,21 +8,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, io, thread};
 
-use aws::iam::Call;
 use aws::{Bound, Cli, Region};
 use config::Interface;
 use iam::CLIENT;
+use iam::controller_instances::{instances, live, tag, tagged};
 use jiff::Timestamp;
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use stdx::process::{self, Echo, Environment, Run};
 use stdx::{Context as _, Deadline};
 use voice::say;
 
 use super::{Located, Name, SHORT_TIMEOUT};
-
-// The tag that `deploy/aws` puts on the controller's instance, valued with the controller's name.
-const TAG: &str = "pumpkin:controller";
 
 // How long a controller has, from its launch, to run and have its `sshd` answer. An instance that
 // EC2 starts does both within a few minutes; past this, something else is wrong.
@@ -35,18 +31,6 @@ const START_POLL: Duration = Duration::from_secs(5);
 // public address, so a longer wait would only delay the next probe. SkyPilot's:
 // https://github.com/skypilot-org/skypilot/blob/052914aaccb29a9a2364dd73654f2e61f0af42a0/sky/provision/provisioner.py#L500-L501
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservations<T> {
-    reservations: Vec<Reservation<T>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Reservation<T> {
-    instances: Vec<T>,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -112,48 +96,17 @@ pub(super) fn kept() -> Result<PathBuf, String> {
 pub(super) fn find(region: &Region, name: &Name, interface: Interface) -> Result<Located, String> {
     let cli = Cli::connect(region.clone())?;
     let live = |instance: &Instance| live(&instance.state.name);
-    let found: Vec<Instance> = instances(&cli, &CLIENT.describe, &tagged(name))?;
+    let found: Vec<Instance> = instances(&cli, &CLIENT.describe, &tagged(name.as_str()))?;
     let mut instances = found.into_iter().filter(live);
     let (Some(instance), None) = (instances.next(), instances.next()) else {
         return Err(format!(
-            "no one instance in {} carries the tag {TAG}={name}: name the controller that \
-             `deploy/aws` made, with the `name` and the region it was applied with",
-            region.as_str()
+            "no one instance in {} carries the tag {}: name the controller that `deploy/aws` \
+             made, with the `name` and the region it was applied with",
+            region.as_str(),
+            tag(name.as_str())
         ));
     };
     ready(&cli, name, &instance.id, interface)
-}
-
-/// The filter of `aws ec2 describe-instances` that matches the instances of controller `name` by
-/// their tag. It matches terminated instances too.
-pub(crate) fn tagged(name: &Name) -> String {
-    format!("Name=tag:{TAG},Values={name}")
-}
-
-/// The tag of controller `name`'s instance, as `key=value`.
-pub(crate) fn tag(name: &Name) -> String {
-    format!("{TAG}={name}")
-}
-
-/// Whether an instance in `state`, as EC2 names it, is live. An instance is live unless it is
-/// `shutting-down` or `terminated`.
-pub(crate) fn live(state: &str) -> bool {
-    !matches!(state, "shutting-down" | "terminated")
-}
-
-/// The instances that `filter` matches, each as `T` reads what `aws ec2 describe-instances` prints
-/// of it, by `call`.
-pub(crate) fn instances<T: DeserializeOwned>(
-    cli: &Cli,
-    call: &'static Call,
-    filter: &str,
-) -> Result<Vec<T>, String> {
-    let found: Reservations<T> = cli.json(call, &["--filters", filter], Bound::Call)?;
-    Ok(found
-        .reservations
-        .into_iter()
-        .flat_map(|found| found.instances)
-        .collect())
 }
 
 fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Located, String> {

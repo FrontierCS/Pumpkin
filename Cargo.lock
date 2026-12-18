@@ -572,6 +572,7 @@ version = "0.0.0"
 dependencies = [
  "aws",
  "ec2",
+ "serde",
 ]
 
 [[package]]

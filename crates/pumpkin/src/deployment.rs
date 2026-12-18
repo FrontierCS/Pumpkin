@@ -32,12 +32,11 @@ use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
 use config::{Config, Execution, RemoteKind};
-use iam::{CHECK, Principal};
+use iam::{CHECK, Principal, controller_instances};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 use voice::{Exit, say};
 
-use crate::controller;
 use crate::job::{self, Deployment, Source, Taken};
 
 /// How a job's messages name the settings, in a problem that names them already.
@@ -323,13 +322,13 @@ fn controller(cli: &Cli, region: &Region, name: &Name, found: &mut Found) -> Opt
 /// The one live instance in `region` that carries controller `name`'s tag.
 fn tagged(cli: &Cli, region: &Region, name: &Name) -> Result<Instance, Problem> {
     let resource = format!("controller `{name}`");
-    let filter = controller::tagged(name);
-    let instances: Vec<Instance> = controller::instances(cli, &CHECK.instances, &filter)
+    let filter = controller_instances::tagged(name.as_str());
+    let instances: Vec<Instance> = controller_instances::instances(cli, &CHECK.instances, &filter)
         .map_err(|error| Problem::unread(&resource, "looking for its instance", error))?;
     let mut live: Vec<Instance> = (instances.into_iter())
-        .filter(|instance| controller::live(&instance.state.name))
+        .filter(|instance| controller_instances::live(&instance.state.name))
         .collect();
-    let tag = controller::tag(name);
+    let tag = controller_instances::tag(name.as_str());
     let region = region.as_str();
     if live.len() > 1 {
         let ids: Vec<&str> = live.iter().map(|instance| instance.id.as_str()).collect();
