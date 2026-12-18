@@ -264,7 +264,7 @@ impl Marks {
 /// Marks this `serve`'s install as used now. The install is the directory above the `bin/` that
 /// holds the executable.
 fn mark_used() -> Result<(), String> {
-    let exe = crate::workspace::exe("expected it to mark its install as used")?;
+    let exe = workspace::exe("expected it to mark its install as used")?;
     let Some(install) = exe.parent().and_then(Path::parent) else {
         return Err(format!("{} is in no install's `bin/`", exe.display()));
     };

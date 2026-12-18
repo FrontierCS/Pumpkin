@@ -10,6 +10,7 @@ use controller_link::stream::Unanswered;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 use voice::{Exit, next, say};
+use workspace::Workspace;
 
 use super::follow::{self, Finished};
 use super::linking::Build;
@@ -18,7 +19,6 @@ use super::{Name, Reached};
 use crate::ending::Printed;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::ReapedRuns;
-use crate::workspace::Workspace;
 use crate::{cli, config};
 
 /// Fails, naming each flag given, as each names something of this machine's that a run on the
@@ -253,7 +253,7 @@ pub(crate) fn here(
     if let Some(config) = config {
         words.extend([
             "--config".to_owned(),
-            crate::absolute_utf8(config, "the configuration")?,
+            workspace::absolute_utf8(config, "the configuration")?,
         ]);
     }
     if let Some(controller) = controller {

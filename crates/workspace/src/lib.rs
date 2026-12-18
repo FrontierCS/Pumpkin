@@ -1,25 +1,28 @@
+//! Where `pumpkin`'s files are on this machine: its workspace's [`DIR`], its executable ([`exe`]),
+//! and paths as its command lines name them, absolute and UTF-8 ([`absolute_utf8`]).
+
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use stdx::Context as _;
 use tempfile::TempDir;
 
-pub(crate) const DIR: &str = ".pumpkin";
+pub const DIR: &str = ".pumpkin";
 
-pub(crate) const RUNS: &str = "runs";
+pub const RUNS: &str = "runs";
 
 /// The repository's working state. The launcher names it when the executable is in the user's
 /// release cache. A directly installed executable finds its enclosing [`DIR`].
-pub(crate) struct Workspace(PathBuf);
+pub struct Workspace(PathBuf);
 
 /// The path of this executable. `expected` ends the message of a failure to find it.
-pub(crate) fn exe(expected: &str) -> Result<PathBuf, String> {
+pub fn exe(expected: &str) -> Result<PathBuf, String> {
     let exe = env::current_exe();
     exe.map_err(|error| format!("this `pumpkin`'s executable can't be found ({error}): {expected}"))
 }
 
 impl Workspace {
-    pub(crate) fn find() -> Result<Self, String> {
+    pub fn find() -> Result<Self, String> {
         if let Some(dir) = env::var_os("PUMPKIN_WORKSPACE") {
             let dir = PathBuf::from(dir);
             if dir.is_absolute() && dir.file_name() == Some(DIR.as_ref()) {
@@ -47,48 +50,72 @@ impl Workspace {
     }
 
     /// The repository that holds [`DIR`].
-    pub(crate) fn repository(&self) -> &Path {
+    pub fn repository(&self) -> &Path {
         self.0.parent().unwrap_or(&self.0)
     }
 
-    pub(crate) fn runs(&self) -> PathBuf {
+    pub fn runs(&self) -> PathBuf {
         self.0.join(RUNS)
     }
 
-    pub(crate) fn tmp(&self) -> PathBuf {
+    pub fn tmp(&self) -> PathBuf {
         self.0.join("tmp")
     }
 
     /// A directory of this command's own, 0700, named from `prefix`, below [`Self::tmp`]; dropping
     /// it removes the directory.
-    pub(crate) fn scratch(&self, prefix: &str) -> Result<TempDir, String> {
+    pub fn scratch(&self, prefix: &str) -> Result<TempDir, String> {
         let tmp = self.tmp();
         fs::create_dir_all(&tmp).context(tmp.display())?;
         let made = tempfile::Builder::new().prefix(prefix).tempdir_in(&tmp);
         made.context(tmp.display())
     }
 
-    pub(crate) fn controller(&self) -> PathBuf {
+    pub fn controller(&self) -> PathBuf {
         self.0.join("controller")
     }
 
-    pub(crate) fn buildkit(&self) -> PathBuf {
+    pub fn buildkit(&self) -> PathBuf {
         self.0.join("buildkit")
     }
 
-    pub(crate) fn containerd_logs(&self) -> PathBuf {
+    pub fn containerd_logs(&self) -> PathBuf {
         self.0.join("containerd").join("logs")
     }
 
-    pub(crate) fn assets(&self) -> PathBuf {
+    pub fn assets(&self) -> PathBuf {
         self.0.join("assets")
     }
 
-    pub(crate) fn ec2(&self) -> PathBuf {
+    pub fn ec2(&self) -> PathBuf {
         self.0.join("ec2")
     }
 
-    pub(crate) fn modal(&self) -> PathBuf {
+    pub fn modal(&self) -> PathBuf {
         self.0.join("modal")
     }
+}
+
+/// `path`, which names `what`, made absolute, as a command line names it.
+pub fn absolute_utf8(path: &str, what: &str) -> Result<String, String> {
+    let absolute = std::path::absolute(path).map_err(|error| {
+        format!("{what} `{path}` can't be made absolute ({error}): name it by its absolute path")
+    })?;
+    absolute
+        .into_os_string()
+        .into_string()
+        .map_err(|absolute| made_not_utf8(what, path, Path::new(&absolute)))
+}
+
+/// That `path`, which names `what`, made `absolute` isn't UTF-8.
+pub fn not_utf8(what: &str, path: &str, absolute: &Path) -> String {
+    made_not_utf8(what, path, absolute)
+}
+
+fn made_not_utf8(what: &str, path: &str, absolute: &Path) -> String {
+    format!(
+        "{what} `{path}` made absolute is {}, which isn't UTF-8, as the current directory's \
+         path isn't: name it by its absolute path",
+        absolute.display()
+    )
 }

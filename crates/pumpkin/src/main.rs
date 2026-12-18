@@ -38,7 +38,6 @@ mod star;
 mod style;
 mod view;
 mod whole;
-mod workspace;
 
 use ending::{end, follow};
 use reaping::{cancel, reap};
@@ -161,30 +160,12 @@ impl Reader {
 /// commands to run next name.
 fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
     if let Some(runs) = given {
-        let absolute = absolute_utf8(&runs, "the runs directory")?;
+        let absolute = workspace::absolute_utf8(&runs, "the runs directory")?;
         return Ok((runs, absolute));
     }
     // The workspace's path is absolute.
     let runs = default_runs()?;
     Ok((runs.clone(), runs))
-}
-
-fn absolute_utf8(path: &str, what: &str) -> Result<String, String> {
-    let absolute = std::path::absolute(path).map_err(|error| {
-        format!("{what} `{path}` can't be made absolute ({error}): name it by its absolute path")
-    })?;
-    absolute
-        .into_os_string()
-        .into_string()
-        .map_err(|absolute| not_utf8(what, path, Path::new(&absolute)))
-}
-
-fn not_utf8(what: &str, path: &str, absolute: &Path) -> String {
-    format!(
-        "{what} `{path}` made absolute is {}, which isn't UTF-8, as the current directory's \
-         path isn't: name it by its absolute path",
-        absolute.display()
-    )
 }
 
 /// The client of the controller that a command of `run` goes to, with the prefix of the run's id
@@ -430,7 +411,7 @@ fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), St
             let runs = runs.to_owned();
             Ok((record, runs))
         }
-        None => Err(not_utf8("the record", &path, record.dir())),
+        None => Err(workspace::not_utf8("the record", &path, record.dir())),
     }
 }
 
@@ -490,11 +471,11 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     if let Some(config) = &config {
         flags.extend([
             "--config".to_owned(),
-            absolute_utf8(config, "the configuration")?,
+            workspace::absolute_utf8(config, "the configuration")?,
         ]);
     }
     let entries: Result<Vec<String>, String> = (failed.iter())
-        .map(|entry| absolute_utf8(entry.path(), "the entry"))
+        .map(|entry| workspace::absolute_utf8(entry.path(), "the entry"))
         .collect();
     let again = next::again("check", &flags, &entries?);
     let them = if failed.len() == 1 { "it" } else { "them" };

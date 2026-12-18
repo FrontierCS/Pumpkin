@@ -12,10 +12,10 @@ use retention::KEPT_DAYS;
 use retention::installs::{Install, Installs};
 use stdx::Context as _;
 use voice::say;
+use workspace::{self, Workspace};
 
 use super::{JOBS, OWN};
 use crate::manifest;
-use crate::workspace::{self, Workspace};
 
 // The prefix of the directory below the workspace's `tmp/` that an install is moved into to be
 // removed.

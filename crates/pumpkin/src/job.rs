@@ -25,7 +25,7 @@ use voice::{Exit, say};
 
 use crate::iam::JOB;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::{cli, config, workspace};
+use crate::{cli, config};
 
 mod installs;
 mod member;

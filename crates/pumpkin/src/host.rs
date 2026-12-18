@@ -100,7 +100,7 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
     members::copy(&target.settings())?;
     file::write(target)?;
     user()?;
-    let exe = crate::workspace::exe("expected the `pumpkin-admin` to install")?;
+    let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
     if !release::try_install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;

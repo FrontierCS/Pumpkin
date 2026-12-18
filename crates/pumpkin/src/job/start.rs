@@ -15,7 +15,7 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 use super::{JOBS, OWN, SENT_CONFIG, SENT_MODAL, TREES};
 use crate::link::{self, JobStart, StartAnswer};
-use crate::{manifest, workspace};
+use crate::manifest;
 
 mod preflight;
 

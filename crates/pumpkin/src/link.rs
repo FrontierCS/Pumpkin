@@ -44,7 +44,7 @@ pub(crate) use self::said::{Said, ssh_failed};
 use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
-use crate::{config, manifest, workspace};
+use crate::{config, manifest};
 
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;

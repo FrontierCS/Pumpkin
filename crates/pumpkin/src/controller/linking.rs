@@ -16,7 +16,7 @@ use voice::say;
 
 use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 use crate::link::{self, Link, Request, Said};
-use crate::{manifest, workspace};
+use crate::manifest;
 
 /// This build's files, which the controller installs whole. The controller runs their `pumpkin`
 /// as `serve`. They are this build's executable, and whichever of an install's other files lie

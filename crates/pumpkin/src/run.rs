@@ -26,15 +26,15 @@ use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
 use voice::paint::{self, Paint};
 use voice::{Exit, advise, next, print, say, say_painted};
+use workspace::{Workspace, absolute_utf8};
 
 use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
 use crate::ending::{Printed, closing, end, follow, followed, following};
 use crate::sandboxd::Sandboxd;
-use crate::workspace::Workspace;
 use crate::{
-    Reader, absolute_utf8, arg_flags, cli, closing_problems, config, config_path, controller,
-    driver, job, modal_helper, runs_dir, star, task_problems,
+    Reader, arg_flags, cli, closing_problems, config, config_path, controller, driver, job,
+    modal_helper, runs_dir, star, task_problems,
 };
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {

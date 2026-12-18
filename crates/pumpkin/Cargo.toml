@@ -32,6 +32,7 @@ schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }
 voice = { path = "../voice" }
+workspace = { path = "../workspace" }
 anstream.workspace = true
 anstyle.workspace = true
 clap.workspace = true
