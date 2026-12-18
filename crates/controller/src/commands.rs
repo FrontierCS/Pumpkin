@@ -27,7 +27,7 @@ use super::{Name, Reached};
 /// Without `wait` it prints the run's id and the commands that follow and stop it; with, it follows
 /// the run as [`wait`] does, and prints what `wait` asks for. The command that runs it again from
 /// here names `config`, if given.
-pub(crate) fn run(
+pub fn run(
     client: &config::Client,
     entry: &task::Entry,
     args: &task::Args,
@@ -62,9 +62,11 @@ pub(crate) fn run(
 }
 
 /// Follows the run that `run` names on the controller to its end, copies its record here, and
-/// ends as the run ended, having printed what `printed` asks for. A connection that ends
+/// ends as the run ended.
+///
+/// Before it says how the run ended, it prints what `printed` asks for. A connection that ends
 /// meanwhile is opened again, and the log goes on where it stopped.
-pub(crate) fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
+pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
     let (build, id) = job_id(&mut reached, run, Among::Every)?;
     follow(&mut reached, &build, &id, None, printed)
@@ -205,8 +207,8 @@ fn said_here(
 }
 
 /// Stops the run that `run` names on the controller and copies its record once it has ended.
-/// Unless `any_member`, `run` is named among the member's own runs, as [`Among::Own`] says.
-pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
+/// Unless `any_member`, `run` is named among the member's own runs, as `Among::Own` says.
+pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
     let among = if any_member { Among::Every } else { Among::Own };
     let (build, id) = job_id(&mut reached, run, among)?;
@@ -271,7 +273,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
 }
 
 /// Removes on the controller what runs left, as `pumpkin reap` does there.
-pub(crate) fn reap(client: &config::Client) -> Result<Exit, String> {
+pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
     let at = next::At::Controller(client.controller.name.to_string());
     let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;

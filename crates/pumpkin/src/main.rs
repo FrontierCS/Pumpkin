@@ -18,7 +18,6 @@ use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
 mod cli;
-mod controller;
 mod deployment;
 mod driver;
 mod host;

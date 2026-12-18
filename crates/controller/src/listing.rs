@@ -1,6 +1,6 @@
-//! `ls` of a machine whose runs go to a controller: the controller's `serve` ([`crate::serve`])
-//! answers with its health and the rows of its runs and of its jobs yet to start one, made where
-//! the records are, and `ls` adds the rows of the copies of its runs here that it lacks.
+//! `ls` of a machine whose runs go to a controller: the controller's `serve` answers with its
+//! health and the rows of its runs and of its jobs yet to start one, made where the records are,
+//! and `ls` adds the rows of the copies of its runs here that it lacks.
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use controller_protocol::link::{Health, HealthDisks, HealthRequest, ListRequest,
 use progress::listing::{listed_in, printed_listing, said_beside};
 use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
+use schema::words::counted;
 use voice::{Exit, next, say};
 
 use super::linking::Build;
@@ -18,11 +19,13 @@ use super::{Name, Reached};
 const STALE: Duration = Duration::from_secs(10);
 
 /// Lists the runs of the controller whose ids start with one of `prefixes`, as `ls` lists those
-/// of this machine, and as JSON if `json`. With no prefix and not `all`, it leaves out those that
-/// ended over a day ago (`progress::listed_since`). It lists the jobs yet to start a run, as
-/// `building`, or `unstarted` once they have ended. It adds the copies here of the runs that the
-/// controller lacks. Fails, after listing the rest, if a run can't be listed.
-pub(crate) fn ls(
+/// of this machine, and as JSON if `json`.
+///
+/// With no prefix and not `all`, it leaves out those that ended over a day ago
+/// (`progress::listed_since`). It lists the jobs yet to start a run, as `building`, or `unstarted`
+/// once they have ended. It adds the copies here of the runs that the controller lacks. Fails,
+/// after listing the rest, if a run can't be listed.
+pub fn ls(
     client: &config::Client,
     prefixes: &[String],
     all: bool,
@@ -57,7 +60,7 @@ pub(crate) fn ls(
     printed_listing(&listing, &unlisted, &at, since, json)?;
     said_when(asked);
     if !unlisted.is_empty() {
-        let runs = crate::counted(unlisted.len(), "run");
+        let runs = counted(unlisted.len(), "run");
         return Err(format!("{runs} can't be listed, as said above"));
     }
     Ok(Exit::Success)
@@ -140,7 +143,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
     format!(
         "controller `{name}`: up {}, {}, {disk}{drain}",
         progress::span(Duration::from_secs(*up_seconds)),
-        crate::counted(jobs, "job")
+        counted(jobs, "job")
     )
 }
 

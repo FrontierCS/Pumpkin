@@ -22,6 +22,7 @@ use controller_protocol::link::store::Missing;
 use controller_protocol::link::{JobStart, StartAnswer, StartRequest};
 use controller_protocol::manifest;
 use provider::RunTag;
+use schema::words::size;
 use schema::workflow::Workflow;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
@@ -231,10 +232,7 @@ fn holds(name: &Name, manifest: &manifest::Manifest, missing: &[Missing], bytes:
     } else {
         format!("{count} of the task's {files} files")
     };
-    format!(
-        "controller `{name}` lacks {which}: sending {}",
-        crate::size(bytes)
-    )
+    format!("controller `{name}` lacks {which}: sending {}", size(bytes))
 }
 
 fn counting(name: &Name, bytes: u64) -> impl FnMut(u64) + '_ {
@@ -258,8 +256,8 @@ fn progress(name: &Name, sent_bytes: u64, size_bytes: u64, elapsed: Duration) ->
     let rate = u128::from(sent_bytes) * 1000 / elapsed.as_millis().max(1);
     format!(
         "sent {} of {} to controller `{name}`, at {}/s",
-        crate::size(sent_bytes),
-        crate::size(size_bytes),
-        crate::size(u64::try_from(rate).unwrap_or(u64::MAX))
+        size(sent_bytes),
+        size(size_bytes),
+        size(u64::try_from(rate).unwrap_or(u64::MAX))
     )
 }

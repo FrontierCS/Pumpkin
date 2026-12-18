@@ -310,6 +310,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "controller"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "config",
+ "controller-link",
+ "controller-protocol",
+ "iam",
+ "install",
+ "jiff",
+ "progress",
+ "provider",
+ "reap",
+ "retention",
+ "runtime",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "task",
+ "tempfile",
+ "view",
+ "voice",
+ "workspace",
+]
+
+[[package]]
 name = "controller-link"
 version = "0.0.0"
 dependencies = [
@@ -938,6 +965,7 @@ dependencies = [
  "config",
  "containerd",
  "containerd-provider",
+ "controller",
  "controller-link",
  "controller-protocol",
  "ec2",

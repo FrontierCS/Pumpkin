@@ -35,7 +35,7 @@ enum Over {
 }
 
 /// The channel to the view on a controller, opened when a request needs it.
-pub(crate) struct Viewing {
+pub struct Viewing {
     reached: Reached,
     build: Build,
     located: Located,
@@ -48,9 +48,8 @@ pub(crate) struct Viewing {
 }
 
 impl Viewing {
-    /// Reaches the controller that `client` names ([`Reached::reach`]), which starts it if it is
-    /// stopped.
-    pub(crate) fn reach(client: &config::Client) -> Result<Self, String> {
+    /// Reaches the controller that `client` names, which starts it if it is stopped.
+    pub fn reach(client: &config::Client) -> Result<Self, String> {
         let expected = "expected to send it to the controller, to read the runs there";
         let build = Build::of_this(expected)?;
         let reached = Reached::reach(&client.controller)?;

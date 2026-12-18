@@ -1,4 +1,7 @@
-//! Direct SSH connections to a controller. A workspace keeps its last known address. A command
+//! A client's end of its link to a controller: it reaches the controller over SSH, sends it a task
+//! as a job, and follows, cancels, reaps, lists and views the runs there.
+//!
+//! Each connection is direct. A workspace keeps the controller's last known address. A command
 //! tries the actual request there first and repairs a failed opening under the workspace's lock.
 //! Each link owns its SSH process. Dropping it frees the connection.
 
@@ -19,15 +22,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub(crate) use commands::{cancel, reap, run, wait};
+pub use commands::{cancel, reap, run, wait};
 use config::controller::{Address, Name};
 use config::{Find, Interface};
 use controller_protocol::link::USER;
-pub(crate) use listing::ls;
+pub use listing::ls;
 use location::{Found, Located, Location};
 use stdx::Context as _;
 use stdx::process::Environment;
-pub(crate) use viewing::Viewing;
+pub use viewing::Viewing;
 use voice::{next, say};
 use workspace::Workspace;
 
@@ -45,7 +48,7 @@ const OPENINGS: u32 = 8;
 /// share one.
 // As git keeps the branches of each remote apart, in `refs/remotes/<name>/`:
 // https://github.com/git/git/blob/f7de81456940dd6f3274e461149bba12965de609/Documentation/glossary-content.adoc#L615-L622
-pub(crate) fn copies(name: &Name) -> Result<PathBuf, String> {
+pub fn copies(name: &Name) -> Result<PathBuf, String> {
     Ok(PathBuf::from(Workspace::find()?.runs_utf8()?).join(name))
 }
 

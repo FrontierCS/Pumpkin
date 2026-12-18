@@ -82,7 +82,7 @@ For a batch operation, decide what the caller needs when only part of the batch 
 
 Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../crates/controller-protocol/src/link/store.rs)
 
-Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, which costs a handshake, only when enough large files remain. [Upload scheduling](../../crates/pumpkin/src/controller/send/upload.rs)
+Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, which costs a handshake, only when enough large files remain. [Upload scheduling](../../crates/controller/src/send/upload.rs)
 
 ## Contributor tools
 

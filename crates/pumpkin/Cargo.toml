@@ -16,6 +16,7 @@ carrier = { path = "../carrier" }
 config = { path = "../config" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../containerd-provider" }
+controller = { path = "../controller" }
 controller-link = { path = "../controller-link" }
 controller-protocol = { path = "../controller-protocol" }
 ec2 = { path = "../ec2" }
@@ -41,7 +42,6 @@ view = { path = "../view" }
 voice = { path = "../voice" }
 workspace = { path = "../workspace" }
 clap.workspace = true
-jiff.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
@@ -62,6 +62,7 @@ test-support = { path = "../test-support" }
 anstream.workspace = true
 anstyle-svg.workspace = true
 expect-test.workspace = true
+jiff.workspace = true
 miniz_oxide.workspace = true
 sha2.workspace = true
 
