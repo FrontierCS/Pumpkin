@@ -316,7 +316,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 // It turns a snapshot that hangs into a failure, and nothing else sizes it. A snapshot's time grows
 // with its files, and the SDK's default of 55 s leaves large files little room:
-// https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/sandbox/_sandbox.py#L863-L870
+// https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/sandbox/_sandbox.py#L885-L892
 pub(crate) const SNAPSHOT_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// The CPU and memory of a fill's sandbox, with room for the fetches that `FETCH` runs at once,

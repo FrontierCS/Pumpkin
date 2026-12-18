@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["modal==1.6.3"]
+# dependencies = ["modal==1.7.0"]
 # ///
 """The Modal provider's helper, which Pumpkin's `modal` crate runs once for each call on Modal,
 as its `helper` module says.
@@ -50,8 +50,8 @@ CONSOLE_PREFIX = "pumpkin-modal:"
 
 # Any size up to 16 MiB would do. The SDK buffers an exec's standard input up to 16 MiB, and
 # refuses a write past that until a drain sends what it holds:
-# https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/io_streams.py#L633-L636
-# https://github.com/modal-labs/modal-client/blob/e8a24c8e304766d1b3b6905f297e3f43d08e1d93/py/modal/io_streams.py#L746-L754
+# https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/io_streams.py#L632-L635
+# https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/io_streams.py#L746-L754
 STDIN_CHUNK = 1 << 20
 
 
@@ -254,7 +254,7 @@ def create(modal, request: dict) -> dict:
             cpu=(cpu, cpu),
             memory=(memory, memory),
             runtime="gvisor",
-            outbound_cidr_allowlist=[],
+            outbound_policy=modal.OutboundPolicy(routes=[modal.OutboundRoute.any().block()]),
             inbound_cidr_allowlist=[request["source"]],
             encrypted_ports=request["ports"],
         )
