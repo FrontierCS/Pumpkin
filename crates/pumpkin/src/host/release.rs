@@ -15,13 +15,12 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 pub(crate) use pin::ReleasePin;
-use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
+use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
 use super::Target;
 use crate::iam::HOST;
-use crate::whole;
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";

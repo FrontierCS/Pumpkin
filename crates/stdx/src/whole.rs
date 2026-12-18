@@ -1,16 +1,17 @@
-//! Files written whole or not at all, whenever the machine fails. Each is written and synced
-//! aside, in its own directory. It is renamed into place, and then the directory is synced. So a
-//! reader finds the old file or the new one, never a part.
+//! Files written whole or not at all, whenever the machine fails.
+//!
+//! Each is written and synced aside, in its own directory. It is renamed into place, and then the
+//! directory is synced. So a reader finds the old file or the new one, never a part.
 
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use stdx::Context as _;
+use crate::Context as _;
 
 /// Replaces `path` with a file of `bytes` and permission bits `mode`, whole.
-pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+pub fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut aside = tempfile::Builder::new()
@@ -32,7 +33,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String
 
 /// Replaces `path` as [`replace`] does, unless it holds `bytes` with permission bits `mode`
 /// already. Returns true if it replaced the file.
-pub(crate) fn converge(path: &Path, bytes: &[u8], mode: u32) -> Result<bool, String> {
+pub fn converge(path: &Path, bytes: &[u8], mode: u32) -> Result<bool, String> {
     match fs::read(path) {
         Ok(held) if held == bytes => {
             let held_mode = fs::metadata(path)

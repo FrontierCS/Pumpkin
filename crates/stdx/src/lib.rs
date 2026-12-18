@@ -13,6 +13,7 @@ pub mod signal;
 pub mod slots;
 pub mod terminal;
 pub mod time;
+pub mod whole;
 
 /// Prefixes an error with what failed, as `<context>: <error>`, rendering it as a `String`.
 ///

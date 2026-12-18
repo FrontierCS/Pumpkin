@@ -49,7 +49,7 @@ pub(crate) fn mark_copied(
         let Ok(bytes) = serde_json::to_vec(revision) else {
             unreachable!("a revision of digests is always JSON")
         };
-        crate::whole::replace(&job.join(COPIED), &bytes, 0o644)
+        stdx::whole::replace(&job.join(COPIED), &bytes, 0o644)
     })?
     .ok_or_else(|| format!("{} is still being written", dir.display()))?
 }

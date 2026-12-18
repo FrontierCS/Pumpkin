@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::whole;
+use stdx::whole;
 
 const RELEASE: &str = "release";
 

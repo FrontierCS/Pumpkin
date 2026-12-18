@@ -30,5 +30,5 @@ pub(crate) fn run_member(job: &Path) -> Result<Option<Member>, String> {
 /// Names `member` as the member of the job whose directory is `job`. A reader finds the file whole
 /// or not at all, whenever the machine fails.
 pub(crate) fn write_member(job: &Path, member: &Member) -> Result<(), String> {
-    crate::whole::replace(&job.join(FILE), format!("{member}\n").as_bytes(), 0o644)
+    stdx::whole::replace(&job.join(FILE), format!("{member}\n").as_bytes(), 0o644)
 }

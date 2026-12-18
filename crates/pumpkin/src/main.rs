@@ -35,7 +35,6 @@ mod serve;
 mod star;
 mod style;
 mod view;
-mod whole;
 
 use progress::ending::{end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};

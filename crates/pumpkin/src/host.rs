@@ -22,12 +22,11 @@ use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
 pub(crate) use members::members;
 pub(crate) use release::{ReleasePin, release};
-use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
 use crate::controller::USER;
-use crate::whole;
 
 const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
