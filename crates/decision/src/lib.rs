@@ -301,9 +301,9 @@ pub enum Action {
     /// Ends the run with its outcome. After it, the core only refuses the ops that still
     /// arrive.
     Finish { outcome: Outcome },
-    /// Ends the run without an outcome, since it was still going at its hard end ([`lasts`]),
-    /// and stops whatever of it still runs. As after [`Action::Finish`], the core then only
-    /// refuses the ops that still arrive.
+    /// Ends the run without an outcome, since it was still going at its hard end
+    /// ([`Core::hard_end`]), and stops whatever of it still runs. As after [`Action::Finish`], the
+    /// core then only refuses the ops that still arrive.
     Abandon,
 }
 
@@ -368,42 +368,37 @@ pub struct Outcome {
     pub result: Result<CallResult, Failure>,
 }
 
-/// How long a run of `placed` may last from its start: its hard end, which [`Core::start`]
-/// sets, after the deadline.
-///
-/// It includes the longest startup of an agent or a work target, the work duration, the longest
-/// finalize grace and one more such startup for collecting, plus the final target's startup and
-/// timeout.
-pub fn lasts(placed: &Placed) -> Duration {
+struct Deadlines {
+    work: Duration,
+    teardown_due: Duration,
+    final_start_due: Duration,
+    hard_end: Duration,
+}
+
+fn deadlines(placed: &Placed) -> Deadlines {
     let workflow = placed.workflow();
-    let final_call = workflow.final_call();
-    let startup = agent_startup(placed);
+    let startup = workflow
+        .agents()
+        .map(|agent| placed.startup(agent.id.role()))
+        .chain(workflow.work_targets().map(|id| placed.startup(id.role())))
+        .max()
+        .unwrap_or_default();
     let grace = workflow
         .agents()
         .map(|agent| agent.finalize_grace)
         .max()
         .unwrap_or_default();
-    startup
-        .saturating_add(workflow.work_deadline())
-        .saturating_add(grace)
-        .saturating_add(startup)
-        .saturating_add(final_call.timeout)
-        .saturating_add(placed.startup(final_call.target.role()))
-}
-
-fn agent_startup(placed: &Placed) -> Duration {
-    placed
-        .workflow()
-        .agents()
-        .map(|agent| placed.startup(agent.id.role()))
-        .chain(
-            placed
-                .workflow()
-                .work_targets()
-                .map(|id| placed.startup(id.role())),
-        )
-        .max()
-        .unwrap_or_default()
+    let final_call = workflow.final_call();
+    let work = startup.saturating_add(workflow.work_deadline());
+    let teardown_due = work.saturating_add(grace).saturating_add(startup);
+    let final_start_due = teardown_due.saturating_add(placed.startup(final_call.target.role()));
+    let hard_end = final_start_due.saturating_add(final_call.timeout);
+    Deadlines {
+        work,
+        teardown_due,
+        final_start_due,
+        hard_end,
+    }
 }
 
 /// A run's decision core.
@@ -420,7 +415,8 @@ pub struct Core<'w> {
     workflow: &'w Workflow,
     /// The latest time an event was observed, since the run started.
     now: Duration,
-    /// The run's hard end, since it started.
+    teardown_due: Duration,
+    final_start_due: Duration,
     hard_end: Duration,
     phase: Phase,
     agents: BTreeMap<AgentId, AgentWork>,
@@ -445,15 +441,18 @@ enum Phase {
 }
 
 impl<'w> Core<'w> {
-    /// Starts the run at time 0 and returns its first actions. Its hard end is [`lasts`].
+    /// Starts the run at time 0 and returns its first actions. Its hard end is [`Core::hard_end`].
     pub fn start(placed: &'w Placed) -> (Self, Vec<Action>) {
         let workflow = placed.workflow();
+        let deadlines = deadlines(placed);
         let core = Self {
             workflow,
             now: Duration::ZERO,
-            hard_end: lasts(placed),
+            teardown_due: deadlines.teardown_due,
+            final_start_due: deadlines.final_start_due,
+            hard_end: deadlines.hard_end,
             phase: Phase::Work {
-                deadline: agent_startup(placed).saturating_add(workflow.work_deadline()),
+                deadline: deadlines.work,
             },
             agents: workflow
                 .agents()
@@ -581,6 +580,23 @@ impl<'w> Core<'w> {
         }
         self.advance(&mut actions);
         actions
+    }
+
+    /// Latest end of work sandbox collection, measured from the start of the run.
+    pub fn teardown_due(&self) -> Duration {
+        self.teardown_due
+    }
+
+    /// Latest start of the final body, measured from the start of the run.
+    pub fn final_start_due(&self) -> Duration {
+        self.final_start_due
+    }
+
+    /// When to abandon the run, measured from its start: the longest startup of an agent or a
+    /// work target, the work duration, the longest finalize grace and one more such startup for
+    /// collecting, plus the final target's startup and timeout.
+    pub fn hard_end(&self) -> Duration {
+        self.hard_end
     }
 
     /// When the core next acts without another event, as a time since the run started: at the

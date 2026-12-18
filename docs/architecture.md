@@ -98,7 +98,7 @@ Pumpkin puts no secret in a child's arguments, which other processes can read. T
 
 ### Deadlines and spending bounds
 
-`lasts` sets the hard end, when the core abandons an unfinished run. If the driver dies, containerd sandboxes end with their sessions, and EC2 and Modal end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
+The core's hard end (`Core::hard_end`) is when it abandons an unfinished run. If the driver dies, containerd sandboxes end with their sessions, and EC2 and Modal end sandboxes by the hard end. A route entry refuses requests once reported usage reaches its budget, but in-flight requests can overshoot.
 
 ### The run record
 
