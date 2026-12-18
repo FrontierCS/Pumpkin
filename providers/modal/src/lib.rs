@@ -36,12 +36,13 @@ use schema::ir::{self, GpuModel, Image, Name};
 use schema::sandbox::SANDBOXD_PATH;
 use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use stdx::Deadline;
 
 use crate::assets::Fills;
 use crate::create::Sandboxd;
-use crate::helper::{ASK_TIMEOUT, ConfigFile, Helper, IMPORT_TIMEOUT, Profile, Request};
+use crate::helper::{
+    ConfigFile, Environment, Helper, IMPORT_TIMEOUT, Identity, Profile, Request, Script,
+};
 use crate::images::Batch;
 
 mod assets;
@@ -283,17 +284,30 @@ pub struct Modal {
     fills: Fills,
 }
 
-/// What the helper's `ready` returns: the name of the workspace that the profile reaches, if
-/// Modal gives it one.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Described {
-    workspace: Option<String>,
+/// What a run's record keeps of the Modal workspace that [`Modal::connect`] reached.
+///
+/// A reap checks its workspace and environment ([`Modal::reach`]). It also names the profile,
+/// image secret and repository that the run used, and the address it dialed Modal from.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(tag = "runtime", rename = "modal")]
+pub struct Report {
+    profile: Profile,
+    workspace: String,
+    environment: Environment,
+    images: ReportedImages,
+    repository: String,
+    dials_from: Ipv4Addr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+struct ReportedImages {
+    secret: Option<String>,
 }
 
 impl Modal {
     /// Reaches the workspace that `settings`' profile reaches, through the helper at `script`,
-    /// whose lock is beside it, and checks the settings' repository in `registry`.
+    /// whose lock is beside it, and checks the settings' repository in `registry`. Each later
+    /// call stays in the environment that the profile defaults to now, which the report records.
     pub fn connect(
         settings: &Settings,
         registry: Registry,
@@ -307,21 +321,36 @@ impl Modal {
             dials_from,
             classes,
         } = settings;
-        let helper = Helper::new(script, dir, profile.clone(), config.clone());
-        let Described { workspace } = helper.call(&Request::Ready, Deadline::after(ASK_TIMEOUT))?;
+        let script = Script::new(script, dir, profile.clone(), config.clone());
+        let Identity {
+            workspace,
+            environment,
+        } = script.identify()?;
         registry.check_repository(&images.repository)?;
+        let report = Report {
+            profile: profile.clone(),
+            workspace,
+            environment: environment.clone(),
+            images: ReportedImages {
+                secret: images.secret.clone().map(String::from),
+            },
+            repository: format!("{}/{}", registry.address(), images.repository),
+            dials_from: *dials_from,
+        };
+        let Ok(report) = serde_json::to_value(report) else {
+            unreachable!("a report of strings and an address is always JSON")
+        };
         let ready = Ready {
-            report: json!({
-                "profile": profile,
-                "workspace": workspace,
-                "images": { "secret": images.secret },
-                "repository": format!("{}/{}", registry.address(), images.repository),
-                "dials_from": dials_from,
-            }),
+            report,
             classes: settings.classes(),
         };
         Ok(Self {
-            reached: Reached { helper },
+            reached: Reached {
+                helper: Helper {
+                    script,
+                    environment,
+                },
+            },
             registry,
             images: images.clone(),
             dials_from: *dials_from,
@@ -331,23 +360,47 @@ impl Modal {
         })
     }
 
-    /// Reaches the workspace that `settings`' profile reaches, in Modal's configuration file
-    /// `config` if given, else theirs, through the helper at `script`, writing in `dir` as
-    /// [`connect`](Self::connect) does, for a sweep of a run's sandboxes alone: nothing else of
-    /// the settings is reached, and nothing is reported. It fails if `config` is relative, or the
-    /// configuration lacks the profile.
+    /// Reaches the environment that `report` recorded, in the workspace that `settings`' profile
+    /// reaches, even if the profile now defaults to another environment. It reads Modal's
+    /// configuration file `config` if given, else theirs, through the helper at `script`, writing
+    /// in `dir` as [`connect`](Self::connect) does, for a sweep of a run's sandboxes alone:
+    /// nothing else of the settings is reached, and nothing is reported. It fails if `config` is
+    /// relative, the configuration lacks the profile, or the profile reaches a workspace other
+    /// than `report`'s, or an environment of its name with another ID.
     pub fn reach(
         settings: &Settings,
         config: Option<&Path>,
         script: &Path,
         dir: &Path,
+        report: &Report,
     ) -> Result<Reached, String> {
         let config = match config {
             Some(config) => Some(ConfigFile::try_from(config.to_owned())?),
             None => settings.config.clone(),
         };
-        let helper = Helper::new(script, dir, settings.profile.clone(), config);
-        let Described { .. } = helper.call(&Request::Ready, Deadline::after(ASK_TIMEOUT))?;
+        let profile = &settings.profile;
+        let script = Script::new(script, dir, profile.clone(), config);
+        let identity = script.identify_recorded(&report.environment)?;
+        let recorded = &report.workspace;
+        if identity.workspace != *recorded {
+            return Err(format!(
+                "Modal profile `{profile}` reaches workspace `{}`, but the run ran in workspace \
+                 `{recorded}`: use a profile for workspace `{recorded}`",
+                identity.workspace
+            ));
+        }
+        let recorded = &report.environment;
+        if identity.environment != *recorded {
+            return Err(format!(
+                "Modal profile `{profile}` reaches environment {}, but the run ran in environment \
+                 {recorded}: restore that environment, or use a profile that reaches it",
+                identity.environment
+            ));
+        }
+        let helper = Helper {
+            script,
+            environment: identity.environment,
+        };
         Ok(Reached { helper })
     }
 }

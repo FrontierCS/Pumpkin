@@ -12,6 +12,7 @@ use expect_test::{Expect, expect};
 use provider::ImageRef;
 use schema::ir::{AssetPath, Image};
 use schema::workflow::{MemoryBytes, Resources};
+use serde_json::{Value, json};
 
 #[path = "../../src/create.rs"]
 #[expect(dead_code, reason = "the tests call only the module's checks")]
@@ -100,4 +101,27 @@ fn assets_held() {
     let path = |path: &str| AssetPath::try_from(path.to_owned()).unwrap();
     assert!(holds(&path("/__modal")).is_err());
     assert!(holds(&path("/__modalities")).is_ok());
+}
+
+#[test]
+fn cleanup_requires_the_recorded_environment() {
+    let mut report = json!({
+        "profile": "sim",
+        "workspace": "team",
+        "environment": {"name": "work", "id": "en-work"},
+        "images": {"secret": null},
+        "repository": "registry.example/pumpkin/roles",
+        "dials_from": "192.0.2.1",
+    });
+    assert!(serde_json::from_value::<modal::Report>(report.clone()).is_ok());
+    for malformed in [
+        Value::Null,
+        json!({"name":"work"}),
+        json!({"id":"en-work"}),
+        json!({"name":"work","id":""}),
+        json!({"name":"","id":"en-work"}),
+    ] {
+        report["environment"] = malformed;
+        assert!(serde_json::from_value::<modal::Report>(report.clone()).is_err());
+    }
 }
