@@ -1,6 +1,6 @@
 # Working on Pumpkin
 
-Before you start, read the guide that covers your change: [style](docs/dev/style.md), [testing](docs/dev/testing.md), [writing](docs/dev/writing.md) for docs and GitHub text, or [review](docs/dev/review.md).
+Before you start, read each guide that covers your change: [style](docs/dev/style.md), [testing](docs/dev/testing.md), [writing](docs/dev/writing.md) for docs, comments and GitHub text, or [review](docs/dev/review.md).
 
 To write a commit message, follow [the commit skill](.agents/skills/writing-commit-messages/SKILL.md). To review a branch, follow [the review skill](.agents/skills/review-branch/SKILL.md).
 

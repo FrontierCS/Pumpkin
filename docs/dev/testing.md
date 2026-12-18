@@ -2,7 +2,7 @@
 
 This guide is for anyone adding or changing a test. Run a crate's tests with `cargo xtask test --package <crate> [filter]`. Like CI, it runs each test in its own process. Each package has at most one integration test binary, because each binary links the package again. It is a file or directory directly under `tests/`, such as `crates/schema/tests/ir.rs` or `crates/pumpkin/tests/it/`. The one unit test, `language_reference` in `crates/lang/src/reference.rs`, generates the language guide's snapshot tables.
 
-Test behavior a caller relies on through its public interface. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
+Test behavior a caller relies on through its public interface, from the package's integration test binary rather than a `#[cfg(test)]` module. Keep each test quick: nextest kills one still running at 5 s, or longer for the groups `.config/nextest.toml` names. A stand-in for another program pins only what its author expected. A local server can stand in for a documented network API, such as a model provider's.
 
 ## Snapshots
 
@@ -10,7 +10,7 @@ Make a snapshot show the behavior the test pins, so a diff shows the change it c
 
 - An inline expectation, `expect![[...]]`, sits in the test's source. For example, `cargo xtask update snapshots --package schema whole_mib_memory` updates the memory-limit errors.
 - CLI help snapshots are SVG files in `crates/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. When one differs, the test fails with that file and the command that updates it.
-- A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep -n '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
+- A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep --line-number '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
 
 The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:
 
@@ -46,6 +46,6 @@ CI is `cargo xtask ci`, which the author runs on the finished change. GitHub run
 
 CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
 
-Keep tests in `cargo xtask ci` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine.
+Keep tests in `cargo xtask ci` independent of containerd, BuildKit, and external services. Loopback connections and temporary files are fine. A test depends only on what it sets up, never on the machine's own configuration, such as `/etc/pumpkin` or `~/.config`, so it passes the same on a laptop, a controller or CI.
 
 The [maintainer](../glossary.md#maintainer) who makes a release chooses which release candidates get a live run. For those candidates, run the checks that `cargo xtask release --help` gives before teams upgrade.

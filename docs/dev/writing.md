@@ -16,11 +16,13 @@ Document what callers need to know about an interface. Use a comment when a main
 
 Open each page by saying what it covers and who it is for. Give the reason with each rule that is not obvious, so readers can apply it to a case the rule does not name.
 
-Ask two questions of each comment and doc. What question does it answer for its reader? If you cannot name one, delete it. Would it change if the code changed and its purpose did not? If it would, it describes the implementation: say what the code is for instead, or delete it.
+Ask two questions of each comment and doc. What question does it answer for its reader? If you cannot name one, delete it. Would it change if the code changed and its purpose did not? If it would, it describes the implementation: say what the code is for instead, or delete it. A reason or invariant that the code can't show passes both questions.
 
 Give readers a working example or a configuration file they can use directly. When the answer depends on their installation, show the command that reports it.
 
-Use the names in the [glossary](../glossary.md), and define a new term there. Put measurements in the issue or pull request that uses them to justify a change.
+Name code, tests and comments after what they do. Leave out labels from the work that produced them, such as review rounds, finding numbers or PR numbers, which mean nothing to a later reader.
+
+Use the names in the [glossary](../glossary.md), and define there each new term that users or the docs need. Put measurements in the issue or pull request that uses them to justify a change.
 
 ## Commit messages and PR descriptions
 
