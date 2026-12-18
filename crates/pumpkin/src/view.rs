@@ -49,8 +49,7 @@ pub(crate) use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
-use crate::controller::{Unviewed, Viewing};
-use crate::link::{ViewRequest, Viewed};
+use crate::controller::Viewing;
 use crate::{cli, config};
 
 /// The most runs in one reply of the run list; `next` says where the following reply begins.
@@ -134,17 +133,11 @@ impl Answering {
         }
     }
 
-    /// The answer to `request`, a `GET` of its `target`, as the page's requests are answered, with
-    /// its body deflated if it asks to `deflate` and that is shorter, and its commands to run next
-    /// naming the controller as its `controller`.
-    pub(crate) fn answer(&mut self, request: ViewRequest) -> Viewed {
-        let ViewRequest {
-            target,
-            deflate,
-            controller,
-        } = request;
-        let target = &target[..];
-        let at = next::At::Controller(controller.to_string());
+    /// The answer to a `GET` of `target`, as the page's requests are answered, with its body
+    /// deflated if `deflate` and that is shorter, and its commands to run next naming the
+    /// controller as `controller`.
+    pub(crate) fn answer(&mut self, target: &str, deflate: bool, controller: String) -> Viewed {
+        let at = next::At::Controller(controller);
         let home = &self.home;
         // The command that runs a run again from here would name the controller's paths.
         let view = self.view.get_or_insert_with(|| View {
@@ -188,7 +181,33 @@ enum Source {
     /// found by default.
     Here { view: Box<View>, runs_given: String },
     /// The controller's runs, which its `serve` answers requests for.
-    Controller(Box<Viewing>),
+    Controller(Box<dyn Remote>),
+}
+
+/// A controller whose view this one asks for its runs' data, and can start.
+pub(crate) trait Remote {
+    fn name(&self) -> &str;
+    fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed>;
+    fn start(&mut self) -> Result<(), String>;
+}
+
+/// The view's reply, as its HTTP gives it.
+pub(crate) struct Viewed {
+    pub(crate) status: Status,
+    pub(crate) content_type: ContentType,
+    pub(crate) deflated: bool,
+    pub(crate) body: Vec<u8>,
+}
+
+/// Why the view on the controller gave no reply.
+pub(crate) enum Unviewed {
+    /// The controller is stopped, as EC2 says, so that a start would end that. Only an EC2
+    /// controller is.
+    Stopped,
+    /// The controller can't answer now, as EC2 or a probe of its `sshd` says: why.
+    Down(String),
+    /// Why, with what was being done.
+    Failed(String),
 }
 
 /// The runs of one directory, as the view reads them.
@@ -500,7 +519,7 @@ fn route(request: &Request, local: &mut Local) -> Response {
     };
     let at = match &local.source {
         Source::Here { view, .. } => view.at.clone(),
-        Source::Controller(viewing) => next::At::Controller(viewing.name().to_string()),
+        Source::Controller(remote) => next::At::Controller(remote.name().to_owned()),
     };
     if let Err(refused) = allowed(&asked, request, local.port, &at) {
         return refused;
@@ -515,21 +534,21 @@ fn route(request: &Request, local: &mut Local) -> Response {
                  start a controller by a command that reaches it, which starts it: pumpkin ls"
             ),
         ),
-        (Asked::Start, Source::Controller(viewing)) => match viewing.start() {
+        (Asked::Start, Source::Controller(remote)) => match remote.start() {
             Ok(()) => {
-                let said = format!("controller `{}` is starting", viewing.name());
+                let said = format!("controller `{}` is starting", remote.name());
                 Response::json(&json!({ "said": said })).with_status(Status::Accepted)
             }
             Err(error) => Response::refused(Status::BadGateway, &error),
         },
         (asked, Source::Here { view, .. }) => answered(asked, view),
-        (_, Source::Controller(viewing)) => asked_there(viewing, request),
+        (_, Source::Controller(remote)) => asked_there(remote.as_mut(), request),
     }
 }
 
 /// The view on the controller's reply to `request`, a `GET` of the runs' data.
-fn asked_there(viewing: &mut Viewing, request: &Request) -> Response {
-    match viewing.ask(&request.target, request.deflate) {
+fn asked_there(remote: &mut dyn Remote, request: &Request) -> Response {
+    match remote.ask(&request.target, request.deflate) {
         Ok(viewed) => {
             let Viewed {
                 status,
@@ -543,8 +562,8 @@ fn asked_there(viewing: &mut Viewing, request: &Request) -> Response {
             let stopped = format!(
                 "controller `{}` is stopped: start it by `POST {START}`, as the page's \
                  \"Start it\" does, or run a command that reaches it, which starts it: {}",
-                viewing.name(),
-                next::of_runs("ls", &next::At::Controller(viewing.name().to_string()))
+                remote.name(),
+                next::of_runs("ls", &next::At::Controller(remote.name().to_owned()))
             );
             let stopped = json!({ "error": stopped, "start": START });
             Response::json(&stopped).with_status(Status::ServiceUnavailable)
@@ -872,8 +891,8 @@ impl Local {
                 }
                 self.cancels.start(id, &view.at)
             }
-            Source::Controller(viewing) => {
-                let at = next::At::Controller(viewing.name().to_string());
+            Source::Controller(remote) => {
+                let at = next::At::Controller(remote.name().to_owned());
                 self.cancels.start(id, &at)
             }
         }

@@ -43,7 +43,7 @@ pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::reaping::{Reaping, RunReaped};
-use crate::view::{ContentType, Status};
+use crate::view::{ContentType, Status, Viewed};
 use crate::{config, manifest};
 
 // Room for a job's keys and configuration.
@@ -475,14 +475,6 @@ impl Request for ViewRequest {
             body,
         })
     }
-}
-
-/// The view's reply, as its HTTP gives it.
-pub(crate) struct Viewed {
-    pub(crate) status: Status,
-    pub(crate) content_type: ContentType,
-    pub(crate) deflated: bool,
-    pub(crate) body: Vec<u8>,
 }
 
 /// Writes the answer to `request` that `answering` gives, or the refusal of the message it

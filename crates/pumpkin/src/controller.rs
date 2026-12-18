@@ -26,7 +26,7 @@ use location::{Found, Located, Location};
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 use stdx::process::Environment;
-pub(crate) use viewing::{Unviewed, Viewing};
+pub(crate) use viewing::Viewing;
 use voice::{next, say};
 use workspace::Workspace;
 
@@ -69,6 +69,12 @@ impl TryFrom<String> for Name {
             ));
         }
         Ok(Self(name))
+    }
+}
+
+impl Name {
+    fn as_str(&self) -> &str {
+        &self.0
     }
 }
 

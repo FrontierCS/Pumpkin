@@ -33,7 +33,7 @@ use voice::{Exit, next, say};
 use crate::link::copy::CopiedRequest;
 use crate::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
-    Listed, Owner,
+    Listed, Owner, ViewRequest,
 };
 use crate::manifest::store::{Missing, PutAnswer};
 use crate::view::Answering;
@@ -119,7 +119,14 @@ fn requests(
                 link::answer(output, request, |JobsRequest {}| jobs(home, member))
             }
             Ask::List(request) => link::answer(output, request, |request| listed(home, request)),
-            Ask::View(request) => link::answer(output, request, |request| Ok(view.answer(request))),
+            Ask::View(request) => link::answer(output, request, |request| {
+                let ViewRequest {
+                    target,
+                    deflate,
+                    controller,
+                } = request;
+                Ok(view.answer(&target, deflate, controller.into()))
+            }),
         };
         if !delivered(written)? {
             break;
