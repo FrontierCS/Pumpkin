@@ -421,9 +421,8 @@ impl RolePath {
         RelativePath(Cow::Owned(self.0[1..].to_owned()))
     }
 
-    /// Whether this path is below `other`.
-    pub(crate) fn is_below(&self, other: &Self) -> bool {
-        (self.0.strip_prefix(other.as_str())).is_some_and(|rest| rest.starts_with('/'))
+    pub(crate) fn is_ancestor_of(&self, path: &str) -> bool {
+        path != self.as_str() && holds(&self.0, path)
     }
 }
 
