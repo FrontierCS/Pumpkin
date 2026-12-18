@@ -190,7 +190,7 @@ fn found(command: &Command, program: &OsStr) -> Option<PathBuf> {
 
 fn trimmed(text: &str) -> &str {
     let text = text.trim();
-    text.strip_suffix('.').unwrap_or(text)
+    text.trim_suffix('.')
 }
 
 impl fmt::Display for Failure {

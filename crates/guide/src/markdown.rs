@@ -49,7 +49,7 @@ pub(crate) fn blocks(text: &str) -> Result<Vec<Block<'_>>, String> {
         if !trimmed.starts_with("<!-- ") {
             continue;
         }
-        let marker = line.strip_suffix('\n').unwrap_or(line);
+        let marker = line.trim_suffix('\n');
         let number = index + 1;
         for (kind, keyword) in [(Kind::Include, "include"), (Kind::Snapshot, "snapshot")] {
             if trimmed.starts_with(&format!("<!-- {keyword}:")) {

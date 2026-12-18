@@ -172,7 +172,7 @@ impl Sources {
             column: before.chars().count() + 1,
             before,
             span: after.find('\n').map_or(after, |end| &after[..end]),
-            text: line_text.strip_suffix('\r').unwrap_or(line_text),
+            text: line_text.trim_suffix('\r'),
         }
     }
 

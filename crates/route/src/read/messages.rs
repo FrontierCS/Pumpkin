@@ -114,7 +114,7 @@ fn block(role: Option<&str>, block: &Value) -> Item {
         Some("tool_use") => Item::Call {
             id: string(block, "id"),
             name: text_of("name"),
-            arguments: block.get("input").map(Value::to_string).unwrap_or_default(),
+            arguments: block.get("input").map_or_default(Value::to_string),
         },
         Some("tool_result") => Item::Output {
             call_id: string(block, "tool_use_id"),

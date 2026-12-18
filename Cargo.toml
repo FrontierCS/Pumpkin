@@ -41,6 +41,9 @@ xflags = "0.3.2"
 unsafe_code = "deny"
 unreachable_pub = "warn"
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 [workspace.lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"

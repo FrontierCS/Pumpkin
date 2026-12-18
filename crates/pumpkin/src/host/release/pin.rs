@@ -68,8 +68,8 @@ impl ReleasePin {
 
     /// Parses a `.pin` file's contents, trimming a single trailing line ending.
     pub(crate) fn parse_file(text: &str) -> Result<Self, String> {
-        let trimmed = text.strip_suffix('\n').unwrap_or(text);
-        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        let trimmed = text.trim_suffix('\n');
+        let trimmed = trimmed.trim_suffix('\r');
         Self::parse(trimmed)
     }
 }

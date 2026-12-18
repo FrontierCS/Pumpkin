@@ -486,7 +486,7 @@ impl Endpoint {
             Self::Fixed(targets) => vec![format!("POST {}", targets[0])],
             Self::Models { prefix, methods } => (methods.iter())
                 .map(|(method, query, _)| {
-                    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+                    let query = query.map_or_default(|query| format!("?{query}"));
                     format!("POST {prefix}<model>:{method}{query}")
                 })
                 .collect(),

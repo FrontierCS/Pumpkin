@@ -251,7 +251,7 @@ fn parse_units(stdout: &str) -> BTreeMap<String, JobState> {
         };
         if let Some(id) = unit
             .strip_prefix(UNIT_PREFIX)
-            .map(|rest| rest.strip_suffix(".service").unwrap_or(rest))
+            .map(|rest| rest.trim_suffix(".service"))
             .filter(|id| !id.is_empty())
         {
             states.insert(id.to_owned(), JobState::from_systemd(active));

@@ -160,7 +160,7 @@ pub(crate) fn lines(dir: &Path, bytes: Range<u64>) -> Result<Vec<(u64, Vec<u8>)>
     let lines = read.split_inclusive(|&byte| byte == b'\n').map(|line| {
         let start = byte;
         byte += line.len() as u64;
-        (start, line.strip_suffix(b"\n").unwrap_or(line).to_vec())
+        (start, line.trim_suffix(b"\n").to_vec())
     });
     Ok(lines.collect())
 }

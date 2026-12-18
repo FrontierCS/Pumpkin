@@ -83,7 +83,7 @@ impl Resolver {
         if let Ok(ip) = literal.parse() {
             return Ok(Lookup::Ready(vec![SocketAddr::new(ip, port)]));
         }
-        let host = host.strip_suffix('.').unwrap_or(host);
+        let host = host.trim_suffix('.');
         let key = host.to_ascii_lowercase();
         if key == "localhost" || key.ends_with(".localhost") {
             return Ok(Lookup::Ready(vec![
@@ -143,7 +143,7 @@ fn configured(hosts: &str, servers: impl Iterator<Item = SocketAddr>) -> Resolve
             continue;
         };
         for name in words {
-            let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+            let name = name.trim_suffix('.').to_ascii_lowercase();
             aliases.entry(name).or_default().push(ip);
         }
     }

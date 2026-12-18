@@ -335,7 +335,7 @@ fn handoff_install(release_dir: &Path, target: &Target) -> Result<(), String> {
     )
     .map_err(|failure| failure.to_string())?;
     for line in String::from_utf8_lossy(&output.stderr).lines() {
-        let line = line.strip_prefix("pumpkin: ").unwrap_or(line);
+        let line = line.trim_prefix("pumpkin: ");
         if !line.is_empty() {
             say(line);
         }

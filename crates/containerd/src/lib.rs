@@ -257,8 +257,7 @@ fn has_swap_accounting(cgroup_root: &Path, self_cgroup_text: &str) -> bool {
     let relative = self_cgroup_text
         .lines()
         .find_map(|line| line.strip_prefix("0::"))
-        .map(|path| path.trim().trim_start_matches('/'))
-        .unwrap_or_default();
+        .map_or_default(|path| path.trim().trim_start_matches('/'));
 
     if !relative.is_empty() && cgroup_root.join(relative).join("memory.swap.max").exists() {
         return true;

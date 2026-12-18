@@ -25,7 +25,7 @@ mod replace;
 pub(crate) use replace::replace;
 
 /// `rustfmt.toml` sets nightly-only options.
-pub(crate) const RUSTFMT_TOOLCHAIN: &str = "nightly-2026-11-07";
+pub(crate) const RUSTFMT_TOOLCHAIN: &str = "nightly-2026-12-17";
 
 /// A Linux x86-64 tool release fetched by [`fetched`].
 #[derive(Clone, Copy)]

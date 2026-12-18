@@ -70,7 +70,7 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
             format!("{entry}: {failure}")
         }
     })?;
-    let top = Path::new(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
+    let top = Path::new(OsStr::from_bytes(top.trim_suffix(b"\n")));
     let top = fs::canonicalize(top).context(top.display())?;
     let below = path.strip_prefix(&top).map_err(|_| {
         format!(
@@ -100,8 +100,7 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
     let hashed = manifest::hash(&top, &files)?;
     let name = top
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let repo = plain(&name);
     Ok(Tree {
         hashed,

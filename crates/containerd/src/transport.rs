@@ -702,9 +702,7 @@ fn extract_grpc_status(headers: &[(String, String)]) -> Result<Option<GrpcStatus
     }
     Ok(code.map(|code| GrpcStatus {
         code,
-        message: raw_message
-            .map(percent_decode_grpc_message)
-            .unwrap_or_default(),
+        message: raw_message.map_or_default(percent_decode_grpc_message),
     }))
 }
 
