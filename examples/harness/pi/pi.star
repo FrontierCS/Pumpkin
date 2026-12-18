@@ -1,5 +1,5 @@
 """Pi, Earendil's coding agent (`@earendil-works/pi-coding-agent`), as an agent's harness: `pi`
-adds Pi 1.2.0 to an agent's image and writes the runtime of one `pi --print`, with the route to its
+adds Pi 1.10.0 to an agent's image and writes the runtime of one `pi --print`, with the route to its
 model.
 
 Pi works in its workspace, and keeps its home (`HOME`), with its configuration and its sessions in
@@ -13,7 +13,7 @@ client's.
 load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs Pi.
-_ROOT = "/harness/pi-1.2.0"
+_ROOT = "/harness/pi-1.10.0"
 
 # The thinking levels the model file offers, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "medium", "high"]
@@ -111,7 +111,7 @@ def pi(
                 # the prompt, which follows `--` so that it may begin with `-`, and writes only its
                 # last message to its standard output, or an error to its standard error and exits
                 # nonzero
-                # (https://github.com/earendil-works/pi/blob/06a466935536f8c9bcacb2d5efc0fc021be1bdff/packages/coding-agent/docs/cli-integration.md?plain=1#L22-L30).
+                # (https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/coding-agent/docs/cli-integration.md?plain=1#L22-L30).
                 # It reads no project's own configuration (`--no-approve`), fetches nothing but the
                 # model's answers (`--offline`), and loads no extension, MCP server, prompt
                 # template, theme or skill. Its tools are those it starts with but `grep` and
@@ -138,8 +138,7 @@ def pi(
                     "--",
                     prompt,
                 ],
-                # No install report, and no header that names Pi to the model's provider.
-                "env": ["HOME=" + home, "TMPDIR=" + tmp, "PI_TELEMETRY=0"],
+                "env": ["HOME=" + home, "TMPDIR=" + tmp],
                 "cwd": workspace,
             },
             "dirs": [{"path": path, "mode": "0700"} for path in [home, tmp, home + "/.pi", agent]],
