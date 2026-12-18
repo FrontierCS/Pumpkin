@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ask, Link, Part, Request};
 use crate::manifest;
-use crate::manifest::store::{Missing, PutAnswer};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Lacks {
@@ -65,6 +64,22 @@ impl Request for Lacks {
         }
         Ok(blobs)
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Missing {
+    pub(crate) digest: Sha256Digest,
+    pub(crate) size_bytes: u64,
+    pub(crate) held_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum PutAnswer {
+    Stored,
+    NotItsDigest,
+    /// The client must ask again which prefix is held before resuming.
+    OffsetChanged,
 }
 
 const GROUP_BLOBS: usize = 8;

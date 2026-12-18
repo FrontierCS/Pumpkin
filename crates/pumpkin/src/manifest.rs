@@ -3,14 +3,9 @@
 //! commit names it.
 //!
 //! The client hashes each tree into a manifest, asks which blobs the controller lacks, and sends
-//! the rest by offset. The controller's [`store`] admits each complete blob by its SHA-256, as
+//! the rest by offset. The controller's store admits each complete blob by its SHA-256, as
 //! Bazel's remote execution finds missing blobs before a resumable write:
 //! <https://github.com/bazelbuild/remote-apis/blob/c2c07e3d718d3d490a4958344d9c3e47de0bfaf3/build/bazel/remote/execution/v2/remote_execution.proto#L350-L362>.
-//!
-//! The store holds a blob as `<sha256>`, 0444, and its executable copy as `<sha256>.x`, 0555,
-//! as links share their file's mode. A tree of hard links and its collection are the job's.
-
-pub(crate) mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -343,10 +338,15 @@ fn hashed(source: &Source) -> Result<(Sha256Digest, u64), String> {
 /// The SHA-256 of the file at `path`, and its length in bytes.
 pub(crate) fn file_sha256(path: &Path) -> Result<(Sha256Digest, u64), String> {
     let file = File::open(path).context(path.display())?;
-    hash_reader(file).context(path.display())
+    read_sha256(file).context(path.display())
 }
 
-fn hash_reader(mut file: impl Read) -> io::Result<(Sha256Digest, u64)> {
+/// The SHA-256 of what `file` reads to its end, and how many bytes that is.
+pub(crate) fn hash_reader(file: impl Read) -> io::Result<(Sha256Digest, u64)> {
+    read_sha256(file)
+}
+
+fn read_sha256(mut file: impl Read) -> io::Result<(Sha256Digest, u64)> {
     let mut hasher = Hasher(Sha256::new());
     let copied = io::copy(&mut file, &mut hasher)?;
     let Hasher(sha256) = hasher;
@@ -373,13 +373,6 @@ impl Write for Hasher {
         Ok(())
     }
 }
-
-pub(crate) const MANIFESTS: &str = "manifests";
-
-pub(crate) const INCOMING: &str = "incoming";
-
-/// Held while admitting a blob or collecting the store.
-pub(crate) const LOCK: &str = "lock";
 
 const BLOCK: usize = 512;
 

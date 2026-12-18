@@ -12,9 +12,8 @@ use super::super::linking::{Build, Linked, Unlinked};
 use super::super::{Located, Reached};
 use super::{counting, holds};
 use crate::link::Link;
-use crate::link::store::{self, Lacks};
+use crate::link::store::{self, Lacks, Missing, PutAnswer};
 use crate::manifest;
-use crate::manifest::store::{Missing, PutAnswer};
 
 // An extra SSH handshake pays back only over a large upload, with work for each connection.
 const MIN_BATCH_BYTES: u64 = 256 << 20;

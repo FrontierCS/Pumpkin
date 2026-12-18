@@ -27,8 +27,9 @@ use stdx::Context as _;
 use voice::say;
 use workspace::Workspace;
 
+use self::store::{INCOMING, MANIFESTS};
 use crate::link::{self, HealthDrain};
-use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
+use crate::manifest::{Entry, Kind, Manifest};
 
 mod installs;
 mod records;
@@ -36,7 +37,7 @@ mod release;
 mod settings;
 mod source;
 mod start;
-mod store;
+pub(crate) mod store;
 mod volumes;
 
 pub(crate) use records::mark_copied;

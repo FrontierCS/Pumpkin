@@ -16,7 +16,6 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 use super::{OWN, SENT_CONFIG, SENT_MODAL, TREES};
 use crate::link::{self, JobStart, StartAnswer};
-use crate::manifest;
 
 mod preflight;
 
@@ -63,7 +62,7 @@ pub(crate) fn start(
             "a previous start reserved this job id",
         ));
     }
-    manifest::store::required(&home.join(super::STORE), &start.tree)?;
+    super::store::required(&home.join(super::STORE), &start.tree)?;
     let pumpkin = installed(home, &start.install)?;
     let job = new_job(&home.join(JOBS), id, member)?;
     let sent = new_job_dir(&jobs, id, 0o700)?;

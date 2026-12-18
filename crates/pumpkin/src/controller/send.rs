@@ -26,9 +26,9 @@ use voice::say;
 
 use super::linking::Build;
 use super::{Name, Reached, SHORT_TIMEOUT};
+use crate::link::store::Missing;
 use crate::link::{JobStart, StartAnswer, StartRequest};
 use crate::manifest;
-use crate::manifest::store::Missing;
 
 // How often a send says how much it has sent: often enough that a person sees a send move, and
 // seldom enough that a log of a send of minutes keeps a few lines of it. BuildKit's plain progress

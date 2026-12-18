@@ -32,11 +32,11 @@ use view::Answering;
 use voice::{Exit, next, say};
 
 use crate::link::copy::CopiedRequest;
+use crate::link::store::{Missing, PutAnswer};
 use crate::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
     Listed, Owner, ViewRequest,
 };
-use crate::manifest::store::{Missing, PutAnswer};
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so
 /// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.
@@ -173,7 +173,7 @@ fn missing(home: &Path, request: &link::store::Lacks, body: &[u8]) -> Result<Vec
             "the manifest that arrived differs from its digest: send the task again".to_owned(),
         );
     }
-    crate::manifest::store::lacks(&home.join(crate::job::STORE), &manifest)
+    crate::job::store::lacks(&home.join(crate::job::STORE), &manifest)
 }
 
 fn receive_put(
@@ -182,7 +182,7 @@ fn receive_put(
     input: &mut impl io::Read,
 ) -> io::Result<Result<PutAnswer, String>> {
     let mut parts = link::store::Parts::new(input, put.body_bytes()?);
-    let stored = crate::manifest::store::put(
+    let stored = crate::job::store::put(
         &home.join(crate::job::STORE),
         &put.digest,
         put.from,
