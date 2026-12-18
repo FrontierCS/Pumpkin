@@ -230,7 +230,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
             && let Some(ending) = record.ending()?
         {
             let args = controller::here(&record, None, Some(name))?;
-            let at = next::At::Controller(name.clone());
+            let at = next::At::Controller(name.to_string());
             return end(&record, &ending, printed, &at, &args);
         }
         return controller::wait(&client, prefix, printed);

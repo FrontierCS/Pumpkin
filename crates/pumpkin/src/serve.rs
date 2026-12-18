@@ -307,7 +307,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         all,
         controller,
     } = request;
-    let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller));
+    let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
     let now = crate::unix_now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = home.join(crate::job::runs());

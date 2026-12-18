@@ -8,15 +8,13 @@
 //! A run is run again from its task's source, with the arguments that started it, as its record
 //! keeps them ([`runtime::Record::args`]).
 
-use crate::controller::Name;
-
 /// Where the runs are that a command to run next names, by the flag that names them.
 #[derive(Clone, Debug)]
 pub(crate) enum At {
     /// A runs directory of this machine's at an absolute path, by `--runs`.
     Runs(String),
-    /// A controller's runs, by `--controller`.
-    Controller(Name),
+    /// A controller's runs, by `--controller` and the controller's name.
+    Controller(String),
 }
 
 impl At {
@@ -24,7 +22,7 @@ impl At {
     pub(crate) fn flag(&self) -> [String; 2] {
         match self {
             Self::Runs(runs) => ["--runs".to_owned(), runs.clone()],
-            Self::Controller(name) => ["--controller".to_owned(), name.to_string()],
+            Self::Controller(name) => ["--controller".to_owned(), name.clone()],
         }
     }
 }

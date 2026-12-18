@@ -79,7 +79,7 @@ pub(crate) fn run(client: &config::Client, flags: cli::Run) -> Result<Exit, Stri
     if let Some(printed) = wait {
         return follow(&mut reached, &build, id, config.as_deref(), printed);
     }
-    let at = next::At::Controller(name.clone());
+    let at = next::At::Controller(name.to_string());
     crate::advise("follow it", &next::of_run("wait", &at, id));
     crate::advise("stop it", &next::of_run("cancel", &at, id));
     crate::print(format!("{id}\n").as_bytes())
@@ -191,7 +191,7 @@ fn follow(
             "run {id}'s job on controller `{name}` ended before the run started, as its log \
              says above: once that is fixed, run the task again as it was sent; to see that log \
              again: {}",
-            next::of_run("wait", &next::At::Controller(name.clone()), id)
+            next::of_run("wait", &next::At::Controller(name.to_string()), id)
         )),
     }
 }
@@ -209,7 +209,7 @@ fn said_here(
 ) -> Result<Exit, String> {
     let writer = reached.copy(build, id)?.or(writer);
     let name = &reached.name;
-    let at = next::At::Controller(name.clone());
+    let at = next::At::Controller(name.to_string());
     let dir = super::copies(name)?.join(id);
     if let Some(writer) = writer {
         return Err(format!(
@@ -285,7 +285,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
         modal_bytes: modal.as_ref().map(Vec::len),
     };
     let name = &client.controller.name;
-    let at = next::At::Controller(name.clone());
+    let at = next::At::Controller(name.to_string());
     let ask = Ask::Cancel(request);
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
@@ -344,7 +344,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
 /// Removes on the controller what runs left, as `pumpkin reap` does there.
 pub(crate) fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
-    let at = next::At::Controller(client.controller.name.clone());
+    let at = next::At::Controller(client.controller.name.to_string());
     let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;
     let modal = client.modal_file()?;
     let request = Ask::Reap(ReapRequest {

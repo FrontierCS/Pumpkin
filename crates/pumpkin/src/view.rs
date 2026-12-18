@@ -144,7 +144,7 @@ impl Answering {
             controller,
         } = request;
         let target = &target[..];
-        let at = next::At::Controller(controller);
+        let at = next::At::Controller(controller.to_string());
         let home = &self.home;
         // The command that runs a run again from here would name the controller's paths.
         let view = self.view.get_or_insert_with(|| View {
@@ -500,7 +500,7 @@ fn route(request: &Request, local: &mut Local) -> Response {
     };
     let at = match &local.source {
         Source::Here { view, .. } => view.at.clone(),
-        Source::Controller(viewing) => next::At::Controller(viewing.name().clone()),
+        Source::Controller(viewing) => next::At::Controller(viewing.name().to_string()),
     };
     if let Err(refused) = allowed(&asked, request, local.port, &at) {
         return refused;
@@ -544,7 +544,7 @@ fn asked_there(viewing: &mut Viewing, request: &Request) -> Response {
                 "controller `{}` is stopped: start it by `POST {START}`, as the page's \
                  \"Start it\" does, or run a command that reaches it, which starts it: {}",
                 viewing.name(),
-                next::of_runs("ls", &next::At::Controller(viewing.name().clone()))
+                next::of_runs("ls", &next::At::Controller(viewing.name().to_string()))
             );
             let stopped = json!({ "error": stopped, "start": START });
             Response::json(&stopped).with_status(Status::ServiceUnavailable)
@@ -873,7 +873,7 @@ impl Local {
                 self.cancels.start(id, &view.at)
             }
             Source::Controller(viewing) => {
-                let at = next::At::Controller(viewing.name().clone());
+                let at = next::At::Controller(viewing.name().to_string());
                 self.cancels.start(id, &at)
             }
         }

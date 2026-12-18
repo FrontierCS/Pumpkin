@@ -55,7 +55,7 @@ impl Reached {
                 self.name,
                 next::of_run(
                     "wait",
-                    &next::At::Controller(self.name.clone()),
+                    &next::At::Controller(self.name.to_string()),
                     id.as_str()
                 ),
                 id = id.as_str()

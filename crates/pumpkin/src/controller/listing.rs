@@ -45,7 +45,7 @@ pub(crate) fn ls(
         asked,
     } = answered(&mut reached, prefixes, all)?;
     crate::said_beside(&listing, &unlisted);
-    let at = next::At::Controller(reached.name.clone());
+    let at = next::At::Controller(reached.name.to_string());
     let runs = super::copies(&reached.name)?;
     let (here, unlisted_here) = crate::listed_in(&runs, false, prefixes, since, now, &at)?;
     crate::said_beside(&here, &unlisted_here);

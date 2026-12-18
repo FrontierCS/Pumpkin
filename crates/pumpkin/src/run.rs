@@ -64,7 +64,7 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
         ..flags
     };
     let named = &match &flags.controller {
-        Some(controller) => next::At::Controller(controller.clone()),
+        Some(controller) => next::At::Controller(controller.to_string()),
         None => next::At::Runs(runs.clone()),
     };
     // The driver parses these as `run`'s own, and finds everything else wrong with them. The
