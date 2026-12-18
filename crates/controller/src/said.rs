@@ -20,26 +20,26 @@ const SAID_TAIL_BYTES: usize = 4096;
 const SAID_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether `status` is the 255 that `ssh` exits with for an error of its own.
-pub fn ssh_failed(status: ExitStatus) -> bool {
+pub(crate) fn ssh_failed(status: ExitStatus) -> bool {
     status.code() == Some(255)
 }
 
 /// The end of what a link's `ssh` wrote to its standard error, which the command there writes to
 /// as well.
 #[derive(Default)]
-pub struct Said {
+pub(crate) struct Said {
     /// Its last `SAID_TAIL_BYTES` at most.
-    pub tail: Vec<u8>,
+    pub(crate) tail: Vec<u8>,
     /// Whether it wrote more before `tail`.
-    pub cut: bool,
+    pub(crate) cut: bool,
     /// Whether the `ssh` ended with an error of its own, which its last line then says, rather
     /// than with the command's status.
-    pub ssh_failed: bool,
+    pub(crate) ssh_failed: bool,
 }
 
 impl Said {
     /// Of an `ssh` that ended with `status`, having written `stderr`.
-    pub fn whole(mut stderr: Vec<u8>, status: ExitStatus) -> Self {
+    pub(crate) fn whole(mut stderr: Vec<u8>, status: ExitStatus) -> Self {
         let cut = stderr.len() > SAID_TAIL_BYTES;
         stderr.drain(..stderr.len().saturating_sub(SAID_TAIL_BYTES));
         Self {

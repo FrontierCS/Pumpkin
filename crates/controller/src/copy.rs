@@ -9,7 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use controller_link::record::{Destination, Received, Stamp};
 use controller_protocol::link::MAX_REQUEST_BODY_BYTES;
-use controller_protocol::link::copy::{CopiedRequest, held, stamp_of};
+use controller_protocol::link::copy::{CopiedRequest, RECORD_ENTRIES, stamp_of, walk};
 use provider::RunTag;
 use schema::ir::Mode;
 use stdx::Context as _;
@@ -220,4 +220,28 @@ fn cleared(runs: &Path, id: &RunTag) -> Result<(), String> {
         fs::remove_dir_all(entry.path()).context(entry.path().display())?;
     }
     Ok(())
+}
+
+/// A JSON stream of the names and stamps found in the copy. A file left out is sent again.
+fn held(root: &Path, limit: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut left = RECORD_ENTRIES;
+    let _ = walk(root, |entry| {
+        left = left.checked_sub(1).ok_or(())?;
+        if let Ok((path, meta)) = entry
+            && meta.is_file()
+        {
+            let before = body.len();
+            let pair = (path.as_os_str(), stamp_of(&meta));
+            serde_json::to_writer(&mut body, &pair).unwrap_or_else(|error| {
+                unreachable!("a Unix name and two integers written into a Vec are JSON: {error}")
+            });
+            if body.len() > limit {
+                body.truncate(before);
+                return Err(());
+            }
+        }
+        Ok(())
+    });
+    body
 }

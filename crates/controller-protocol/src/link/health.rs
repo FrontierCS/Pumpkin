@@ -58,17 +58,3 @@ pub struct HealthDrain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
-
-impl HealthDrain {
-    /// Sanitizes an untrusted wire reason into a single non-empty line for terminal output.
-    pub fn single_line_reason(&self) -> Option<String> {
-        let cleaned: String = self
-            .reason
-            .as_deref()?
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let trimmed = cleaned.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_owned())
-    }
-}

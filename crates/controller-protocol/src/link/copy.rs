@@ -15,12 +15,13 @@ use super::{Ask, Request};
 
 // Set from the largest controller record measured:
 // https://github.com/FrontierCS/Pumpkin/pull/121
-const RECORD_ENTRIES: usize = 100_000;
+/// The most files and directories that a copy of a record holds.
+pub const RECORD_ENTRIES: usize = 100_000;
 
 #[derive(Serialize, Deserialize)]
 pub struct CopyRequest {
     pub id: String,
-    pub(super) held_bytes: usize,
+    pub held_bytes: usize,
 }
 
 /// That the client holds a whole copy of run `id`'s record, for the member that its link acts for.
@@ -95,31 +96,9 @@ pub fn entries(root: &Path) -> Result<Entries, String> {
     Ok(found)
 }
 
-/// A JSON stream of the names and stamps found in the copy. A file left out is sent again.
-pub fn held(root: &Path, limit: usize) -> Vec<u8> {
-    let mut body = Vec::new();
-    let mut left = RECORD_ENTRIES;
-    let _ = walk(root, |entry| {
-        left = left.checked_sub(1).ok_or(())?;
-        if let Ok((path, meta)) = entry
-            && meta.is_file()
-        {
-            let before = body.len();
-            let pair = (path.as_os_str(), stamp_of(&meta));
-            serde_json::to_writer(&mut body, &pair).unwrap_or_else(|error| {
-                unreachable!("a Unix name and two integers written into a Vec are JSON: {error}")
-            });
-            if body.len() > limit {
-                body.truncate(before);
-                return Err(());
-            }
-        }
-        Ok(())
-    });
-    body
-}
-
-fn walk<E>(
+/// Gives `visit` each file and directory below `root`, by its path below `root`, with its metadata,
+/// or the error of reading it, until `visit` fails.
+pub fn walk<E>(
     root: &Path,
     mut visit: impl FnMut(Result<(PathBuf, fs::Metadata), String>) -> Result<(), E>,
 ) -> Result<(), E> {

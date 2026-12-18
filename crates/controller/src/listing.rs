@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use controller_protocol::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
+use controller_protocol::link::{
+    Health, HealthDisks, HealthDrain, HealthRequest, ListRequest, Listed,
+};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
@@ -134,7 +136,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         }
     };
     let drain = match drain {
-        Some(drain) => match drain.single_line_reason() {
+        Some(drain) => match single_line_reason(drain) {
             Some(reason) => format!("; draining: {reason}"),
             None => "; draining".to_owned(),
         },
@@ -164,4 +166,16 @@ fn said_when(began: UnixTime) {
 fn utc(since_epoch: Duration) -> jiff::Timestamp {
     let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
     at.unwrap_or(jiff::Timestamp::MAX)
+}
+
+/// Sanitizes an untrusted wire reason into a single non-empty line for terminal output.
+fn single_line_reason(drain: &HealthDrain) -> Option<String> {
+    let cleaned: String = drain
+        .reason
+        .as_deref()?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }

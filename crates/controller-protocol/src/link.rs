@@ -14,23 +14,17 @@
 //! both ends are always one build, as Bazel keys its install by a digest of what it ships
 //! (<https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/cpp/startup_options.cc#L754-L762>).
 //! With none there, the command says [`Hello::Absent`], and the client uploads its build
-//! ([`installing`]) and links again.
+//! into [`install`] and links again.
 
 pub mod copy;
 mod health;
-mod said;
 pub mod store;
 
-use std::io::{self, BufReader, Read, Write};
-use std::ops::ControlFlow;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Arc;
-use std::thread;
+use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
-use controller_link::follow::{Finished, Follower, Output};
+use controller_link::cancel;
 use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
-use controller_link::{cancel, record};
 use members::Member;
 use progress::{Listing, Unlisted};
 use reap::{Reaping, RunReaped};
@@ -41,9 +35,6 @@ use serde::{Deserialize, Serialize};
 use view::{ContentType, Status, Viewed};
 
 pub use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
-use self::said::Saying;
-pub use self::said::{Said, ssh_failed};
-use crate::manifest;
 
 /// The controller's user, which runs every Pumpkin process there.
 pub const USER: &str = "pumpkin";
@@ -106,7 +97,9 @@ pub enum Ask {
 }
 
 impl Ask {
-    fn buffered_bytes(&self) -> io::Result<usize> {
+    /// The length of the body that follows the request in frames of its own, read whole before the
+    /// request takes effect; refused over [`MAX_REQUEST_BODY_BYTES`].
+    pub fn buffered_bytes(&self) -> io::Result<usize> {
         let bytes = match self {
             Self::Copy(copy) => copy.held_bytes,
             Self::Start(start) => start.body_bytes,
@@ -530,202 +523,4 @@ pub fn command(digest: &Sha256Digest) -> String {
         install(digest),
         escaped.concat()
     )
-}
-
-/// The script that installs the `tar` archive on standard input as the `serve` that [`command`]
-/// runs.
-///
-/// Its files must match `manifest`. The script writes them into a directory of its own in the
-/// install and checks them. It makes them 0555 and renames the directory into place whole as the
-/// install's `bin/`, so that no `serve` or job runs a part of an install. An install that another
-/// client renamed there first is as good.
-pub fn installing(manifest: &manifest::Manifest) -> String {
-    let install = install(&manifest.name());
-    let listing: String = manifest
-        .entries()
-        .iter()
-        .map(|entry| [entry.digest.hex(), "  ", &entry.path, "\n"].concat())
-        .collect();
-    let names: Vec<&str> = manifest
-        .entries()
-        .iter()
-        .map(|entry| entry.path.as_str())
-        .collect();
-    let names = names.join(" ");
-    // The files are made in `.made.*` inside the install. That renews the time that the prune of
-    // installs reads, and the prune removes what a cut script leaves there, with the install.
-    format!(
-        r#"install={install}
-cd && mkdir --parents "$install" && cd "$install" || exit 1
-made=$(mktemp --directory .made.XXXXXX) || exit 1
-trap 'rm --recursive --force "$made"' EXIT
-tar --extract --directory="$made" -- {names} || exit 1
-if ! printf %s '{listing}' | (cd "$made" && sha256sum --check --status); then
-    echo "the files that arrived differ from those that this pumpkin hashed, as one changed while they were sent: run the command again" >&2
-    exit 1
-fi
-(cd "$made" && chmod 0555 -- {names}) || exit 1
-mv --no-target-directory "$made" bin 2>/dev/null || [ -x bin/pumpkin ] || {{
-    echo "moving the files that arrived to ~/$install/bin failed: see that the controller's user may write there, and run the command again" >&2
-    exit 1
-}}
-"#
-    )
-}
-
-/// An `ssh` that runs [`command`], and its standard input and output, until the link is dropped,
-/// which ends the `ssh`.
-pub struct Link {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    said: Arc<Saying>,
-}
-
-impl Link {
-    /// Runs `ssh`, an `ssh` that runs [`command`]; an error says why it didn't start.
-    pub fn start(mut ssh: Command) -> Result<Self, String> {
-        // A pipe, never this process's own standard error. OpenSSH makes each of its standard
-        // streams that isn't a terminal non-blocking, and blocking again only as it closes it,
-        // which an `ssh` killed, or ended by a fatal error, never does. A write to a stream left
-        // so fails with `WouldBlock`, in each process that shares it, as under `2>&1`.
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/ssh.c#L2234-L2251
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L514-L540
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/channels.c#L636-L645
-        // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/clientloop.c#L2901-L2908
-        let piped = Stdio::piped;
-        let mut child = stdx::process::spawn(&mut ssh, piped(), piped(), piped())?;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            unreachable!(
-                "a standard stream of the child is missing, though all are piped just above"
-            )
-        };
-        let mut link = Self {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            said: Arc::default(),
-        };
-        let said = Arc::clone(&link.said);
-        let reader = thread::Builder::new().name("ssh-stderr".to_owned());
-        match reader.spawn(move || said.keep(stderr)) {
-            Ok(_) => Ok(link),
-            Err(error) => {
-                link.end();
-                Err(format!(
-                    "starting the thread that reads `ssh`'s standard error failed: {error}"
-                ))
-            }
-        }
-    }
-
-    /// Reads `serve`'s hello: whether it is there, which [`Hello::Absent`] says it isn't.
-    pub fn hello(&mut self) -> Result<bool, Unanswered> {
-        Ok(match self.received("its hello")? {
-            Hello::Serving => true,
-            Hello::Absent => false,
-        })
-    }
-
-    /// What the `ssh` wrote to its standard error before the link gave `error`, which ends it. An
-    /// `ssh` that a cut ends says why last, so after [`Unanswered::Unreached`] this first waits
-    /// for the `ssh` to end, but not for long.
-    pub fn said(&mut self, error: &Unanswered) -> Said {
-        let mut said = (self.said).taken(matches!(error, Unanswered::Unreached(_)));
-        self.end();
-        said.ssh_failed = matches!(self.child.wait(), Ok(status) if ssh_failed(status));
-        said
-    }
-
-    fn end(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-
-    /// Sends one request and its body.
-    pub fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
-        let mut write = || -> io::Result<()> {
-            if ask.buffered_bytes()? != body.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the request gives a different length for its body",
-                ));
-            }
-            frame::write(&mut self.stdin, ask, &[])?;
-            write_parts(&mut self.stdin, body)
-        };
-        write().map_err(|error| match error.kind() {
-            io::ErrorKind::BrokenPipe => {
-                Unanswered::Unreached("ended before the request".to_owned())
-            }
-            _ => Unanswered::Failed(format!("writing to `ssh` failed: {error}")),
-        })
-    }
-
-    /// Reads the answer once the whole request has been sent, or the message of its refusal.
-    pub fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
-        match self.received("the answer")? {
-            Head::Refused { message } => Ok(Err(message)),
-            Head::Answered(head) => R::received(head, &mut self.stdout).map(Ok),
-        }
-    }
-
-    /// Reads the answer to a reap, once sent, as [`ReapRequest::read`] does.
-    pub fn read_reap(
-        &mut self,
-        reported: impl FnMut(Reaping) -> Result<(), String>,
-    ) -> Result<Result<(), String>, Unanswered> {
-        ReapRequest::read(&mut self.stdout, reported)
-    }
-
-    pub fn read_cancel(
-        &mut self,
-        stopping: impl FnMut(),
-    ) -> Result<Result<CancelAnswer, String>, Unanswered> {
-        cancel::read(&mut self.stdout, stopping)
-    }
-
-    pub fn read_follow(
-        &mut self,
-        follower: &mut Follower,
-        mut show: impl FnMut(Output<'_>),
-        progress: &mut dyn FnMut(),
-    ) -> Result<Result<Finished, String>, Unanswered> {
-        loop {
-            if let ControlFlow::Break(answer) =
-                follower.read(&mut self.stdout, &mut show, progress)?
-            {
-                return Ok(answer);
-            }
-        }
-    }
-
-    pub fn receive_copy(
-        &mut self,
-        id: &provider::RunTag,
-        destination: &mut impl record::Destination,
-        progress: &mut dyn FnMut(),
-    ) -> Result<Result<record::Received, String>, Unanswered> {
-        record::transfer(destination, progress, |held| {
-            let ask = Ask::Copy(copy::CopyRequest {
-                id: id.as_str().to_owned(),
-                held_bytes: held.len(),
-            });
-            self.send(&ask, held)?;
-            Ok(&mut self.stdout)
-        })
-    }
-
-    fn received<T: DeserializeOwned>(&mut self, what: &str) -> Result<T, Unanswered> {
-        stream::head(&mut self.stdout, what)
-    }
-}
-
-impl Drop for Link {
-    fn drop(&mut self) {
-        // What it was asked is answered or given up on, and a `serve` still there ends with it.
-        self.end();
-    }
 }

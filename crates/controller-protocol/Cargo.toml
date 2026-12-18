@@ -15,7 +15,6 @@ controller-link = { path = "../controller-link" }
 engine = { path = "../engine" }
 members = { path = "../members" }
 progress = { path = "../progress" }
-provider = { path = "../provider" }
 reap = { path = "../reap" }
 runtime = { path = "../runtime" }
 schema = { path = "../schema" }
@@ -23,7 +22,6 @@ stdx = { path = "../stdx" }
 view = { path = "../view" }
 workspace = { path = "../workspace" }
 libc.workspace = true
-rustix = { workspace = true, features = ["event"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

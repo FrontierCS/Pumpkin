@@ -8,13 +8,11 @@
 //! Bazel's remote execution finds missing blobs before a resumable write:
 //! <https://github.com/bazelbuild/remote-apis/blob/c2c07e3d718d3d490a4958344d9c3e47de0bfaf3/build/bazel/remote/execution/v2/remote_execution.proto#L350-L362>.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::iter;
-use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use schema::ir::Sha256Digest;
 use schema::sandbox::RelativePath;
@@ -27,7 +25,7 @@ use stdx::Context as _;
 const FORM: &str = "pumpkin-tree/1";
 
 /// The largest file that a task can send, the limit of the store's first manifest form.
-pub(crate) const BLOB_BYTES: u64 = 100_000 * (16 << 20);
+pub const BLOB_BYTES: u64 = 100_000 * (16 << 20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -183,7 +181,8 @@ pub fn sha256(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
 }
 
-fn sendable(path: &str) -> Result<(), String> {
+/// Whether a manifest can hold `path`, which a job's tree would hold, or why not.
+pub fn sendable(path: &str) -> Result<(), String> {
     if path.contains(['\n', '\t']) || RelativePath::try_from(path.to_owned()).is_err() {
         return Err(format!(
             "`{}` can't be sent to the controller, whose tree names each file by a line: rename \
@@ -202,138 +201,6 @@ fn sendable(path: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-/// Where a blob's bytes are.
-pub enum Source {
-    /// A file of the tree.
-    File(PathBuf),
-    /// A symbolic link's target, its text.
-    Text(Vec<u8>),
-}
-
-impl Source {
-    pub fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
-        let changed = || {
-            format!(
-                "{} changed since the task was hashed: send the task again",
-                shown(self)
-            )
-        };
-        match self {
-            Self::File(path) => {
-                let mut file = File::open(path).context(path.display())?;
-                if file.metadata().context(path.display())?.len() != expected_bytes {
-                    return Err(changed());
-                }
-                file.seek(SeekFrom::Start(from)).context(path.display())?;
-                Ok(Box::new(file))
-            }
-            Self::Text(text) => {
-                let rest = usize::try_from(from).ok().and_then(|from| text.get(from..));
-                Ok(Box::new(rest.ok_or_else(changed)?))
-            }
-        }
-    }
-}
-
-/// A manifest, and where the bytes of each blob that it names are.
-pub struct Hashed {
-    pub manifest: Manifest,
-    pub sources: BTreeMap<Sha256Digest, Source>,
-}
-
-impl Hashed {
-    /// How a message names the blob with `digest`.
-    pub fn shown(&self, digest: &Sha256Digest) -> String {
-        (self.sources.get(digest)).map_or_else(|| format!("the blob {}", digest.hex()), shown)
-    }
-}
-
-/// The manifest of a tree, and where its blobs are: each file below `top` whose path is in
-/// `files`, which lists NUL-ended paths as `git ls-files -z` does.
-///
-/// A path listed twice is taken once; one that is gone, or is a directory, as a submodule's is, is
-/// left out. It fails on a path that a manifest
-/// can't hold, a file that is neither a regular file nor a symbolic link, or one over
-/// `BLOB_BYTES`.
-pub fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
-    let mut entries = Vec::new();
-    let mut sources = BTreeMap::new();
-    // A path listed twice, as git lists one in a merge's conflict once for each of its stages.
-    let mut seen = BTreeSet::new();
-    for listed in files
-        .split(|byte| *byte == 0)
-        .filter(|file| !file.is_empty() && seen.insert(*file))
-    {
-        let Ok(path) = std::str::from_utf8(listed) else {
-            return Err(format!(
-                "`{}` isn't UTF-8, so it can't be sent to the controller, whose tree names each \
-                 file by a line of text: rename it",
-                String::from_utf8_lossy(listed).escape_debug()
-            ));
-        };
-        sendable(path)?;
-        let file = top.join(std::ffi::OsStr::from_bytes(listed));
-        let metadata = match fs::symlink_metadata(&file) {
-            Ok(metadata) => metadata,
-            // Listed by git, but removed since.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error).context(file.display()),
-        };
-        let kind = metadata.file_type();
-        let (kind, source) = if kind.is_symlink() {
-            let target = fs::read_link(&file).context(file.display())?;
-            (
-                Kind::Link,
-                Source::Text(target.as_os_str().as_bytes().to_vec()),
-            )
-        } else if kind.is_file() {
-            let executable = metadata.permissions().mode() & 0o100 != 0;
-            let kind = if executable {
-                Kind::Executable
-            } else {
-                Kind::File
-            };
-            (kind, Source::File(file))
-        } else if kind.is_dir() {
-            continue;
-        } else {
-            return Err(format!(
-                "{} is neither a file nor a symbolic link, so it can't be sent to the controller: \
-                 remove it, or move it out of the directories that the task names",
-                file.display()
-            ));
-        };
-        let (digest, size_bytes) = hashed(&source)?;
-        entries.push(Entry {
-            kind,
-            digest: digest.clone(),
-            size_bytes,
-            path: path.to_owned(),
-        });
-        sources.insert(digest, source);
-    }
-    Ok(Hashed {
-        manifest: Manifest::new(entries),
-        sources,
-    })
-}
-
-fn hashed(source: &Source) -> Result<(Sha256Digest, u64), String> {
-    let (digest, size_bytes) = match source {
-        Source::Text(text) => (sha256(text), text.len() as u64),
-        Source::File(path) => file_sha256(path)?,
-    };
-    if size_bytes > BLOB_BYTES {
-        return Err(format!(
-            "{} holds {size_bytes} bytes, more than the {BLOB_BYTES} a send carries of one file: \
-             leave it out of the task",
-            shown(source)
-        ));
-    }
-    Ok((digest, size_bytes))
 }
 
 /// The SHA-256 of the file at `path`, and its length in bytes.
@@ -355,13 +222,6 @@ fn read_sha256(mut file: impl Read) -> io::Result<(Sha256Digest, u64)> {
     Ok((digest, copied))
 }
 
-fn shown(source: &Source) -> String {
-    match source {
-        Source::File(path) => path.display().to_string(),
-        Source::Text(text) => format!("the link to `{}`", String::from_utf8_lossy(text)),
-    }
-}
-
 struct Hasher(Sha256);
 
 impl Write for Hasher {
@@ -373,55 +233,4 @@ impl Write for Hasher {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-const BLOCK: usize = 512;
-
-/// A ustar archive of `files`, each an archive name and its source path, each mode 0600.
-///
-/// # Panics
-///
-/// If a name is over 100 bytes, which a ustar header holds at most.
-pub fn archive(files: &[(&str, PathBuf)]) -> Result<Vec<u8>, String> {
-    let mut archive = Vec::new();
-    for (name, path) in files {
-        let holds = fs::read(path).context(path.display())?;
-        archive.extend_from_slice(&header(name, 0o600, holds.len() as u64));
-        archive.extend_from_slice(&holds);
-        archive.resize(archive.len().next_multiple_of(BLOCK), 0);
-    }
-    // Two blocks of zeros end it.
-    archive.resize(archive.len() + 2 * BLOCK, 0);
-    Ok(archive)
-}
-
-/// The ustar header of a file `name` of `mode` and `size_bytes`, owned by user and group 0, last
-/// changed at time 0.
-///
-/// # Panics
-///
-/// If `name` is over 100 bytes, which a ustar header holds at most.
-fn header(name: &str, mode: u32, size_bytes: u64) -> [u8; BLOCK] {
-    assert!(name.len() <= 100, "a ustar name holds 100 bytes at most");
-    let mut header = [0; BLOCK];
-    header[..name.len()].copy_from_slice(name.as_bytes());
-    // Its mode, owner, group, size and time, each a field of octal digits that a NUL ends.
-    let numbers = [
-        (100, format!("{mode:07o}")),
-        (108, format!("{:07o}", 0)),
-        (116, format!("{:07o}", 0)),
-        (124, format!("{size_bytes:011o}")),
-        (136, format!("{:011o}", 0)),
-    ];
-    for (at, number) in numbers {
-        header[at..at + number.len()].copy_from_slice(number.as_bytes());
-    }
-    // A regular file, of the ustar format, whose checksum is the sum of the header's bytes, its
-    // own counted as spaces.
-    header[156] = b'0';
-    header[257..265].copy_from_slice(b"ustar\x0000");
-    header[148..156].fill(b' ');
-    let sum: u32 = header.iter().copied().map(u32::from).sum();
-    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-    header
 }

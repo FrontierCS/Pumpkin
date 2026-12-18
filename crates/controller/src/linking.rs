@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use controller_link::retry::{self, AGAIN, Attempt};
 use controller_link::stream::Unanswered;
-use controller_protocol::link::{self, Link, Request, Said};
+use controller_protocol::link::{self, Request};
 use controller_protocol::manifest;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
@@ -17,6 +17,10 @@ use stdx::terminal::Text;
 use voice::say;
 
 use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
+use crate::archive::archive;
+use crate::hashed::{Hashed, Source};
+use crate::link::Link;
+use crate::said::{Said, ssh_failed};
 
 /// This build's files, which the controller installs whole. The controller runs their `pumpkin`
 /// as `serve`. They are this build's executable, and whichever of an install's other files lie
@@ -24,7 +28,7 @@ use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 /// `pumpkin` run from cargo's `target/debug` brings that directory's debug builds.
 pub(super) struct Build {
     files: Vec<(&'static str, PathBuf)>,
-    pub(super) hashed: manifest::Hashed,
+    pub(super) hashed: Hashed,
 }
 
 impl Build {
@@ -59,12 +63,12 @@ impl Build {
                 size_bytes,
                 path: file.name().to_owned(),
             });
-            sources.insert(digest, manifest::Source::File(path.clone()));
+            sources.insert(digest, Source::File(path.clone()));
             files.push((file.name(), path));
         }
         files.sort_unstable_by_key(|&(name, _)| name);
         let manifest = manifest::Manifest::new(entries);
-        let hashed = manifest::Hashed { manifest, sources };
+        let hashed = Hashed { manifest, sources };
         Ok(Self { files, hashed })
     }
 }
@@ -335,15 +339,15 @@ fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinke
     say(format_args!(
         "controller `{name}` has no serve of this pumpkin: installing it there"
     ));
-    let archive = manifest::archive(&build.files)?;
+    let archive = archive(&build.files)?;
     let mut ssh = Reached::ssh_command();
-    reached.remote(&mut ssh, at, &link::installing(&build.hashed.manifest));
+    reached.remote(&mut ssh, at, &installing(&build.hashed.manifest));
     let how = Run::new(Bound::Within(SHORT_TIMEOUT), Echo::Silent).input(&archive);
     match stdx::process::run(&mut ssh, how) {
         Ok(_) => Ok(()),
         // A cut, if `ssh` says so, or if nothing says why the install failed.
         Err(Failure::Exited { output, .. })
-            if link::ssh_failed(output.status) || output.stderr.trim_ascii().is_empty() =>
+            if ssh_failed(output.status) || output.stderr.trim_ascii().is_empty() =>
         {
             let said = Said::whole(output.stderr, output.status);
             let ended = Unanswered::Unreached("ended during the install".to_owned());
@@ -361,4 +365,47 @@ fn install(reached: &Reached, build: &Build, at: &Located) -> Result<(), Unlinke
             "installing serve failed: {failure}"
         ))),
     }
+}
+
+/// The script that installs the `tar` archive on standard input as the `serve` that [`command`]
+/// runs.
+///
+/// Its files must match `manifest`. The script writes them into a directory of its own in the
+/// install and checks them. It makes them 0555 and renames the directory into place whole as the
+/// install's `bin/`, so that no `serve` or job runs a part of an install. An install that another
+/// client renamed there first is as good.
+///
+/// [`command`]: link::command
+fn installing(manifest: &manifest::Manifest) -> String {
+    let install = link::install(&manifest.name());
+    let listing: String = manifest
+        .entries()
+        .iter()
+        .map(|entry| [entry.digest.hex(), "  ", &entry.path, "\n"].concat())
+        .collect();
+    let names: Vec<&str> = manifest
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .collect();
+    let names = names.join(" ");
+    // The files are made in `.made.*` inside the install. That renews the time that the prune of
+    // installs reads, and the prune removes what a cut script leaves there, with the install.
+    format!(
+        r#"install={install}
+cd && mkdir --parents "$install" && cd "$install" || exit 1
+made=$(mktemp --directory .made.XXXXXX) || exit 1
+trap 'rm --recursive --force "$made"' EXIT
+tar --extract --directory="$made" -- {names} || exit 1
+if ! printf %s '{listing}' | (cd "$made" && sha256sum --check --status); then
+    echo "the files that arrived differ from those that this pumpkin hashed, as one changed while they were sent: run the command again" >&2
+    exit 1
+fi
+(cd "$made" && chmod 0555 -- {names}) || exit 1
+mv --no-target-directory "$made" bin 2>/dev/null || [ -x bin/pumpkin ] || {{
+    echo "moving the files that arrived to ~/$install/bin failed: see that the controller's user may write there, and run the command again" >&2
+    exit 1
+}}
+"#
+    )
 }

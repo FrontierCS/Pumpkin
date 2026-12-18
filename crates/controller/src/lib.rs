@@ -5,13 +5,17 @@
 //! tries the actual request there first and repairs a failed opening under the workspace's lock.
 //! Each link owns its SSH process. Dropping it frees the connection.
 
+mod archive;
 mod aws;
 mod commands;
 mod copy;
 mod follow;
+mod hashed;
+mod link;
 mod linking;
 mod listing;
 mod location;
+mod said;
 mod send;
 mod viewing;
 

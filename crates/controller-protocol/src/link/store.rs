@@ -4,17 +4,14 @@
 //! (<https://github.com/bazelbuild/remote-apis/blob/c2c07e3d718d3d490a4958344d9c3e47de0bfaf3/build/bazel/remote/execution/v2/remote_execution.proto#L365-L388>).
 //! A group gets a `Stored` per blob in order, up to its first failure, which ends its answers.
 
-use std::io::{self, Cursor, Read, Write};
-use std::process::ChildStdin;
+use std::io::{self, Cursor, Read};
 
-use controller_link::stream::{self, Head, Unanswered};
-use rustix::event::{self, PollFd, PollFlags, Timespec};
-use rustix::io::Errno;
-use schema::frame::{self, MAX_BODY_BYTES};
+use controller_link::stream::{self, Unanswered};
+use schema::frame::{self};
 use schema::ir::Sha256Digest;
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Link, Part, Request};
+use super::{Ask, Part, Request};
 use crate::manifest;
 
 #[derive(Serialize, Deserialize)]
@@ -83,28 +80,16 @@ pub enum PutAnswer {
     OffsetChanged,
 }
 
-const GROUP_BLOBS: usize = 8;
+/// The most blobs that a group of uploads holds.
+pub const GROUP_BLOBS: usize = 8;
 // A small write in OpenSSH's SFTP client:
 // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sftp-client.c#L60
-const SMALL_BYTES: u64 = 32 * 1024;
+pub const SMALL_BYTES: u64 = 32 * 1024;
 
-fn small(from: u64, size_bytes: u64) -> bool {
+/// Whether a blob of `size_bytes` sent from `from` may share a group with others: one that is
+/// whole and small.
+pub fn small(from: u64, size_bytes: u64) -> bool {
     from == 0 && size_bytes <= SMALL_BYTES
-}
-
-pub fn groups(mut missing: &[Missing]) -> impl Iterator<Item = &[Missing]> {
-    std::iter::from_fn(move || {
-        missing.first()?;
-        let count = missing
-            .iter()
-            .take(GROUP_BLOBS)
-            .take_while(|blob| small(blob.held_bytes, blob.size_bytes))
-            .count()
-            .max(1);
-        let (group, rest) = missing.split_at(count);
-        missing = rest;
-        Some(group)
-    })
 }
 
 pub fn check_group(blobs: &[Put]) -> io::Result<()> {
@@ -200,94 +185,5 @@ impl<R: Read> Read for Parts<'_, R> {
         let read = self.part.read(buffer)?;
         self.left -= read as u64;
         Ok(read)
-    }
-}
-
-impl Link {
-    /// Sends the group. Read one `put_answer` per input until its first failure.
-    pub fn send_puts(
-        &mut self,
-        inputs: Vec<(&Missing, Box<dyn Read + '_>)>,
-        mut progress: impl FnMut(u64),
-    ) -> Result<(), Unanswered> {
-        let put = |blob: &Missing| Put {
-            digest: blob.digest.clone(),
-            from: blob.held_bytes,
-            size_bytes: blob.size_bytes,
-        };
-        let ask = match inputs.as_slice() {
-            [] => return Ok(()),
-            [(one, _)] => Ask::Put(put(one)),
-            group => Ask::Puts {
-                blobs: group.iter().map(|(blob, _)| put(blob)).collect(),
-            },
-        };
-        let mut pipe = Pipe(&mut self.stdin);
-        let failed = |error: io::Error| match error.kind() {
-            io::ErrorKind::BrokenPipe => {
-                Unanswered::Unreached("ended during the upload".to_owned())
-            }
-            _ => Unanswered::Failed(format!("writing to `ssh` failed: {error}")),
-        };
-        frame::write(&mut pipe, &ask, &[]).map_err(failed)?;
-        for (blob, mut source) in inputs {
-            let mut left = blob.size_bytes - blob.held_bytes;
-            let capacity = usize::try_from(left)
-                .unwrap_or(usize::MAX)
-                .min(MAX_BODY_BYTES);
-            let mut buffer = vec![0; capacity];
-            while left > 0 {
-                let size =
-                    usize::try_from(left.min(MAX_BODY_BYTES as u64)).unwrap_or(MAX_BODY_BYTES);
-                let part = &mut buffer[..size];
-                source.read_exact(part).map_err(|error| Unanswered::Failed(format!(
-                    "the file changed or could not be read while it was sent: {error}: send the task again"
-                )))?;
-                frame::write(&mut pipe, &Part, part).map_err(failed)?;
-                left -= size as u64;
-                progress(size as u64);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn put_answer(&mut self) -> Result<Result<PutAnswer, String>, Unanswered> {
-        match self.received("the upload's answer")? {
-            Head::Answered(answer) => Ok(Ok(answer)),
-            Head::Refused { message } => Ok(Err(message)),
-        }
-    }
-}
-
-// A send has no deadline on its whole time. It stops once the connection takes no more bytes.
-const STALL_TIMEOUT: Timespec = Timespec {
-    tv_sec: 2 * 60,
-    tv_nsec: 0,
-};
-
-struct Pipe<'a>(&'a mut ChildStdin);
-
-impl Write for Pipe<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        loop {
-            let mut polled = [PollFd::new(&*self.0, PollFlags::OUT)];
-            match event::poll(&mut polled, Some(&STALL_TIMEOUT)) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!("it took no byte for {} s", STALL_TIMEOUT.tv_sec),
-                    ));
-                }
-                Ok(_) => break,
-                Err(Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        // A writable pipe takes at least PIPE_BUF without waiting.
-        self.0.write(&bytes[..bytes.len().min(libc::PIPE_BUF)])
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
     }
 }

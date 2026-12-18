@@ -5,7 +5,6 @@ use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::thread;
 
-use controller_protocol::link::Link;
 use controller_protocol::link::store::{self, Lacks, Missing, PutAnswer};
 use controller_protocol::manifest;
 use stdx::{Context as _, unpoisoned};
@@ -14,6 +13,8 @@ use voice::say;
 use super::super::linking::{Build, Linked, Unlinked};
 use super::super::{Located, Reached};
 use super::{counting, holds};
+use crate::hashed::Hashed;
+use crate::link::Link;
 
 // An extra SSH handshake pays back only over a large upload, with work for each connection.
 const MIN_BATCH_BYTES: u64 = 256 << 20;
@@ -22,6 +23,21 @@ const MAX_LINKS: usize = 4;
 
 fn remaining(blob: &Missing) -> u64 {
     blob.size_bytes - blob.held_bytes
+}
+
+fn groups(mut missing: &[Missing]) -> impl Iterator<Item = &[Missing]> {
+    std::iter::from_fn(move || {
+        missing.first()?;
+        let count = missing
+            .iter()
+            .take(store::GROUP_BLOBS)
+            .take_while(|blob| store::small(blob.held_bytes, blob.size_bytes))
+            .count()
+            .max(1);
+        let (group, rest) = missing.split_at(count);
+        missing = rest;
+        Some(group)
+    })
 }
 
 fn connections(missing: &[Missing]) -> usize {
@@ -45,7 +61,7 @@ fn connections(missing: &[Missing]) -> usize {
 pub(super) fn send(
     linked: &mut Linked,
     reached: &Reached,
-    hashed: &manifest::Hashed,
+    hashed: &Hashed,
     peer: (&Build, &Located),
     previous: &mut Option<u64>,
     advanced: &mut (dyn FnMut() + Send),
@@ -76,7 +92,7 @@ pub(super) fn send(
             // https://github.com/git-lfs/git-lfs/blob/33752a72ba9a30fc591a8a58ed8fc55197a36928/tq/transfer_queue.go#L455-L457
             missing.sort_unstable_by_key(|blob| Reverse(remaining(blob)));
             let progress = Mutex::new((&mut count, &mut *advanced));
-            let groups: Vec<_> = store::groups(&missing).collect();
+            let groups: Vec<_> = groups(&missing).collect();
             let together = together(
                 linked,
                 &groups,
@@ -105,7 +121,7 @@ pub(super) fn send(
             }
             continue;
         }
-        for group in store::groups(&missing) {
+        for group in groups(&missing) {
             if !put(linked, reached, hashed, group, &mut count, &mut *advanced)? {
                 continue 'lacks;
             }
@@ -186,7 +202,7 @@ fn together(
 fn put(
     linked: &mut Linked,
     reached: &Reached,
-    hashed: &manifest::Hashed,
+    hashed: &Hashed,
     group: &[Missing],
     mut count: impl FnMut(u64),
     mut advanced: impl FnMut(),

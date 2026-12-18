@@ -30,6 +30,7 @@ use voice::say;
 
 use super::linking::Build;
 use super::{Name, Reached, SHORT_TIMEOUT};
+use crate::hashed::{self, Hashed};
 
 // How often a send says how much it has sent: often enough that a person sees a send move, and
 // seldom enough that a log of a send of minutes keeps a few lines of it. BuildKit's plain progress
@@ -40,7 +41,7 @@ const PROGRESS: Duration = Duration::from_secs(15);
 /// A task's git repository, as this machine sends it to the controller.
 pub(super) struct Tree {
     /// The files the task reaches, by content.
-    hashed: manifest::Hashed,
+    hashed: Hashed,
     /// The entry's path below the repository's top.
     entry: String,
     /// The repository's name, the top's own as `plain` gives it, which its trees on the
@@ -99,7 +100,7 @@ pub(super) fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, Strin
     let mut listing = vec!["ls-files", "-z", "--cached", "--others", "--"];
     listing.extend(pathspecs.iter().map(String::as_str));
     let files = git(&top, &listing).map_err(|failure| failure.to_string())?;
-    let hashed = manifest::hash(&top, &files)?;
+    let hashed = hashed::hash(&top, &files)?;
     let name = top
         .file_name()
         .map_or_default(|name| name.to_string_lossy().into_owned());
