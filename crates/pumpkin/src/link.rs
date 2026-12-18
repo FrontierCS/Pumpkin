@@ -47,6 +47,9 @@ use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::manifest;
 
+/// The controller's user, which runs every Pumpkin process there.
+pub(crate) const USER: &str = "pumpkin";
+
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
 

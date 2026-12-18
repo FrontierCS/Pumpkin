@@ -11,8 +11,8 @@ use stdx::process::Failure;
 use voice::Exit;
 
 use super::{command, ran, run};
-use crate::controller::USER;
 use crate::job::UNIT_PREFIX;
+use crate::link::USER;
 
 /// How long the controller has been idle before it stops.
 const IDLE: Duration = Duration::from_mins(30);

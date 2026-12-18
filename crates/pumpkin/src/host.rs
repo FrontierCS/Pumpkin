@@ -26,7 +26,7 @@ use stdx::process::{Bound, Echo, Environment, Failure, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
-use crate::controller::USER;
+use crate::link::USER;
 
 const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 

@@ -31,9 +31,8 @@ use voice::{next, say};
 use workspace::Workspace;
 
 use self::aws::{find, kept};
+use crate::link::USER;
 
-/// The controller's user, which runs every Pumpkin process there.
-pub(crate) const USER: &str = "pumpkin";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
 
