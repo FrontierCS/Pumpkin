@@ -48,7 +48,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             ));
         };
         let lease = self
-            .target()
+            .target_mut()
             .runner_open(&grant)
             .map_err(|why| Fault::new(at, why))?;
         self.runners.insert(lease, grant.clone());
@@ -62,7 +62,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         let callback = Call::of(at, positional, Vec::new(), call.budget);
         let returned = self.function(function, &callback, Caller::Expression { depth });
         self.runners.remove(&lease);
-        match (returned, self.target().runner_close(&grant, lease)) {
+        match (returned, self.target_mut().runner_close(&grant, lease)) {
             (returned, Ok(())) => returned,
             (Ok(_), Err(why)) => Err(Fault::new(at, why)),
             (Err(fault), Err(why)) => {
@@ -90,7 +90,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let ([from, to], container) = copy(name, ["from", "to"], call)?;
                 let from = absolute("the runner's source path", &from)?;
                 let to = absolute("the target's destination directory", &to)?;
-                self.target()
+                self.target_mut()
                     .runner_get(&grant, lease, container, from, to)
                     .map_err(|why| Fault::new(at, why))?;
             }
@@ -98,7 +98,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let ([tree, to], container) = copy(name, ["tree", "to"], call)?;
                 let tree = absolute("the target's source directory", &tree)?;
                 let to = absolute("the runner's destination directory", &to)?;
-                self.target()
+                self.target_mut()
                     .runner_put(&grant, lease, container, tree, to)
                     .map_err(|why| Fault::new(at, why))?;
             }
@@ -112,7 +112,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
                 let timeout_seconds = given[1].as_ref().map(seconds).transpose()?;
                 let container = container(given[2].as_ref())?;
                 let output = self
-                    .target()
+                    .target_mut()
                     .runner_run(&grant, lease, container, argv, timeout_seconds)
                     .map_err(|why| Fault::new(at, why))?;
                 return json::value_of(&serde_json::json!(output), at, call.budget);

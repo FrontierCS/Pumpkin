@@ -96,7 +96,7 @@ fn tidy(repo: &Repo<'_>) -> String {
 }
 
 fn tidy_with_ceilings(repo: &Repo<'_>, ceilings: Ceilings<'_>) -> String {
-    match tidy_repository::check(repo, ceilings, &[]) {
+    match tidy_repository::check(repo, ceilings, &[], &[]) {
         Ok(()) => "passed".to_owned(),
         Err(error) => error.to_string(),
     }
@@ -295,6 +295,107 @@ fn formatting() {
 }
 
 #[test]
+fn constructors() {
+    use Standing::Tracked;
+    let constructors = "struct S;\nimpl S {\n    fn new() -> Result<Self, String> {}\n    \
+                        pub fn new() -> io::Result<Self> {}\n    \
+                        fn new() -> std::result::Result<Self, E> {}\n    \
+                        fn try_new() -> Result<Self, String> {}\n    fn new() -> Self {}\n    \
+                        fn new() -> Option<Self> {}\n    fn new(&self) -> Result<(), E> {}\n}\n\
+                        impl Make for S {\n    fn new() -> Result<Self, String> {}\n}\n\
+                        fn new() -> Result<S, String> {}\n\
+                        fn f() {\n    impl S {\n        fn new() -> Result<Self, E> {}\n    }\n}\n"
+        .to_owned();
+    check(
+        &[("constructors.rs", constructors, Tracked)],
+        tidy,
+        &expect![[r#"
+            constructors.rs:3:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            constructors.rs:4:12: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            constructors.rs:5:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            constructors.rs:17:12: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail"#]],
+    );
+}
+
+#[test]
+fn exempt() {
+    use Standing::Tracked;
+    use tidy_repository::exempt::Check::Constructors;
+    let found =
+        |count| "struct S;\nimpl S {\n    fn new() -> Result<Self, String> {}\n}\n".repeat(count);
+    check(
+        &[
+            ("src/held.rs", found(2), Tracked),
+            ("src/grown.rs", found(2), Tracked),
+            ("src/shrunk.rs", found(1), Tracked),
+            ("src/fixed.rs", "fn f() {}\n".to_owned(), Tracked),
+            ("src/new.rs", found(1), Tracked),
+        ],
+        |repo| {
+            let exempt = [
+                ("src/held.rs", Constructors, 2),
+                ("src/grown.rs", Constructors, 1),
+                ("src/shrunk.rs", Constructors, 2),
+                ("src/fixed.rs", Constructors, 1),
+                ("src/gone.rs", Constructors, 1),
+                ("src/", Constructors, 1),
+                ("src/held.rs", Constructors, 2),
+            ];
+            crate::tidy_repository::check(repo, &[], &[], &exempt)
+                .unwrap_err()
+                .to_string()
+        },
+        &expect![[r#"
+            src/grown.rs:3:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            src/grown.rs:7:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            src/new.rs:3:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            xtask/tests/it/tidy_repository/exempt.rs: `src/grown.rs` holds 2 `fn new` returning a `Result`, over the 1 the list gives, which only goes down: fix the ones it shows
+            xtask/tests/it/tidy_repository/exempt.rs: `src/shrunk.rs` holds 1 `fn new` returning a `Result`, under the 2 the list gives: lower the count to 1
+            xtask/tests/it/tidy_repository/exempt.rs: `src/fixed.rs` holds 0 `fn new` returning a `Result`, and the list gives 1: take it off the list
+            xtask/tests/it/tidy_repository/exempt.rs: `src/gone.rs` holds 0 `fn new` returning a `Result`, and the list gives 1: take it off the list
+            xtask/tests/it/tidy_repository/exempt.rs: `src/` isn't a Rust file: list each file on its own
+            xtask/tests/it/tidy_repository/exempt.rs: duplicate entry for `fn new` returning a `Result` in `src/held.rs`: keep one"#]],
+    );
+}
+
+#[test]
+fn exempt_grown() {
+    use Standing::Tracked;
+    use tidy_repository::exempt::Check::Constructors;
+    use tidy_repository::exempt::grown;
+    let base = "pub(crate) enum Check {\n    Constructors,\n}\n\
+                pub(crate) const EXEMPT: &[(&str, Check, usize)] = \
+                &[(\"src/a.rs\", Check::Constructors, 2)];\n"
+        .to_owned();
+    let list = [("src/a.rs", Constructors, 3), ("src/b.rs", Constructors, 1)];
+    check(
+        &[("xtask/tests/it/tidy_repository/exempt.rs", base, Tracked)],
+        |repo| {
+            let unfetched = grown(repo, &list).unwrap_err().to_string();
+            repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+                .unwrap();
+            let within = grown(repo, &[("src/a.rs", Constructors, 2)]).unwrap();
+            let over = grown(repo, &list).unwrap();
+            format!("{unfetched}\n{within:?}\n{}", over.join("\n"))
+        },
+        &expect![[r#"
+            finding where HEAD left origin/main failed, which xtask/tests/it/tidy_repository/exempt.rs is checked against: fetch origin/main (`git merge-base HEAD` failed with exit status: 128: fatal: Not a valid object name refs/remotes/origin/main: fix what it reports)
+            []
+            xtask/tests/it/tidy_repository/exempt.rs: `src/a.rs` is listed with 3 `fn new` returning a `Result`, over the 2 that the list held where HEAD left origin/main: fix them instead, as the list only goes down
+            xtask/tests/it/tidy_repository/exempt.rs: `src/b.rs` is listed with 1 `fn new` returning a `Result`, over the 0 that the list held where HEAD left origin/main: fix them instead, as the list only goes down"#]],
+    );
+    check(
+        &[],
+        |repo| {
+            repo.git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+                .unwrap();
+            format!("{:?}", grown(repo, &list).unwrap())
+        },
+        &expect!["[]"],
+    );
+}
+
+#[test]
 fn test_docs() {
     use Standing::Tracked;
     let tests = "/// A doc.\n#[test]\nfn before() {}\n\
@@ -385,6 +486,7 @@ fn comments() {
             widths.rs:2:101: a line of a comment is 101 columns, over the cap of 100: wrap it
             widths.rs:3:101: a line of a comment is 101 columns, over the cap of 100: wrap it
             widths.rs:4:101: a line of a comment is 120 columns, over the cap of 100: wrap it
+            widths.rs:4:1: the file is not valid Rust here, so it can't be checked: make it valid Rust
             widths.rs:5:101: a line of a comment is 101 columns, over the cap of 100: wrap it
             widths.rs:7:101: a line of a comment is 101 columns, over the cap of 100: wrap it"#]],
     );
@@ -698,7 +800,7 @@ fn retired_words() {
             file("Cargo.toml", "# A gizmo.\n", Tracked),
         ],
         |repo| {
-            crate::tidy_repository::check(repo, &[], &rules)
+            crate::tidy_repository::check(repo, &[], &rules, &[])
                 .unwrap_err()
                 .to_string()
         },
@@ -744,7 +846,11 @@ fn test_data() {
     let file = |path| (path, "data\n".to_owned(), Tracked);
     check(
         &[
-            file("crates/a/tests/it/main.rs"),
+            (
+                "crates/a/tests/it/main.rs",
+                "fn main() {}\n".to_owned(),
+                Tracked,
+            ),
             file("crates/a/tests/it/records/outcome.json"),
             file("crates/a/tests/fixtures/README.md"),
             ("crates/a/tests/new.txt", "data\n".to_owned(), Untracked),

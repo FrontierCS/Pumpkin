@@ -304,7 +304,7 @@ fn connect_remote<'e>(
     match remote {
         config::RemoteKind::Ec2 { settings, registry } => {
             let workspace = Workspace::find()?;
-            let registry = Registry::new(registry.clone())?;
+            let registry = Registry::try_new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
                 repository: settings.images().roles.clone(),
@@ -314,7 +314,7 @@ fn connect_remote<'e>(
         }
         config::RemoteKind::Modal { settings, registry } => {
             let helper = modal_helper()?;
-            let registry = Registry::new(registry.clone())?;
+            let registry = Registry::try_new(registry.clone())?;
             let target = RegistryTarget {
                 registry: registry.clone(),
                 repository: settings.images().repository.clone(),

@@ -83,7 +83,7 @@ impl<'a> Call<'a> {
     ///
     /// `kwargs` is no dict, one of its keys is no string, or one names a keyword argument of
     /// `keyword`.
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         at: Span,
         positional: Vec<(Span, Value)>,
         keyword: Vec<(&'a Name, Value)>,

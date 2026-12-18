@@ -44,7 +44,7 @@ pub fn send(
     let destination = Destination { host, port, client };
     let now = Machine.now();
     let by = now.saturating_add(timeout);
-    let mut poll = Poll::new()?;
+    let mut poll = Poll::try_new()?;
     let mut streams = Streams::new(0..1, Dns::default()).connect_timeout(Duration::from_secs(30));
     streams.open(&mut poll, 0, destination, now, by)?;
     let mut socket = Socket {

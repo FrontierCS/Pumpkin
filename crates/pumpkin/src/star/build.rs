@@ -513,7 +513,7 @@ fn assign_image_target(
     let mut iter = direct.into_iter();
     if let Some(primary) = iter.next() {
         return Ok(ResolvedTarget {
-            targets: RegistryTargets::new(primary, iter.collect())?,
+            targets: RegistryTargets::try_new(primary, iter.collect())?,
             registries,
             cached: None,
         });

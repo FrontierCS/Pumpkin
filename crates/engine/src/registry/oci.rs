@@ -73,7 +73,7 @@ pub struct Registry {
 
 impl Registry {
     /// Creates an HTTPS registry client using `SSL_CERT_FILE` or the host's root certificates.
-    pub fn new(config: RegistryConfig) -> Result<Self, String> {
+    pub fn try_new(config: RegistryConfig) -> Result<Self, String> {
         Ok(Self {
             config,
             client: system_roots()?,

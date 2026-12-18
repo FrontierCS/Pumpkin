@@ -156,7 +156,8 @@ impl Sandbox {
                     ])
                     .env(SANDBOXD_GRANT, grant.digits());
                 let port = test_support::edge::front(address.into());
-                let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
+                let endpoint =
+                    Endpoint::try_new(test_support::edge::NAME.to_owned(), port).unwrap();
                 (Gateway::Listen(address), unreached.at(endpoint))
             }
             Meeting::Relayed => {
@@ -171,7 +172,8 @@ impl Sandbox {
                 let companions = BTreeMap::from([(companion(), address.into())]);
                 let relay = test_support::relayed::relay(companions);
                 let port = test_support::edge::front(relay.address);
-                let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
+                let endpoint =
+                    Endpoint::try_new(test_support::edge::NAME.to_owned(), port).unwrap();
                 (Gateway::Listen(address), unreached.at(endpoint))
             }
         };
@@ -1372,7 +1374,7 @@ fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
 /// `at`.
 fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     let port = test_support::edge::front(at);
-    let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
+    let endpoint = Endpoint::try_new(test_support::edge::NAME.to_owned(), port).unwrap();
     test_support::open(
         unreached.at(endpoint),
         hung(),

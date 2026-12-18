@@ -90,6 +90,14 @@ debug = "line-tables-only"
 [profile.dev.package.sha2]
 opt-level = 3
 
+# Optimized, as the repository lint lexes and parses every Rust file, which unoptimized takes
+# seconds over.
+[profile.dev.package.proc-macro2]
+opt-level = 3
+
+[profile.dev.package.syn]
+opt-level = 3
+
 # A panic is a bug, so it ends the whole process: under unwinding, one in a thread would end only
 # that thread. Dev builds unwind, which Cargo forces on tests anyway, so that `cargo test` builds
 # each library once for both the tests and the binaries they run; the binaries abort from a panic

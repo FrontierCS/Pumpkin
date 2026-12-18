@@ -804,7 +804,7 @@ mod reactor {
                 Err(error) => return Err(error),
             }
         }
-        let mut poll = Poll::new()?;
+        let mut poll = Poll::try_new()?;
         poll.add(1, &writer, Interest::Write)?;
         poll.add(2, &reader, Interest::Read)?;
         assert_eq!(peer.try_write(b"a")?, 1);
@@ -832,7 +832,7 @@ mod reactor {
     fn a_reused_descriptor_reports_only_its_new_token() -> io::Result<()> {
         let (old, sender) = UnixStream::pair()?;
         let slot = old.as_fd().try_clone_to_owned()?;
-        let mut poll = Poll::new()?;
+        let mut poll = Poll::try_new()?;
         poll.add(0, slot, Interest::Read)?;
         assert_eq!(sender.try_write(b"x")?, 1);
         assert_eq!(poll.wait(Duration::ZERO)?, [0]);

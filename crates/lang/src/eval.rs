@@ -441,7 +441,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
         let items = (items.iter())
             .map(|item| self.eval(scope, item))
             .collect::<Result<_, _>>()?;
-        Nested::new(items, at, self.budget)
+        Nested::try_new(items, at, self.budget)
     }
 
     fn dict(
@@ -475,7 +475,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
                 value,
             });
         }
-        Dict::new(made, at, self.budget)
+        Dict::try_new(made, at, self.budget)
     }
 
     fn comprehension<'e>(
@@ -556,7 +556,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
             Some(kwargs) => Some((kwargs.span, self.eval(scope, kwargs)?)),
             None => None,
         };
-        Call::new(at, positional, keyword, kwargs, self.budget)
+        Call::try_new(at, positional, keyword, kwargs, self.budget)
     }
 
     fn suffixed(&mut self, scope: &Scope<'_>, expr: &Expr) -> Result<Value, Fault> {
@@ -887,8 +887,8 @@ impl Made<'_> {
     // Unlike a dict literal, a comprehension may make a key again: the last value stays.
     fn finish(self, at: Span, budget: &Budget) -> Result<Kind, Fault> {
         match self {
-            Self::List { values, .. } => Ok(Kind::List(Nested::new(values, at, budget)?)),
-            Self::Dict { entries, .. } => Ok(Kind::Dict(Dict::new(entries, at, budget)?)),
+            Self::List { values, .. } => Ok(Kind::List(Nested::try_new(values, at, budget)?)),
+            Self::Dict { entries, .. } => Ok(Kind::Dict(Dict::try_new(entries, at, budget)?)),
         }
     }
 }

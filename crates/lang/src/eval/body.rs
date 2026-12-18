@@ -110,7 +110,7 @@ fn output_dict(
 ) -> Result<value::Dict, Fault> {
     let mut entries = Vec::with_capacity(outputs.len());
     for (role, slot) in outputs {
-        let key = Text::new(role.as_str(), at, budget)?;
+        let key = Text::try_new(role.as_str(), at, budget)?;
         let kind = slot.map_or(value::Kind::None, |slot| {
             value::Kind::Hosted(Hosted::Payload(slot))
         });
@@ -120,11 +120,11 @@ fn output_dict(
             value: Value { kind, span: at },
         });
     }
-    value::Dict::new(entries, at, budget)
+    value::Dict::try_new(entries, at, budget)
 }
 
 impl<L: Loader> Evaluation<'_, '_, L> {
-    pub(super) fn target(&mut self) -> &mut dyn Target {
+    pub(super) fn target_mut(&mut self) -> &mut dyn Target {
         let Purpose::Call(Host::Job(target) | Host::Final(target, _)) = &mut self.purpose else {
             unreachable!(
                 "a `Target` or `Runner` is used outside a call of a job's or the final call's \
@@ -434,7 +434,7 @@ fn caller_arguments<'d>(
             return Err(Fault::new(at, message));
         };
         let kind = match argument {
-            ir::ArgumentValue::Str(text) => value::Kind::Str(Text::new(text, at, budget)?),
+            ir::ArgumentValue::Str(text) => value::Kind::Str(Text::try_new(text, at, budget)?),
             ir::ArgumentValue::Int(int) => value::Kind::Int(*int),
             ir::ArgumentValue::Bool(bool) => value::Kind::Bool(*bool),
         };
@@ -552,7 +552,7 @@ impl Method {
                 };
                 return evaluation.runner_method(lease, method, name, call);
             }
-            Self::Target(method) => method(evaluation.target(), name, call),
+            Self::Target(method) => method(evaluation.target_mut(), name, call),
         }?;
         Ok(Value {
             kind,
@@ -610,7 +610,11 @@ fn capture(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<valu
     let text = target
         .capture(&argv, stdin)
         .map_err(|message| Fault::new(call.at, message))?;
-    Ok(value::Kind::Str(Text::new(&text, call.at, call.budget)?))
+    Ok(value::Kind::Str(Text::try_new(
+        &text,
+        call.at,
+        call.budget,
+    )?))
 }
 
 pub(super) fn command_argv(name: &Name, at: Span, argv: &Value) -> Result<Argv, Fault> {
@@ -640,7 +644,7 @@ fn caller(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value
     let role = target
         .caller()
         .ok_or_else(|| Fault::new(call.at, "the final call has no agent caller"))?;
-    Ok(value::Kind::Str(Text::new(role, call.at, call.budget)?))
+    Ok(value::Kind::Str(Text::try_new(role, call.at, call.budget)?))
 }
 
 fn get(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value::Kind, Fault> {
@@ -649,7 +653,11 @@ fn get(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<value::K
     let text = target
         .get(&path)
         .map_err(|message| Fault::new(call.at, message))?;
-    Ok(value::Kind::Str(Text::new(&text, call.at, call.budget)?))
+    Ok(value::Kind::Str(Text::try_new(
+        &text,
+        call.at,
+        call.budget,
+    )?))
 }
 
 // The absolute path that `argument`, `what`, gives.

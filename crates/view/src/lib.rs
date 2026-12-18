@@ -282,7 +282,7 @@ struct Held {
 }
 
 impl Held {
-    fn new(record: Record, log_epoch: u64, made: u64) -> Result<Self, ReadError> {
+    fn try_new(record: Record, log_epoch: u64, made: u64) -> Result<Self, ReadError> {
         let fold = record.fold();
         Ok(Self {
             readout: fold.readout()?,
@@ -359,7 +359,7 @@ impl Held {
             // What was derived of the log before is not of this one.
             let record = Record::open(self.record.dir())?;
             let ending = self.ending.take();
-            *self = Self::new(record, self.log_epoch + 1, self.made)?;
+            *self = Self::try_new(record, self.log_epoch + 1, self.made)?;
             self.ending = ending;
             self.started_over = Some(said);
             return self.take();
@@ -818,8 +818,8 @@ impl View {
         let made = self.made + 1;
         let mut held = match (self.held.remove(id), record) {
             (Some(held), _) => held,
-            (None, Some(record)) => Held::new(record, log_epoch, made)?,
-            (None, None) => Held::new(Record::open(&self.runs.join(id))?, log_epoch, made)?,
+            (None, Some(record)) => Held::try_new(record, log_epoch, made)?,
+            (None, None) => Held::try_new(Record::open(&self.runs.join(id))?, log_epoch, made)?,
         };
         self.made = self.made.max(held.made);
         held.look()?;

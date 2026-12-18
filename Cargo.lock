@@ -1628,6 +1628,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "syn 3.0.9",
  "tempfile",
  "test-support",
  "toml",

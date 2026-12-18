@@ -554,7 +554,7 @@ impl Made {
             )
         };
         let endpoint = |what: &str, tunnel: Tunnel| {
-            Endpoint::new(tunnel.host, tunnel.port).map_err(|error| {
+            Endpoint::try_new(tunnel.host, tunnel.port).map_err(|error| {
                 format!("Modal's tunnel to sandbox {id}'s {what} isn't an endpoint: {error}")
             })
         };

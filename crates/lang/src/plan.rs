@@ -195,7 +195,7 @@ impl Plan {
     /// The plan of the evaluation of the entry at `entry`, which has run, reading `sources`;
     /// refused if the entry calls no `workflow()`, or an `--arg` given names no arg that an
     /// `arg()` call declares, each one.
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         entry: &Label,
         sources: Sources,
         planned: Planned<'_>,

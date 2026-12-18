@@ -44,7 +44,7 @@ pub struct Poll<S> {
 }
 
 impl<S: AsFd> Poll<S> {
-    pub fn new() -> io::Result<Self> {
+    pub fn try_new() -> io::Result<Self> {
         Ok(Self {
             epoll: epoll::create(epoll::CreateFlags::CLOEXEC)?,
             events: Vec::with_capacity(BATCH),

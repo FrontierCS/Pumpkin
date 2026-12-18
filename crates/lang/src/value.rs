@@ -128,7 +128,7 @@ impl Budget {
 pub(crate) struct Text(Rc<str>);
 
 impl Text {
-    pub(crate) fn new(text: &str, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub(crate) fn try_new(text: &str, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(Some(text.len()), at)?;
         Ok(Self(text.into()))
     }
@@ -183,7 +183,7 @@ pub(crate) trait Element {
 }
 
 impl<T: Element> Nested<T> {
-    pub(crate) fn new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub(crate) fn try_new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(elements.len().checked_mul(T::BYTES), at)?;
         let depth = deeper(elements.iter().map(Element::depth), at)?;
         let elements = elements.into();
@@ -269,7 +269,7 @@ pub(crate) struct Dict {
 
 impl Dict {
     /// A key that repeats keeps its first form and place, and its last value.
-    pub(crate) fn new(entries: Vec<Entry>, at: Span, budget: &Budget) -> Result<Self, Fault> {
+    pub(crate) fn try_new(entries: Vec<Entry>, at: Span, budget: &Budget) -> Result<Self, Fault> {
         Self::merged(entries.len(), entries, at, budget)
     }
 
@@ -289,7 +289,7 @@ impl Dict {
                 merged.push(entry);
             }
         }
-        let entries = Nested::new(merged, at, budget)?;
+        let entries = Nested::try_new(merged, at, budget)?;
         let index = Rc::new(index);
         Ok(Self { entries, index })
     }
@@ -401,7 +401,7 @@ pub(crate) struct Function {
 }
 
 impl Function {
-    pub(crate) fn new(
+    pub(crate) fn try_new(
         def: Rc<Def>,
         module: FileId,
         defaults: Vec<Option<Value>>,

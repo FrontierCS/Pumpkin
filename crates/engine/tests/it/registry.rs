@@ -374,7 +374,7 @@ fn oauth2_identity_token_and_docker_hub_key() {
     let _path = EnvGuard::prepend_path(dir.path());
 
     // Docker Hub v2 host maps to `https://index.docker.io/v1/` on helper stdin.
-    let hub = Registry::new(cfg(addr("registry-1.docker.io"), Some(helper.clone()))).unwrap();
+    let hub = Registry::try_new(cfg(addr("registry-1.docker.io"), Some(helper.clone()))).unwrap();
     hub.login().unwrap();
     let hub_in = fs::read_to_string(&stdin_f).unwrap();
     assert_eq!(hub_in, "https://index.docker.io/v1/");

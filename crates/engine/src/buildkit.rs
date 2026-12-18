@@ -138,7 +138,7 @@ impl RegistryTargets {
         }
     }
 
-    pub fn new(primary: RegistryTarget, extra: Vec<RegistryTarget>) -> Result<Self, String> {
+    pub fn try_new(primary: RegistryTarget, extra: Vec<RegistryTarget>) -> Result<Self, String> {
         let plain_http = primary.registry.is_plain_http();
         let mut deduped = Vec::with_capacity(extra.len());
         for target in extra {

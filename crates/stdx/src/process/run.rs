@@ -294,7 +294,7 @@ fn start<I: AsRef<[u8]>>(
         Ok(child) => child,
         Err(error) => return Err(Failure::unstarted(command, name, error)),
     };
-    match Watched::new(child, group, by, feed) {
+    match Watched::try_new(child, group, by, feed) {
         Ok(child) => Ok((
             Report {
                 name,

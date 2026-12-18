@@ -710,7 +710,7 @@ impl Endpoint {
     /// last not all digits, and `port`, which isn't 0.
     ///
     /// Fails if `host` isn't such a name, or `port` is 0.
-    pub fn new(host: String, port: u16) -> Result<Self, String> {
+    pub fn try_new(host: String, port: u16) -> Result<Self, String> {
         let label = |label: &str| {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')

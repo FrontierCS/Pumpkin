@@ -56,7 +56,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             }
             defaults.push(Some(value));
         }
-        let function = Function::new(Rc::clone(def), module, defaults, self.budget)?;
+        let function = Function::try_new(Rc::clone(def), module, defaults, self.budget)?;
         Ok(Value {
             kind: Kind::Function(Rc::new(function)),
             span: def.name.span,

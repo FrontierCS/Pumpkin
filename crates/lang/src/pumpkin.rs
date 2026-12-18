@@ -228,14 +228,14 @@ fn workflow(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Resu
     let fields = (call.keywords())
         .map(|keyword| {
             Ok(Entry {
-                key: Key::Str(Text::new(keyword.name, keyword.span, call.budget)?),
+                key: Key::Str(Text::try_new(keyword.name, keyword.span, call.budget)?),
                 key_span: keyword.span,
                 value: keyword.value.clone(),
             })
         })
         .collect::<Result<_, Fault>>()?;
     let fields = Value {
-        kind: Kind::Dict(Dict::new(fields, at, call.budget)?),
+        kind: Kind::Dict(Dict::try_new(fields, at, call.budget)?),
         span: at,
     };
     planned.workflow = Some(WorkflowCall { at, fields });
@@ -377,7 +377,7 @@ impl Type {
 
     fn read(self, name: &str, text: &str, at: Span, budget: &Budget) -> Result<Value, Fault> {
         let kind = match self.0.read(name, text) {
-            Ok(ArgumentValue::Str(text)) => Kind::Str(Text::new(&text, at, budget)?),
+            Ok(ArgumentValue::Str(text)) => Kind::Str(Text::try_new(&text, at, budget)?),
             Ok(ArgumentValue::Int(int)) => Kind::Int(int),
             Ok(ArgumentValue::Bool(bool)) => Kind::Bool(bool),
             Err(message) => return Err(Fault::new(at, message)),
@@ -657,7 +657,7 @@ fn package_name(call: &Call<'_>, site: &Site<'_>) -> Result<Value, Fault> {
     PACKAGE_NAME.bind(Pumpkin::PackageName, call)?;
     let package = site.in_entry(Pumpkin::PackageName, call.at)?;
     Ok(Value {
-        kind: Kind::Str(Text::new(package, call.at, call.budget)?),
+        kind: Kind::Str(Text::try_new(package, call.at, call.budget)?),
         span: call.at,
     })
 }

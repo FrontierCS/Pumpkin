@@ -95,7 +95,7 @@ impl Resolver {
             let addresses = ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
             return Ok(Lookup::Ready(interleave(addresses)));
         }
-        let questions = Box::new(Questions::new(host, port, linux::ids()?)?);
+        let questions = Box::new(Questions::try_new(host, port, linux::ids()?)?);
         let mut servers = self.servers.repeat(ROUNDS).into_iter();
         let transport = next(&mut servers, ErrorKind::AddrNotAvailable.into())?;
         Ok(Lookup::Pending(Query {

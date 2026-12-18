@@ -131,7 +131,7 @@ struct At<'a>(&'a str, u16);
 
 impl Case for At<'_> {
     fn outcome(self) -> String {
-        match Endpoint::new(self.0.to_owned(), self.1) {
+        match Endpoint::try_new(self.0.to_owned(), self.1) {
             Ok(endpoint) => format!("`{endpoint}` parsed"),
             Err(error) => error,
         }

@@ -18,7 +18,9 @@ mod architecture;
 mod assertions;
 mod ceilings;
 mod comments;
+mod constructors;
 mod docs;
+pub(crate) mod exempt;
 mod figures;
 mod formatting;
 pub(crate) mod limits;
@@ -27,6 +29,7 @@ mod markdown;
 mod page;
 mod retired_words;
 mod snapshots;
+mod syntax;
 mod test_layout;
 
 const SOURCES: [&str; 8] = ["rs", "star", "js", "css", "html", "py", "sh", "tf"];
@@ -34,24 +37,31 @@ const SOURCES: [&str; 8] = ["rs", "star", "js", "css", "html", "py", "sh", "tf"]
 /// Where the suites that a third party wrote are vendored, which the checks leave as they are.
 const VENDORED: &str = "crates/lang/tests/conformance/";
 
+const INVALID: &str = "the file is not valid Rust here, so it can't be checked: make it valid Rust";
+
 #[test]
 fn repository_tidy() {
     let repo = Repo {
         root: Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
     };
-    if let Err(error) = check(&repo, ceilings::CEILINGS, retired::RULES) {
-        panic!("{error}");
+    let grown = exempt::grown(&repo, exempt::EXEMPT);
+    let mut problems = grown.unwrap_or_else(|error| vec![error.to_string()]);
+    if let Err(error) = check(&repo, ceilings::CEILINGS, retired::RULES, exempt::EXEMPT) {
+        problems.push(error.to_string());
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 pub(crate) fn check(
     repo: &Repo<'_>,
     ceilings: limits::Ceilings<'_>,
     rules: &[retired::Retired],
+    exempt: exempt::List<'_>,
 ) -> Result<()> {
     let mut problems = Vec::new();
     let mut names = BTreeSet::new();
     let mut literals = BTreeSet::new();
+    let mut exempt = exempt::Exempt::new(exempt);
     for path in files(repo, "rs")? {
         let text = repo.read(&path)?;
         let tokens: TokenStream = match text.parse() {
@@ -60,17 +70,22 @@ pub(crate) fn check(
                 let LineColumn { line, column } = error.span().start();
                 // proc-macro2 counts columns from 0, and editors from 1.
                 let column = column + 1;
-                problems.push(format!(
-                    "{path}:{line}:{column}: the file is not valid Rust here, so it can't be \
-                     checked: make it valid Rust"
-                ));
+                problems.push(format!("{path}:{line}:{column}: {INVALID}"));
                 continue;
             }
         };
         figures::defined(tokens.clone(), &mut names);
         snapshots::literals(tokens.clone(), &mut literals);
         let comments = comments::comments(&text, tokens.clone());
-        problems.extend(rust_problems(&path, &text, tokens, &comments));
+        let mut found = formatting::check(&text, tokens.clone());
+        match syntax::parse(tokens.clone()) {
+            Ok(file) => {
+                let checked = vec![(exempt::Check::Constructors, constructors::check(&file))];
+                found.extend(exempt.kept(&path, checked));
+            }
+            Err(at) => found.push((at, INVALID.to_owned())),
+        }
+        problems.extend(rust_problems(&path, &text, tokens, &comments, found));
     }
     let listed = listed(repo)?;
     problems.extend(test_layout::test_data(&listed));
@@ -89,6 +104,7 @@ pub(crate) fn check(
     names.extend(literals);
     names.extend(figures::packages(repo, &listed)?);
     problems.extend(figures::check(repo, &listed, &names)?);
+    problems.extend(exempt.problems());
     if problems.is_empty() {
         Ok(())
     } else {
@@ -97,12 +113,13 @@ pub(crate) fn check(
 }
 
 /// The problems of `text`, the Rust file at `path`, whose tokens are `tokens` and whose comments
-/// are `comments`, in the order of their lines.
+/// are `comments`, with those `found` already, in the order of their lines.
 fn rust_problems(
     path: &str,
     text: &str,
     tokens: TokenStream,
     comments: &[comments::Comment<'_>],
+    found: Vec<(LineColumn, String)>,
 ) -> Vec<String> {
     let mut banned = Vec::new();
     for comment in comments {
@@ -114,8 +131,8 @@ fn rust_problems(
         tests,
     } = docs::scan(text, tokens.clone());
     banned.extend(documented);
-    banned.extend(assertions::check(tokens.clone()));
-    banned.extend(formatting::check(text, tokens));
+    banned.extend(assertions::check(tokens));
+    banned.extend(found);
     banned.extend(comments::test_comments(text, comments, &tests));
     let docs = docs.into_iter().map(|doc| doc.problem(path));
     let banned = banned

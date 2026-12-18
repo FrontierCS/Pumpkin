@@ -257,7 +257,7 @@ impl Universal {
                 }
             }
             Self::Sorted => Kind::List(sorted(one()?, call.budget)?),
-            Self::Str => Kind::Str(Text::new(&text(name, one()?)?, call.at, call.budget)?),
+            Self::Str => Kind::Str(Text::try_new(&text(name, one()?)?, call.at, call.budget)?),
         };
         Ok(Value {
             kind,
@@ -518,7 +518,7 @@ fn sorted(argument: &(Span, Value), budget: &Budget) -> Result<Nested<Value>, Fa
     // Numbers alone, or strings alone, compare as their keys do; the sort is stable.
     keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
     let elements = keyed.into_iter().map(|(_, element)| element).collect();
-    Nested::new(elements, *at, budget)
+    Nested::try_new(elements, *at, budget)
 }
 
 type DictMethod = fn(&str, &Dict, &Call<'_>) -> Result<Value, Fault>;
@@ -667,7 +667,7 @@ fn changes(name: &Name, kind: &str, instead: &str) -> Fault {
 }
 
 fn made_list(values: Vec<Value>, call: &Call<'_>) -> Result<Value, Fault> {
-    let kind = Kind::List(Nested::new(values, call.at, call.budget)?);
+    let kind = Kind::List(Nested::try_new(values, call.at, call.budget)?);
     Ok(Value {
         kind,
         span: call.at,
@@ -690,7 +690,7 @@ fn items(name: &str, dict: &Dict, call: &Call<'_>) -> Result<Value, Fault> {
     let at = call.at;
     let pair = |entry: &Entry| {
         let pair = Vec::from([entry.key_value(), entry.value.clone()]);
-        let kind = Kind::Tuple(Nested::new(pair, at, call.budget)?);
+        let kind = Kind::Tuple(Nested::try_new(pair, at, call.budget)?);
         Ok(Value { kind, span: at })
     };
     made_list(dict.iter().map(pair).collect::<Result<_, Fault>>()?, call)
@@ -732,7 +732,7 @@ fn encode(call: &Call<'_>) -> Result<Value, Fault> {
     let [argument] = positional::<1>("json.encode", Takes::exactly(1), call)?;
     let text = json::encode(argument, call.budget)?;
     Ok(Value {
-        kind: Kind::Str(Text::new(&text, call.at, call.budget)?),
+        kind: Kind::Str(Text::try_new(&text, call.at, call.budget)?),
         span: call.at,
     })
 }
@@ -751,7 +751,7 @@ fn decode(call: &Call<'_>) -> Result<Value, Fault> {
 
 fn format(_: &str, text: &str, receiver: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
     let text = format_text(text, receiver, call)?;
-    Ok(Kind::Str(Text::new(&text, call.at, call.budget)?))
+    Ok(Kind::Str(Text::try_new(&text, call.at, call.budget)?))
 }
 
 fn join(name: &str, separator: &str, _: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
@@ -786,7 +786,7 @@ fn join(name: &str, separator: &str, _: &(Span, Value), call: &Call<'_>) -> Resu
     }
     call.budget.fits(bytes, call.at)?;
     let joined = parts.join(separator);
-    Ok(Kind::Str(Text::new(&joined, call.at, call.budget)?))
+    Ok(Kind::Str(Text::try_new(&joined, call.at, call.budget)?))
 }
 
 fn split(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
@@ -810,14 +810,14 @@ fn split(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<K
     let texts = text.len() - separators * separator_text.len();
     call.fits_repeated(texts, separators + 1, Value::BYTES)?;
     let parts = text.split(separator_text).map(|part| {
-        let kind = Kind::Str(Text::new(part, call.at, call.budget)?);
+        let kind = Kind::Str(Text::try_new(part, call.at, call.budget)?);
         Ok(Value {
             kind,
             span: call.at,
         })
     });
     let parts = parts.collect::<Result<_, Fault>>()?;
-    Ok(Kind::List(Nested::new(parts, call.at, call.budget)?))
+    Ok(Kind::List(Nested::try_new(parts, call.at, call.budget)?))
 }
 
 fn starts_with(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<Kind, Fault> {
@@ -866,7 +866,7 @@ fn replace(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result
     let kept = text.len() - replaced * old_text.len();
     call.fits_repeated(kept, replaced, new_text.len())?;
     let text = text.replace(old_text, new_text);
-    Ok(Kind::Str(Text::new(&text, call.at, call.budget)?))
+    Ok(Kind::Str(Text::try_new(&text, call.at, call.budget)?))
 }
 
 fn text_of<'v>(function: &str, argument: &'v (Span, Value)) -> Result<&'v str, Fault> {

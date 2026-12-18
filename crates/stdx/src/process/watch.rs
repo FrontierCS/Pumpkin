@@ -65,7 +65,12 @@ pub(super) struct Watched<I> {
 }
 
 impl<I: AsRef<[u8]>> Watched<I> {
-    pub(super) fn new(mut child: Child, group: Group, by: Deadline, input: I) -> io::Result<Self> {
+    pub(super) fn try_new(
+        mut child: Child,
+        group: Group,
+        by: Deadline,
+        input: I,
+    ) -> io::Result<Self> {
         let watched = Self {
             stdout: Reading::new(child.stdout.take().map(OwnedFd::from), "output"),
             stderr: Reading::new(child.stderr.take().map(OwnedFd::from), "error"),

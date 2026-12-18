@@ -294,9 +294,9 @@ impl Decoder<'_> {
                 }
             }
         }
-        // `Nested::new` charges the items from here.
+        // `Nested::try_new` charges the items from here.
         self.pending_bytes -= items.len() * <Value as Element>::BYTES;
-        Ok(Kind::List(Nested::new(
+        Ok(Kind::List(Nested::try_new(
             items,
             self.call.at,
             self.call.budget,
@@ -345,9 +345,9 @@ impl Decoder<'_> {
                 }
             }
         }
-        // `Dict::new` charges the entries from here.
+        // `Dict::try_new` charges the entries from here.
         self.pending_bytes -= entries.len() * <Entry as Element>::BYTES;
-        Ok(Kind::Dict(Dict::new(
+        Ok(Kind::Dict(Dict::try_new(
             entries,
             self.call.at,
             self.call.budget,
@@ -365,7 +365,7 @@ impl Decoder<'_> {
             match char {
                 '"' => {
                     self.offset += 1;
-                    return Text::new(&string, self.call.at, self.call.budget);
+                    return Text::try_new(&string, self.call.at, self.call.budget);
                 }
                 '\\' => string.push(self.escaped()?),
                 '\0'..='\u{1f}' => {
@@ -549,7 +549,7 @@ fn nested_value_of(
                 Kind::Float(float)
             }
         },
-        serde_json::Value::String(text) => Kind::Str(Text::new(text, at, budget)?),
+        serde_json::Value::String(text) => Kind::Str(Text::try_new(text, at, budget)?),
         // So that the walk's stack is bounded as a value's nesting is.
         serde_json::Value::Array(_) | serde_json::Value::Object(_) if depth == MAX_NESTING => {
             let message = too_deep(format_args!(
@@ -561,18 +561,18 @@ fn nested_value_of(
             let items = (items.iter())
                 .map(|item| nested_value_of(item, at, budget, depth + 1))
                 .collect::<Result<_, _>>()?;
-            Kind::List(Nested::new(items, at, budget)?)
+            Kind::List(Nested::try_new(items, at, budget)?)
         }
         serde_json::Value::Object(entries) => {
             let mut made = Vec::with_capacity(entries.len());
             for (key, value) in entries {
                 made.push(Entry {
-                    key: Key::Str(Text::new(key, at, budget)?),
+                    key: Key::Str(Text::try_new(key, at, budget)?),
                     key_span: at,
                     value: nested_value_of(value, at, budget, depth + 1)?,
                 });
             }
-            Kind::Dict(Dict::new(made, at, budget)?)
+            Kind::Dict(Dict::try_new(made, at, budget)?)
         }
     };
     Ok(Value { kind, span: at })

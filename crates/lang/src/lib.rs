@@ -110,7 +110,7 @@ pub fn evaluate(
     if let Err(problems) = evaluation.entry(entry) {
         return Err(Problems::new(evaluation.sources, problems));
     }
-    Plan::new(entry, evaluation.sources, evaluation.planned)
+    Plan::try_new(entry, evaluation.sources, evaluation.planned)
 }
 
 /// Checks, without calling it, that `body` takes a call of `kind`, on an evaluation of its file,

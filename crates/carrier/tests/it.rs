@@ -62,7 +62,7 @@ fn companion(value: &str) -> CompanionName {
 }
 
 fn endpoint(port: u16) -> Endpoint {
-    Endpoint::new(edge::NAME.to_owned(), port).unwrap()
+    Endpoint::try_new(edge::NAME.to_owned(), port).unwrap()
 }
 
 #[test]

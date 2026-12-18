@@ -79,7 +79,7 @@ fn registry_targets_deduplication_and_scheme_isolation() {
         cache: None,
     })
     .unwrap();
-    let tls_reg = Registry::new(RegistryConfig {
+    let tls_reg = Registry::try_new(RegistryConfig {
         address: RegistryAddress::try_from("ghcr.io".to_owned()).unwrap(),
         credential_helper: None,
         cache: None,
@@ -101,11 +101,11 @@ fn registry_targets_deduplication_and_scheme_isolation() {
         repository: repo_a,
     };
 
-    let targets = RegistryTargets::new(t1.clone(), vec![t1.clone(), t2.clone(), t2]).unwrap();
+    let targets = RegistryTargets::try_new(t1.clone(), vec![t1.clone(), t2.clone(), t2]).unwrap();
     assert_eq!(targets.len(), 2);
     assert_eq!(targets.primary().repository.as_str(), "pumpkin/a");
 
-    let mixed = RegistryTargets::new(t1, vec![t_https]);
+    let mixed = RegistryTargets::try_new(t1, vec![t_https]);
     assert!(mixed.is_err(), "expected mixed HTTP/HTTPS targets to fail");
 }
 
@@ -530,7 +530,7 @@ fn multi_target_lookup_rejects_partial_hit_and_digest_mismatch() {
             registry: reg.clone(),
             repository: RepositoryName::try_from(repo.to_owned()).unwrap(),
         };
-        RegistryTargets::new(mk(first), vec![mk(second)]).unwrap()
+        RegistryTargets::try_new(mk(first), vec![mk(second)]).unwrap()
     };
     let platform = Platform::sandboxd();
 

@@ -30,7 +30,7 @@ pub(super) enum Reply {
 }
 
 impl Questions {
-    pub(super) fn new(host: &str, port: u16, ids: [u16; 2]) -> io::Result<Self> {
+    pub(super) fn try_new(host: &str, port: u16, ids: [u16; 2]) -> io::Result<Self> {
         if host.len() > 253 || host.contains('\\') || host.split('.').any(str::is_empty) {
             return Err(ErrorKind::InvalidInput.into());
         }
