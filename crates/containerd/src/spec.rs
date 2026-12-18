@@ -11,10 +11,11 @@ use crate::seccomp::{LinuxSeccomp, default_seccomp_x86_64};
 
 pub const DEFAULT_PIDS_LIMIT: NonZeroU32 = NonZeroU32::MIN.saturating_add(4095);
 
-pub const CPU_PERIOD_MICROS: u64 = 100_000;
-
-const MICROS_PER_CPU_MILLI: u64 = CPU_PERIOD_MICROS / MILLIS_PER_CPU;
-const _: () = assert!(CPU_PERIOD_MICROS.is_multiple_of(MILLIS_PER_CPU));
+const DEFAULT_CPU_PERIOD_MICROS: u64 = 100_000;
+const MIN_CPU_QUOTA_MICROS: u64 = 1_000;
+const MAX_CPU_PERIOD_MICROS: u64 = 1_000_000;
+const _: () = assert!(DEFAULT_CPU_PERIOD_MICROS.is_multiple_of(MILLIS_PER_CPU));
+const _: () = assert!(MIN_CPU_QUOTA_MICROS * MILLIS_PER_CPU <= MAX_CPU_PERIOD_MICROS);
 
 pub const READ_ONLY_TMP: &str = "/tmp";
 
@@ -356,10 +357,14 @@ fn build_linux<'a>(
     confinement: &'a Confinement,
     cgroups_path: Option<&'a str>,
 ) -> Result<OciLinux<'a>, String> {
-    let quota = confinement
-        .cpu_millis
-        .get()
-        .checked_mul(MICROS_PER_CPU_MILLI)
+    // Linux requires at least 1 ms of quota and at most a 1 s period.
+    // Lengthen the period for small limits to keep the requested ratio exact.
+    // https://github.com/torvalds/linux/blob/adc218676eef25575469234709c2d87185ca223a/kernel/sched/core.c#L9291-L9321
+    let millis = confinement.cpu_millis.get();
+    let micros_per_milli =
+        (DEFAULT_CPU_PERIOD_MICROS / MILLIS_PER_CPU).max(MIN_CPU_QUOTA_MICROS.div_ceil(millis));
+    let quota = millis
+        .checked_mul(micros_per_milli)
         .and_then(|micros| i64::try_from(micros).ok())
         .ok_or_else(|| {
             format!(
@@ -390,7 +395,7 @@ fn build_linux<'a>(
             },
             cpu: OciCpu {
                 quota,
-                period: CPU_PERIOD_MICROS,
+                period: micros_per_milli * MILLIS_PER_CPU,
                 cpus: confinement.cpuset.as_deref(),
             },
             pids: OciPids {
