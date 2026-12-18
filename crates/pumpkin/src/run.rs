@@ -32,10 +32,8 @@ use workspace::{Workspace, absolute_utf8};
 use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
-use crate::{
-    Reader, arg_flags, cli, closing_problems, config_path, controller, driver, job, runs_dir, star,
-    task_problems,
-};
+use crate::star::arg_flags;
+use crate::{Reader, cli, closing_problems, config_path, controller, driver, job, runs_dir, star};
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {
     if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
@@ -294,7 +292,7 @@ fn build_local<'e>(
     star::checked(&run.entry, &run.args.0, |task| {
         build(id, task, config, &offered, buildkit, reader)
     })?
-    .map_err(|problems| task_problems(&run.entry, &problems))
+    .map_err(|problems| star::problems(&run.entry, &problems))
 }
 
 fn connect_remote<'e>(

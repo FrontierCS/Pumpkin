@@ -88,7 +88,7 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
     })?;
     let reach = match crate::star::reached(entry, args)? {
         Ok(reach) => reach,
-        Err(problems) => return Err(crate::task_problems(entry, &problems)),
+        Err(problems) => return Err(crate::star::problems(entry, &problems)),
     };
     let pathspecs = pathspecs(entry, &reach.root, &reach.paths, &top)?;
     // Without `--exclude-standard`, `--others` lists the files that git ignores too: a file that a
@@ -186,7 +186,7 @@ pub(super) fn send(
         repo: tree.repo.clone(),
         tree: tree.hashed.manifest.name(),
         install: build.hashed.manifest.name(),
-        words: crate::arg_flags(args)
+        words: crate::star::arg_flags(args)
             .chain(["--".to_owned(), tree.entry.clone()])
             .collect(),
         sent,

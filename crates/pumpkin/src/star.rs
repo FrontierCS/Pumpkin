@@ -11,7 +11,10 @@ use engine::BuildContext;
 use lang::{Args, Label, Loader, Plan, Problems, Recipe, SourceMap};
 use recipe::Given;
 use schema::ir::Image;
+use schema::words::counted;
 use schema::workflow::Workflow;
+use stdx::terminal::Text;
+use voice::show;
 
 mod build;
 
@@ -404,4 +407,20 @@ fn evaluating<T: Send>(evaluate: impl FnOnce() -> T + Send) -> Result<T, String>
     // limit makes it, which may be less.
     stdx::on_stack("evaluation", lang::STACK_BYTES, evaluate)
         .map_err(|error| format!("a thread to evaluate the task on can't be started: {error}"))
+}
+
+pub(crate) fn arg_flags(args: &Args) -> impl Iterator<Item = String> {
+    let flags = args
+        .iter()
+        .map(|(name, value)| ["--arg".to_owned(), format!("{name}={value}")]);
+    flags.flatten()
+}
+
+/// Says `problems`, those of the task at `entry`, and gives the line that closes them.
+pub(crate) fn problems(entry: &Entry, problems: &Problems) -> String {
+    // Each problem reads as its first line names its place and those after show it, so only the
+    // line that closes them is said as `pumpkin`'s.
+    show(&Text::escaped(&format!("{problems}\n")));
+    let count = counted(problems.count(), "problem");
+    format!("{entry}: the task has {count}")
 }

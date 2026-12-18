@@ -356,7 +356,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
             })) => {
                 let mut passed = true;
                 if let Err(problems) = lint {
-                    say(task_problems(entry, &problems));
+                    say(star::problems(entry, &problems));
                     passed = false;
                 }
                 if let Some((path, config)) = &settings {
@@ -382,7 +382,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                     continue;
                 }
             }
-            Ok(Err(problems)) => say(task_problems(entry, &problems)),
+            Ok(Err(problems)) => say(star::problems(entry, &problems)),
             Err(error) => say(format_args!("{entry}: {error}")),
         }
         failed.push(entry);
@@ -390,7 +390,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     if failed.is_empty() {
         return Ok(Exit::Success);
     }
-    let mut flags = arg_flags(&args).collect::<Vec<String>>();
+    let mut flags = star::arg_flags(&args).collect::<Vec<String>>();
     if let Some(config) = &config {
         flags.extend([
             "--config".to_owned(),
@@ -465,20 +465,6 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
         "to format {them}{again}: {}",
         next::again("fmt", &[], &failed)
     ))
-}
-
-fn arg_flags(args: &lang::Args) -> impl Iterator<Item = String> {
-    let flags = args
-        .iter()
-        .map(|(name, value)| ["--arg".to_owned(), format!("{name}={value}")]);
-    flags.flatten()
-}
-
-fn task_problems(entry: &star::Entry, problems: &lang::Problems) -> String {
-    // Each problem reads as its first line names its place and those after show it, so only the
-    // line that closes them is said as `pumpkin`'s.
-    show(&Text::escaped(&format!("{problems}\n")));
-    closing_problems(format_args!("{entry}: the task has"), problems.count())
 }
 
 fn default_runs() -> Result<String, String> {
