@@ -78,7 +78,7 @@ impl<'c> Case<'c> {
         files: &'c BTreeMap<String, String>,
         bounds: Bounds,
     ) -> (Vec<&'c str>, Self) {
-        let mut rest = fixture.strip_prefix('\n').unwrap_or(fixture);
+        let mut rest = fixture.trim_prefix('\n');
         let mut args = Vec::new();
         while let Some(line) = rest.strip_prefix("#- --arg ") {
             let (arg, after) = line.split_once('\n').unwrap_or((line, ""));
@@ -96,7 +96,7 @@ impl<'c> Case<'c> {
                 });
                 Label::parse(label).unwrap();
                 // A task's file by its path, as `Sources` reads it, and the library's by its label.
-                let path = label.strip_prefix("//").unwrap_or(label);
+                let path = label.trim_prefix("//");
                 heads.push((path, at, at + line.len()));
             }
             at += line.len();

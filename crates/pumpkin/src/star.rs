@@ -272,7 +272,7 @@ fn not_in_library(label: &Label, kind: Kind) -> String {
 
 fn comments_only(text: &str) -> Result<(), String> {
     for (number, line) in (1..).zip(text.split('\n')) {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line = line.trim_suffix('\r');
         let content = line.trim_start_matches([' ', '\t']);
         if content.is_empty() || content.starts_with('#') {
             continue;

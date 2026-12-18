@@ -13,7 +13,7 @@ const FILE: &str = "member";
 pub(crate) fn member(job: &Path) -> Result<Member, String> {
     let path = job.join(FILE);
     let text = fs::read_to_string(&path).context(path.display())?;
-    let name = text.strip_suffix('\n').unwrap_or(&text);
+    let name = text.trim_suffix('\n');
     Member::try_from(name.to_owned()).context(path.display())
 }
 

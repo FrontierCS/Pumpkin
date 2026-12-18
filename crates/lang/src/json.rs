@@ -462,7 +462,7 @@ impl Decoder<'_> {
         let number = rest
             .find(|char: char| !matches!(char, '0'..='9' | '-' | '+' | '.' | 'e' | 'E'))
             .map_or(rest, |end| &rest[..end]);
-        let digits = number.strip_prefix('-').unwrap_or(number);
+        let digits = number.trim_prefix('-');
         let integer = digits.starts_with(|char: char| char.is_ascii_digit())
             && digits.bytes().all(|byte| byte.is_ascii_digit())
             && !(digits.starts_with('0') && digits.len() > 1);

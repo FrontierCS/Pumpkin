@@ -70,7 +70,7 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
             format!("{entry}: {failure}")
         }
     })?;
-    let top = Path::new(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
+    let top = Path::new(OsStr::from_bytes(top.trim_suffix(b"\n")));
     let top = fs::canonicalize(top).context(top.display())?;
     let below = path.strip_prefix(&top).map_err(|_| {
         format!(

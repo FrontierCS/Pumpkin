@@ -563,7 +563,7 @@ fn base<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> 
              which the route reaches each API's endpoint",
         ));
     }
-    let base = url.strip_suffix('/').unwrap_or(&url).to_owned();
+    let base = url.trim_suffix('/').to_owned();
     UpstreamUrl::try_from(base.clone()).map_err(de::Error::custom)?;
     Ok(base)
 }

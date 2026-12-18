@@ -79,7 +79,7 @@ pub(super) fn collect(store: &Path) -> Result<(), String> {
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         // A blob, or its copy at 0555; not the store's lock.
-        let Some(digest) = manifest::digest(name.strip_suffix(".x").unwrap_or(name)) else {
+        let Some(digest) = manifest::digest(name.trim_suffix(".x")) else {
             continue;
         };
         let links_count = metadata.nlink();
