@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::linking::Build;
 use super::{Name, Reached};
 use crate::cli::Exit;
-use crate::link::{Boot, Health, HealthDisks, HealthRequest, ListRequest, Listed};
+use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
 use crate::progress::{Entry, Listing, Unlisted};
 use crate::workspace::Workspace;
 use crate::{config, next, say};
@@ -125,7 +125,6 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
     let Health {
         up_seconds,
         disks,
-        boot,
         drain,
     } = health;
     let disk = match disks {
@@ -145,26 +144,8 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
         },
         None => String::new(),
     };
-    let unit = crate::job::BOOT_UNIT;
-    let boot = match boot {
-        Boot::Failed { status, at, log } => {
-            let at = at
-                .as_ref()
-                .map_or_else(String::new, |at| format!(" at {at}"));
-            let tail = if log.is_empty() {
-                String::new()
-            } else {
-                format!("\n{log}")
-            };
-            format!(
-                "; its boot, {unit}, failed with status {status}{at}. See ~/boot.log on the controller{tail}"
-            )
-        }
-        Boot::Running => format!("; its boot, {unit}, is still running"),
-        Boot::Done | Boot::Unknown => String::new(),
-    };
     format!(
-        "controller `{name}`: up {}, {}, {disk}{drain}{boot}",
+        "controller `{name}`: up {}, {}, {disk}{drain}",
         crate::progress::span(Duration::from_secs(*up_seconds)),
         crate::counted(jobs, "job")
     )

@@ -230,7 +230,6 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     assert!(second.sandboxes.is_empty() && second.ended.is_empty());
     assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(!dir.join("reaps.jsonl").exists());
-    assert!(!record.ended_clean().unwrap());
     assert!(Record::remove(dir, copied, |_| ()).unwrap().is_none());
     assert!(record.reap(&[]).unwrap().sockets.is_none());
     assert!(dir.join("sockets").is_dir());
@@ -244,7 +243,6 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
             .collect::<Vec<_>>(),
         ["a", "b"]
     );
-    assert!(record.ended_clean().unwrap());
     assert_eq!(last.sandboxes, [(name.clone(), vec![late])]);
     assert!(provider.live.borrow().is_empty());
     assert_eq!(last.sockets, Some(dir.join("sockets")));

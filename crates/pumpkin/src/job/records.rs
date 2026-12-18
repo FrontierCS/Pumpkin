@@ -48,13 +48,9 @@ pub(crate) fn mark_copied(home: &Path, id: &RunTag, member: &Member) -> Result<(
 /// It leaves a record that something holds, or that was written since its copy
 /// (`Record::remove`). It also finishes each removal cut short. It says which records it removed,
 /// and the room they took. It says why it couldn't remove a record, and goes on with the others.
-/// It removes none until the boot unit has ended (`boot::after`).
-// The boot may reap a record.
 pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
-    let Some(_locked) = super::boot::after(jobs)? else {
-        return Ok(());
-    };
+    let _locked = super::lock_jobs(jobs)?;
     for failed in Record::finish_removals(&runs) {
         say(format_args!("finishing the removal of a record: {failed}"));
     }

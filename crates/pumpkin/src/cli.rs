@@ -101,7 +101,7 @@ enum Parsed {
     ///
     /// With `[controllers.<name>]` in the configuration and no `--runs`, `cancel` stops the run on
     /// the controller. It then copies a started run's record here, as `pumpkin wait` does.
-    Cancel(CancelRun),
+    Cancel(Cancel),
     /// Serve the runs to this machine's browser.
     ///
     /// `view` prints the address to open and serves until a signal stops it. It listens on
@@ -133,8 +133,7 @@ enum Parsed {
     /// Run the controller's own commands.
     ///
     /// These actions run on the controller. `serve` answers a client's `ssh` link and starts each
-    /// `job` in a unit of its own. The controller's boot runs `boot` of each installed build. The
-    /// controller's admin has its own commands, `pumpkin-admin`'s.
+    /// `job` in a unit of its own. Run `pumpkin-admin` for administration.
     #[command(hide = true)]
     #[command(disable_help_subcommand = true, subcommand_value_name = "action")]
     #[command(subcommand_help_heading = "Actions")]
@@ -170,7 +169,8 @@ enum Action {
         #[arg(last = true, required = true, value_name = "command")]
         command: Vec<OsString>,
     },
-    /// Reap what lost runs left, at the controller's boot.
+    // Older controller hosts call every installed build at boot and fail if any refuses.
+    #[command(hide = true)]
     Boot,
     /// Answer a client on the standard input and output.
     ///
@@ -189,17 +189,15 @@ pub(crate) enum Command {
     Run(Run),
     Wait(Wait),
     Ls(Ls),
-    Cancel(CancelRun),
+    Cancel(Cancel),
     Reap(Reap),
     Check(Check),
     Fmt(Fmt),
     View(View),
     Job(Job),
-    Boot,
     Driver(Driver),
     Install(crate::host::Target),
     CheckDeployment(aws::ParameterArn),
-    BootAll,
     Idle,
     Members,
     Release,
@@ -223,11 +221,9 @@ impl Command {
             | Self::Fmt(_)
             | Self::View(_)
             | Self::Job(_)
-            | Self::Boot
             | Self::Driver(_)
             | Self::Install(_)
             | Self::CheckDeployment(_)
-            | Self::BootAll
             | Self::Idle
             | Self::Members
             | Self::Release
@@ -531,28 +527,18 @@ pub(crate) struct Ls {
     pub(crate) prefixes: Vec<String>,
 }
 
-/// What `pumpkin cancel` is asked for: a [`Cancel`], and whose runs its run is named among.
-#[derive(Args)]
-pub(crate) struct CancelRun {
-    #[command(flatten)]
-    pub(crate) cancel: Cancel,
-    #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
-    #[arg(conflicts_with = "runs")]
-    pub(crate) controller: Option<Controller>,
-    /// Match the run among every member's runs on the controller, not only this member's.
-    #[arg(long)]
-    pub(crate) any_member: bool,
-}
-
 #[derive(Args)]
 pub(crate) struct Cancel {
     #[arg(value_name = "run", value_parser = run_name(), help = RUN_HELP)]
     pub(crate) run: RunName,
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
-    // The Modal configuration file that a client sends with a cancel, which no flag gives.
-    #[arg(skip)]
-    pub(crate) modal_config: Option<PathBuf>,
+    #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) controller: Option<Controller>,
+    /// Match the run among every member's runs on the controller, not only this member's.
+    #[arg(long)]
+    pub(crate) any_member: bool,
 }
 
 #[derive(Args)]
@@ -564,9 +550,6 @@ pub(crate) struct Reap {
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
-    // The Modal configuration file that a client sends with a reap, as with a cancel.
-    #[arg(skip)]
-    pub(crate) modal_config: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -767,7 +750,9 @@ fn command_of(cli: &mut clap::Command, parsed: Parsed) -> Result<Command, clap::
         Parsed::View(view) => Command::View(view),
         Parsed::Controller {
             action: Action::Boot,
-        } => Command::Boot,
+        } => {
+            Command::Print("this build leaves lost runs for `pumpkin reap` from a client\n".into())
+        }
         Parsed::Controller {
             action: Action::Serve { member },
         } => Command::Serve(member),

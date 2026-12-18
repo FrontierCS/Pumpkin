@@ -7,7 +7,6 @@
 
 use std::time::{Duration, SystemTime};
 
-pub mod boot;
 pub mod installs;
 pub mod jobs;
 pub mod records;

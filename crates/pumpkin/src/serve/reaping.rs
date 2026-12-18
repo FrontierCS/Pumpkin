@@ -15,7 +15,7 @@ use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
 
 use crate::link::{self, CancelAnswer, CancelHead, CancelRequest, ReapHead, ReapRequest};
-use crate::reaping::Reaper;
+use crate::reaping::Scope;
 use crate::{cli, job, next};
 
 /// Answers `request`, as [`cancelled`] does, or refuses it.
@@ -99,8 +99,8 @@ fn cancelled<W: Write>(
     if crate::reaping::signalled(&record)? {
         stopping(output)?;
     }
-    let modal_config = modal.as_ref().map(|file| file.path().to_owned());
-    Ok(match crate::reaping::ended(&record, modal_config)? {
+    let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
+    Ok(match scope.ended(&record)? {
         Ok(reaped) => CancelAnswer::Ended { reaped },
         Err(message) => CancelAnswer::EndedUnreaped { message },
     })
@@ -158,9 +158,9 @@ pub(super) fn reap(
     body: &[u8],
 ) -> io::Result<()> {
     let swept = modal(request.modal_bytes.map(|_| body)).and_then(|modal| {
-        let config = modal.as_ref().map(|file| file.path().to_owned());
+        let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
         let runs = home.join(job::runs());
-        crate::reaping::sweep(&runs, config, Reaper::Controller, |reaping| {
+        scope.sweep(&runs, |reaping| {
             ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
         })
     });
