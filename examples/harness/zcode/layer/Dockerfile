@@ -1,6 +1,6 @@
 # Adds ZCode 0.16.9, Z.ai's coding agent, built from its source at the commit of that release, and
 # the Node.js it runs on, to the image its build names `base`, at /harness/zcode-0.16.9 and
-# /harness/node-24.14.0, in two layers of their own, laid out as `harness/codex/layer/Dockerfile`
+# /harness/node-26.15.1, in two layers of their own, laid out as `harness/codex/layer/Dockerfile`
 # lays out Codex's: owned by root, read-only.
 #
 # The build's named context `node` is the image of `node()` in `harness/node/node.star`, in which

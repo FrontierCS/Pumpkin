@@ -1,5 +1,5 @@
 # Adds Pi 1.2.0, Earendil's coding agent, with the packages it runs on, and the Node.js it runs on,
-# to the image its build names `base`, at /harness/pi-1.2.0 and /harness/node-24.14.0, in two
+# to the image its build names `base`, at /harness/pi-1.2.0 and /harness/node-26.15.1, in two
 # layers of their own, laid out as `harness/codex/layer/Dockerfile` lays out Codex's: owned by
 # root, read-only.
 #

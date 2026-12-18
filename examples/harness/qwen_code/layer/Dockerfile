@@ -1,5 +1,5 @@
 # Adds Qwen Code 0.25.0, Qwen's coding agent, as its npm package holds it, and the Node.js it runs
-# on, to the image its build names `base`, at /harness/qwen-code-0.25.0 and /harness/node-24.14.0,
+# on, to the image its build names `base`, at /harness/qwen-code-0.25.0 and /harness/node-26.15.1,
 # in two layers of their own, laid out as `harness/codex/layer/Dockerfile` lays out Codex's: owned
 # by root, read-only.
 #
