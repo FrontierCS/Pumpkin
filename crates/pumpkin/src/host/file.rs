@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use aws::ParameterArn;
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
@@ -121,13 +120,37 @@ fn no_imds(what: &str) -> String {
 }
 
 /// What a controller runs on, as `pumpkin-admin install` and the host file name it.
-#[derive(Clone, Copy, Deserialize, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
-    /// An EC2 instance that deploy/aws made. It stops once idle, and a client starts it again.
     Ec2,
-    /// The container that deploy/containerd makes. It never stops by itself.
     Containerd,
+}
+
+impl Kind {
+    /// Each, in the order that `pumpkin-admin install --help` lists them.
+    pub(crate) const ALL: &[Self] = &[Self::Ec2, Self::Containerd];
+
+    /// Its name, as `pumpkin-admin install` and the host file name it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Ec2 => "ec2",
+            Self::Containerd => "containerd",
+        }
+    }
+
+    /// What it is, as `pumpkin-admin install --help` says.
+    pub(crate) fn about(self) -> &'static str {
+        match self {
+            Self::Ec2 => {
+                "An EC2 instance that deploy/aws made. It stops once idle, and a client starts it \
+                 again"
+            }
+            Self::Containerd => {
+                "The container that deploy/containerd makes. It never stops by itself"
+            }
+        }
+    }
 }
 
 // Without `deny_unknown_fields`, so that a later release may add a key that this one ignores.
