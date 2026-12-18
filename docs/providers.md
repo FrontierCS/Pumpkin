@@ -4,11 +4,11 @@ A provider creates the sandboxes that run a workflow's roles. Pumpkin's provider
 
 The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Both `buildctl` and its daemon must be BuildKit 0.11 or newer, the first release with the source policies that each build passes. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
-| Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
-| ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |
-| Containerd | a local containerd container    | loopback only              | no   | yes    | no         | when the driver exits       |
-| EC2        | a container on its own instance | the gateway only           | no   | no     | no         | by the hard end             |
-| Modal      | a Modal sandbox                 | its own containers and DNS | yes  | yes    | yes        | by the hard end             |
+| Provider   | A sandbox is                    | Its network reaches                 | GPUs | Assets | Companions | If the driver dies, it ends |
+| ---------- | ------------------------------- | ----------------------------------- | ---- | ------ | ---------- | --------------------------- |
+| Containerd | a local containerd container    | loopback only                       | no   | yes    | no         | when the driver exits       |
+| EC2        | a container on its own instance | the gateway only                    | no   | no     | no         | by the hard end             |
+| Modal      | a Modal sandbox                 | its containers; DNS from companions | yes  | yes    | yes        | by the hard end             |
 
 ## Placing a run
 
@@ -39,13 +39,13 @@ The instance firewall lets the container reach only the gateway, not the instanc
 
 ## The Modal provider
 
-Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. The driver reaches each sandbox through a Modal TLS tunnel. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
-
-A Modal sandbox can send data out through DNS. Its containers can reach one another and Modal's resolver, which answers public names, so any container's code can encode data in DNS queries.
+Pumpkin creates each role's Modal sandbox with the gVisor runtime, in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin uses Modal's SDK 1.7.0, which builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. The driver reaches each sandbox through a Modal TLS tunnel. The tunnel takes connections only from the driver machine's public IPv4 address, the provider's `dials_from`. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks their sizes and SHA-256 digests, and saves them as an image. Each publishing machine makes this image for itself and reuses it while Modal keeps it.
 
 Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. Give such a sandbox room to spare: one sized just to fit its companions can miss its class's `startup_seconds` deadline for [meeting the gateway](glossary.md#meeting). See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
 
 Each container has its own files, processes, address, and loopback. Containers reach one another by name, `main` or a companion's `name`, and a service sees every caller at one address. So start each service with a secret before agent code runs, bind it to `0.0.0.0`, and poll until it answers. Leave port 7434 free for `sandboxd`, and 7435 in `main` of a runner with companions.
+
+Pumpkin blocks external connections and [public DNS lookups](https://modal.com/docs/guide/outbound-policies#dns-lookups) from `main`. Companions block external connections, but [Modal's resolver still answers their lookups of public names](https://modal.com/docs/guide/sandbox-sidecars#outbound-access-control). The [holder](glossary.md#holder) of a [lease](glossary.md#lease) can run commands in any container of the leased runner, so it can send data out through DNS from a companion even though `main` can't resolve public names.
 
 The containers share sandbox memory, so exhausting it can end one companion or the whole sandbox. Code in `main` can also end the [relay](glossary.md#relay) carrying a companion's session, which fails the [lease](glossary.md#lease).
 

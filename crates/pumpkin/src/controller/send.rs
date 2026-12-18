@@ -251,8 +251,9 @@ fn counting(name: &Name, bytes: u64) -> impl FnMut(u64) + '_ {
     }
 }
 
-// A count of what is done against the whole, as Modal says of the files of a mount it uploads:
-// https://github.com/modal-labs/modal-client/blob/dbb24aba92e2c6c4fa8a123234813cfa48e09b0b/py/modal/mount.py#L597
+// What is done out of a total, like Modal's count of a mount's uploaded files out of the files it
+// has seen so far:
+// https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/mount.py#L599
 fn progress(name: &Name, sent_bytes: u64, size_bytes: u64, elapsed: Duration) -> String {
     let rate = u128::from(sent_bytes) * 1000 / elapsed.as_millis().max(1);
     format!(

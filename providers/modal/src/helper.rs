@@ -26,7 +26,7 @@ const CALL_ENVIRONMENT: process::Environment = process::Environment::Only(&["HOM
 // A call that `uv` runs from its cache starts in about a second, and Modal answers it at once;
 // `uv` may first download the lock's packages and an interpreter, which takes seconds more, and
 // Modal's SDK retries a lost connection for about a minute, so past two a call is hung:
-// https://github.com/modal-labs/modal-client/blob/dbb24aba92e2c6c4fa8a123234813cfa48e09b0b/py/modal/_utils/grpc_utils.py#L427-L428
+// https://github.com/modal-labs/modal-client/blob/e2b9471f55b160328439a347c117f87a21ac7b69/py/modal/_utils/grpc_utils.py#L454-L455
 pub(crate) const ASK_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// What a call says of a helper killed at its deadline, unless its caller knows more.

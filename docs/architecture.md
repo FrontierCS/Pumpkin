@@ -86,7 +86,7 @@ The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.
 
 ### Security model
 
-Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other and DNS, which can carry data out ([Modal](providers.md#the-modal-provider)). Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
+Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other, and a [Modal companion](providers.md#the-modal-provider) resolves public names. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
 
 `sandboxd` is not a boundary inside its container, because it runs as the role's user.
 
