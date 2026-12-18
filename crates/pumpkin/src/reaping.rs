@@ -17,7 +17,7 @@ use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::{cli, config, controller, counted, default_config, found, modal_helper, runs_dir};
+use crate::{cli, config, controller, counted, found, modal_helper, runs_dir};
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 
@@ -512,8 +512,8 @@ fn run_config(record: &Record) -> Result<PathBuf, String> {
     let at = flags.iter().position(|flag| flag == "--config");
     match at.and_then(|at| flags.get(at + 1)) {
         Some(config) => Ok(PathBuf::from(config)),
-        // `default_config` only fails when `HOME` is unset or empty.
-        None => default_config().map_err(|_| {
+        // `default_path` only fails when `HOME` is unset or empty.
+        None => config::default_path().map_err(|_| {
             "its record names no `--config`, so it ran on the default configuration, which HOME \
              places, but HOME is unset or empty: set it as it was when the run ran"
                 .to_owned()

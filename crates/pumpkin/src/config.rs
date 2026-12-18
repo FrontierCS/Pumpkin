@@ -639,6 +639,17 @@ pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, String> {
     }
 }
 
+/// The configuration that a command reads unless `--config` names another.
+pub(crate) fn default_path() -> Result<PathBuf, String> {
+    below_home()
+}
+
+fn below_home() -> Result<PathBuf, String> {
+    // From `HOME` alone, not `XDG_CONFIG_HOME`, so configuration lookup takes no extra variable.
+    Ok(workspace::home("name the configuration with `--config`")?
+        .join(".config/pumpkin/pumpkin.toml"))
+}
+
 /// Loads the selected controller from `config` (or the default path), returning `None` for a
 /// machine config when `controller` is omitted.
 pub(crate) fn client(
@@ -647,8 +658,8 @@ pub(crate) fn client(
 ) -> Result<Option<Client>, String> {
     let path = match (config, controller) {
         (Some(config), _) => PathBuf::from(config),
-        (None, Some(_)) => crate::default_config()?,
-        (None, None) => match crate::default_config() {
+        (None, Some(_)) => below_home()?,
+        (None, None) => match below_home() {
             Ok(path) => path,
             Err(_) => return Ok(None),
         },

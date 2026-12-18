@@ -363,7 +363,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
 fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForCheck)>, String> {
     let path = match config {
         Some(config) => PathBuf::from(config),
-        None => match default_config() {
+        None => match config::default_path() {
             // If the lookup fails, try reading the file so the operator sees the error.
             Ok(path) if path.try_exists().unwrap_or(true) => path,
             Ok(_) | Err(_) => return Ok(None),
@@ -400,13 +400,7 @@ fn default_runs() -> Result<String, String> {
 }
 
 fn config_path(given: Option<String>) -> Result<PathBuf, String> {
-    given.map_or_else(default_config, |config| Ok(PathBuf::from(config)))
-}
-
-fn default_config() -> Result<PathBuf, String> {
-    // From `HOME` alone, not `XDG_CONFIG_HOME`, so configuration lookup takes no extra variable.
-    Ok(workspace::home("name the configuration with `--config`")?
-        .join(".config/pumpkin/pumpkin.toml"))
+    given.map_or_else(config::default_path, |config| Ok(PathBuf::from(config)))
 }
 
 fn modal_helper() -> Result<PathBuf, String> {
