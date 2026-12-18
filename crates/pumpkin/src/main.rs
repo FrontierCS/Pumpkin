@@ -376,12 +376,6 @@ fn view(flags: cli::View) -> Result<Exit, String> {
     match view::view(runs, &serving, port)? {}
 }
 
-/// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
-fn utc(since_epoch: std::time::Duration) -> jiff::Timestamp {
-    let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
-    at.unwrap_or(jiff::Timestamp::MAX)
-}
-
 /// The record that `run` names, and the runs directory that the commands to run next name for it
 /// ([`runs_dir`]'s second).
 fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), String> {

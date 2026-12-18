@@ -149,10 +149,16 @@ fn said_when(began: UnixTime) {
     if took < STALE {
         return;
     }
-    let began_at = crate::utc(began.since_epoch()).strftime("%H:%M:%S");
+    let began_at = utc(began.since_epoch()).strftime("%H:%M:%S");
     say(format_args!(
         "the runs are listed as they were at {began_at} UTC, {} ago, as \
          the listing took that long to arrive",
         progress::span(took)
     ));
+}
+
+/// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
+fn utc(since_epoch: Duration) -> jiff::Timestamp {
+    let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
+    at.unwrap_or(jiff::Timestamp::MAX)
 }
