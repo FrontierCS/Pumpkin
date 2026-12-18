@@ -1,5 +1,6 @@
-//! Where `pumpkin`'s files are on this machine: its workspace's [`DIR`], its executable ([`exe`]),
-//! and paths as its command lines name them, absolute and UTF-8 ([`absolute_utf8`]).
+//! Where `pumpkin`'s files are on this machine: the home directory ([`home`]), its workspace's
+//! [`DIR`], its executable ([`exe`]), and paths as its command lines name them, absolute and UTF-8
+//! ([`absolute_utf8`]).
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -24,6 +25,14 @@ pub fn runs_below(home: &Path) -> PathBuf {
 pub fn exe(expected: &str) -> Result<PathBuf, String> {
     let exe = env::current_exe();
     exe.map_err(|error| format!("this `pumpkin`'s executable can't be found ({error}): {expected}"))
+}
+
+/// The home directory, `HOME`; failing without one, the error says what the operator can do
+/// `instead`.
+pub fn home(instead: &str) -> Result<PathBuf, String> {
+    let home = env::var_os("HOME").filter(|home| !home.is_empty());
+    home.map(PathBuf::from)
+        .ok_or_else(|| format!("HOME is unset or empty: set it, or {instead}"))
 }
 
 impl Workspace {

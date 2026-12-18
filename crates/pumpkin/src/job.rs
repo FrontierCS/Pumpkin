@@ -90,7 +90,7 @@ pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus>
 /// Runs a controller job in its tree and keeps its unit alive until the run ends.
 pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = job;
-    let home = crate::home("run the job as the controller's user")?;
+    let home = workspace::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
     materialize(&home, &id, &tree, &working)?;
     let jobs = jobs::tmpfs()?;

@@ -894,7 +894,7 @@ impl Client {
         }
         let name = &self.controller.name;
         let path =
-            crate::home(&format!("remove `[controllers.{name}.modal]`"))?.join(".modal.toml");
+            workspace::home(&format!("remove `[controllers.{name}.modal]`"))?.join(".modal.toml");
         if !path.try_exists().context(path.display())? {
             return Ok(None);
         }

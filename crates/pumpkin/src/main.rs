@@ -404,16 +404,9 @@ fn config_path(given: Option<String>) -> Result<PathBuf, String> {
 }
 
 fn default_config() -> Result<PathBuf, String> {
-    Ok(home("name the configuration with `--config`")?.join(".config/pumpkin/pumpkin.toml"))
-}
-
-/// The home directory, `HOME`; failing without one, the error says what the operator can do
-/// `instead`.
-fn home(instead: &str) -> Result<PathBuf, String> {
     // From `HOME` alone, not `XDG_CONFIG_HOME`, so configuration lookup takes no extra variable.
-    let home = env::var_os("HOME").filter(|home| !home.is_empty());
-    home.map(PathBuf::from)
-        .ok_or_else(|| format!("HOME is unset or empty: set it, or {instead}"))
+    Ok(workspace::home("name the configuration with `--config`")?
+        .join(".config/pumpkin/pumpkin.toml"))
 }
 
 fn modal_helper() -> Result<PathBuf, String> {
