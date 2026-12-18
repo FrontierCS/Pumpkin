@@ -22,6 +22,16 @@ pub use assets::lock_asset;
 /// for an engine slot or an asset lock.
 pub use stdx::WaitError as PublishError;
 
+/// Why a reap can't use a provider as a run recorded it.
+#[derive(Clone, Debug)]
+pub enum Unusable {
+    /// The record, the configuration or the credentials name another provider than the run's,
+    /// which the operator must restore.
+    Refused(String),
+    /// The provider can't be reached now, which a later reap may find otherwise.
+    Unreached(String),
+}
+
 /// What a sweep of a run's sandboxes needs of a provider: to list and delete them.
 ///
 /// An instance may implement it alone, reached for a sweep without being fit to run on; its

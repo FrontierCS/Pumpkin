@@ -120,15 +120,9 @@ fn reached() -> ec2::Reached {
         "classes": {},
     });
     let report = json!({
-        "runtime": "ec2",
         "region": "us-west-1",
         "account": "123456789012",
-        "caller": "arn:aws:iam::123456789012:user/test",
-        "repositories": { "roles": "pumpkin/roles", "sandboxd": "pumpkin/sandboxd" },
-        "timer": {
-            "group": "pumpkin",
-            "role_arn": "arn:aws:iam::123456789012:role/pumpkin-timer",
-        },
+        "timer_group": "pumpkin",
     });
     let report = serde_json::from_value(report).unwrap();
     Ec2::reach(&serde_json::from_value(settings).unwrap(), &report).unwrap()

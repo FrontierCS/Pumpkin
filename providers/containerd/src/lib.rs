@@ -21,6 +21,7 @@ use containerd::{
 use provider::{
     Assets, Console, Create, Created, Creator, HeldAsset, ImageRef, Listed, Meeting, Provider,
     PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    Unusable,
 };
 use schema::ir::{AbsolutePath, Argv, Image, Name};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
@@ -94,10 +95,11 @@ impl Containerd {
         })
     }
 
-    /// Connects to the containerd that `report` names solely to sweep a run's containers,
-    /// skipping host confinement checks.
-    pub fn reach(report: &Report) -> Result<Reached, String> {
-        let client = Client::connect(Path::new(&report.socket), &report.namespace)?;
+    /// Connects to the containerd that the run recorded solely to sweep a run's containers,
+    /// skipping host confinement checks. A failure to connect leaves it unreached.
+    pub fn reach(recorded: &Recorded) -> Result<Reached, Unusable> {
+        let client = Client::connect(Path::new(&recorded.socket), &recorded.namespace)
+            .map_err(Unusable::Unreached)?;
         Ok(Reached { client })
     }
 }
@@ -365,16 +367,24 @@ fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> 
     ))
 }
 
-/// What a run's record keeps of the containerd that ran it, which a reap reaches again
-/// ([`Containerd::reach`]).
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+/// What a run's record keeps of the containerd that ran it: what a reap reaches again
+/// ([`Recorded`]), and the daemon's version, revision and platform.
+#[derive(Serialize)]
 #[serde(tag = "runtime", rename = "containerd")]
-pub struct Report {
-    socket: String,
-    namespace: String,
+struct Report {
+    #[serde(flatten)]
+    recorded: Recorded,
     version: String,
     revision: String,
     platform: String,
+}
+
+/// What a reap reaches of a run's report ([`Containerd::reach`]): its socket and namespace. It
+/// reads no other field, so a report with more still reads.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub struct Recorded {
+    socket: String,
+    namespace: String,
 }
 
 fn ready(socket: &Path, namespace: &str, version: &Version, offers: Offers) -> Ready {
@@ -384,8 +394,10 @@ fn ready(socket: &Path, namespace: &str, version: &Version, offers: Offers) -> R
         usd_per_hour: None,
     };
     let report = Report {
-        socket: socket.display().to_string(),
-        namespace: namespace.to_owned(),
+        recorded: Recorded {
+            socket: socket.display().to_string(),
+            namespace: namespace.to_owned(),
+        },
         version: version.version.clone(),
         revision: version.revision.clone(),
         platform: Platform::linux_amd64().to_string(),

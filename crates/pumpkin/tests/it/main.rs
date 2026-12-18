@@ -1265,54 +1265,63 @@ fn write_containerd_record(
     scratch.write(&format!("runs/{id}/provider.json"), &provided);
 }
 
-/// `report` as the provider that owns `T` writes it in `provider.json`, and as a reap reads it:
-/// through `T` both ways. A fixture that `T` no longer holds fails here, and a reap that no longer
-/// reads what `T` writes fails the test that reaps it.
-fn written<T: Serialize + DeserializeOwned>(report: Value) -> Value {
+/// `report` as a reap reads it from `provider.json`: through `T`, the part of a provider's written
+/// report that its reap checks, both ways, tagged with the provider's `runtime`. A fixture that `T`
+/// no longer holds fails here.
+fn written<T: Serialize + DeserializeOwned>(runtime: &str, report: Value) -> Value {
     let report: T = serde_json::from_value(report).unwrap();
-    serde_json::to_value(report).unwrap()
+    let mut report = serde_json::to_value(report).unwrap();
+    report["runtime"] = json!(runtime);
+    report
 }
 
 /// What the containerd at `socket` reports for a run in `namespace`.
 fn containerd_report(socket: &Path, namespace: &str) -> Value {
-    written::<containerd_provider::Report>(json!({
-        "socket": socket,
-        "namespace": namespace,
-        "version": "v2.1.4",
-        "revision": "75cb2b7193e4e490e9fbdc236c0e811ccaba3376",
-        "platform": "linux/amd64",
-    }))
+    written::<containerd_provider::Recorded>(
+        "containerd",
+        json!({
+            "socket": socket,
+            "namespace": namespace,
+            "version": "v2.1.4",
+            "revision": "75cb2b7193e4e490e9fbdc236c0e811ccaba3376",
+            "platform": "linux/amd64",
+        }),
+    )
 }
 
 /// What EC2 reports for a run in `region` of `account`, whose instances scheduler group `group`
 /// ends.
 fn ec2_report(region: &str, account: &str, group: &str) -> Value {
     let registry = format!("{account}.dkr.ecr.{region}.amazonaws.com");
-    written::<ec2::Report>(json!({
-        "region": region,
-        "account": account,
-        "caller": format!("arn:aws:iam::{account}:user/operator"),
-        "repositories": {
-            "roles": format!("{registry}/pumpkin/roles"),
-            "sandboxd": format!("{registry}/pumpkin/sandboxd"),
-        },
-        "timer": {
-            "group": group,
-            "role_arn": format!("arn:aws:iam::{account}:role/pumpkin-timer"),
-        },
-    }))
+    written::<ec2::Recorded>(
+        "ec2",
+        json!({
+            "region": region,
+            "account": account,
+            "caller": format!("arn:aws:iam::{account}:user/operator"),
+            "repositories": {
+                "roles": format!("{registry}/pumpkin/roles"),
+                "sandboxd": format!("{registry}/pumpkin/sandboxd"),
+            },
+            "timer_group": group,
+            "timer_role_arn": format!("arn:aws:iam::{account}:role/pumpkin-timer"),
+        }),
+    )
 }
 
 /// What Modal reports for a run in `workspace`, in the environment of `name` and `id`.
 fn modal_report(workspace: &str, name: &str, id: &str) -> Value {
-    written::<modal::Report>(json!({
-        "profile": "sim",
-        "workspace": workspace,
-        "environment": { "name": name, "id": id },
-        "images": { "secret": null },
-        "repository": "registry.example/pumpkin/roles",
-        "dials_from": "192.0.2.1",
-    }))
+    written::<modal::Recorded>(
+        "modal",
+        json!({
+            "profile": "sim",
+            "workspace": workspace,
+            "environment": { "name": name, "id": id },
+            "images": { "secret": null },
+            "repository": "registry.example/pumpkin/roles",
+            "dials_from": "192.0.2.1",
+        }),
+    )
 }
 
 /// The fixture's workflow with `argv` as the agent's command and no model route, every role
