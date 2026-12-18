@@ -545,9 +545,11 @@ pub(super) fn kept_parts(
     let Ok(Value::Object(fields)) = serde_json::from_slice(&bytes) else {
         return Err(unkept("not a JSON object"));
     };
-    let digest = |value: Value| match value {
-        Value::String(digest) => Sha256Digest::try_from(digest).ok(),
-        _ => None,
+    let digest = |value: Value| {
+        let Value::String(digest) = value else {
+            return None;
+        };
+        Sha256Digest::try_from(digest).ok()
     };
     let mut request = KeptRequest {
         conversation: None,

@@ -65,7 +65,7 @@ impl Relay {
     ) -> Result<Waited, SessionEnd> {
         self.until(child, job, timeout, session, |arrival| match arrival {
             Arrived::Exited(exited, status) if exited == process => Some(status),
-            _ => None,
+            Arrived::Body(_) | Arrived::Exited(..) | Arrived::Stopped => None,
         })
     }
 
@@ -90,7 +90,7 @@ impl Relay {
         });
         self.until(child, job, timeout, session, |arrival| match arrival {
             Arrived::Body(result) => Some(result),
-            _ => None,
+            Arrived::Exited(..) | Arrived::Stopped => None,
         })
     }
 

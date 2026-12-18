@@ -129,9 +129,10 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
             }
             event => {
                 let event = run.event(event);
-                let asked = match &event {
-                    Event::OpArrived { op, .. } => Some(*op),
-                    _ => None,
+                let asked = if let Event::OpArrived { op, .. } = &event {
+                    Some(*op)
+                } else {
+                    None
                 };
                 let actions = core.handle(at, event);
                 assert_replies(line, asked, &actions);
@@ -145,9 +146,12 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
 
 fn assert_replies(line: &str, asked: Option<OpId>, actions: &[Action]) {
     let replied: Vec<OpId> = (actions.iter())
-        .filter_map(|action| match action {
-            Action::Reply { op, .. } => Some(*op),
-            _ => None,
+        .filter_map(|action| {
+            if let Action::Reply { op, .. } = action {
+                Some(*op)
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(
@@ -160,12 +164,15 @@ fn assert_replies(line: &str, asked: Option<OpId>, actions: &[Action]) {
 // Each lease that `actions` start lasts the life that its open's reply gives as its time left. The
 // core counts that life from the lease's ready.
 fn assert_lives(line: &str, actions: &[Action]) {
-    let left = (actions.iter()).find_map(|action| match action {
-        Action::Reply {
+    let left = (actions.iter()).find_map(|action| {
+        let Action::Reply {
             reply: OpReply::Lease(reply),
             ..
-        } => Some(Duration::from_secs(reply.remaining.instance_seconds)),
-        _ => None,
+        } = action
+        else {
+            return None;
+        };
+        Some(Duration::from_secs(reply.remaining.instance_seconds))
     });
     for action in actions {
         if let Action::StartLease { life, .. } = action {

@@ -363,6 +363,11 @@ pub fn listen(
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn admitted(
     stream: TcpStream,
     (grant, server): (&RegistrationGrant, Option<&tls::Server>),

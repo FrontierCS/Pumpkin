@@ -111,7 +111,11 @@ fn api_of(event: &Value) -> Option<Api> {
             Some("messages") => Some(Api::Chat),
             _ => None,
         },
-        api => serde_json::from_value(api.clone()).ok(),
+        api @ (Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_)) => serde_json::from_value(api.clone()).ok(),
     }
 }
 
@@ -374,7 +378,11 @@ impl Trace {
         };
         match &kept["response"] {
             Value::Null => step.notes.push("its response was not kept".to_owned()),
-            _ => match record.model_response(request) {
+            Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)
+            | Value::Object(_) => match record.model_response(request) {
                 Ok(bytes) => {
                     let reply = read::answer(api, &bytes);
                     (step.answer, step.stop, step.whole) = (reply.items, reply.stop, reply.whole);

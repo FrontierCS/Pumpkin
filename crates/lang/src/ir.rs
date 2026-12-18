@@ -490,20 +490,20 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self.value.kind {
-            Kind::Bool(bool) => visitor.visit_bool(bool),
-            _ => Err(self.mismatch("a bool")),
-        }
+        let Kind::Bool(bool) = self.value.kind else {
+            return Err(self.mismatch("a bool"));
+        };
+        visitor.visit_bool(bool)
     }
 
     fn deserialize_i64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self.value.kind {
-            // The visitor checks the int against its type's range.
-            Kind::Int(int) => match u64::try_from(int) {
-                Ok(unsigned) => visitor.visit_u64(unsigned),
-                Err(_) => visitor.visit_i64(int),
-            },
-            _ => Err(self.mismatch("an int")),
+        let Kind::Int(int) = self.value.kind else {
+            return Err(self.mismatch("an int"));
+        };
+        // The visitor checks the int against its type's range.
+        match u64::try_from(int) {
+            Ok(unsigned) => visitor.visit_u64(unsigned),
+            Err(_) => visitor.visit_i64(int),
         }
     }
 
@@ -519,7 +519,17 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
                 let resolved = self.image(*image)?;
                 visitor.visit_str(resolved)
             }
-            _ => Err(self.mismatch("a string")),
+            Kind::None
+            | Kind::Bool(_)
+            | Kind::Int(_)
+            | Kind::Float(_)
+            | Kind::List(_)
+            | Kind::Tuple(_)
+            | Kind::Dict(_)
+            | Kind::Function(_)
+            | Kind::Builtin(_)
+            | Kind::Module(_)
+            | Kind::Hosted(_) => Err(self.mismatch("a string")),
         }
     }
 
@@ -528,17 +538,18 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self.value.kind {
-            Kind::None => visitor.visit_none(),
-            _ => visitor.visit_some(self),
+        if matches!(self.value.kind, Kind::None) {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
         }
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self.value.kind {
-            Kind::None => visitor.visit_unit(),
-            _ => Err(self.mismatch("`None`")),
-        }
+        let Kind::None = self.value.kind else {
+            return Err(self.mismatch("`None`"));
+        };
+        visitor.visit_unit()
     }
 
     fn deserialize_unit_struct<V: Visitor<'de>>(
@@ -558,10 +569,10 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match &self.value.kind {
-            Kind::List(items) | Kind::Tuple(items) => seq(self, items, visitor),
-            _ => Err(self.mismatch("a list")),
-        }
+        let (Kind::List(items) | Kind::Tuple(items)) = &self.value.kind else {
+            return Err(self.mismatch("a list"));
+        };
+        seq(self, items, visitor)
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(
@@ -582,10 +593,10 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match &self.value.kind {
-            Kind::Dict(entries) => visitor.visit_map(Map::new(self, entries)),
-            _ => Err(self.mismatch("a dict")),
-        }
+        let Kind::Dict(entries) = &self.value.kind else {
+            return Err(self.mismatch("a dict"));
+        };
+        visitor.visit_map(Map::new(self, entries))
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -624,7 +635,19 @@ impl<'de> de::Deserializer<'de> for De<'_, '_> {
                     expected: variants,
                 })),
             },
-            _ => Err(self.mismatch(&format!("a dict of one key, one of {}", list(variants)))),
+            Kind::None
+            | Kind::Bool(_)
+            | Kind::Int(_)
+            | Kind::Float(_)
+            | Kind::List(_)
+            | Kind::Tuple(_)
+            | Kind::Function(_)
+            | Kind::Builtin(_)
+            | Kind::Image(_)
+            | Kind::Module(_)
+            | Kind::Hosted(_) => {
+                Err(self.mismatch(&format!("a dict of one key, one of {}", list(variants))))
+            }
         }
     }
 

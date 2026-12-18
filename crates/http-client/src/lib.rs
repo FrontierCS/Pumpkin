@@ -200,6 +200,11 @@ impl Exchange {
     }
 
     /// Each head or body part is returned once. Stop stepping on completion or error.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub fn step(&mut self) -> io::Result<Step<'_>> {
         match &mut self.phase {
             Phase::Head { call, .. } => loop {

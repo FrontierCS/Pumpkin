@@ -93,7 +93,17 @@ impl Questions {
                 Family::Answer(addrs)
             }
             RCODE::NameError => return Reply::Complete,
-            _ => Family::Failed,
+            RCODE::FormatError
+            | RCODE::ServerFailure
+            | RCODE::NotImplemented
+            | RCODE::Refused
+            | RCODE::YXDOMAIN
+            | RCODE::YXRRSET
+            | RCODE::NXRRSET
+            | RCODE::NOTAUTH
+            | RCODE::NOTZONE
+            | RCODE::BADVERS
+            | RCODE::Reserved => Family::Failed,
         };
         match self.replies {
             [Family::Waiting, _] | [_, Family::Waiting] => Reply::Pending,

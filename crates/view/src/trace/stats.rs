@@ -186,9 +186,12 @@ impl Trace {
             Some(false) => Outcome::Failed,
         };
         let calls: Vec<String> = (step.answer.iter())
-            .filter_map(|item| match item {
-                Item::Call { name, .. } => Some(name.clone()),
-                _ => None,
+            .filter_map(|item| {
+                if let Item::Call { name, .. } = item {
+                    Some(name.clone())
+                } else {
+                    None
+                }
             })
             .collect();
         Some(Measured {

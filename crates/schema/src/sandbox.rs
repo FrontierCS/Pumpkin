@@ -676,12 +676,15 @@ pub fn read_route(reader: &mut impl Read) -> io::Result<CompanionName> {
         // A byte at a time, so that none of what follows the route is taken from the connection.
         let mut byte = 0;
         let read = reader.read_exact(slice::from_mut(&mut byte));
-        read.map_err(|error| match error.kind() {
-            io::ErrorKind::UnexpectedEof => io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("the connection ended before its route's line feed: {expected}"),
-            ),
-            _ => error,
+        read.map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("the connection ended before its route's line feed: {expected}"),
+                )
+            } else {
+                error
+            }
         })?;
         if byte == b'\n' {
             // Bytes that aren't UTF-8 read as characters that no name holds.

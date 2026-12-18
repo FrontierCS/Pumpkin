@@ -134,7 +134,11 @@ impl From<H2Error> for GrpcError {
                 code: GrpcCode::DeadlineExceeded,
                 message: "request timed out".to_owned(),
             }),
-            other => Self::Transport(other.to_string()),
+            other @ (H2Error::Io(_)
+            | H2Error::Closed(_)
+            | H2Error::Protocol(_)
+            | H2Error::RstStream { .. }
+            | H2Error::GoAway { .. }) => Self::Transport(other.to_string()),
         }
     }
 }

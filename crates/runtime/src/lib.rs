@@ -464,6 +464,11 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             }
             let (at, event) = self.next_event(scope, core)?;
             // The decision is recorded below, before it is carried out at the top of the next turn.
+            #[expect(
+                clippy::wildcard_enum_match_arm,
+                reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                          xtask/tests/it/tidy_repository/exempt.rs lists"
+            )]
             let locking = match &event {
                 Event::OpArrived {
                     caller: Caller::Agent(agent),

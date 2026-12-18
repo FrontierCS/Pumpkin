@@ -63,7 +63,9 @@ fn check(release: Release, pin: Option<&str>, lacking: bool, expect: &Expect) {
     let report = report.replace(&fixture.scratch.display().to_string(), "<scratch>");
     let report = match release {
         Release::None => report,
-        _ => report.replace(&fixture.checksum, "<checksum>"),
+        Release::WrongCommit | Release::Current | Release::Cached | Release::Concurrent => {
+            report.replace(&fixture.checksum, "<checksum>")
+        }
     };
     expect.assert_eq(&report);
 }

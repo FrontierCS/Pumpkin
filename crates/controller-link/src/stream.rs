@@ -152,14 +152,18 @@ fn read<T: DeserializeOwned>(
     match frame::read(input) {
         Ok(Some(read)) => Ok(read),
         Ok(None) => Err(Unanswered::Unreached(format!("ended before {what}"))),
-        Err(error) => Err(match error.kind() {
-            io::ErrorKind::UnexpectedEof => Unanswered::Unreached(format!("ended within {what}")),
-            io::ErrorKind::InvalidData => Unanswered::Failed(format!(
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(Unanswered::Unreached(format!("ended within {what}")))
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            Err(Unanswered::Failed(format!(
                 "{what} is no frame that `pumpkin controller serve` sends: {error}: expected \
                  its frames alone on the standard output there, which a shell's startup file \
                  may write to"
-            )),
-            _ => Unanswered::Failed(format!("reading {what} from `ssh` failed: {error}")),
-        }),
+            )))
+        }
+        Err(error) => Err(Unanswered::Failed(format!(
+            "reading {what} from `ssh` failed: {error}"
+        ))),
     }
 }

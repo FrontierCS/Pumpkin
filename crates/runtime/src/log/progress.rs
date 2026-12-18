@@ -863,12 +863,11 @@ impl Reading {
             } => self.open_lease(at, *lease, *holder, grant, roles),
             logged::Action::CloseLease { lease } => {
                 if let Some(lease) = self.lease(*lease) {
-                    let closed = match lease.holder {
-                        logged::CallerName::Job(holder) if ended == Some(holder) => {
-                            Closed::CallEnded
-                        }
-                        _ => closed,
-                    };
+                    let ending = matches!(
+                        lease.holder,
+                        logged::CallerName::Job(holder) if ended == Some(holder)
+                    );
+                    let closed = if ending { Closed::CallEnded } else { closed };
                     lease.closed.get_or_insert((at, closed));
                 }
             }

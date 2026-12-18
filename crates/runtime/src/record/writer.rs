@@ -10,9 +10,11 @@ use crate::read_error::{ReadError, failed, form};
 
 fn shown(build: &Value) -> Option<String> {
     let version = build["version"].as_str()?;
-    let commit = match &build["commit"] {
-        Value::Null => None,
-        commit => Some((commit["hash"].as_str()?, commit["date"].as_str()?)),
+    let commit = &build["commit"];
+    let commit = if commit.is_null() {
+        None
+    } else {
+        Some((commit["hash"].as_str()?, commit["date"].as_str()?))
     };
     let mut shown = String::new();
     write_build(&mut shown, version, commit).ok()?;
@@ -40,16 +42,19 @@ pub fn writer(dir: &Path) -> Result<Writer, ReadError> {
 }
 
 pub(super) fn writer_of(path: &Path, record: &Value) -> Result<Writer, ReadError> {
-    match &record["pumpkin"] {
-        Value::Null => Ok(Writer::Older),
-        build if *build == BUILD.json() => Ok(Writer::This),
-        build => shown(build).map(Writer::Other).ok_or_else(|| {
+    let build = &record["pumpkin"];
+    if build.is_null() {
+        Ok(Writer::Older)
+    } else if *build == BUILD.json() {
+        Ok(Writer::This)
+    } else {
+        shown(build).map(Writer::Other).ok_or_else(|| {
             ReadError::Form(format!(
                 "{} holds pumpkin {build}: expected the build that made it, \
                  {{\"version\": v, \"commit\": c}}",
                 path.display()
             ))
-        }),
+        })
     }
 }
 

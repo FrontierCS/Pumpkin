@@ -130,9 +130,12 @@ impl Trace {
         let (retry_of, repeat_of) = self.same(exchanges, step);
         let usage = &event["usage"];
         let calls: Vec<&str> = (step.answer.iter())
-            .filter_map(|item| match item {
-                Item::Call { name, .. } => Some(name.as_str()),
-                _ => None,
+            .filter_map(|item| {
+                if let Item::Call { name, .. } = item {
+                    Some(name.as_str())
+                } else {
+                    None
+                }
             })
             .collect();
         let parent_len = step

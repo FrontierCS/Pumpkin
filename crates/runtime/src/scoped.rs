@@ -68,21 +68,22 @@ impl<H: Host> Runtime<'_, H> {
         core: &Core<'_>,
         event: &Event,
     ) -> Option<(JobId, Result<LeaseStatusReply, String>)> {
-        let lease = match event {
-            Event::LeaseReady { lease }
-            | Event::LeaseEnded { lease }
-            | Event::LeaseFailed { lease, .. }
-            | Event::CommandEnded { lease, .. }
-            | Event::TransferEnded { lease, .. } => *lease,
-            _ => return None,
+        let (Event::LeaseReady { lease }
+        | Event::LeaseEnded { lease }
+        | Event::LeaseFailed { lease, .. }
+        | Event::CommandEnded { lease, .. }
+        | Event::TransferEnded { lease, .. }) = event
+        else {
+            return None;
         };
+        let lease = *lease;
         let waiter = self.waiting.get(&lease)?;
         let job = waiter.job;
-        let result = match event {
-            Event::LeaseFailed { reason, .. } => Some(Err(reason.clone())),
-            _ => core
-                .held_lease(Caller::Job(job), lease)
-                .and_then(|status| waiter.completed(status)),
+        let result = if let Event::LeaseFailed { reason, .. } = event {
+            Some(Err(reason.clone()))
+        } else {
+            core.held_lease(Caller::Job(job), lease)
+                .and_then(|status| waiter.completed(status))
         };
         let receipt = result?;
         self.waiting.remove(&lease);

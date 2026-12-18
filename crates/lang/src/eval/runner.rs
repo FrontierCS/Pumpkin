@@ -152,9 +152,10 @@ fn container(argument: Option<&(Span, Value)>) -> Result<ir::Container, Fault> {
 }
 
 fn seconds((at, value): &(Span, Value)) -> Result<NonZeroU64, Fault> {
-    let seconds = match value.kind {
-        Kind::Int(n) => u64::try_from(n).ok().and_then(NonZeroU64::new),
-        _ => None,
+    let seconds = if let Kind::Int(n) = value.kind {
+        u64::try_from(n).ok().and_then(NonZeroU64::new)
+    } else {
+        None
     };
     let refused = || Fault::new(*at, "timeout_seconds must be a positive integer");
     seconds.ok_or_else(|| origin(refused(), "the argument", value))

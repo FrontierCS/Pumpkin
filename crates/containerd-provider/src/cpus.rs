@@ -290,14 +290,17 @@ pub(crate) fn share(
     instance: u32,
 ) -> Result<CpuList, String> {
     let path = entry_path(&cpus.ledger, run);
-    let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => format!(
-            "run {} holds no CPUs, as {} has no entry for it: reserve them before creating its \
-             sandboxes",
-            run.as_str(),
-            cpus.ledger.display()
-        ),
-        _ => format!("{}: {error}", path.display()),
+    let text = fs::read_to_string(&path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            format!(
+                "run {} holds no CPUs, as {} has no entry for it: reserve them before creating \
+                 its sandboxes",
+                run.as_str(),
+                cpus.ledger.display()
+            )
+        } else {
+            format!("{}: {error}", path.display())
+        }
     })?;
     let EntryJson { mut roles } = parse_entry(&path, &text)?;
     let Some(cpus) = roles.remove(&instance_key(role, instance)) else {

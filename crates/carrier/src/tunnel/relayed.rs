@@ -77,6 +77,11 @@ impl Within {
 
     // Names the companion on `outer`, a connection to the relay at `relay`, and runs the
     // companion's TLS within it, by `by`.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub(super) fn connect(
         &self,
         outer: tls::Stream,

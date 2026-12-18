@@ -178,13 +178,15 @@ impl Parser<'_> {
     // The binary operator at the next token, and its precedence. An operator that the subset leaves
     // out is refused wherever it is, not passed over.
     fn infix(&self) -> Result<Option<(Infix, u8)>, Fault> {
-        let infix = match self.peek().kind {
-            TokenKind::Keyword(Keyword::Or) => (Infix::Logic(Logic::Or), OR),
-            TokenKind::Keyword(Keyword::And) => (Infix::Logic(Logic::And), AND),
-            _ => match self.operator()? {
+        let infix = if self.at_keyword(Keyword::Or) {
+            (Infix::Logic(Logic::Or), OR)
+        } else if self.at_keyword(Keyword::And) {
+            (Infix::Logic(Logic::And), AND)
+        } else {
+            match self.operator()? {
                 Some((operator, precedence)) => (Infix::Value(operator), precedence),
                 None => return Ok(None),
-            },
+            }
         };
         Ok(Some(infix))
     }
@@ -192,6 +194,11 @@ impl Parser<'_> {
     fn operator(&self) -> Result<Option<(Operator, u8)>, Fault> {
         let Token { kind, span } = self.peek();
         let arithmetic = |arithmetic, precedence| (Operator::Arithmetic(arithmetic), precedence);
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "a token that is no operator ends the expression, or is refused if it is one \
+                      that the subset leaves out, whatever its kind"
+        )]
         let operator = match kind {
             TokenKind::Keyword(Keyword::In) => (Operator::In, COMPARE),
             TokenKind::Keyword(Keyword::Not)
@@ -395,19 +402,16 @@ impl Parser<'_> {
     }
 
     fn argument(&mut self) -> Result<Argument, Fault> {
-        match self.peek().kind {
-            TokenKind::Punct(Punct::Star) => {
-                let message = refusal(
-                    "`*` before an argument, which passes a sequence's elements,",
-                    "pass each argument by itself",
-                );
-                return Err(Fault::new(self.peek().span, message));
-            }
-            TokenKind::Punct(Punct::StarStar) => {
-                let at = self.advance();
-                return Ok(Argument::Kwargs(at, self.test()?));
-            }
-            _ => {}
+        if self.at_punct(Punct::Star) {
+            let message = refusal(
+                "`*` before an argument, which passes a sequence's elements,",
+                "pass each argument by itself",
+            );
+            return Err(Fault::new(self.peek().span, message));
+        }
+        if self.at_punct(Punct::StarStar) {
+            let at = self.advance();
+            return Ok(Argument::Kwargs(at, self.test()?));
         }
         if let Some(name) = self.keyword_name() {
             return Ok(Argument::Keyword(name, self.test()?));
@@ -417,6 +421,10 @@ impl Parser<'_> {
 
     fn operand(&mut self) -> Result<Expr, Fault> {
         let span = self.peek().span;
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "a token that starts no operand is refused, whatever its kind"
+        )]
         let kind = match &self.peek().kind {
             TokenKind::Name => ExprKind::Name(self.spelling().into()),
             TokenKind::Int(int) => ExprKind::Int(*int),
@@ -545,17 +553,15 @@ impl Parser<'_> {
         let (target, iterable) = self.for_clause()?;
         let mut clauses = Vec::new();
         loop {
-            match self.peek().kind {
-                TokenKind::Keyword(Keyword::For) => {
-                    let (target, iterable) = self.for_clause()?;
-                    clauses.push(Clause::For { target, iterable });
-                }
-                TokenKind::Keyword(Keyword::If) => {
-                    let at = self.advance();
-                    self.nest(at)?;
-                    clauses.push(Clause::If(self.binary(OR)?));
-                }
-                _ => break,
+            if self.at_keyword(Keyword::For) {
+                let (target, iterable) = self.for_clause()?;
+                clauses.push(Clause::For { target, iterable });
+            } else if self.at_keyword(Keyword::If) {
+                let at = self.advance();
+                self.nest(at)?;
+                clauses.push(Clause::If(self.binary(OR)?));
+            } else {
+                break;
             }
         }
         self.depth = depth;

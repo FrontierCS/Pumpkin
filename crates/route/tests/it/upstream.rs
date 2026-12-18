@@ -487,6 +487,11 @@ fn got((head, body): (String, Vec<u8>), sent: &[u8], first: &mut Option<String>)
 }
 
 #[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
+#[expect(
     clippy::too_many_lines,
     reason = "it answers in each way that a case may ask for, in one match"
 )]

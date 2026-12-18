@@ -1013,9 +1013,12 @@ fn output_grants() {
     let output: Vec<_> = ops
         .grants
         .iter()
-        .filter_map(|grant| match grant {
-            op::Grant::Output(grant) => Some(json!(grant)),
-            _ => None,
+        .filter_map(|grant| {
+            if let op::Grant::Output(grant) = grant {
+                Some(json!(grant))
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(

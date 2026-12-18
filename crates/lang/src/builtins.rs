@@ -466,16 +466,21 @@ fn int(argument: &(Span, Value)) -> Result<i64, Fault> {
     };
     let message = match text.parse::<i64>() {
         Ok(int) => return Ok(int),
-        Err(error) => match error.kind() {
-            IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => refusal(
+        Err(error)
+            if matches!(
+                error.kind(),
+                IntErrorKind::PosOverflow | IntErrorKind::NegOverflow
+            ) =>
+        {
+            refusal(
                 format_args!("`int` of {}, outside -2^63 to 2^63 - 1,", value.shown()),
                 "give it a smaller int, since ints are 64-bit",
-            ),
-            _ => format!(
-                "`int` can't read {}: give it decimal digits, after `-` or `+` or neither",
-                value.shown()
-            ),
-        },
+            )
+        }
+        Err(_) => format!(
+            "`int` can't read {}: give it decimal digits, after `-` or `+` or neither",
+            value.shown()
+        ),
     };
     Err(origin(Fault::new(*at, message), "the argument", value))
 }

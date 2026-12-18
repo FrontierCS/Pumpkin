@@ -187,7 +187,7 @@ fn texts(
 fn word(token: &TokenTree) -> String {
     match token {
         TokenTree::Ident(word) => word.to_string(),
-        _ => String::new(),
+        TokenTree::Group(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => String::new(),
     }
 }
 

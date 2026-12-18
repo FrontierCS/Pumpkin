@@ -104,6 +104,11 @@ pub(crate) enum Ask {
 }
 
 impl Ask {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     fn buffered_bytes(&self) -> io::Result<usize> {
         let bytes = match self {
             Self::Copy(copy) => copy.held_bytes,
@@ -631,6 +636,11 @@ impl Link {
     }
 
     /// Sends one request and its body.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub(crate) fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
         let mut write = || -> io::Result<()> {
             if ask.buffered_bytes()? != body.len() {

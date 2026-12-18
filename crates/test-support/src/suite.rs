@@ -272,7 +272,11 @@ fn kills(suite: &mut Suite<'_>, image: &ImageRef, sandboxd: &SandboxdRef) -> Vec
             process: exited,
             status,
         } if exited == process => format!("{status:?}"),
-        other => format!("{other:?}"),
+        other @ (Arrival::Op(_)
+        | Arrival::Refused(_)
+        | Arrival::ModelRequest(_)
+        | Arrival::Exited { .. }
+        | Arrival::Ended { .. }) => format!("{other:?}"),
     };
     let next = match session.start(sleep(), by()) {
         Ok(_) => "started".to_owned(),

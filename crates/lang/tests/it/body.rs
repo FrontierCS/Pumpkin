@@ -152,7 +152,9 @@ fn caller_arguments(given: Value) -> BTreeMap<Name, ArgumentValue> {
                 Value::String(text) => ArgumentValue::Str(text),
                 Value::Bool(bool) => ArgumentValue::Bool(bool),
                 Value::Number(int) => ArgumentValue::Int(int.as_i64().unwrap()),
-                other => panic!("an argument can't be {other}"),
+                other @ (Value::Null | Value::Array(_) | Value::Object(_)) => {
+                    panic!("an argument can't be {other}")
+                }
             };
             (Name::try_from(name).unwrap(), value)
         })

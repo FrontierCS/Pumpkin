@@ -103,7 +103,7 @@ impl Read for ReadUntil<'_> {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     stdx::net::wait_readable(self.carried, wait)?;
                 }
-                read => return read,
+                read @ (Ok(_) | Err(_)) => return read,
             }
         }
     }

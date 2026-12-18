@@ -28,7 +28,10 @@ const REASON: &str = "exempt until its rewrite from a lint stricter than Google'
                       xtask/tests/it/tidy_repository/exempt.rs lists";
 
 /// The Clippy lints that exempt code may expect with [`REASON`], each with its check.
-const LINTS: [(&str, Check); 1] = [("missing_assert_message", Check::AssertMessages)];
+const LINTS: [(&str, Check); 2] = [
+    ("missing_assert_message", Check::AssertMessages),
+    ("wildcard_enum_match_arm", Check::WildcardArms),
+];
 
 /// A check whose findings the list exempts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,6 +44,8 @@ pub(crate) enum Check {
     Loops,
     /// An item that expects `clippy::missing_assert_message`.
     AssertMessages,
+    /// An item that expects `clippy::wildcard_enum_match_arm`.
+    WildcardArms,
 }
 
 impl Check {
@@ -50,6 +55,7 @@ impl Check {
             Self::Inference => "`let` without a type",
             Self::Loops => "`for` header with a chain of closures",
             Self::AssertMessages => "expectation of `clippy::missing_assert_message`",
+            Self::WildcardArms => "expectation of `clippy::wildcard_enum_match_arm`",
         }
     }
 }
@@ -61,10 +67,18 @@ pub(super) type Sites = Vec<(LineColumn, String)>;
 pub(crate) type List<'a> = &'a [(&'a str, Check, usize)];
 
 pub(super) const EXEMPT: List<'static> = &[
+    ("crates/carrier/src/tunnel.rs", Check::WildcardArms, 1),
+    ("crates/carrier/src/tunnel/relay.rs", Check::WildcardArms, 1),
+    (
+        "crates/carrier/src/tunnel/relayed.rs",
+        Check::WildcardArms,
+        1,
+    ),
     ("crates/gateway/src/lib.rs", Check::Constructors, 1),
     ("crates/gateway/tests/it.rs", Check::AssertMessages, 3),
     ("crates/http-client/src/lib.rs", Check::Constructors, 1),
     ("crates/http-client/src/lib.rs", Check::AssertMessages, 2),
+    ("crates/http-client/src/lib.rs", Check::WildcardArms, 1),
     ("crates/http-client/tests/it/main.rs", Check::Inference, 1),
     (
         "crates/http-client/tests/it/main.rs",
@@ -96,10 +110,14 @@ pub(super) const EXEMPT: List<'static> = &[
         Check::AssertMessages,
         1,
     ),
+    ("crates/pumpkin/src/link.rs", Check::WildcardArms, 2),
+    ("crates/pumpkin/src/link/store.rs", Check::WildcardArms, 1),
     ("crates/pumpkin/src/main.rs", Check::Inference, 1),
     ("crates/pumpkin/src/manifest.rs", Check::Inference, 2),
     ("crates/pumpkin/src/manifest.rs", Check::Loops, 1),
+    ("crates/pumpkin/src/serve.rs", Check::WildcardArms, 1),
     ("crates/pumpkin/src/star.rs", Check::Inference, 1),
+    ("crates/pumpkin/src/style.rs", Check::WildcardArms, 1),
     ("crates/pumpkin/tests/it/controller.rs", Check::Inference, 1),
     (
         "crates/pumpkin/tests/it/controller.rs",
@@ -110,6 +128,7 @@ pub(super) const EXEMPT: List<'static> = &[
     ("crates/pumpkin/tests/it/view.rs", Check::Inference, 2),
     ("crates/pumpkin/tests/it/view.rs", Check::Loops, 1),
     ("crates/pumpkin/tests/it/view.rs", Check::AssertMessages, 1),
+    ("crates/route/src/read.rs", Check::WildcardArms, 1),
     ("crates/route/src/read/chat.rs", Check::Inference, 1),
     (
         "crates/route/src/read/generate_content.rs",
@@ -117,20 +136,28 @@ pub(super) const EXEMPT: List<'static> = &[
         1,
     ),
     ("crates/route/src/read/messages.rs", Check::Inference, 1),
+    ("crates/route/src/read/messages.rs", Check::WildcardArms, 1),
+    ("crates/route/src/upstream/read.rs", Check::WildcardArms, 1),
     ("crates/route/tests/it/upstream.rs", Check::Inference, 1),
     (
         "crates/route/tests/it/upstream.rs",
         Check::AssertMessages,
         1,
     ),
+    ("crates/route/tests/it/upstream.rs", Check::WildcardArms, 1),
+    ("crates/runtime/src/lib.rs", Check::WildcardArms, 1),
     ("crates/runtime/src/sandbox.rs", Check::Loops, 1),
     ("crates/sandboxd/src/ctl/call.rs", Check::Inference, 1),
+    ("crates/sandboxd/src/ctl/wait.rs", Check::WildcardArms, 2),
     ("crates/sandboxd/src/model.rs", Check::AssertMessages, 1),
     ("crates/sandboxd/tests/session.rs", Check::Inference, 1),
+    ("crates/sandboxd/tests/session.rs", Check::WildcardArms, 1),
     ("crates/tls/src/lib.rs", Check::Constructors, 1),
     ("crates/tls/src/lib.rs", Check::Inference, 1),
+    ("crates/tls/src/lib.rs", Check::WildcardArms, 1),
     ("crates/tls/tests/it.rs", Check::Inference, 1),
     ("crates/tls/tests/it.rs", Check::AssertMessages, 3),
+    ("crates/tls/tests/it.rs", Check::WildcardArms, 1),
 ];
 
 /// The list, with how many findings of each of its entries the walk found.

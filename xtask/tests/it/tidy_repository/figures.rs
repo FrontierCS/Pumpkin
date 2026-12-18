@@ -240,11 +240,14 @@ pub(super) fn defined(tokens: TokenStream, names: &mut BTreeSet<String>) {
                 };
                 names.insert(name.to_string());
                 if keyword == "enum" {
-                    let body = tokens[at..].iter().find_map(|token| match token {
-                        TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                    let body = tokens[at..].iter().find_map(|token| {
+                        if let TokenTree::Group(group) = token
+                            && group.delimiter() == Delimiter::Brace
+                        {
                             Some(group)
+                        } else {
+                            None
                         }
-                        _ => None,
                     });
                     for variant in body.into_iter().flat_map(variants) {
                         names.insert(split(&variant).join("-"));
@@ -272,7 +275,10 @@ fn variants(body: &proc_macro2::Group) -> Vec<String> {
                 variants.push(name.to_string());
                 first = false;
             }
-            _ => first = false,
+            TokenTree::Group(_)
+            | TokenTree::Ident(_)
+            | TokenTree::Punct(_)
+            | TokenTree::Literal(_) => first = false,
         }
     }
     variants

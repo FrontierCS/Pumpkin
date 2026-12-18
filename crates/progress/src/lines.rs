@@ -217,9 +217,10 @@ fn escaped(row: &Row) -> Row {
     // Newlines stay, so that `fitted` still leaves out a value of several lines.
     let value = |returned: &super::row::Returned| super::row::Returned {
         name: returned.name.clone(),
-        value: match &returned.value {
-            Value::String(text) => Value::String(Text::escaped(text).to_string()),
-            other => other.clone(),
+        value: if let Value::String(text) = &returned.value {
+            Value::String(Text::escaped(text).to_string())
+        } else {
+            returned.value.clone()
         },
     };
     Row {

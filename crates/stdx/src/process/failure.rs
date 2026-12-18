@@ -149,10 +149,13 @@ fn expected(command: &Command, error: &io::Error) -> String {
     let entered = (command.get_current_dir()).map(|dir| (dir, fs::metadata(dir.join("."))));
     if let Some((dir, Err(entering))) = entered {
         let dir = dir.display();
-        return match entering.kind() {
-            NotFound => format!("expected its working directory `{dir}` to exist"),
-            NotADirectory => format!("expected its working directory `{dir}` to be a directory"),
-            _ => format!("expected its working directory `{dir}` to be one that it may enter"),
+        let kind = entering.kind();
+        return if kind == NotFound {
+            format!("expected its working directory `{dir}` to exist")
+        } else if kind == NotADirectory {
+            format!("expected its working directory `{dir}` to be a directory")
+        } else {
+            format!("expected its working directory `{dir}` to be one that it may enter")
         };
     }
     let program = command.get_program();

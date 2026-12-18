@@ -401,6 +401,11 @@ impl Write for &Wire {
 }
 
 /// Completes the handshake by `by`, or fails saying what was `expected`, then starts the relay.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn carry(mut tls: Connection, wire: Wire, by: Deadline, expected: &str) -> io::Result<Stream> {
     let late = || {
         io::Error::new(

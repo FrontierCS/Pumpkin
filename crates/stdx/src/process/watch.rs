@@ -276,13 +276,11 @@ impl<I: AsRef<[u8]>> Feeding<I> {
                         return Ok(());
                     }
                 }
-                Err(error) => match error.kind() {
-                    io::ErrorKind::WouldBlock => return Ok(()),
-                    io::ErrorKind::Interrupted => {}
-                    // A command that closes its end first takes no more, which is no failure.
-                    io::ErrorKind::BrokenPipe => break,
-                    _ => return Err(error),
-                },
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                // A command that closes its end first takes no more, which is no failure.
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+                Err(error) => return Err(error),
             }
         }
         self.pipe = None;

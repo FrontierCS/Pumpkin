@@ -51,6 +51,11 @@ fn delta_text(delta: &Value) -> Option<&str> {
     delta[field].as_str()
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn item(message: &Value) -> Vec<Item> {
     let role = message["role"].as_str();
     match &message["content"] {

@@ -139,7 +139,7 @@ impl State {
         self.close(at, end);
         *self = match mem::replace(self, Self::Starting) {
             Self::Closing { used, end } => Self::Ended { used, end },
-            other => other,
+            other @ (Self::Starting | Self::Ready { .. } | Self::Ended { .. }) => other,
         };
     }
 

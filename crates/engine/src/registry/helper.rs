@@ -59,7 +59,10 @@ pub(super) fn get(helper: &CredentialHelper, address: &RegistryAddress) -> Resul
                 detail.trim()
             )
         }
-        failure => format!("`{program} get` for `{address}` failed: {failure}"),
+        failure
+        @ (Failure::Unwatched { .. } | Failure::Unended { .. } | Failure::Exited { .. }) => {
+            format!("`{program} get` for `{address}` failed: {failure}")
+        }
     })?;
     let parsed: HelperOutput = serde_json::from_slice(&output.stdout).map_err(|error| {
         format!("`{program} get` for `{address}` did not return valid credential JSON: {error}")

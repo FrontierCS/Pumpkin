@@ -226,6 +226,11 @@ fn text(content: &Value) -> String {
 
 /// The text of `parts`, joined by line: each a string, a part's text or refusal, or the text of
 /// its output, else its type in brackets.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn joined<'a>(parts: impl IntoIterator<Item = &'a Value>) -> String {
     let parts = parts.into_iter().map(|part| match part {
         Value::String(text) => text.clone(),

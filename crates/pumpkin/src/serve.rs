@@ -58,6 +58,11 @@ pub(crate) fn serve(member: &Member) -> Result<Exit, String> {
     requests(&mut input, &mut output, &home, member, &mut marks)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn requests(
     input: &mut BufReader<File>,
     output: &mut impl Write,

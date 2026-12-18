@@ -331,6 +331,11 @@ fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, St
     Ok(false)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn star_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let shown = path.display();
     let metadata = fs::metadata(path).map_err(|error| match error.kind() {

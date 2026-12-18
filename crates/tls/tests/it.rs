@@ -582,6 +582,11 @@ mod transport {
         Ok(())
     }
 
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     #[test]
     fn closing_the_outer_connection_truncates_the_inner_one() -> io::Result<()> {
         let mut handshake = nested(|mut socket| {

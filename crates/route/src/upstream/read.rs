@@ -77,6 +77,11 @@ impl Cut {
         }
     }
 
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub(super) fn read(error: &ureq::Error, idle: ReadIdle) -> Self {
         match error {
             ureq::Error::Timeout(ureq::Timeout::PerRead) => Self::IdleRead { seconds: idle.0 },

@@ -126,6 +126,11 @@ impl Parser<'_> {
             return Ok(Simple::Pass(self.advance()));
         }
         let expr = self.expressions()?;
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "a token after an expression that neither binds nor annotates ends the \
+                      statement, whatever its kind"
+        )]
         let message = match self.peek().kind {
             TokenKind::Punct(Punct::Eq) => {
                 self.advance();

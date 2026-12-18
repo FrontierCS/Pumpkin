@@ -72,6 +72,7 @@ undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
 unwrap_used = "warn"
 use_self = "warn"
+wildcard_enum_match_arm = "warn"
 
 # Line tables only, which give each frame of a backtrace its file and line, as rust-analyzer keeps
 # its own crates' debug info limited and matklad's "Fast Rust Builds" advises dropping it:

@@ -736,7 +736,10 @@ fn invoke_credential_helper(
                 detail.trim()
             )
         }
-        other => format!("`{program} get` for `{host}` failed: {other}"),
+        other @ (Failure::Unstarted { .. }
+        | Failure::Unwatched { .. }
+        | Failure::Unended { .. }
+        | Failure::Exited { .. }) => format!("`{program} get` for `{host}` failed: {other}"),
     })?;
     let parsed: CredentialHelperOutput =
         serde_json::from_slice(&output.stdout).map_err(|error| {

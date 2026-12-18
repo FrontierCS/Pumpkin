@@ -217,6 +217,6 @@ fn end_text(end: &Value) -> String {
                 None => kind.clone(),
             })
         }
-        _ => String::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => String::new(),
     }
 }

@@ -235,7 +235,13 @@ impl Check<'_> {
                 Run::new(Bound::Within(BUILD_TIMEOUT), Echo::Silent).foreground()
             }
             Self::Starlark => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent).foreground(),
-            _ => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
+            Self::Rustfmt
+            | Self::Prettier
+            | Self::TypeScript
+            | Self::PageTests
+            | Self::TerraformFmt(_)
+            | Self::TerraformInit(..)
+            | Self::TerraformValidate(_) => Run::new(Bound::Within(STEP_TIMEOUT), Echo::Silent),
         };
         let shown = shown(&command);
         let name = self.name();
@@ -337,7 +343,9 @@ impl Report {
                 }
                 message
             }
-            failure => format!("{failure}\n$ {command}"),
+            failure @ (Failure::Unstarted { .. }
+            | Failure::Unwatched { .. }
+            | Failure::Unended { .. }) => format!("{failure}\n$ {command}"),
         };
         self.errors.push(message);
         None

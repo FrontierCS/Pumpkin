@@ -187,7 +187,7 @@ fn literal_and_slash_spans(tokens: TokenStream, spans: &mut Vec<Range<usize>>) {
                 spans.push(punct.span().byte_range());
             }
             TokenTree::Group(group) => literal_and_slash_spans(group.stream(), spans),
-            _ => {}
+            TokenTree::Ident(_) | TokenTree::Punct(_) => {}
         }
     }
 }

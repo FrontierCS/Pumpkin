@@ -114,9 +114,10 @@ impl Trace {
                     return Ok(lines);
                 };
                 let tools = self.tools_value(record, part)?;
-                let tools = match tools {
-                    Value::Array(tools) => tools,
-                    other => vec![other],
+                let tools = if let Value::Array(tools) = tools {
+                    tools
+                } else {
+                    vec![tools]
                 };
                 for tool in tools {
                     let text = serde_json::to_string_pretty(&tool).unwrap_or_default();

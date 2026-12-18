@@ -42,12 +42,15 @@ pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
 /// The file at `path`, which a record's form has: one that isn't there is a form this build
 /// doesn't read, and one that is there but can't be opened is a failure.
 pub(crate) fn open_required(path: &Path) -> Result<fs::File, ReadError> {
-    fs::File::open(path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => ReadError::Form(format!(
-            "{} isn't there: expected the record of a run to have it",
-            path.display()
-        )),
-        _ => failed(path.display())(error),
+    fs::File::open(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            ReadError::Form(format!(
+                "{} isn't there: expected the record of a run to have it",
+                path.display()
+            ))
+        } else {
+            failed(path.display())(error)
+        }
     })
 }
 

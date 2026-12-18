@@ -189,6 +189,11 @@ impl<R: Read> Read for Parts<'_, R> {
 
 impl Link {
     /// Sends the group. Read one `put_answer` per input until its first failure.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub(crate) fn send_puts(
         &mut self,
         inputs: Vec<(&Missing, Box<dyn Read + '_>)>,

@@ -626,25 +626,38 @@ impl Reserved {
     fn visit(&mut self, value: &Value) {
         match &value.kind {
             Kind::Str(text) => self.text(text),
-            Kind::List(items) | Kind::Tuple(items) if self.first(items) => {
-                for item in items.iter() {
-                    self.visit(item);
-                }
-            }
-            Kind::Dict(entries) if self.first(entries) => {
-                for entry in entries.iter() {
-                    if let Key::Str(text) = &entry.key {
-                        self.text(text);
+            Kind::List(items) | Kind::Tuple(items) => {
+                if self.first(items) {
+                    for item in items.iter() {
+                        self.visit(item);
                     }
-                    self.visit(&entry.value);
                 }
             }
-            Kind::Function(function) if self.first(&function.defaults) => {
-                for default in function.defaults.iter().flatten() {
-                    self.visit(default);
+            Kind::Dict(entries) => {
+                if self.first(entries) {
+                    for entry in entries.iter() {
+                        if let Key::Str(text) = &entry.key {
+                            self.text(text);
+                        }
+                        self.visit(&entry.value);
+                    }
                 }
             }
-            _ => {}
+            Kind::Function(function) => {
+                if self.first(&function.defaults) {
+                    for default in function.defaults.iter().flatten() {
+                        self.visit(default);
+                    }
+                }
+            }
+            Kind::None
+            | Kind::Bool(_)
+            | Kind::Int(_)
+            | Kind::Float(_)
+            | Kind::Builtin(_)
+            | Kind::Image(_)
+            | Kind::Module(_)
+            | Kind::Hosted(_) => {}
         }
     }
 

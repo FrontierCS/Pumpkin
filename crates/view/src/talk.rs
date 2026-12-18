@@ -413,7 +413,7 @@ fn role_json(
     });
     let companions = match &role.runtime {
         ir::Runtime::Runner(runner) => runner.companions.as_slice(),
-        _ => &[],
+        ir::Runtime::Agent(_) | ir::Runtime::Target(_) => &[],
     };
     let mut role = json!({
         "name": name,

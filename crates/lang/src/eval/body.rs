@@ -159,11 +159,10 @@ impl<L: Loader> Evaluation<'_, '_, L> {
         arguments: &BTreeMap<ir::Name, ir::ArgumentValue>,
     ) -> Result<Vec<(ir::Name, serde_json::Value)>, Fault> {
         let at = read.function.def.name.span;
-        let input = match &self.purpose {
-            Purpose::Call(Host::Final(_, outputs)) => {
-                value::Kind::Dict(output_dict(outputs, at, self.budget)?)
-            }
-            _ => value::Kind::Hosted(Hosted::Payload(0)),
+        let input = if let Purpose::Call(Host::Final(_, outputs)) = &self.purpose {
+            value::Kind::Dict(output_dict(outputs, at, self.budget)?)
+        } else {
+            value::Kind::Hosted(Hosted::Payload(0))
         };
         let positional: Vec<(Span, Value)> = [value::Kind::Hosted(Hosted::Target), input]
             .into_iter()
@@ -601,7 +600,18 @@ fn capture(target: &mut dyn Target, name: &Name, call: &Call<'_>) -> Result<valu
         Some((at, value)) => match value.kind {
             value::Kind::None => None,
             value::Kind::Hosted(Hosted::Payload(slot)) => Some(slot),
-            _ => {
+            value::Kind::Bool(_)
+            | value::Kind::Int(_)
+            | value::Kind::Float(_)
+            | value::Kind::Str(_)
+            | value::Kind::List(_)
+            | value::Kind::Tuple(_)
+            | value::Kind::Dict(_)
+            | value::Kind::Function(_)
+            | value::Kind::Builtin(_)
+            | value::Kind::Image(_)
+            | value::Kind::Module(_)
+            | value::Kind::Hosted(_) => {
                 let refused = Fault::new(*at, "`capture` takes a payload or None as stdin");
                 return Err(origin(refused, "the argument", value));
             }

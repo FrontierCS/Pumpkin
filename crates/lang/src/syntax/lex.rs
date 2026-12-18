@@ -605,13 +605,17 @@ impl Lexer<'_> {
             return Err((start, message));
         };
         self.pos += punct.text().len();
-        match punct {
-            Punct::LeftParen | Punct::LeftBracket | Punct::LeftBrace => self.depth += 1,
-            Punct::RightParen | Punct::RightBracket | Punct::RightBrace => {
-                // A closing bracket with no opener is the parser's to refuse.
-                self.depth = self.depth.saturating_sub(1);
-            }
-            _ => {}
+        if matches!(
+            punct,
+            Punct::LeftParen | Punct::LeftBracket | Punct::LeftBrace
+        ) {
+            self.depth += 1;
+        } else if matches!(
+            punct,
+            Punct::RightParen | Punct::RightBracket | Punct::RightBrace
+        ) {
+            // A closing bracket with no opener is the parser's to refuse.
+            self.depth = self.depth.saturating_sub(1);
         }
         self.push(TokenKind::Punct(punct), start);
         Ok(())

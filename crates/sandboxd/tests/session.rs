@@ -1127,6 +1127,11 @@ fn collect_and_put<'a>(root: &Path, bytes: &'a [u8]) -> Vec<(ToSandbox, &'a [u8]
     frames
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn hear_both(gateway: &mut UnixStream, tree: &[u8]) -> Vec<String> {
     let (mut entries, mut collected) = (Vec::new(), Vec::new());
     let (mut collect, mut put) = (None, None);
