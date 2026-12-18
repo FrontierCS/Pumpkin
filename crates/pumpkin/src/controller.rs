@@ -46,7 +46,7 @@ const OPENINGS: u32 = 8;
 // As git keeps the branches of each remote apart, in `refs/remotes/<name>/`:
 // https://github.com/git/git/blob/f7de81456940dd6f3274e461149bba12965de609/Documentation/glossary-content.adoc#L615-L622
 pub(crate) fn copies(name: &Name) -> Result<PathBuf, String> {
-    Ok(PathBuf::from(crate::default_runs()?).join(name))
+    Ok(PathBuf::from(Workspace::find()?.runs_utf8()?).join(name))
 }
 
 /// When a pause of `pause` ends, as a message says it: `now`, or `in <seconds> s`.

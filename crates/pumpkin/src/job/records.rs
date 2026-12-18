@@ -17,6 +17,7 @@ use retention::KEPT_DAYS;
 use runtime::Record;
 use stdx::Context as _;
 use voice::say;
+use workspace::Workspace;
 
 use crate::{counted, size};
 
@@ -104,7 +105,7 @@ fn remove(dir: &Path, job: &Path, marker: &Path, now: SystemTime) -> Result<Opti
 /// removed, and the room they took. It says why it couldn't remove a record, and goes on with
 /// the others.
 pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
-    let runs = PathBuf::from(crate::default_runs()?);
+    let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let _locked = super::lock_jobs(jobs)?;
     for failed in Record::finish_removals(&runs) {
         say(format_args!("finishing the removal of a record: {failed}"));

@@ -155,7 +155,7 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
         return Ok((runs, absolute));
     }
     // The workspace's path is absolute.
-    let runs = default_runs()?;
+    let runs = Workspace::find()?.runs_utf8()?;
     Ok((runs.clone(), runs))
 }
 
@@ -462,18 +462,6 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
         "to format {them}{again}: {}",
         next::again("fmt", &[], &failed)
     ))
-}
-
-fn default_runs() -> Result<String, String> {
-    let runs = Workspace::find()?.runs();
-    runs.into_os_string().into_string().map_err(|runs| {
-        format!(
-            "the workspace's runs directory {} isn't UTF-8, as the commands that `pumpkin` says \
-             to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 directory \
-             with `--runs`",
-            Path::new(&runs).display()
-        )
-    })
 }
 
 fn config_path(given: Option<String>) -> Result<PathBuf, String> {

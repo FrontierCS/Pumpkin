@@ -23,6 +23,7 @@ use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
 use voice::{Exit, say};
+use workspace::Workspace;
 
 use crate::cli;
 use crate::link::{self, HealthDrain};
@@ -138,7 +139,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let exit = crate::start(&id, run, crate::Reader::Follower)?;
     // Keep the systemd unit alive until the run finishes.
     if exit == Exit::Success {
-        let runs = crate::default_runs()?;
+        let runs = Workspace::find()?.runs_utf8()?;
         let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
         drop(record.wait(|| {})?);
     }
@@ -419,7 +420,7 @@ pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
 
 /// Prunes expired trees, installs, store blobs, jobs, and (under disk pressure) local images.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
-    let runs = PathBuf::from(crate::default_runs()?);
+    let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let now = SystemTime::now();
     for repo in fs::read_dir(home.join(TREES)).into_iter().flatten() {
         let repo = repo.context("listing the trees failed")?.path();
@@ -467,7 +468,7 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
 // Serializes prunes via `PRUNING`, locks `jobs`, re-checks disk pressure, and evicts unheld LRU
 // containerd images.
 fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Result<(), String> {
-    let runs = PathBuf::from(crate::default_runs()?);
+    let runs = PathBuf::from(Workspace::find()?.runs_utf8()?);
     let last_used = last_used(volumes.home(), &runs)?;
     let path = jobs.join(PRUNING);
     let pruning = (OpenOptions::new().write(true).create(true).truncate(false))

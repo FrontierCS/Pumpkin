@@ -68,8 +68,17 @@ impl Workspace {
         self.0.parent().unwrap_or(&self.0)
     }
 
-    pub fn runs(&self) -> PathBuf {
-        self.0.join(RUNS)
+    /// The runs directory, as UTF-8, as the commands that `pumpkin` says to run next name it.
+    pub fn runs_utf8(&self) -> Result<String, String> {
+        let runs = self.0.join(RUNS);
+        runs.into_os_string().into_string().map_err(|runs| {
+            format!(
+                "the workspace's runs directory {} isn't UTF-8, as the commands that `pumpkin` \
+                 says to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 \
+                 directory with `--runs`",
+                Path::new(&runs).display()
+            )
+        })
     }
 
     pub fn tmp(&self) -> PathBuf {
