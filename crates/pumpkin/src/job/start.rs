@@ -40,7 +40,7 @@ pub(crate) fn start(
     if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
-    if let Some(status) = super::drain_status(&crate::iam::JOB.settings)
+    if let Some(status) = super::drain_status(&iam::JOB.settings)
         && let Some(drain) = status.drain
     {
         return Err(super::drained(&status.named, &drain));

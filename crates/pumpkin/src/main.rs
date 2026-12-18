@@ -23,7 +23,6 @@ mod controller;
 mod deployment;
 mod driver;
 mod host;
-mod iam;
 mod job;
 mod keydir;
 mod link;

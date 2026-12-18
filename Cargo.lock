@@ -547,6 +547,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "iam"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "ec2",
+]
+
+[[package]]
 name = "install"
 version = "0.0.0"
 
@@ -889,6 +897,7 @@ dependencies = [
  "engine",
  "expect-test",
  "guide",
+ "iam",
  "install",
  "jiff",
  "jobs",

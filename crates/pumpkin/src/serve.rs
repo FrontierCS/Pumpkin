@@ -295,7 +295,7 @@ pub(crate) fn up_seconds() -> Result<u64, String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
-    let drain = crate::job::drain_status(&crate::iam::JOB.settings)
+    let drain = crate::job::drain_status(&iam::JOB.settings)
         .and_then(|status| status.drain)
         .map(HealthDrain::from);
     Ok(Health {

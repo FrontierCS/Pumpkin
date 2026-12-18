@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use aws::ParameterArn;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Arg, CommandFactory as _, FromArgMatches as _, Parser};
+use iam::Principal;
 
 use super::notes::ADMIN;
 use super::{Command, Program, Refusal, first_word, flagged, noted, printed};
 use crate::host::{Kind, Target};
-use crate::iam::{self, Principal};
 
 /// The name that makes `pumpkin` run as `pumpkin-admin`. An install holds a link to `pumpkin` by
 /// that name.

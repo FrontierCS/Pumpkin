@@ -30,13 +30,13 @@ use std::path::Path;
 
 use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
+use iam::{CHECK, Principal};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 use voice::{Exit, say};
 
 use crate::config::{self, Config, Execution, RemoteKind};
 use crate::controller::{self, Name};
-use crate::iam::{self, CHECK, Principal};
 use crate::job::{self, Deployment, Source, Taken};
 
 /// How a job's messages name the settings, in a problem that names them already.

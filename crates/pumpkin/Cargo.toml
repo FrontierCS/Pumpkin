@@ -18,6 +18,7 @@ containerd-provider = { path = "../containerd-provider" }
 controller-link = { path = "../controller-link" }
 ec2 = { path = "../ec2" }
 engine = { path = "../engine" }
+iam = { path = "../iam" }
 install = { path = "../install" }
 jobs = { path = "../jobs" }
 lang = { path = "../lang" }
