@@ -212,12 +212,12 @@ fn returned_text(values: &[(Name, Value)]) -> String {
 fn end_text(end: &Value) -> String {
     match end {
         Value::String(kind) => kind.clone(),
-        Value::Object(fields) => (fields.iter().next())
-            .map(|(kind, why)| match why.as_str() {
+        Value::Object(fields) => {
+            (fields.iter().next()).map_or_default(|(kind, why)| match why.as_str() {
                 Some(why) => format!("{kind}: {why}"),
                 None => kind.clone(),
             })
-            .unwrap_or_default(),
+        }
         _ => String::new(),
     }
 }

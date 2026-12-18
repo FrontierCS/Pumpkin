@@ -490,7 +490,7 @@ impl Upstream {
             return Ok(self.url.clone());
         }
         let path = path.unwrap_or_default();
-        let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+        let query = query.map_or_default(|query| format!("?{query}"));
         // A `?` or a `#` in the path, which holds the model's name as the upstream takes it,
         // would end the path early.
         let url = (!path.contains(['?', '#']))

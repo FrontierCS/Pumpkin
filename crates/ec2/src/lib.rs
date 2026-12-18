@@ -172,7 +172,7 @@ impl TryFrom<NonZeroU64> for MemoryMib {
     type Error = String;
 
     fn try_from(mib: NonZeroU64) -> Result<Self, String> {
-        let most = u64::MAX / MIB.get();
+        let most = u64::MAX / MIB;
         if mib.get() > most {
             return Err(format!(
                 "`memory_mib` is {mib}: give at most {most}, the most MiB whose bytes fit in 64 bits"

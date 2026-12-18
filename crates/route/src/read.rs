@@ -143,8 +143,7 @@ pub fn unmarked(api: Api, item: &Value) -> Value {
 /// such as the Responses API's `instructions`. There are none if `body` is no JSON object.
 pub fn items(api: Api, body: &Value) -> Vec<Item> {
     body.as_object()
-        .map(|body| (dialect(api).items)(body))
-        .unwrap_or_default()
+        .map_or_default(|body| (dialect(api).items)(body))
 }
 
 /// The answer that `response` holds, the bytes of a response's body as they came, or as many of
@@ -153,7 +152,7 @@ pub fn answer(api: Api, response: &[u8]) -> Reply {
     let dialect = dialect(api);
     if Framing::of(response) == Some(Framing::Whole) {
         let body = serde_json::from_slice::<Value>(response).ok();
-        let (items, stop) = body.as_ref().map(dialect.body).unwrap_or_default();
+        let (items, stop) = body.as_ref().map_or_default(dialect.body);
         return Reply {
             items,
             stop,

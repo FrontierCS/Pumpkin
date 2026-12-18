@@ -629,10 +629,7 @@ fn images(path: &Path) -> Result<Vec<Image>, String> {
     };
     let ir: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("{} isn't JSON: {error}", path.display()))?;
-    let roles = ir["roles"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let roles = ir["roles"].as_array().map_or_default(Vec::as_slice);
     let named = roles.iter().filter_map(|role| role["image"].as_str());
     Ok(named
         .filter_map(|image| Image::try_from(image.to_owned()).ok())

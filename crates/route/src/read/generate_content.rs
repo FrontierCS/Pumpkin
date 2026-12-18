@@ -69,13 +69,13 @@ fn entry(role: Option<&str>, part: &Value) -> Option<Item> {
         return Some(Item::Call {
             id: string(call, "id"),
             name: string(call, "name").unwrap_or_default(),
-            arguments: call.get("args").map(Value::to_string).unwrap_or_default(),
+            arguments: call.get("args").map_or_default(Value::to_string),
         });
     }
     if let Some(response) = part.get("functionResponse") {
         return Some(Item::Output {
             call_id: string(response, "id"),
-            text: (response.get("response").map(Value::to_string)).unwrap_or_default(),
+            text: response.get("response").map_or_default(Value::to_string),
             error: false,
         });
     }

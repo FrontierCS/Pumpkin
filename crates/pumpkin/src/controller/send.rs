@@ -100,8 +100,7 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
     let hashed = manifest::hash(&top, &files)?;
     let name = top
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     let repo = plain(&name);
     Ok(Tree {
         hashed,
