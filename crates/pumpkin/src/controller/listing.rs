@@ -7,9 +7,7 @@ use std::time::Duration;
 use progress::listing::{listed_in, printed_listing, said_beside};
 use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
-use tempfile::TempDir;
 use voice::{Exit, next, say};
-use workspace::Workspace;
 
 use super::linking::Build;
 use super::{Name, Reached};
@@ -19,11 +17,6 @@ use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a
 // listing as they are now.
 const STALE: Duration = Duration::from_secs(10);
-
-/// A directory in the workspace for what a command makes and throws away, removed when dropped.
-pub(crate) fn scratch() -> Result<TempDir, String> {
-    Workspace::find()?.scratch("pumpkin-")
-}
 
 /// Lists the runs of the controller whose ids start with one of `prefixes`, as `ls` lists those
 /// of this machine, and as JSON if `json`. With no prefix and not `all`, it leaves out those that

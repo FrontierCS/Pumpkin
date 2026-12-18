@@ -16,6 +16,7 @@ use stdx::Context as _;
 use stdx::process::Environment;
 use tempfile::TempDir;
 use voice::next;
+use workspace::Workspace;
 
 use super::http::{Response, Status};
 
@@ -99,7 +100,7 @@ impl Cancels {
     }
 
     fn started(&mut self, id: &RunTag, at: &next::At) -> Result<(), String> {
-        let scratch = crate::controller::scratch()?;
+        let scratch = Workspace::find()?.scratch("pumpkin-")?;
         let path = scratch.path().join(SAID);
         let said = File::create(&path).context(path.display())?;
         let also = said.try_clone().context(path.display())?;
