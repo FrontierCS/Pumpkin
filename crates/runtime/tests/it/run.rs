@@ -178,6 +178,7 @@ fn serving(dir: &Path, url: &str, models: &[&str]) -> Serving {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn build() {
     let version = env!("CARGO_PKG_VERSION");

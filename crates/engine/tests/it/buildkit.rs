@@ -111,7 +111,7 @@ fn registry_targets_deduplication_and_scheme_isolation() {
 
 #[test]
 fn sandboxd_tag_determinism() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let bin1 = dir.path().join("sandboxd");
     let bin2 = dir.path().join("sandboxd-copy");
     let bin3 = dir.path().join("sandboxd-other");
@@ -814,7 +814,7 @@ fn start_scratch_registry_build(
 
 #[test]
 fn singleflight_flock_deduplicates_concurrent_builds() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let state = dir.path().join("state");
     let (digest, manifest, _, _) = manifest_fixture(br#"{"architecture":"amd64","os":"linux"}"#);
     let build_body = format!(
@@ -883,7 +883,7 @@ fn singleflight_flock_deduplicates_concurrent_builds() {
 
 #[test]
 fn dropping_building_terminates_process_group_and_releases_lock() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let state = dir.path().join("state");
     let build_body = r#"sleep 30 &
         echo $! > "$STATE/grandchild.pid"
@@ -956,7 +956,7 @@ fn dropping_building_terminates_process_group_and_releases_lock() {
 
 #[test]
 fn prepared_build_digest_propagates_and_invalidates_across_dag() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let _env = install_fake_buildctl(dir.path(), "exit 1");
     let buildkit = connect_fake_buildkit(dir.path());
 
@@ -1011,7 +1011,7 @@ fn prepare_drift_build(ctx_dir: &Path, contents: &str) -> PreparedBuild {
 
 #[test]
 fn buildkit_file_drift_switches_lock_and_reprobes_new_digest() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let state = dir.path().join("state");
     let (v2_digest, v2_manifest, _, _) =
         manifest_fixture(br#"{"architecture":"amd64","os":"linux"}"#);
@@ -1084,7 +1084,7 @@ fn buildkit_file_drift_switches_lock_and_reprobes_new_digest() {
 
 #[test]
 fn buildkit_parent_tag_drift_recomputes_child_digest_before_locking() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let _env = install_fake_buildctl(dir.path(), "exit 1");
     let buildkit = connect_fake_buildkit(dir.path());
     let (addr, routes, _, server) = spawn_dynamic_registry();

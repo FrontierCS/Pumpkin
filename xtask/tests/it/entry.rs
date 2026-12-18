@@ -108,6 +108,7 @@ impl<'a> Fixture<'a> {
         }
     }
 
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn run(&self, name: &str, pin: Option<&str>) -> Output {
         let repo = self.scratch.join(name);
         let subdir = repo.join("subdir");
@@ -254,6 +255,7 @@ fn listed(dir: &Path) -> String {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn archive(scratch: &Path, commit: &str) -> String {
     let file = scratch.join("releases/download/v1/pumpkin-v1-x86_64-unknown-linux-musl.tar.xz");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -418,6 +420,7 @@ fn release_cached_commit() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[ignore = "runs the installed pumpkin in an empty image: run cargo xtask live containerd"]
 fn build_root() {

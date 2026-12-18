@@ -7,6 +7,7 @@ use expect_test::{ExpectFile, expect, expect_file};
 use super::Scratch;
 
 /// What `pumpkin-admin policy <arg>` prints. It says nothing else, and succeeds.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn output(arg: &str) -> String {
     let scratch = Scratch::new();
     let output = (scratch.admin(&["policy", arg])).output().unwrap();

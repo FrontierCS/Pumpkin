@@ -7,7 +7,6 @@
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
 )]
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -42,6 +41,7 @@ impl Instance {
 
     /// Runs `ec2-boot start` with `user_data` as cloud-init keeps it, and returns its exit status
     /// and what it printed to the console.
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn boot(&self, user_data: &str) -> Vec<String> {
         fs::write(self.root(USER_DATA_FILE), user_data).unwrap();
         let boot = env!("CARGO_BIN_EXE_ec2-boot");

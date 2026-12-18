@@ -4277,7 +4277,8 @@ fail(str(int(json.decode(json.encode(V)) == V)) + str(int(json.decode("[]") == [
     // The cases of Bazel's and starlark-go's `json.star` that hold nothing the subset leaves out
     // and no other case takes, but Bazel's `1e999` and `-1e999`, which starlark-rust refuses too.
     check(
-        r#"
+        concat!(
+            r#"
 X = [
     json.decode("\t[\t1,\r2,\n3]\n") == [1, 2, 3],
     json.decode('\n{\t"a":\r1\t}\n') == {"a": 1},
@@ -4291,7 +4292,11 @@ X = [
     json.encode("hello") == '"hello"',
     json.encode((1, 2, 3)) == "[1,2,3]",
     json.encode(["'", "/", "", "¼Δ", "😹"]) == '["\'","/","","¼Δ","😹"]',
-    json.decode(json.encode(["😿", "🐱‍👤"])) == ["😿", "🐱‍👤"],
+    json.decode(json.encode(["😿", "🐱"#,
+            "\u{200d}",
+            r#"👤"])) == ["😿", "🐱"#,
+            "\u{200d}",
+            r#"👤"],
     json.encode(12.345e67) == "1.2345e+68",
     json.decode("3.539537889086625e+24") == 3.539537889086625e+24,
     json.decode("0e+1") == 0,
@@ -4303,7 +4308,8 @@ X = [
     str(json.decode(json.encode(1.0))) == "1.0",
     json.decode(json.encode(-1.23e-45)) == -1.23e-45,
 ]
-fail("".join([str(int(x)) for x in X]))"#,
+fail("".join([str(int(x)) for x in X]))"#
+        ),
         &expect![[r#"
             text.star:26:1: fail: 11111111111111111111111
                 26 | fail("".join([str(int(x)) for x in X]))

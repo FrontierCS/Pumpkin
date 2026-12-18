@@ -7,7 +7,6 @@
     clippy::print_stderr,
     reason = "a failed test shows its containers' logs"
 )]
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 mod assets;
 
@@ -432,6 +431,7 @@ fn list(base: &Path, dir: &Path, lines: &mut Vec<String>) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn processes(sandbox: &Started, done: impl Fn(&str) -> bool) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -713,6 +713,7 @@ impl Subject for Platform {
     }
 
     // Pausing freezes every process in the container, `sandboxd` among them, before it returns.
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn stall(&self, id: &SandboxId) {
         let output = ctr()
             .args(["tasks", "pause", id.as_str()])

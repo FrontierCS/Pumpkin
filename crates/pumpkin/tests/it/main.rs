@@ -10,7 +10,6 @@
     clippy::print_stderr,
     reason = "a test says which image it can't remove, and why it skips"
 )]
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 use std::borrow::Cow;
 use std::fmt::{Display, Write as _};
@@ -369,6 +368,7 @@ fn assert_svg(path: &str, styled: &str) {
 
 /// Runs `command` again for up to four minutes while it fails only because other runs hold the
 /// machine's CPUs. Gives its output without the lines that say an image's build started or ended.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn with_room(command: &mut Command) -> Output {
     // Below the 300 s at which nextest's `live` profile kills a test, so that a machine too
     // crowded shows as the reservation's refusal, not as a kill that says nothing.
@@ -401,6 +401,7 @@ fn with_room(command: &mut Command) -> Output {
 
 /// Runs `command` and describes what it did as `check` shows a step, finding its run record
 /// under `dir`.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn ran(mut command: Command, dir: &Path, rootful: bool) -> String {
     let invoked = invocation(&command);
     let output = command.output().unwrap();
@@ -1341,6 +1342,7 @@ fn workflow(image: &str, argv: &[&str]) -> Value {
 
 /// Sends the signal `name` to `target`, a process ID or a process group's negated, and returns
 /// whether it was delivered.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn signal(name: &str, target: i64) -> bool {
     let kill = stdx::process::command("kill", Environment::Inherited)
         .args(["--signal", name, "--", &target.to_string()])

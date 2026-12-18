@@ -273,6 +273,7 @@ esac
     (child_pid, grandchild_pid, ca_pem)
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn signal_to_run_during_build_terminates_build_process_group() {
     let registry_addr = start_stub_registry();

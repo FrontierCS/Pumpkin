@@ -31,6 +31,7 @@ use super::{
 
 mod placement;
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -898,6 +899,7 @@ fn configurations() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn open_files_raised() {
     let scratch = Scratch::new();
@@ -1291,6 +1293,7 @@ fn runs_on_containerd() {
     upstream.stop();
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 #[expect(
@@ -1393,6 +1396,7 @@ fn writes_only_in_its_workspace() {
         job 1's command 0's standard output:"#]].assert_eq(&shown);
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 #[expect(clippy::too_many_lines, reason = "most of it is the snapshot")]
@@ -1526,6 +1530,7 @@ exit 1
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn misplaced_without_containerd() {
     let scratch = Scratch::new();
@@ -2190,6 +2195,7 @@ struct Labelled(String);
 impl Drop for Labelled {
     // Nothing here panics: a panic while a failed test unwinds would abort the test binary. It
     // prints each image that it can't remove.
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn drop(&mut self) {
         let Ok(client) = containerd::Client::connect(&containerd_socket(), &containerd_namespace())
         else {

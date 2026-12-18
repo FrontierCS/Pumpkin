@@ -13,6 +13,7 @@ use super::{
     returned, started_work, whole_log, write_record, write_run,
 };
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn launcher_workspace() {
     let scratch = Scratch::new();
@@ -699,6 +700,7 @@ fn fits_a_result_to_its_line() {
 }
 
 // A terminal gets each state in its colour and each step's time against its bound as a bar.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn styles_a_terminal() {
     let scratch = Scratch::new();
@@ -752,6 +754,7 @@ fn styles_a_terminal() {
 
 // `--json` gives each row whole, the newest first, with the runs that ended over a day ago and
 // those that can't be listed.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(clippy::too_many_lines, reason = "most of it is the JSON's snapshot")]
 fn prints_json() {

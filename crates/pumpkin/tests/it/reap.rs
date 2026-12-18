@@ -40,6 +40,7 @@ const UNREACHED: &str = "20261108-120500-0a000006";
 /// A lost record whose name is no run tag.
 const BAD_NAME: &str = "20261108-lost name";
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -292,6 +293,7 @@ fn a_provider_name_alone_cannot_authorize_cleanup() {
 /// A finished run on `aws`, whose credentials reach the AWS account that it ran in.
 const MATCHED: &str = "20261108-121500-0a000011";
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn ec2_cleanup_goes_on_in_the_recorded_account() {
     let scratch = Scratch::new();
@@ -326,6 +328,7 @@ fn ec2_cleanup_goes_on_in_the_recorded_account() {
 /// A finished run on `aws`, in a Modal environment that the profile no longer defaults to.
 const PINNED: &str = "20261108-121200-0a00000d";
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn modal_cleanup_stays_in_the_recorded_environment() {
     let scratch = Scratch::new();

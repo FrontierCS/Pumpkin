@@ -70,7 +70,7 @@ impl Failure {
         let tail = &output.stderr[output.stderr.len().saturating_sub(REPORTED_BYTES)..];
         // From the first whole character, where the cut splits one.
         let split = (tail.iter().take(3))
-            .take_while(|&&byte| byte & 0xC0 == 0x80)
+            .take_while(|&&byte| byte & 0xc0 == 0x80)
             .count();
         match String::from_utf8_lossy(&tail[split..]) {
             Cow::Borrowed(text) => Cow::Borrowed(trimmed(text)),

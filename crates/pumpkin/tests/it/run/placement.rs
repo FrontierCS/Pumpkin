@@ -17,6 +17,7 @@ fn offline(scratch: &Scratch, action: &str, entry: &str, config: &str) -> Comman
     command
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[track_caller]
 fn accepted(mut command: Command) {
     let output = command.output().unwrap();
@@ -27,6 +28,7 @@ fn accepted(mut command: Command) {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[track_caller]
 fn refused(mut command: Command) -> String {
     let output = command.output().unwrap();

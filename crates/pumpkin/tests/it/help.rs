@@ -26,6 +26,7 @@ fn admin(args: &[&str], expected: &str) {
     drawn(Scratch::admin, args, expected);
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[track_caller]
 fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &str) {
     let scratch = Scratch::new();

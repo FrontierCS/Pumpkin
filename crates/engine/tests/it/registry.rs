@@ -5,7 +5,7 @@ use std::io::{BufReader, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use std::{env, fs, thread};
 
@@ -307,7 +307,7 @@ fn check_repository_outcomes() {
     reason = "nextest isolates processes and ENV_LOCK serializes callers"
 )]
 mod env_guard {
-    use super::{Mutex, MutexGuard, OsStr, OsString, Path, PoisonError, env};
+    use super::{Mutex, MutexGuard, OsStr, OsString, Path, env};
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     pub(crate) struct EnvGuard {
         saved: Vec<(&'static str, Option<OsString>)>,
@@ -315,7 +315,7 @@ mod env_guard {
     }
     impl EnvGuard {
         pub(crate) fn set_all(vars: Vec<(&'static str, OsString)>) -> Self {
-            let lock = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let lock = stdx::unpoisoned(ENV_LOCK.lock());
             let mut saved = Vec::with_capacity(vars.len());
             for (key, val) in vars {
                 saved.push((key, env::var_os(key)));

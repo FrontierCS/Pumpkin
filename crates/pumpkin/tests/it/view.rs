@@ -34,6 +34,7 @@ impl Served {
     }
 
     /// Starts `command`, which must run `pumpkin view`, and waits for the address it prints.
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     pub(super) fn of(mut command: Command) -> Self {
         command.stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();
@@ -174,6 +175,7 @@ const SERVED_ENDED: &str = "20261110-090000-0000000a";
 
 const SERVED_LIVE: &str = "20261110-110000-0000000c";
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn missing_first_response_leaves_budget_spend_unknown() {
     let scratch = Scratch::new();
@@ -217,6 +219,7 @@ fn missing_first_response_leaves_budget_spend_unknown() {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn a_clean_log_prefix_can_still_leave_costs_out() {
     let scratch = Scratch::new();
@@ -432,6 +435,7 @@ fn team_roles() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -679,6 +683,7 @@ struct Piped {
 
 impl Piped {
     /// Starts it as the user whose home is the scratch directory, and reads its hello.
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn start(scratch: &Scratch) -> Self {
         let mut command = scratch.pumpkin(&["controller", "serve", "--member", "alice"]);
         command.env("HOME", &scratch.0);
@@ -1024,6 +1029,7 @@ fn follows_a_live_run() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(
     clippy::too_many_lines,

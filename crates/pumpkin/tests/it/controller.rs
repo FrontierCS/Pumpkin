@@ -167,6 +167,7 @@ fn job_refusals() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn an_older_hosts_boot_leaves_lost_runs_for_the_operator() {
     let scratch = Scratch::new();
@@ -262,6 +263,7 @@ const SYSTEMCTL: &str = "#!/bin/sh\n";
 
 const SYSTEMD_RUN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${0%/*}/argv\"\n";
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     if !scratch.0.join("bin/aws").exists() {
         scratch.write_executable(
@@ -339,6 +341,7 @@ fn on_repo(
 // A teammate of the client's, `name`, whose key the admin lists under that name: a home of
 // their own, `client-<name>`, with the client's configuration, and a copy of the client's
 // repository, `repo-<name>`, that has found the same controller.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
     let home = format!("client-{name}");
     let config = fs::read_to_string(scratch.0.join("client/.config/pumpkin/pumpkin.toml"));
@@ -409,6 +412,7 @@ fn started_job(scratch: &Scratch) -> ([(String, String); 2], String, String) {
 
 // As a previous command that found the controller left the address, with no AWS call on the
 // next warm connection.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn connect(scratch: &Scratch, client: &[(String, String); 2]) {
     let dir = scratch.0.join(SHARED);
     if dir.join("found").exists() {
@@ -435,6 +439,7 @@ fn start(scratch: &Scratch, client: &[(String, String); 2]) -> (String, String) 
 }
 
 // As `start`, from the repository `repo`, whose workspace has found the controller.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn start_in(scratch: &Scratch, repo: &str, client: &[(String, String); 2]) -> (String, String) {
     served(scratch);
     let mut run = on_repo(scratch, repo, client, &["run", "stand-in/task.star"]);
@@ -472,6 +477,7 @@ fn sent(ran: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn keys_on_standard_input() {
     let scratch = Scratch::new();
@@ -523,6 +529,7 @@ fn keys_on_standard_input() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn start_with_large_arguments_and_model_catalog() {
     let scratch = Scratch::new();
@@ -592,6 +599,7 @@ fn start_job(id: &str, modal_bytes: usize) -> serde_json::Value {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn ask_start(scratch: &Scratch, key: &str, path: &str, id: &str, body: &[u8]) -> serde_json::Value {
     let mut request = Vec::new();
     let credential_bytes = body.len();
@@ -749,6 +757,7 @@ fn modes_of_what_the_client_keeps() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -1199,6 +1208,7 @@ fn cut_during_group_answers() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn group_drains_after_a_discarded_partial() {
     let scratch = Scratch::new();
@@ -1260,6 +1270,7 @@ fn concurrent_upload_resumes_after_cut() {
     racing_upload(false);
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn racing_upload(first_finishes: bool) {
     let scratch = Scratch::new();
     let contents = vec![42; schema::frame::MAX_BODY_BYTES];
@@ -1508,6 +1519,7 @@ fn ended_job(scratch: &Scratch, id: &str, log: &str) {
     scratch.write(&format!("{record}/outcome.json"), &returned(1.0));
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn cancel_stops_the_unit_once() {
     let scratch = Scratch::new();
@@ -1541,6 +1553,7 @@ fn cancel_stops_the_unit_once() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn cancel_copies_the_record_when_reaping_fails() {
     let scratch = Scratch::new();
@@ -1568,6 +1581,7 @@ fn cancel_copies_the_record_when_reaping_fails() {
     quiet(&scratch);
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn reap_by_writer() {
     let scratch = Scratch::new();
@@ -1636,6 +1650,7 @@ fn reap_by_writer() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn reap_after_a_cut() {
     let scratch = Scratch::new();
@@ -1684,6 +1699,7 @@ fn named_bytes(id: &str) -> usize {
         + frame_bytes(&serde_json::Value::Null, &body)
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follow_carries_on() {
     let scratch = Scratch::new();
@@ -1728,6 +1744,7 @@ fn follow_carries_on() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn silent_build_loses_its_follower() {
     let scratch = Scratch::new();
@@ -1771,6 +1788,7 @@ fn said_bytes(message: &str) -> usize {
         + frame_bytes(&serde_json::Value::Null, message.as_bytes())
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follow_repeats_no_milestone() {
     let scratch = Scratch::new();
@@ -1839,6 +1857,7 @@ fn follow_repeats_no_milestone() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follow_cut_often() {
     let scratch = Scratch::new();
@@ -1888,6 +1907,7 @@ fn follow_cut_often() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follow_cut_before_a_line() {
     let scratch = Scratch::new();
@@ -1935,6 +1955,7 @@ fn follow_cut_before_a_line() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follow_copies_another_writers_record() {
     let scratch = Scratch::new();
@@ -2052,6 +2073,7 @@ fn move_runs(scratch: &Scratch, to: &str) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn ls_ran(scratch: &Scratch, client: &[(String, String); 2], args: &[&str]) -> String {
     let mut ls = on_client(scratch, client, &["ls"]);
     ls.args(args);
@@ -2130,6 +2152,7 @@ fn ls_answered_there() {
 
 // Its `ssh` makes its own standard error non-blocking. A stream left so fails the writes of each
 // process that shares it, as under `2>&1`.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn ls_leaves_its_streams_blocking() {
     let scratch = Scratch::new();
@@ -2244,6 +2267,7 @@ fn repair_uses_the_failure_at_the_new_location() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn repair_while_waiting(error: &str, expected: &Expect) {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);
@@ -2334,6 +2358,7 @@ fn commands_share_a_recent_failed_repair() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn wait_names_its_run_there() {
     let scratch = Scratch::new();
@@ -2379,6 +2404,7 @@ fn wait_names_its_run_there() {
 }
 
 // What `cmd` of a client said, as `$ pumpkin <args>` shows it.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn ran_by(scratch: &Scratch, mut cmd: Command, args: &[&str]) -> String {
     let output = cmd.output().unwrap();
     report(
@@ -2734,6 +2760,7 @@ fn serve_process(scratch: &Scratch) -> Child {
 }
 
 // `controller serve` with `args`, such as the `--member` that a forced command gives.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn serve_for(scratch: &Scratch, args: &[&str]) -> Child {
     let mut serve = scratch.program(PUMPKIN, &[&["controller", "serve"], args].concat());
     serve.env("HOME", scratch.0.join("home"));
@@ -2751,6 +2778,7 @@ fn serve_fed(scratch: &Scratch, input: &[u8]) -> String {
 }
 
 /// As [`serve_fed`], of `controller serve` with `args`.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn serve_fed_for(scratch: &Scratch, args: &[&str], input: &[u8]) -> String {
     let mut child = serve_for(scratch, args);
     std::io::Write::write_all(&mut child.stdin.take().unwrap(), input).unwrap();
@@ -2892,6 +2920,7 @@ fn serve_cut_and_malformed_uploads() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn record_copy_preserves_files_and_locks_across_a_read_error() {
     let scratch = Scratch::new();
@@ -2971,6 +3000,7 @@ fn record_copy_preserves_files_and_locks_across_a_read_error() {
 
 /// What `copying` did, run while another command that copies the run holds `copy`, which it
 /// lets go once `copying` says that it waits.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn after_another_copy(copying: &mut Command, copy: &Path) -> Output {
     let held = File::open(copy).unwrap();
     held.lock().unwrap();
@@ -3003,6 +3033,7 @@ fn check_files(record: &Path, copy: &Path) {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     let scratch = Scratch::new();
@@ -3046,6 +3077,7 @@ fn a_copy_is_noted_only_while_the_record_holds_what_it_sent() {
     assert_eq!(fs::read(&marker).unwrap(), noted);
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn copy_with_unreadable_directories() {
     let scratch = Scratch::new();
@@ -3101,6 +3133,7 @@ fn copy_with_unreadable_directories() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn copy_refuses_a_live_run_or_linked_directory() {
     let scratch = Scratch::new();

@@ -20,6 +20,7 @@ mod ceilings;
 mod comments;
 mod docs;
 mod figures;
+mod formatting;
 pub(crate) mod limits;
 mod links;
 mod markdown;
@@ -113,7 +114,8 @@ fn rust_problems(
         tests,
     } = docs::scan(text, tokens.clone());
     banned.extend(documented);
-    banned.extend(assertions::check(tokens));
+    banned.extend(assertions::check(tokens.clone()));
+    banned.extend(formatting::check(text, tokens));
     banned.extend(comments::test_comments(text, comments, &tests));
     let docs = docs.into_iter().map(|doc| doc.problem(path));
     let banned = banned
@@ -161,5 +163,15 @@ fn word(token: &TokenTree) -> String {
     match token {
         TokenTree::Ident(word) => word.to_string(),
         _ => String::new(),
+    }
+}
+
+/// The line, from 1, and the column, from 0 in characters, of the byte `at` of `text`.
+fn position(text: &str, at: usize) -> LineColumn {
+    let before = &text[..at];
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    LineColumn {
+        line: before.matches('\n').count() + 1,
+        column: before[line_start..].chars().count(),
     }
 }

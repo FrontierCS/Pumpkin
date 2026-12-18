@@ -5,6 +5,7 @@ use expect_test::expect;
 
 use super::{Scratch, report};
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn check_members() {
     let scratch = Scratch::new();

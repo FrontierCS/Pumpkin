@@ -12,7 +12,6 @@
     clippy::panic,
     reason = "a test helper fails the test that calls it"
 )]
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -109,6 +108,7 @@ impl Sandbox {
         Self::start_with(meeting, sandboxd)
     }
 
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     #[expect(clippy::too_many_lines, reason = "it sets up each meeting")]
     fn start_with(meeting: Meeting, mut sandboxd: Command) -> Self {
         let dir = TestDir::new();
@@ -421,6 +421,7 @@ fn check(meeting: Meeting, scenario: impl FnOnce(&mut Sandbox) -> Vec<String>, e
 }
 
 impl Sandbox {
+    #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn end(self) -> Vec<String> {
         let mut lines = Vec::new();
         let Self {
@@ -709,6 +710,7 @@ fn killing() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn full_sandbox() {
     check(
@@ -751,6 +753,7 @@ fn full_sandbox() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn refusals() {
     check(
@@ -1179,6 +1182,7 @@ fn fake_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child, Value) {
     (connection, sandboxd, hello)
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn sandboxd(path: &OsStr, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Child {
     let mut sandboxd = stdx::process::command(env!("CARGO_BIN_EXE_sandboxd"), PATH_ONLY);
     sandboxd
@@ -1204,6 +1208,7 @@ fn ended(mut sandboxd: Child) -> String {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn ensure_busybox() {
     let pulled = test_support::ctr()
         .args([

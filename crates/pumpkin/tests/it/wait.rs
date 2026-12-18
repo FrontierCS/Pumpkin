@@ -160,6 +160,7 @@ fn waits() {
     );
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn hello_verdict_matches_the_documented_summary() {
     const UPDATE: &str = "run `cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace`";
@@ -245,6 +246,7 @@ fn end_run(scratch: &Scratch, id: &str, outcome: &Value) {
     fs::rename(scratch.0.join(partial), outcome).unwrap();
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn follows() {
     let scratch = Scratch::new();
@@ -282,6 +284,7 @@ fn follows() {
 
 // The commands that a local run's ending says to run next name its runs directory, the default
 // one too, so that each acts on the run once the configuration names a controller.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[test]
 fn names_a_local_runs_directory_past_a_controller() {
     let scratch = Scratch::new();
@@ -904,6 +907,7 @@ fn says_sizes_in_binary_units() {
 /// what it said, without the outcome it printed.
 ///
 /// Unlike [`ran`], it leaves each time as said, as the times of a record are fixed.
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn waited(scratch: &Scratch, id: &str) -> String {
     let mut wait = scratch.pumpkin(&["wait", "--runs", "runs", id]);
     let invoked = invocation(&wait);
@@ -913,6 +917,7 @@ fn waited(scratch: &Scratch, id: &str) -> String {
     format!("{invoked}\nexit status: {status:?}\n{}", said.trim_end())
 }
 
+#[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn followed(scratch: &Scratch, id: &str, last: &str) -> Step {
     let driver = lock_driver(&scratch.0.join("runs").join(id));
     let mut command = scratch.pumpkin(&["wait", id, "--runs", "runs"]);

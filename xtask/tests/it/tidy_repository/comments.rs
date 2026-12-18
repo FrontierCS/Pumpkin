@@ -9,6 +9,8 @@ use std::ops::Range;
 
 use proc_macro2::{LineColumn, TokenStream, TokenTree};
 
+use super::position;
+
 const TEST_COMMENT_CAP: usize = 2;
 
 // Rustfmt's `max_width` for code.
@@ -210,14 +212,4 @@ fn block_len(text: &str) -> usize {
         }
     }
     unreachable!("the lexer took the text as tokens, so each block comment in it ends")
-}
-
-/// The line, from 1, and the column, from 0 in characters, of the byte `at` of `text`.
-fn position(text: &str, at: usize) -> LineColumn {
-    let before = &text[..at];
-    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
-    LineColumn {
-        line: before.matches('\n').count() + 1,
-        column: before[line_start..].chars().count(),
-    }
 }

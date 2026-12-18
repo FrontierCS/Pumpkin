@@ -5,7 +5,6 @@
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
 )]
-#![expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 
 use std::error::Error;
 use std::fs;
@@ -251,6 +250,47 @@ fn unreachable() {
             bare.rs:21:5: `debug_assert!` is skipped by release builds: use `assert!`, which guards the real run too
             bare.rs:22:10: `debug_assert_eq!` is skipped by release builds: use `assert_eq!`, which guards the real run too
             bare.rs:23:5: `debug_assert_ne!` is skipped by release builds: use `assert_ne!`, which guards the real run too"#]],
+    );
+}
+
+#[test]
+fn formatting() {
+    use Standing::Tracked;
+    let invisible = "const JOINED: &str = \"a\u{200d}b\";\nconst RAW: &str = r\"\u{feff}\";\n\
+                     const ESCAPED: &str = \"a\\u{200d}b\";\nconst C: char = '\u{fe0f}';\n\
+                     /// A doc with a \u{200b} in it.\nfn f() {}\n// A comment with a \u{2060}.\n"
+        .to_owned();
+    let skipped = "#[rustfmt::skip]\nconst A: [u8; 2] = [1,  2];\n\
+                   // Aligned by hand, as a table.\n#[rustfmt::skip]\nconst B: [u8; 2] = [1,  2];\n\
+                   #[cfg_attr(rustfmt, rustfmt::skip)]\nfn g() {}\n\
+                   /// A doc.\n#[rustfmt::skip::macros(vec)]\nfn h() {}\n\
+                   mod m {\n    #![rustfmt::skip]\n}\n#[rustfmt_skip]\nfn i() {}\n\
+                   #[expect(dead_code, reason = \"rustfmt::skip\")]\nfn j() {}\n\
+                   // Aligned by hand, as a table.\n#[expect(\n    dead_code,\n    \
+                   reason = \"a reason\"\n)]\n#[rustfmt::skip]\nconst C: [u8; 2] = [1,  2];\n\
+                   /// A doc.\n// Aligned by hand, as a table.\n#[rustfmt::skip]\n\
+                   const D: [u8; 2] = [1,  2];\n\
+                   // SAFETY: nothing here is unsafe.\n#[rustfmt::skip]\nconst E: [u8; 2] = [1,  2];\n\
+                   //\n#[rustfmt::skip]\nconst F: [u8; 2] = [1,  2];\n\
+                   // Generated from the table above.\n#[rustfmt::skip::macros(vec)]\nfn k() {}\n"
+        .to_owned();
+    check(
+        &[
+            ("invisible.rs", invisible, Tracked),
+            ("skipped.rs", skipped, Tracked),
+        ],
+        tidy,
+        &expect![[r#"
+            invisible.rs:1:24: a literal holds U+200D, which shows as nothing: write it as the escape `\u{200d}`, in a literal that isn't raw
+            invisible.rs:2:21: a literal holds U+FEFF, which shows as nothing: write it as the escape `\u{feff}`, in a literal that isn't raw
+            invisible.rs:4:18: a literal holds U+FE0F, which shows as nothing: write it as the escape `\u{fe0f}`, in a literal that isn't raw
+            skipped.rs:1:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:6:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:9:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:12:5: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:14:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:30:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment
+            skipped.rs:33:1: `#[rustfmt::skip]` has no `//` comment above its attributes that says why: let rustfmt format the code, or skip it only to align a table by hand or for generated code, and say which in that comment"#]],
     );
 }
 
