@@ -82,12 +82,14 @@ pub(crate) fn check(
         let mut found = formatting::check(&text, tokens.clone());
         match syntax::parse(tokens.clone()) {
             Ok(file) => {
-                let checked = vec![
+                let (mut checked, misused) = exempt::expectations(&file);
+                checked.extend([
                     (exempt::Check::Constructors, constructors::check(&file)),
                     (exempt::Check::Inference, inference::check(&file)),
                     (exempt::Check::Loops, loops::check(&file)),
-                ];
+                ]);
                 found.extend(exempt.kept(&path, checked));
+                found.extend(misused);
             }
             Err(at) => found.push((at, INVALID.to_owned())),
         }

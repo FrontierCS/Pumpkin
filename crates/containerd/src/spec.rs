@@ -14,8 +14,14 @@ pub const DEFAULT_PIDS_LIMIT: NonZeroU32 = NonZeroU32::MIN.saturating_add(4095);
 const DEFAULT_CPU_PERIOD_MICROS: u64 = 100_000;
 const MIN_CPU_QUOTA_MICROS: u64 = 1_000;
 const MAX_CPU_PERIOD_MICROS: u64 = 1_000_000;
-const _: () = assert!(DEFAULT_CPU_PERIOD_MICROS.is_multiple_of(MILLIS_PER_CPU));
-const _: () = assert!(MIN_CPU_QUOTA_MICROS * MILLIS_PER_CPU <= MAX_CPU_PERIOD_MICROS);
+const _: () = assert!(
+    DEFAULT_CPU_PERIOD_MICROS.is_multiple_of(MILLIS_PER_CPU),
+    "a limit of whole millicores must take a whole number of microseconds of each period"
+);
+const _: () = assert!(
+    MIN_CPU_QUOTA_MICROS * MILLIS_PER_CPU <= MAX_CPU_PERIOD_MICROS,
+    "a 1-millicore limit must reach Linux's least quota within its longest period"
+);
 
 pub const READ_ONLY_TMP: &str = "/tmp";
 

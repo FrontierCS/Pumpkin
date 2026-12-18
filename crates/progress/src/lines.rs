@@ -28,7 +28,10 @@ const ENDED_SHOWN: usize = 5;
 /// How many cells a step's bar takes, and the halves of a cell that it fills.
 const BAR_CELLS: usize = 10;
 const BAR_HALVES: u64 = 20;
-const _: () = assert!(BAR_HALVES == 2 * BAR_CELLS as u64);
+const _: () = assert!(
+    BAR_HALVES == 2 * BAR_CELLS as u64,
+    "each of a bar's cells shows two halves"
+);
 
 /// Which of a listing's runs `ls` shows.
 #[derive(Clone, Copy)]

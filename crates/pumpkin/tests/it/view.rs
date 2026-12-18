@@ -683,6 +683,11 @@ struct Piped {
 
 impl Piped {
     /// Starts it as the user whose home is the scratch directory, and reads its hello.
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
     fn start(scratch: &Scratch) -> Self {
         let mut command = scratch.pumpkin(&["controller", "serve", "--member", "alice"]);

@@ -27,8 +27,10 @@ use crate::Deadline;
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L468
 const MAX_CAPTURED_BYTES: usize = 128 * 1024 * 1024;
 
-// Each wait is given to `poll` in nanoseconds alone.
-const _: () = assert!(MAX_PAUSE.as_secs() == 0);
+const _: () = assert!(
+    MAX_PAUSE.as_secs() == 0,
+    "each wait is given to `poll` in nanoseconds alone"
+);
 
 /// Whose process group a run's child is in, which says what its end kills.
 #[derive(Clone, Copy)]

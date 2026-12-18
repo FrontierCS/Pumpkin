@@ -394,6 +394,11 @@ mod transport {
 
     const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
 
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     fn respond(mut peer: impl Read + Write, request: &[u8]) -> io::Result<()> {
         let mut received = vec![0; request.len()];
         peer.read_exact(&mut received)?;
@@ -401,6 +406,11 @@ mod transport {
         peer.write_all(RESPONSE)
     }
 
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     fn exchange(mut transport: Transport, secure: bool, mut request: &[u8]) -> io::Result<()> {
         let by = Deadline::after(HUNG);
         assert_eq!(transport.interest(Interest::Read), Interest::Write);
@@ -505,6 +515,11 @@ mod transport {
         Ok(())
     }
 
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     fn nested(mut serve: impl FnMut(TcpStream) + Send + 'static) -> io::Result<Transport> {
         const ROUTE: &[u8] = b"companion\n";
         let port = edge::front_of(move |mut socket| {

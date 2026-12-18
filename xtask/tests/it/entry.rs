@@ -41,10 +41,15 @@ fn check(release: Release, pin: Option<&str>, lacking: bool, expect: &Expect) {
 
     let entry = fixture.cache.join(&fixture.checksum);
     if entry.is_dir() {
-        assert_eq!(listed(&entry), "bin commit");
+        assert_eq!(
+            listed(&entry),
+            "bin commit",
+            "the cache entry holds the binaries and their commit"
+        );
         assert_eq!(
             fs::read_to_string(entry.join("commit")).unwrap(),
-            format!("{COMMIT}\n")
+            format!("{COMMIT}\n"),
+            "the cache entry records the commit it was built from"
         );
     }
     let report = format!(
@@ -190,7 +195,8 @@ impl<'a> Fixture<'a> {
         );
         assert_eq!(
             listed(&self.scratch.join(name).join(".pumpkin")),
-            ".gitignore"
+            ".gitignore",
+            "the install made `.pumpkin` with only its `.gitignore`"
         );
     }
 }

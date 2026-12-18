@@ -337,6 +337,11 @@ fn exchanged(cases: &[Case]) -> String {
     shown.replace(&dir.display().to_string(), "<dir>")
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn serve_case(
     case: &Case,
     entry: &(Route, Upstream),

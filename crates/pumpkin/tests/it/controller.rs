@@ -263,6 +263,11 @@ const SYSTEMCTL: &str = "#!/bin/sh\n";
 
 const SYSTEMD_RUN: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${0%/*}/argv\"\n";
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn set_up_client(scratch: &Scratch) -> [(String, String); 2] {
     if !scratch.0.join("bin/aws").exists() {
@@ -341,6 +346,11 @@ fn on_repo(
 // A teammate of the client's, `name`, whose key the admin lists under that name: a home of
 // their own, `client-<name>`, with the client's configuration, and a copy of the client's
 // repository, `repo-<name>`, that has found the same controller.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn set_up_member(scratch: &Scratch, name: &str) -> [(String, String); 2] {
     let home = format!("client-{name}");
@@ -1007,6 +1017,11 @@ fn holders(scratch: &Scratch, named: &[(String, &str)]) -> Vec<(String, String)>
     holders
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn stored(scratch: &Scratch, holders: &[(String, String)]) -> Vec<String> {
     let store = scratch.0.join("home/store");
     let named = |hex: &str| {
@@ -1270,6 +1285,11 @@ fn concurrent_upload_resumes_after_cut() {
     racing_upload(false);
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 fn racing_upload(first_finishes: bool) {
     let scratch = Scratch::new();

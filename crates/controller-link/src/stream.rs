@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 // Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
 // record keeps is at most what the gateway takes of a request.
 pub(super) const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
-const _: () = assert!(MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES);
+const _: () = assert!(
+    MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES,
+    "an answer may hold a body that a record keeps, which is at most a model request"
+);
 
 /// The head of an answer, or of a refusal.
 #[derive(Serialize, Deserialize)]

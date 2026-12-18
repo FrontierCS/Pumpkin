@@ -26,6 +26,11 @@ fn admin(args: &[&str], expected: &str) {
     drawn(Scratch::admin, args, expected);
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 #[expect(clippy::disallowed_methods, reason = "nextest bounds each test")]
 #[track_caller]
 fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &str) {

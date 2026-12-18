@@ -774,12 +774,20 @@ impl Case for Parsed {
         let name = |role| workflow.sandbox(role).name.as_str();
         let mut lines = vec![format!("work {:?}", workflow.work_deadline())];
         for agent in workflow.agents() {
-            assert_eq!(workflow.agent_by_id(agent.id), agent);
+            assert_eq!(
+                workflow.agent_by_id(agent.id),
+                agent,
+                "an agent is found by its ID"
+            );
             let role = agent.id.role();
             let jobs: Vec<_> = workflow
                 .job_functions_of(role)
                 .map(|(id, job)| {
-                    assert_eq!(workflow.job_function(id), job);
+                    assert_eq!(
+                        workflow.job_function(id),
+                        job,
+                        "a job function is found by its ID"
+                    );
                     (job.name.as_str(), job.calls.map(std::num::NonZeroU64::get))
                 })
                 .collect();
@@ -831,7 +839,11 @@ impl Case for GrantHelp {
         let workflow = Workflow::parse(&serde_json::from_value(self.0).unwrap()).unwrap();
         let mut agents = workflow.agents();
         let raw = agents.next().unwrap();
-        assert_eq!(raw.stdin.as_deref(), Some("\0{\"raw\":true}\r\n"));
+        assert_eq!(
+            raw.stdin.as_deref(),
+            Some("\0{\"raw\":true}\r\n"),
+            "a raw stdin is kept byte for byte"
+        );
         let agent = agents.next().unwrap();
         let files: Vec<_> = agent
             .files
@@ -847,7 +859,8 @@ impl Case for GrantHelp {
                     0o600,
                     "Project overrides."
                 ),
-            ]
+            ],
+            "the agent's files keep their paths, modes and contents"
         );
         agent.stdin.clone().unwrap()
     }

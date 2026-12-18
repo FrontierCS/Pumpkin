@@ -84,7 +84,11 @@ impl Source for Run {
     fn open(&self, name: &Path, held: Stamp) -> Result<(Self::File, Mode), String> {
         self.opened.borrow_mut().push(name.to_owned());
         let bytes = &self.files[name];
-        assert_eq!(stamp(bytes), held);
+        assert_eq!(
+            stamp(bytes),
+            held,
+            "the copy opens a file with the stamp it listed it with"
+        );
         Ok((Cursor::new(bytes.clone()), tree_mode(0o644)))
     }
 
@@ -131,8 +135,12 @@ impl Destination for Copy {
         declared: Stamp,
         mode: Mode,
     ) -> Result<Option<Stamp>, String> {
-        assert_eq!(mode.bits(), 0o644);
-        assert_eq!(declared, stamp(&file));
+        assert_eq!(mode.bits(), 0o644, "the copy keeps the file's mode");
+        assert_eq!(
+            declared,
+            stamp(&file),
+            "the copy declares the stamp of the bytes it writes"
+        );
         if self.fail_before.is_some_and(|name| path == Path::new(name)) {
             return Err(format!("interrupted before replacing {}", path.display()));
         }

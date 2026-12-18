@@ -37,10 +37,19 @@ const LOCAL_HEADER_TABLE_SIZE: u32 = 0;
 const LOCAL_WINDOW_SIZE: u32 = 4 << 20;
 const LOCAL_MAX_FRAME_SIZE: u32 = 1 << 20;
 const WINDOW_UPDATE_THRESHOLD: u32 = 64 * 1024;
-const _: () = assert!(LOCAL_WINDOW_SIZE > frame::DEFAULT_WINDOW_SIZE);
-const _: () = assert!(LOCAL_MAX_FRAME_SIZE <= frame::MAX_SPEC_FRAME_SIZE);
-const _: () =
-    assert!(WINDOW_UPDATE_THRESHOLD > 0 && WINDOW_UPDATE_THRESHOLD <= LOCAL_WINDOW_SIZE / 2);
+const _: () = assert!(
+    LOCAL_WINDOW_SIZE > frame::DEFAULT_WINDOW_SIZE,
+    "the connection's window grows by a WINDOW_UPDATE of the difference, which HTTP/2 needs to \
+     be at least 1"
+);
+const _: () = assert!(
+    LOCAL_MAX_FRAME_SIZE <= frame::MAX_SPEC_FRAME_SIZE,
+    "HTTP/2 refuses a larger SETTINGS_MAX_FRAME_SIZE"
+);
+const _: () = assert!(
+    WINDOW_UPDATE_THRESHOLD > 0 && WINDOW_UPDATE_THRESHOLD <= LOCAL_WINDOW_SIZE / 2,
+    "a WINDOW_UPDATE adds at least 1, and comes while the peer can still send half the window"
+);
 
 // Upper bound on a reassembled HEADERS + CONTINUATION fragment block.
 const MAX_HEADER_BLOCK_BYTES: usize = 64 * 1024;
@@ -50,7 +59,10 @@ const MAX_HEADER_BLOCK_BYTES: usize = 64 * 1024;
 const INITIAL_READ_BUF: usize = 8 * 1024;
 const READ_BATCH_LIMIT: usize = 64 * 1024;
 const MAX_READ_BUF: usize = frame::HEADER_LEN + LOCAL_MAX_FRAME_SIZE as usize;
-const _: () = assert!(INITIAL_READ_BUF <= READ_BATCH_LIMIT && READ_BATCH_LIMIT <= MAX_READ_BUF);
+const _: () = assert!(
+    INITIAL_READ_BUF <= READ_BATCH_LIMIT && READ_BATCH_LIMIT <= MAX_READ_BUF,
+    "the read buffer grows from its start to a call's batch, and from there to a whole frame"
+);
 
 #[derive(Debug)]
 pub(crate) enum StreamEvent<P> {

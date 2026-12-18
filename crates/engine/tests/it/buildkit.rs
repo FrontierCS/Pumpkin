@@ -211,7 +211,10 @@ fn shutdown(addr: &str) {
     let timeout = Duration::from_secs(2);
     let response =
         http_client::live::send(request, &tls::Client::web_pki(), timeout, timeout).unwrap();
-    assert!(response.status().is_success());
+    assert!(
+        response.status().is_success(),
+        "the mock server refused to shut down"
+    );
 }
 
 fn spawn_mock_server(

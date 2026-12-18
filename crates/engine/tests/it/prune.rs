@@ -117,11 +117,18 @@ fn run_case(case: Case<'_>, other_tag: char) -> String {
     };
     match outcome {
         Collected::NotFull => {
-            assert!(deleted.is_empty());
+            assert!(
+                deleted.is_empty(),
+                "a store that isn't full loses no image, but these were deleted: {deleted:?}"
+            );
             format!("{name}: not full, removes {removed}")
         }
         Collected::Pruned { removed: count } => {
-            assert_eq!(count, deleted.len());
+            assert_eq!(
+                count,
+                deleted.len(),
+                "the prune counts each image it deletes"
+            );
             format!(
                 "{name}: removes {removed}, {} bytes free",
                 store.disk().free_bytes

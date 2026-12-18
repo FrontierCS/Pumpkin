@@ -5559,7 +5559,10 @@ impl<T: Clone> lang::Resolver<T> for DagProbeResolver<T> {
                      declared,
                      target,
                  }| {
-                    assert_eq!(index, prepared);
+                    assert_eq!(
+                        index, prepared,
+                        "a ready build carries what `prepare` returned for its own image"
+                    );
                     self.built.push((index, target.clone()));
                     let parents: BTreeMap<String, ir::Image> = declared
                         .contexts

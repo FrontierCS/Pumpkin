@@ -100,10 +100,19 @@ fn finish_conn(mut stream: UnixStream) {
 fn read_client_preface(stream: &mut UnixStream) -> io::Result<()> {
     let mut preface = [0_u8; 24];
     stream.read_exact(&mut preface)?;
-    assert_eq!(&preface, CLIENT_PREFACE);
+    assert_eq!(
+        &preface, CLIENT_PREFACE,
+        "a client opens with HTTP/2's preface"
+    );
     let settings = read_frame(stream)?;
-    assert_eq!(settings.frame_type, FRAME_SETTINGS);
-    assert_eq!(settings.flags, 0);
+    assert_eq!(
+        settings.frame_type, FRAME_SETTINGS,
+        "the client's preface ends with a SETTINGS frame"
+    );
+    assert_eq!(
+        settings.flags, 0,
+        "the client's first SETTINGS frame is no acknowledgement"
+    );
     write_frame(stream, FRAME_SETTINGS, FLAG_ACK, 0, &[])?;
     write_frame(stream, FRAME_SETTINGS, 0, 0, &[])
 }
@@ -208,7 +217,7 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
         // One refused owner, a failed snapshot removal, a failed log unlink, then completion.
         for attempt in 0..4 {
             let mut conn = accept_h2(&listener);
-            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get", None);
             let container = Container {
                 id: "box".into(),
                 snapshotter: "overlayfs".into(),
@@ -228,9 +237,9 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
             )
             .unwrap();
             if attempt > 0 {
-                let task = next_rpc(&mut conn, "tasks.v1.Tasks/Get");
+                let task = next_rpc(&mut conn, "tasks.v1.Tasks/Get", None);
                 send_grpc_error(&mut conn, task.stream_id, 5, "no task");
-                let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove");
+                let snapshot = next_rpc(&mut conn, "snapshots.v1.Snapshots/Remove", None);
                 let key = SnapshotKey::decode(snapshot.body.as_slice()).unwrap();
                 assert_eq!(
                     (key.snapshotter.as_str(), key.key.as_str()),
@@ -243,7 +252,7 @@ fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
                 }
             }
             if attempt == 3 {
-                let remove = next_rpc(&mut conn, "containers.v1.Containers/Delete");
+                let remove = next_rpc(&mut conn, "containers.v1.Containers/Delete", None);
                 send_unary_ok(&mut conn, remove.stream_id, &Empty {}).unwrap();
             }
             finish_conn(conn);
@@ -278,9 +287,9 @@ fn absent_metadata_requires_an_absent_rootfs() {
         serve_version_conn(&listener, "v2.0.0");
         for code in [0, 14, 5] {
             let mut conn = accept_h2(&listener);
-            let get = next_rpc(&mut conn, "containers.v1.Containers/Get");
+            let get = next_rpc(&mut conn, "containers.v1.Containers/Get", None);
             send_grpc_error(&mut conn, get.stream_id, 5, "no container");
-            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat");
+            let stat = next_rpc(&mut conn, "snapshots.v1.Snapshots/Stat", None);
             let key = SnapshotKey::decode(stat.body.as_slice()).unwrap();
             assert_eq!(
                 (key.snapshotter.as_str(), key.key.as_str()),
@@ -302,13 +311,18 @@ fn absent_metadata_requires_an_absent_rootfs() {
     server.join().unwrap();
 }
 
-fn next_rpc(conn: &mut UnixStream, method: &str) -> CapturedUnary {
+fn next_rpc(conn: &mut UnixStream, method: &str, lease: Option<&str>) -> CapturedUnary {
     let request = read_captured_unary(conn).unwrap();
     assert_eq!(
         request.path.strip_prefix("/containerd.services."),
-        Some(method)
+        Some(method),
+        "the client called another RPC than `{method}`"
     );
-    assert_eq!(request.lease, None);
+    assert_eq!(
+        request.lease.as_deref(),
+        lease,
+        "the client called `{method}` under another lease"
+    );
     request
 }
 
@@ -394,7 +408,11 @@ fn decode_hpack_int(buf: &[u8], pos: &mut usize, prefix_bits: u8) -> usize {
 }
 
 fn decode_plain_str(buf: &[u8], pos: &mut usize) -> String {
-    assert_eq!(buf[*pos] & 0x80, 0);
+    assert_eq!(
+        buf[*pos] & 0x80,
+        0,
+        "the client writes header strings without Huffman coding"
+    );
     let len = decode_hpack_int(buf, pos, 7);
     let text = String::from_utf8(buf[*pos..*pos + len].to_vec()).unwrap();
     *pos += len;
@@ -443,7 +461,10 @@ fn read_unary_request(stream: &mut UnixStream) -> io::Result<u32> {
                 }
             }
             FRAME_DATA => {
-                assert_eq!(frame.stream_id, stream_id);
+                assert_eq!(
+                    frame.stream_id, stream_id,
+                    "a request's DATA frame follows on the stream of its HEADERS"
+                );
                 if frame.flags & FLAG_END_STREAM != 0 {
                     break;
                 }
@@ -637,7 +658,11 @@ fn serve_unary_ping_and_version(listener: &UnixListener) {
         match frame.frame_type {
             FRAME_SETTINGS if frame.flags & FLAG_ACK != 0 => saw_settings_ack = true,
             FRAME_PING if frame.flags & FLAG_ACK != 0 => {
-                assert_eq!(frame.payload.as_slice(), ping_data.as_slice());
+                assert_eq!(
+                    frame.payload.as_slice(),
+                    ping_data.as_slice(),
+                    "a PING's acknowledgement echoes its payload"
+                );
                 saw_ping_ack = true;
             }
             FRAME_HEADERS => {
@@ -653,13 +678,20 @@ fn serve_unary_ping_and_version(listener: &UnixListener) {
         }
     }
     let headers = decode_client_headers(&header_block);
-    assert!(headers.iter().any(|(k, v)| k == ":method" && v == "POST"));
+    assert!(
+        headers.iter().any(|(k, v)| k == ":method" && v == "POST"),
+        "a gRPC call is a POST"
+    );
     assert!(
         headers
             .iter()
-            .any(|(k, v)| k == "containerd-namespace" && v == "test-ns")
+            .any(|(k, v)| k == "containerd-namespace" && v == "test-ns"),
+        "each call names the client's containerd namespace"
     );
-    assert!(headers.iter().any(|(k, _)| k == "grpc-timeout"));
+    assert!(
+        headers.iter().any(|(k, _)| k == "grpc-timeout"),
+        "each call carries its deadline as `grpc-timeout`"
+    );
     send_unary_ok(
         &mut c1,
         stream_id,
@@ -674,7 +706,11 @@ fn serve_unary_ping_and_version(listener: &UnixListener) {
         if frame.frame_type == FRAME_SETTINGS && frame.flags & FLAG_ACK != 0 {
             saw_settings_ack = true;
         } else if frame.frame_type == FRAME_PING && frame.flags & FLAG_ACK != 0 {
-            assert_eq!(frame.payload.as_slice(), ping_data.as_slice());
+            assert_eq!(
+                frame.payload.as_slice(),
+                ping_data.as_slice(),
+                "a PING's acknowledgement echoes its payload"
+            );
             saw_ping_ack = true;
         }
     }
@@ -1004,7 +1040,10 @@ fn handle_pull_connection(mut conn: UnixStream, state: &Arc<PullServerState>) {
         ) {
             continue;
         }
-        assert_eq!(frame.frame_type, FRAME_HEADERS);
+        assert_eq!(
+            frame.frame_type, FRAME_HEADERS,
+            "each call opens with a HEADERS frame"
+        );
         let stream_id = frame.stream_id;
         let headers = decode_client_headers(&frame.payload);
         let path = headers
@@ -1127,7 +1166,10 @@ fn handle_streaming_auth(mut conn: UnixStream, stream_id: u32, state: &Arc<PullS
         }
     };
     let any = Any::decode(&init_frame.payload[5..]).unwrap();
-    assert_eq!(any.type_url, TYPE_URL_STREAM_INIT);
+    assert_eq!(
+        any.type_url, TYPE_URL_STREAM_INIT,
+        "an auth stream opens with its init message"
+    );
     let init = StreamInit::decode(any.value.as_slice()).unwrap();
 
     // The client can issue Transfer on the other socket as soon as it reads the ack.
@@ -1184,7 +1226,10 @@ fn read_auth_reply(auth_conn: &mut UnixStream) -> Option<AuthResponse> {
         }
     };
     let any = Any::decode(&payload[5..]).unwrap();
-    assert_eq!(any.type_url, TYPE_URL_AUTH_RESPONSE);
+    assert_eq!(
+        any.type_url, TYPE_URL_AUTH_RESPONSE,
+        "the client answers an auth request with an auth response"
+    );
     Some(AuthResponse::decode(any.value.as_slice()).unwrap())
 }
 
@@ -1227,9 +1272,18 @@ fn handle_transfer_call(
             ok = false;
             break;
         };
-        assert_eq!(resp.auth_type, AUTH_TYPE_CREDENTIALS);
-        assert_eq!(resp.username, "robot");
-        assert_eq!(resp.secret, "s3cr3t");
+        assert_eq!(
+            resp.auth_type, AUTH_TYPE_CREDENTIALS,
+            "the client passes on the credentials that the helper gave"
+        );
+        assert_eq!(
+            resp.username, "robot",
+            "the client passes on the helper's username"
+        );
+        assert_eq!(
+            resp.secret, "s3cr3t",
+            "the client passes on the helper's secret"
+        );
     }
 
     if ok {
@@ -1249,7 +1303,8 @@ fn handle_transfer_call(
     }
 }
 
-fn run_pull_test_in_dir(base_dir: &Path) {
+/// Serves pulls on a socket in `base_dir`, whose path it returns.
+fn serve_pulls(base_dir: &Path) -> PathBuf {
     let socket = base_dir.join("pull.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let (manifest_bytes, config_bytes) = sample_manifest_and_config(64);
@@ -1267,61 +1322,56 @@ fn run_pull_test_in_dir(base_dir: &Path) {
             thread::spawn(move || handle_pull_connection(conn, &st));
         }
     });
+    socket
+}
 
-    let client = Client::connect(&socket, "ns-pull").unwrap();
+fn run_pull_test_in_dir(base_dir: &Path) {
+    const IMAGE: &str = "registry-1.docker.io/org/app:v1";
+    let client = Client::connect(&serve_pulls(base_dir), "ns-pull").unwrap();
     let platform = Platform::linux_amd64();
+    let pull = |helper: Option<&str>, unimplemented, seconds| {
+        let auth = helper.map(|helper| PullAuth::CredentialHelper(helper.to_owned()));
+        let timeout = Duration::from_secs(seconds);
+        client.pull_image(IMAGE, &platform, auth.as_ref(), unimplemented, timeout)
+    };
+    let captured = || fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
 
     // 1. Authenticated two-socket poll(2) pull succeeds and verifies docker hub host mapping.
-    let info = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
-            false,
-            Duration::from_secs(10),
-        )
-        .unwrap();
-    assert_eq!(info.name, "registry-1.docker.io/org/app:v1");
-    assert_eq!(info.diff_ids, vec!["sha256:diff1"]);
-    let captured_host = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
-    assert_eq!(captured_host.trim(), "https://index.docker.io/v1/");
+    let info = pull(Some("testfake"), false, 10).unwrap();
+    assert_eq!(
+        info.name, IMAGE,
+        "a pull reports the image that it was asked for"
+    );
+    assert_eq!(
+        info.diff_ids,
+        vec!["sha256:diff1"],
+        "a pull reports the layers of the manifest that the server sent"
+    );
+    assert_eq!(
+        captured().trim(),
+        "https://index.docker.io/v1/",
+        "a credential helper keys Docker Hub by its index URL, not by its registry's host"
+    );
 
     // 2. Unimplemented Transfer service produces containerd >= 1.7 diagnostic.
-    let unimpl = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            None,
-            true,
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
+    let unimpl = pull(None, true, 10).unwrap_err();
     assert!(unimpl.contains("1.7"), "got: {unimpl}");
 
     // 3. Coalesced StreamInit ack + two AuthRequests in one write_all() completes immediately.
-    let coalesced = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfake".to_owned())),
-            false,
-            Duration::from_secs(2),
-        )
-        .unwrap();
-    assert_eq!(coalesced.name, "registry-1.docker.io/org/app:v1");
-    let captured_last = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
-    assert_eq!(captured_last.trim(), "ghcr.io");
+    let coalesced = pull(Some("testfake"), false, 2).unwrap();
+    assert_eq!(
+        coalesced.name, IMAGE,
+        "a pull whose auth requests arrive in one write still completes"
+    );
+    assert_eq!(
+        captured().trim(),
+        "ghcr.io",
+        "the client answers the second of two auth requests that came in one write, which names \
+         ghcr.io"
+    );
 
     // 4. Failing credential helper propagates helper error alongside Transfer failure.
-    let cred_err = client
-        .pull_image(
-            "registry-1.docker.io/org/app:v1",
-            &platform,
-            Some(&PullAuth::CredentialHelper("testfail".to_owned())),
-            false,
-            Duration::from_secs(10),
-        )
-        .unwrap_err();
+    let cred_err = pull(Some("testfail"), false, 10).unwrap_err();
     assert!(cred_err.contains("credential error:"), "got: {cred_err}");
     assert!(cred_err.contains("no credentials found"), "got: {cred_err}");
 }
@@ -1490,10 +1540,13 @@ fn send_grpc_error(conn: &mut UnixStream, stream_id: u32, code: u32, message: &s
 }
 
 fn assert_lease_create_req(req: &CapturedUnary) {
-    assert_eq!(req.path, "/containerd.services.leases.v1.Leases/Create");
-    assert_eq!(req.lease, None);
+    assert_eq!(
+        req.path, "/containerd.services.leases.v1.Leases/Create",
+        "a run's containers start with the creation of its lease"
+    );
+    assert_eq!(req.lease, None, "a lease is created outside any lease");
     let parsed = CreateLeaseRequest::decode(req.body.as_slice()).unwrap();
-    assert_eq!(parsed.id, "");
+    assert_eq!(parsed.id, "", "the client lets containerd name the lease");
     let expire = &parsed.labels["containerd.io/gc.expire"];
     assert_eq!(
         expire.len(),
@@ -1509,11 +1562,20 @@ fn assert_lease_create_req(req: &CapturedUnary) {
 }
 
 fn assert_lease_delete_req(req: &CapturedUnary, expected_id: &str) {
-    assert_eq!(req.path, "/containerd.services.leases.v1.Leases/Delete");
-    assert_eq!(req.lease, None);
+    assert_eq!(
+        req.path, "/containerd.services.leases.v1.Leases/Delete",
+        "the client deletes the lease"
+    );
+    assert_eq!(req.lease, None, "a lease is deleted outside any lease");
     let parsed = DeleteLeaseRequest::decode(req.body.as_slice()).unwrap();
-    assert_eq!(parsed.id, expected_id);
-    assert!(!parsed.sync);
+    assert_eq!(
+        parsed.id, expected_id,
+        "the client deletes the lease it created"
+    );
+    assert!(
+        !parsed.sync,
+        "the client doesn't wait for containerd to collect what the lease held"
+    );
 }
 
 fn sample_run_config(id: &str) -> RunConfig {
@@ -1550,8 +1612,14 @@ fn send_created_lease(conn: &mut UnixStream, stream_id: u32, id: &str) {
 
 fn serve_create_and_start_task(conn: &mut UnixStream, container_id: &str) {
     let create_t = read_captured_unary(conn).unwrap();
-    assert_eq!(create_t.path, "/containerd.services.tasks.v1.Tasks/Create");
-    assert_eq!(create_t.lease, None);
+    assert_eq!(
+        create_t.path, "/containerd.services.tasks.v1.Tasks/Create",
+        "the task is created after its container"
+    );
+    assert_eq!(
+        create_t.lease, None,
+        "a task is created outside the run's lease"
+    );
     send_unary_ok(
         conn,
         create_t.stream_id,
@@ -1563,8 +1631,14 @@ fn serve_create_and_start_task(conn: &mut UnixStream, container_id: &str) {
     .unwrap();
 
     let start_t = read_captured_unary(conn).unwrap();
-    assert_eq!(start_t.path, "/containerd.services.tasks.v1.Tasks/Start");
-    assert_eq!(start_t.lease, None);
+    assert_eq!(
+        start_t.path, "/containerd.services.tasks.v1.Tasks/Start",
+        "the task is started once it is created"
+    );
+    assert_eq!(
+        start_t.lease, None,
+        "a task is started outside the run's lease"
+    );
     send_unary_ok(conn, start_t.stream_id, &StartResponse { pid: 123 }).unwrap();
 }
 
@@ -1588,12 +1662,7 @@ fn serve_create_and_start_success(
     assert_lease_create_req(&create_lease);
     send_created_lease(&mut c, create_lease.stream_id, lease_id);
 
-    let prep = read_captured_unary(&mut c).unwrap();
-    assert_eq!(
-        prep.path,
-        "/containerd.services.snapshots.v1.Snapshots/Prepare"
-    );
-    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    let prep = next_rpc(&mut c, "snapshots.v1.Snapshots/Prepare", Some(lease_id));
     send_unary_ok(
         &mut c,
         prep.stream_id,
@@ -1608,12 +1677,7 @@ fn serve_create_and_start_success(
     )
     .unwrap();
 
-    let create_c = read_captured_unary(&mut c).unwrap();
-    assert_eq!(
-        create_c.path,
-        "/containerd.services.containers.v1.Containers/Create"
-    );
-    assert_eq!(create_c.lease.as_deref(), Some(lease_id));
+    let create_c = next_rpc(&mut c, "containers.v1.Containers/Create", Some(lease_id));
     send_unary_ok(
         &mut c,
         create_c.stream_id,
@@ -1669,7 +1733,11 @@ fn serve_prepare_failure(listener: &UnixListener, rst_stream: bool) {
     assert_lease_create_req(&cl);
     send_created_lease(&mut c, cl.stream_id, lease_id);
     let prep = read_captured_unary(&mut c).unwrap();
-    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    assert_eq!(
+        prep.lease.as_deref(),
+        Some(lease_id),
+        "prepared under the run's lease"
+    );
     if rst_stream {
         write_frame(
             &mut c,
@@ -1702,7 +1770,11 @@ fn serve_create_failure(listener: &UnixListener, drop_socket: bool) {
     let cl = read_captured_unary(&mut c).unwrap();
     send_created_lease(&mut c, cl.stream_id, lease_id);
     let prep = read_captured_unary(&mut c).unwrap();
-    assert_eq!(prep.lease.as_deref(), Some(lease_id));
+    assert_eq!(
+        prep.lease.as_deref(),
+        Some(lease_id),
+        "prepared under the run's lease"
+    );
     send_unary_ok(
         &mut c,
         prep.stream_id,
@@ -1710,7 +1782,11 @@ fn serve_create_failure(listener: &UnixListener, drop_socket: bool) {
     )
     .unwrap();
     let cc = read_captured_unary(&mut c).unwrap();
-    assert_eq!(cc.lease.as_deref(), Some(lease_id));
+    assert_eq!(
+        cc.lease.as_deref(),
+        Some(lease_id),
+        "created under the run's lease"
+    );
     if drop_socket {
         drop(c);
         let mut fresh = accept_h2(listener);

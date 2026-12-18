@@ -29,6 +29,11 @@ pub(crate) const OLDEST: Version = Version { major: 2, minor: 0 };
 /// The newest envelope whose keys this build knows.
 pub(crate) const NEWEST: Version = Version { major: 2, minor: 0 };
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 const _: () = assert!(OLDEST.major == NEWEST.major && !OLDEST.later(NEWEST));
 
 pub(crate) const DEPLOYMENT: &str = "deployment";

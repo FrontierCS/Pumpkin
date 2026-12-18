@@ -23,7 +23,10 @@ fn rows<'a>(guide: &'a str, first_heading: &str) -> impl Iterator<Item = &'a str
                 .is_some_and(|cell| cell.trim() == first_heading)
         })
         .unwrap_or_else(|| panic!("no table headed {first_heading}"));
-    assert!(lines.next().unwrap().starts_with("| -"));
+    assert!(
+        lines.next().unwrap().starts_with("| -"),
+        "a table's heading row is followed by its delimiter row"
+    );
     lines.take_while(|line| line.starts_with('|'))
 }
 

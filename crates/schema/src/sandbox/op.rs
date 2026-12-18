@@ -48,9 +48,14 @@ pub const REASON_BYTES: usize = 3 << 10;
 // 2 * 21 KiB. A transfer's failure takes no more than the two tails would.
 pub const OUTPUT_TAIL_BYTES: usize = 21 << 10;
 
-const _: () = assert!(6 * REASON_BYTES <= 2 * OUTPUT_TAIL_BYTES);
-const _: () =
-    assert!((4 << 10) + 6 * REASON_BYTES + 2 * OUTPUT_TAIL_BYTES <= frame::MAX_MESSAGE_BYTES);
+const _: () = assert!(
+    6 * REASON_BYTES <= 2 * OUTPUT_TAIL_BYTES,
+    "a transfer's failure takes no more than a command's two output tails"
+);
+const _: () = assert!(
+    (4 << 10) + 6 * REASON_BYTES + 2 * OUTPUT_TAIL_BYTES <= frame::MAX_MESSAGE_BYTES,
+    "a lease's status, with a runner's failure and a command's two tails, fits one frame's message"
+);
 
 /// The longest end of `output`, a command's, whose JSON string takes at most
 /// [`OUTPUT_TAIL_BYTES`], as UTF-8 with each invalid sequence replaced.

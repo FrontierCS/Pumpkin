@@ -53,15 +53,34 @@ fn start(servers: &[SocketAddr], by: Duration) -> Query {
 }
 
 fn reply(server: &UdpSocket, query: &mut Query, kind: TYPE, now: Duration) -> Packet<'static> {
-    assert_eq!(query.interest(), Interest::Write);
-    assert_eq!(query.advance(now).unwrap(), None);
+    assert_eq!(
+        query.interest(),
+        Interest::Write,
+        "a query sends its question first"
+    );
+    assert_eq!(
+        query.advance(now).unwrap(),
+        None,
+        "a query has no answer before the server replies"
+    );
     let mut buffer = [0; 512];
     let (n, client) = server.recv_from(&mut buffer).unwrap();
     let mut packet = Packet::parse(&buffer[..n]).unwrap();
-    assert!(packet.has_flags(PacketFlag::RECURSION_DESIRED));
+    assert!(
+        packet.has_flags(PacketFlag::RECURSION_DESIRED),
+        "a stub resolver asks the server to recurse"
+    );
     let question = packet.questions.pop().unwrap();
-    assert_eq!(question.qtype, kind.into());
-    assert_eq!(question.qname, Name::new(HOST).unwrap());
+    assert_eq!(
+        question.qtype,
+        kind.into(),
+        "the query asks for the type of record it was given"
+    );
+    assert_eq!(
+        question.qname,
+        Name::new(HOST).unwrap(),
+        "the query asks about the host it was given"
+    );
     server.connect(client).unwrap();
     let mut answer = Packet::new_reply(packet.id());
     answer.questions.push(question.into_owned());

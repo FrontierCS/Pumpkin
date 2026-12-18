@@ -229,7 +229,10 @@ pub const PROTOCOL_VERSION: u32 = 6;
 // the 96 bytes that `nvidia-smi` names a device in, quoted and followed by a comma, beside the rest
 // of the hello, which takes under 128.
 pub const MAX_HELLO_BYTES: usize = 1024;
-const _: () = assert!(8 * (96 + 3) + 128 <= MAX_HELLO_BYTES);
+const _: () = assert!(
+    8 * (96 + 3) + 128 <= MAX_HELLO_BYTES,
+    "a hello holds the names of 8 GPUs beside the rest of it"
+);
 
 /// Per-handshake network timeout.
 // Covers 3 TCP retransmissions (1 s + 2 s + 4 s + 8 s) for an immediate peer message.

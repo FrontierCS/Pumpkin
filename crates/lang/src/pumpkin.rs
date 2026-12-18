@@ -34,8 +34,10 @@ use crate::{Label, Root};
 )]
 const MAX_MODEL_REQUESTS: i64 = MAX_MODEL_REQUESTS_IN_FLIGHT as i64;
 
-// A cap past 2^63 - 1 would wrap to a negative int.
-const _: () = assert!(MAX_MODEL_REQUESTS > 0);
+const _: () = assert!(
+    MAX_MODEL_REQUESTS > 0,
+    "a cap past 2^63 - 1 would wrap to a negative int"
+);
 
 type Constant = fn() -> Kind;
 

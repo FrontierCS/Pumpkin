@@ -33,7 +33,10 @@ const PROBE_DIGEST: &str =
 
 // Include OCI image indexes and Docker manifest lists alongside single-platform manifests so
 // registries like GHCR and GCR do not return false-negative 404s when a reference holds an index.
-const _: () = assert!(MANIFEST_TYPES.len() == 2);
+const _: () = assert!(
+    MANIFEST_TYPES.len() == 2,
+    "`ACCEPT_MANIFESTS` takes each of `MANIFEST_TYPES` by its index"
+);
 const ACCEPT_MANIFESTS: [&str; 4] = [
     MANIFEST_TYPES[0],
     MANIFEST_TYPES[1],

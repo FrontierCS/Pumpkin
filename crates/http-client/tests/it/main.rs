@@ -37,6 +37,11 @@ fn redirects_resolve_paths_without_rewriting_queries() {
     assert!(redirect(&base, "//user@cdn.test/path").is_err());
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn encoded(request: Request<Vec<u8>>) -> Vec<u8> {
     let mut exchange = Exchange::new(request).unwrap();
     let mut wire = Vec::new();
@@ -129,6 +134,11 @@ fn an_early_final_response_ends_an_upload() {
     assert!(matches!(exchange.step().unwrap(), Step::Complete));
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn sent() -> Exchange {
     let mut exchange = Exchange::new(Request::post(URL).body(Vec::new()).unwrap()).unwrap();
     while let Step::Write(bytes) = exchange.step().unwrap() {

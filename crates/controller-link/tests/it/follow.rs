@@ -18,7 +18,11 @@ struct Client {
 impl Client {
     fn request(&mut self, offset: u64, replay: bool) {
         let requested = self.follower.request(|from, after_cut| {
-            assert_eq!((from, after_cut), (offset, replay));
+            assert_eq!(
+                (from, after_cut),
+                (offset, replay),
+                "the follower asks for the offset and replay that the client expects"
+            );
             Ok(())
         });
         assert!(requested.is_ok(), "{requested:?}");
@@ -36,7 +40,10 @@ impl Client {
                 &mut || self.progress += 1,
             )?;
             if let ControlFlow::Break(answer) = step {
-                assert_eq!(input, b"");
+                assert_eq!(
+                    input, b"",
+                    "the follower reads all of its input before it answers"
+                );
                 return Ok(answer);
             }
         }

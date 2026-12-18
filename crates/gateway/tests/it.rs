@@ -25,6 +25,11 @@ use serde_json::{Value, json};
 use stdx::time::{Clock, Machine};
 use test_support::{HUNG, TestDir, carried_pair, hung};
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn open_pair(
     ops: Option<OpPayloadLimit>,
     models: bool,
@@ -317,6 +322,11 @@ fn ops() {
     }
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn assert_protocol_abort(ops: Option<OpPayloadLimit>, models: bool, frames: Vec<RawFrame>) {
     let (session, rx, mut peer) = open_pair(ops, models);
     for (msg, body) in frames {
@@ -469,6 +479,11 @@ impl Clock for FakeClock {
     }
 }
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 fn open_with_clock(
     clock: &FakeClock,
     ops: Option<OpPayloadLimit>,

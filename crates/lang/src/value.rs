@@ -255,9 +255,14 @@ impl Element for Entry {
 // the index tree's nodes, which no assertion can count.
 const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
 
-const _: () = assert!(size_of::<Value>() + RC_COUNTS_BYTES <= <Value as Element>::BYTES);
 const _: () = assert!(
-    size_of::<Entry>() + RC_COUNTS_BYTES + size_of::<(Key, usize)>() <= <Entry as Element>::BYTES
+    size_of::<Value>() + RC_COUNTS_BYTES <= <Value as Element>::BYTES,
+    "a value's `BYTES` charges at least what it takes, with its `Rc`'s counts"
+);
+const _: () = assert!(
+    size_of::<Entry>() + RC_COUNTS_BYTES + size_of::<(Key, usize)>() <= <Entry as Element>::BYTES,
+    "an entry's `BYTES` charges at least what it takes, with its `Rc`'s counts, its key and its \
+     place in the index"
 );
 
 /// A dict in insertion order. `index` gives each key's place in `entries`.

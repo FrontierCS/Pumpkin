@@ -73,8 +73,10 @@ files! {
     ModalLock = "pumpkin-modal.py.lock", data;
 }
 
-// A link to `pumpkin` can be made only once `pumpkin` is there, so it comes first.
-const _: () = assert!(matches!(File::ALL[0], File::Pumpkin));
+const _: () = assert!(
+    matches!(File::ALL[0], File::Pumpkin),
+    "a link to `pumpkin` can be made only once `pumpkin` is there, so it comes first"
+);
 
 /// Base URL for published Pumpkin release archives.
 pub const RELEASES_BASE_URL: &str = "https://github.com/FrontierCS/Pumpkin/releases/download";

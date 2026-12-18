@@ -374,9 +374,12 @@ fn loops() {
 #[test]
 fn exempt() {
     use Standing::Tracked;
-    use tidy_repository::exempt::Check::Constructors;
+    use tidy_repository::exempt::Check::{AssertMessages, Constructors};
     let found =
         |count| "struct S;\nimpl S {\n    fn new() -> Result<Self, String> {}\n}\n".repeat(count);
+    let reason = "reason = \"exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists\"";
+    let expected = |inner, lint| format!("#{inner}[expect({lint}, {reason})]\nfn f() {{}}\n");
     check(
         &[
             ("src/held.rs", found(2), Tracked),
@@ -384,6 +387,22 @@ fn exempt() {
             ("src/shrunk.rs", found(1), Tracked),
             ("src/fixed.rs", "fn f() {}\n".to_owned(), Tracked),
             ("src/new.rs", found(1), Tracked),
+            (
+                "src/lint.rs",
+                expected("", "clippy::missing_assert_message"),
+                Tracked,
+            ),
+            (
+                "src/unlisted.rs",
+                expected("", "clippy::missing_assert_message"),
+                Tracked,
+            ),
+            (
+                "src/inner.rs",
+                expected("!", "clippy::missing_assert_message"),
+                Tracked,
+            ),
+            ("src/other.rs", expected("", "clippy::unwrap_used"), Tracked),
         ],
         |repo| {
             let exempt = [
@@ -394,6 +413,7 @@ fn exempt() {
                 ("src/gone.rs", Constructors, 1),
                 ("src/", Constructors, 1),
                 ("src/held.rs", Constructors, 2),
+                ("src/lint.rs", AssertMessages, 1),
             ];
             crate::tidy_repository::check(repo, &[], &[], &exempt)
                 .unwrap_err()
@@ -402,7 +422,10 @@ fn exempt() {
         &expect![[r#"
             src/grown.rs:3:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
             src/grown.rs:7:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            src/inner.rs:1:1: an inner `expect` gives the reason of exempt code, which would cover the whole module: expect the lint on each item that it finds
             src/new.rs:3:8: `fn new` returns a `Result`: name it `try_new`, which tells a caller that the constructor can fail
+            src/other.rs:1:1: `clippy::unwrap_used` is expected with the reason of exempt code, which only the lints that xtask/tests/it/tidy_repository/exempt.rs counts may give: give the reason that holds
+            src/unlisted.rs:1:1: `clippy::missing_assert_message` is expected with the reason of exempt code, but xtask/tests/it/tidy_repository/exempt.rs lists no more of them here: fix what it finds in the item
             xtask/tests/it/tidy_repository/exempt.rs: `src/grown.rs` holds 2 `fn new` returning a `Result`, over the 1 the list gives, which only goes down: fix the ones it shows
             xtask/tests/it/tidy_repository/exempt.rs: `src/shrunk.rs` holds 1 `fn new` returning a `Result`, under the 2 the list gives: lower the count to 1
             xtask/tests/it/tidy_repository/exempt.rs: `src/fixed.rs` holds 0 `fn new` returning a `Result`, and the list gives 1: take it off the list

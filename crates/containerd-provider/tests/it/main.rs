@@ -1226,7 +1226,11 @@ fn hold_flight(sandbox: &mut Started) -> Vec<String> {
         .map(|_| next_model_request(&sandbox.arrivals))
         .collect();
     let refused = "until grep -qs ' 503 ' flight-*; do sleep 0.01; done";
-    assert_eq!(sh(sandbox, 2, refused), ExitStatus::Code(0));
+    assert_eq!(
+        sh(sandbox, 2, refused),
+        ExitStatus::Code(0),
+        "the sandbox sees a request past the cap refused with a 503"
+    );
     let mut asked: Vec<String> = held.into_iter().map(respond).collect();
     asked.dedup();
     asked.iter().map(|line| format!("{line}, held")).collect()
@@ -1245,7 +1249,11 @@ fn respond_late(sandbox: &mut Started) -> String {
         "until awk '$2 ~ /:{MODEL_PORT:04X}$/ && $4 != \"0A\" && $5 !~ /:0+$/ {{ found = 1 }} \
          END {{ exit !found }}' /proc/net/tcp; do sleep 0.01; done"
     );
-    assert_eq!(sh(sandbox, 3, &unread), ExitStatus::Code(0));
+    assert_eq!(
+        sh(sandbox, 3, &unread),
+        ExitStatus::Code(0),
+        "the sandbox's connection to the model port stays open while its request waits unread"
+    );
     respond(incoming)
 }
 

@@ -5,18 +5,30 @@
 //! the file holds, and a count the file doesn't hold is a problem, so a fix lowers it. No count
 //! may exceed the one in the list where the branch left `origin/main`, for a check that list has,
 //! so no entry can be added or raised without failing.
+//!
+//! The Clippy lints in [`LINTS`] are stricter than the guide. Exempt code expects each on the
+//! items it finds, with [`REASON`], and the list counts those expectations.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use proc_macro2::LineColumn;
-use syn::{Expr, Item, Lit};
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+use syn::{AttrStyle, Attribute, Expr, File, Item, Lit, Meta, Token};
 
 use crate::Result;
 use crate::repo::Repo;
 
 const LIST: &str = "xtask/tests/it/tidy_repository/exempt.rs";
+
+/// The reason of each `expect` of one of [`LINTS`] in exempt code.
+const REASON: &str = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                      xtask/tests/it/tidy_repository/exempt.rs lists";
+
+/// The Clippy lints that exempt code may expect with [`REASON`], each with its check.
+const LINTS: [(&str, Check); 1] = [("missing_assert_message", Check::AssertMessages)];
 
 /// A check whose findings the list exempts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,6 +39,8 @@ pub(crate) enum Check {
     Inference,
     /// A `for` loop whose header builds a chain of iterator adapters with a closure.
     Loops,
+    /// An item that expects `clippy::missing_assert_message`.
+    AssertMessages,
 }
 
 impl Check {
@@ -35,17 +49,28 @@ impl Check {
             Self::Constructors => "`fn new` returning a `Result`",
             Self::Inference => "`let` without a type",
             Self::Loops => "`for` header with a chain of closures",
+            Self::AssertMessages => "expectation of `clippy::missing_assert_message`",
         }
     }
 }
+
+/// The findings of a check in a file, each with where it is.
+pub(super) type Sites = Vec<(LineColumn, String)>;
 
 /// Each exempt file, a check, and how many of the check's findings the file holds.
 pub(crate) type List<'a> = &'a [(&'a str, Check, usize)];
 
 pub(super) const EXEMPT: List<'static> = &[
     ("crates/gateway/src/lib.rs", Check::Constructors, 1),
+    ("crates/gateway/tests/it.rs", Check::AssertMessages, 3),
     ("crates/http-client/src/lib.rs", Check::Constructors, 1),
+    ("crates/http-client/src/lib.rs", Check::AssertMessages, 2),
     ("crates/http-client/tests/it/main.rs", Check::Inference, 1),
+    (
+        "crates/http-client/tests/it/main.rs",
+        Check::AssertMessages,
+        2,
+    ),
     ("crates/pumpkin/src/config.rs", Check::Inference, 1),
     ("crates/pumpkin/src/controller/linking.rs", Check::Loops, 1),
     (
@@ -66,13 +91,25 @@ pub(super) const EXEMPT: List<'static> = &[
     ("crates/pumpkin/src/host/active.rs", Check::Inference, 1),
     ("crates/pumpkin/src/host/file.rs", Check::Constructors, 1),
     ("crates/pumpkin/src/job/settings.rs", Check::Inference, 1),
+    (
+        "crates/pumpkin/src/job/settings/envelope.rs",
+        Check::AssertMessages,
+        1,
+    ),
     ("crates/pumpkin/src/main.rs", Check::Inference, 1),
     ("crates/pumpkin/src/manifest.rs", Check::Inference, 2),
     ("crates/pumpkin/src/manifest.rs", Check::Loops, 1),
     ("crates/pumpkin/src/star.rs", Check::Inference, 1),
     ("crates/pumpkin/tests/it/controller.rs", Check::Inference, 1),
+    (
+        "crates/pumpkin/tests/it/controller.rs",
+        Check::AssertMessages,
+        4,
+    ),
+    ("crates/pumpkin/tests/it/help.rs", Check::AssertMessages, 1),
     ("crates/pumpkin/tests/it/view.rs", Check::Inference, 2),
     ("crates/pumpkin/tests/it/view.rs", Check::Loops, 1),
+    ("crates/pumpkin/tests/it/view.rs", Check::AssertMessages, 1),
     ("crates/route/src/read/chat.rs", Check::Inference, 1),
     (
         "crates/route/src/read/generate_content.rs",
@@ -81,12 +118,19 @@ pub(super) const EXEMPT: List<'static> = &[
     ),
     ("crates/route/src/read/messages.rs", Check::Inference, 1),
     ("crates/route/tests/it/upstream.rs", Check::Inference, 1),
+    (
+        "crates/route/tests/it/upstream.rs",
+        Check::AssertMessages,
+        1,
+    ),
     ("crates/runtime/src/sandbox.rs", Check::Loops, 1),
     ("crates/sandboxd/src/ctl/call.rs", Check::Inference, 1),
+    ("crates/sandboxd/src/model.rs", Check::AssertMessages, 1),
     ("crates/sandboxd/tests/session.rs", Check::Inference, 1),
     ("crates/tls/src/lib.rs", Check::Constructors, 1),
     ("crates/tls/src/lib.rs", Check::Inference, 1),
     ("crates/tls/tests/it.rs", Check::Inference, 1),
+    ("crates/tls/tests/it.rs", Check::AssertMessages, 3),
 ];
 
 /// The list, with how many findings of each of its entries the walk found.
@@ -108,7 +152,7 @@ impl<'a> Exempt<'a> {
     pub(super) fn kept(
         &mut self,
         path: &str,
-        findings: Vec<(Check, Vec<(LineColumn, String)>)>,
+        findings: Vec<(Check, Sites)>,
     ) -> Vec<(LineColumn, String)> {
         let mut kept = Vec::new();
         for (check, sites) in findings {
@@ -254,4 +298,83 @@ fn entry_of(entry: &Expr) -> Option<(String, String, usize)> {
     };
     let check = check.path.segments.last()?.ident.to_string();
     Some((path.value(), check, count.base10_parse().ok()?))
+}
+
+/// The `expect`s in `file` that give [`REASON`], each counted for the check of each lint of
+/// [`LINTS`] it names, and the problems of the others: one that is inner, and so covers a whole
+/// module, and one that names another lint.
+pub(super) fn expectations(file: &File) -> (Vec<(Check, Sites)>, Sites) {
+    let mut expectations = Expectations::default();
+    expectations.visit_file(file);
+    let Expectations { counted, problems } = expectations;
+    (counted.into_iter().collect(), problems)
+}
+
+#[derive(Default)]
+struct Expectations {
+    counted: BTreeMap<Check, Sites>,
+    problems: Sites,
+}
+
+impl<'ast> Visit<'ast> for Expectations {
+    fn visit_attribute(&mut self, attribute: &'ast Attribute) {
+        let Some(lints) = exempting(attribute) else {
+            return;
+        };
+        let at = attribute.pound_token.span.start();
+        if let AttrStyle::Inner(_) = attribute.style {
+            self.problems.push((
+                at,
+                "an inner `expect` gives the reason of exempt code, which would cover the whole \
+                 module: expect the lint on each item that it finds"
+                    .to_owned(),
+            ));
+            return;
+        }
+        for lint in lints {
+            let name = lint.strip_prefix("clippy::").unwrap_or(&lint);
+            if let Some(&(_, check)) = LINTS.iter().find(|(listed, _)| *listed == name) {
+                let problem = format!(
+                    "`{lint}` is expected with the reason of exempt code, but {LIST} lists no \
+                     more of them here: fix what it finds in the item"
+                );
+                self.counted.entry(check).or_default().push((at, problem));
+            } else {
+                self.problems.push((
+                    at,
+                    format!(
+                        "`{lint}` is expected with the reason of exempt code, which only the \
+                         lints that {LIST} counts may give: give the reason that holds"
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// The lints that `attribute` expects, if it is an `expect` that gives [`REASON`].
+fn exempting(attribute: &Attribute) -> Option<Vec<String>> {
+    if !attribute.path().is_ident("expect") {
+        return None;
+    }
+    let arguments = attribute
+        .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+        .ok()?;
+    let mut lints = Vec::new();
+    let mut exempting = false;
+    for argument in &arguments {
+        if let Meta::NameValue(pair) = argument
+            && pair.path.is_ident("reason")
+            && let Expr::Lit(literal) = &pair.value
+            && let Lit::Str(text) = &literal.lit
+        {
+            exempting = text.value() == REASON;
+        } else if let Meta::Path(path) = argument {
+            let segments: Vec<String> = (path.segments.iter())
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            lints.push(segments.join("::"));
+        }
+    }
+    exempting.then_some(lints)
 }

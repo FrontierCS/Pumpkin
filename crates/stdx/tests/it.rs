@@ -1040,6 +1040,7 @@ fn assert_process_gone(pid: Pid) {
     }
     assert_eq!(
         rustix::process::test_kill_process(pid),
-        Err(rustix::io::Errno::SRCH)
+        Err(rustix::io::Errno::SRCH),
+        "no process holds the reaped grandchild's ID, {pid:?}"
     );
 }

@@ -167,7 +167,11 @@ struct Inventory {
 
 impl Sweep for Inventory {
     fn list(&self, run: &RunTag) -> Result<Vec<Listed>, String> {
-        assert_eq!(run.as_str(), ENDED);
+        assert_eq!(
+            run.as_str(),
+            ENDED,
+            "the reap lists only the ended run's sandboxes"
+        );
         if self.list_down.get() {
             return Err("list unavailable".into());
         }
@@ -183,7 +187,11 @@ impl Sweep for Inventory {
     }
 
     fn delete(&self, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undeleted> {
-        assert_eq!(run.as_str(), ENDED);
+        assert_eq!(
+            run.as_str(),
+            ENDED,
+            "the reap deletes only the ended run's sandboxes"
+        );
         let mut failures = Vec::new();
         for id in ids {
             if self.blocked.get() == Some(id.as_str()) {

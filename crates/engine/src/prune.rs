@@ -12,7 +12,10 @@ pub const HIGH_PERCENT: u64 = 80;
 
 pub(crate) const LOW_PERCENT: u64 = 60;
 
-const _: () = assert!(LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT <= 100);
+const _: () = assert!(
+    LOW_PERCENT < HIGH_PERCENT && HIGH_PERCENT <= 100,
+    "pruning starts above the high mark and stops at the low one, both percents of the disk"
+);
 
 /// Metadata for a single named image in a local image store.
 #[derive(Clone, Debug, PartialEq, Eq)]

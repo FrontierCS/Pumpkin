@@ -44,6 +44,11 @@ use crate::session::Sender;
 // escape to two. So a request's opening stays within a frame's message.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 
+#[expect(
+    clippy::missing_assert_message,
+    reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+              xtask/tests/it/tidy_repository/exempt.rs lists"
+)]
 const _: () = assert!(MAX_HEAD_BYTES * 10 / 3 + 1024 <= MAX_MESSAGE_BYTES);
 
 // The response fields that frame a message or concern its connection, which `sandboxd` writes

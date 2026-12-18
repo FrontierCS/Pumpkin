@@ -156,6 +156,11 @@ impl Exchange {
     ///
     /// # Panics
     /// Panics if the reported write exceeds the pending bytes or follows a final response.
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub fn written(&mut self, count: usize) {
         let Phase::Head { upload, .. } = &mut self.phase else {
             unreachable!("the final response ends the upload")
@@ -181,6 +186,11 @@ impl Exchange {
     ///
     /// # Panics
     /// Panics on input after EOF or in excess of the read limit.
+    #[expect(
+        clippy::missing_assert_message,
+        reason = "exempt until its rewrite from a lint stricter than Google's guide, as \
+                  xtask/tests/it/tidy_repository/exempt.rs lists"
+    )]
     pub fn received(&mut self, bytes: &[u8]) {
         assert!(!self.eof && bytes.len() <= self.room());
         self.eof = bytes.is_empty();

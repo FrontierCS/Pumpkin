@@ -87,7 +87,11 @@ fn check(user_data: &str, expect: &Expect) {
     let instance = Instance::new();
     let mut lines = instance.boot(user_data);
     let attestation_dir = fs::metadata(instance.root("/run/pumpkin")).unwrap();
-    assert_eq!(attestation_dir.permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        attestation_dir.permissions().mode() & 0o777,
+        0o700,
+        "only root may read the attestation directory"
+    );
     lines.push(instance.file("root/opt/pumpkin/sandboxd"));
     expect.assert_eq(&lines.join("\n"));
 }
