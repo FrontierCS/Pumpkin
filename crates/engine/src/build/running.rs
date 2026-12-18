@@ -4,7 +4,7 @@
 use std::fs::{self, File, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
 use std::time::Duration;
 use std::{io, str};
@@ -43,9 +43,9 @@ impl Scratch {
         }
     }
 
-    pub(crate) fn stage_dir(&self) -> &Path {
+    pub(crate) fn context(&self) -> PathBuf {
         match self {
-            Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path(),
+            Self::Shared(dir) | Self::Split { stage: dir, .. } => dir.path().join("context"),
         }
     }
 
@@ -271,16 +271,6 @@ impl Building {
             )),
         }
     }
-}
-
-pub(crate) fn in_scratch<T>(
-    dir: &Path,
-    task: &str,
-    run: impl FnOnce(&Path) -> Result<T, String>,
-) -> Result<T, String> {
-    let scratch = make_scratch(dir, task)?;
-    let done = run(scratch.path());
-    removed(scratch, task, done)
 }
 
 fn make_scratch(dir: &Path, task: &str) -> Result<TempDir, String> {

@@ -1,7 +1,7 @@
 //! Standalone BuildKit daemon backend for exporting images to local containerd or OCI registries.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
@@ -11,14 +11,13 @@ use std::process::{Command, Stdio};
 
 use recipe::Given;
 use schema::ir::{Image, Sha256Digest};
+use schema::sandbox::RelativePath;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::process::{self, Bound, Echo, Environment, Run};
 use stdx::{Context as _, WaitError};
 
-use crate::build::{
-    BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, in_scratch, set_build_time,
-};
+use crate::build::{BUILD_TIME, Built, Recipe, Scratch, file_sha256, hex, set_build_time};
 use crate::registry::{
     CredentialHelper, ManifestRef, Registry, RegistryAddress, RepositoryName, Tag,
 };
@@ -28,7 +27,10 @@ mod inflight;
 
 pub use inflight::{PendingBuild, TryStarted};
 
-const SANDBOXD_FORM: &str = "pumpkin-sandboxd/1";
+const SANDBOXD_FORM: &str = "pumpkin-sandboxd/2";
+
+/// The local that the Dockerfile frontend reads the build context from.
+const CONTEXT_LOCAL: &str = "context";
 
 /// [RFC 2606](https://www.rfc-editor.org/rfc/rfc2606.html#section-2) non-routable domain prefix for
 /// images exported into local containerd.
@@ -294,12 +296,9 @@ impl BuildKit {
         ))
     }
 
-    pub(crate) fn launch_staged(
-        &self,
-        scratch: &Scratch,
-        stage: &Path,
-        launch: &LaunchSpec<'_>,
-    ) -> Result<std::process::Child, String> {
+    fn build_command(&self, scratch: &Scratch, launch: &LaunchSpec<'_>) -> Result<Command, String> {
+        let context = scratch.context();
+        let stage = context.as_path();
         let (dockerfile_dir, filename) = match launch.recipe {
             Recipe::File(path) => (stage, path.as_str()),
             Recipe::Text(_) => (scratch.build_dir(), "Dockerfile"),
@@ -319,29 +318,58 @@ impl BuildKit {
             "--opt".to_owned(),
             format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs()),
         ]);
-        let metadata = scratch.build_dir().join("metadata.json");
-        let context_mount = local_mount("context", stage);
-        let dockerfile_mount = local_mount("dockerfile", dockerfile_dir);
-        let args = [
-            OsStr::new("build"),
-            OsStr::new("--progress=plain"),
-            OsStr::new("--frontend=dockerfile.v0"),
-            OsStr::new("--local"),
-            context_mount.as_os_str(),
-            OsStr::new("--local"),
-            dockerfile_mount.as_os_str(),
-            OsStr::new("--output"),
-            OsStr::new(launch.output_spec),
-            OsStr::new("--metadata-file"),
-            metadata.as_os_str(),
-        ]
-        .into_iter()
-        .chain(opts.iter().map(OsStr::new));
+        // BuildKit keys its copy of a local by the local's name, a hint and the client's shared
+        // key. The Dockerfile frontend gives the name as the hint, and `buildctl` gives no shared
+        // key, so a build reuses the copy that any earlier build on the daemon left, whatever
+        // directory either named. By default BuildKit then resends only the files whose metadata,
+        // such as size and mtime, changed. Every staged file has the same mtime, so an edit that
+        // keeps a file's size would build the old bytes. `local.differ=none` resends every file.
+        // Layer caching still compares content.
+        // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/source/local/source.go#L209-L224
+        // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/frontend/dockerui/config.go#L470-L477
+        // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/cmd/buildctl/build.go#L255-L268
+        // https://github.com/moby/buildkit/blob/412cc86ad3c4252b82e929f9b1b1ad167376ded8/vendor/github.com/tonistiigi/fsutil/diff_containerd.go#L186-L206
+        let policy = scratch.build_dir().join("source-policy.json");
+        let rules = serde_json::json!({"rules": [{
+            "action": "CONVERT",
+            "selector": {"identifier": format!("local://{CONTEXT_LOCAL}")},
+            "updates": {"attrs": {"local.differ": "none"}},
+        }]});
+        fs::write(&policy, rules.to_string()).context(policy.display())?;
 
+        // Inherit the environment so credential helpers see cloud/SSL/proxy vars, while pointing
+        // `buildctl` explicitly at `host` and isolating registry auth to `docker_cfg`.
+        let mut command = process::command("buildctl", Environment::Inherited);
+        command
+            .env("DOCKER_CONFIG", docker_cfg)
+            .env_remove("DOCKER_AUTH_CONFIG")
+            .env_remove("BUILDKIT_HOST")
+            .arg("--addr")
+            .arg(self.host.to_string())
+            .args(["build", "--progress=plain", "--frontend=dockerfile.v0"])
+            .arg("--source-policy-file")
+            .arg(policy)
+            .arg("--local")
+            .arg(local_mount(CONTEXT_LOCAL, stage))
+            .arg("--local")
+            .arg(local_mount("dockerfile", dockerfile_dir))
+            .arg("--output")
+            .arg(launch.output_spec)
+            .arg("--metadata-file")
+            .arg(scratch.build_dir().join("metadata.json"))
+            .args(opts);
+        Ok(command)
+    }
+
+    fn launch_staged(
+        &self,
+        scratch: &Scratch,
+        launch: &LaunchSpec<'_>,
+    ) -> Result<std::process::Child, String> {
+        let mut command = self.build_command(scratch, launch)?;
         let output = scratch.build_dir().join("output");
         let file = File::create(&output).context(output.display())?;
         let errors = file.try_clone().context(output.display())?;
-        let mut command = buildctl_command(&self.host, &docker_cfg, args);
         stdx::process::spawn_group(&mut command, Stdio::null(), file.into(), errors.into())
     }
 
@@ -370,57 +398,30 @@ impl BuildKit {
         if interrupted() {
             return Err(WaitError::Interrupted);
         }
-        let built = in_scratch(&self.dir, "sandboxd", |scratch| {
-            self.build_sandboxd_in(scratch, binaries, target, &tag)
-        });
-        built.map_err(WaitError::Failed)
+        let scratch = Scratch::make(&self.dir, &Staging::InEngineDir).map_err(WaitError::Failed)?;
+        let built = stage_sandboxd(&scratch.context(), binaries)
+            .and_then(|()| self.build_sandboxd_in(&scratch, target, &tag));
+        scratch.remove(built).map_err(WaitError::Failed)
     }
 
     fn build_sandboxd_in(
         &self,
-        scratch: &Path,
-        binaries: &[(&str, &Path)],
+        scratch: &Scratch,
         target: &RegistryTarget,
         tag: &Tag,
     ) -> Result<String, String> {
         let targets = RegistryTargets::single(target.clone());
-        let helpers = collect_target_helpers(&targets);
-        // Named by tag so BuildKit's filesync cache never mistakes different binaries with
-        // identical size and BUILD_TIME mtime for unchanged files.
-        let stage = scratch.join(tag.as_str());
-        stage_sandboxd(&stage, binaries)?;
-        let docker_cfg = scratch.join("docker");
-        write_docker_config(&docker_cfg, &helpers)?;
-        let metadata = scratch.join("metadata.json");
+        let metadata = scratch.build_dir().join("metadata.json");
         let target_ref = format!("{}/{}:{tag}", target.registry.address(), target.repository);
-        let output_spec = registry_output_spec(&targets, tag);
-        let time = format!("build-arg:SOURCE_DATE_EPOCH={}", BUILD_TIME.as_secs());
-        let platform = format!("platform={}", Platform::sandboxd());
-        let context_mount = local_mount("context", &stage);
-        let dockerfile_mount = local_mount("dockerfile", &stage);
-        let mut command = buildctl_command(
-            &self.host,
-            &docker_cfg,
-            [
-                OsStr::new("build"),
-                OsStr::new("--progress=plain"),
-                OsStr::new("--frontend=dockerfile.v0"),
-                OsStr::new("--local"),
-                context_mount.as_os_str(),
-                OsStr::new("--local"),
-                dockerfile_mount.as_os_str(),
-                OsStr::new("--opt"),
-                OsStr::new("filename=Dockerfile"),
-                OsStr::new("--opt"),
-                OsStr::new(&platform),
-                OsStr::new("--opt"),
-                OsStr::new(&time),
-                OsStr::new("--output"),
-                OsStr::new(&output_spec),
-                OsStr::new("--metadata-file"),
-                metadata.as_os_str(),
-            ],
-        );
+        let launch = LaunchSpec {
+            recipe: &Recipe::File(RelativePath::from_static("Dockerfile")),
+            given: &Given::default(),
+            output_spec: &registry_output_spec(&targets, tag),
+            helpers: &collect_target_helpers(&targets),
+            prefer_local: false,
+            platform: &Platform::sandboxd(),
+        };
+        let mut command = self.build_command(scratch, &launch)?;
         match process::run(
             &mut command,
             Run::new(Bound::Within(PUSH_TIMEOUT), Echo::Silent).named("buildctl build"),
@@ -698,24 +699,6 @@ fn write_docker_config(
     let path = dir.join("config.json");
     fs::write(&path, format!("{json}\n")).context(path.display())?;
     Ok(())
-}
-
-fn buildctl_command<I, S>(host: &BuildKitHost, docker_config: &Path, args: I) -> Command
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    // Inherit the environment so credential helpers see cloud/SSL/proxy vars, while pointing
-    // `buildctl` explicitly at `host` and isolating registry auth to `docker_config`.
-    let mut command = process::command("buildctl", Environment::Inherited);
-    command
-        .env("DOCKER_CONFIG", docker_config)
-        .env_remove("DOCKER_AUTH_CONFIG")
-        .env_remove("BUILDKIT_HOST")
-        .arg("--addr")
-        .arg(host.to_string())
-        .args(args);
-    command
 }
 
 /// Computes the deterministic OCI tag for a `sandboxd` image holding `binaries`.

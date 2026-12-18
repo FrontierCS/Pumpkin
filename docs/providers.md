@@ -2,7 +2,7 @@
 
 A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are containerd, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Both `buildctl` and its daemon must be BuildKit 0.11 or newer, the first release with the source policies that each build passes. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
 | Provider   | A sandbox is                    | Its network reaches        | GPUs | Assets | Companions | If the driver dies, it ends |
 | ---------- | ------------------------------- | -------------------------- | ---- | ------ | ---------- | --------------------------- |

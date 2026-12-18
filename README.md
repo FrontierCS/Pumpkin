@@ -20,7 +20,7 @@ $ chmod +x pumpkin
 $ ./pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
 ```
 
-It needs two free cores, a containerd daemon, and a BuildKit daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `examples/containerd.toml` if your daemons listen elsewhere.
+It needs two free cores, a containerd daemon, and BuildKit 0.11 or newer: `buildctl` on `PATH` and a daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `examples/containerd.toml` if your daemons listen elsewhere.
 
 An agent submits a greeting, and the final call returns its byte and line counts. The run's summary includes this line, where the ID and record path vary:
 

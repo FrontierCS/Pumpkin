@@ -313,27 +313,50 @@ fn show_logs(run: &RunTag) -> Result<(), String> {
 
 fn image() -> Image {
     static ID: OnceLock<Image> = OnceLock::new();
-    let id = ID.get_or_init(|| {
+    ID.get_or_init(|| {
         let recipe = format!("FROM {BUSYBOX}\nRUN mkdir --mode=1777 /workspace\n");
-        let context = BuildContext::default();
-        let given = Given::default();
-        let started = buildkit()
-            .start_to_containerd(
-                &context,
-                &Recipe::Text(recipe),
-                &given,
-                "pumpkin-containerd-tests",
-                client().clone(),
-                &ImagePlatform::sandboxd(),
-            )
-            .unwrap();
-        let built = match started {
-            BuildStarted::Found(built) => built,
-            BuildStarted::Building(building) => finish(&mut vec![((), building)]).1.unwrap(),
-        };
-        built.image().clone()
-    });
-    id.clone()
+        build_image(&BuildContext::default(), recipe)
+    })
+    .clone()
+}
+
+fn build_image(context: &BuildContext, recipe: String) -> Image {
+    let started = buildkit()
+        .start_to_containerd(
+            context,
+            &Recipe::Text(recipe),
+            &Given::default(),
+            "pumpkin-containerd-tests",
+            client().clone(),
+            &ImagePlatform::sandboxd(),
+        )
+        .unwrap();
+    let built = match started {
+        BuildStarted::Found(built) => built,
+        BuildStarted::Building(building) => finish(&mut vec![((), building)]).1.unwrap(),
+    };
+    built.image().clone()
+}
+
+#[test]
+#[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
+fn same_size_edits_reach_the_image() {
+    let dir = TestDir::new();
+    let context = BuildContext {
+        dir: Some(dir.path().to_owned()),
+        ..BuildContext::default()
+    };
+    // A fresh prefix forces two cold input tags even on a reused builder. Each read of this file
+    // gives a new random UUID.
+    let prefix = fs::read_to_string("/proc/sys/kernel/random/uuid").unwrap();
+    let build = |version| {
+        let text = format!("{} {version}", prefix.trim_end());
+        fs::write(dir.path().join("payload"), text).unwrap();
+        build_image(&context, "FROM scratch\nCOPY payload /payload\n".to_owned())
+    };
+    let first = build('a');
+    assert_ne!(first, build('b'));
+    assert_eq!(first, build('a'));
 }
 
 fn unpulled() -> Image {

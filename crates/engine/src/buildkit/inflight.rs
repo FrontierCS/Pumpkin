@@ -303,13 +303,7 @@ impl BuildKit {
                 pending.lock_file = lock_file;
                 continue;
             }
-            return self.launch_pending(
-                scratch,
-                &staged.stage,
-                staged.digest,
-                staged.shown,
-                pending,
-            );
+            return self.launch_pending(scratch, staged.digest, staged.shown, pending);
         }
         Err(WaitError::Failed(
             "build context files kept changing on disk while staging".to_owned(),
@@ -319,7 +313,6 @@ impl BuildKit {
     fn launch_pending(
         &self,
         scratch: Scratch,
-        stage: &std::path::Path,
         digest: crate::registry::Tag,
         shown: String,
         pending: PendingBuild,
@@ -362,7 +355,7 @@ impl BuildKit {
             prefer_local,
             platform: &pending.platform,
         };
-        match self.launch_staged(&scratch, stage, &launch) {
+        match self.launch_staged(&scratch, &launch) {
             Ok(child) => Ok(TryStarted::Building(Building {
                 child: ChildGroup::new(child),
                 scratch,

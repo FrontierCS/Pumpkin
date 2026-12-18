@@ -4,7 +4,7 @@
 //! modes are four octal digits, digests lowercase hex):
 //!
 //! ```text
-//! pumpkin-build/4 <option>...
+//! pumpkin-build/5 <option>...
 //! file <recipe>
 //! platform <os>/<architecture>
 //! target <stage>
@@ -35,7 +35,7 @@ use crate::registry::{CredentialHelper, RegistryAddress, Tag};
 
 mod running;
 
-pub(crate) use running::{BuildOutput, ChildGroup, Scratch, in_scratch};
+pub(crate) use running::{BuildOutput, ChildGroup, Scratch};
 pub use running::{Building, cancel_all, finish, sweep_dir, try_finish};
 
 // Normalize modes to Git's 0755/0644 so checkout umask does not change image tags.
@@ -53,7 +53,7 @@ const OWNER_EXECUTE: u32 = 0o100;
 pub(crate) const BUILD_TIME: Duration = Duration::from_hours(3_652 * 24);
 
 // Bump whenever the input digest format or staging semantics change.
-const FORM: &str = "pumpkin-build/4";
+const FORM: &str = "pumpkin-build/5";
 
 // Hashed into input tags so changes invalidate cached images; disables provenance and uses zstd
 // with OCI media types for faster transfer and unpack.
@@ -291,7 +291,6 @@ pub(crate) fn given_tags<'a>(given: &'a Given<&'a Built>) -> Given<&'a str> {
 }
 
 pub(crate) struct StagedInputs {
-    pub(crate) stage: PathBuf,
     pub(crate) shown: String,
     pub(crate) digest: Tag,
     pub(crate) staged: Inputs,
@@ -304,7 +303,7 @@ pub(crate) fn stage_inputs(
     given: &Given<&Built>,
     platform: Option<&Platform>,
 ) -> Result<StagedInputs, String> {
-    let staging = scratch.stage_dir().join("context");
+    let staging = scratch.context();
     // Re-hash from the private stage so the digest matches what `buildctl` reads.
     let entries = inputs.stage(&staging)?;
     let staged = Inputs::checked(
@@ -315,15 +314,7 @@ pub(crate) fn stage_inputs(
         platform,
     )?;
     let digest = staged.tag();
-    // Name by digest: BuildKit keys filesync cache by directory name and files share `BUILD_TIME`.
-    let stage = scratch.stage_dir().join(digest.as_str());
-    fs::rename(&staging, &stage).context(format!(
-        "{} to {}",
-        staging.display(),
-        stage.display()
-    ))?;
-    // Rename may update the directory's mtime.
-    set_build_time(&stage)?;
+    set_build_time(&staging)?;
     let shown = match recipe {
         Recipe::File(path) => format!("`{path}`"),
         Recipe::Text(text) => {
@@ -333,7 +324,6 @@ pub(crate) fn stage_inputs(
         }
     };
     Ok(StagedInputs {
-        stage,
         shown,
         digest,
         staged,
