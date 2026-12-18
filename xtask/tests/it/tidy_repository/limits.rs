@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{SOURCES, under_tests};
+use super::SOURCES;
 use crate::Result;
 use crate::repo::Repo;
+use crate::tidy::under_tests;
 
 const TABLE: &str = "xtask/tests/it/tidy_repository/ceilings.rs";
 

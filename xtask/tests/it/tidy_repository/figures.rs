@@ -6,9 +6,10 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{links, split, word};
+use super::{links, word};
 use crate::Result;
 use crate::repo::Repo;
+use crate::tidy::split;
 
 /// Where the figures that documents embed are, from the repository's root.
 const FIGURES: &str = "docs/figures/";
