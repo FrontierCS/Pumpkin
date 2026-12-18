@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use containerd_provider::Containerd;
 use ec2::Ec2;
 use modal::Modal;
-use progress::ending::{Printed, end};
 use provider::{SandboxId, Sweep, Unusable};
 use runtime::{Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
@@ -17,42 +16,9 @@ use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::{cli, controller, counted, found, modal_helper, runs_dir};
+use crate::{counted, modal_helper};
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
-
-pub(crate) fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
-    let cli::Cancel {
-        run,
-        runs,
-        controller,
-        any_member,
-    } = flags;
-    if let Some((client, prefix)) = crate::client_of(&run, runs.as_ref(), controller)? {
-        return controller::cancel(&client, prefix, any_member);
-    }
-    let (record, runs) = found(run, runs)?;
-    let named = &next::At::Runs(runs);
-    if signalled(&record)? {
-        say(format_args!(
-            "stopping run {}, recorded in {}: {STOPPING}",
-            record.id(),
-            record.dir().display()
-        ));
-    }
-    let reached = Scope::Local.ended(&record)??.said(named)?;
-    // Exit status reflects whether the run ended and every provider was reached.
-    let ending = record.wait(|| {})?;
-    end(&record, &ending, Printed::Nothing, named, record.args())?;
-    if !reached {
-        advise(
-            "remove what it left once its provider can be reached",
-            &next::reap(named),
-        );
-        return Ok(Exit::Partial);
-    }
-    Ok(Exit::Success)
-}
 
 pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
     let id = record.id();
@@ -80,21 +46,6 @@ pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
 pub(crate) enum Scope<'a> {
     Local,
     Controller(Option<&'a Path>),
-}
-
-/// Reaps ended or lost runs, leaving live runs to their drivers.
-pub(crate) fn reap(flags: cli::Reap) -> Result<Exit, String> {
-    let cli::Reap { runs, controller } = flags;
-    if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
-    {
-        return controller::reap(&client);
-    }
-    let (runs, absolute) = runs_dir(runs)?;
-    let named = &next::At::Runs(absolute);
-    let mut swept = ReapedRuns::default();
-    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
-    Ok(swept.report(named))
 }
 
 impl Scope<'_> {

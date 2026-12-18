@@ -13,7 +13,7 @@ pub(crate) use schema::words::{counted, size};
 use stdx::Context;
 use stdx::terminal::Text;
 use view::Remote as _;
-use voice::{Exit, next, print_painted, say, show};
+use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
 mod bodies;
@@ -33,9 +33,9 @@ mod serve;
 mod star;
 mod style;
 
-use progress::ending::{end, follow, here};
+use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
-use reaping::{cancel, reap};
+use reaping::{ReapedRuns, STOPPING, Scope, signalled};
 use run::{driver_run, run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
@@ -209,6 +209,54 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     }
     let (record, runs) = found(run, runs)?;
     follow(&record, "wait", &next::At::Runs(runs), printed)
+}
+
+fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
+    let cli::Cancel {
+        run,
+        runs,
+        controller,
+        any_member,
+    } = flags;
+    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
+        return controller::cancel(&client, prefix, any_member);
+    }
+    let (record, runs) = found(run, runs)?;
+    let named = &next::At::Runs(runs);
+    if signalled(&record)? {
+        say(format_args!(
+            "stopping run {}, recorded in {}: {STOPPING}",
+            record.id(),
+            record.dir().display()
+        ));
+    }
+    let reached = Scope::Local.ended(&record)??.said(named)?;
+    // Exit status reflects whether the run ended and every provider was reached.
+    let ending = record.wait(|| {})?;
+    end(&record, &ending, Printed::Nothing, named, record.args())?;
+    if !reached {
+        advise(
+            "remove what it left once its provider can be reached",
+            &next::reap(named),
+        );
+        return Ok(Exit::Partial);
+    }
+    Ok(Exit::Success)
+}
+
+/// Reaps ended or lost runs, leaving live runs to their drivers.
+fn reap(flags: cli::Reap) -> Result<Exit, String> {
+    let cli::Reap { runs, controller } = flags;
+    if runs.is_none()
+        && let Some(client) = config::client(None, controller.as_ref())?
+    {
+        return controller::reap(&client);
+    }
+    let (runs, absolute) = runs_dir(runs)?;
+    let named = &next::At::Runs(absolute);
+    let mut swept = ReapedRuns::default();
+    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
+    Ok(swept.report(named))
 }
 
 fn ls(flags: cli::Ls) -> Result<Exit, String> {
