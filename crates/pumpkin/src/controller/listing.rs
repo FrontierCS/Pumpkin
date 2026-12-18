@@ -13,6 +13,7 @@ use super::linking::Build;
 use super::{Name, Reached};
 use crate::config;
 use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
+use crate::progress::listing::{listed_in, printed_listing, said_beside};
 use crate::progress::{Entry, Listing, Unlisted};
 
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a
@@ -44,11 +45,11 @@ pub(crate) fn ls(
         mut unlisted,
         asked,
     } = answered(&mut reached, prefixes, all)?;
-    crate::said_beside(&listing, &unlisted);
+    said_beside(&listing, &unlisted);
     let at = next::At::Controller(reached.name.to_string());
     let runs = super::copies(&reached.name)?;
-    let (here, unlisted_here) = crate::listed_in(&runs, false, prefixes, since, now, &at)?;
-    crate::said_beside(&here, &unlisted_here);
+    let (here, unlisted_here) = listed_in(&runs, false, prefixes, since, now, &at)?;
+    said_beside(&here, &unlisted_here);
     // The controller's word on a run wins over a copy's.
     for (id, entry) in here.runs {
         listing.runs.entry(id).or_insert(entry);
@@ -61,7 +62,7 @@ pub(crate) fn ls(
         |health| said(&reached.name, &health, jobs),
     ));
     unlisted.extend(unlisted_here);
-    crate::printed_listing(&listing, &unlisted, &at, since, json)?;
+    printed_listing(&listing, &unlisted, &at, since, json)?;
     said_when(asked);
     if !unlisted.is_empty() {
         let runs = crate::counted(unlisted.len(), "run");

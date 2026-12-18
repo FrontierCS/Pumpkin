@@ -298,8 +298,9 @@ fn health(home: &Path) -> Result<Health, String> {
     })
 }
 
-/// The listing of the runs below `home` that `request` asks for, as [`crate::listed_in`] makes it,
-/// at this machine's time, with the jobs yet to start a run.
+/// The listing of the runs below `home` that `request` asks for, as
+/// [`progress::listing::listed_in`] makes it, at this machine's time, with the jobs yet to start a
+/// run.
 fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let ListRequest {
         prefixes,
@@ -310,7 +311,8 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let now = UnixTime::now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = home.join(crate::job::runs());
-    let (mut listing, mut unlisted) = crate::listed_in(&runs, false, prefixes, since, now, at)?;
+    let (mut listing, mut unlisted) =
+        progress::listing::listed_in(&runs, false, prefixes, since, now, at)?;
     unstarted(home, prefixes, since, now, at, &mut listing)?;
     let jobs = home.join(JOBS);
     // A run whose member can't be read is left out, as one whose record can't be read is.
@@ -351,7 +353,7 @@ fn unstarted(
     for id in job_ids(&jobs)? {
         // A run whose directory is made, or whose record is written, after `listed_in` read the
         // runs is not in `listing` yet, and its job is its row, so that no job drops out.
-        if !crate::picked(prefixes, &id) || listing.runs.contains_key(&id) {
+        if !progress::listing::picked(prefixes, &id) || listing.runs.contains_key(&id) {
             continue;
         }
         let listed = job_listed(&id)?;

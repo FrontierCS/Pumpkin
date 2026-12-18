@@ -26,6 +26,7 @@ mod clip;
 mod cost;
 pub(crate) mod driver;
 mod lines;
+pub(crate) mod listing;
 mod model;
 mod row;
 

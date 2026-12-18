@@ -2,18 +2,18 @@
 //! small commands. `voice` says how they speak to the person at the terminal.
 
 use std::path::{Path, PathBuf};
-use std::{env, fmt, fs, io};
+use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
 use engine::{BuildKit, BuildKitConfig};
 use provider::UnixTime;
-use runtime::{ReadError, Record};
+use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
 use stdx::Context;
 use stdx::terminal::Text;
-use voice::{Exit, advise, next, print, print_painted, say, show, terminal};
+use voice::{Exit, next, print_painted, say, show};
 use workspace::Workspace;
 
 mod bodies;
@@ -40,6 +40,7 @@ mod view;
 mod whole;
 
 use ending::{end, follow};
+use progress::listing::{listed_in, printed_listing, said_beside};
 use reaping::{cancel, reap};
 use run::{driver_run, run, start};
 
@@ -244,152 +245,10 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Prints `listing` and `unlisted`, the runs it couldn't list, as `ls` does. Its runs that ended
-/// before `since` are older. It prints JSON if `json`, else lines laid out for the standard output.
-fn printed_listing(
-    listing: &progress::Listing,
-    unlisted: &[progress::Unlisted],
-    at: &next::At,
-    since: Option<UnixTime>,
-    json: bool,
-) -> Result<(), String> {
-    let lost = (listing.runs.values())
-        .filter_map(|entry| entry.row())
-        .any(|row| row.state == progress::State::Lost);
-    if lost {
-        // No reaper runs at a controller's boot, so what a lost run left stays until a reap.
-        advise("remove what lost runs left", &next::reap(at));
-    }
-    let (styled, width) = terminal();
-    if json {
-        // Indented where the output is styled, for a person, and compact for a program, as gh
-        // prints its own:
-        // https://github.com/cli/cli/blob/529111a21612ff1e29dc45e567a157df24e0e243/pkg/cmdutil/json_flags.go#L225-L257
-        let printed = progress::json(listing, unlisted, styled);
-        return print(printed.as_bytes()).context("printing the runs failed");
-    }
-    let scope = match since {
-        Some(_) => progress::Scope::Day,
-        None => progress::Scope::Every,
-    };
-    let layout = progress::Layout {
-        scope,
-        width,
-        styled,
-    };
-    print_painted(&progress::lines(listing, at, &layout)).context("printing the runs failed")
-}
-
-/// Says what `ls` says before the table of `listing`, by id: each run that `unlisted` holds, and
-/// what of each run's log this `pumpkin` can't read.
-fn said_beside(listing: &progress::Listing, unlisted: &[progress::Unlisted]) {
-    let unread = listing.runs.iter().filter_map(|(id, entry)| {
-        let unread = entry.row()?.unread.as_ref()?;
-        Some((id, format!("run {id}: {unread}")))
-    });
-    let unlisted = unlisted.iter().flat_map(|run| {
-        let unread =
-            (run.unread.as_ref()).map(|unread| (&run.id, format!("run {}: {unread}", run.id)));
-        unread.into_iter().chain([(&run.id, run.message.clone())])
-    });
-    // Stable, so that a run's note comes before why it can't be listed.
-    let mut said: Vec<(&String, String)> = unread.chain(unlisted).collect();
-    said.sort_by_key(|(id, _)| *id);
-    for (_, message) in said {
-        say(message);
-    }
-}
-
 /// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
 fn utc(since_epoch: std::time::Duration) -> jiff::Timestamp {
     let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
     at.unwrap_or(jiff::Timestamp::MAX)
-}
-
-/// The runs of `runs` whose ids start with one of `prefixes`, or every run if there are none, and
-/// those that can't be listed. A run that ended before `since` is listed as older, and one that
-/// another build made and this can't read is an `unread` row. Each row is made at `now`, with its
-/// commands naming the runs where `at` says. A `runs` that is missing is an empty listing unless
-/// it was `given` by `--runs`.
-fn listed_in(
-    runs: &Path,
-    given: bool,
-    prefixes: &[String],
-    since: Option<UnixTime>,
-    now: UnixTime,
-    at: &next::At,
-) -> Result<(progress::Listing, Vec<progress::Unlisted>), String> {
-    let mut listing = progress::Listing::default();
-    let mut unlisted = Vec::new();
-    if !given && !runs.try_exists().context(runs.display())? {
-        return Ok((listing, unlisted));
-    }
-    for (id, record) in Record::all(runs)? {
-        if !picked(prefixes, &id) {
-            continue;
-        }
-        // What of its log this `pumpkin` can't read, said even of a run that then can't be listed.
-        let mut unread = None;
-        let listed = record
-            .and_then(|record| {
-                if let Some(since) = since
-                    && ended(record.dir())?.is_some_and(|ended| ended < since)
-                {
-                    return Ok(None);
-                }
-                let ending = record.ending()?;
-                let runtime::Readout {
-                    progress,
-                    unread: parts,
-                } = record.progress()?;
-                unread = progress::unread(&parts);
-                let used = record.used()?;
-                let listed = progress::Listed::of(&record, record.task()?, ending, progress, used);
-                Ok(Some(listed))
-            })
-            .or_else(|error| {
-                let dir = runs.join(&id);
-                if let Some(since) = since
-                    && ended(&dir)?.is_some_and(|ended| ended < since)
-                {
-                    return Ok(None);
-                }
-                progress::Listed::unread(&dir, error).map(Some)
-            });
-        match listed {
-            Ok(Some(listed)) => {
-                let mut row = progress::Row::of(&id, &listed, now, at);
-                row.unread = unread;
-                listing.runs.insert(id, progress::Entry::Row(Box::new(row)));
-            }
-            Ok(None) => {
-                listing.runs.insert(id, progress::Entry::Older);
-            }
-            Err(message) => unlisted.push(progress::Unlisted {
-                id,
-                unread,
-                message,
-            }),
-        }
-    }
-    Ok((listing, unlisted))
-}
-
-fn ended(dir: &Path) -> Result<Option<UnixTime>, ReadError> {
-    let outcome = dir.join("outcome.json");
-    let modified = fs::metadata(&outcome).and_then(|metadata| metadata.modified());
-    match modified {
-        Ok(modified) => Ok(Some(UnixTime::of(modified).unwrap_or(UnixTime::EPOCH))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(ReadError::Failed(format!("{}: {error}", outcome.display()))),
-    }
-}
-
-fn picked(prefixes: &[String], id: &str) -> bool {
-    prefixes.is_empty()
-        || prefixes
-            .iter()
-            .any(|prefix| id.starts_with(prefix.as_str()))
 }
 
 /// The record that `run` names, and the runs directory that the commands to run next name for it
