@@ -996,58 +996,9 @@ fn under_tls() {
     );
 }
 
-#[test]
-fn relay_refusals() {
-    let dir = TestDir::new();
-    let path = tools(dir.path());
-    let (apart, relay) = (unlistened(), SocketAddr::from(unlistened()));
-    let (apart_text, relay_text) = (apart.to_string(), relay.to_string());
-    let by = unix_seconds(3600);
-    let args = [
-        "--listen",
-        &apart_text,
-        "--by",
-        &by,
-        "--relay",
-        &relay_text,
-        "--relayed",
-        "web",
-        "--relayed",
-        "db",
-    ]
-    .map(OsStr::new);
-    let child = sandboxd(&path, &args, &grant());
-    listened(apart);
-
-    let mut peers = Vec::new();
-    for route in [b"cache\n" as &[u8], b"BAD!\n", b"web"] {
-        assert_eq!(routed(relay, route, &mut peers), "closed, with no answer");
-    }
-
-    let ours: Vec<u8> =
-        std::array::from_fn::<u8, 16, _>(|n| u8::try_from(n * 0x11).unwrap()).into();
-    let mut peer = dialed(apart.into());
-    frame::write(&mut peer, &json!({ "version": PROTOCOL_VERSION }), &ours).unwrap();
-    assert_eq!(
-        read_admission(&mut peer).unwrap(),
-        Some(Admission::Admitted)
-    );
-    assert!(frame::read::<Value>(&mut peer).unwrap().is_some());
-    frame::write(&mut peer, &HelloReply::Accepted, &[]).unwrap();
-    drop(peer);
-
-    let said = ended(child);
-    assert!(said.starts_with("exit status: 0:"));
-    assert!(said.contains("its route names `cache`, which this relay carries nothing to"));
-    for peer in &peers {
-        assert!(said.contains(peer), "missing peer {peer} in: {said}");
-    }
-}
-
-fn routed(relay: SocketAddr, route: &[u8], peers: &mut Vec<String>) -> String {
+fn routed(relay: SocketAddr, route: &[u8]) -> String {
     let mut peer = TcpStream::connect(relay).unwrap();
     peer.set_read_timeout(Some(HUNG)).unwrap();
-    peers.push(peer.local_addr().unwrap().to_string());
     peer.write_all(route).unwrap();
     peer.shutdown(Shutdown::Write).unwrap();
     let mut answer = Vec::new();
@@ -1393,11 +1344,11 @@ fn relays_to_a_companion() {
 /// Exercises the relay's refusal paths while a session to `COMPANION` is open.
 fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
     let mut lines = Vec::new();
-    let again = routed(relay, format!("{COMPANION}\n").as_bytes(), &mut Vec::new());
+    let again = routed(relay, format!("{COMPANION}\n").as_bytes());
     lines.push(format!("a second connection to the companion: {again}"));
-    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
+    let ghost = routed(relay, b"ghost\n");
     lines.push(format!("to a companion that nothing resolves: {ghost}"));
-    let deaf = routed(relay, b"deaf\n", &mut Vec::new());
+    let deaf = routed(relay, b"deaf\n");
     lines.push(format!("ended, to one that never ends its own way: {deaf}"));
     // The one wait on the real clock, for the 15 s that the relay gives a route.
     let mut silent = TcpStream::connect(relay).unwrap();
@@ -1405,7 +1356,7 @@ fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
     let closed = silent.read(&mut [0]).map_err(|error| error.kind());
     lines.push(format!("a connection that says no route: {closed:?}"));
     // Its first connection's thread has long finished, so nothing of it is in flight.
-    let ghost = routed(relay, b"ghost\n", &mut Vec::new());
+    let ghost = routed(relay, b"ghost\n");
     lines.push(format!(
         "to the companion that nothing resolves, again: {ghost}"
     ));

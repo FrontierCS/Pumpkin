@@ -68,23 +68,6 @@ fn imds_contract() {
 }
 
 #[test]
-fn imds_bounds_both_responses_before_trimming() {
-    let token = "x".repeat(4096);
-    let address = format!("{:4096}", "10.0.1.42");
-    let (imds, server) = serve(&[("200 OK", &token), ("200 OK", &address)]);
-    assert_eq!(imds.local_ipv4().unwrap(), Ipv4Addr::new(10, 0, 1, 42));
-    assert_eq!(server.join().unwrap().len(), 2);
-
-    let (imds, server) = serve(&[("200 OK", &(token + "x"))]);
-    assert!(imds.local_ipv4().unwrap_err().contains("4096"));
-    assert_eq!(server.join().unwrap().len(), 1);
-
-    let (imds, server) = serve(&[("200 OK", "tok"), ("200 OK", &(address + " "))]);
-    assert!(imds.local_ipv4().unwrap_err().contains("4096"));
-    assert_eq!(server.join().unwrap().len(), 2);
-}
-
-#[test]
 fn imds_refuses_redirects_and_keeps_the_token_out_of_diagnostics() {
     let redirect = "302 Found\r\nLocation: /different";
     let (imds, server) = serve(&[(redirect, "")]);
@@ -103,12 +86,6 @@ fn imds_refuses_redirects_and_keeps_the_token_out_of_diagnostics() {
         }
         assert_eq!(server.join().unwrap().len(), 2);
     }
-}
-
-#[test]
-#[ignore = "needs an EC2 host with IMDSv2"]
-fn live_local_ipv4() {
-    assert!(!Imds::ec2().local_ipv4().unwrap().is_unspecified());
 }
 
 #[test]

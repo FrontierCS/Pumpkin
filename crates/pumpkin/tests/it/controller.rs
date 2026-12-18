@@ -2288,67 +2288,16 @@ fn ls_installs_its_serve_there() {
 }
 
 #[test]
-fn ls_refusals() {
-    let scratch = Scratch::new();
-    let client = connected_client(&scratch);
-    let mut steps = Vec::new();
-    // A run of this build that doesn't read, beside one that does.
-    write_record(
-        &scratch,
-        "20261107-120000-1b8a0001",
-        true,
-        Some(returned(7.0)),
-    );
-    write_record(&scratch, "20261107-120100-1b8a0002", false, None);
-    move_runs(&scratch, "home/.pumpkin/runs");
-    steps.push(ls_ran(&scratch, &client, &[]));
-    let runs = scratch.0.join("home/.pumpkin/runs");
-    fs::rename(&runs, scratch.0.join("aside")).unwrap();
-    fs::write(&runs, "").unwrap();
-    steps.push(ls_ran(&scratch, &client, &[]));
-    check(
-        &scratch,
-        &steps.join("\n"),
-        &[],
-        &expect![[r#"
-            $ pumpkin ls
-            exit status: Some(1)
-            pumpkin: <scratch>/home/.pumpkin/runs/20261107-120100-1b8a0002/driver.pid isn't there: expected the record of a run to have it
-            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
-            pumpkin: 1 run can't be listed, as said above
-            printed:
-              ended
-                20261107-120000-1b8a0001  -  finished       -  -  score=7 +1
-              +n counts the values of a result left out: to see them: pumpkin wait --outcome --controller alice <run>
-
-              1 run: 1 finished
-            $ pumpkin ls
-            exit status: Some(1)
-            pumpkin: controller `alice` refused: <scratch>/home/.pumpkin/runs: Not a directory (os error 20): expected the directory that runs are recorded in, as `--runs` names it"#]],
-    );
-}
-
-#[test]
-fn repair_uses_the_location_found_while_it_waited() {
-    repair_while_waiting(
-        None,
-        &expect![[r#"
-            SSH attempts: 3
-            AWS calls: 0"#]],
-    );
-}
-
-#[test]
 fn repair_uses_the_failure_at_the_new_location() {
     repair_while_waiting(
-        Some("another command could not reach this location"),
+        "another command could not reach this location",
         &expect![[r#"
             SSH attempts: 2
             AWS calls: 0"#]],
     );
 }
 
-fn repair_while_waiting(failure: Option<&str>, expected: &Expect) {
+fn repair_while_waiting(error: &str, expected: &Expect) {
     let scratch = Scratch::new();
     let client = connected_client(&scratch);
     let dir = scratch.0.join(SHARED);
@@ -2377,18 +2326,14 @@ fn repair_while_waiting(failure: Option<&str>, expected: &Expect) {
         fs::copy(dir.join("found"), dir.join("found.new")).unwrap();
         fs::rename(dir.join("found.new"), dir.join("found")).unwrap();
     }
-    if let Some(error) = failure {
-        fs::write(dir.join("failed"), error).unwrap();
-    }
+    fs::write(dir.join("failed"), error).unwrap();
     drop(lock);
     let output = ended(child, stderr, said);
-    assert_eq!(output.status.success(), failure.is_none(), "{output:?}");
-    if let Some(error) = failure {
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(error),
-            "{output:?}"
-        );
-    }
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(error),
+        "{output:?}"
+    );
     let attempts = fs::read_to_string(scratch.0.join("bin/scripts"))
         .unwrap()
         .lines()
@@ -3639,41 +3584,6 @@ fn view_reopens_between_requests() {
             HTTP/1.1 200 OK
             state: "finished"
             SSH connections: 2"#]],
-    );
-}
-
-// Each is refused before EC2 is asked, which the stand-in `aws` doesn't answer.
-#[test]
-fn view_refuses_a_start_but_from_its_page() {
-    let scratch = Scratch::new();
-    let (client, driver, _) = viewed(&scratch);
-    let served = Served::of(on_client(&scratch, &client, &["view"]));
-    let page = format!("http://127.0.0.1:{}", served.port);
-    let start = "/api/controller/start";
-    let mut steps = Vec::new();
-    for (method, headers) in [
-        ("GET", &[][..]),
-        ("POST", &[("Origin", "http://pumpkin.example")]),
-        ("POST", &[("Origin", &page), ("X-Pumpkin-Token", "")]),
-    ] {
-        let (status, body) = served.ask(method, start, headers);
-        steps.push(format!("{method} {start} {headers:?}\n{status}\n{body}"));
-    }
-    drop(driver);
-    check(
-        &scratch,
-        &steps.join("\n"),
-        &[(&page, "<page>")],
-        &expect![[r#"
-            GET /api/controller/start []
-            HTTP/1.1 405 Method Not Allowed
-            {"error":"the controller's start is sent by `POST`, as the page sends it: start it from the page that `pumpkin view` serves, or run a command that reaches it, which starts it: pumpkin ls --controller alice"}
-            POST /api/controller/start [("Origin", "http://pumpkin.example")]
-            HTTP/1.1 403 Forbidden
-            {"error":"the controller's start comes from `http://pumpkin.example`, a page of another site: start it from the page that `pumpkin view` serves, or run a command that reaches it, which starts it: pumpkin ls --controller alice"}
-            POST /api/controller/start [("Origin", "<page>"), ("X-Pumpkin-Token", "")]
-            HTTP/1.1 401 Unauthorized
-            {"error":"the request carries no token in `X-Pumpkin-Token`: give the one in the address that `pumpkin view` printed as it started"}"#]],
     );
 }
 

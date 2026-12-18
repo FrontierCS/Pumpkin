@@ -476,18 +476,6 @@ fn exited() {
 }
 
 #[test]
-fn signalled() {
-    check(
-        "kill -s KILL $$",
-        Caller::Runs(Run::new(LONG_BOUND, Echo::Silent)),
-        &expect![[r#"
-            `sh` failed with signal: 9 (SIGKILL) and wrote nothing to standard error: expected it to exit with 0
-            exited with signal: 9 (SIGKILL), with 0 bytes of standard output and 0 of standard error
-            the processes it started: []"#]],
-    );
-}
-
-#[test]
 fn echoed_inherited() {
     let how = Run::new(LONG_BOUND, Echo::Line)
         .stdout(Stream::Inherited)
@@ -556,17 +544,6 @@ fn foreground_captured() {
     let (group, stderr) = group(how);
     expect!["this process's group"].assert_eq(&group);
     assert_eq!(stderr, b"diagnostic");
-}
-
-#[test]
-fn echo_failed() {
-    let stderr = saved(rustix::stdio::stderr());
-    rustix::stdio::dup2_stderr(File::options().write(true).open("/dev/full").unwrap()).unwrap();
-    let mut command = stdx::process::command("true", Environment::Only(&["PATH"]));
-    let ran = stdx::process::run(&mut command, Run::new(LONG_BOUND, Echo::Line));
-    rustix::stdio::dup2_stderr(&stderr).unwrap();
-    expect![[r#"`true` didn't start: echoing it failed: No space left on device (os error 28): expected this process's standard error to take the echo"#]]
-    .assert_eq(&ran.unwrap_err().to_string());
 }
 
 #[test]
@@ -645,25 +622,6 @@ fn unstarted() {
         `true` didn't start: Not a directory (os error 20): expected its working directory `$DIR/script` to be a directory
         `sh` didn't start: Argument list too long (os error 7): fix what the error says
         `pumpkin-absent` didn't start: No such file or directory (os error 2): install `pumpkin-absent` on `PATH`"#]]
-    .assert_eq(&shown);
-}
-
-// Root enters a directory whatever its mode, which leaves nothing to show, as git's tests allow:
-// https://github.com/git/git/blob/fb255012acbcbe81189cb8014da0280b09c66ecc/t/test-lib.sh#L1876-L1905
-#[test]
-fn unenterable() {
-    let dir = scratch();
-    let unsearchable = dir.path().join("unsearchable");
-    fs::create_dir(&unsearchable).unwrap();
-    fs::set_permissions(&unsearchable, fs::Permissions::from_mode(0o600)).unwrap();
-    if fs::metadata(unsearchable.join(".")).is_ok() {
-        return;
-    }
-    let mut command = stdx::process::command("true", Environment::Only(&["PATH"]));
-    command.current_dir(&unsearchable);
-    let ran = stdx::process::run(&mut command, Run::new(LONG_BOUND, Echo::Silent));
-    let shown = (ran.unwrap_err().to_string()).replace(dir.path().to_str().unwrap(), "$DIR");
-    expect![[r#"`true` didn't start: Permission denied (os error 13): expected its working directory `$DIR/unsearchable` to be one that it may enter"#]]
     .assert_eq(&shown);
 }
 

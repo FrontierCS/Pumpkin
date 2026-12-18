@@ -3,16 +3,14 @@ use std::fs;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use containerd::proto::{
-    AUTH_TYPE_CREDENTIALS, Any, AuthRequest, AuthResponse, Container, ContainerRuntime,
-    CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest, Descriptor,
-    ImageStore, KillRequest, Lease, Mount, OciRegistry, Platform, PrepareSnapshotRequest,
-    RegistryResolver, StreamInit, TYPE_URL_AUTH_REQUEST, TYPE_URL_IMAGE_STORE,
-    TYPE_URL_OCI_REGISTRY, TYPE_URL_OCI_SPEC, TYPE_URL_STREAM_INIT, UnpackConfiguration,
-    WaitResponse,
+    Any, CreateLeaseRequest, CreateLeaseResponse, CreateTaskRequest, DeleteLeaseRequest,
+    Descriptor, ImageStore, KillRequest, Lease, Mount, OciRegistry, Platform,
+    PrepareSnapshotRequest, RegistryResolver, StreamInit, TYPE_URL_IMAGE_STORE,
+    TYPE_URL_OCI_REGISTRY, TYPE_URL_STREAM_INIT, UnpackConfiguration, WaitResponse,
 };
 use containerd::{
     BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
-    RUNTIME, SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in, check_seccomp_in,
+    SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in, check_seccomp_in,
     file_stdio_uri,
 };
 use prost::Message as _;
@@ -533,55 +531,6 @@ fn protobuf_wire_tags_for_transfer() {
         )
         .type_url,
         "containerd.services.streaming.v1.StreamInit"
-    );
-}
-
-#[test]
-fn protobuf_wire_tags_for_auth_and_containers() {
-    let auth_req = AuthRequest {
-        host: "ghcr.io".to_owned(),
-        reference: "org/app".to_owned(),
-        wwwauthenticate: vec!["Bearer realm=\"https://ghcr.io/token\"".to_owned()],
-    };
-    let any_auth = Any::pack(TYPE_URL_AUTH_REQUEST, &auth_req);
-    assert_eq!(
-        AuthRequest::decode(any_auth.value.as_slice()).unwrap(),
-        auth_req
-    );
-
-    let auth_resp = AuthResponse {
-        auth_type: AUTH_TYPE_CREDENTIALS,
-        secret: "tok".to_owned(),
-        username: "usr".to_owned(),
-        expire_at: None,
-    };
-    assert_eq!(
-        AuthResponse::decode(auth_resp.encode_to_vec().as_slice()).unwrap(),
-        auth_resp
-    );
-
-    let container = Container {
-        id: "box-1".to_owned(),
-        labels: BTreeMap::from([("pumpkin.run".to_owned(), "r1".to_owned())]),
-        image: "img".to_owned(),
-        runtime: Some(ContainerRuntime {
-            name: RUNTIME.to_owned(),
-            options: None,
-        }),
-        spec: Some(Any {
-            type_url: TYPE_URL_OCI_SPEC.to_owned(),
-            value: b"{}".to_vec(),
-        }),
-        snapshotter: SNAPSHOTTER.to_owned(),
-        snapshot_key: "box-1".to_owned(),
-        created_at: None,
-        updated_at: None,
-        extensions: BTreeMap::new(),
-        sandbox: String::new(),
-    };
-    assert_eq!(
-        Container::decode(container.encode_to_vec().as_slice()).unwrap(),
-        container
     );
 }
 

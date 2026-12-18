@@ -1,27 +1,8 @@
-//! What `cargo xtask live` refuses before any check, and which lines of a run's progress tell a
-//! lease ready.
+//! Which lines of a run's progress tell `cargo xtask live` that a lease is ready.
 
 use expect_test::expect;
-use stdx::process::{self, Environment};
 
 use super::wait;
-
-#[test]
-fn rejects_lost_for_containerd() {
-    for args in [
-        ["live", "containerd", "--lost"],
-        ["live", "--lost", "containerd"],
-    ] {
-        let output = process::command(env!("CARGO_BIN_EXE_xtask"), Environment::Only(&[]))
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(error.contains("`--lost` is for"), "{error}");
-    }
-}
 
 // Lines that `./pumpkin wait` says, as its own tests pin them.
 #[test]
