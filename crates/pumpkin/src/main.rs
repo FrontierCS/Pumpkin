@@ -74,7 +74,7 @@ fn main() -> Exit {
         Ok(cli::Command::Cancel(flags)) => cancel(flags),
         Ok(cli::Command::Reap(flags)) => reap(flags),
         Ok(cli::Command::Check(flags)) => check(flags),
-        Ok(cli::Command::Fmt(flags)) => style::fmt(flags),
+        Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
         Ok(cli::Command::Job(flags)) => job::job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
@@ -417,6 +417,54 @@ fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForChec
     };
     let config = config::for_check(&path)?;
     Ok(Some((path, config)))
+}
+
+fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
+    let cli::Fmt { paths, check } = flags;
+    let formatter = style::Formatter::beside()?;
+    let mut files = Vec::new();
+    if paths.is_empty() {
+        style::star_files(Path::new("."), &mut files)?;
+        // Said by their paths below the working directory, as `.` adds nothing to them.
+        for file in &mut files {
+            if let Ok(below) = file.strip_prefix(".") {
+                *file = below.to_owned();
+            }
+        }
+    }
+    for path in &paths {
+        style::star_files(Path::new(path), &mut files)?;
+    }
+    let mut failed = Vec::new();
+    for file in files {
+        let problem = match style::formatted(&formatter, &file, check) {
+            Ok(false) if check => format!("{}: the file isn't formatted", file.display()),
+            Ok(_) => continue,
+            Err(problem) => problem,
+        };
+        say(problem);
+        failed.push(file);
+    }
+    if failed.is_empty() {
+        return Ok(Exit::Success);
+    }
+    let failed: Result<Vec<String>, String> = (failed.iter())
+        .map(|file| match file.to_str() {
+            Some(file) => workspace::absolute_utf8(file, "the file"),
+            None => Err(format!(
+                "{} isn't UTF-8, as the commands that `pumpkin` says to run next name it: give \
+                 it a name that is",
+                file.display()
+            )),
+        })
+        .collect();
+    let failed = failed?;
+    let them = if failed.len() == 1 { "it" } else { "them" };
+    let again = if check { "" } else { " again" };
+    Err(format!(
+        "to format {them}{again}: {}",
+        next::again("fmt", &[], &failed)
+    ))
 }
 
 fn arg_flags(args: &lang::Args) -> impl Iterator<Item = String> {

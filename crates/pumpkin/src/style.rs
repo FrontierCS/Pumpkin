@@ -14,10 +14,6 @@ use std::{fs, io};
 use lang::Finding;
 use serde::Deserialize;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
-use voice::{Exit, next, say};
-use workspace::absolute_utf8;
-
-use crate::cli;
 
 // No configuration file, so that every `.star` file is written alike, wherever it is; and each
 // text is read as a generic Starlark file, not one of Bazel's, whatever its name.
@@ -253,56 +249,8 @@ impl Formatter {
     }
 }
 
-pub(crate) fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
-    let cli::Fmt { paths, check } = flags;
-    let formatter = Formatter::beside()?;
-    let mut files = Vec::new();
-    if paths.is_empty() {
-        star_files(Path::new("."), &mut files)?;
-        // Said by their paths below the working directory, as `.` adds nothing to them.
-        for file in &mut files {
-            if let Ok(below) = file.strip_prefix(".") {
-                *file = below.to_owned();
-            }
-        }
-    }
-    for path in &paths {
-        star_files(Path::new(path), &mut files)?;
-    }
-    let mut failed = Vec::new();
-    for file in files {
-        let problem = match formatted(&formatter, &file, check) {
-            Ok(false) if check => format!("{}: the file isn't formatted", file.display()),
-            Ok(_) => continue,
-            Err(problem) => problem,
-        };
-        say(problem);
-        failed.push(file);
-    }
-    if failed.is_empty() {
-        return Ok(Exit::Success);
-    }
-    let failed: Result<Vec<String>, String> = (failed.iter())
-        .map(|file| match file.to_str() {
-            Some(file) => absolute_utf8(file, "the file"),
-            None => Err(format!(
-                "{} isn't UTF-8, as the commands that `pumpkin` says to run next name it: give \
-                 it a name that is",
-                file.display()
-            )),
-        })
-        .collect();
-    let failed = failed?;
-    let them = if failed.len() == 1 { "it" } else { "them" };
-    let again = if check { "" } else { " again" };
-    Err(format!(
-        "to format {them}{again}: {}",
-        next::again("fmt", &[], &failed)
-    ))
-}
-
 /// Whether `file` was already formatted; if not, rewrites it, unless `check`.
-fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, String> {
+pub(crate) fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, String> {
     let shown = file.display();
     let text =
         fs::read(file).map_err(|error| format!("{shown}: the file can't be read: {error}"))?;
@@ -331,7 +279,7 @@ fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, St
     Ok(false)
 }
 
-fn star_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn star_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let shown = path.display();
     let metadata = fs::metadata(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => {
