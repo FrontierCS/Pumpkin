@@ -648,7 +648,7 @@ impl View {
             Record::names(&self.runs)?
         };
         if let Some(jobs) = &self.jobs {
-            names.extend(jobs::job_ids(jobs)?);
+            names.extend(jobs::ids(jobs)?);
             names.sort_unstable();
             names.dedup();
         }

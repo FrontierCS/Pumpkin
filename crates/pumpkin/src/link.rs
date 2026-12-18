@@ -177,7 +177,7 @@ pub(crate) struct Listed {
     pub(crate) unlisted: Vec<Unlisted>,
 }
 
-/// The runs' jobs there, as `crate::job::ids` lists them, each with its member.
+/// The runs' jobs there, as `jobs::ids` lists them, each with its member.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct JobsRequest {}
 

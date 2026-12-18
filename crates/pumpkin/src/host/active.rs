@@ -195,7 +195,7 @@ fn interrupted_sleep(duration: Duration) -> bool {
 
 fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
     let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
-    let runtime_ids = crate::job::ids(&runtime_jobs)?;
+    let runtime_ids = jobs::ids(&runtime_jobs)?;
     let mut states = systemd_job_states(passwd)?;
     for id in runtime_ids {
         states.entry(id).or_insert(JobState::Runtime);

@@ -124,7 +124,7 @@ fn cleared(tmp: &Path) {
 /// that runs has its directory in `jobs`. A job with no link yet adds none.
 fn links(home: &Path, jobs: &Path) -> Result<Vec<PathBuf>, String> {
     let mut links = Vec::new();
-    for id in super::ids(&home.join(JOBS))? {
+    for id in jobs::ids(&home.join(JOBS))? {
         let running = jobs.join(&id);
         if !running.try_exists().context(running.display())? {
             continue;

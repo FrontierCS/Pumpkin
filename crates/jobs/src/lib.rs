@@ -51,21 +51,27 @@ pub fn runtime_dir() -> Result<PathBuf, String> {
     Ok(runtime.into())
 }
 
-/// The ids of the jobs in `jobs`, a home's [`JOBS`], which may be missing.
-pub fn job_ids(jobs: &Path) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(jobs) {
+/// The ids of the jobs in `dir`, sorted, or none if `dir` is missing.
+///
+/// They are the names there that start with a digit, as a job's id does, which starts with the
+/// time it was made. `dir` is a home's [`JOBS`], the [`tmpfs`] root or a repository's directory of
+/// trees, each of which may hold other names, such as a job's directory staged under a name that
+/// starts with a dot.
+pub fn ids(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context(jobs.display()),
+        Err(error) => return Err(error).context(dir.display()),
     };
     let mut ids = Vec::new();
     for entry in entries {
-        let name = entry.context(jobs.display())?.file_name();
-        // As `ls` lists them, which leaves out a name that starts with a dot.
-        if let Some(id) = name.to_str().filter(|id| !id.starts_with('.')) {
+        let name = entry.context(dir.display())?.file_name();
+        let id = name.to_str();
+        if let Some(id) = id.filter(|id| id.starts_with(|c: char| c.is_ascii_digit())) {
             ids.push(id.to_owned());
         }
     }
+    ids.sort();
     Ok(ids)
 }
 

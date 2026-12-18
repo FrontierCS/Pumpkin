@@ -138,7 +138,7 @@ fn requests(
 /// The runs' jobs in `home`, each with its member, for a link that acts for `member`.
 fn jobs(home: &Path, member: &Member) -> Result<Jobs, String> {
     let dir = home.join(JOBS);
-    let ids = crate::job::ids(&dir)?;
+    let ids = jobs::ids(&dir)?;
     let jobs = ids.into_iter().map(|id| {
         let owner = Owner::from(jobs::member(&dir.join(&id)));
         Job { id, owner }
@@ -357,7 +357,7 @@ fn unstarted(
     listing: &mut Listing,
 ) -> Result<(), String> {
     let jobs = home.join(JOBS);
-    for id in jobs::job_ids(&jobs)? {
+    for id in jobs::ids(&jobs)? {
         // A run whose directory is made, or whose record is written, after `listed_in` read the
         // runs is not in `listing` yet, and its job is its row, so that no job drops out.
         if !progress::listing::picked(prefixes, &id) || listing.runs.contains_key(&id) {

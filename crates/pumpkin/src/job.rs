@@ -202,7 +202,7 @@ fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
 // Collects digests and tags pinned by live jobs (tmpfs dir exists) and their started IRs.
 fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     let mut held = Held::default();
-    for id in ids(jobs)? {
+    for id in jobs::ids(jobs)? {
         let job = jobs.join(&id);
         // Gone, if the job has ended since it was listed.
         let named = job.join(HELD);
@@ -408,35 +408,13 @@ pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
     (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
 }
 
-/// Sorted run IDs (digit-prefixed entries) under `dir`, or empty if absent.
-pub(crate) fn ids(dir: &Path) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: {error}", dir.display())),
-    };
-    let mut ids = Vec::new();
-    for entry in entries {
-        let name = entry.context(dir.display())?.file_name();
-        // A repository's directory of trees may hold other names beside its trees' ids.
-        if let Some(name) = name
-            .to_str()
-            .filter(|name| name.starts_with(|c: char| c.is_ascii_digit()))
-        {
-            ids.push(name.to_owned());
-        }
-    }
-    ids.sort();
-    Ok(ids)
-}
-
 /// Prunes expired trees, installs, store blobs, jobs, and (under disk pressure) local images.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let now = SystemTime::now();
     for repo in fs::read_dir(home.join(TREES)).into_iter().flatten() {
         let repo = repo.context("listing the trees failed")?.path();
-        for id in ids(&repo)? {
+        for id in jobs::ids(&repo)? {
             if retention::jobs::expired(started(&id), now) {
                 let tree = repo.join(id);
                 fs::remove_dir_all(&tree).context(tree.display())?;
@@ -450,7 +428,8 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let mut observed = Vec::new();
     // Only an expired job's directory may go, so only those are read.
     let expired = |id: &String| retention::jobs::expired(started(id), now);
-    for id in ids(&home.join(jobs::JOBS))?.into_iter().filter(expired) {
+    let ids = jobs::ids(&home.join(jobs::JOBS))?;
+    for id in ids.into_iter().filter(expired) {
         let record = runs.join(&id);
         let recorded = record.try_exists().context(record.display())?;
         observed.push(retention::jobs::Job {
@@ -577,7 +556,7 @@ impl engine::Hold for LocalHold {
 // Maps each image to the newest job ID whose `ir.json` references it.
 fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String> {
     let mut last_used = BTreeMap::new();
-    for id in ids(&home.join(jobs::JOBS))? {
+    for id in jobs::ids(&home.join(jobs::JOBS))? {
         let ir = runs.join(&id).join("ir.json");
         for image in images(&ir)? {
             last_used.insert(image, id.clone());

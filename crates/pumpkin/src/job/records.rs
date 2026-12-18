@@ -18,7 +18,6 @@ use runtime::Record;
 use stdx::Context as _;
 use voice::say;
 
-use super::ids;
 use crate::{counted, size};
 
 // Older builds write `copied`, which names no revision, and prune on its time. A name of its own
@@ -113,7 +112,7 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let mut removed = Vec::new();
     let mut removed_bytes = 0;
     let now = SystemTime::now();
-    for id in ids(&home.join(JOBS))? {
+    for id in jobs::ids(&home.join(JOBS))? {
         let marker = home.join(JOBS).join(&id).join(COPIED);
         match remove(&runs.join(&id), &jobs.join(&id), &marker, now) {
             Ok(Some(size_bytes)) => {
