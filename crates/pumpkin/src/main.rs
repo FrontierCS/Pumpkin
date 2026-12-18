@@ -171,7 +171,7 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
 fn client_of<'r>(
     run: &'r cli::RunName,
     runs: Option<&String>,
-    controller: Option<controller::Name>,
+    controller: Option<config::controller::Name>,
 ) -> Result<Option<(config::Client, &'r str)>, String> {
     if runs.is_some() {
         return Ok(None);

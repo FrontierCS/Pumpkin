@@ -18,7 +18,7 @@ use voice::say;
 
 use super::Source;
 use crate::config;
-use crate::controller::Name;
+use crate::config::controller::Name;
 use crate::host::ReleasePin;
 
 /// The `[deployment]` of a controller's settings, which the deployment wrote.

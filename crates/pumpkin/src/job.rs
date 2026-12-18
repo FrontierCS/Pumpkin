@@ -251,7 +251,7 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
 fn assemble(
     target: &crate::host::Target,
     sent: &Path,
-) -> Result<(String, crate::controller::Name), String> {
+) -> Result<(String, crate::config::controller::Name), String> {
     let settings = target.settings();
     let value = settings.read(&JOB.settings)?;
     let named = format!("the controller's settings, {settings},");

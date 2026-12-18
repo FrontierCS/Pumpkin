@@ -59,7 +59,7 @@ pub(crate) fn remove_unknown(tables: &mut toml::Table) -> Result<Vec<String>, St
 /// The edit that a configuration with `[controller]`, the table `single`, needs.
 fn single_controller(single: &toml::Value) -> String {
     let name = single.get("name").and_then(toml::Value::as_str);
-    let name = name.filter(|name| crate::controller::Name::try_from((*name).to_owned()).is_ok());
+    let name = name.filter(|name| super::controller::Name::try_from((*name).to_owned()).is_ok());
     let name = name.unwrap_or("<name>");
     format!(
         "a configuration names each controller in `[controllers.<name>]`, not `[controller]`: \

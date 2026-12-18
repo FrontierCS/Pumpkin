@@ -628,7 +628,7 @@ impl Connected<'_> {
 /// Placement errors name the operator's configuration or the controller as the client knows it.
 enum Offered<'a> {
     Here { entry: &'a Path, config: &'a Path },
-    Controller { name: &'a controller::Name },
+    Controller { name: &'a config::controller::Name },
 }
 
 impl Offered<'_> {

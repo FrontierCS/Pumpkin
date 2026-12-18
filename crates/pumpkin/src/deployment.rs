@@ -35,8 +35,9 @@ use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 use voice::{Exit, say};
 
+use crate::config::controller::Name;
 use crate::config::{self, Config, Execution, RemoteKind};
-use crate::controller::{self, Name};
+use crate::controller;
 use crate::job::{self, Deployment, Source, Taken};
 
 /// How a job's messages name the settings, in a problem that names them already.

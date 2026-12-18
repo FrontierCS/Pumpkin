@@ -259,7 +259,7 @@ fn connected<'a>(
 /// the first of its host's addresses that takes one, or why not.
 fn probed(address: &Address) -> io::Result<()> {
     let mut last = None;
-    for socket in (address.host.as_str(), address.port).to_socket_addrs()? {
+    for socket in (address.host(), address.port()).to_socket_addrs()? {
         match TcpStream::connect_timeout(&socket, CONNECT_TIMEOUT) {
             Ok(_) => return Ok(()),
             Err(error) => last = Some(error),

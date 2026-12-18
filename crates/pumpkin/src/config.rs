@@ -7,6 +7,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod controller;
 mod unknown;
 
 use carrier::attested::GatewayAddress;
@@ -51,7 +52,7 @@ enum Target {
 }
 
 struct Controllers {
-    by_name: BTreeMap<crate::controller::Name, Controller>,
+    by_name: BTreeMap<controller::Name, Controller>,
     upstreams: Upstreams,
     path: PathBuf,
 }
@@ -67,11 +68,11 @@ struct Tables {
     gateway: Option<Gateway>,
     #[serde(default)]
     upstreams: Upstreams,
-    controllers: Option<BTreeMap<crate::controller::Name, ControllerTable>>,
+    controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
 }
 
 pub(crate) struct Controller {
-    pub(crate) name: crate::controller::Name,
+    pub(crate) name: controller::Name,
     pub(crate) find: Find,
     pub(crate) modal: Option<ClientModal>,
 }
@@ -82,7 +83,7 @@ pub(crate) enum Find {
         region: aws::Region,
         interface: Interface,
     },
-    Address(crate::controller::Address),
+    Address(controller::Address),
 }
 
 /// Which address of an EC2 controller (`ssh_interface`) the client dials.
@@ -107,13 +108,13 @@ impl Interface {
 #[serde(deny_unknown_fields)]
 struct ControllerTable {
     region: Option<aws::Region>,
-    address: Option<crate::controller::Address>,
+    address: Option<controller::Address>,
     ssh_interface: Option<Interface>,
     modal: Option<ClientModal>,
 }
 
 impl Controller {
-    fn of(name: crate::controller::Name, table: ControllerTable) -> Result<Self, String> {
+    fn of(name: controller::Name, table: ControllerTable) -> Result<Self, String> {
         let ControllerTable {
             region,
             address,
@@ -164,7 +165,7 @@ pub(crate) struct ClientModal {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sent {
-    pub(crate) controller: crate::controller::Name,
+    pub(crate) controller: controller::Name,
     #[serde(default)]
     pub(crate) upstreams: Upstreams,
     pub(crate) modal: Option<SentModal>,
@@ -654,7 +655,7 @@ fn below_home() -> Result<PathBuf, String> {
 /// machine config when `controller` is omitted.
 pub(crate) fn client(
     config: Option<&str>,
-    controller: Option<&crate::controller::Name>,
+    controller: Option<&controller::Name>,
 ) -> Result<Option<Client>, String> {
     let path = match (config, controller) {
         (Some(config), _) => PathBuf::from(config),
@@ -702,10 +703,7 @@ pub(crate) fn client(
     }
 }
 
-fn chosen(
-    controllers: Controllers,
-    name: Option<&crate::controller::Name>,
-) -> Result<Client, String> {
+fn chosen(controllers: Controllers, name: Option<&controller::Name>) -> Result<Client, String> {
     let Controllers {
         mut by_name,
         upstreams,
@@ -823,7 +821,7 @@ fn execution_of(
 
 fn controllers_target(
     path: &Path,
-    controllers: BTreeMap<crate::controller::Name, ControllerTable>,
+    controllers: BTreeMap<controller::Name, ControllerTable>,
     upstreams: Upstreams,
     machine_tables: &[(&str, bool)],
 ) -> Result<Target, String> {

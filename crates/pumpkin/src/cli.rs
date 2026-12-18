@@ -30,7 +30,7 @@ use schema::ir::Sha256Digest;
 
 use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
 use crate::Reader;
-use crate::controller::Name as Controller;
+use crate::config::controller::Name as Controller;
 use crate::star::Entry;
 
 /// Run workflows of agents in sandboxes.

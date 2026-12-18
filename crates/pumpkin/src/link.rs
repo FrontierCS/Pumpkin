@@ -140,7 +140,7 @@ pub(crate) struct ListRequest {
     pub(crate) prefixes: Vec<String>,
     /// Whether to list each run, not only those that are live or ended within the last day.
     pub(crate) all: bool,
-    pub(crate) controller: crate::controller::Name,
+    pub(crate) controller: crate::config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -405,7 +405,7 @@ pub(crate) struct ViewRequest {
     pub(crate) target: String,
     pub(crate) deflate: bool,
     /// The client's name for the controller, which the reply's commands to run next name.
-    pub(crate) controller: crate::controller::Name,
+    pub(crate) controller: crate::config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
