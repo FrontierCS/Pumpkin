@@ -5,23 +5,31 @@
 //! other principals make their own calls. A client's calls reach its controller.
 
 use aws::iam::{self, Allow, Call, Ecr, Fill, Placeholder, Resource};
-use clap::ValueEnum;
 
-/// A principal of a deployment of the controller, or a part of one, whose policy
-/// `pumpkin-admin policy` prints.
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum Principal {
-    /// The controller's role: its jobs' providers and their settings.
+// Declares `Principal` and `ALL`, its principals in the order listed, as `voice`'s `statuses!`
+// declares `Exit`, so a principal added to the list is in both.
+macro_rules! principals {
+    ($($principal:ident,)*) => {
+        /// A principal of a deployment of the controller, or a part of one, whose policy
+        /// `pumpkin-admin policy` prints.
+        #[derive(Clone, Copy)]
+        pub(crate) enum Principal {
+            $($principal,)*
+        }
+
+        impl Principal {
+            /// Each, in the order that `pumpkin-admin policy --help` lists them.
+            pub(crate) const ALL: &[Self] = &[$(Self::$principal,)*];
+        }
+    };
+}
+
+principals! {
     Controller,
-    /// The role of the EC2 timer, which terminates instances.
     Timer,
-    /// The EC2 provider's instances' role, which pulls their images.
     Sandbox,
-    /// The role that Modal assumes to import the roles' images.
     ModalPull,
-    /// What a machine whose configuration names `[controllers.<name>]` needs.
     Client,
-    /// What `pumpkin-admin check` needs to read the deployment.
     Check,
 }
 
@@ -63,11 +71,27 @@ const MODAL_PULL: Ecr = Ecr::pull(MODAL_REPOSITORIES);
 
 impl Principal {
     /// Its name, as `pumpkin-admin policy` takes it.
-    pub(crate) fn name(self) -> String {
-        let Some(name) = self.to_possible_value() else {
-            unreachable!("every principal is a value of the command line's");
-        };
-        name.get_name().to_owned()
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Controller => "controller",
+            Self::Timer => "timer",
+            Self::Sandbox => "sandbox",
+            Self::ModalPull => "modal-pull",
+            Self::Client => "client",
+            Self::Check => "check",
+        }
+    }
+
+    /// What it is, as `pumpkin-admin policy --help` says.
+    pub(crate) fn about(self) -> &'static str {
+        match self {
+            Self::Controller => "The controller's role: its jobs' providers and their settings",
+            Self::Timer => "The role of the EC2 timer, which terminates instances",
+            Self::Sandbox => "The EC2 provider's instances' role, which pulls their images",
+            Self::ModalPull => "The role that Modal assumes to import the roles' images",
+            Self::Client => "What a machine whose configuration names `[controllers.<name>]` needs",
+            Self::Check => "What `pumpkin-admin check` needs to read the deployment",
+        }
     }
 }
 
@@ -223,7 +247,7 @@ pub(crate) fn policy(principal: Principal) -> String {
 /// The help of `pumpkin-admin policy`'s placeholders. It says what each stands for, and which
 /// each principal's policy holds.
 pub(crate) fn placeholders() -> String {
-    let principals = Principal::value_variants().iter();
+    let principals = Principal::ALL.iter();
     let all: Vec<&Allow> = principals
         .clone()
         .flat_map(|principal| allows(*principal))
