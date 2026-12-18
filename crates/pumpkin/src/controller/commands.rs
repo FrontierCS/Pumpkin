@@ -30,7 +30,7 @@ use crate::link::{
 pub(crate) fn run(
     client: &config::Client,
     entry: &task::Entry,
-    args: &lang::Args,
+    args: &task::Args,
     config: Option<&str>,
     wait: Option<Printed>,
 ) -> Result<Exit, String> {

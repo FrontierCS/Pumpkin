@@ -51,7 +51,7 @@ pub(super) struct Tree {
 
 /// Hashes every file below the paths that the task reaches in its repository, whether git tracks
 /// it, ignores it or neither.
-pub(super) fn tree(entry: &task::Entry, args: &lang::Args) -> Result<Tree, String> {
+pub(super) fn tree(entry: &task::Entry, args: &task::Args) -> Result<Tree, String> {
     let path = fs::canonicalize(entry.path()).context(entry.path())?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let git = |dir: &Path, args: &[&str]| {
@@ -160,7 +160,7 @@ pub(super) fn send(
     client: &config::Client,
     id: &RunTag,
     tree: &Tree,
-    args: &lang::Args,
+    args: &task::Args,
 ) -> Result<Build, String> {
     let build = Build::of_this("expected to send it to the controller to run the job")?;
     let (sent, keys) = client.sent();
