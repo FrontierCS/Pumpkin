@@ -34,6 +34,7 @@ use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
 use controller_link::{cancel, record};
 use members::Member;
 use progress::{Listing, Unlisted};
+use reap::{Reaping, RunReaped};
 use schema::frame;
 use schema::ir::Sha256Digest;
 use serde::de::DeserializeOwned;
@@ -44,7 +45,6 @@ pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::manifest;
-use crate::reaping::{Reaping, RunReaped};
 
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;

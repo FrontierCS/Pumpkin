@@ -26,7 +26,6 @@ mod job;
 mod keydir;
 mod link;
 mod manifest;
-mod reaping;
 mod run;
 mod sandboxd;
 mod serve;
@@ -35,7 +34,7 @@ mod style;
 
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
-use reaping::{ReapedRuns, STOPPING, Scope, signalled};
+use reap::{ReapedRuns, STOPPING, Scope, signalled};
 use run::{driver_run, run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its

@@ -28,6 +28,7 @@ modal = { path = "../modal" }
 placement = { path = "../placement" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }
+reap = { path = "../reap" }
 recipe = { path = "../recipe" }
 retention = { path = "../retention" }
 route = { path = "../route" }

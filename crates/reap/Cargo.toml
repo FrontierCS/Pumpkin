@@ -1,0 +1,28 @@
+[package]
+name = "reap"
+version.workspace = true
+description = "Stopping runs, and removing what a run that ended or was lost left on its providers"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+config = { path = "../config" }
+containerd-provider = { path = "../containerd-provider" }
+ec2 = { path = "../ec2" }
+modal = { path = "../modal" }
+provider = { path = "../provider" }
+runtime = { path = "../runtime" }
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+voice = { path = "../voice" }
+workspace = { path = "../workspace" }
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

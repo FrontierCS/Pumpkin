@@ -932,6 +932,7 @@ dependencies = [
  "placement",
  "progress",
  "provider",
+ "reap",
  "recipe",
  "retention",
  "route",
@@ -972,6 +973,25 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
+]
+
+[[package]]
+name = "reap"
+version = "0.0.0"
+dependencies = [
+ "config",
+ "containerd-provider",
+ "ec2",
+ "modal",
+ "provider",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
 ]
 
 [[package]]

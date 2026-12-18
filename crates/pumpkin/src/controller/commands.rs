@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
 use progress::ending::{Printed, here};
+use reap::ReapedRuns;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 use voice::{Exit, next, say};
@@ -18,7 +19,6 @@ use super::send::{send, tree};
 use super::{Name, Reached};
 use crate::cli;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
-use crate::reaping::ReapedRuns;
 
 /// Fails, naming each flag given, as each names something of this machine's that a run on the
 /// controller can't use.
@@ -248,10 +248,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
         linked.stream(reached, |link| {
             link.send(&ask, modal.as_deref().unwrap_or_default())?;
             link.read_cancel(|| {
-                say(format_args!(
-                    "stopping run {id}: {}",
-                    crate::reaping::STOPPING
-                ));
+                say(format_args!("stopping run {id}: {}", reap::STOPPING));
             })
         })
     })??;

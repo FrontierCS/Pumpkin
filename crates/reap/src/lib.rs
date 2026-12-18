@@ -11,16 +11,15 @@ use provider::{SandboxId, Sweep, Unusable};
 use runtime::{Reaped, Record, Writer};
 use rustix::process::{Pid, Signal};
 use schema::ir::Name;
+use schema::words::counted;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::counted;
+pub const STOPPING: &str = "it ends once its sandboxes are deleted";
 
-pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
-
-pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
+pub fn signalled(record: &Record) -> Result<bool, String> {
     let id = record.id();
     let Some(pid) = record.driver()? else {
         return Ok(false);
@@ -43,18 +42,18 @@ pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
 /// Whose runs a reap serves: this machine's, or a client's on the controller, with the Modal
 /// configuration file that the client sent, if any.
 #[derive(Clone, Copy)]
-pub(crate) enum Scope<'a> {
+pub enum Scope<'a> {
     Local,
     Controller(Option<&'a Path>),
 }
 
 impl Scope<'_> {
-    pub(crate) fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
+    pub fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
         record.wait(|| {})?;
         Ok(reaped(record, &mut Reaching::new(self)))
     }
 
-    pub(crate) fn sweep(
+    pub fn sweep(
         self,
         runs: &Path,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
@@ -110,14 +109,14 @@ impl Scope<'_> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Reaping {
+pub enum Reaping {
     Reaped(RunReaped),
     Unreaped { id: String, message: String },
     Other { id: String, build: Option<String> },
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct RunReaped {
+pub struct RunReaped {
     id: String,
     record: String,
     unreached: Vec<(Name, String)>,
@@ -139,7 +138,7 @@ impl RunReaped {
         self.unreached.is_empty()
     }
 
-    pub(crate) fn said(self, at: &next::At) -> Result<bool, String> {
+    pub fn said(self, at: &next::At) -> Result<bool, String> {
         self.say(at);
         if let Some(failed) = self.failed {
             return Err(failed);
@@ -211,14 +210,14 @@ impl RunReaped {
 }
 
 #[derive(Default)]
-pub(crate) struct ReapedRuns {
+pub struct ReapedRuns {
     unreaped: Vec<String>,
     unreached: Vec<String>,
     others: BTreeMap<String, Vec<String>>,
 }
 
 impl ReapedRuns {
-    pub(crate) fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
+    pub fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
         match reaping {
             Reaping::Reaped(run) => {
                 run.say(at);
@@ -251,7 +250,7 @@ impl ReapedRuns {
         Ok(())
     }
 
-    pub(crate) fn report(self, at: &next::At) -> Exit {
+    pub fn report(self, at: &next::At) -> Exit {
         let Self {
             unreaped,
             unreached,
