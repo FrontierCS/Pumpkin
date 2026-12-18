@@ -32,7 +32,7 @@ jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 
 The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
 
-To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `provider.json`. For cloud providers it also reads the configuration at the run's `--config` path or the default location. If the provider kind or identity check fails, restore the original settings and credentials before retrying.
+To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `provider.json` as the build that made the run wrote it, so reap a run made by another build with that build. For cloud providers it also reads the configuration at the run's `--config` path or the default location. If that configuration is gone, names no such provider or one of another kind, the reap fails until it is put back. If the identity check fails, restore the original settings and credentials before retrying.
 
 - Containerd uses the recorded socket and namespace. Keep the original daemon at that address.
 - EC2 checks the AWS account, region and scheduler group.

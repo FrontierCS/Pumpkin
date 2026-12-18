@@ -91,15 +91,20 @@ def ready(modal, request: dict) -> dict:
             "which a reap can check"
         )
     environment = modal.Environment.from_context().hydrate()
+    if not environment.name or not environment.object_id:
+        raise Refused(
+            "Modal gives no name or ID for the profile's environment: use a profile whose "
+            "environment has both, which a reap can check"
+        )
     return {
         "workspace": workspace.name,
         "environment": {"name": environment.name, "id": environment.object_id},
     }
 
 
-def pumpkin_app(modal, *, create=False):
-    # A new helper can read changed credentials or a reused environment name.
-    # Check before the App lookup: a missing environment is not an empty App.
+def same_environment(modal) -> None:
+    """Refuses unless the profile reaches the environment the run ran in. A new helper can read
+    changed credentials or a reused environment name."""
     environment = modal.Environment.from_context().hydrate()
     found = (environment.name, environment.object_id)
     recorded = (os.environ["MODAL_ENVIRONMENT"], os.environ["PUMPKIN_MODAL_ENVIRONMENT_ID"])
@@ -109,6 +114,11 @@ def pumpkin_app(modal, *, create=False):
             f"`{recorded[0]}` ({recorded[1]}): restore that environment, or use a profile that "
             "reaches it"
         )
+
+
+def pumpkin_app(modal, *, create=False):
+    # Check before the App lookup: a missing environment is not an empty App.
+    same_environment(modal)
     try:
         return modal.App.lookup(APP, create_if_missing=create)
     except modal.exception.NotFoundError:
@@ -403,6 +413,8 @@ def end(modal, sandbox) -> None:
 
 
 def delete(modal, request: dict) -> dict:
+    # A sandbox of another environment reads as gone, which would note it removed.
+    same_environment(modal)
     failed = {}
     for id in request["ids"]:
         try:
@@ -421,6 +433,7 @@ def console(modal, request: dict) -> str:
     too, unmarked. Then, while the sandbox runs, a line `pumpkin-modal: sidecar <name> exited with
     status <N>` for each sidecar that has ended. Once Modal reports the sandbox ended, the one
     line `pumpkin-modal: sandbox <id> exited with status <N>` instead."""
+    same_environment(modal)
     sandbox = owned(modal, request["run"], request["id"])
     if sandbox is None:
         raise Refused(f"Modal holds no sandbox {request['id']}: expected one of the run's")

@@ -113,7 +113,7 @@ fn cleanup_requires_the_recorded_environment() {
         "repository": "registry.example/pumpkin/roles",
         "dials_from": "192.0.2.1",
     });
-    assert!(serde_json::from_value::<modal::Report>(report.clone()).is_ok());
+    assert!(serde_json::from_value::<modal::Recorded>(report.clone()).is_ok());
     for malformed in [
         Value::Null,
         json!({"name":"work"}),
@@ -122,6 +122,6 @@ fn cleanup_requires_the_recorded_environment() {
         json!({"name":"","id":"en-work"}),
     ] {
         report["environment"] = malformed;
-        assert!(serde_json::from_value::<modal::Report>(report.clone()).is_err());
+        assert!(serde_json::from_value::<modal::Recorded>(report.clone()).is_err());
     }
 }

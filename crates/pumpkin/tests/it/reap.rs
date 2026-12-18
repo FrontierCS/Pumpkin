@@ -134,6 +134,7 @@ fn reaps() {
             pumpkin: <scratch>/runs/20261108-120400-0a000005/driver.pid isn't there: expected the record of a run to have it
             pumpkin: run 20261108-120500-0a000006's sandboxes on provider `local`, if it left any, can't be removed, as it can't be reached: connecting to containerd at /nonexistent/containerd.sock failed: No such file or directory (os error 2): check that containerd is running and that this user can access its socket; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120500-0a000006, to stop reaping it
             pumpkin: run 20261108-lost name can't be reaped: the record <scratch>/runs/20261108-lost name is named by no run tag (the run tag `20261108-lost name` holds ` `: use only ASCII letters, digits, `_`, `.` and `-`): expected a record that `pumpkin run` made
+            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
             pumpkin: 3 runs can't be reaped, as said above: fix what each says, and reap again
             pumpkin: to reap again: pumpkin reap --runs <scratch>/runs
             printed:
@@ -266,18 +267,18 @@ fn a_provider_name_alone_cannot_authorize_cleanup() {
         &[],
         &expect![[r#"
             $ PATH=<scratch>/bin pumpkin reap --runs runs
-            exit status: Some(3)
-            pumpkin: run 20261108-115900-0a000000's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/ec2.toml, names provider `aws` of kind `ec2`, but the run recorded one of kind `modal`: put its `[providers.aws]` table back there, as it was when the run ran; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-115900-0a000000, to stop reaping it
-            pumpkin: run 20261108-120000-0a000001's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the run ran in EC2 region `us-west-2`, but the configuration's `region` is `us-west-1`: set it back to `us-west-2`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120000-0a000001, to stop reaping it
-            pumpkin: run 20261108-120100-0a000002's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/modal.toml, names provider `aws` of kind `modal`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120100-0a000002, to stop reaping it
-            pumpkin: run 20261108-120200-0a000003's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: provider.json does not identify the run's provider (missing field `runtime`): reap it with the Pumpkin build that ran it; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120200-0a000003, to stop reaping it
-            pumpkin: run 20261108-120600-0a000007's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the AWS credentials reach account 999999999999, but the run ran in account 123456789012: use credentials for account 123456789012; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120600-0a000007, to stop reaping it
-            pumpkin: run 20261108-120700-0a000008's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: Modal profile `sim` reaches workspace `team`, but the run ran in workspace `original`: use a profile for workspace `original`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120700-0a000008, to stop reaping it
-            pumpkin: run 20261108-121000-0a00000b's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: Modal profile `sim` reaches environment `dev` (en-replacement), but the run ran in environment `dev` (en-dev): restore that environment, or use a profile that reaches it; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-121000-0a00000b, to stop reaping it
-            pumpkin: run 20261108-121300-0a00000f's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the run's instance timers are in scheduler group `other`, but the configuration's `timer.group` is `pumpkin`: set it back to `other`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-121300-0a00000f, to stop reaping it
-            pumpkin: run 20261108-121400-0a000010's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/local.toml, names provider `aws` of kind `containerd`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-121400-0a000010, to stop reaping it
-            pumpkin: 9 runs ran on a provider that can't be reached, as said above: what each left there may remain
-            pumpkin: to reap again once it can be reached: pumpkin reap --runs <scratch>/runs"#]],
+            exit status: Some(1)
+            pumpkin: run 20261108-115900-0a000000's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/ec2.toml, names provider `aws` of kind `ec2`, but the run recorded one of kind `modal`: put its `[providers.aws]` table back there, as it was when the run ran
+            pumpkin: run 20261108-120000-0a000001's sandboxes on provider `aws`, if it left any, can't be removed: the run ran in EC2 region `us-west-2`, but the configuration's `region` is `us-west-1`: set it back to `us-west-2`
+            pumpkin: run 20261108-120100-0a000002's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/modal.toml, names provider `aws` of kind `modal`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran
+            pumpkin: run 20261108-120200-0a000003's sandboxes on provider `aws`, if it left any, can't be removed: an older pumpkin made the run, and this build doesn't read its provider.json (missing field `runtime`): reap it with the build that ran it
+            pumpkin: run 20261108-120600-0a000007's sandboxes on provider `aws`, if it left any, can't be removed: the AWS credentials reach account 999999999999, but the run ran in account 123456789012: use credentials for account 123456789012
+            pumpkin: run 20261108-120700-0a000008's sandboxes on provider `aws`, if it left any, can't be removed: Modal profile `sim` reaches workspace `team`, but the run ran in workspace `original`: use a profile for workspace `original`
+            pumpkin: run 20261108-121000-0a00000b's sandboxes on provider `aws`, if it left any, can't be removed: Modal profile `sim` reaches environment `dev` (en-replacement), but the run ran in environment `dev` (en-dev): restore that environment, or use a profile that reaches it
+            pumpkin: run 20261108-121300-0a00000f's sandboxes on provider `aws`, if it left any, can't be removed: the run's instance timers are in scheduler group `other`, but the configuration's `timer.group` is `pumpkin`: set it back to `other`
+            pumpkin: run 20261108-121400-0a000010's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/local.toml, names provider `aws` of kind `containerd`, but the run recorded one of kind `ec2`: put its `[providers.aws]` table back there, as it was when the run ran
+            pumpkin: 9 runs can't be reaped, as said above: fix what each says, and reap again
+            pumpkin: to reap again: pumpkin reap --runs <scratch>/runs"#]],
     );
     for (id, _, _) in cases {
         let root = scratch.0.join(format!("runs/{id}"));
@@ -460,14 +461,15 @@ fn reaps_providers() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml
             pumpkin: to remove what it left once its provider can be reached: pumpkin reap --runs <scratch>/runs
             $ PATH=<scratch>/nowhere pumpkin reap --runs runs
-            exit status: Some(3)
+            exit status: Some(1)
             pumpkin: run 20261108-120800-0a000009's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: `aws --version` didn't start: No such file or directory (os error 2): install AWS CLI v2 on `PATH`; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120800-0a000009, to stop reaping it
-            pumpkin: run 20261108-120900-0a00000a's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-120900-0a00000a, to stop reaping it
+            pumpkin: run 20261108-120900-0a00000a's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
             pumpkin: run 20261108-120900-0a00000a was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run 20261108-121100-0a00000c's sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/bare.toml, names no provider `aws`: put its `[providers.aws]` table back there, as it was when the run ran; once it can be, `pumpkin reap --runs <scratch>/runs` removes them, and if it is gone for good, remove the record, <scratch>/runs/20261108-121100-0a00000c, to stop reaping it
+            pumpkin: run 20261108-121100-0a00000c's sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/bare.toml, names no provider `aws`: put its `[providers.aws]` table back there, as it was when the run ran
             pumpkin: run 20261108-121100-0a00000c was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: 3 runs ran on a provider that can't be reached, as said above: what each left there may remain
-            pumpkin: to reap again once it can be reached: pumpkin reap --runs <scratch>/runs
+            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
+            pumpkin: 2 runs can't be reaped, as said above: fix what each says, and reap again
+            pumpkin: to reap again: pumpkin reap --runs <scratch>/runs
             printed:
               20261108-120900-0a00000a
               20261108-121100-0a00000c"#]],

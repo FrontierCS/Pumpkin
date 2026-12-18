@@ -30,7 +30,7 @@ use engine::{Platform, Registry, RepositoryName};
 use provider::{
     Assets, Console, Create, Creator, ImageRef, Listed, ListenDials, Listened, Listens, Meeting,
     Provider, PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep,
-    Undeleted,
+    Undeleted, Unusable,
 };
 use schema::ir::{self, GpuModel, Image, Name};
 use schema::sandbox::SANDBOXD_PATH;
@@ -284,24 +284,31 @@ pub struct Modal {
     fills: Fills,
 }
 
-/// What a run's record keeps of the Modal workspace that [`Modal::connect`] reached.
-///
-/// A reap checks its workspace and environment ([`Modal::reach`]). It also names the profile,
-/// image secret and repository that the run used, and the address it dialed Modal from.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+/// What a run's record keeps of the Modal workspace that [`Modal::connect`] reached: what a reap
+/// checks ([`Recorded`]), and the profile, image secret and repository that the run used, and the
+/// address it dialed Modal from.
+#[derive(Serialize)]
 #[serde(tag = "runtime", rename = "modal")]
-pub struct Report {
+struct Report {
+    #[serde(flatten)]
+    recorded: Recorded,
     profile: Profile,
-    workspace: String,
-    environment: Environment,
     images: ReportedImages,
     repository: String,
     dials_from: Ipv4Addr,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Serialize)]
 struct ReportedImages {
     secret: Option<String>,
+}
+
+/// What a reap checks of a run's report ([`Modal::reach`]): its workspace and environment. It
+/// reads no other field, so a report with more still reads.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+pub struct Recorded {
+    workspace: String,
+    environment: Environment,
 }
 
 impl Modal {
@@ -328,9 +335,11 @@ impl Modal {
         } = script.identify()?;
         registry.check_repository(&images.repository)?;
         let report = Report {
+            recorded: Recorded {
+                workspace,
+                environment: environment.clone(),
+            },
             profile: profile.clone(),
-            workspace,
-            environment: environment.clone(),
             images: ReportedImages {
                 secret: images.secret.clone().map(String::from),
             },
@@ -360,42 +369,46 @@ impl Modal {
         })
     }
 
-    /// Reaches the environment that `report` recorded, in the workspace that `settings`' profile
+    /// Reaches the environment that the run recorded, in the workspace that `settings`' profile
     /// reaches, even if the profile now defaults to another environment. It reads Modal's
     /// configuration file `config` if given, else theirs, through the helper at `script`, writing
     /// in `dir` as [`connect`](Self::connect) does, for a sweep of a run's sandboxes alone:
     /// nothing else of the settings is reached, and nothing is reported. It fails if `config` is
     /// relative, the configuration lacks the profile, or the profile reaches a workspace other
-    /// than `report`'s, or an environment of its name with another ID.
+    /// than the run's, or an environment of its name with another ID, which is refused; if the
+    /// helper fails, it is unreached.
     pub fn reach(
         settings: &Settings,
         config: Option<&Path>,
         script: &Path,
         dir: &Path,
-        report: &Report,
-    ) -> Result<Reached, String> {
+        recorded: &Recorded,
+    ) -> Result<Reached, Unusable> {
         let config = match config {
-            Some(config) => Some(ConfigFile::try_from(config.to_owned())?),
+            Some(config) => {
+                Some(ConfigFile::try_from(config.to_owned()).map_err(Unusable::Refused)?)
+            }
             None => settings.config.clone(),
         };
         let profile = &settings.profile;
         let script = Script::new(script, dir, profile.clone(), config);
-        let identity = script.identify_recorded(&report.environment)?;
-        let recorded = &report.workspace;
-        if identity.workspace != *recorded {
-            return Err(format!(
+        let identity =
+            (script.identify_recorded(&recorded.environment)).map_err(Unusable::Unreached)?;
+        let workspace = &recorded.workspace;
+        if identity.workspace != *workspace {
+            return Err(Unusable::Refused(format!(
                 "Modal profile `{profile}` reaches workspace `{}`, but the run ran in workspace \
-                 `{recorded}`: use a profile for workspace `{recorded}`",
+                 `{workspace}`: use a profile for workspace `{workspace}`",
                 identity.workspace
-            ));
+            )));
         }
-        let recorded = &report.environment;
-        if identity.environment != *recorded {
-            return Err(format!(
+        let environment = &recorded.environment;
+        if identity.environment != *environment {
+            return Err(Unusable::Refused(format!(
                 "Modal profile `{profile}` reaches environment {}, but the run ran in environment \
-                 {recorded}: restore that environment, or use a profile that reaches it",
+                 {environment}: restore that environment, or use a profile that reaches it",
                 identity.environment
-            ));
+            )));
         }
         let helper = Helper {
             script,

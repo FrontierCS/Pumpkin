@@ -1615,24 +1615,24 @@ fn reap_by_writer() {
         ],
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
-            exit status: Some(3)
+            exit status: Some(1)
             pumpkin: run <own> was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
+            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
             pumpkin: run <unreached> was lost, as its driver ended without an outcome.json: it is now recorded as failed
             pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
-            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
-            pumpkin: to reap again once it can be reached: pumpkin reap --controller alice
+            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
+            pumpkin: to reap again: pumpkin reap --controller alice
             printed:
               <own>
               <unreached>
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin reap
-            exit status: Some(3)
-            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed, as it can't be reached: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran; once it can be, `pumpkin reap --controller alice` removes them, and if it is gone for good, remove the record, <scratch>/home/.pumpkin/runs/<unreached>, to stop reaping it
+            exit status: Some(1)
+            pumpkin: run <unreached>'s sandboxes on provider `aws`, if it left any, can't be removed: the configuration that ran it, <scratch>/gone.toml, can't be read (No such file or directory (os error 2)): put it back there, as it was when the run ran
             pumpkin: to reap runs made by an older pumpkin, use that build: <old>
             pumpkin: to reap runs made by pumpkin 1.2.3, use that build: <other>
-            pumpkin: 1 run ran on a provider that can't be reached, as said above: what each left there may remain
-            pumpkin: to reap again once it can be reached: pumpkin reap --controller alice"#]],
+            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
+            pumpkin: to reap again: pumpkin reap --controller alice"#]],
     );
 }
 

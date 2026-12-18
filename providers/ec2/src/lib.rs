@@ -20,6 +20,7 @@ use identity::Documents;
 use provider::{
     Admits, Assets, Console, Create, Created, Creator, ImageRef, Listed, Meeting, Provider,
     PublishError, Ready, Reservation, Role, RunTag, SandboxId, SandboxdRef, Sweep, Undeleted,
+    Unusable,
 };
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
 use schema::sandbox::PrivateDial;
@@ -257,17 +258,17 @@ impl<'e> Ec2<'e> {
         registry.check_repository(&images.sandboxd)?;
         let Timer { group, role_arn } = timer.clone();
         let report = Report {
-            region: region.as_str().to_owned(),
-            account,
+            recorded: Recorded {
+                region: region.as_str().to_owned(),
+                account,
+                timer_group: group.0.clone(),
+            },
             caller: arn,
             repositories: Repositories {
                 roles: format!("{}/{}", registry.address(), images.roles),
                 sandboxd: format!("{}/{}", registry.address(), images.sandboxd),
             },
-            timer: RecordedTimer {
-                group: group.0.clone(),
-                role_arn: role_arn.as_str().to_owned(),
-            },
+            timer_role_arn: role_arn.as_str().to_owned(),
         };
         let Ok(report) = serde_json::to_value(report) else {
             unreachable!("a report of strings is always JSON")
@@ -289,65 +290,66 @@ impl<'e> Ec2<'e> {
     }
 }
 
-/// What a run's record keeps of the AWS account and region that [`Ec2::connect`] reached.
-///
-/// A reap checks its region, scheduler group and account ([`Ec2::reach`]). It also names the
-/// caller, repositories and timer role that the run used.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+/// What a run's record keeps of the AWS account and region that [`Ec2::connect`] reached: what a
+/// reap checks ([`Recorded`]), and the caller, repositories and timer role that the run used.
+#[derive(Serialize)]
 #[serde(tag = "runtime", rename = "ec2")]
-pub struct Report {
-    region: String,
-    account: String,
+struct Report {
+    #[serde(flatten)]
+    recorded: Recorded,
     caller: String,
     repositories: Repositories,
-    timer: RecordedTimer,
+    timer_role_arn: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Serialize)]
 struct Repositories {
     roles: String,
     sandboxd: String,
 }
 
+/// What a reap checks of a run's report ([`Ec2::reach`]): its region, account and scheduler group.
+/// It reads no other field, so a report with more still reads.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-struct RecordedTimer {
-    group: String,
-    role_arn: String,
+pub struct Recorded {
+    region: String,
+    account: String,
+    timer_group: String,
 }
 
 impl Ec2<'_> {
     /// Connects to AWS in `settings.region` solely for sweeping a run's instances, once the
-    /// settings and the credentials match the region, scheduler group and account that `report`
-    /// recorded.
-    pub fn reach(settings: &Settings, report: &Report) -> Result<Reached, String> {
-        let Report {
+    /// settings and the credentials match the region, scheduler group and account that the run
+    /// recorded. A mismatch is refused; a failure to reach AWS leaves it unreached.
+    pub fn reach(settings: &Settings, recorded: &Recorded) -> Result<Reached, Unusable> {
+        let Recorded {
             region,
             account,
-            timer: RecordedTimer { group, .. },
-            ..
-        } = report;
+            timer_group: group,
+        } = recorded;
         let configured = settings.region.as_str();
         if region != configured {
-            return Err(format!(
+            return Err(Unusable::Refused(format!(
                 "the run ran in EC2 region `{region}`, but the configuration's `region` is \
                  `{configured}`: set it back to `{region}`"
-            ));
+            )));
         }
         let configured = &settings.timer.group.0;
         if group != configured {
-            return Err(format!(
+            return Err(Unusable::Refused(format!(
                 "the run's instance timers are in scheduler group `{group}`, but the \
                  configuration's `timer.group` is `{configured}`: set it back to `{group}`"
-            ));
+            )));
         }
-        let cli = Cli::connect(settings.region.clone())?;
-        let identity: Identity = cli.json(&CALLS.identity, &[], Bound::Call)?;
+        let cli = Cli::connect(settings.region.clone()).map_err(Unusable::Unreached)?;
+        let identity: Identity =
+            (cli.json(&CALLS.identity, &[], Bound::Call)).map_err(Unusable::Unreached)?;
         if identity.account != *account {
-            return Err(format!(
+            return Err(Unusable::Refused(format!(
                 "the AWS credentials reach account {}, but the run ran in account {account}: use \
                  credentials for account {account}",
                 identity.account
-            ));
+            )));
         }
         let group = settings.timer.group.clone();
         Ok(Reached { cli, group })
