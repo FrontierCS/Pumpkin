@@ -16,7 +16,6 @@ use voice::next;
 use super::failure::{self, Failures};
 use super::talk::Talk;
 use super::{Held, when};
-use crate::controller;
 use crate::progress::{self, Listed, Row};
 
 /// How many marks at most a lane's answers and failures are drawn as across the run's time: a
@@ -223,7 +222,7 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
         "log_epoch": held.log_epoch,
     });
     if again {
-        run["again"] = match controller::here(record, None, None) {
+        run["again"] = match crate::ending::here(record, None, None) {
             Ok(args) => json!({ "command": next::run_again(&args) }),
             Err(error) => json!({ "error": error }),
         };

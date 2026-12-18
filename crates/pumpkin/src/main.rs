@@ -207,7 +207,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
-            let args = controller::here(&record, None, Some(name))?;
+            let args = ending::here(&record, None, Some(&name.to_string()))?;
             let at = next::At::Controller(name.to_string());
             return end(&record, &ending, printed, &at, &args);
         }

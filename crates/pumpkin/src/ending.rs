@@ -226,3 +226,45 @@ pub(crate) fn returned(values: &[(Name, Value)]) -> String {
 pub(crate) fn closing(id: &str, how: &str, dir: &Path) -> String {
     format!("run {id} {how}; its record is {}", dir.display())
 }
+
+/// The command line of a run that went to the controller, for this machine: the task's entry as
+/// its path in this machine's repository, whose files the run's tree holds where the repository
+/// does, `config`, if given, in place of the `--config` it had, and `controller`, if given, by
+/// `--controller`. A record whose command doesn't end with an entry below the run's tree on the
+/// controller gives its command as it is.
+pub(crate) fn here(
+    record: &Record,
+    config: Option<&str>,
+    controller: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let args = record.args();
+    let tree = format!("/{}/", record.id());
+    let below = args.split_last().and_then(|(entry, flags)| {
+        let (_, below) = entry.split_once(&tree)?;
+        Some((below, flags))
+    });
+    let Some((below, flags)) = below else {
+        return Ok(args.to_vec());
+    };
+    let mut words = Vec::new();
+    if let Some(config) = config {
+        words.extend([
+            "--config".to_owned(),
+            workspace::absolute_utf8(config, "the configuration")?,
+        ]);
+    }
+    if let Some(controller) = controller {
+        words.extend(["--controller".to_owned(), controller.to_owned()]);
+    }
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        if flag == "--config" {
+            flags.next();
+        } else {
+            words.push(flag.clone());
+        }
+    }
+    let entry = workspace::Workspace::find()?.repository().join(below);
+    words.push(entry.to_string_lossy().into_owned());
+    Ok(words)
+}
