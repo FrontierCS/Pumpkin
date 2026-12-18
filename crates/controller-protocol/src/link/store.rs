@@ -7,7 +7,7 @@
 use std::io::{self, Cursor, Read, Write};
 use std::process::ChildStdin;
 
-use controller_link::stream::{Head, Unanswered};
+use controller_link::stream::{self, Head, Unanswered};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use schema::frame::{self, MAX_BODY_BYTES};
@@ -47,10 +47,10 @@ impl Request for Lacks {
         ))
     }
 
-    fn received(head: LacksHead, link: &mut Link) -> Result<Vec<Missing>, Unanswered> {
+    fn received(head: LacksHead, input: &mut impl Read) -> Result<Vec<Missing>, Unanswered> {
         let LacksHead::Missing { body_bytes } = head;
-        let blobs: Vec<Missing> =
-            serde_json::from_slice(&link.body(body_bytes)?).map_err(|error| {
+        let blobs: Vec<Missing> = serde_json::from_slice(&stream::read_body(input, body_bytes)?)
+            .map_err(|error| {
                 Unanswered::Failed(format!(
                     "the listing of missing blobs doesn't read: {error}"
                 ))

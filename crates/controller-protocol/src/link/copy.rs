@@ -1,6 +1,7 @@
 //! The files a copy holds, and the files and directories that fill it in.
 //! Paths travel as Unix names, including ones that aren't UTF-8.
 
+use std::io::Read;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -10,7 +11,7 @@ use controller_link::stream::Unanswered;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 
-use super::{Ask, Link, Request};
+use super::{Ask, Request};
 
 // Set from the largest controller record measured:
 // https://github.com/FrontierCS/Pumpkin/pull/121
@@ -49,7 +50,7 @@ impl Request for CopiedRequest {
         Ok((CopiedHead::Noted, Vec::new()))
     }
 
-    fn received(head: CopiedHead, _: &mut Link) -> Result<(), Unanswered> {
+    fn received(head: CopiedHead, _: &mut impl Read) -> Result<(), Unanswered> {
         let CopiedHead::Noted = head;
         Ok(())
     }

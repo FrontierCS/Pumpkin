@@ -287,7 +287,7 @@ pub fn reap(client: &config::Client) -> Result<Exit, String> {
             // A reap asked again after a cut says again each run that it leaves a problem of, so
             // the last attempt's runs alone are counted.
             let mut reaped = ReapedRuns::default();
-            let read = ReapRequest::read(link, |reaping| reaped.said(reaping, &at));
+            let read = link.read_reap(|reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {
                 if matches!(error, Unanswered::Unreached(_)) {
                     say(

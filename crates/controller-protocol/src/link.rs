@@ -76,8 +76,8 @@ pub trait Request {
     /// The head of `answer`, and its body, of the length that the head gives.
     fn sent(answer: Self::Answer) -> io::Result<(Self::Head, Vec<u8>)>;
 
-    /// The answer that `head` begins, with its body, if it has one, read from `link`.
-    fn received(head: Self::Head, link: &mut Link) -> Result<Self::Answer, Unanswered>;
+    /// The answer that `head` begins, with its body, if it has one, read from `input`.
+    fn received(head: Self::Head, input: &mut impl Read) -> Result<Self::Answer, Unanswered>;
 }
 
 /// A request's head, followed by its body in frames of their own.
@@ -167,9 +167,9 @@ impl Request for ListRequest {
         Ok((ListedHead::Listed { body_bytes }, body))
     }
 
-    fn received(head: ListedHead, link: &mut Link) -> Result<Listed, Unanswered> {
+    fn received(head: ListedHead, input: &mut impl Read) -> Result<Listed, Unanswered> {
         let ListedHead::Listed { body_bytes } = head;
-        stream::json::read(&mut link.stdout, body_bytes, "its listing")
+        stream::json::read(input, body_bytes, "its listing")
     }
 }
 
@@ -246,9 +246,9 @@ impl Request for JobsRequest {
         Ok((JobsHead::Jobs { body_bytes }, body))
     }
 
-    fn received(head: JobsHead, link: &mut Link) -> Result<Jobs, Unanswered> {
+    fn received(head: JobsHead, input: &mut impl Read) -> Result<Jobs, Unanswered> {
         let JobsHead::Jobs { body_bytes } = head;
-        serde_json::from_slice(&link.body(body_bytes)?)
+        serde_json::from_slice(&stream::read_body(input, body_bytes)?)
             .map_err(|error| Unanswered::Failed(format!("its jobs don't read: {error}")))
     }
 }
@@ -341,7 +341,7 @@ impl Request for StartRequest {
         })
     }
 
-    fn received(head: StartHead, _: &mut Link) -> Result<StartAnswer, Unanswered> {
+    fn received(head: StartHead, _: &mut impl Read) -> Result<StartAnswer, Unanswered> {
         match head {
             StartHead::Started { unrecorded } => Ok(StartAnswer::Started { unrecorded }),
             StartHead::AlreadyStarted => Ok(StartAnswer::AlreadyStarted),
@@ -386,14 +386,13 @@ impl ReapRequest {
     /// Reads the answer to a reap, once sent, giving `reported` what came of each run as it
     /// arrives; or the message of its refusal, or `reported`'s error.
     pub fn read(
-        link: &mut Link,
+        input: &mut impl Read,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<Result<(), String>, Unanswered> {
         loop {
-            match stream::item_head(&mut link.stdout)? {
+            match stream::item_head(input)? {
                 Ok(ReapHead::Run { body_bytes }) => {
-                    let reaping =
-                        stream::json::read(&mut link.stdout, body_bytes, "its reap of a run")?;
+                    let reaping = stream::json::read(input, body_bytes, "its reap of a run")?;
                     if let Err(error) = reported(reaping) {
                         return Ok(Err(error));
                     }
@@ -454,7 +453,7 @@ impl Request for ViewRequest {
         Ok((head, body))
     }
 
-    fn received(head: ViewedHead, link: &mut Link) -> Result<Viewed, Unanswered> {
+    fn received(head: ViewedHead, input: &mut impl Read) -> Result<Viewed, Unanswered> {
         let ViewedHead::Viewed {
             status,
             content_type,
@@ -476,7 +475,7 @@ impl Request for ViewRequest {
         let Some(content_type) = ContentType::parsed(&content_type) else {
             return Err(unsent("type", &content_type, ContentType::Json.text()));
         };
-        let body = link.body(body_bytes)?;
+        let body = stream::read_body(input, body_bytes)?;
         Ok(Viewed {
             status,
             content_type,
@@ -669,8 +668,16 @@ impl Link {
     pub fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
         match self.received("the answer")? {
             Head::Refused { message } => Ok(Err(message)),
-            Head::Answered(head) => R::received(head, self).map(Ok),
+            Head::Answered(head) => R::received(head, &mut self.stdout).map(Ok),
         }
+    }
+
+    /// Reads the answer to a reap, once sent, as [`ReapRequest::read`] does.
+    pub fn read_reap(
+        &mut self,
+        reported: impl FnMut(Reaping) -> Result<(), String>,
+    ) -> Result<Result<(), String>, Unanswered> {
+        ReapRequest::read(&mut self.stdout, reported)
     }
 
     pub fn read_cancel(
@@ -709,10 +716,6 @@ impl Link {
             self.send(&ask, held)?;
             Ok(&mut self.stdout)
         })
-    }
-
-    fn body(&mut self, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
-        stream::read_body(&mut self.stdout, body_bytes)
     }
 
     fn received<T: DeserializeOwned>(&mut self, what: &str) -> Result<T, Unanswered> {

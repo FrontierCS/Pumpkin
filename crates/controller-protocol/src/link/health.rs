@@ -1,12 +1,12 @@
 //! Health check request and answer over the controller link.
 
-use std::io;
+use std::io::{self, Read};
 
 use controller_link::stream::Unanswered;
 use engine::prune::Disk;
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Link, Request};
+use super::{Ask, Request};
 
 #[derive(Serialize, Deserialize)]
 pub struct HealthRequest {}
@@ -29,7 +29,7 @@ impl Request for HealthRequest {
         Ok((HealthHead::Health(health), Vec::new()))
     }
 
-    fn received(head: HealthHead, _: &mut Link) -> Result<Health, Unanswered> {
+    fn received(head: HealthHead, _: &mut impl Read) -> Result<Health, Unanswered> {
         let HealthHead::Health(health) = head;
         Ok(health)
     }
