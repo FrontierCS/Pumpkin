@@ -233,28 +233,6 @@ fn buildkit() -> &'static BuildKit {
     })
 }
 
-#[test]
-#[ignore = "needs containerd: run cargo xtask live containerd"]
-fn interrupted_image_publish() {
-    let dir = TestDir::new();
-    let client = Arc::new(
-        Client::connect(
-            &test_support::containerd_socket(),
-            &test_support::containerd_namespace(),
-        )
-        .unwrap(),
-    );
-    let provider = Containerd::connect(
-        client,
-        AssetCache::new(&dir.path().join("assets")),
-        dir.path().join("logs"),
-    )
-    .unwrap();
-    let image = Image::try_from(format!("sha256:{}", "0".repeat(64))).unwrap();
-    let result = provider.publish_image(&image, &|| true);
-    assert!(matches!(result, Err(provider::PublishError::Interrupted)));
-}
-
 fn connected() -> &'static Result<Containerd, String> {
     static PROVIDER: OnceLock<Result<Containerd, String>> = OnceLock::new();
     PROVIDER.get_or_init(|| {

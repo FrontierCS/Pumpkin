@@ -30,7 +30,7 @@ pub use spec::{
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
 pub const DEFAULT_NAMESPACE: &str = "pumpkin";
 pub const SNAPSHOTTER: &str = "overlayfs";
-pub const RUNTIME: &str = "io.containerd.runc.v2";
+pub(crate) const RUNTIME: &str = "io.containerd.runc.v2";
 
 pub fn validate_namespace(namespace: &str) -> Result<(), String> {
     parse_namespace(namespace).map(|_| ())
