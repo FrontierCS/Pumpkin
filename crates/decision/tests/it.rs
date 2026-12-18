@@ -877,6 +877,52 @@ fn quotas() {
 }
 
 #[test]
+fn a_later_call_spends_time_after_an_exact_timeout() {
+    check(
+        |ir| {
+            let train = &mut ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"];
+            train["cumulative_seconds"] = json!(10);
+            train["call_timeout_seconds"] = json!(6);
+        },
+        r#"
+        0 work_started
+        1000 call train 10
+        2000 call_started 0
+        8000 call_timed_out 0
+        8100 call_failed 0 the call's timeout passed
+        8100 call_torn_down 0
+        8200 call train 10
+        9000 call_started 1
+        9001 call_returned 1 raw_score=1
+        9001 call_torn_down 1
+        9100 status 1
+        "#,
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1000 call train 10
+              reply to op 1: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":10}}
+              start call 0 of train on op 1's payload of 10 bytes, with a timeout of 6s
+            2000 call_started 0
+            8000 call_timed_out 0
+            8100 call_failed 0 the call's timeout passed
+            8100 call_torn_down 0
+            8200 call train 10
+              reply to op 2: {"kind":"call","job":1,"remaining":{"calls":98,"seconds":4}}
+              start call 1 of train on op 2's payload of 10 bytes, with a timeout of 4s
+            9000 call_started 1
+            9001 call_returned 1 raw_score=1
+            9001 call_torn_down 1
+            9100 status 1
+              reply to op 3: {"kind":"status","job":1,"state":"completed","returned":{"raw_score":1},"remaining":{"calls":98,"seconds":3}}
+        "#]],
+    );
+}
+
+#[test]
 fn job_functions() {
     check(
         |ir| {
@@ -2386,6 +2432,50 @@ fn lease_times() {
     );
 }
 
+// A lease that is closing or has ended still counts the time it used against its holder's
+// cumulative time, which the holder's later leases share.
+#[test]
+fn a_closed_lease_still_counts_its_time() {
+    check(
+        leasing,
+        r"
+        0 work_started
+        1000 gpu.open
+        2000 lease_ready 0
+        602000 gpu.close 0
+        602500 gpu.open
+        603000 lease_ready 1
+        604000 lease_ended 0
+        1203000 tick
+        ",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1000 gpu.open
+              reply to op 1: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
+              open lease 0 of gpu, as instance 0, started by 18000000
+            2000 lease_ready 0
+              (tick due at 902000)
+            602000 gpu.close 0
+              reply to op 2: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":0,"cumulative_seconds":600,"commands":3}}
+              close lease 0
+              (tick due at 18000000)
+            602500 gpu.open
+              reply to op 3: {"kind":"lease","lease":1,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":600,"commands":3}}
+              open lease 1 of gpu, as instance 1, started by 18000000
+            603000 lease_ready 1
+              (tick due at 1203000)
+            604000 lease_ended 0
+            1203000 tick
+              close lease 1
+              (tick due at 18000000)
+        "#]],
+    );
+}
+
 #[test]
 fn leases_end_with_work() {
     check(
@@ -2488,23 +2578,26 @@ fn lease_shares() {
     );
 }
 
+/// [`leasing`], with a second grant, `cpu`, of one instance on a runner of its own.
+fn two_grants(ir: &mut Value) {
+    leasing(ir);
+    let mut runner = ir["roles"][3].clone();
+    runner["name"] = json!("cpu_runner");
+    ir["roles"].as_array_mut().unwrap().push(runner);
+    let mut cpu = ir["roles"][0]["runtime"]["agent"]["grants"][1].clone();
+    cpu["name"] = json!("cpu");
+    cpu["session"]["runner"] = json!("cpu_runner");
+    cpu["session"]["instances"] = json!(1);
+    ir["roles"][0]["runtime"]["agent"]["grants"]
+        .as_array_mut()
+        .unwrap()
+        .insert(2, cpu);
+}
+
 #[test]
 fn sessions_apart() {
     check(
-        |ir| {
-            leasing(ir);
-            let mut runner = ir["roles"][3].clone();
-            runner["name"] = json!("cpu_runner");
-            ir["roles"].as_array_mut().unwrap().push(runner);
-            let mut cpu = ir["roles"][0]["runtime"]["agent"]["grants"][1].clone();
-            cpu["name"] = json!("cpu");
-            cpu["session"]["runner"] = json!("cpu_runner");
-            cpu["session"]["instances"] = json!(1);
-            ir["roles"][0]["runtime"]["agent"]["grants"]
-                .as_array_mut()
-                .unwrap()
-                .insert(2, cpu);
-        },
+        two_grants,
         r"
         0 work_started
         1000 gpu.open
@@ -3197,6 +3290,67 @@ fn call_leases() {
     );
 }
 
+// Each call of a target starts with its session's cumulative time whole, however much an earlier
+// call spent.
+#[test]
+fn each_call_leases_from_whole_time() {
+    check(
+        |ir| {
+            holders_leasing(ir);
+            let train_box = &mut ir["roles"][1]["runtime"]["target"]["sessions"][0]["session"];
+            train_box["cumulative_seconds"] = json!(30);
+        },
+        r"
+        0 work_started
+        1000 call train 10
+        2000 call_started 0
+        2100 @0 box.open
+        3000 lease_ready 0
+        23000 call_returned 0 raw_score=1
+        23000 call_torn_down 0
+        24000 lease_ended 0
+        24100 call train 10
+        25000 call_started 1
+        25100 @1 box.open
+        26000 lease_ready 1
+        56000 tick
+        ",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1000 call train 10
+              reply to op 1: {"kind":"call","job":0,"remaining":{"calls":99,"seconds":12000}}
+              start call 0 of train on op 1's payload of 10 bytes, with a timeout of 50s
+            2000 call_started 0
+            2100 @0 box.open
+              reply to op 2: {"kind":"lease","lease":0,"remaining":{"instances":0,"instance_seconds":100,"cumulative_seconds":30,"commands":2}}
+              open lease 0 of box for job 0, as instance 0, started by 52000
+            3000 lease_ready 0
+              (tick due at 33000)
+            23000 call_returned 0 raw_score=1
+              close lease 0
+              (tick due at 18000000)
+            23000 call_torn_down 0
+            24000 lease_ended 0
+            24100 call train 10
+              reply to op 3: {"kind":"call","job":1,"remaining":{"calls":98,"seconds":11979}}
+              start call 1 of train on op 3's payload of 10 bytes, with a timeout of 50s
+            25000 call_started 1
+            25100 @1 box.open
+              reply to op 4: {"kind":"lease","lease":1,"remaining":{"instances":0,"instance_seconds":100,"cumulative_seconds":30,"commands":2}}
+              open lease 1 of box for job 1, as instance 0, started by 75000
+            26000 lease_ready 1
+              (tick due at 56000)
+            56000 tick
+              close lease 1
+              (tick due at 18000000)
+        "#]],
+    );
+}
+
 #[test]
 fn final_call_leases() {
     check(
@@ -3688,6 +3842,73 @@ fn shared_calls_serialize_across_grants_and_drain_before_judging() {
               finish: zoe: AgentExited(Code(0)), missing
               bob: AgentExited(Code(0)), missing
               final returned [score=0]
+        "#]],
+    );
+}
+
+// Each grant's cumulative time is its own: two ready leases of different grants don't share it.
+#[test]
+fn ready_leases_of_two_grants() {
+    check(
+        two_grants,
+        r"
+        0 work_started
+        1000 gpu.open
+        1100 cpu.open
+        2000 lease_ready 0
+        2000 lease_ready 1
+        ",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1000 gpu.open
+              reply to op 1: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
+              open lease 0 of gpu, as instance 0, started by 18000000
+            1100 cpu.open
+              reply to op 2: {"kind":"lease","lease":1,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
+              open lease 1 of cpu, as instance 0, started by 18000000
+            2000 lease_ready 0
+              (tick due at 902000)
+            2000 lease_ready 1
+        "#]],
+    );
+}
+
+// A command's timeout is bounded by its lease's share of the grant's cumulative time, not only by
+// the lease's own life.
+#[test]
+fn a_command_outlasting_its_share_of_cumulative_time() {
+    check(
+        leasing,
+        r"
+        0 work_started
+        1000 gpu.open
+        1100 gpu.open
+        2000 lease_ready 0
+        2000 lease_ready 1
+        4000 gpu.run 0 700 sleep 1
+        ",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 18010000)
+            0 work_started
+              (tick due at 18000000)
+            1000 gpu.open
+              reply to op 1: {"kind":"lease","lease":0,"remaining":{"instances":1,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
+              open lease 0 of gpu, as instance 0, started by 18000000
+            1100 gpu.open
+              reply to op 2: {"kind":"lease","lease":1,"remaining":{"instances":0,"instance_seconds":900,"cumulative_seconds":1200,"commands":3}}
+              open lease 1 of gpu, as instance 1, started by 18000000
+            2000 lease_ready 0
+              (tick due at 902000)
+            2000 lease_ready 1
+              (tick due at 602000)
+            4000 gpu.run 0 700 sleep 1
+              refuse op 3: the timeout of 700 s is longer than lease 0 has left, 598 s: run it again as `sandboxctl call gpu.run 0 --timeout 598 -- sleep 1`
         "#]],
     );
 }

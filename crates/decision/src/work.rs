@@ -21,18 +21,22 @@ pub(super) struct AgentWork {
 
 #[derive(Debug)]
 pub(super) struct Ended {
-    pub(super) reason: WorkEnd,
-    pub(super) torn_down: bool,
+    reason: WorkEnd,
+    torn_down: bool,
 }
 
 impl AgentWork {
     fn outcome(&self, agent: AgentId) -> AgentOutcome {
-        let Some(end) = &self.ended else {
+        let Some(Ended {
+            reason,
+            torn_down: true,
+        }) = &self.ended
+        else {
             unreachable!("the final call starts only once every agent has ended and torn down")
         };
         AgentOutcome {
             agent,
-            work_end: end.reason.clone(),
+            work_end: reason.clone(),
             output: self.output.clone().map(|payload| AgentOutput {
                 payload,
                 finalized: self.grace_end.is_some(),
@@ -54,6 +58,20 @@ impl Core<'_> {
         match work.grace_end {
             Some(end) if end < deadline => Some((end, WorkEnd::Finalized)),
             _ => Some((deadline, WorkEnd::Deadline)),
+        }
+    }
+
+    pub(super) fn start_work(&mut self) {
+        if let Phase::Work { deadline } = &mut self.phase {
+            *deadline = (*deadline).min(self.now.saturating_add(self.workflow.work_deadline()));
+        }
+    }
+
+    pub(super) fn agent_torn_down(&mut self, agent: AgentId) {
+        if let Some(work) = self.agents.get_mut(&agent)
+            && let Some(end) = &mut work.ended
+        {
+            end.torn_down = true;
         }
     }
 
