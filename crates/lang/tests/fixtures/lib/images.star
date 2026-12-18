@@ -3,8 +3,6 @@ its images: the agent's, on the package's build tools with its toolchain copied 
 harness added on it, and the trainer's and the final call's target's, each a stage of one
 recipe."""
 
-load("//lib/submit.star", "submit")
-
 # The run's choices, each given as `--arg <name>=<value>`, or else its default.
 MODEL = arg("model", str, default = "model-small")
 DEADLINE = arg("deadline", int, default = 5 * 3600)
@@ -42,9 +40,9 @@ def train(target: Target, payload: Payload):
     target.run(["/opt/judge/run"])
     return json.decode(target.get("/pumpkin/out/result.json"))
 
-def final_call(target: Target, submissions):
-    """Runs the judge on the submission, and shows the result it wrote."""
-    target.put("/pumpkin/in/payload", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Runs the judge on the output, and shows the result it wrote."""
+    target.put("/pumpkin/in/payload", outputs["agent"])
     target.run(["/opt/judge/run"])
     return {"result": target.get("/pumpkin/out/result.json")}
 
@@ -86,7 +84,7 @@ def images_task(*, agent):
                             "calls": 10,
                             "call_timeout_seconds": 600,
                         }},
-                        {"name": "final", "now": {"body": submit, "payload_max_bytes": 64 * KiB}},
+                        {"name": "final", "output": "submit"},
                     ],
                 }},
             },

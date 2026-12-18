@@ -3,13 +3,10 @@
 //! The core authorizes every op from the raw request ([`Request`]), and refuses it, with a
 //! reason that says what to do instead, if it fails any of these:
 //!
-//! - The agent's ops are taken only during the work phase, and not once it has called `end_work`,
-//!   through its finalize grace too; a call's, only while its body drives its target.
-//! - An op names a grant its caller's role holds: a call one of the agent's job functions, a
-//!   session's function one of its role's sessions, and a now function's call one of the agent's
-//!   now functions.
-//! - Its payload fits its function's `payload_max_bytes`; a job function's
-//!   caller's arguments read as its body's parameters are typed.
+//! - Agents can issue ops until they lock their outputs or their work ends. A job
+//!   can issue ops only while its body drives its target.
+//! - The caller holds the grant. Its arguments match the grant and the payload fits the job
+//!   or final call. Finishing without changing the output takes no payload.
 //! - A job function has calls left, none of its calls queued, running or not yet torn down, and
 //!   call time left. A refused call is not charged.
 //! - A session has fewer leases open than its `instances`, and time left, for its caller, and a
@@ -31,18 +28,16 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use core::time::Duration;
 
-use schema::ir::{Argv, Container, Name};
+use schema::ir::{Argv, Container, Name, OutputMode};
 use schema::sandbox::op::{
     CommandStatus, JobState, Last, LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply,
     OpReply, OpsReply, REASON_BYTES, SessionOp, StatusReply, TransferEnd, TransferStatus,
 };
-use schema::workflow::{
-    AgentId, ContainerId, JobFunctionId, JobOf, NowFunctionId, RoleId, SessionId,
-};
+use schema::workflow::{AgentId, ContainerId, JobFunctionId, JobOf, RoleId, SessionId};
 
 use super::jobs::{Job, State};
 use super::leases::{self, Work};
-use super::{Action, Caller, Core, Direction, JobId, LeaseId, OpId, PayloadRef, Phase, Request};
+use super::{Action, Caller, Core, Direction, JobId, LeaseId, OpId, Phase, Request};
 
 /// A caller whose ops the run takes now, with the role whose grants it holds, and when its work
 /// ends, unless it ends it first, as a time since the run started.
@@ -59,7 +54,7 @@ pub(super) enum Working {
 }
 
 impl Working {
-    pub(super) fn caller(&self) -> Caller {
+    fn caller(&self) -> Caller {
         match self {
             Self::Agent { id, .. } => Caller::Agent(*id),
             Self::Job { job, .. } => Caller::Job(*job),
@@ -84,7 +79,7 @@ impl Working {
 pub(super) enum Held {
     Job(JobFunctionId),
     Session(SessionId),
-    Now(NowFunctionId),
+    Output(AgentId, OutputMode),
 }
 
 impl Core<'_> {
@@ -166,11 +161,6 @@ impl Core<'_> {
                 payload,
                 arguments,
             } => self.call(working, &function, payload, &arguments, then),
-            Request::Now {
-                function,
-                payload,
-                evaluated,
-            } => self.now(working, &function, &payload, evaluated, then),
             Request::Session { grant, op } => self.session(working, &grant, op, then),
         }
     }
@@ -186,7 +176,7 @@ impl Core<'_> {
     ) -> Result<OpReply, String> {
         let id = match self.held(working, grant)? {
             Held::Session(id) => id,
-            held @ (Held::Job(..) | Held::Now(..)) => {
+            held @ (Held::Job(..) | Held::Output(..)) => {
                 return Err(held.misnamed(grant, "a session"));
             }
         };
@@ -292,10 +282,15 @@ impl Core<'_> {
         let lease = (self.workflow.sessions())
             .find(|(_, grant)| grant.holder.role() == role && grant.name == *name)
             .map(|(id, _)| Held::Session(id));
-        let now = (self.workflow.now_functions_of(role))
-            .find(|(_, function)| function.name == *name)
-            .map(|(id, _)| Held::Now(id));
-        let held = (job.or(lease)).or(now);
+        let held = job.or(lease).or_else(|| {
+            let Working::Agent { id, .. } = working else {
+                return None;
+            };
+            self.workflow
+                .output_grants(role)
+                .find(|grant| grant.name == name)
+                .map(|grant| Held::Output(*id, grant.mode))
+        });
         held.ok_or_else(|| format!("you hold no grant named `{name}`: call one that `ops` lists"))
     }
 
@@ -638,7 +633,7 @@ impl Held {
     pub(super) fn misnamed(&self, name: &Name, kind: &str) -> String {
         let (is, instead) = match self {
             Self::Job(..) => ("a job function", "call it".to_owned()),
-            Self::Now(..) => ("a now function", "call it".to_owned()),
+            Self::Output(..) => ("an output grant", "call it".to_owned()),
             Self::Session(_) => (
                 "a session",
                 format!("call its functions, as `{name}.open`,"),
@@ -685,15 +680,4 @@ fn rerun(
         "sandboxctl call {session}.run {lease}{container}{timeout} -- {}",
         words.join(" ")
     )
-}
-
-pub(crate) fn fits(name: &Name, payload: &PayloadRef, max_bytes: NonZeroU64) -> Result<(), String> {
-    if payload.size <= max_bytes.get() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the payload is {} bytes, over `{name}`'s limit of {max_bytes}: send a smaller one",
-            payload.size
-        ))
-    }
 }

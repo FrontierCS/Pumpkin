@@ -18,7 +18,7 @@ A local run's record is `.pumpkin/runs/<id>/`, unless `--runs` names another dir
 | each call's command output, the files its body got, and its target's output    | `jobs/<n>/log/`, `jobs/<n>/got/`, `jobs/<n>/out/` |
 | a [work target](glossary.md#work-target)'s log and output                      | `shared/<role>/log/`, `shared/<role>/out/`        |
 | each lease's runner output                                                     | `leases/<n>/log/`, `leases/<n>/out/`              |
-| each payload, including each submission, by its SHA-256                        | `payloads/<digest>`                               |
+| each payload, including saved agent outputs, by its SHA-256                    | `payloads/<digest>`                               |
 | each model request and response                                                | `model/`                                          |
 | the sandboxes a reap deleted                                                   | `reaps.jsonl`                                     |
 
@@ -34,7 +34,7 @@ The [record module](../crates/runtime/src/record.rs) lists each file, and the [l
 
 ## Reading the outcome
 
-A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role, the reason its work ended, and its submission. A submission gives the submitted payload's digest and byte size, and whether the agent finalized it. A role that submitted nothing has a JSON `null` submission. An empty submission has a size of zero.
+A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role and the reason its work ended. If the agent never saved an output, `output` is `null`. Otherwise, `output.payload.digest` identifies the saved bytes, `output.payload.size` gives their count (zero for an empty output), and `output.finalized` says whether the agent locked the output.
 
 The `verdict` records the final call. If its `kind` is `returned`, the result holds the values in the order the final body returned them. If it is `no_result`, `failure` records a timeout or an error and its reason. A failed run instead records `state: "failed"` and a reason, and an interrupted run records `state: "interrupted"` and the signal.
 
@@ -75,7 +75,7 @@ If a log write fails, the run stops and still attempts cleanup. Check each `sand
 
 `driver` reports the driver's CPU time, the CPU time of children it waited for, and its peak resident memory in bytes. A controller job adds `job`: its systemd unit, and the unit's cgroup CPU time, peak memory, and peak task count. CPU times are nanoseconds encoded as strings. A measurement the driver could not read is `null`. The `pumpkin wait` summary gives the same figures on its `driver:` line. An outcome that a reap wrote for a lost run has neither `usage` nor `driver`.
 
-The log names each agent caller by its role index (`agent-<n>`), and numbers jobs and leases across the run. Each call keeps its command output and the files its body got under `jobs/<n>/`, even on a work target. The `start_final_call` action lists, by role, the submission that the final call receives for each agent.
+The log names each agent caller by its role index (`agent-<n>`), and numbers jobs and leases across the run. Each call keeps its command output and the files its body got under `jobs/<n>/`, even on a work target. The `start_final_call` action lists the agent outputs by role.
 
 For each call, the log keeps:
 

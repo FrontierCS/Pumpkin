@@ -40,7 +40,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             startup,
             collect: self.teardown_due,
         };
-        let call = call::job::Call {
+        let call = call::Call {
             job,
             of: body::Of::Function {
                 function,
@@ -74,7 +74,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             collect: self.hard_end,
         };
         let mut inputs = Vec::new();
-        let submissions = selections
+        let outputs = selections
             .into_iter()
             .map(|(agent, selected)| {
                 let role = self.workflow().sandbox(agent.role()).name.clone();
@@ -86,11 +86,11 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 (role, slot)
             })
             .collect();
-        let call = call::job::Call {
+        let call = call::Call {
             job,
             of: body::Of::Final {
                 final_call,
-                submissions,
+                outputs,
             },
             inputs,
             timeout,
@@ -102,7 +102,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
     fn start_body<'s>(
         &mut self,
         scope: &'s Scope<'s, 'r>,
-        call: call::job::Call<'r>,
+        call: call::Call<'r>,
         deadlines: Deadlines,
         instance: Option<u32>,
     ) -> Result<(), String> {
@@ -120,7 +120,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 deadlines,
                 Some(bodies.stack_bytes()),
                 move |mut child| {
-                    call::job::run(call, bodies, &mut child);
+                    call::run(call, bodies, &mut child);
                 },
             )?
         } else {

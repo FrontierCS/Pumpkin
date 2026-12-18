@@ -1,6 +1,6 @@
 """Five individual selections, one shared board, the `train` job and the final call."""
 
-load("//hypergraph-benchmark/calls.star", "final", "finish", "select", "train")
+load("//hypergraph-benchmark/calls.star", "final", "train")
 load("//team/board.star", "BOARD_GRANTS", "board")
 
 ROLES = ["alice", "bob", "carol", "dan", "eve"]
@@ -11,8 +11,8 @@ _ARCHIVE = "Run make-team-archive with no arguments to package your current chec
 
 GRANTS = BOARD_GRANTS + [
     {"name": "train", "help": "Evaluate a draft using the public training suite. " + _ARCHIVE + " Returns official training feedback.", "job": {"target": "train_judge", "body": train, "payload_max_bytes": 256 * KiB, "calls": 100, "cumulative_seconds": 5400, "call_timeout_seconds": 1840}},
-    {"name": "select", "help": "Save the archive as your current selection. " + _ARCHIVE + " Replaces your previous selection. Returns its stored state.", "now": {"body": select, "payload_max_bytes": 256 * KiB}},
-    {"name": "finish", "help": "Lock your last selection and finish work. Omit the file. Returns its accepted state.", "now": {"body": finish, "payload_max_bytes": 64}},
+    {"name": "select", "help": "Save the archive as your current selection. " + _ARCHIVE + " Replaces your previous selection. Returns its stored state.", "output": "save"},
+    {"name": "finish", "help": "Lock your last selection and finish work. Omit the file. Returns its accepted state.", "output": "finish"},
 ]
 
 def team(agents, train_image, judge_image):

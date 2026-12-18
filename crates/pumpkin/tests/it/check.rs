@@ -44,7 +44,7 @@ def bench_task(
         train_calls,
         train_seconds,
         final_timeout,
-        submission_bytes,
+        output_bytes,
         judge,
         metrics,
         judge_recipe = "judge/Dockerfile"):
@@ -55,7 +55,7 @@ def bench_task(
       train_calls: how many train calls the agent may make.
       train_seconds: how many seconds the train calls may take in all.
       final_timeout: how long the final call may take.
-      submission_bytes: the most that a submission may hold.
+      output_bytes: the most that an output may hold.
       judge: the needs of the trainer and of the final call's target.
       metrics: the task's own metrics, which each train call returns.
       judge_recipe: the recipe of the image of the trainer and the target, built in the package's
@@ -95,12 +95,12 @@ def bench_task(
                             "target": "trainer",
                             "body": train,
                             "keywords": {"metrics": metrics + JUDGE_METRICS},
-                            "payload_max_bytes": submission_bytes,
+                            "payload_max_bytes": output_bytes,
                             "calls": train_calls,
                             "cumulative_seconds": train_seconds,
                             "call_timeout_seconds": TRAIN_TIMEOUT,
                         }},
-                        {"name": "final", "now": {"body": submit, "payload_max_bytes": MiB}},
+                        {"name": "final", "output": "submit"},
                     ],
                 }},
             },
@@ -108,7 +108,7 @@ def bench_task(
         final = {
             "target": "final_judge",
             "body": final_call,
-            "payload_max_bytes": submission_bytes,
+            "payload_max_bytes": output_bytes,
             "timeout_seconds": final_timeout,
         },
     )
@@ -146,15 +146,9 @@ def train(target: Target, payload: Payload, *, metrics: list[str]):
     found = json.decode(target.get("/pumpkin/out/result.json"))
     return {"score": found["score"]} | {name: found["metrics"][name] for name in metrics}
 
-def submit(run: Run, payload: Payload, finalize: bool = False):
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-    return {}
-
-def final_call(target: Target, submissions):
-    """Judges the submission in its target, and shows its score."""
-    target.put("/pumpkin/in/payload/raw", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Judges the output in its target, and shows its score."""
+    target.put("/pumpkin/in/payload/raw", outputs["agent"])
     target.run(["/opt/judge/run"])
     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["score"]}
 "##;
@@ -172,7 +166,7 @@ bench_task(
     train_calls = 100,
     train_seconds = 12000,
     final_timeout = 120,
-    submission_bytes = 4 * MiB,
+    output_bytes = 4 * MiB,
     judge = {{"cpu_millis": 8000, "memory_bytes": 2 * GiB, "cpu_features": ["avx2"]}},
     metrics = ["instances", "solved", "submitted", "invalid", "duplicate"],
 )
@@ -505,29 +499,29 @@ def _helper():
             tasks/bench/task.star:3:41: this name is loaded, but never used: drop it from the `load`
                 3 | load("//lib/bench.star", "bench_task", "sometimes")
                   |                                         ^^^^^^^^^
-            lib/bench.star:145:1: this function returns a value on some paths, but not on others: return one on every path, or on none
-                145 | def sometimes(x):
+            lib/bench.star:139:1: this function returns a value on some paths, but not on others: return one on every path, or on none
+                139 | def sometimes(x):
                     | ^^^^^^^^^^^^^^^^^
-            lib/bench.star:151:5: this docstring's `Args:` doesn't name the function's parameters: give each a line, and no other name
-                151 |     """`calls`, as a binding that a path may leave unbound."""
+            lib/bench.star:145:5: this docstring's `Args:` doesn't name the function's parameters: give each a line, and no other name
+                145 |     """`calls`, as a binding that a path may leave unbound."""
                     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            lib/bench.star:151:5: this docstring doesn't say what the function returns: say it under `Returns:`
-                151 |     """`calls`, as a binding that a path may leave unbound."""
+            lib/bench.star:145:5: this docstring doesn't say what the function returns: say it under `Returns:`
+                145 |     """`calls`, as a binding that a path may leave unbound."""
                     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-            lib/bench.star:152:5: this is bound, but never used: use it, or drop it
-                152 |     unused = calls
+            lib/bench.star:146:5: this is bound, but never used: use it, or drop it
+                146 |     unused = calls
                     |     ^^^^^^
-            lib/bench.star:153:5: this expression's value is never used: use it, or drop the statement
-                153 |     calls == 100
+            lib/bench.star:147:5: this expression's value is never used: use it, or drop the statement
+                147 |     calls == 100
                     |     ^^^^^^^^^^^^
-            lib/bench.star:156:12: this name may be unbound here, as a path to this use doesn't bind it: bind it on every path to this use
-                156 |     return bound
+            lib/bench.star:150:12: this name may be unbound here, as a path to this use doesn't bind it: bind it on every path to this use
+                150 |     return bound
                     |            ^^^^^
-            lib/bench.star:157:5: this statement is never reached, as one before it ends its block: drop it, or move it before that one
-                157 |     fail("never")
+            lib/bench.star:151:5: this statement is never reached, as one before it ends its block: drop it, or move it before that one
+                151 |     fail("never")
                     |     ^^^^^^^^^^^^^
-            lib/bench.star:159:1: this is bound, but never used: use it, or drop it
-                159 | def _helper():
+            lib/bench.star:153:1: this is bound, but never used: use it, or drop it
+                153 | def _helper():
                     | ^^^^^^^^^^^^^^
             pumpkin: tasks/bench/task.star: the task has 9 problems
             pumpkin: to check it again: pumpkin check --arg model=model-a <scratch>/tasks/bench/task.star"#]],

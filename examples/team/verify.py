@@ -58,11 +58,11 @@ def check_scores(record, agents, result, selected, final_leases, codex, omit):
     for member, part, reference_grade in zip(
         agents, ["degrees.cpp", "peel.cpp"], [("wrong", 1), ("scored", 2)]
     ):
-        role, submission = member["role"], member["submission"]
+        role, output = member["role"], member["output"]
         if omit in {role, "all"}:
             if (
                 role in selected
-                or submission is not None
+                or output is not None
                 or member["work_end"]
                 != {
                     "kind": "agent_exited",
@@ -73,15 +73,15 @@ def check_scores(record, agents, result, selected, final_leases, codex, omit):
             digest, status, points = None, "missing", None
         else:
             if (
-                not submission
-                or not submission["finalized"]
-                or selected.get(role) != submission["payload"]
+                not output
+                or not output["finalized"]
+                or selected.get(role) != output["payload"]
             ):
                 raise ValueError(
                     f"{role} did not finalize its C++ source ({member['work_end']})"
                 )
-            source = payload(record, submission["payload"])
-            digest = submission["payload"]["digest"]
+            source = payload(record, output["payload"])
+            digest = output["payload"]["digest"]
             status, points = final_grade(record, next(compilers), digest)
             if status == "invalid":
                 raise ValueError(
@@ -324,7 +324,7 @@ def verify(record, omit):
         print(f"Successful model responses: {responses}")
     elif refusals != {("alice", "post"), ("alice", "submit"), ("bob", "submit")}:
         raise ValueError(
-            "expected refusals of Alice's forged post and both submission role overrides"
+            "expected refusals of Alice's forged post and both `submit` role overrides"
         )
     best = check_scores(
         record, outcome["agents"], result, finalized, final_leases, codex, omit

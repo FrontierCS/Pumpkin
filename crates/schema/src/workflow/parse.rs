@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::errors::{Errors, Reported};
 use super::{
-    Agent, AgentId, Capacity, Final, Holder, JobFunction, MAX_RUN_SECONDS, Needs, NowFunction,
-    ParseErrors, RoleId, Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
+    Agent, AgentId, Capacity, Final, Holder, JobFunction, MAX_RUN_SECONDS, Needs, ParseErrors,
+    RoleId, Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
 };
 use crate::ir::{self, JsonPointer, Name, RolePath};
 use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES};
@@ -34,7 +34,6 @@ struct Parser<'ir> {
     /// Each job function's target, holder and name, in the IR's order.
     called: Vec<(TargetId, AgentId, &'ir Name)>,
     job_functions: Vec<JobFunction>,
-    now_functions: Vec<NowFunction>,
 }
 
 /// A role that holds sessions, with each of them, its name and its place.
@@ -92,7 +91,6 @@ impl<'ir> Parser<'ir> {
             runners: self.runners,
             job_functions: self.job_functions,
             sessions,
-            now_functions: self.now_functions,
             final_call,
             capacity,
         };
@@ -353,21 +351,18 @@ impl<'ir> Parser<'ir> {
             });
         let mut sessions = Vec::new();
         for (index, grant) in grants.iter().enumerate() {
-            let at = place(&list, index, grant);
             match &grant.function {
                 ir::Function::Job(job) => {
+                    let at = list.token(index).token("job");
                     if let Ok(job) = self.job_function(&at, holder, &grant.name, &grant.help, job) {
                         self.job_functions.push(job);
                     }
                 }
                 ir::Function::Session(session) => {
+                    let at = list.token(index).token("session");
                     sessions.push((at, &grant.name, grant.help.as_str(), session));
                 }
-                ir::Function::Now(now) => {
-                    if let Ok(now) = self.now_function(&at, holder, &grant.name, &grant.help, now) {
-                        self.now_functions.push(now);
-                    }
-                }
+                ir::Function::Output(_) => {}
             }
         }
         self.holders.push(Holding {
@@ -592,29 +587,6 @@ impl<'ir> Parser<'ir> {
         }
     }
 
-    fn now_function(
-        &mut self,
-        at: &JsonPointer,
-        holder: AgentId,
-        name: &Name,
-        help: &str,
-        now: &ir::NowFunction,
-    ) -> Result<NowFunction, Reported> {
-        let ir::NowFunction {
-            body,
-            payload_max_bytes,
-        } = now;
-        let payload_max_bytes =
-            self.payload_bound(at, &format!("`{name}`'s"), *payload_max_bytes)?;
-        Ok(NowFunction {
-            holder,
-            help: help.to_owned(),
-            name: name.clone(),
-            body: body.clone(),
-            payload_max_bytes,
-        })
-    }
-
     /// `bytes`, the `payload_max_bytes` below `at` of `whose` (as "`train`'s"), if an op can
     /// carry that many.
     fn payload_bound(
@@ -734,14 +706,4 @@ impl<'ir> Parser<'ir> {
             timeout: Duration::from_secs(timeout_seconds.get()),
         })
     }
-}
-
-fn place(list: &JsonPointer, index: usize, grant: &ir::Grant) -> JsonPointer {
-    // Below the function's kind, the key that holds the function (`ir::Grant`'s written form).
-    let kind = match grant.function {
-        ir::Function::Job(_) => "job",
-        ir::Function::Session(_) => "session",
-        ir::Function::Now(_) => "now",
-    };
-    list.token(index).token(kind)
 }

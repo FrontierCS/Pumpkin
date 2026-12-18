@@ -20,7 +20,7 @@ use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{ModelRoutes, Record, Recorded, Run, System, new_id};
 use schema::ir::{self, Api, ModelName, Name};
 use schema::workflow::{ByRole, Workflow};
-use serde_json::Value;
+use serde_json::{Value, json};
 use stdx::process::Environment;
 use test_support::{TestDir, files, unrouted, workflow};
 
@@ -458,6 +458,28 @@ fn reads_byte_granular_memory_in_record() {
     fs::write(record.join("ir.json"), ir.to_string()).unwrap();
     let old = Record::open(&record).unwrap().ir().unwrap().unwrap();
     assert_eq!(old.roles[0].needs.memory_bytes.get(), 1_048_577);
+}
+
+// A record from before output grants holds `now` grants, which the readers take for `submit` ones.
+#[test]
+fn reads_now_grants_in_record() {
+    let dir = TestDir::new();
+    let record = dir.path().join("20261114-120000-00000001");
+    begin_record(&record);
+    let mut ir = workflow();
+    let now = json!({"name": "final", "now": {
+        "body": {"file": "//task.star", "def": "submit"}, "payload_max_bytes": 4096,
+    }});
+    ir["roles"][0]["runtime"]["agent"]["grants"] = json!([now]);
+    fs::write(record.join("ir.json"), ir.to_string()).unwrap();
+    let old = Record::open(&record).unwrap().ir().unwrap().unwrap();
+    let ir::Runtime::Agent(agent) = &old.roles[0].runtime else {
+        panic!("the first role is an agent: {old:?}");
+    };
+    assert_eq!(
+        agent.grants[0].function,
+        ir::Function::Output(ir::OutputMode::Submit)
+    );
 }
 
 /// Pretty-printed JSON on one line.

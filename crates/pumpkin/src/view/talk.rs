@@ -81,7 +81,7 @@ impl Talk {
                         ir::Function::Session(session) => {
                             Some((&grant.name, &session.runner, "lease"))
                         }
-                        ir::Function::Now(_) => None,
+                        ir::Function::Output(_) => None,
                     })
                     .collect(),
                 ir::Runtime::Target(ir::TargetRuntime { sessions, .. }) => (sessions.iter())

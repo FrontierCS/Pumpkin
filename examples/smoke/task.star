@@ -8,7 +8,6 @@ should be: 6 for each sandbox, so 18 without a GPU runner, and 24 with one.
 """
 
 load("//smoke/final.star", "final_call")
-load("//submit.star", "submit")
 
 DEADLINE = arg("deadline_seconds", int, default = 600)
 GPU_MODEL = arg("gpu_model", str, default = "")
@@ -45,7 +44,7 @@ workflow(
             "runtime": {"agent": {
                 "command": {"argv": ["python3", "-u", "/opt/smoke/agent.py"] + (["hold"] if HOLD else []), "cwd": "/workspace"},
                 "finalize_grace_seconds": 0,
-                "grants": [CPU_SESSION] + ([GPU_SESSION] if GPU_MODEL else []) + [{"name": "final", "now": {"body": submit, "payload_max_bytes": 64 * KiB}}],
+                "grants": [CPU_SESSION] + ([GPU_SESSION] if GPU_MODEL else []) + [{"name": "final", "output": "submit"}],
             }},
         },
         {

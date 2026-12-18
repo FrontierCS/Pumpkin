@@ -30,7 +30,7 @@ fn rows<'a>(guide: &'a str, first_heading: &str) -> impl Iterator<Item = &'a str
 #[test]
 fn guide_expressions() {
     let guide = guide("language.md");
-    let mut body = String::from("def example(run, payload):\n");
+    let mut body = String::from("def example(target, payload):\n");
     let mut examples = rows(&guide, "Expressions").peekable();
     assert!(examples.peek().is_some());
     for row in examples {
@@ -45,12 +45,19 @@ fn guide_expressions() {
         .unwrap();
     }
     body.push_str("    return {}\n");
-    let result = run_body("example", BodyKind::Now, &body);
+    let result = run_body("example", &body);
     assert_eq!(result, "returns");
 }
 
-fn run_body(name: &str, kind: BodyKind, source: &str) -> String {
-    crate::body::shown(Bounds::WORKFLOW, name, kind, json!({}), json!({}), source)
+fn run_body(name: &str, source: &str) -> String {
+    crate::body::shown(
+        Bounds::WORKFLOW,
+        name,
+        BodyKind::Job,
+        json!({}),
+        json!({}),
+        source,
+    )
 }
 
 #[test]
@@ -67,7 +74,6 @@ fn guide_body_methods() {
     }
     let mut job = String::from("def job(target: Target, payload: Payload):\n");
     let mut callback = String::from("def compile_source(runner: Runner, source):\n");
-    let mut now = String::from("def now(run: Run, payload: Payload):\n");
     for row in rows(&guide, "Example call") {
         let call = row.split('`').nth(1).unwrap();
         let (method, _) = call.split_once('(').unwrap();
@@ -78,7 +84,6 @@ fn guide_body_methods() {
         let body = match method.split_once('.').unwrap().0 {
             "target" => &mut job,
             "runner" => &mut callback,
-            "run" => &mut now,
             other => panic!("no body for the guide's {other} handle"),
         };
         writeln!(body, "    {call}").unwrap();
@@ -87,11 +92,9 @@ fn guide_body_methods() {
         methods.is_empty(),
         "add a call to the guide for {methods:?}"
     );
-    let bodies = [callback, job, now].join("    return {}\n") + "    return {}\n";
-    let job = run_body("job", BodyKind::Job, &bodies);
-    let now = run_body("now", BodyKind::Now, &bodies);
+    let bodies = [callback, job].join("    return {}\n") + "    return {}\n";
+    let job = run_body("job", &bodies);
     assert!(job.ends_with("returns"), "{job}");
-    assert!(now.ends_with("returns"), "{now}");
     expect![[r#"
         put payload 0 at /task/input
         run /opt/check []
@@ -104,9 +107,4 @@ fn guide_body_methods() {
         cpp close 4
         returns"#]]
     .assert_eq(&job);
-    expect![[r#"
-        set the submission
-        end the work
-        returns"#]]
-    .assert_eq(&now);
 }

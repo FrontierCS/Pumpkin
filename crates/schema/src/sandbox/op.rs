@@ -7,7 +7,7 @@
 //! | --- | --- | --- |
 //! | `sandboxctl ops [--text]` | [`OpCall::Ops`] | [`OpsReply`] |
 //! | `sandboxctl call <function> <file>` | [`OpCall::Call`] | [`CallReply`] |
-//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`NowReply`] or [`StatusReply`] |
+//! | `sandboxctl call <function> <file> --wait <seconds>` | [`OpCall::Call`], [`OpCall::Status`] | [`OutputReply`] or [`StatusReply`] |
 //! | `sandboxctl status <job>` | [`OpCall::Status`] | [`StatusReply`] |
 //! | `sandboxctl call <session>.open [--seconds <n>]` | [`SessionOp::Open`] | [`LeaseReply`] |
 //! | `sandboxctl call <session>.run <lease> [--container <name>] [--timeout <s>] -- <argv>…` | [`SessionOp::Run`] | [`LeaseReply`] |
@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 
 use super::ExitStatus;
 use crate::frame;
-use crate::ir::{AbsolutePath, Argument, Argv, CompanionName, Container, Name, Resources};
+use crate::ir::{self, AbsolutePath, Argument, Argv, CompanionName, Container, Name, Resources};
 
 /// The most bytes of why a transfer failed, and of why a runner failed, that a lease's status
 /// gives ([`LeaseStatusReply`]).
@@ -210,15 +210,28 @@ pub enum CallReply {
     /// A job function's: the job that runs the call, which `status` follows, and what the
     /// function has left of its quotas.
     Job(JobReply),
-    /// A now function's.
-    Now(NowReply),
+    Output(OutputReply),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What an output grant's call did with its caller's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Receipt {
+    /// The payload replaced the caller's output, and its work goes on.
+    Stored,
+    /// The caller's output is locked: its ops are refused from now on, and its work ends after its
+    /// grace. A `submit` call's payload replaced the output first. A `finish` call saves nothing,
+    /// so the output is the last one saved, or absent if there was none.
+    Accepted,
+}
+
+/// An output grant's reply to [`OpCall::Call`], once the output is saved or locked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// The reply to a now function's call: what its body returned, once its effects are applied.
-pub struct NowReply {
-    pub returned: Returned,
+pub struct OutputReply {
+    /// What the call did, under the name a completed job's status gives its result, so that
+    /// `sandboxctl call --wait` prints what came back as `returned` for either kind of grant.
+    pub returned: Receipt,
     /// The time left to work, in whole seconds rounded down: from when the op reached its owner, or
     /// later, until the deadline, or, once the call has ended the work, until the end of the grace
     /// to wind down, if that comes first.
@@ -231,12 +244,12 @@ pub struct NowReply {
 pub enum Grant {
     Job(JobFunction),
     Session(SessionGrant),
-    Now(NowFunction),
+    Output(OutputGrant),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A job function, which [`OpCall::Call`] calls; see [`ir::JobFunction`](crate::ir::JobFunction)
+/// A job function, which [`OpCall::Call`] calls; see [`ir::JobFunction`]
 /// for its limits.
 pub struct JobFunction {
     /// The public description of the call, its payload and its result, shown to its caller.
@@ -254,7 +267,7 @@ pub struct JobFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A session, whose functions [`OpCall::Session`] calls; see [`ir::Session`](crate::ir::Session)
+/// A session, whose functions [`OpCall::Session`] calls; see [`ir::Session`]
 /// for its limits.
 pub struct SessionGrant {
     /// The public description of the call, its payload and its result, shown to its caller.
@@ -276,17 +289,18 @@ pub struct SessionGrant {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// A now function that [`OpCall::Call`] calls; see [`ir::NowFunction`](crate::ir::NowFunction).
-pub struct NowFunction {
-    /// The public description of the call, its payload and its result, shown to its caller.
+/// An output grant, which [`OpCall::Call`] calls to save or lock the caller's output.
+pub struct OutputGrant {
+    /// The public description of the call and its payload, shown to its caller.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub help: String,
     pub name: Name,
-    /// The most bytes a payload may hold.
-    pub payload_max_bytes: NonZeroU64,
-    /// The parameters that the caller gives, by name, each as `--arg <name>=<value>`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub arguments: BTreeMap<Name, Argument>,
+    /// What a call does ([`ir::OutputMode`]). Only `submit` takes an argument: `--arg
+    /// finalize=true` locks the output in the same call.
+    pub mode: ir::OutputMode,
+    /// The most bytes a payload may hold: the final call's limit, since the final call receives the
+    /// output. It is 0 for `finish`, which takes no payload.
+    pub payload_max_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

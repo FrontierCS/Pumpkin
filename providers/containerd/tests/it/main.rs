@@ -36,8 +36,8 @@ use schema::frame::MAX_MESSAGE_BYTES;
 use schema::ir::{AbsolutePath, Argv, Container, Env, EnvVar, Image, Mode, Name, Resources};
 use schema::sandbox::op::{
     CallReply, CommandEnd, CommandStatus, Failure, FailureCode, JobReply, JobState, Last,
-    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, NowReply, OpReply, OpsReply,
-    Remaining, Returned, SessionOp, StatusReply,
+    LeaseRemaining, LeaseReply, LeaseState, LeaseStatusReply, OpReply, OpsReply, OutputReply,
+    Receipt, Remaining, Returned, SessionOp, StatusReply,
 };
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
@@ -888,9 +888,9 @@ fn ops() {
             $ sandboxctl call train payload: exit 0
               {"kind":"call","job":1,"remaining":{"calls":1,"seconds":null}}
             $ sandboxctl call submit ../home/payload --arg finalize=true: exit 0
-              {"kind":"call","returned":{"finalize":"true"},"remaining_seconds":60}
+              {"kind":"call","returned":{"state":"accepted"},"remaining_seconds":60}
             $ sandboxctl call submit payload: exit 0
-              {"kind":"call","returned":{},"remaining_seconds":60}
+              {"kind":"call","returned":{"state":"stored"},"remaining_seconds":60}
             $ sandboxctl call train link: exit 0
               {"kind":"call","job":1,"remaining":{"calls":1,"seconds":null}}
             $ sandboxctl status 1: exit 0
@@ -1380,15 +1380,18 @@ fn reply(session: &mut Session<Machine>, arrival: Arrival, payload: &[u8]) -> St
             payload,
         } => {
             let asked = format!("call {function} {arguments:?}: {}", intact(payload));
-            // `train` answers as a job function, and any other function as a now function, whose
-            // body returns the caller's arguments.
             let reply = if function.as_str() == "train" {
                 CallReply::Job(JobReply { job: 1, remaining })
             } else {
-                let returned = (arguments.iter())
-                    .map(|(name, text)| (name.as_str().to_owned(), text.as_str().into()))
-                    .collect();
-                CallReply::Now(NowReply {
+                let returned = if arguments
+                    .get(&Name::from_static("finalize"))
+                    .is_some_and(|value| value == "true")
+                {
+                    Receipt::Accepted
+                } else {
+                    Receipt::Stored
+                };
+                CallReply::Output(OutputReply {
                     returned,
                     remaining_seconds: 60,
                 })

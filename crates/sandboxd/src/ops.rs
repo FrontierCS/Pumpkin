@@ -3,8 +3,8 @@
 //!
 //! `sandboxd` serves them on the control socket, in a directory it makes, which only the
 //! sandbox's user may enter. A caller connects and sends one frame: its message is the
-//! `OpCall`, and its body, for a function's call or a submission, the absolute path of the
-//! payload file, or empty for no payload. `sandboxd` reads the file itself as the same user and
+//! `OpCall`, and its body, for a function's call, the absolute path of the payload file, or
+//! empty for no payload. `sandboxd` reads the file itself as the same user and
 //! opens no symbolic link. Other calls ignore the body. The caller keeps the connection
 //! open until one frame comes back, a `Result<OpReply, String>`: the reply, or why the op couldn't
 //! be carried. Callers take turns. The connection closes unanswered if the session ends first, as

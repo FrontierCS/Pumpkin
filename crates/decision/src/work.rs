@@ -1,4 +1,4 @@
-//! Each agent owns its submission and finalize grace. The final body receives every submission,
+//! Each agent owns its output and finalize grace. The final body receives every output,
 //! in declaration order, once all agents and jobs are torn down, all leases have ended and the
 //! work targets' sandboxes are deleted. The run finishes once the final call is torn down too.
 
@@ -8,13 +8,13 @@ use core::time::Duration;
 use schema::workflow::{AgentId, JobOf};
 
 use crate::{
-    Action, AgentOutcome, Caller, Core, Outcome, PayloadRef, Phase, Submission, WorkEnd, jobs,
+    Action, AgentOutcome, AgentOutput, Caller, Core, Outcome, PayloadRef, Phase, WorkEnd, jobs,
 };
 
 #[derive(Debug, Default)]
 pub(super) struct AgentWork {
-    pub(super) submission: Option<PayloadRef>,
-    /// Set by `run.end_work()`, even if the agent submitted nothing.
+    pub(super) output: Option<PayloadRef>,
+    /// The end of the agent's grace, set when it locks its output, even if it saved none.
     pub(super) grace_end: Option<Duration>,
     pub(super) ended: Option<Ended>,
 }
@@ -33,7 +33,7 @@ impl AgentWork {
         AgentOutcome {
             agent,
             work_end: end.reason.clone(),
-            submission: self.submission.clone().map(|payload| Submission {
+            output: self.output.clone().map(|payload| AgentOutput {
                 payload,
                 finalized: self.grace_end.is_some(),
             }),
@@ -121,7 +121,7 @@ impl Core<'_> {
                     let selections = self
                         .agents
                         .iter()
-                        .map(|(&agent, work)| (agent, work.submission.clone()))
+                        .map(|(&agent, work)| (agent, work.output.clone()))
                         .collect();
                     let timeout = self.workflow.final_call().timeout;
                     let job = self.jobs.add(JobOf::Final, timeout);

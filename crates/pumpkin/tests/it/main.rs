@@ -67,17 +67,17 @@ fn final_running(command: &str) -> String {
     format!(
         r#""""The final call of a task that a test writes."""
 
-def final_call(target: Target, submissions):
-    """Runs a command on the submission, and shows the score it wrote.
+def final_call(target: Target, outputs):
+    """Runs a command on the output, and shows the score it wrote.
 
     Args:
       target: the call's target.
-      submissions: each agent's submission.
+      outputs: each agent's output.
 
     Returns:
       The score.
     """
-    payload = submissions.values()[0]
+    payload = outputs.values()[0]
     if payload == None:
         return {{"score": 0}}
     target.put("/pumpkin/in/payload/raw", payload)
@@ -107,17 +107,6 @@ struct Scratch(
     PathBuf,
     #[expect(dead_code, reason = "the directory is held for its drop")] TestDir,
 );
-
-/// A now function's body, which a task that [`Scratch::write_task_in`] writes loads.
-const SUBMIT: &str = "def submit(run, payload, finalize: bool = False):
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-    return {}
-";
-
-/// What [`Scratch::write_task_in`] writes in place of each now function's body, then replaces.
-const SUBMIT_BODY: &str = "<the body of submit.star>";
 
 /// What [`Scratch::write_task_in`] writes in place of the final call's body, then replaces.
 const FINAL_BODY: &str = "<the body of final.star>";
@@ -178,18 +167,7 @@ impl Scratch {
             )
             .unwrap();
         }
-        // Each now function's body is `submit` of a library beside the task, which an entry can't
-        // define.
-        let mut roles = ir["roles"].clone();
-        let grants = roles.as_array_mut().unwrap().iter_mut();
-        let grants = grants
-            .filter_map(|role| role.pointer_mut("/runtime/agent/grants")?.as_array_mut())
-            .flatten();
-        for now in grants.filter_map(|grant| grant.get_mut("now")) {
-            now["body"] = json!(SUBMIT_BODY);
-        }
-        self.write(&at("submit.star"), SUBMIT);
-        let roles = starlark(&roles).replace(&starlark(&json!(SUBMIT_BODY)), "submit");
+        let roles = starlark(&ir["roles"]);
         // The final call's body is `final_call` of `final_running(SCORE)`, which a test may write
         // over.
         let mut final_call = ir["final"].clone();
@@ -197,7 +175,7 @@ impl Scratch {
         self.write(&at("final.star"), &final_running(SCORE));
         let final_call = starlark(&final_call).replace(&starlark(&json!(FINAL_BODY)), "final_call");
         let task = format!(
-            "{loads}load(\"//{name}/submit.star\", \"submit\")\nload(\"//{name}/final.star\", \
+            "{loads}load(\"//{name}/final.star\", \
              \"final_call\")\n\n{images}\nworkflow(\n    name = {},\n    roles = {roles},\n    \
              final = {final_call},\n    deadline_seconds = {},\n)\n",
             starlark(&ir["name"]),
@@ -923,15 +901,15 @@ fn returned(score: f64) -> Value {
     finished(
         &json!({ "kind": "returned", "result": { "values": values } }),
         &json!({ "kind": "agent_exited", "status": { "code": 0 } }),
-        &submission(),
+        &agent_output(),
     )
 }
 
-fn finished(verdict: &Value, work_end: &Value, submission: &Value) -> Value {
+fn finished(verdict: &Value, work_end: &Value, output: &Value) -> Value {
     json!({
         "state": "finished",
         "verdict": verdict,
-        "agents": [{ "role": "solver", "work_end": work_end, "submission": submission }],
+        "agents": [{ "role": "solver", "work_end": work_end, "output": output }],
     })
 }
 
@@ -949,7 +927,7 @@ fn older_finished() -> Value {
     json!({ "state": "finished", "verdict": { "kind": "graded" } })
 }
 
-fn submission() -> Value {
+fn agent_output() -> Value {
     json!({ "payload": payload(), "finalized": true })
 }
 

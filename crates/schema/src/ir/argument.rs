@@ -6,7 +6,7 @@ use std::collections::btree_map::Entry;
 
 use serde::{Deserialize, Serialize};
 
-use super::Name;
+use super::{Name, OutputMode};
 
 /// A type that an argument given as text is read as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,14 +60,59 @@ impl ArgumentType {
                      after `-` or `+` or neither, from -2^63 to 2^63 - 1"
                 )
             }),
-            Self::Bool => match text {
-                "true" => Ok(ArgumentValue::Bool(true)),
-                "false" => Ok(ArgumentValue::Bool(false)),
-                _ => Err(format!(
-                    "`--arg {name}` is `{text:?}`, which is no bool: give it `true` or `false`"
-                )),
-            },
+            Self::Bool => boolean(name, text).map(ArgumentValue::Bool),
         }
+    }
+}
+
+fn boolean(name: &str, text: &str) -> Result<bool, String> {
+    text.parse().map_err(|_| {
+        format!("`--arg {name}` is `{text:?}`, which is no bool: give it `true` or `false`")
+    })
+}
+
+fn unknown(function: &Name, name: &Name) -> String {
+    format!(
+        "`--arg {name}` is given, and `{function}` takes no such argument: give only those \
+         that `ops` lists"
+    )
+}
+
+/// What a call of an output grant does with the agent's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputCall {
+    /// Saves the call's payload as the output.
+    Save,
+    /// Saves the call's payload as the output, and locks it.
+    SaveAndLock,
+    /// Locks the output as it was last saved.
+    Lock,
+}
+
+impl OutputMode {
+    /// What a call of the grant `grant` in this mode does, given `given`. Only `submit` takes an
+    /// argument, `finalize`, which chooses whether to lock the output.
+    ///
+    /// # Errors
+    ///
+    /// An argument that the mode doesn't take, or a `finalize` that isn't a bool.
+    pub fn call(self, grant: &Name, given: &BTreeMap<Name, String>) -> Result<OutputCall, String> {
+        const FINALIZE: Name = Name::from_static("finalize");
+        if let Some(name) = given
+            .keys()
+            .find(|key| self != Self::Submit || **key != FINALIZE)
+        {
+            return Err(unknown(grant, name));
+        }
+        let finalize = match given.get(&FINALIZE) {
+            Some(text) => boolean(FINALIZE.as_str(), text)?,
+            None => false,
+        };
+        Ok(match self {
+            Self::Submit if finalize => OutputCall::SaveAndLock,
+            Self::Submit | Self::Save => OutputCall::Save,
+            Self::Finish => OutputCall::Lock,
+        })
     }
 }
 
@@ -116,10 +161,7 @@ pub fn read(
     given: &BTreeMap<Name, String>,
 ) -> Result<BTreeMap<Name, ArgumentValue>, String> {
     if let Some(name) = given.keys().find(|name| !parameters.contains_key(*name)) {
-        return Err(format!(
-            "`--arg {name}` is given, and `{function}` takes no such argument: give only those \
-             that `ops` lists"
-        ));
+        return Err(unknown(function, name));
     }
     let mut values = BTreeMap::new();
     for (name, parameter) in parameters {

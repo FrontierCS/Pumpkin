@@ -30,15 +30,12 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use decision::{
-    Action, Caller, Evaluated, Event, JobId, Outcome, PayloadRef, Request, Unevaluated,
-};
+use decision::{Action, Caller, Event, JobId, Outcome, PayloadRef, Request};
 use gateway::RefusedOp;
 use provider::{AssetDigest, Phase, UnixTime};
 use route::{Answer, Bar, Usage};
 use schema::ir::{AbsolutePath, Api, Argv, Container, GpuModel, Name};
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp};
-use schema::workflow::body::Effect;
 use schema::workflow::{AgentId, TargetId, Workflow};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -710,23 +707,6 @@ fn with_budget_count(mut event: Value, model_requests_over_budget: Option<NonZer
     event
 }
 
-// A now function's evaluation: its effects and what it returned, or why it gave neither.
-fn evaluated_json(evaluated: &Result<Evaluated, Unevaluated>) -> Value {
-    match evaluated {
-        Ok(Evaluated { effects, returned }) => {
-            let effects: Vec<&str> = (effects.iter())
-                .map(|effect| match effect {
-                    Effect::SetSubmission => "set_submission",
-                    Effect::EndWork => "end_work",
-                })
-                .collect();
-            json!({ "effects": effects, "returned": shown_json(returned.values()) })
-        }
-        Err(Unevaluated::Unread(words)) => json!({ "unread": words }),
-        Err(Unevaluated::Failed(reason)) => json!({ "failed": reason }),
-    }
-}
-
 fn request_json(request: &Request) -> Value {
     match request {
         Request::Ops => json!({ "kind": "ops" }),
@@ -745,16 +725,6 @@ fn request_json(request: &Request) -> Value {
             }
             call
         }
-        Request::Now {
-            function,
-            payload,
-            evaluated,
-        } => json!({
-            "kind": "now",
-            "grant": function.as_str(),
-            "payload": payload_json(payload),
-            "evaluated": evaluated_json(evaluated),
-        }),
         // A decimal string, as a time is, since the agent may give any number, past 2^53 too.
         Request::Status { job } => json!({ "kind": "status", "job": job.to_string() }),
         Request::Session { grant, op } => session_json(grant, op),

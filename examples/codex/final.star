@@ -1,16 +1,16 @@
 """The codex example's final call: it counts the greeting's bytes in its target."""
 
-def final_call(target: Target, submissions) -> dict[str, int]:
+def final_call(target: Target, outputs) -> dict[str, int]:
     """Counts the greeting's bytes.
 
     Args:
       target: the call's target.
-      submissions: the greeting by agent role, or None if absent.
+      outputs: the greeting by agent role, or None if absent.
 
     Returns:
       The bytes.
     """
-    payload = submissions["agent"]
+    payload = outputs["agent"]
     if payload == None:
         return {"bytes": 0}
     target.put("/workspace/greeting", payload)

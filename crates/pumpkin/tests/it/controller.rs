@@ -560,7 +560,7 @@ fn keys_on_standard_input() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
             pumpkin: run <id> goes to controller `alice`
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB
             pumpkin: run <id> is a job on controller `alice`, which builds it, then runs it
             pumpkin: to follow it: pumpkin wait --controller alice <id>
             pumpkin: to stop it: pumpkin cancel --controller alice <id>
@@ -916,11 +916,7 @@ fn target_refusals() {
     fs::rename(&marker, &above).unwrap();
     // The files the task loads where its labels now find them, so that the root is what is
     // refused.
-    for loaded in [
-        "lib/train.star",
-        "stand-in/submit.star",
-        "stand-in/final.star",
-    ] {
+    for loaded in ["lib/train.star", "stand-in/final.star"] {
         let text = fs::read_to_string(scratch.0.join("repo").join(loaded)).unwrap();
         scratch.write(loaded, &text);
     }
@@ -1161,13 +1157,13 @@ fn send_refused_partial() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             pumpkin: <scratch>/repo/stand-in/notes changed since it was hashed: send the task again
             the calls: serve
             the store holds it: false; its partial: false
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending <n> KiB
             the calls: serve"#]],
     );
 }
@@ -1194,9 +1190,9 @@ fn send_carries_on() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending 3.0 MiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending 3.0 MiB
             pumpkin: controller `alice` didn't answer: ended during the upload: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending 2.0 MiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending 2.0 MiB
             the calls: serve, serve
               stand-in/big.bin: 444, 1 link
               incoming/: none"#]],
@@ -1246,9 +1242,9 @@ fn cut_during_group_answers() {
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
             pumpkin: controller `alice` didn't answer: ended within the answer: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks 9 of the task's 15 files: sending 108 bytes
+            pumpkin: controller `alice` lacks 9 of the task's 14 files: sending 108 bytes
             pumpkin: controller `alice` didn't answer: ended within the upload's answer: starting the job again now, attempt 2 of 7
-            pumpkin: controller `alice` lacks 1 of the task's 15 files: sending 12 bytes
+            pumpkin: controller `alice` lacks 1 of the task's 14 files: sending 12 bytes
             the calls: serve, serve, serve"#]],
     );
 }
@@ -1398,7 +1394,7 @@ fn sends_from_a_repository_with_a_native_name() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB"#]],
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB"#]],
     );
 }
 
@@ -1485,8 +1481,8 @@ fn sends_what_the_task_reaches_whatever_git_ignores() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
-            sent: PUMPKIN.star lib/train.star stand-in/Dockerfile stand-in/final.star stand-in/made stand-in/submit.star stand-in/task.star"#]],
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            sent: PUMPKIN.star lib/train.star stand-in/Dockerfile stand-in/final.star stand-in/made stand-in/task.star"#]],
     );
 }
 
@@ -1512,12 +1508,12 @@ fn send_changed_file() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(1)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
             pumpkin: <scratch>/repo/stand-in/notes changed since the task was hashed: send the task again
             the calls: serve
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 7 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks 5 of the task's 6 files: sending <n> KiB
             the calls: serve"#]],
     );
 }
@@ -1542,7 +1538,7 @@ fn send_evicted_file() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks 1 of the task's 7 files: sending 6 bytes
+            pumpkin: controller `alice` lacks 1 of the task's 6 files: sending 6 bytes
             the calls: serve"#]],
     );
 }
@@ -2517,10 +2513,10 @@ fn members_share_uploads() {
         &expect![[r#"
             $ HOME=<scratch>/client PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` lacks all 6 of the task's files: sending <n> KiB
+            pumpkin: controller `alice` lacks all 5 of the task's files: sending <n> KiB
             $ HOME=<scratch>/client-bob PATH=<scratch>/bin:/usr/bin:/bin pumpkin run stand-in/task.star
             exit status: Some(0)
-            pumpkin: controller `alice` holds all 6 of the task's files
+            pumpkin: controller `alice` holds all 5 of the task's files
             the calls: serve
             the job's member: "bob\n""#]],
     );

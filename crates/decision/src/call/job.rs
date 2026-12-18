@@ -11,7 +11,7 @@ use schema::ir::{Name, argument};
 use schema::sandbox::op::{CallReply, JobReply, OpReply, Remaining};
 use schema::workflow::{Holder, JobFunctionId, JobOf, TargetId};
 
-use crate::ops::fits;
+use super::fits;
 use crate::{Action, Caller, Core, PayloadRef};
 
 impl Core<'_> {
@@ -28,7 +28,7 @@ impl Core<'_> {
     ) -> Result<OpReply, String> {
         let function = self.workflow.job_function(id);
         let name = &function.name;
-        fits(name, &payload, function.payload_max_bytes())?;
+        fits(name, &payload, function.payload_max_bytes().get())?;
         let arguments = argument::read(name, &function.body.arguments, arguments)?;
         let usage = self.jobs.usage(JobOf::Function(id));
         if let Some(calls) = function.calls

@@ -47,14 +47,7 @@
             },
             {
               "name": "submit",
-              "now": {
-                "body": {
-                  "file": "//task.star",
-                  "def": "submit",
-                  "arguments": { "finalize": { "type": "bool", "default": false } }
-                },
-                "payload_max_bytes": 4194304
-              }
+              "output": "submit"
             }
           ]
         }

@@ -20,7 +20,7 @@ pub(crate) enum Ended {
     Interrupted { signal: Signal },
 }
 
-/// The recorded ending and optional submission of every agent, plus the final body's result.
+/// The recorded ending and optional output of every agent, plus the final body's result.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Finished {
     agents: Vec<AgentEnding>,
@@ -31,7 +31,7 @@ pub(crate) struct Finished {
 struct AgentEnding {
     role: Name,
     work_end: WorkEnd,
-    submission: Option<Submission>,
+    output: Option<Output>,
     #[serde(skip_serializing_if = "Option::is_none")]
     route_failure: Option<String>,
 }
@@ -53,7 +53,7 @@ pub(crate) enum Verdict {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Submission {
+pub(crate) struct Output {
     payload: Payload,
     finalized: bool,
 }
@@ -93,7 +93,7 @@ impl Ended {
                     .map(|outcome| AgentEnding {
                         role: workflow.sandbox(outcome.agent.role()).name.clone(),
                         work_end: (&outcome.work_end).into(),
-                        submission: outcome.submission.as_ref().map(Into::into),
+                        output: outcome.output.as_ref().map(Into::into),
                         route_failure: outcome.route_failure.clone(),
                     })
                     .collect();
@@ -139,9 +139,9 @@ impl From<&decision::Failure> for Failure {
     }
 }
 
-impl From<&decision::Submission> for Submission {
-    fn from(submission: &decision::Submission) -> Self {
-        let decision::Submission { payload, finalized } = submission;
+impl From<&decision::AgentOutput> for Output {
+    fn from(output: &decision::AgentOutput) -> Self {
+        let decision::AgentOutput { payload, finalized } = output;
         let PayloadRef { size, digest } = payload;
         Self {
             payload: Payload {

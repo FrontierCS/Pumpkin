@@ -7,7 +7,6 @@ and lines."""
 
 load("//hello/count.star", "count")
 load("//hello/final.star", "final_call")
-load("//submit.star", "submit")
 
 IMAGE = image("Dockerfile")
 
@@ -41,7 +40,7 @@ workflow(
                         "payload_max_bytes": 1 * KiB,
                         "call_timeout_seconds": 60,
                     }},
-                    {"name": "final", "now": {"body": submit, "payload_max_bytes": 1 * KiB}},
+                    {"name": "final", "output": "submit"},
                 ],
             }},
         },

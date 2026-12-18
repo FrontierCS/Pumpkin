@@ -3,7 +3,6 @@
 load("//budget.star", "budgeted")
 load("//harness/codex/codex.star", "codex")
 load("//hypergraph/score.star", "final_score", "score")
-load("//submit.star", "submission")
 
 MODEL = arg("model", str)
 PAYLOAD_BYTES = 1 * KiB
@@ -48,7 +47,7 @@ workflow(
                 "calls": 2,
                 "call_timeout_seconds": 30,
             }},
-            submission("final", PAYLOAD_BYTES),
+            {"name": "final", "output": "submit"},
         ]}},
     }] + [{
         "name": name,

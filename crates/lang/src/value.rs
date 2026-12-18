@@ -434,12 +434,9 @@ pub(crate) enum Module {
 /// a payload. Each payload carries its slot in the call's inputs.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Hosted<P = (), R = ()> {
-    /// A job's handle on the call's target.
     Target,
     /// A callback's handle on one lease.
     Runner(R),
-    /// A now function's handle on the run's state.
-    Run,
     /// The call's payload, which only the host holds, so that a body passes it on but can't read
     /// it.
     Payload(P),
@@ -449,10 +446,9 @@ impl Hosted {
     // Each type a body writes for a value the host makes, named as Buck2 names its context's type,
     // `ctx: AnalysisContext`:
     // https://github.com/facebook/buck2/blob/e3dc98f84acf5f70c40b857819556baa7ec9c929/app/buck2_build_api/src/interpreter/rule_defs/context.rs#L396-L398
-    pub(crate) const TYPES: [(&'static str, Self); 4] = [
+    pub(crate) const TYPES: [(&'static str, Self); 3] = [
         ("Target", Self::Target),
         ("Runner", Self::Runner(())),
-        ("Run", Self::Run),
         ("Payload", Self::Payload(())),
     ];
 }
@@ -462,7 +458,6 @@ impl<P, R> Hosted<P, R> {
         match self {
             Self::Target => Hosted::Target,
             Self::Runner(_) => Hosted::Runner(()),
-            Self::Run => Hosted::Run,
             Self::Payload(_) => Hosted::Payload(()),
         }
     }
@@ -471,7 +466,6 @@ impl<P, R> Hosted<P, R> {
         match self {
             Self::Target => "a `Target`",
             Self::Runner(_) => "a `Runner`",
-            Self::Run => "a `Run`",
             Self::Payload(_) => "the payload",
         }
     }

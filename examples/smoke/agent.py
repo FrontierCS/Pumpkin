@@ -1,6 +1,5 @@
-"""The smoke's agent: runs the probe here and in a runner of each session it holds, then submits
-every line the probes printed, as its final submission; or, given `hold`, holds a lease of each
-session until the run ends."""
+"""Run probes here and in each session's runner, then submit their combined output.
+With `hold`, keep a lease of each session until the run ends."""
 
 import json
 import subprocess
