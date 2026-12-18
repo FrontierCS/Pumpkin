@@ -73,7 +73,7 @@ fn main() -> Exit {
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => fmt(flags),
         Ok(cli::Command::View(flags)) => view(flags),
-        Ok(cli::Command::Job(flags)) => job::job(flags),
+        Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
         Ok(cli::Command::CheckDeployment(settings)) => deployment::check(&settings),
@@ -281,6 +281,28 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
         return Err(format!("{runs} can't be listed, as said above"));
     }
     Ok(Exit::Success)
+}
+
+/// Runs a controller job in its tree and keeps its unit alive until the run ends.
+fn job(flags: cli::Job) -> Result<Exit, String> {
+    let cli::Job { id, tree, run } = flags;
+    let job::Prepared { config, controller } = job::prepare(&id, &tree)?;
+    let run = cli::Run {
+        runs: None,
+        config: Some(config),
+        controller: Some(controller),
+        wait: cli::Waiting(None),
+        ..run
+    };
+    // Only one who follows the run reads the job's log.
+    let exit = start(&id, run, Reader::Follower)?;
+    // Keep the systemd unit alive until the run finishes.
+    if exit == Exit::Success {
+        let runs = Workspace::find()?.runs_utf8()?;
+        let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
+        drop(record.wait(|| {})?);
+    }
+    Ok(exit)
 }
 
 /// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the

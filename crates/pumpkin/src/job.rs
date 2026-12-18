@@ -1,4 +1,7 @@
-//! Controller jobs (`pumpkin controller job`) and local volume pruning.
+//! Controller jobs, and local volume pruning.
+//!
+//! `start` submits a job's unit, which runs `pumpkin controller job`, and `prepare` readies the
+//! job's tree and configuration before that command starts the run.
 //!
 //! Settings come from the host file (`crate::host::target`); everything else lives under the
 //! controller user's home (`store/`, `trees/<repo>/<id>/`, `jobs/<id>/`, and shared `.pumpkin/`).
@@ -19,13 +22,11 @@ use std::{fs, io};
 use engine::prune::{HIGH_PERCENT, Held};
 use iam::JOB;
 use provider::RunTag;
-use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
-use voice::{Exit, say};
+use voice::say;
 use workspace::Workspace;
 
-use crate::cli;
 use crate::link::{self, HealthDrain};
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
 
@@ -97,12 +98,21 @@ pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus>
     })
 }
 
-/// Runs a controller job in its tree and keeps its unit alive until the run ends.
-pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
-    let cli::Job { id, tree, run } = job;
+/// What [`prepare`] readies for a job's run.
+pub(crate) struct Prepared {
+    /// The path of the job's configuration.
+    pub(crate) config: String,
+    /// The client's name for the controller, which the run's commands to run next name.
+    pub(crate) controller: config::controller::Name,
+}
+
+/// Prepares job `id` to run in the working directory, its tree.
+///
+/// The tree is that of the manifest whose SHA-256 is `tree`.
+pub(crate) fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     let home = workspace::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
-    materialize(&home, &id, &tree, &working)?;
+    materialize(&home, id, tree, &working)?;
     let jobs = jobs::tmpfs()?;
     let sent = jobs.join(id.as_str());
     let dir = home.join(jobs::JOBS).join(id.as_str());
@@ -128,22 +138,7 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     if let Err(error) = prune(&home, &path, &jobs) {
         say(format_args!("the prune at the job's start failed: {error}"));
     }
-    let run = cli::Run {
-        runs: None,
-        config: Some(config),
-        controller: Some(controller),
-        wait: cli::Waiting(None),
-        ..run
-    };
-    // Only one who follows the run reads the job's log.
-    let exit = crate::start(&id, run, crate::Reader::Follower)?;
-    // Keep the systemd unit alive until the run finishes.
-    if exit == Exit::Success {
-        let runs = Workspace::find()?.runs_utf8()?;
-        let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
-        drop(record.wait(|| {})?);
-    }
-    Ok(exit)
+    Ok(Prepared { config, controller })
 }
 
 // Hard-links store blobs into `dir` after verifying it is `trees/<repo>/<id>` under `home`.
