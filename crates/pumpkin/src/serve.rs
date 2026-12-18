@@ -315,7 +315,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         controller,
     } = request;
     let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
-    let now = UnixTime::now();
+    let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = workspace::runs_below(home);
     let (mut listing, mut unlisted) =

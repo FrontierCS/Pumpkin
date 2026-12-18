@@ -30,7 +30,7 @@ pub(crate) fn ls(
     json: bool,
 ) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
-    let now = UnixTime::now();
+    let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
     let Answers {
         health,
@@ -70,7 +70,7 @@ fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Ans
     let (health, listed, asked) =
         reached.asked(&build, "listing the runs", |reached, linked| {
             let health = linked.ask(reached, HealthRequest {})?;
-            let asked = UnixTime::now();
+            let asked = progress::now();
             let prefixes = prefixes.to_vec();
             let controller = reached.name.clone();
             let listed = linked.ask(
@@ -146,7 +146,7 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
 }
 
 fn said_when(began: UnixTime) {
-    let took = UnixTime::now().since(began);
+    let took = progress::now().since(began);
     if took < STALE {
         return;
     }

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use provider::UnixTime;
 use runtime::{
@@ -49,6 +49,12 @@ pub use row::{Returned, Row, Step, Tokens};
 /// How long after a run ended `ls` lists it without a prefix that names it: what is live, and
 /// how the runs of the last day ended, are what a person asks it for.
 const LISTED_FOR: Duration = Duration::from_hours(24);
+
+/// The machine's clock now, or the epoch if it reads before that: the time of the rows that `ls`
+/// and the view list. The runtime and the providers take time from their own clocks.
+pub fn now() -> UnixTime {
+    UnixTime::of(SystemTime::now()).unwrap_or(UnixTime::EPOCH)
+}
 
 /// The time before which an ended run isn't listed: none, if `prefixes` name runs or `every` asks
 /// for each run.

@@ -6,7 +6,6 @@ use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
 use engine::{BuildKit, BuildKitConfig};
-use provider::UnixTime;
 use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
@@ -230,7 +229,7 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
     let at = next::At::Runs(absolute);
-    let now = UnixTime::now();
+    let now = progress::now();
     let since = progress::listed_since(&prefixes, all, now);
     let (listing, unlisted) = listed_in(Path::new(&runs), given, &prefixes, since, now, &at)?;
     said_beside(&listing, &unlisted);

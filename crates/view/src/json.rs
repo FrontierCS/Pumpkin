@@ -6,7 +6,6 @@ use std::iter;
 use std::time::Duration;
 
 use progress::{Listed, Row, ending};
-use provider::UnixTime;
 use runtime::{
     CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, StartPhase, Tokens,
 };
@@ -76,7 +75,7 @@ pub(super) fn live_row(held: &Held, at: &next::At) -> Row {
     let progress = held.readout.progress.clone();
     let listed = Listed::of(&held.record, held.task.clone(), None, progress, None);
     let id = held.record.id();
-    Row::of(id, &listed, UnixTime::now(), at)
+    Row::of(id, &listed, progress::now(), at)
 }
 
 /// The row of the run list for `row`, as `ls --json` gives it. It adds `started_over`, what the
@@ -167,7 +166,7 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
     let readout = &held.readout;
     let summary = progress::summary_of(record, readout);
     let Readout { progress, unread } = readout;
-    let now = UnixTime::now();
+    let now = progress::now();
     let listed = Listed::of(
         record,
         held.task.clone(),
