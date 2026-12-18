@@ -623,7 +623,7 @@ fn run_tag(id: &str) -> Result<RunTag, String> {
 }
 
 fn tree(hex: &str) -> Result<Sha256Digest, &'static str> {
-    crate::manifest::digest(hex)
+    Sha256Digest::from_hex(hex)
         .ok_or("it isn't 64 lowercase hexadecimal digits: give the SHA-256 of the tree's manifest")
 }
 

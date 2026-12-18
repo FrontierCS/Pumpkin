@@ -253,6 +253,14 @@ impl Image {
 }
 
 impl Sha256Digest {
+    /// The digest whose 64 lowercase hexadecimal digits, without `sha256:`, are `hex`, or none if
+    /// `hex` isn't such digits.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let digest = format!("sha256:{hex}");
+        check_sha256_digest(&digest).ok()?;
+        Some(Self(Cow::Owned(digest)))
+    }
+
     /// Its 64 hexadecimal digits, without `sha256:`.
     pub fn hex(&self) -> &str {
         &self.0["sha256:".len()..]

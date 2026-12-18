@@ -167,7 +167,7 @@ fn entry(line: &str) -> Result<Entry, String> {
         return Err(wrong());
     };
     let kind = Kind::from_letter(kind).ok_or_else(wrong)?;
-    let digest = digest(hex).ok_or_else(wrong)?;
+    let digest = Sha256Digest::from_hex(hex).ok_or_else(wrong)?;
     let size_bytes = size.parse().map_err(|_| wrong())?;
     sendable(path).map_err(|error| {
         format!(
@@ -181,11 +181,6 @@ fn entry(line: &str) -> Result<Entry, String> {
         size_bytes,
         path: path.to_owned(),
     })
-}
-
-/// The digest that `hex`, 64 lowercase hexadecimal digits, spells.
-pub(crate) fn digest(hex: &str) -> Option<Sha256Digest> {
-    Sha256Digest::try_from(format!("sha256:{hex}")).ok()
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> Sha256Digest {

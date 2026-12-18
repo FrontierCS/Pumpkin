@@ -11,12 +11,12 @@ use std::{fs, io};
 use jobs::JOBS;
 use retention::KEPT_DAYS;
 use retention::installs::{Install, Installs};
+use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use voice::say;
 use workspace::{self, Workspace};
 
 use super::OWN;
-use crate::manifest;
 
 // The prefix of the directory below the workspace's `tmp/` that an install is moved into to be
 // removed.
@@ -47,7 +47,7 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if manifest::digest(&name).is_none() {
+        if Sha256Digest::from_hex(&name).is_none() {
             continue;
         }
         match observed(&entry.path(), name.clone()) {

@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use voice::say;
 
@@ -79,7 +80,7 @@ pub(super) fn collect(store: &Path) -> Result<(), String> {
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         // A blob, or its copy at 0555; not the store's lock.
-        let Some(digest) = manifest::digest(name.trim_suffix(".x")) else {
+        let Some(digest) = Sha256Digest::from_hex(name.trim_suffix(".x")) else {
             continue;
         };
         let links_count = metadata.nlink();

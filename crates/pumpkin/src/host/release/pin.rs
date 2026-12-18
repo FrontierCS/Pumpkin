@@ -53,7 +53,7 @@ impl ReleasePin {
                 commit.escape_debug()
             ));
         }
-        let sha256 = Sha256Digest::try_from(format!("sha256:{sha256}")).map_err(|_| {
+        let sha256 = Sha256Digest::from_hex(sha256).ok_or_else(|| {
             format!(
                 "release checksum `{}` is invalid: expected 64 lowercase hexadecimal digits",
                 sha256.escape_debug()
