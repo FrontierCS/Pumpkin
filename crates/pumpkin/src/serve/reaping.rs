@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use controller_link::cancel;
 use members::Member;
 use provider::RunTag;
 use runtime::Writer;
@@ -14,7 +15,7 @@ use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
 
-use crate::link::{self, CancelAnswer, CancelHead, CancelRequest, ReapHead, ReapRequest};
+use crate::link::{self, CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use crate::reaping::Scope;
 use crate::{cli, job, next};
 
@@ -26,26 +27,18 @@ pub(super) fn cancel(
     body: &[u8],
     member: &Member,
 ) -> io::Result<()> {
-    let stopping = |output: &mut _| {
-        frame::write(output, &CancelHead::Stopping, &[])
-            .context("writing that the run stops failed")
-    };
-    match cancelled(output, home, request, body, member, stopping) {
-        Ok(answer) => answer.write(output),
-        Err(message) => link::refuse(output, message),
-    }
+    let answer = cancelled(output, home, request, body, member);
+    cancel::write(output, answer)
 }
 
 /// Stops job `request.id`, refusing, with nothing done, one of another member's than `member`
-/// unless `request.any_member`. Calls `stopping` on `output` once it has signalled the run's
-/// driver.
-fn cancelled<W: Write>(
-    output: &mut W,
+/// unless `request.any_member`.
+fn cancelled(
+    output: &mut impl Write,
     home: &Path,
     request: CancelRequest,
     body: &[u8],
     member: &Member,
-    stopping: impl FnOnce(&mut W) -> Result<(), String>,
 ) -> Result<CancelAnswer, String> {
     let tag = RunTag::try_from(request.id)?;
     let id = tag.as_str();
@@ -97,7 +90,7 @@ fn cancelled<W: Write>(
     let modal = modal(request.modal_bytes.map(|_| body))?;
     let (record, _) = crate::found(cli::RunName::Prefix(id.to_owned()), None)?;
     if crate::reaping::signalled(&record)? {
-        stopping(output)?;
+        cancel::stopping(output).context("writing that the run stops failed")?;
     }
     let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
     Ok(match scope.ended(&record)? {

@@ -2,31 +2,19 @@ use std::time::{Duration, SystemTime};
 
 use expect_test::{Expect, expect};
 use retention::KEPT_DAYS;
-use retention::records::{self, Record};
+use retention::records::Record;
 
 use crate::{ago, days, now};
 
 fn check(cases: &[(&str, Option<SystemTime>, bool, bool)], expect: &Expect) {
-    let records: Vec<Record> = (cases.iter())
-        .map(|&(id, copied, running, recorded)| Record {
-            id: id.to_owned(),
-            copied,
-            running,
-            recorded,
-        })
-        .collect();
-    let removed = records::removed(&records, now());
-    for &(id, copied) in &removed {
-        let named = |record: &Record| record.id == id && record.copied == Some(copied);
-        assert!(
-            records.iter().any(named),
-            "{id} is removed as of another copy"
-        );
-    }
-    let lines: Vec<String> = (records.iter())
-        .map(|record| {
-            let id = record.id.as_str();
-            let fate = if removed.iter().any(|&(gone, _)| gone == id) {
+    let lines: Vec<String> = (cases.iter())
+        .map(|&(id, copied, running, recorded)| {
+            let seen = Record {
+                copied,
+                running,
+                recorded,
+            };
+            let fate = if seen.expired(now()).is_some() {
                 "removed"
             } else {
                 "kept"

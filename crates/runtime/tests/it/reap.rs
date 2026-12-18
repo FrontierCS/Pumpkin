@@ -1,7 +1,9 @@
 //! Reaping runs from their records and what the provider still holds.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use expect_test::expect;
 use provider::{Listed, RunTag, SandboxId, Sweep, Undeleted};
@@ -204,7 +206,6 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     fs::write(dir.join("provider.json"), reports.to_string()).unwrap();
     let outcome = dir.join("outcome.json");
     fs::write(&outcome, r#"{"state":"finished"}"#).unwrap();
-    let copied = fs::metadata(&outcome).unwrap().modified().unwrap();
     let [a, b, late] = ["a", "b", "late"].map(|id| SandboxId::from(id.to_owned()));
     let provider = Inventory {
         live: RefCell::new(vec![a, b.clone(), late.clone()]),
@@ -230,7 +231,7 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
     assert!(second.sandboxes.is_empty() && second.ended.is_empty());
     assert!(second.sockets.is_none() && dir.join("sockets").is_dir());
     assert!(!dir.join("reaps.jsonl").exists());
-    assert!(Record::remove(dir, copied, |_| ()).unwrap().is_none());
+    assert!(Record::remove(dir, || Ok(true), |_| ()).unwrap().is_none());
     assert!(record.reap(&[]).unwrap().sockets.is_none());
     assert!(dir.join("sockets").is_dir());
     provider.list_down.set(false);
@@ -252,6 +253,27 @@ fn failed_listing_still_releases_known_sandboxes_and_retries_the_rest() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
         .collect();
     assert_eq!(ids, ["late", "a", "b"]);
+}
+
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test helper fails the test that calls it"
+)]
+fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(at) = dirs.pop() {
+        for entry in fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.insert(path.strip_prefix(dir).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    files
 }
 
 // A sandbox that its provider lists no more may have left what only its delete removes.
@@ -287,8 +309,10 @@ fn reaps_ended() {
     let name = Name::try_from(PROVIDER.to_owned()).unwrap();
     let noting = Noting::new();
     let mut lines = Vec::new();
+    let mut written = BTreeSet::new();
     for reap in ["first", "second"] {
         for id in [ENDED, OLDER_ENDED] {
+            let before = files(&runs.path().join(id));
             let record = Record::open(&runs.path().join(id)).unwrap();
             let Reaped {
                 sandboxes,
@@ -297,6 +321,11 @@ fn reaps_ended() {
                 lost,
                 failed,
             } = record.reap(&[(&name, &noting)]).unwrap();
+            let after = files(&runs.path().join(id));
+            let changed = after
+                .iter()
+                .filter(|(path, bytes)| before.get(*path) != Some(*bytes));
+            written.extend(changed.map(|(path, _)| path.clone()));
             assert!(
                 sandboxes == [(name.clone(), Vec::new())] && sockets.is_none() && failed.is_none()
             );
@@ -307,6 +336,9 @@ fn reaps_ended() {
             ));
         }
     }
+    // A copy's acknowledgment names only these files, so a reap must write no other.
+    let mutable = controller_link::record::Mutable::ALL.map(|file| PathBuf::from(file.name()));
+    assert_eq!(written, BTreeSet::from(mutable));
     for id in [ENDED, OLDER_ENDED] {
         let dir = runs.path().join(id);
         let reaps = fs::read_to_string(dir.join("reaps.jsonl")).unwrap();
@@ -359,23 +391,20 @@ fn pruning_waits_for_the_recorded_sandbox_to_be_reaped() {
         json!({"provider":"other","id":"box","reaped":"removed"}).to_string() + "\n",
     )
     .unwrap();
-    let copied = fs::metadata(&reaps).unwrap().modified().unwrap();
-    assert!(Record::remove(&dir, copied, |_| ()).unwrap().is_none());
+    assert!(Record::remove(&dir, || Ok(true), |_| ()).unwrap().is_none());
     let name = Name::try_from(PROVIDER.to_owned()).unwrap();
     let record = Record::open(&dir).unwrap();
     let reaped = record.reap(&[(&name, &Sim::new())]).unwrap();
     assert!(reaped.failed.is_none());
-    let copied_again = copied + std::time::Duration::from_secs(1);
-    fs::File::open(&reaps)
-        .unwrap()
-        .set_modified(copied_again)
-        .unwrap();
-    assert!(Record::remove(&dir, copied, |_| ()).unwrap().is_none());
+    // A copy that isn't current keeps the record.
     assert!(
-        Record::remove(&dir, copied_again, |_| ())
+        Record::remove(&dir, || Ok(false), |_| ())
             .unwrap()
-            .is_some()
+            .is_none()
     );
+    let unread = Record::remove(&dir, || Err("unread".to_owned()), |_| ());
+    assert_eq!(unread.unwrap_err(), "unread");
+    assert!(Record::remove(&dir, || Ok(true), |_| ()).unwrap().is_some());
     assert!(!dir.exists());
 }
 
@@ -395,7 +424,7 @@ fn pruning_interprets_only_v1_sandbox_receipts() {
             r#"{"delete":{"state":"deleted"}}"#,
         )
         .unwrap();
-        let removed = Record::remove(&dir, std::time::SystemTime::now(), |_| ());
+        let removed = Record::remove(&dir, || Ok(true), |_| ());
         if version == Some("pumpkin.record/v1") {
             assert!(removed.unwrap_err().contains("names no provider and id"));
             assert!(dir.join("jobs/0/sandbox.json").exists());

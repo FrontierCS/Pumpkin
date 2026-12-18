@@ -7,12 +7,10 @@ use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde_json::Value;
 use stdx::Context as _;
 
-use super::reap::REAPS;
 use super::{RECORD_VERSION, Record};
 use crate::read_error::read_optional;
 
@@ -34,13 +32,13 @@ impl Record {
     }
 
     /// Removes the record in `dir`. Leaves it if its driver holds it, a reader holds it
-    /// ([`Record::released`]) or a reap is under way. Also leaves it if its driver or a reap has
-    /// written its end or a reap's line since `since`, or a v1 record still names a sandbox
-    /// awaiting deletion. Before removal, calls `measure` on the record where no reader finds it.
-    /// Returns what `measure` gave, or `None` if the record stayed or was already gone.
+    /// ([`Record::released`]) or a reap is under way. Also leaves it unless `copied` says that its
+    /// copy is current, which it checks under the same lock, or if a v1 record still names a
+    /// sandbox awaiting deletion. Before removal, calls `measure` on the record where no reader
+    /// finds it. Returns what `measure` gave, or `None` if the record stayed or was already gone.
     pub fn remove<T>(
         dir: &Path,
-        since: SystemTime,
+        copied: impl FnOnce() -> Result<bool, String>,
         measure: impl FnOnce(&Path) -> T,
     ) -> Result<Option<T>, String> {
         let locked = match File::open(dir) {
@@ -53,7 +51,7 @@ impl Record {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Error(error)) => return Err(error).context(dir.display()),
         }
-        if !let_go(dir)? || written_since(dir, since)? || has_unreaped_sandboxes(dir)? {
+        if !let_go(dir)? || !copied()? || has_unreaped_sandboxes(dir)? {
             return Ok(None);
         }
         // Aside first, under a name that a reader of the runs directory skips, as it skips a record
@@ -118,20 +116,6 @@ fn has_unreaped_sandboxes(dir: &Path) -> Result<bool, String> {
     };
     let header: Value = serde_json::from_slice(&bytes).context(path.display())?;
     Ok(header["record_version"] == RECORD_VERSION && !Record::undeleted(dir)?.is_empty())
-}
-
-/// Whether the end of the record in `dir`, or a line of its reaps, was written after `since`.
-fn written_since(dir: &Path, since: SystemTime) -> Result<bool, String> {
-    for name in ["outcome.json", REAPS] {
-        let path = dir.join(name);
-        match fs::metadata(&path).and_then(|metadata| metadata.modified()) {
-            Ok(modified) if modified > since => return Ok(true),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context(path.display()),
-        }
-    }
-    Ok(false)
 }
 
 /// Where the removal of the record in `dir` moves it: `.<id>.removed` beside it.

@@ -23,14 +23,18 @@ mod said;
 pub(crate) mod store;
 
 use std::io::{self, BufReader, Read, Write};
+use std::ops::ControlFlow;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
+use controller_link::follow::{Finished, Follower, Output};
+pub(crate) use controller_link::stream::refuse;
+use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
+use controller_link::{cancel, record};
 use members::Member;
-use schema::frame::{self, MAX_BODY_BYTES};
+use schema::frame;
 use schema::ir::Sha256Digest;
-use schema::sandbox::MAX_MODEL_REQUEST_BYTES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -42,13 +46,10 @@ use crate::reaping::{Reaping, RunReaped};
 use crate::view::{ContentType, Status};
 use crate::{config, manifest, workspace};
 
-// Well past the largest answer: a listing of a few thousand runs is a few MiB, and a body that a
-// record keeps is at most what the gateway takes of a request.
-const MAX_ANSWER_BODY_BYTES: u64 = 256 * 1024 * 1024;
-const _: () = assert!(MAX_ANSWER_BODY_BYTES > MAX_MODEL_REQUEST_BYTES);
-
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
+
+pub(crate) type CancelAnswer = cancel::Answer<RunReaped>;
 
 /// What `serve` says first, in a frame with no body.
 #[derive(Serialize, Deserialize)]
@@ -130,30 +131,6 @@ impl Ask {
     }
 }
 
-/// A job's log in frame bodies, milestones, then its ending.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Followed {
-    Logged,
-    Said { body_bytes: u64 },
-    Ran { writer: Option<String> },
-    Unstarted,
-}
-
-/// The head of an answer, or of a refusal.
-#[derive(Serialize, Deserialize)]
-// The whole of serde's message for a head that is neither, which would otherwise name this type.
-#[serde(tag = "type", rename_all = "snake_case")]
-#[serde(expecting = "it is neither an answer to the request nor a refusal")]
-enum Head<H> {
-    /// Nothing took effect, or, in a streamed answer, nothing after the items before it, for the
-    /// reason that `message` gives, with what to do.
-    Refused { message: String },
-    /// The answer's head, which carries its tag itself.
-    #[serde(untagged)]
-    Answered(H),
-}
-
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
 /// none, as `ls` lists them, with those that ended before [`crate::progress::listed_since`] by
 /// `serve`'s clock named only as older. Their commands to run next name `controller`, the client's
@@ -189,7 +166,7 @@ impl Request for ListRequest {
 
     fn received(head: ListedHead, link: &mut Link) -> Result<Listed, Unanswered> {
         let ListedHead::Listed { body_bytes } = head;
-        link.json(body_bytes, "its listing")
+        stream::json::read(&mut link.stdout, body_bytes, "its listing")
     }
 }
 
@@ -374,82 +351,6 @@ pub(crate) struct CancelRequest {
     pub(crate) modal_bytes: Option<usize>,
 }
 
-/// What `serve` streams in answer to a [`CancelRequest`]: [`Self::Stopping`] if it signalled the
-/// run's driver, then one of the rest, which ends the answer.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum CancelHead {
-    /// The run's driver is signalled: the run ends once its sandboxes are deleted.
-    Stopping,
-    /// The run has ended, and its reap, a [`RunReaped`]'s JSON, follows in a body of
-    /// `body_bytes`.
-    Ended {
-        body_bytes: u64,
-    },
-    /// The run has ended, but its reap failed before it reached a provider: why.
-    EndedUnreaped {
-        message: String,
-    },
-    Unstarted,
-    Stopped {
-        writer: Option<String>,
-    },
-}
-
-/// How a cancel ended, as the last [`CancelHead`] of its answer gives it.
-pub(crate) enum CancelAnswer {
-    Ended { reaped: RunReaped },
-    EndedUnreaped { message: String },
-    Unstarted,
-    Stopped { writer: Option<String> },
-}
-
-impl CancelAnswer {
-    /// Writes the answer's end, which `serve` follows a [`CancelHead::Stopping`] with, if any.
-    pub(crate) fn write(self, output: &mut impl Write) -> io::Result<()> {
-        let head = match self {
-            Self::Ended { reaped } => {
-                return write_json(
-                    output,
-                    |body_bytes| CancelHead::Ended { body_bytes },
-                    &reaped,
-                );
-            }
-            Self::EndedUnreaped { message } => CancelHead::EndedUnreaped { message },
-            Self::Unstarted => CancelHead::Unstarted,
-            Self::Stopped { writer } => CancelHead::Stopped { writer },
-        };
-        frame::write(output, &head, &[])
-    }
-
-    /// Reads the answer to a cancel, once sent, calling `stopping` if `serve` says that the run
-    /// stops; or the message of its refusal.
-    pub(crate) fn read(
-        link: &mut Link,
-        mut stopping: impl FnMut(),
-    ) -> Result<Result<Self, String>, Unanswered> {
-        loop {
-            let head = match link.item_head::<CancelHead>()? {
-                Ok(head) => head,
-                Err(message) => return Ok(Err(message)),
-            };
-            let answer = match head {
-                CancelHead::Stopping => {
-                    stopping();
-                    continue;
-                }
-                CancelHead::Ended { body_bytes } => Self::Ended {
-                    reaped: link.json(body_bytes, "its reap of the run")?,
-                },
-                CancelHead::EndedUnreaped { message } => Self::EndedUnreaped { message },
-                CancelHead::Unstarted => Self::Unstarted,
-                CancelHead::Stopped { writer } => Self::Stopped { writer },
-            };
-            return Ok(Ok(answer));
-        }
-    }
-}
-
 /// Reaps the ended or lost runs that this build wrote there, with the optional Modal credentials
 /// needed to reach their providers.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -471,7 +372,7 @@ pub(crate) enum ReapHead {
 impl ReapRequest {
     /// Writes what came of a run, as the answer's next [`ReapHead::Run`].
     pub(crate) fn write_run(output: &mut impl Write, reaping: &Reaping) -> io::Result<()> {
-        write_json(output, |body_bytes| ReapHead::Run { body_bytes }, reaping)
+        stream::json::write(output, |body_bytes| ReapHead::Run { body_bytes }, reaping)
     }
 
     /// Reads the answer to a reap, once sent, giving `reported` what came of each run as it
@@ -481,9 +382,10 @@ impl ReapRequest {
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<Result<(), String>, Unanswered> {
         loop {
-            match link.item_head::<ReapHead>()? {
+            match stream::item_head(&mut link.stdout)? {
                 Ok(ReapHead::Run { body_bytes }) => {
-                    let reaping = link.json(body_bytes, "its reap of a run")?;
+                    let reaping =
+                        stream::json::read(&mut link.stdout, body_bytes, "its reap of a run")?;
                     if let Err(error) = reported(reaping) {
                         return Ok(Err(error));
                     }
@@ -583,10 +485,6 @@ pub(crate) struct Viewed {
     pub(crate) body: Vec<u8>,
 }
 
-/// The message of each frame of an answer's body: the frame's body is the next part of it.
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Part;
-
 /// Writes the answer to `request` that `answering` gives, or the refusal of the message it
 /// returns.
 pub(crate) fn answer<R: Request>(
@@ -603,29 +501,6 @@ pub(crate) fn answer<R: Request>(
     };
     frame::write(output, &head, &[])?;
     write_parts(output, &body)
-}
-
-pub(crate) fn write_parts(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
-    for part in body.chunks(MAX_BODY_BYTES) {
-        frame::write(output, &Part, part)?;
-    }
-    Ok(())
-}
-
-/// Writes `head`, which `value`'s JSON is the body of, given its length, then that body.
-fn write_json<H: Serialize>(
-    output: &mut impl Write,
-    head: impl FnOnce(u64) -> H,
-    value: &impl Serialize,
-) -> io::Result<()> {
-    let body = serde_json::to_vec(value)?;
-    frame::write(output, &head(body.len() as u64), &[])?;
-    write_parts(output, &body)
-}
-
-/// Writes the refusal of `message`, which answers no request.
-pub(crate) fn refuse(output: &mut impl Write, message: String) -> io::Result<()> {
-    frame::write(output, &Head::<()>::Refused { message }, &[])
 }
 
 /// The install of the build whose manifest has the SHA-256 `digest`, relative to the controller
@@ -690,16 +565,6 @@ mv --no-target-directory "$made" bin 2>/dev/null || [ -x bin/pumpkin ] || {{
 }}
 "#
     )
-}
-
-/// Why a link gave no answer.
-pub(crate) enum Unanswered {
-    /// The frames ended before what was asked for was whole, as when the connection is cut: how.
-    /// A repeatable request may be asked again over another link.
-    Unreached(String),
-    /// `ssh` didn't run, or what arrived is no frame that `serve` sends, which asking again would
-    /// meet again: why.
-    Failed(String),
 }
 
 /// An `ssh` that runs [`command`], and its standard input and output, until the link is dropped,
@@ -801,91 +666,50 @@ impl Link {
         }
     }
 
-    /// The next frame of a streamed answer, or the peer's refusal at that point.
-    pub(crate) fn item<H: DeserializeOwned>(
+    pub(crate) fn read_cancel(
         &mut self,
-    ) -> Result<Result<(H, Vec<u8>), String>, Unanswered> {
-        let (head, body) = self.read("the answer")?;
-        match head {
-            Head::Answered(item) => Ok(Ok((item, body))),
-            Head::Refused { message } if body.is_empty() => Ok(Err(message)),
-            Head::Refused { .. } => Err(Unanswered::Failed("a refusal has a body".to_owned())),
-        }
+        stopping: impl FnMut(),
+    ) -> Result<Result<CancelAnswer, String>, Unanswered> {
+        cancel::read(&mut self.stdout, stopping)
     }
 
-    /// The next frame of a streamed answer, which has no body, or the peer's refusal at that
-    /// point.
-    fn item_head<H: DeserializeOwned>(&mut self) -> Result<Result<H, String>, Unanswered> {
-        let item = self.item()?;
-        match item {
-            Ok((head, body)) if body.is_empty() => Ok(Ok(head)),
-            Ok((_, body)) => Err(Unanswered::Failed(format!(
-                "an item of its answer has a {}-byte body: expected none",
-                body.len()
-            ))),
-            Err(message) => Ok(Err(message)),
-        }
-    }
-
-    /// The value whose JSON is the body of `body_bytes` that follows, which `what` names.
-    fn json<T: DeserializeOwned>(&mut self, body_bytes: u64, what: &str) -> Result<T, Unanswered> {
-        let body = self.body(body_bytes)?;
-        serde_json::from_slice(&body)
-            .map_err(|error| Unanswered::Failed(format!("{what} doesn't read: {error}")))
-    }
-
-    /// The body of an answer whose head gives it as of `body_bytes`.
-    pub(crate) fn body(&mut self, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
-        if body_bytes > MAX_ANSWER_BODY_BYTES {
-            return Err(Unanswered::Failed(format!(
-                "its answer's body is of {body_bytes} bytes: expected {} MiB at most",
-                MAX_ANSWER_BODY_BYTES / 1024 / 1024
-            )));
-        }
-        let mut body = Vec::new();
-        while (body.len() as u64) < body_bytes {
-            let (Part, part) = self.read("the answer's body")?;
-            let left = body_bytes - body.len() as u64;
-            if part.is_empty() || part.len() as u64 > left {
-                return Err(Unanswered::Failed(format!(
-                    "a part of its answer's body is of {} bytes: expected 1 to {left}, what is \
-                     left of the body that the answer gives",
-                    part.len()
-                )));
+    pub(crate) fn read_follow(
+        &mut self,
+        follower: &mut Follower,
+        mut show: impl FnMut(Output<'_>),
+        progress: &mut dyn FnMut(),
+    ) -> Result<Result<Finished, String>, Unanswered> {
+        loop {
+            if let ControlFlow::Break(answer) =
+                follower.read(&mut self.stdout, &mut show, progress)?
+            {
+                return Ok(answer);
             }
-            body.extend_from_slice(&part);
         }
-        Ok(body)
     }
 
-    /// The message of the next frame, which has no body; `what` names it.
+    pub(crate) fn receive_copy(
+        &mut self,
+        id: &provider::RunTag,
+        destination: &mut impl record::Destination,
+        progress: &mut dyn FnMut(),
+    ) -> Result<Result<record::Received, String>, Unanswered> {
+        record::transfer(destination, progress, |held| {
+            let ask = Ask::Copy(copy::CopyRequest {
+                id: id.as_str().to_owned(),
+                held_bytes: held.len(),
+            });
+            self.send(&ask, held)?;
+            Ok(&mut self.stdout)
+        })
+    }
+
+    fn body(&mut self, body_bytes: u64) -> Result<Vec<u8>, Unanswered> {
+        stream::read_body(&mut self.stdout, body_bytes)
+    }
+
     fn received<T: DeserializeOwned>(&mut self, what: &str) -> Result<T, Unanswered> {
-        let (message, body) = self.read(what)?;
-        if !body.is_empty() {
-            return Err(Unanswered::Failed(format!(
-                "{what} has a {}-byte body: expected none",
-                body.len()
-            )));
-        }
-        Ok(message)
-    }
-
-    fn read<T: DeserializeOwned>(&mut self, what: &str) -> Result<(T, Vec<u8>), Unanswered> {
-        match frame::read(&mut self.stdout) {
-            Ok(Some(read)) => Ok(read),
-            Ok(None) => Err(Unanswered::Unreached(format!("ended before {what}"))),
-            Err(error) => Err(match error.kind() {
-                io::ErrorKind::UnexpectedEof => {
-                    Unanswered::Unreached(format!("ended within {what}"))
-                }
-                io::ErrorKind::InvalidData => Unanswered::Failed(format!(
-                    "{what} is no frame that `pumpkin controller serve` sends: {error}: expected \
-                     its frames alone on the standard output there, which a shell's startup file \
-                     may write to"
-                )),
-                _ => Unanswered::Failed(format!("reading {what} from `ssh` failed: {error}")),
-            }),
-        }
+        stream::head(&mut self.stdout, what)
     }
 }
 

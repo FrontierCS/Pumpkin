@@ -1,14 +1,15 @@
 //! The runs' records on the controller, and their prune. A run's record is evidence, and the
 //! controller's copy may be the only one. So no shortage of room removes a record.
-//! `retention::records` says how long a record lasts. `COPIED` in the run's job's directory notes
-//! when its member last copied the record.
+//! `retention::records` says how long a record lasts. `COPIED` in the run's job's directory holds
+//! the revision of the record that its member last copied, and its time says when.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use controller_link::record::Revision;
 use members::Member;
 use provider::RunTag;
 use retention::KEPT_DAYS;
@@ -18,59 +19,101 @@ use stdx::Context as _;
 use super::{JOBS, ids};
 use crate::{counted, say, size};
 
-// The file in a run's job's directory that notes the member's copy of the run's record. It is
-// there once the run's member holds a whole copy. Its time is when they last copied it.
-const COPIED: &str = "copied";
+// Older builds write `copied`, which names no revision, and prune on its time. A name of its own
+// keeps each build's prune to the notes that it can check.
+const COPIED: &str = "copied-revision";
 
-/// Notes that `member` holds a whole copy of run `id`'s record as of now, in the run's job's
-/// directory in `home`. Notes it only if `member` is the run's. Notes nothing if no job started
-/// the run, as such a run has no job directory.
+/// Notes that `member` holds the copy of run `id`'s record whose mutable files `revision` names,
+/// if `member` is the run's and the record still has those files. Notes nothing if no job
+/// started the run, as such a run has no job directory.
 // Another member's copy may be gone without the run's member knowing.
-pub(crate) fn mark_copied(home: &Path, id: &RunTag, member: &Member) -> Result<(), String> {
+pub(crate) fn mark_copied(
+    home: &Path,
+    id: &RunTag,
+    member: &Member,
+    revision: &Revision,
+) -> Result<(), String> {
     let job = home.join(JOBS).join(id.as_str());
-    match super::run_member(&job)? {
-        Some(owner) if owner == *member => {}
-        Some(_) | None => return Ok(()),
+    if super::run_member(&job)?.as_ref() != Some(member) {
+        return Ok(());
     }
-    let path = job.join(COPIED);
-    let marked = (OpenOptions::new().write(true).create(true).truncate(false)).open(&path);
-    match marked {
-        // The record lasts `KEPT_DAYS` days from the last copy, not the first.
-        Ok(file) => file.set_modified(SystemTime::now()).context(path.display()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context(path.display()),
-    }
+    let dir = home.join(super::runs()).join(id.as_str());
+    Record::released(&dir, || {
+        if !current(&dir, revision)? {
+            return Err(format!(
+                "{} changed during the copy: copy the record again",
+                dir.display()
+            ));
+        }
+        let Ok(bytes) = serde_json::to_vec(revision) else {
+            unreachable!("a revision of digests is always JSON")
+        };
+        crate::whole::replace(&job.join(COPIED), &bytes, 0o644)
+    })?
+    .ok_or_else(|| format!("{} is still being written", dir.display()))?
 }
 
-/// Removes the records of the jobs in `home` that `retention::records::removed` picks. A job that
-/// runs has its directory in `jobs`.
+fn current(dir: &Path, revision: &Revision) -> Result<bool, String> {
+    revision.matches(|name| {
+        let path = dir.join(name);
+        match crate::link::copy::open_file(&path) {
+            Ok(file) => Ok(Some(file)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context(path.display()),
+        }
+    })
+}
+
+fn remove(dir: &Path, job: &Path, marker: &Path, now: SystemTime) -> Result<Option<u64>, String> {
+    let copied = match fs::metadata(marker).and_then(|meta| meta.modified()) {
+        Ok(at) => Some(at),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context(marker.display()),
+    };
+    let seen = retention::records::Record {
+        copied,
+        running: job.try_exists().context(job.display())?,
+        recorded: dir.try_exists().context(dir.display())?,
+    };
+    let Some(at) = seen.expired(now) else {
+        return Ok(None);
+    };
+    // A new copy or a reap may have finished since we observed the job.
+    let still_copied = || {
+        let file = File::open(marker).context(marker.display())?;
+        let modified = file
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .context(marker.display())?;
+        if modified != at {
+            return Ok(false);
+        }
+        let revision =
+            serde_json::from_reader(io::BufReader::new(file)).context(marker.display())?;
+        current(dir, &revision)
+    };
+    Record::remove(dir, still_copied, size_bytes)
+}
+
+/// Removes the records of the jobs in `home` whose member's last copy `retention::records`
+/// finds expired. A job that runs has its directory in `jobs`.
 ///
-/// It leaves a record that something holds, or that was written since its copy
-/// (`Record::remove`). It also finishes each removal cut short. It says which records it removed,
-/// and the room they took. It says why it couldn't remove a record, and goes on with the others.
+/// It leaves a record that something holds, or whose mutable files differ from those of its
+/// copy (`Record::remove`). It also finishes each removal cut short. It says which records it
+/// removed, and the room they took. It says why it couldn't remove a record, and goes on with
+/// the others.
 pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let _locked = super::lock_jobs(jobs)?;
     for failed in Record::finish_removals(&runs) {
         say(format_args!("finishing the removal of a record: {failed}"));
     }
-    let mut records = Vec::new();
-    for id in ids(&home.join(JOBS))? {
-        // A record that its member hasn't copied stays, so its job and record go unread.
-        let record = copied(home, &id).and_then(|copied| {
-            copied
-                .map(|copied| observed(&runs, jobs, &id, Some(copied)))
-                .transpose()
-        });
-        match record {
-            Ok(record) => records.extend(record),
-            Err(error) => say(format_args!("removing run {id}'s record: {error}")),
-        }
-    }
     let mut removed = Vec::new();
     let mut removed_bytes = 0;
-    for (id, copied) in retention::records::removed(&records, SystemTime::now()) {
-        match Record::remove(&runs.join(id), copied, size_bytes) {
+    let now = SystemTime::now();
+    for id in ids(&home.join(JOBS))? {
+        let marker = home.join(JOBS).join(&id).join(COPIED);
+        match remove(&runs.join(&id), &jobs.join(&id), &marker, now) {
             Ok(Some(size_bytes)) => {
                 removed.push(id);
                 removed_bytes += size_bytes;
@@ -88,37 +131,6 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Observes run `id` for `retention`: whether its job runs, as its directory in `jobs` says, and
-/// whether its record is in `runs`. `copied` is when its member last copied the record, if they
-/// have.
-fn observed(
-    runs: &Path,
-    jobs: &Path,
-    id: &str,
-    copied: Option<SystemTime>,
-) -> Result<retention::records::Record, String> {
-    Ok(retention::records::Record {
-        id: id.to_owned(),
-        copied,
-        running: exists(&jobs.join(id))?,
-        recorded: exists(&runs.join(id))?,
-    })
-}
-
-/// When the member of run `id`, whose job is in `home`, last copied its record, if they have.
-fn copied(home: &Path, id: &str) -> Result<Option<SystemTime>, String> {
-    let path = home.join(JOBS).join(id).join(COPIED);
-    match fs::metadata(&path).and_then(|metadata| metadata.modified()) {
-        Ok(modified) => Ok(Some(modified)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context(path.display()),
-    }
-}
-
-fn exists(path: &Path) -> Result<bool, String> {
-    path.try_exists().context(path.display())
 }
 
 /// The room on its disk that what is below `dir` takes, counted by blocks as `du` counts it. It

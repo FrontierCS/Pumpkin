@@ -70,9 +70,9 @@ Containerd pins each local container to whole cores reserved among Pumpkin runs 
 
 `Run::prepare` starts the record, and `Run::execute` in `lib.rs` drives the core on one thread. The core orders a run's end up to `Action::Finish`. The runtime then stops what remains, sweeps the providers, and writes `outcome.json`. Every sandbox starts through `Sandboxes::start`, and cleanup deletes whatever the providers still list of the run. The runtime depends on no provider's crate, even in tests, so it is written once against `Provider`. Every run deadline is a time on the `Host` clock, so a host that simulates time can decide every time-dependent outcome.
 
-### `crates/pumpkin`, `crates/install`, `crates/members`, `crates/retention`
+### `crates/pumpkin`, `crates/controller-link`, `crates/install`, `crates/members`, `crates/retention`
 
-In `pumpkin`, `run.rs` and `driver.rs` start a local run and its driver, and `config.rs` reads the machine's configuration. `star.rs` evaluates a task with `lang`, and `bodies.rs` implements `runtime::Bodies`. `link.rs` is the protocol between a client and its controller. `controller` is the client's end, `serve` the controller's, and `job` runs jobs. `view` and `ls` read records only through the runtime's readers, so they agree on a run.
+In `pumpkin`, `run.rs` and `driver.rs` start a local run and its driver, and `config.rs` reads the machine's configuration. `star.rs` evaluates a task with `lang`, and `bodies.rs` implements `runtime::Bodies`. `link.rs` is the protocol between a client and its controller. `controller` is the client's end, `serve` the controller's, and `job` runs jobs. `controller-link` holds the frames of answers and of the follow, cancellation and record copy streams, which both ends use, and the client's retries. It is a library so that its tests drive both ends of a stream, and the retries, in memory, as `pumpkin` is a binary that its tests run only as a process. `view` and `ls` read records only through the runtime's readers, so they agree on a run.
 
 `install` lays out an install's files, `members` parses the members list, and `retention` decides what a controller prunes. None does I/O, so their tests pin each rule on values. Each member's SSH key runs a forced command naming them. This prevents accidents, not a hostile member, because every member's jobs run as one Unix user.
 

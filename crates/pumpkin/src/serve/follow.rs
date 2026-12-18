@@ -5,6 +5,7 @@ use std::io::{self, BufRead as _, BufReader, Seek as _, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
 
+use controller_link::follow::{self, Message};
 use provider::RunTag;
 use runtime::{ReadError, Record, Writer};
 use rustix::event::PollFlags;
@@ -14,7 +15,7 @@ use stdx::Context as _;
 use super::exists;
 use crate::ending::{Polls, milestones};
 use crate::job::{self, JOBS};
-use crate::link::{self, Followed};
+use crate::link;
 
 pub(super) fn answer(
     output: &mut impl Write,
@@ -82,7 +83,7 @@ fn ran(
 ) -> Result<(), String> {
     let written = "writing the run's ending failed";
     if !exists(dir)? {
-        return frame::write(output, &Followed::Unstarted, &[]).context(written);
+        return follow::write(output, Message::Unstarted).context(written);
     }
     let writer = runtime::writer(dir);
     let record = match &writer {
@@ -127,7 +128,7 @@ fn ran(
         Ok(Writer::Other(build)) => Some(build),
         Ok(Writer::This | Writer::Older) | Err(_) => None,
     };
-    frame::write(output, &Followed::Ran { writer }, &[]).context(written)
+    follow::write(output, Message::Ran { writer }).context(written)
 }
 
 // A quiet job can outlive its follower. Watch the reader of stdout as journalctl --follow does.
@@ -142,12 +143,7 @@ fn wait(pause: Duration) -> Result<(), String> {
 }
 
 fn say(output: &mut impl Write, message: &str) -> Result<(), String> {
-    let head = Followed::Said {
-        body_bytes: message.len() as u64,
-    };
-    frame::write(output, &head, &[])
-        .and_then(|()| link::write_parts(output, message.as_bytes()))
-        .context("writing a milestone failed")
+    follow::write(output, Message::Said(message)).context("writing a milestone failed")
 }
 
 fn open(path: &Path) -> Result<Option<File>, String> {
@@ -174,7 +170,7 @@ fn logged(output: &mut impl Write, file: File, path: &Path) -> Result<u64, Strin
             return Ok(total);
         }
         let count = bytes.len().min(frame::MAX_BODY_BYTES);
-        frame::write(output, &Followed::Logged, &bytes[..count])
+        follow::write(output, Message::Logged(&bytes[..count]))
             .context("writing a part of the job's output failed")?;
         total += count as u64;
         reader.consume(count);

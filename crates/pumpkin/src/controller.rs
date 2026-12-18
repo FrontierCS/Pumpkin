@@ -39,16 +39,6 @@ pub(crate) const USER: &str = "pumpkin";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
 
-// The pauses between attempts after a link ends before its answer is whole.
-const AGAIN: [Duration; 6] = [
-    Duration::ZERO,
-    Duration::from_secs(5),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
-    Duration::from_mins(1),
-    Duration::from_mins(2),
-];
-
 // Eight openings, after Ansible's backoff for a connection that did not get through.
 // https://github.com/ansible/ansible/blob/2a4acd774aec2625b09cca2284cb2a08654e4cdd/lib/ansible/plugins/connection/ssh.py#L550-L610
 const OPENINGS: u32 = 8;
@@ -176,7 +166,12 @@ fn when(pause: Duration) -> String {
 /// The file at `path`, made 0600 if it isn't there, once this process holds a lock of it; while
 /// another holds it, says `waiting` first.
 fn locked(path: &Path, waiting: fmt::Arguments<'_>) -> Result<File, String> {
-    let file = private(path)?;
+    held(private(path)?, path, waiting)
+}
+
+/// `file`, opened at `path`, once this process holds a lock of it; while another holds it, says
+/// `waiting` first.
+fn held(file: File, path: &Path, waiting: fmt::Arguments<'_>) -> Result<File, String> {
     match file.try_lock() {
         Ok(()) => return Ok(file),
         Err(TryLockError::WouldBlock) => {}

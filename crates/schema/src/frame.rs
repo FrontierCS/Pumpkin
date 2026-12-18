@@ -25,14 +25,35 @@ pub fn write(writer: &mut impl Write, message: &impl Serialize, body: &[u8]) -> 
 
 /// The bytes of one frame, for a writer that may need several turns to send it.
 pub fn encode(message: &impl Serialize, body: &[u8]) -> io::Result<Vec<u8>> {
+    let mut frame = header(message, body.len())?;
+    frame.extend_from_slice(body);
+    Ok(frame)
+}
+
+/// A frame of `message` whose body is the next bytes of `input`, as many as its limit leaves, up
+/// to [`MAX_BODY_BYTES`]. Fails if `input` ends before its limit.
+pub fn encode_chunk(
+    message: &impl Serialize,
+    input: &mut io::Take<impl Read>,
+) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(input.limit())
+        .unwrap_or(usize::MAX)
+        .min(MAX_BODY_BYTES);
+    let mut frame = header(message, len)?;
+    let start = frame.len();
+    frame.resize(start + len, 0);
+    input.read_exact(&mut frame[start..])?;
+    Ok(frame)
+}
+
+fn header(message: &impl Serialize, size: usize) -> io::Result<Vec<u8>> {
     let message = serde_json::to_vec(message).map_err(io::Error::other)?;
     let message_len = encode_len(message.len(), MAX_MESSAGE_BYTES, "message")?;
-    let body_len = encode_len(body.len(), MAX_BODY_BYTES, "body")?;
-    let mut frame = Vec::with_capacity(8 + message.len() + body.len());
+    let body_len = encode_len(size, MAX_BODY_BYTES, "body")?;
+    let mut frame = Vec::with_capacity(8 + message.len() + size);
     frame.extend_from_slice(&message_len);
     frame.extend_from_slice(&message);
     frame.extend_from_slice(&body_len);
-    frame.extend_from_slice(body);
     Ok(frame)
 }
 

@@ -28,6 +28,7 @@ sha2.workspace = true
 stdx = { path = "../stdx" }
 
 [dev-dependencies]
+controller-link = { path = "../controller-link" }
 test-support = { path = "../test-support" }
 tls = { path = "../tls" }
 expect-test.workspace = true
