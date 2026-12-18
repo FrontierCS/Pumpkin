@@ -1,4 +1,4 @@
-"""Qwen Code, Qwen's coding agent, as an agent's harness: `qwen_code` adds Qwen Code 0.25.0 to an
+"""Qwen Code, Qwen's coding agent, as an agent's harness: `qwen_code` adds Qwen Code 0.30.6 to an
 agent's image and writes the runtime of one unattended `qwen --prompt`, with the route to its
 model.
 
@@ -13,7 +13,7 @@ route passes no client's.
 load("//harness/node/node.star", "NODE", "node")
 
 # Where `layer/Dockerfile` installs Qwen Code.
-_ROOT = "/harness/qwen-code-0.25.0"
+_ROOT = "/harness/qwen-code-0.30.6"
 
 # The reasoning levels Qwen Code knows, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -118,7 +118,7 @@ def qwen_code(
                 # one turn, unattended, on the prompt, which the option takes whole, whatever it
                 # begins with, given as `--prompt=<text>`; and `text` writes only its last message
                 # to its standard output, and an error to its standard error
-                # (https://github.com/QwenLM/qwen-code/blob/6788c035698a0ada471c958d1e789e96c6cddd9b/packages/cli/src/nonInteractive/io/JsonOutputAdapter.ts#L123-L128).
+                # (https://github.com/QwenLM/qwen-code/blob/7bb85f7084c9a3f81210c23cf6b1bf40cacbe70a/packages/cli/src/nonInteractive/io/JsonOutputAdapter.ts#L123-L128).
                 # It asks no one for permission (`--approval-mode yolo`), for the agent's sandbox
                 # confines it.
                 "argv": [
@@ -141,7 +141,8 @@ def qwen_code(
                     # Qwen Code sends it as its bearer key; the route passes no `authorization`
                     # upstream.
                     _KEY + "=pumpkin",
-                    # No end to a stream that still flows, which Qwen Code cuts after 15 minutes.
+                    # No end to a stream that still flows, which Qwen Code cuts after 30 minutes,
+                    # or after 15 minutes that bring it fewer than 3000 characters.
                     "QWEN_STREAM_MAX_LIFETIME_MS=0",
                     # The catalog of models Qwen Code is built with, not one it would fetch.
                     "QWEN_CODE_MODELS_DEV_REFRESH=off",
