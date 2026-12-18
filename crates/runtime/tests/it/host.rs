@@ -1,23 +1,17 @@
 //! A simulated host, [`SimHost`], whose clock moves only as its script says, so that a test
-//! decides when the run's loop takes an input, how long a sync of its record lasts, whether it
-//! fails, and what time the run reads then, with no real waiting. Its clock only moves forward,
-//! and a move ends every wait whose time it reaches. It tells a [`Journal`] each sync, in order
-//! with what the simulated provider tells it.
+//! decides when the run's loop takes an input, when the loop stalls, and what time the run reads
+//! then, with no real waiting. Its clock only moves forward, and a move ends every wait whose time
+//! it reaches.
 
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io;
-use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use runtime::{Clock, Durable, Host, Inbox};
-use stdx::time::Clock as _;
-
-use crate::sim::Journal;
+use runtime::{Clock, Host, Inbox};
 
 // The longest a simulated host waits in real time for an input: one that its clock alone would
 // bring never comes, so a wait this long is the test's bug.
@@ -30,36 +24,43 @@ const SCRIPTED: &str = "the test to make every input the run waits on come, as i
 const LOOK: Duration = Duration::from_millis(10);
 
 /// A host whose clock reads 0 from the run's start and never moves by itself: a [`LateTake`], a
-/// [`SlowSync`], a call of [`SimHost::moving_to`]'s function or the simulated provider
+/// [`Stall`], a call of [`SimHost::moving_to`]'s function or the simulated provider
 /// ([`SimTime`]) moves it. A wait for a time to come takes an input as soon as one comes, or ends
 /// once the clock reaches its time; then it takes what the inbox holds, without waiting, but for
 /// the looks that the late take or [`SimHost::awaiting`] says wait. A wait that neither ends fails
-/// after `WATCHDOG`. A sync makes nothing last, and succeeds unless the script fails it.
+/// after `WATCHDOG`.
 pub(crate) struct SimHost {
     state: Arc<Mutex<State>>,
-    journal: Option<Journal>,
-    on_sync: Box<dyn Fn(&Path) + Sync>,
 }
 
 struct State {
     now: Duration,
+    // The record of the run, which the script's conditions read.
+    record: Option<PathBuf>,
+    // The thread that started the run, which runs its loop.
+    looping: Option<ThreadId>,
     late: Option<LateTake>,
     late_armed: bool,
     after_take: Option<fn()>,
-    slow: VecDeque<SlowSync>,
-    held: Option<(Synced, &'static str)>,
-    failed: Option<Synced>,
+    stalls: VecDeque<Stall>,
     first: Option<Arc<dyn Fill>>,
     // When the run started by the machine's clock, once it has.
     unix: SystemTime,
-    // The syncs that move the clock once their thread has read it next, and the move due so.
-    after_read: VecDeque<(Synced, Duration)>,
-    due: Option<(ThreadId, Duration)>,
+    // The move that a thread's reads of the clock make due.
+    due: Option<Due>,
     // From when the next look at an inbox other than the loop's waits for an input.
     awaiting: Option<Duration>,
-    // The sync that arms the late input, and the time it moves the clock to once armed.
-    late_input: Option<(Synced, Duration)>,
-    late_input_due: Option<Duration>,
+    // What the run log holds once the late input comes, and the time it moves the clock to.
+    late_input: Option<(&'static str, Duration)>,
+}
+
+struct Due {
+    thread: ThreadId,
+    // The reads of the clock left until the move.
+    reads: usize,
+    // What the run log holds once the move comes.
+    logged: Option<&'static str>,
+    at: Duration,
 }
 
 /// A take comes late, after setup or the agent's initial ops query: once `behind`
@@ -70,47 +71,51 @@ pub(crate) struct LateTake {
     pub(crate) at: Duration,
 }
 
-/// The first sync that makes `record` last, of the run log or another file of the record, lasts
-/// until `queued` inputs are queued in the loop's inbox, and ends at `at`, as the machine's disk
-/// may hold a sync while other threads hand the loop what they observed.
-pub(crate) struct SlowSync {
-    pub(crate) record: Synced,
+/// The loop's first read of the clock once the record holds `once` waits until `queued` inputs are
+/// queued in its inbox, then moves the clock to `at`, as the machine may hold the loop while other
+/// threads hand it what they observed.
+pub(crate) struct Stall {
+    pub(crate) once: InRecord,
     pub(crate) queued: usize,
     pub(crate) at: Duration,
 }
 
-/// What a sync makes last.
-pub(crate) enum Synced {
-    /// The run log's record of that `seq`, with the records before it.
-    Seq(u64),
-    /// A file whose path ends with the first, as it holds the second, such as a sandbox's
-    /// `sandbox.json` once it records the delete, which the run log may not sync before the next
-    /// act.
-    Holding(&'static str, &'static str),
+/// What the run's record holds.
+pub(crate) enum InRecord {
+    /// The run log holds this in a line.
+    Logged(&'static str),
+    /// The record holds a file at this path.
+    Kept(&'static str),
+}
+
+impl InRecord {
+    fn in_record(&self, record: &Path) -> bool {
+        match self {
+            Self::Logged(part) => fs::read_to_string(record.join("log.jsonl"))
+                .is_ok_and(|log| log.lines().any(|line| line.contains(part))),
+            Self::Kept(path) => record.join(path).exists(),
+        }
+    }
 }
 
 impl SimHost {
     pub(crate) fn new() -> Self {
         let state = State {
             now: Duration::ZERO,
+            record: None,
+            looping: None,
             late: None,
             late_armed: false,
             after_take: None,
-            slow: VecDeque::new(),
-            held: None,
-            failed: None,
+            stalls: VecDeque::new(),
             first: None,
             unix: UNIX_EPOCH,
-            after_read: VecDeque::new(),
             due: None,
             awaiting: None,
             late_input: None,
-            late_input_due: None,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
-            journal: None,
-            on_sync: Box::new(|_| {}),
         }
     }
 
@@ -127,24 +132,9 @@ impl SimHost {
         self
     }
 
-    pub(crate) fn slow_sync(self, slow: SlowSync) -> Self {
-        stdx::unpoisoned(self.state.lock()).slow.push_back(slow);
-        self
-    }
-
-    /// Moves the clock to `at` once the thread whose sync first makes `record` last has read the
-    /// clock next, after that read, as the machine may run other threads only once it has.
-    pub(crate) fn moving_after_read(self, record: Synced, at: Duration) -> Self {
-        stdx::unpoisoned(self.state.lock())
-            .after_read
-            .push_back((record, at));
-        self
-    }
-
-    /// Holds the first sync that makes `record` last until the run log holds `logged` in a line,
-    /// as the machine may hold one thread while the loop records what others report.
-    pub(crate) fn held_sync(self, record: Synced, logged: &'static str) -> Self {
-        stdx::unpoisoned(self.state.lock()).held = Some((record, logged));
+    /// Stalls the loop as `stall` says, after the stalls given before it.
+    pub(crate) fn stall(self, stall: Stall) -> Self {
+        stdx::unpoisoned(self.state.lock()).stalls.push_back(stall);
         self
     }
 
@@ -156,17 +146,11 @@ impl SimHost {
         self
     }
 
-    /// Makes an input come late, once a sync makes `record` last. That is the next input that an
-    /// inbox other than the loop's hands over: the clock moves to `at` before the look returns it.
-    /// The machine may run the thread that looks only that late.
-    pub(crate) fn late_input(self, record: Synced, at: Duration) -> Self {
-        stdx::unpoisoned(self.state.lock()).late_input = Some((record, at));
-        self
-    }
-
-    /// Fails the first sync that makes `record` last.
-    pub(crate) fn failed_sync(self, record: Synced) -> Self {
-        stdx::unpoisoned(self.state.lock()).failed = Some(record);
+    /// Makes an input come late, once the run log holds `logged` in a line. That is the next input
+    /// that an inbox other than the loop's hands over: the clock moves to `at` before the look
+    /// returns it. The machine may run the thread that looks only that late.
+    pub(crate) fn late_input(self, logged: &'static str, at: Duration) -> Self {
+        stdx::unpoisoned(self.state.lock()).late_input = Some((logged, at));
         self
     }
 
@@ -183,14 +167,9 @@ impl SimHost {
         }
     }
 
-    pub(crate) fn journaled(mut self, journal: &Journal) -> Self {
-        self.journal = Some(journal.clone());
-        self
-    }
-
-    pub(crate) fn on_sync(mut self, action: impl Fn(&Path) + Sync + 'static) -> Self {
-        self.on_sync = Box::new(action);
-        self
+    /// Names `record` as the record of the run, which the script's conditions read.
+    pub(crate) fn records(&self, record: &Path) {
+        stdx::unpoisoned(self.state.lock()).record = Some(record.to_owned());
     }
 }
 
@@ -198,75 +177,12 @@ impl Host for SimHost {
     type Clock = SimClock;
 
     fn start(&self) -> SimClock {
-        stdx::unpoisoned(self.state.lock()).unix = SystemTime::now();
+        let mut state = stdx::unpoisoned(self.state.lock());
+        state.unix = SystemTime::now();
+        state.looping = Some(thread::current().id());
         SimClock {
             state: Arc::clone(&self.state),
         }
-    }
-
-    fn sync(&self, file: &File, durable: Durable) -> io::Result<()> {
-        // A file knows no path of its own, but the kernel's table of the process's files does.
-        let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-        (self.on_sync)(&path);
-        let kind = match durable {
-            Durable::Data => "fdatasync",
-            Durable::All => "fsync",
-        };
-        let last = last_record(&path)?;
-        let through = last.map_or_else(String::new, |last| format!(", through record {last}"));
-        let lasts = |record: u64| last.is_some_and(|last| last >= record);
-        let mut state = stdx::unpoisoned(self.state.lock());
-        let holds = |text: &str| fs::read_to_string(&path).is_ok_and(|held| held.contains(text));
-        if state.late.is_some()
-            && path.ends_with("log.jsonl")
-            && holds(r#""request":{"kind":"ops"}"#)
-        {
-            state.late_armed = true;
-        }
-        let reached = |record: &Synced| match *record {
-            Synced::Seq(record) => lasts(record),
-            Synced::Holding(file, text) => path.ends_with(file) && holds(text),
-        };
-        let slow = state.slow.pop_front_if(|slow| reached(&slow.record));
-        if let Some((_, at)) = state.after_read.pop_front_if(|(record, _)| reached(record)) {
-            state.due = Some((thread::current().id(), at));
-        }
-        let awaited = (state.held.take_if(|(record, _)| reached(record))).map(|(_, logged)| logged);
-        let failed = state.failed.take_if(|record| reached(record)).is_some();
-        if let Some((_, at)) = state.late_input.take_if(|(record, _)| reached(record)) {
-            state.late_input_due = Some(at);
-        }
-        let first = state.first.clone();
-        // Without the lock, so that the run's other threads read the clock as they hand the loop
-        // its inputs.
-        drop(state);
-        let waited = awaited.map_or_else(String::new, |logged| {
-            await_logged(&path, logged);
-            format!(", held until the run log held {logged}")
-        });
-        let held = slow.map_or_else(String::new, |SlowSync { queued, at, .. }| {
-            #[expect(clippy::expect_used, reason = "a test's bug fails the test")]
-            first
-                .expect("a slow sync of the run log comes once the run's clock has made an inbox")
-                .fill(
-                    queued,
-                    "the test to make every input the slow sync waits on come into the loop's \
-                     inbox, which the host takes to be the inbox the clock made first",
-                );
-            stdx::unpoisoned(self.state.lock()).move_to(at);
-            format!(", held until the loop's inbox held {queued}, to {at:?}")
-        });
-        let outcome = if failed { ", failed" } else { "" };
-        if let Some(journal) = &self.journal {
-            journal.tell(format!(
-                "{kind} {}{through}{waited}{held}{outcome}",
-                path.display()
-            ));
-        }
-        if failed {
-            return Err(io::Error::other("the simulated host's sync failed"));
-        }
-        Ok(())
     }
 }
 
@@ -276,7 +192,9 @@ impl Drop for SimHost {
     fn drop(&mut self) {
         let state = stdx::unpoisoned(self.state.lock());
         let awaiting = state.awaiting;
-        let late = state.late_input.is_some() || state.late_input_due.is_some();
+        let late = state.late_input.is_some();
+        let stalled = state.stalls.is_empty();
+        let moved = state.due.is_none();
         drop(state);
         if thread::panicking() {
             return;
@@ -289,31 +207,20 @@ impl Drop for SimHost {
         }
         assert!(
             !late,
-            "no inbox other than the loop's handed over an input after the sync that arms the late \
-             input: expected the run to reach the input that `SimHost::late_input` delays"
+            "no inbox other than the loop's handed over an input once the run log held what arms \
+             the late input: expected the run to reach the input that `SimHost::late_input` delays"
+        );
+        assert!(
+            stalled,
+            "the loop never read the clock once its record held what a stall awaits: \
+             expected the run to record it"
+        );
+        assert!(
+            moved,
+            "a thread never read the clock as often as a scripted move awaits: expected the run to \
+             reach it"
         );
     }
-}
-
-// Waits until the run log of the record that holds `path`, in the nearest directory above it that
-// holds one, holds `logged` in a line.
-fn await_logged(path: &Path, logged: &str) {
-    let record = path.ancestors().find(|dir| dir.join("log.jsonl").is_file());
-    #[expect(clippy::expect_used, reason = "a test's bug fails the test")]
-    crate::sim::logged(
-        record.expect("a held sync is of a file in a run's record"),
-        logged,
-    );
-}
-
-fn last_record(path: &Path) -> io::Result<Option<u64>> {
-    if path.file_name() != Some("log.jsonl".as_ref()) {
-        return Ok(None);
-    }
-    let records = fs::read_to_string(path)?.lines().count();
-    Ok(u64::try_from(records)
-        .ok()
-        .and_then(|records| records.checked_sub(1)))
 }
 
 impl State {
@@ -337,6 +244,28 @@ pub(crate) struct SimTime {
 impl SimTime {
     pub(crate) fn now(&self) -> Duration {
         stdx::unpoisoned(self.state.lock()).now
+    }
+
+    /// Moves the clock to `at`, which a script never puts behind it.
+    pub(crate) fn move_to(&self, at: Duration) {
+        stdx::unpoisoned(self.state.lock()).move_to(at);
+    }
+
+    /// Moves the clock to `at` once this thread has read it `reads` more times, after the last of
+    /// them and once the run log holds `logged` in a line, if given, as the machine may run other
+    /// threads only once it has.
+    pub(crate) fn moving_after_reads(
+        &self,
+        reads: usize,
+        logged: Option<&'static str>,
+        at: Duration,
+    ) {
+        stdx::unpoisoned(self.state.lock()).due = Some(Due {
+            thread: thread::current().id(),
+            reads,
+            logged,
+            at,
+        });
     }
 
     /// Moves the clock to `at`, unless it is past it already.
@@ -380,15 +309,55 @@ pub(crate) struct SimClock {
     state: Arc<Mutex<State>>,
 }
 
+impl SimClock {
+    // Takes the loop's next stall, if its record holds what it awaits.
+    fn stall(&self) {
+        let mut state = stdx::unpoisoned(self.state.lock());
+        if state.looping != Some(thread::current().id()) {
+            return;
+        }
+        let Some(record) = state.record.clone() else {
+            return;
+        };
+        let stall = (state.stalls).pop_front_if(|stall| stall.once.in_record(&record));
+        let first = state.first.clone();
+        // Without the lock, so that the run's other threads read the clock as they hand the loop
+        // its inputs.
+        drop(state);
+        if let Some(Stall { queued, at, .. }) = stall {
+            #[expect(clippy::expect_used, reason = "a test's bug fails the test")]
+            first
+                .expect("a stall comes once the run's clock has made the loop's inbox")
+                .fill(
+                    queued,
+                    "the test to make every input the stall waits on come into the loop's inbox, \
+                     which the host takes to be the inbox the clock made first",
+                );
+            stdx::unpoisoned(self.state.lock()).move_to(at);
+        }
+    }
+}
+
 impl stdx::time::Clock for SimClock {
     fn now(&self) -> Duration {
+        self.stall();
         let mut state = stdx::unpoisoned(self.state.lock());
         let now = state.now;
-        if let Some((_, at)) = state
-            .due
-            .take_if(|(reader, _)| *reader == thread::current().id())
-        {
-            state.move_to(at);
+        let read = |due: &mut Due| {
+            if due.thread == thread::current().id() {
+                due.reads -= 1;
+            }
+            due.reads == 0
+        };
+        if let Some(Due { logged, at, .. }) = state.due.take_if(read) {
+            let record = state.record.clone();
+            // Without the lock, so that the loop reads the clock as it logs.
+            drop(state);
+            if let Some(part) = logged {
+                #[expect(clippy::expect_used, reason = "a test's bug fails the test")]
+                crate::sim::logged(&record.expect("a run names its record"), part);
+            }
+            stdx::unpoisoned(self.state.lock()).move_to(at);
         }
         now
     }
@@ -447,7 +416,6 @@ trait Fill: Send + Sync {
 
 impl<T: Send> Fill for Mutex<Queue<T>> {
     fn fill(&self, queued: usize, expected: &str) {
-        // A worker syncing its record may be the sender that the loop awaits under this lock.
         if queued == 0 {
             return;
         }
@@ -487,7 +455,10 @@ impl<T: Send> SimInbox<T> {
             None => {
                 let waited = Instant::now();
                 loop {
-                    let due = until.is_none_or(|until| self.clock.now() >= until);
+                    // Read past `SimClock::now`, which may stall the loop and fill this queue
+                    // under the lock held here, and counts only the run's own reads.
+                    let now = stdx::unpoisoned(self.clock.state.lock()).now;
+                    let due = until.is_none_or(|until| now >= until);
                     let next = if due {
                         queue.receiver.try_recv().map_err(|error| match error {
                             TryRecvError::Empty => RecvTimeoutError::Timeout,
@@ -524,6 +495,15 @@ impl<T: Send> SimInbox<T> {
 
     fn late(&mut self, input: T) -> T {
         let mut state = stdx::unpoisoned(self.clock.state.lock());
+        let record = state.record.clone();
+        let asked = || {
+            (record.as_deref()).is_some_and(|record| {
+                InRecord::Logged(r#""request":{"kind":"ops"}"#).in_record(record)
+            })
+        };
+        if state.late.is_some() && !state.late_armed && asked() {
+            state.late_armed = true;
+        }
         if !state.late_armed {
             return input;
         }
@@ -547,8 +527,12 @@ impl<T> SimInbox<T> {
     // Moves the clock, if this input is the one that `SimHost::late_input` makes late.
     fn came_late(&self) {
         let mut state = stdx::unpoisoned(self.clock.state.lock());
+        let record = state.record.clone();
+        let armed = |(logged, _): &mut (&'static str, Duration)| {
+            (record.as_deref()).is_some_and(|record| InRecord::Logged(logged).in_record(record))
+        };
         if !self.loops
-            && let Some(at) = state.late_input_due.take()
+            && let Some((_, at)) = state.late_input.take_if(armed)
         {
             state.move_to(at);
         }

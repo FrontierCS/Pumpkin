@@ -12,10 +12,10 @@ use serde_json::{Map, Value, json};
 use stdx::Context;
 
 use super::ending::State;
-use super::{Record, replace, sockets, write_json};
+use super::{Lasts, Record, replace, sockets, write_json};
+use crate::log;
 use crate::read_error::read_optional;
 use crate::sandbox::sweep;
-use crate::{System, log};
 
 const LOST: &str = "its driver ended without an outcome";
 
@@ -66,7 +66,7 @@ impl Record {
         let lost = State::read(&self.dir)?.is_none();
         let marked = lost.then(|| {
             let outcome = json!({ "state": "failed", "reason": LOST });
-            write_json(&System, &self.dir, "outcome.json", &outcome)
+            write_json(&self.dir, "outcome.json", &outcome)
         });
         let with_outcome_error = |error: String| match &marked {
             Some(Err(write)) => format!("{write}; {error}"),
@@ -197,8 +197,7 @@ impl Record {
         }
         let mut text = read_optional(&self.dir.join(REAPS))?.unwrap_or_default();
         text.extend_from_slice(lines.as_bytes());
-        // A reap is no run's, so it syncs on the machine.
-        replace(&System, &self.dir, REAPS, &text)
+        replace(&self.dir, REAPS, &text, Lasts::Synced)
     }
 
     /// What each provider that the run's roles are placed on reported of its environment, by its

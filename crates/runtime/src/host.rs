@@ -1,4 +1,4 @@
-//! A run's host: what the run reads of time and waits on, and what makes its record last.
+//! A run's host: what the run reads of time and waits on.
 //!
 //! Every deadline of a run is a time on the run's clock. A session's requests, a model response's
 //! frames and a start's wait for its sandbox take their deadlines as times on it. What a run waits
@@ -8,34 +8,17 @@
 //! - the model route's exchange upstream, through `ureq`, which takes the time left as it begins,
 //!   and its resolve, connect and reads, by bounds of their own.
 
-use std::fs::File;
-use std::io;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use stdx::time::Clock as _;
 
-/// The machine a run runs on, as far as the run reads time, waits, and makes its record last.
-// Sync, as each child's thread syncs the record of its sandbox's start and delete through it.
-pub trait Host: Sync {
+/// The machine a run runs on, as far as the run reads time and waits.
+pub trait Host {
     type Clock: Clock;
 
     /// The clock of a run that starts now.
     fn start(&self) -> Self::Clock;
-
-    /// Makes what was written to `file`, a file or directory of a run's record, last through a
-    /// crash of the machine, as far as `durable` says. A failure may lose what was written to
-    /// `file` since its last sync that succeeded.
-    fn sync(&self, file: &File, durable: Durable) -> io::Result<()>;
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Durable {
-    /// Its data, and what of its metadata reading the data back needs, such as its size, as
-    /// `fdatasync` makes last.
-    Data,
-    /// Its data and all its metadata, and a directory's entries, as `fsync` makes last.
-    All,
 }
 
 /// A run's clock, whose origin is the run's start: the core takes its time with each event.
@@ -64,8 +47,7 @@ pub trait Inbox<T> {
     fn take(&mut self) -> Option<T>;
 }
 
-/// The machine's host: its monotonic clock times the run, its inboxes are `std`'s channels, and
-/// its syncs are the kernel's `fdatasync` and `fsync`.
+/// The machine's host: its monotonic clock times the run, and its inboxes are `std`'s channels.
 #[derive(Clone, Copy, Debug)]
 pub struct System;
 
@@ -75,13 +57,6 @@ impl Host for System {
     fn start(&self) -> SystemClock {
         SystemClock {
             start: Instant::now(),
-        }
-    }
-
-    fn sync(&self, file: &File, durable: Durable) -> io::Result<()> {
-        match durable {
-            Durable::Data => file.sync_data(),
-            Durable::All => file.sync_all(),
         }
     }
 }

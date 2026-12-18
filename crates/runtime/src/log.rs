@@ -17,9 +17,9 @@
 //! `u64::MAX` stands for anything longer. Grants appear by name, jobs, ops and leases by number,
 //! payloads by size and digest, and a `caller` or `holder` as `agent-<role index>` or `job-<n>`.
 //!
-//! The runtime syncs a line and all preceding lines before acting on it, including delivering a
-//! runner receipt to a body. Other lines last with the next sync. The run's end syncs the log
-//! before `outcome.json`, so a crash cuts a lost run's log only after its last synced line.
+//! The runtime writes a line before acting on it, including delivering a runner receipt to a body.
+//! It doesn't sync the log, which a reap doesn't read: a crash of the machine may cut a lost run's
+//! log short.
 //!
 //! A reader takes a line only once it ends in a newline, skips an event or action `kind` it doesn't
 //! know, and counts any part it can't read so the operator can find it.
@@ -43,10 +43,10 @@ use schema::workflow::{AgentId, TargetId, Workflow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stdx::Context;
-use stdx::time::Clock as _;
+use stdx::time::Clock;
 
+use super::Stopped;
 use super::sandbox::Deleted;
-use super::{Durable, Host, Stopped, record};
 
 mod call;
 mod fold;
@@ -71,12 +71,11 @@ pub(super) use roles::ir_in;
 pub use usage::{Cost, DriverUse, JobUse, PlaceUse, Priced, TokensCost, Used};
 pub(super) use usage::{Report, driver_json, driver_use, used};
 
-pub(super) struct Log<'h, H: Host> {
+pub(super) struct Log<C> {
     path: PathBuf,
     file: File,
     written: Option<Cursor>,
-    host: &'h H,
-    clock: H::Clock,
+    clock: C,
     published: Vec<AssetPublished>,
 }
 
@@ -86,11 +85,10 @@ struct Cursor {
     lines: u64,
 }
 
-impl<'h, H: Host> Log<'h, H> {
+impl<C: Clock> Log<C> {
     /// `published` waits for [`start`](Self::start), as `run_started` is the log's first line.
     pub(super) fn create(
-        host: &'h H,
-        clock: H::Clock,
+        clock: C,
         dir: &Path,
         published: Vec<AssetPublished>,
     ) -> Result<Self, String> {
@@ -100,13 +98,10 @@ impl<'h, H: Host> Log<'h, H> {
             .create_new(true)
             .open(&path)
             .context(path.display())?;
-        // So that the log lasts as each record synced into it does.
-        record::sync_dir(host, dir)?;
         Ok(Self {
             path,
             file,
             written: Some(Cursor::default()),
-            host,
             clock,
             published,
         })
@@ -124,7 +119,7 @@ impl<'h, H: Host> Log<'h, H> {
             "unix_ns": nanos(unix.since_epoch()),
             "hard_end_ns": nanos(hard_end),
         });
-        self.decided(workflow, Duration::ZERO, event, actions, false)?;
+        self.decided(workflow, Duration::ZERO, event, actions)?;
         for AssetPublished {
             provider,
             digest,
@@ -149,15 +144,8 @@ impl<'h, H: Host> Log<'h, H> {
         observed: Duration,
         event: &Event,
         actions: &[Action],
-        delivers_receipt: bool,
     ) -> Result<(), String> {
-        self.decided(
-            workflow,
-            observed,
-            event_json(event),
-            actions,
-            delivers_receipt,
-        )
+        self.decided(workflow, observed, event_json(event), actions)
     }
 
     pub(super) fn refused(&mut self, caller: Caller, refused: &RefusedOp) -> Result<(), String> {
@@ -170,9 +158,7 @@ impl<'h, H: Host> Log<'h, H> {
             "request": request,
             "message": refused.message(),
         });
-        self.told(event)?;
-        // The refusal is sent next, an act that no action lists.
-        self.sync()
+        self.told(event)
     }
 
     /// Writes the `model_answered` event of a request: its `caller`, `request` number, the
@@ -424,16 +410,12 @@ impl<'h, H: Host> Log<'h, H> {
         observed: Duration,
         event: Value,
         actions: &[Action],
-        delivers_receipt: bool,
     ) -> Result<(), String> {
         let actions: Vec<Value> = actions
             .iter()
             .map(|action| action_json(workflow, action))
             .collect();
-        // A line whose actions the runtime carries out next lasts before it does.
-        let leads = delivers_receipt || !actions.is_empty();
-        self.observed(observed, event, &actions)?;
-        if leads { self.sync() } else { Ok(()) }
+        self.observed(observed, event, &actions)
     }
 
     fn observed(
@@ -488,12 +470,6 @@ impl<'h, H: Host> Log<'h, H> {
 
     pub(super) fn incomplete(&self) -> bool {
         self.written.is_none()
-    }
-
-    fn sync(&self) -> Result<(), String> {
-        (self.host)
-            .sync(&self.file, Durable::Data)
-            .context(self.path.display())
     }
 }
 

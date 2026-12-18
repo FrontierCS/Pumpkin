@@ -146,7 +146,6 @@ pub(super) struct Sandboxes<'p, H: Host> {
     companions: BTreeMap<RunnerId, WithCompanions<'p>>,
     sockets: Sockets,
     record: &'p Path,
-    host: &'p H,
     logged: Sender<Input<H::Clock>>,
     // Every sandbox created, which tells a delete where the record keeps it. Shared by the
     // threads that start and delete sandboxes: the loop's and each child's.
@@ -406,7 +405,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
         run: RunTag,
         placed: &'p Placed,
         record: &'p Path,
-        host: &'p H,
         logged: Sender<Input<H::Clock>>,
     ) -> Self {
         let Published {
@@ -431,7 +429,6 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             companions,
             sockets,
             record,
-            host,
             logged,
             inventory: Mutex::default(),
             between_looks,
@@ -554,7 +551,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
                 made.clone()
             })
             .collect();
-        // Written once the lock is let go, so that no other thread waits on the record's syncs.
+        // Written once the lock is let go, so that no other thread waits on the record's writes.
         drop(inventory);
         let saw = log::Entry::Gpus(which.name(), gpus.to_vec());
         // The loop's inbox outlives every thread that starts a sandbox.
@@ -647,7 +644,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
             ..
         } = made;
         let dir = self.record.join(which.record_dir(self.workflow()));
-        record::write_sandbox(self.host, &dir, on, id, gpus.as_deref(), deleted)
+        record::write_sandbox(&dir, on, id, gpus.as_deref(), deleted)
     }
 
     // Writes how `deleted` went for each of `ids` into its record, if this run created it. Returns
@@ -671,7 +668,7 @@ impl<'p, H: Host> Sandboxes<'p, H> {
                 made.clone()
             })
             .collect();
-        // File syncs don't hold the lock shared by concurrent creates and deletes.
+        // File writes don't hold the lock shared by concurrent creates and deletes.
         drop(inventory);
         let mut logged = Vec::new();
         for id in ids.iter().filter(|id| failed(id).is_none()) {

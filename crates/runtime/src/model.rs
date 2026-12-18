@@ -257,7 +257,6 @@ pub(super) struct Exchange<C> {
     response: Part,
     body: RefCell<Option<Body>>,
     dropped_headers: RefCell<Vec<String>>,
-    items: RefCell<Vec<File>>,
     failed: RefCell<Option<String>>,
 }
 
@@ -305,7 +304,6 @@ impl<C: Clock> Exchange<C> {
             response: part("response"),
             body: RefCell::new(None),
             dropped_headers: RefCell::new(Vec::new()),
-            items: RefCell::new(Vec::new()),
             failed: RefCell::new(None),
         }
     }
@@ -351,18 +349,10 @@ impl<C: Clock> Exchange<C> {
         self.first.get()
     }
 
-    /// Syncs the files, and returns what failed of keeping the exchange, if anything. Once a write
-    /// has failed, the exchange keeps nothing more.
+    /// What failed of keeping the exchange, if anything. Once a write has failed, the exchange
+    /// keeps nothing more.
     pub(super) fn finish(self) -> Option<String> {
-        let parts = [self.request, self.response].into_iter();
-        let files = parts.filter_map(|part| part.file.into_inner());
-        let synced = (files.chain(self.items.into_inner())).try_for_each(|file| file.sync_data());
-        let failed = self.failed.into_inner();
-        failed.or_else(|| {
-            synced
-                .err()
-                .map(|error| format!("syncing it failed: {error}"))
-        })
+        self.failed.into_inner()
     }
 
     fn add(&self, part: &Part, bytes: &[u8]) {
@@ -428,10 +418,8 @@ impl<C: Clock> Exchange<C> {
             let linked =
                 (file.write_all(text.as_bytes())).and_then(|()| fs::hard_link(&partial, &path));
             let removed = fs::remove_file(&partial);
-            match linked {
-                Ok(()) => self.items.borrow_mut().push(file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(_) => return None,
+            if linked.is_err_and(|error| error.kind() != io::ErrorKind::AlreadyExists) {
+                return None;
             }
             removed.ok()?;
         }

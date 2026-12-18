@@ -40,11 +40,11 @@ use test_support::http::{read_request, write_chunk};
 use test_support::{TestDir, files, sandboxes, standard_outputs};
 
 use crate::body::Bodies;
-use crate::host::{LateTake, SimHost, SimTime, SlowSync, Synced};
+use crate::host::{InRecord, LateTake, SimHost, SimTime, Stall};
 use crate::run::{PROVIDER, compact_outcome, placed, placed_on, providers_of, serving};
 use crate::sim::{
-    self, BRIEF, HUNG, Journal, LAST, LOST, MUTE, REFUSED_ONCE, SCRIBBLED, SLOW, Sim, UNDELETABLE,
-    UNDELETABLE_LAST, UNFREEZABLE, UNLISTABLE, UNPUBLISHED, VANISHING,
+    self, BRIEF, Call, HUNG, LAST, LOST, MUTE, REFUSED_ONCE, Returns, SCRIBBLED, SLOW, Sim,
+    UNDELETABLE, UNDELETABLE_LAST, UNFREEZABLE, UNLISTABLE, UNPUBLISHED, VANISHING,
 };
 
 const SANDBOXD: &str = "/sim/sandboxd";
@@ -52,9 +52,6 @@ const SANDBOXD: &str = "/sim/sandboxd";
 // Short, so that waiting it out takes seconds, but far longer than a simulated sandbox takes to
 // start, so that a busy machine makes a start that succeeds wait longer, never fail.
 const SHORT_STARTUP: u64 = 1;
-
-const AGENT_SANDBOX: &str = "agents/agent/.sandbox.json.partial";
-const DELETED: &str = r#""state": "deleted""#;
 
 // Half a second past the 6 s hard end of a run of `SHORT_STARTUP` and a deadline of 2 s.
 const PAST_THE_HARD_END: Duration = Duration::from_millis(6_500);
@@ -309,15 +306,6 @@ fn shown(sim: &Sim) -> Vec<String> {
     if endpoints.contains(&true) {
         lines.push(format!("the model endpoint at each create: {endpoints:?}"));
     }
-    if let Some(journal) = sim.journal() {
-        lines.push("the journal:".to_owned());
-        lines.extend(
-            journal
-                .entries()
-                .into_iter()
-                .map(|entry| format!("  {entry}")),
-        );
-    }
     lines
 }
 
@@ -422,6 +410,7 @@ fn executed_ir<H: Shown>(
     let hard_end = lasts(&placed);
     let id = new_id(SystemTime::now()).unwrap();
     let record = runs.path().join(id.as_str());
+    host.records(&record);
     for (_, sim) in providers {
         sim.records(&record, host.time());
     }
@@ -1291,6 +1280,9 @@ trait Shown: Host {
 
     /// The clock that the simulated provider waits on, if the host's is simulated.
     fn time(&self) -> Option<SimTime>;
+
+    /// Names `record` as the record of the run, if the host's script reads it.
+    fn records(&self, record: &Path);
 }
 
 impl Shown for System {
@@ -1299,6 +1291,8 @@ impl Shown for System {
     fn time(&self) -> Option<SimTime> {
         None
     }
+
+    fn records(&self, _: &Path) {}
 }
 
 impl Shown for SimHost {
@@ -1306,6 +1300,10 @@ impl Shown for SimHost {
 
     fn time(&self) -> Option<SimTime> {
         Some(Self::time(self))
+    }
+
+    fn records(&self, record: &Path) {
+        Self::records(self, record);
     }
 }
 
@@ -1677,13 +1675,16 @@ fn deleted_by_the_sweep() {
 fn unstarted_undeletable() {
     let mut ir = workflow(&["exit", "0"]);
     ir["roles"][0]["image"] = json!(sim::image(MUTE).as_str());
-    // Once the start has read the clock past the create's record, the clock moves to its first
-    // look, which finds the sandbox ended.
-    let created = Synced::Holding(AGENT_SANDBOX, "sim-1");
+    // Once the start has read the clock past its create, the clock moves to its first look, which
+    // finds the sandbox ended.
+    let created = Returns::Looking(Duration::from_secs(1));
     let shown = executed(
-        &SimHost::new().moving_after_read(created, Duration::from_secs(1)),
+        &SimHost::new(),
         "unstarted-undeletable",
-        &[(PROVIDER, &Sim::new())],
+        &[(
+            PROVIDER,
+            &Sim::new().returning(Call::Create("agent-0"), created),
+        )],
         &ir,
         UNDELETABLE,
         &[Also::Listing],
@@ -1740,20 +1741,23 @@ fn stalls() {
 }
 
 // Each start ends at its first look, which finds its sandbox ended, long before its 30 s startup:
-// the clock moves past the look's interval once the start reads it past its create's record.
+// the clock moves past the look's interval once the start reads it past its create.
 #[test]
 fn unstarted() {
     let ir = workflow(&["exit", "0"]);
     let on = |name, sandboxd| {
         listening_too(|sim| {
-            let looked = |record, id| Synced::Holding(record, id);
-            let host = SimHost::new()
-                .moving_after_read(looked(AGENT_SANDBOX, "sim-1"), Duration::from_secs(1))
-                .moving_after_read(
-                    looked("jobs/0/.sandbox.json.partial", "sim-2"),
-                    Duration::from_secs(2),
-                );
-            executed(&host, name, &[(PROVIDER, &sim)], &ir, sandboxd, &[])
+            let looked = |at| Returns::Looking(Duration::from_secs(at));
+            let sim = (sim.returning(Call::Create("agent-0"), looked(1)))
+                .returning(Call::Create("job-0"), looked(2));
+            executed(
+                &SimHost::new(),
+                name,
+                &[(PROVIDER, &sim)],
+                &ir,
+                sandboxd,
+                &[],
+            )
         })
     };
     let (listed, left_out) = (on("unstarted", MUTE), on("unstarted-left-out", VANISHING));
@@ -1818,14 +1822,14 @@ fn interrupted_agent_start() {
 fn interrupted_call_start() {
     let mut judged = ops_workflow(&["ops", "call train 6", "await 0 completed"], WAITED);
     judged["roles"][1]["image"] = json!(sim::image(HUNG).as_str());
-    // The sweep's delete of the agent's sandbox is recorded once the call's start has deleted
-    // its own, which the two threads would otherwise log in either order.
-    let deleted = Synced::Holding(AGENT_SANDBOX, DELETED);
-    let host = SimHost::new().held_sync(deleted, r#""sandbox":"job-0""#);
+    // The sweep's delete of the agent's sandbox returns once the call's start has deleted its own,
+    // which the two threads would otherwise log in either order.
+    let deleted = Returns::OnceLogged(r#""sandbox":"job-0""#);
+    let sim = Sim::with_startup(WAITED).returning(Call::Delete("agent-0"), deleted);
     let shown = executed(
-        &host,
+        &SimHost::new(),
         "interrupted-call-start",
-        &[(PROVIDER, &Sim::with_startup(WAITED))],
+        &[(PROVIDER, &sim)],
         &judged,
         SANDBOXD,
         &[Also::Interrupted(At::Created("job-0"))],
@@ -1971,12 +1975,12 @@ fn interrupted_during_teardown() {
 fn unlistable() {
     let mut ir = workflow(&["exit", "0"]);
     ir["roles"][2]["image"] = json!(sim::image(UNLISTABLE).as_str());
-    let created = Synced::Holding("jobs/0/.sandbox.json.partial", "sim-2");
-    let startup = Duration::from_secs(SHORT_STARTUP);
+    let created = Returns::Looking(Duration::from_secs(SHORT_STARTUP));
+    let sim = Sim::with_startup(SHORT_STARTUP).returning(Call::Create("job-0"), created);
     check(
-        &SimHost::new().moving_after_read(created, startup),
+        &SimHost::new(),
         "unlistable",
-        &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
+        &[(PROVIDER, &sim)],
         &ir,
         SANDBOXD,
         &expect![[r#"
@@ -2108,13 +2112,16 @@ fn crashes_with_an_op_in_flight() {
     // Over the final call's payload but within `train`'s, so within the most an op may carry.
     ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"]["payload_max_bytes"] = json!(16);
     ir["final"]["payload_max_bytes"] = json!(8);
-    // The call's sandbox is recorded once the agent's teardown is, so that the agent's end stops
+    // The call's create returns once the agent's teardown is logged, so that the agent's end stops
     // the call before its body starts.
-    let created = Synced::Holding("jobs/0/.sandbox.json.partial", "sim-2");
+    let created = Returns::OnceLogged(r#""kind":"agent_torn_down""#);
     check(
-        &SimHost::new().held_sync(created, r#""kind":"agent_torn_down""#),
+        &SimHost::new(),
         "crashes-with-an-op",
-        &[(PROVIDER, &Sim::new())],
+        &[(
+            PROVIDER,
+            &Sim::new().returning(Call::Create("job-0"), created),
+        )],
         &ir,
         SANDBOXD,
         &expect![[r#"
@@ -2194,20 +2201,19 @@ fn call_starts_past_the_deadline() {
 #[test]
 fn call_placed_apart() {
     // The call's start runs out at its target's class's startup, though the agent's class gives
-    // 30 s, so the agent sees the call errored long before the deadline. The create's record
-    // lasts until that startup.
+    // 30 s, so the agent sees the call errored long before the deadline. The create returns at
+    // that startup.
     let mut ir = ops_workflow(&["ops", "call train 6", "await 0 errored"], 30);
     ir["roles"][1]["image"] = json!(sim::image(HUNG).as_str());
     ir["roles"][1]["needs"]["cpu_model"] = json!(BRIEF);
-    let startup = SlowSync {
-        record: Synced::Holding("jobs/0/.sandbox.json.partial", "sim-2"),
-        queued: 0,
-        at: Duration::from_secs(1),
-    };
+    let startup = Returns::At(Duration::from_secs(1));
     check(
-        &SimHost::new().slow_sync(startup),
+        &SimHost::new(),
         "call-placed-apart",
-        &[(PROVIDER, &Sim::new())],
+        &[(
+            PROVIDER,
+            &Sim::new().returning(Call::Create("job-0"), startup),
+        )],
         &ir,
         SANDBOXD,
         &expect![[r#"
@@ -2304,22 +2310,20 @@ fn watches_each_provider() {
     grant["name"] = json!("near");
     grant["job"]["target"] = json!("nearer");
     grants.as_array_mut().unwrap().push(grant);
-    // At half the train call's startup, once its start reads the clock past its create's record,
-    // its look at `there` finds its sandbox ended, where one at `here` would leave it waiting.
-    let created = Synced::Holding("jobs/1/.sandbox.json.partial", "sim-1");
-    // The run log's next record after the train call's end lasts until the near call's startup.
-    let startup = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""event":{"job":1,"kind":"call_torn_down"}"#),
+    // At half the train call's startup, once its start reads the clock past its create, its look
+    // at `there` finds its sandbox ended, where one at `here` would leave it waiting.
+    let created = Returns::Looking(Duration::from_millis(500));
+    // The loop stalls past the train call's end until the near call's startup.
+    let startup = Stall {
+        once: InRecord::Logged(r#""event":{"job":1,"kind":"call_torn_down"}"#),
         queued: 0,
         at: Duration::from_secs(4),
     };
     let here = Sim::with_startup(4).named("here");
-    let there = there(Sim::new());
+    let there = there(Sim::new()).returning(Call::Create("job-1"), created);
     let providers = [("here", &here), ("there", &there)];
     check(
-        &SimHost::new()
-            .moving_after_read(created, Duration::from_millis(500))
-            .slow_sync(startup),
+        &SimHost::new().stall(startup),
         "watches-each-provider",
         &providers,
         &ir,
@@ -2358,28 +2362,25 @@ fn watches_each_provider() {
     );
 }
 
-// The call's delete waits for the agent's, whose record moves the clock past the hard end: its
-// tick abandons the run before the call's teardown, which the core waits on.
+// The call's delete waits for the agent's, which returns past the hard end: its tick abandons the
+// run before the call's teardown, which the core waits on.
 #[test]
 fn abandoned() {
     let argv = ["ops", "call train 6", "await_result 0 completed", "exit"];
     let mut ir = short_workflow(&argv, 2);
     ir["roles"][1]["image"] = json!(sim::image(LAST).as_str());
-    let slow = SlowSync {
-        record: Synced::Holding(AGENT_SANDBOX, DELETED),
-        queued: 0,
-        at: PAST_THE_HARD_END,
-    };
+    let slow = Returns::At(PAST_THE_HARD_END);
     // The move at the agent's delete wakes the tick beside the agent's last records, and past the
     // abandon nothing orders the agent's teardown among the call's reports.
     let racing = [
         Also::Racing(r#""kind":"agent_torn_down""#),
         Also::Racing(r#""sandbox":"agent-0""#),
     ];
+    let sim = Sim::with_startup(SHORT_STARTUP).returning(Call::Delete("agent-0"), slow);
     let shown = executed(
-        &SimHost::new().slow_sync(slow),
+        &SimHost::new(),
         "abandoned",
-        &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
+        &[(PROVIDER, &sim)],
         &ir,
         SANDBOXD,
         &racing,
@@ -2449,12 +2450,15 @@ fn returns_before_its_delete() {
     let argv = ["ops", "call train 6", "await_result 0 completed", "exit"];
     let mut ir = short_workflow(&argv, 30);
     ir["roles"][1]["image"] = json!(sim::image(LAST).as_str());
-    // The call's delete is recorded once the agent's teardown is.
-    let deleted = Synced::Holding("jobs/0/.sandbox.json.partial", DELETED);
+    // The call's delete returns once the agent's teardown is logged.
+    let deleted = Returns::OnceLogged(r#""kind":"agent_torn_down""#);
     check(
-        &SimHost::new().held_sync(deleted, r#""kind":"agent_torn_down""#),
+        &SimHost::new(),
         "returns-before-its-delete",
-        &[(PROVIDER, &Sim::new())],
+        &[(
+            PROVIDER,
+            &Sim::new().returning(Call::Delete("job-0"), deleted),
+        )],
         &ir,
         SANDBOXD,
         &expect![[r#"
@@ -2494,12 +2498,15 @@ fn undeleted_after_its_return() {
     let argv = ["ops", "call train 6", "await_result 0 completed", "exit"];
     let mut ir = short_workflow(&argv, 30);
     ir["roles"][1]["image"] = json!(sim::image(UNDELETABLE_LAST).as_str());
-    let providers = [(PROVIDER, &Sim::new())];
-    // The call's failed delete is recorded once the agent's teardown is: past the run's failure,
-    // the log would take no teardown.
-    let failed = Synced::Holding("jobs/0/.sandbox.json.partial", r#""state": "failed""#);
+    // The call's failed delete returns once the agent's teardown is logged: past the run's
+    // failure, the log would take no teardown.
+    let failed = Returns::OnceLogged(r#""kind":"agent_torn_down""#);
+    let providers = [(
+        PROVIDER,
+        &Sim::new().returning(Call::Delete("job-0"), failed),
+    )];
     let shown = executed(
-        &SimHost::new().held_sync(failed, r#""kind":"agent_torn_down""#),
+        &SimHost::new(),
         "undeleted-after-its-return",
         &providers,
         &ir,
@@ -2538,12 +2545,12 @@ fn deleted_while_torn_down() {
     let argv = ["ops", "call train slow", "await_log target_run", "exit"];
     let mut ir = short_workflow(&argv, 30);
     ir["roles"][0]["image"] = json!(sim::image(LAST).as_str());
-    // The agent's delete is recorded once the call's is logged: its `LAST` sandbox orders only
-    // the provider's deletes, not what each thread reports after its delete.
-    let deleted = Synced::Holding(AGENT_SANDBOX, DELETED);
-    let host = SimHost::new().held_sync(deleted, r#""provider":"simulated","sandbox":"job-0""#);
+    // The agent's delete returns once the call's is logged: its `LAST` sandbox orders only the
+    // provider's deletes, not what each thread reports after its delete.
+    let deleted = Returns::OnceLogged(r#""provider":"simulated","sandbox":"job-0""#);
+    let sim = Sim::with_startup(SHORT_STARTUP).returning(Call::Delete("agent-0"), deleted);
     let dir = TestDir::new();
-    let (record, outcome) = execute_agents(&host, SHORT_STARTUP, ir, &dir, None);
+    let (record, outcome) = execute_agents_on(&SimHost::new(), sim, ir, &dir, None);
     outcome.unwrap();
     let recorded: Value =
         serde_json::from_slice(&fs::read(record.join("outcome.json")).unwrap()).unwrap();
@@ -2593,21 +2600,16 @@ fn reported_before_the_hard_end() {
     ];
     let mut ir = short_workflow(&argv, deadline);
     ir["roles"][1]["image"] = json!(sim::image(HUNG).as_str());
-    // Hold the driver as it records the exit. The command already sent its next request:
+    // Stall the driver once it records the exit. The command already sent its next request:
     // even after the hard end passes the driver must take what arrived in time.
-    let slow = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""kind":"stop_call""#),
+    let slow = Stall {
+        once: InRecord::Logged(r#""kind":"stop_call""#),
         queued: 1,
         at: PAST_THE_HARD_END,
     };
     let dir = TestDir::new();
-    let (record, result) = execute_agents(
-        &SimHost::new().slow_sync(slow),
-        SHORT_STARTUP,
-        ir,
-        &dir,
-        None,
-    );
+    let (record, result) =
+        execute_agents(&SimHost::new().stall(slow), SHORT_STARTUP, ir, &dir, None);
     assert!(result.unwrap_err().to_string().contains("hard end"));
     let log = read_log(&record);
     let op = log
@@ -2635,17 +2637,14 @@ fn reported_before_the_hard_end() {
 // hard end's tick comes first and abandons the run, so the final call never starts.
 #[test]
 fn torn_down_past_the_hard_end() {
-    // The record of the agent's delete holds the loop past the hard end.
-    let slow = SlowSync {
-        record: Synced::Holding(AGENT_SANDBOX, DELETED),
-        queued: 0,
-        at: PAST_THE_HARD_END,
-    };
-    // The move at the agent's delete wakes the tick beside the delete's record.
+    // The agent's delete returns past the hard end.
+    let slow = Returns::At(PAST_THE_HARD_END);
+    let sim = Sim::with_startup(SHORT_STARTUP).returning(Call::Delete("agent-0"), slow);
+    // The move at the agent's delete wakes the tick beside the delete's report.
     let shown = executed(
-        &SimHost::new().slow_sync(slow),
+        &SimHost::new(),
         "torn-down-past-the-hard-end",
-        &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
+        &[(PROVIDER, &sim)],
         &short_workflow(&["ops", "call submit 6 finalize=true"], 2),
         SANDBOXD,
         &[Also::Racing(r#""sandbox":"agent-0""#)],
@@ -2668,8 +2667,8 @@ fn torn_down_past_the_hard_end() {
         its last record came once the hard end had passed"#]].assert_eq(&shown);
 }
 
-// Wait for the abandon decision, then hold its sync until the gateway queues the
-// request. Otherwise the driver can close the session before the request arrives.
+// Wait for the abandon decision, then stall the loop until the gateway queues the request.
+// Otherwise the driver can close the session before the request arrives.
 #[test]
 fn model_request_after_abandon() {
     let argv = [
@@ -2679,13 +2678,13 @@ fn model_request_after_abandon() {
         "await_log abandon",
         "model m-large 7",
     ];
-    let slow = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""kind":"abandon""#),
+    let slow = Stall {
+        once: InRecord::Logged(r#""kind":"abandon""#),
         queued: 1,
         at: Duration::from_secs(7),
     };
     check(
-        &SimHost::new().slow_sync(slow),
+        &SimHost::new().stall(slow),
         "model-request-after-abandon",
         &[(PROVIDER, &Sim::with_startup(SHORT_STARTUP))],
         &routed(short_workflow(&argv, 2)),
@@ -2759,7 +2758,7 @@ fn taken_past_the_deadline() {
 
 // The session's end, which reached the host at 0, is decided at 0, ahead of the core's tick.
 #[test]
-fn held_by_a_slow_sync() {
+fn held_by_a_stall() {
     let argv = [
         "ops",
         // The launch is recorded before the first op, so only the agent's session sends what the
@@ -2768,14 +2767,15 @@ fn held_by_a_slow_sync() {
         "ops",
         "close",
     ];
-    let slow = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""kind":"agent_started""#),
+    // The loop stalls as it replies to the first ops query.
+    let slow = Stall {
+        once: InRecord::Logged(r#""request":{"kind":"ops"}"#),
         queued: 1,
         at: Duration::from_millis(30_500),
     };
     check(
-        &SimHost::new().slow_sync(slow),
-        "held-by-a-slow-sync",
+        &SimHost::new().stall(slow),
+        "held-by-a-stall",
         &[(PROVIDER, &Sim::new())],
         &short_workflow(&argv, 30),
         SANDBOXD,
@@ -2808,8 +2808,8 @@ fn held_by_a_slow_sync() {
 // startup, the start fails.
 #[test]
 fn started_late() {
-    let slow = SlowSync {
-        record: Synced::Seq(0),
+    let slow = Stall {
+        once: InRecord::Logged(r#""kind":"run_started""#),
         queued: 0,
         at: Duration::from_secs(25),
     };
@@ -2818,7 +2818,7 @@ fn started_late() {
         at: Duration::from_secs(55),
     };
     check(
-        &SimHost::new().slow_sync(slow).late_take(late),
+        &SimHost::new().stall(slow).late_take(late),
         "started-late",
         &[(PROVIDER, &Sim::new())],
         &short_workflow(&["ops", "await_log agent_started", "ops", "ops"], 30),
@@ -2848,14 +2848,14 @@ fn started_late() {
 
 #[test]
 fn setup_started_past_its_deadline() {
-    let slow = SlowSync {
-        record: Synced::Seq(0),
+    let slow = Stall {
+        once: InRecord::Logged(r#""kind":"run_started""#),
         queued: 0,
         at: Duration::from_secs(35),
     };
     let ir = short_workflow(&["ops", "ops"], 30);
     let dir = TestDir::new();
-    let (record, outcome) = execute_agents(&SimHost::new().slow_sync(slow), 30, ir, &dir, None);
+    let (record, outcome) = execute_agents(&SimHost::new().stall(slow), 30, ir, &dir, None);
     let outcome = outcome.unwrap();
     assert!(matches!(
         outcome.agents[0].work_end,
@@ -2875,102 +2875,15 @@ fn setup_started_past_its_deadline() {
 }
 
 #[test]
-fn a_short_log_write_preserves_the_prefix_and_allows_cleanup() {
-    use std::sync::{Arc, Mutex};
-
-    use rustix::process::{Resource, Rlimit, Signal, getrlimit, setrlimit};
-
-    struct Limit(Rlimit);
-
-    impl Drop for Limit {
-        fn drop(&mut self) {
-            setrlimit(Resource::Fsize, self.0).unwrap();
-        }
-    }
-
-    let _signals = stdx::signal::catch_scoped(&[Signal::XFSZ]).unwrap();
-    let limit = Limit(getrlimit(Resource::Fsize));
-    let reader = Arc::new(Mutex::new(None));
-    let saved = Arc::clone(&reader);
-    let host = SimHost::new().on_sync(move |path| {
-        if stdx::signal::caught() == Some(Signal::XFSZ) {
-            // Restore space when the sweep records the deletion, before its log entry.
-            setrlimit(Resource::Fsize, limit.0).unwrap();
-        } else if path.ends_with("log.jsonl")
-            && fs::read_to_string(path)
-                .unwrap()
-                .contains(r#""request":{"kind":"ops"}"#)
-        {
-            let mut fold = Record::open(path.parent().unwrap()).unwrap().fold();
-            fold.take().unwrap();
-            let short = Rlimit {
-                current: Some(fold.taken() + 32),
-                ..limit.0
-            };
-            *saved.lock().unwrap() = Some(fold);
-            setrlimit(Resource::Fsize, short).unwrap();
-        }
-    });
-    let dir = TestDir::new();
-    let ir = ops_workflow(&["ops", "ops", "call train 6", "exit"], 30);
-    let (path, outcome) = execute_agents(&host, 30, ir, &dir, None);
-    assert_eq!(stdx::signal::caught(), Some(Signal::XFSZ));
-    assert!(outcome.unwrap_err().to_string().contains("log.jsonl"));
-    let mut reader = reader.lock().unwrap().take().unwrap();
-    assert_eq!(
-        fs::metadata(path.join("log.jsonl")).unwrap().len(),
-        reader.taken()
-    );
-    assert!(reader.take().unwrap().is_none());
-    assert!(reader.readout().unwrap().unread.is_empty());
-    assert_eq!(
-        read_log(&path).last().unwrap()["event"]["request"]["kind"],
-        "ops"
-    );
-    assert!(!path.join("jobs/0").exists());
-    let record = Record::open(&path).unwrap();
-    let progress = record.progress().unwrap().progress.unwrap();
-    assert_eq!(
-        progress.agents.values().next().unwrap().sandbox.deleted,
-        Some(true)
-    );
-    assert!(record.used().unwrap().unwrap().partial);
-    let outcome: Value =
-        serde_json::from_slice(&fs::read(path.join("outcome.json")).unwrap()).unwrap();
-    assert_eq!(outcome["usage"]["incomplete_log"], true);
-}
-
-#[test]
-fn sync_fails() {
-    check(
-        &SimHost::new().failed_sync(Synced::Holding("log.jsonl", r#""kind":"agent_started""#)),
-        "sync-fails",
-        &[(PROVIDER, &Sim::new())],
-        &ops_workflow(&["ops", "ops", "exit"], 30),
-        SANDBOXD,
-        &expect![[r#"
-            failed: <record>/log.jsonl: the simulated host's sync failed
-            log.jsonl:
-            {"actions":[{"kind":"start_agents"}],"at_ns":"0","event":{"hard_end_ns":"300000000000","kind":"run_started","unix_ns":"<during execute>"},"observed_ns":"0","seq":0}
-            {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
-            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":2}
-            {"actions":[{"kind":"reply","reply":{"grants":[{"call_timeout_seconds":1,"calls":100,"cumulative_seconds":null,"kind":"job","name":"train","payload_max_bytes":8},{"arguments":{"finalize":{"default":false,"type":"bool"}},"kind":"now","name":"submit","payload_max_bytes":16}],"kind":"ops","remaining_seconds":30,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"role":"agent"}}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"kind":"ops"}},"observed_ns":"0","seq":3}
-            {"actions":[],"at_ns":"0","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":4}
-            {"at_ns":"0","note":"the run failed: <record>/log.jsonl: the simulated host's sync failed","seq":5}
-            its last record came before the agent's teardown was to end"#]],
-    );
-}
-
-#[test]
-fn refusal_held_by_a_slow_sync() {
-    let slow = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""request":{"kind":"ops"}"#),
+fn refusal_held_by_a_stall() {
+    let slow = Stall {
+        once: InRecord::Logged(r#""kind":"op_refused""#),
         queued: 0,
         at: Duration::from_millis(30_500),
     };
     check(
-        &SimHost::new().slow_sync(slow),
-        "refusal-held-by-a-slow-sync",
+        &SimHost::new().stall(slow),
+        "refusal-held-by-a-stall",
         &[(PROVIDER, &Sim::new())],
         &short_workflow(&["ops", "ops", "call train 17", "exit"], 30),
         SANDBOXD,
@@ -2982,16 +2895,17 @@ fn refusal_held_by_a_slow_sync() {
             {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
             {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":2}
             {"actions":[{"kind":"reply","reply":{"grants":[{"call_timeout_seconds":1,"calls":100,"cumulative_seconds":null,"kind":"job","name":"train","payload_max_bytes":8},{"arguments":{"finalize":{"default":false,"type":"bool"}},"kind":"now","name":"submit","payload_max_bytes":16}],"kind":"ops","remaining_seconds":30,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"role":"agent"}}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"kind":"ops"}},"observed_ns":"0","seq":3}
-            {"at_ns":"30500000000","note":"op 0's reply wasn't sent: it was due by the core's next act, which has come","seq":4}
-            {"actions":[{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"30500000000","event":{"kind":"tick"},"observed_ns":"30500000000","seq":5}
-            {"at_ns":"30500000000","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":6}
-            {"actions":[],"at_ns":"30500000000","event":{"caller":"agent-0","kind":"agent_collected"},"seq":7}
-            {"actions":[],"at_ns":"30500000000","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":8}
-            {"actions":[{"job":0,"kind":"start_final_call","selections":[{"role":"agent","selection":null}],"timeout_ns":"1000000000"}],"at_ns":"30500000000","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"30500000000","seq":9}
-            {"actions":[],"at_ns":"30500000000","event":{"job":0,"kind":"call_started"},"observed_ns":"30500000000","seq":10}
-            {"actions":[],"at_ns":"30500000000","event":{"job":0,"kind":"call_returned","returned":[{"name":"score","value":0}]},"observed_ns":"30500000000","seq":11}
-            {"actions":[],"at_ns":"30500000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":12}
-            {"actions":[{"kind":"finish"}],"at_ns":"30500000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"30500000000","seq":13}
+            {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"op_refused","message":"the payload is 17 bytes, more than the limit of 16: send at most 16","request":{"grant":"train","kind":"call","payload":{"over":16,"size":17}}},"seq":4}
+            {"at_ns":"30500000000","note":"the refusal of an op whose payload was over the agent's limit wasn't sent: it was due by the core's next act, which has come","seq":5}
+            {"actions":[{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"30500000000","event":{"kind":"tick"},"observed_ns":"30500000000","seq":6}
+            {"at_ns":"30500000000","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":7}
+            {"actions":[],"at_ns":"30500000000","event":{"caller":"agent-0","kind":"agent_collected"},"seq":8}
+            {"actions":[],"at_ns":"30500000000","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":9}
+            {"actions":[{"job":0,"kind":"start_final_call","selections":[{"role":"agent","selection":null}],"timeout_ns":"1000000000"}],"at_ns":"30500000000","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"30500000000","seq":10}
+            {"actions":[],"at_ns":"30500000000","event":{"job":0,"kind":"call_started"},"observed_ns":"30500000000","seq":11}
+            {"actions":[],"at_ns":"30500000000","event":{"job":0,"kind":"call_returned","returned":[{"name":"score","value":0}]},"observed_ns":"30500000000","seq":12}
+            {"actions":[],"at_ns":"30500000000","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":13}
+            {"actions":[{"kind":"finish"}],"at_ns":"30500000000","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"30500000000","seq":14}
             its last record came before the agent's teardown was to end"#]],
     );
 }
@@ -3000,21 +2914,18 @@ fn refusal_held_by_a_slow_sync() {
 // agent's create begins at 0, and the final call's target's at the agent's exit, at 4 s.
 #[test]
 fn start_times() {
-    let target = || Synced::Holding("jobs/0/.sandbox.json.partial", "sim-2");
     let shown = listening_too(|sim| {
-        // The loop logs the agent's create only once the agent is set up. The target's record
-        // waits for its create's line, so that the loop logs it before the clock moves.
-        let host = SimHost::new()
-            .moving_after_read(
-                Synced::Holding(AGENT_SANDBOX, "sim-1"),
-                Duration::from_secs(4),
-            )
-            .moving_after_read(target(), Duration::from_secs(8))
-            .held_sync(target(), r#""sandbox":"job-0""#);
+        // The loop logs the agent's create only once the agent is set up. The clock moves at the
+        // target's start once its create's line is logged, so that the loop logs it before.
+        let secs = Duration::from_secs;
+        let logged = Returns::LookingOnceLogged(secs(8), r#""sandbox":"job-0""#);
+        let sim = (sim.taking(secs(1)))
+            .returning(Call::Create("agent-0"), Returns::Looking(secs(4)))
+            .returning(Call::Create("job-0"), logged);
         executed(
-            &host,
+            &SimHost::new(),
             "start-times",
-            &[(PROVIDER, &sim.taking(Duration::from_secs(1)))],
+            &[(PROVIDER, &sim)],
             &ops_workflow(&["ops", "exit"], 30),
             SANDBOXD,
             &[Also::Starts],
@@ -3060,81 +2971,6 @@ fn records_what_the_driver_used() {
         {"actions":[],"at_ns":"0","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":10}
         {"actions":[{"kind":"finish"}],"at_ns":"0","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"0","seq":11}
         its last record came before the agent's teardown was to end"#]].assert_eq(&shown);
-}
-
-// The agent's start leads to no act, so it is synced with the next record that does; the note
-// of what its teardown collected, which no such record follows, by the run's end.
-#[test]
-fn syncs() {
-    let journal = Journal::default();
-    let shown = executed(
-        &SimHost::new().journaled(&journal),
-        "syncs",
-        &[(PROVIDER, &Sim::new().journaled(&journal))],
-        &ops_workflow(&["ops", "ops", "call train 17", "exit"], 30),
-        SANDBOXD,
-        // The journal numbers each line of the log, a start's too.
-        &[Also::Starts],
-    );
-    expect![[r#"
-        finished, showing [score=0]
-        outcome.json: {"agents":[{"role":"agent","submission":null,"work_end":{"kind":"agent_exited","status":{"code":0}}}],"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":0}]}}}
-        log.jsonl:
-        {"actions":[{"kind":"start_agents"}],"at_ns":"0","event":{"hard_end_ns":"300000000000","kind":"run_started","unix_ns":"<during execute>"},"observed_ns":"0","seq":0}
-        {"actions":[],"at_ns":"0","event":{"kind":"work_started"},"observed_ns":"0","seq":1}
-        {"actions":[],"at_ns":"0","event":{"began_ns":"0","kind":"sandbox_created","phases":[{"began_ns":"0","name":"make","took_ns":"0"}],"sandbox":"agent-0"},"observed_ns":"0","seq":2}
-        {"actions":[],"at_ns":"0","event":{"kind":"sandbox_met","sandbox":"agent-0"},"observed_ns":"0","seq":3}
-        {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_started"},"observed_ns":"0","seq":4}
-        {"actions":[{"kind":"reply","reply":{"grants":[{"call_timeout_seconds":1,"calls":100,"cumulative_seconds":null,"kind":"job","name":"train","payload_max_bytes":8},{"arguments":{"finalize":{"default":false,"type":"bool"}},"kind":"now","name":"submit","payload_max_bytes":16}],"kind":"ops","remaining_seconds":30,"resources":{"cpu_millis":8000,"memory_bytes":34359738368},"role":"agent"}}],"at_ns":"0","event":{"caller":"agent-0","kind":"op_arrived","op":0,"request":{"kind":"ops"}},"observed_ns":"0","seq":5}
-        {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"op_refused","message":"the payload is 17 bytes, more than the limit of 16: send at most 16","request":{"grant":"train","kind":"call","payload":{"over":16,"size":17}}},"seq":6}
-        {"actions":[{"caller":"agent-0","kind":"tear_down_agent"}],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_exited","status":{"code":0}},"observed_ns":"0","seq":7}
-        {"at_ns":"0","note":"collected from agent `agent`'s sandbox: out, 1 file of 9 bytes; log, 1 file of 9 bytes","seq":8}
-        {"actions":[],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_collected"},"seq":9}
-        {"actions":[],"at_ns":"0","event":{"id":"sim-1","kind":"sandbox_deleted","provider":"simulated","sandbox":"agent-0"},"seq":10}
-        {"actions":[{"job":0,"kind":"start_final_call","selections":[{"role":"agent","selection":null}],"timeout_ns":"120000000000"}],"at_ns":"0","event":{"caller":"agent-0","kind":"agent_torn_down"},"observed_ns":"0","seq":11}
-        {"actions":[],"at_ns":"0","event":{"began_ns":"0","kind":"sandbox_created","phases":[{"began_ns":"0","name":"make","took_ns":"0"}],"sandbox":"job-0"},"observed_ns":"0","seq":12}
-        {"actions":[],"at_ns":"0","event":{"kind":"sandbox_met","sandbox":"job-0"},"observed_ns":"0","seq":13}
-        {"actions":[],"at_ns":"0","event":{"job":0,"kind":"call_started"},"observed_ns":"0","seq":14}
-        {"actions":[],"at_ns":"0","event":{"job":0,"kind":"call_returned","returned":[{"name":"score","value":0}]},"observed_ns":"0","seq":15}
-        {"actions":[],"at_ns":"0","event":{"id":"sim-2","kind":"sandbox_deleted","provider":"simulated","sandbox":"job-0"},"seq":16}
-        {"actions":[{"kind":"finish"}],"at_ns":"0","event":{"job":0,"kind":"call_torn_down"},"observed_ns":"0","seq":17}
-        its last record came before the agent's teardown was to end
-        the journal:
-          fsync <partial>/.record.json.partial
-          fsync <partial>
-          fsync <partial>/driver.pid
-          fsync <partial>
-          fsync <runs>
-          fsync <record>/.ir.json.partial
-          fsync <record>
-          fsync <record>/.provider.json.partial
-          fsync <record>
-          fsync <record>
-          fsync <record>
-          fdatasync <record>/log.jsonl, through record 0
-          created sim-1
-          fsync <record>/agents/agent/.sandbox.json.partial
-          fsync <record>/agents/agent
-          fdatasync <record>/log.jsonl, through record 5
-          a session read op 0's reply: ops
-          fdatasync <record>/log.jsonl, through record 6
-          a session read op 1's reply: refused
-          fdatasync <record>/log.jsonl, through record 7
-          deleted sim-1
-          fsync <record>/agents/agent/.sandbox.json.partial
-          fsync <record>/agents/agent
-          fdatasync <record>/log.jsonl, through record 11
-          created sim-2
-          fsync <record>/jobs/0/.sandbox.json.partial
-          fsync <record>/jobs/0
-          deleted sim-2
-          fsync <record>/jobs/0/.sandbox.json.partial
-          fsync <record>/jobs/0
-          fdatasync <record>/log.jsonl, through record 17
-          fdatasync <record>/log.jsonl, through record 17
-          fsync <record>/.outcome.json.partial
-          fsync <record>"#]]
-    .assert_eq(&shown);
 }
 
 // Each API's tools, and the Responses API's instructions, are kept once whole; the Chat
@@ -3635,13 +3471,15 @@ fn call_and_agent_model() {
     let mut ir = trainer_routed(routed(ops_workflow(&argv, 30)), &steps);
     ir["roles"][0]["name"] = json!("solver");
     ir["roles"].as_array_mut().unwrap().reverse();
-    // The call's delete is recorded once its cut is.
-    let deleted = Synced::Holding("jobs/0/.sandbox.json.partial", DELETED);
+    // The call's delete returns once its cut is logged.
     let cut = r#""answer":{"kind":"cut","reason":{"kind":"cancelled"}},"api":"responses","caller":"job-0""#;
     let shown = executed(
-        &SimHost::new().held_sync(deleted, cut),
+        &SimHost::new(),
         "call-and-agent-model",
-        &[(PROVIDER, &Sim::new())],
+        &[(
+            PROVIDER,
+            &Sim::new().returning(Call::Delete("job-0"), Returns::OnceLogged(cut)),
+        )],
         &ir,
         SANDBOXD,
         &[Also::Usage, Also::Exchanges],
@@ -4017,13 +3855,13 @@ fn job_calls() {
     ir["roles"][3]["image"] = json!(sim::image(SCRIBBLED).as_str());
     ir["roles"][4]["image"] = json!(sim::image(UNFREEZABLE).as_str());
     // The clock reaches the slow call's 1 s timeout once its command has started.
-    let timed_out = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""job":1,"kind":"target_run""#),
+    let timed_out = Stall {
+        once: InRecord::Logged(r#""job":1,"kind":"target_run""#),
         queued: 0,
         at: Duration::from_secs(1),
     };
     let shown = executed(
-        &SimHost::new().slow_sync(timed_out),
+        &SimHost::new().stall(timed_out),
         "job-calls",
         &[(PROVIDER, &Sim::new())],
         &ir,
@@ -4172,13 +4010,13 @@ fn times_out_between_commands() {
     ];
     // The clock passes the 1 s timeout once the body has got the first command's output. Its
     // one ask left, the held get, then times out before it asks or while it waits on the sandbox.
-    let timed_out = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""job":0,"kind":"target_get""#),
+    let timed_out = Stall {
+        once: InRecord::Logged(r#""job":0,"kind":"target_get""#),
         queued: 0,
         at: Duration::from_secs(1),
     };
     check(
-        &SimHost::new().slow_sync(timed_out),
+        &SimHost::new().stall(timed_out),
         "times-out-between-commands",
         &[(PROVIDER, &Sim::new())],
         &body_workflow(&argv, "holds", 1),
@@ -4314,7 +4152,7 @@ fn fails_as_its_session_ends_though_it_hears_past_its_timeout() {
     ir["final"]["body"]["def"] = json!("routed");
     let argv = ["ops", "await_log target_run", "close"];
     ir["final"]["keywords"] = json!({ "argv": argv });
-    let started = Synced::Holding("log.jsonl", r#""kind":"start_final_call""#);
+    let started = r#""kind":"start_final_call""#;
     check(
         &SimHost::new().late_input(started, Duration::from_secs(2)),
         "fails-as-its-session-ends-though-it-hears-past-its-timeout",
@@ -4393,7 +4231,7 @@ fn lease_op_fails_as_its_session_ends_though_it_hears_past_its_timeout() {
     let sim = Sim::with_startup(1);
     let crash = sim.crashing("sim-2");
     let sim = sim.once_logged(&[r#""kind":"lease_open""#], crash);
-    let started = Synced::Holding("log.jsonl", r#""kind":"start_final_call""#);
+    let started = r#""kind":"start_final_call""#;
     // The lease's start gives up at the call's timeout as the call's teardown runs, in either
     // order.
     let shown = executed(
@@ -4425,14 +4263,12 @@ fn shared_call_fails_as_its_session_ends_though_it_hears_past_its_timeout() {
     // The command closes the session as the loop holds the agent's ops query.
     let argv = ["ops", "await_log ops", "close"];
     ir["roles"][0]["runtime"]["agent"]["grants"][0]["job"]["keywords"] = json!({ "argv": argv });
-    let held = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""request":{"kind":"ops"}"#),
+    let held = Stall {
+        once: InRecord::Logged(r#""request":{"kind":"ops"}"#),
         queued: 1,
         at: Duration::from_secs(2),
     };
-    let host = SimHost::new()
-        .slow_sync(held)
-        .awaiting(Duration::from_secs(1));
+    let host = SimHost::new().stall(held).awaiting(Duration::from_secs(1));
     let dir = TestDir::new();
     let (record, _, _) = judged(&host, ir, &dir);
     let log = read_log(&record);
@@ -4966,9 +4802,9 @@ fn main_that_ended_stops_its_companions() {
     let runner = ir["roles"].as_array_mut().unwrap().last_mut().unwrap();
     runner["image"] = json!(sim::image(MUTE).as_str());
     // The clock passes the wait between two looks at the provider's list.
-    let looked = Synced::Holding("leases/0/.sandbox.json.partial", "sim-2");
-    let host = SimHost::new().moving_after_read(looked, Duration::from_secs(1));
-    let sim = accompanied().meeting_in_turn(&[]);
+    let looked = Returns::Looking(Duration::from_secs(1));
+    let sim = (accompanied().meeting_in_turn(&[])).returning(Call::Create("lease-0"), looked);
+    let host = SimHost::new();
     expect!["met []; failed at 1s: the runner's sandbox didn't start: sandbox sim-2: its container `main`: it ended before it met the gateway: expected its `sandboxd` to run until it connects; its console ends: sandboxd: a simulated one, which never dials"].assert_eq(&start_failed(&host, &sim, &ir));
 }
 
@@ -5489,8 +5325,18 @@ fn execute_agents(
     dir: &TestDir,
     at: Option<At>,
 ) -> (PathBuf, Result<Outcome, runtime::Stopped>) {
+    execute_agents_on(host, Sim::with_startup(startup), ir, dir, at)
+}
+
+fn execute_agents_on(
+    host: &impl Shown,
+    sim: Sim,
+    ir: Value,
+    dir: &TestDir,
+    at: Option<At>,
+) -> (PathBuf, Result<Outcome, runtime::Stopped>) {
     let ir = serde_json::from_value(ir).unwrap();
-    let sim = Sim::with_startup(startup).priced(1.0);
+    let sim = sim.priced(1.0);
     let placed = placed(&ir, sim.ready()).unwrap();
     let ids = placed
         .workflow()
@@ -5510,6 +5356,7 @@ fn execute_agents(
     };
     let on = providers_of(&placed, |_| &provider);
     let run = Run::prepare(host, placed, on, dir.path(), tag.clone(), models, recorded).unwrap();
+    host.records(&record);
     sim.records(&record, host.time());
     let outcome = thread::scope(|scope| {
         if let Some(At::Logged(event)) = at {
@@ -5542,7 +5389,16 @@ fn judged(
     ir: Value,
     dir: &TestDir,
 ) -> (PathBuf, Vec<decision::AgentOutcome>, decision::CallResult) {
-    let (record, outcome) = execute_agents(host, 2, ir, dir, None);
+    judged_on(host, Sim::with_startup(2), ir, dir)
+}
+
+fn judged_on(
+    host: &impl Shown,
+    sim: Sim,
+    ir: Value,
+    dir: &TestDir,
+) -> (PathBuf, Vec<decision::AgentOutcome>, decision::CallResult) {
+    let (record, outcome) = execute_agents_on(host, sim, ir, dir, None);
     let Ok(Outcome {
         agents,
         result: Ok(result),
@@ -5677,33 +5533,13 @@ fn runner_command_timeout_returns_its_collected_output() {
 }
 
 #[test]
-fn a_body_cannot_act_on_an_unsynced_runner_receipt() {
-    let dir = TestDir::new();
-    let host = SimHost::new().failed_sync(Synced::Holding("log.jsonl", r#""kind":"lease_ready""#));
-    let (record, outcome) = execute_agents(&host, 2, scoped_runner(&["worker", "0"]), &dir, None);
-    let Err(runtime::Stopped::Failed(reason)) = outcome else {
-        panic!("expected a failed sync: {outcome:?}")
-    };
-    assert!(reason.contains("the simulated host's sync failed"));
-    let log = read_log(&record);
-    assert!(
-        log.iter()
-            .any(|line| line["event"]["kind"] == "lease_ready")
-    );
-    assert!(log.iter().all(|line| line["event"]["kind"] != "target_put"));
-}
-
-#[test]
 fn a_close_receipt_at_the_parent_deadline_times_out_the_body() {
     let dir = TestDir::new();
     let mut ir = scoped_runner(&["worker", "0"]);
     ir["final"]["timeout_seconds"] = json!(10);
-    let host = SimHost::new().slow_sync(SlowSync {
-        record: Synced::Holding("leases/0/.sandbox.json.partial", DELETED),
-        queued: 0,
-        at: Duration::from_secs(10),
-    });
-    let (record, outcome) = execute_agents(&host, 2, ir, &dir, None);
+    let deleted = Returns::At(Duration::from_secs(10));
+    let sim = Sim::with_startup(2).returning(Call::Delete("lease-0"), deleted);
+    let (record, outcome) = execute_agents_on(&SimHost::new(), sim, ir, &dir, None);
     assert!(matches!(
         outcome.unwrap().result,
         Err(decision::Failure::Timeout)
@@ -5869,13 +5705,8 @@ fn final_body_reads_submitted_bytes_after_one_agent_fails_to_start() {
     let mut broken = roles[0].clone();
     broken["name"] = json!("broken");
     broken["image"] = json!(sim::image(sim::HUNG_LAST).as_str());
-    // A startup shorter than the other agents', at which its create's record ends.
+    // A startup shorter than the other agents', at which its create returns.
     broken["needs"]["cpu_model"] = json!(BRIEF);
-    let startup = SlowSync {
-        record: Synced::Holding("agents/broken/.sandbox.json.partial", "sim-"),
-        queued: 0,
-        at: Duration::from_secs(1),
-    };
     let mut beta = roles[0].clone();
     beta["name"] = json!("beta");
     beta["runtime"]["agent"]["command"]["argv"] = json!([
@@ -5887,7 +5718,9 @@ fn final_body_reads_submitted_bytes_after_one_agent_fails_to_start() {
     ]);
     roles.extend([broken, beta]);
     let dir = TestDir::new();
-    let (record, agents, result) = judged(&SimHost::new().slow_sync(startup), ir, &dir);
+    let startup = Returns::At(Duration::from_secs(1));
+    let sim = Sim::with_startup(2).returning(Call::Create("agent-3"), startup);
+    let (record, agents, result) = judged_on(&SimHost::new(), sim, ir, &dir);
     assert!(agents[0].submission.as_ref().unwrap().finalized);
     assert!(matches!(
         agents[1].work_end,
@@ -5932,8 +5765,8 @@ fn final_body_reads_submitted_bytes_after_one_agent_fails_to_start() {
 
 #[test]
 fn a_due_grace_does_not_advance_past_another_agents_queued_submission() {
-    const STORING_ALPHA: &str =
-        "payloads/.8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8.partial";
+    const STORED_ALPHA: &str =
+        "payloads/8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8";
     let mut ir = submissions_workflow(&[
         "ops",
         "await_log agent_started agent-0",
@@ -5948,21 +5781,21 @@ fn a_due_grace_does_not_advance_past_another_agents_queued_submission() {
         "ops",
         "await_log agent_started agent-3",
         "ops",
-        format!("await_file {STORING_ALPHA}"),
+        format!("await_file {STORED_ALPHA}"),
         "call submit beta"
     ]);
     roles.push(beta);
 
-    // Alpha finalizes at 0. While the driver stores its submission, beta submits at 2. The
+    // Alpha finalizes at 0. Once the driver stores its submission, beta submits at 2. The
     // driver resumes at 31, past alpha's grace at 1 and the work deadline at 30.
     let host = SimHost::new()
-        .slow_sync(SlowSync {
-            record: Synced::Holding("log.jsonl", r#""caller":"agent-0","kind":"op_arrived""#),
+        .stall(Stall {
+            once: InRecord::Logged(r#""caller":"agent-0","kind":"op_arrived""#),
             at: Duration::from_secs(2),
             queued: 0,
         })
-        .slow_sync(SlowSync {
-            record: Synced::Holding(STORING_ALPHA, "alpha"),
+        .stall(Stall {
+            once: InRecord::Kept(STORED_ALPHA),
             at: Duration::from_secs(31),
             queued: 1,
         });
@@ -5997,16 +5830,13 @@ fn judge_waits_for_failed_agent_deletion() {
     let mut broken = roles[0].clone();
     broken["name"] = json!("broken");
     broken["image"] = json!(sim::image(sim::HUNG_REFUSED).as_str());
-    // A startup shorter than the other agent's, at which its create's record ends.
+    // A startup shorter than the other agent's, at which its create returns.
     broken["needs"]["cpu_model"] = json!(BRIEF);
     roles.push(broken);
-    let startup = SlowSync {
-        record: Synced::Holding("agents/broken/.sandbox.json.partial", "sim-"),
-        queued: 0,
-        at: Duration::from_secs(1),
-    };
+    let startup = Returns::At(Duration::from_secs(1));
+    let sim = Sim::with_startup(2).returning(Call::Create("agent-3"), startup);
     let dir = TestDir::new();
-    let (record, outcome) = execute_agents(&SimHost::new().slow_sync(startup), 2, ir, &dir, None);
+    let (record, outcome) = execute_agents_on(&SimHost::new(), sim, ir, &dir, None);
     assert!(
         outcome
             .unwrap_err()
@@ -6293,13 +6123,13 @@ fn shared_timeout_stops_its_client_before_the_next_call() {
     fast["job"]["body"]["def"] = json!("board");
     grants.push(fast);
     // The clock reaches the slow call's timeout once its command has started.
-    let timed_out = SlowSync {
-        record: Synced::Holding("log.jsonl", r#""job":0,"kind":"target_run""#),
+    let timed_out = Stall {
+        once: InRecord::Logged(r#""job":0,"kind":"target_run""#),
         queued: 0,
         at: Duration::from_secs(1),
     };
     let dir = TestDir::new();
-    let (record, _, _) = judged(&SimHost::new().slow_sync(timed_out), ir, &dir);
+    let (record, _, _) = judged(&SimHost::new().stall(timed_out), ir, &dir);
     let log = read_log(&record);
     assert!(
         log.iter()
@@ -6367,12 +6197,12 @@ fn shared_start_failure_is_disposed_before_final() {
         "board",
     );
     ir["roles"][1]["image"] = json!(sim::image(MUTE).as_str());
-    // Once the start has read the clock past the create's record, the clock moves to its first
-    // look, which finds the sandbox ended.
-    let created = Synced::Holding("shared/trainer/.sandbox.json.partial", "sim-");
-    let host = SimHost::new().moving_after_read(created, Duration::from_secs(1));
+    // Once the start has begun to look for its sandbox, the clock moves to its first look, which
+    // finds the sandbox ended.
+    let created = Returns::Looking(Duration::from_secs(1));
+    let sim = Sim::with_startup(2).returning(Call::Create("shared-1"), created);
     let dir = TestDir::new();
-    let (record, agents, _) = judged(&host, ir, &dir);
+    let (record, agents, _) = judged_on(&SimHost::new(), sim, ir, &dir);
     assert!(agents[0].submission.as_ref().unwrap().finalized);
     let log = read_log(&record);
     let failure = log
