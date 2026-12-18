@@ -13,7 +13,7 @@ use provider::{
     CompanionDial, Create, Created, HeldAsset, ListenDials, Listened, Phase, RunTag, SandboxId,
     SandboxdRef, UnixTime,
 };
-use schema::ir::{AssetFile, AssetFiles, AssetPath, User};
+use schema::ir::{AssetFile, AssetFiles, AssetPath, Gpu, User};
 use schema::sandbox::{
     Endpoint, LISTEN_PORT, Listening, Relayed, SANDBOXCTL_PATH, SANDBOXD_GRANT, SANDBOXD_PATH,
     SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY,
@@ -31,6 +31,18 @@ const RELAY_PORT: u16 = 7435;
 
 /// What a published `sandboxd`'s reference holds between its path and its digest.
 const DIGEST: &str = "@sha256:";
+
+// Modal documents the CPU-only range, and says the range with a GPU depends on its model:
+// https://modal.com/docs/guide/resources
+pub(super) fn resources(limits: Resources, gpu: Option<&Gpu>) -> Result<(), &'static str> {
+    if gpu.is_none()
+        && (!(125..=64_000).contains(&limits.cpu_millis.get())
+            || !(128..=336 * 1024).contains(&limits.memory_bytes.mib()))
+    {
+        return Err("Modal CPU-only sandboxes require 0.125 to 64 CPUs and 128 MiB to 336 GiB");
+    }
+    Ok(())
+}
 
 // The CPU and memory thresholds come from testing which reservations Modal accepts.
 const CPU_MILLIS_PER_COMPANION: u64 = 32;

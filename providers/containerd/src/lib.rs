@@ -40,6 +40,7 @@ pub const HOST: placement::Host = placement::Host {
         classes: placement::Classes::Fixed(
             "run on a containerd host with enough CPU and memory for this role",
         ),
+        resources: None,
         companions: None,
         asset_path: Some(assets::asset_held),
     },
