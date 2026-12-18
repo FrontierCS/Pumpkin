@@ -60,7 +60,7 @@ fn check(
         let prepared = new_id(now).and_then(|id| {
             let placed = placed(&ir, sim.ready())?;
             let servings = &agent_servings(placed.workflow(), runs.path(), url, served);
-            let on = providers_of(&placed, |_| &sim);
+            let on = providers_of(&placed, &sim);
             let recorded = Recorded {
                 args: &args,
                 prices: &unpriced,
@@ -118,21 +118,10 @@ fn check(
 /// The name of the one provider that [`placed`] places a workflow's roles on.
 pub(crate) const PROVIDER: &str = "simulated";
 
-/// `ir`, parsed and placed on one provider, [`PROVIDER`], that declares `ready` would
-/// ([`placed_on`]).
+/// `ir`, parsed and placed, as a run places it, on one provider, [`PROVIDER`], in the classes that
+/// `ready` declares.
 pub(crate) fn placed(ir: &ir::Workflow, ready: &Ready) -> Result<Placed, String> {
-    placed_on(ir, &BTreeMap::from([(PROVIDER, ready)]))
-}
-
-/// `ir`, parsed and placed on `providers`, each by its name with what it declares, in the classes
-/// they offer, as a run places it.
-pub(crate) fn placed_on(
-    ir: &ir::Workflow,
-    providers: &BTreeMap<&str, &Ready>,
-) -> Result<Placed, String> {
-    let offered: BTreeMap<Name, &Ready> = (providers.iter())
-        .map(|(provider, ready)| (Name::try_from((*provider).to_owned()).unwrap(), *ready))
-        .collect();
+    let offered = BTreeMap::from([(Name::try_from(PROVIDER.to_owned()).unwrap(), ready)]);
     let workflow = Workflow::parse(ir).map_err(|errors| errors.to_string())?;
     let placed = placement::place(workflow, offered, |ready| {
         placement::Offer::declared(&ready.classes)
@@ -141,13 +130,12 @@ pub(crate) fn placed_on(
     Ok(placed)
 }
 
-/// Each provider that `placed` places a role on, as `provider` names it, as a run is prepared on
-/// them.
+/// `provider`, as each provider that `placed` places a role on, as a run is prepared on it.
 pub(crate) fn providers_of<'p>(
     placed: &Placed,
-    provider: impl Fn(&Name) -> &'p dyn Provider,
+    provider: &'p dyn Provider,
 ) -> ByProvider<&'p dyn Provider> {
-    let Ok(providers) = placed.by_provider(|name| Ok::<_, Infallible>(provider(name)));
+    let Ok(providers) = placed.by_provider(|_| Ok::<_, Infallible>(provider));
     providers
 }
 
@@ -170,7 +158,7 @@ fn agent_servings(
 
 /// The upstream `stand-in` at `url`, whose key is in a file in `dir`, which serves each of
 /// `models` under the name `vendor/<model>` through the Responses API.
-pub(crate) fn serving(dir: &Path, url: &str, models: &[&str]) -> Serving {
+fn serving(dir: &Path, url: &str, models: &[&str]) -> Serving {
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("key"), "sk-test\n").unwrap();
     let url = UpstreamUrl::try_from(url.to_owned()).unwrap();
@@ -279,7 +267,7 @@ fn prepared_in(dir: &Path, runs: &str) -> String {
     let ir: ir::Workflow = serde_json::from_value(unrouted()).unwrap();
     let sim = Sim::new();
     let placed = placed(&ir, sim.ready()).unwrap();
-    let on = providers_of(&placed, |_| &sim);
+    let on = providers_of(&placed, &sim);
     let (args, unpriced, sources) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     let recorded = Recorded {
         args: &args,
@@ -475,31 +463,6 @@ fn reads_byte_granular_memory_in_record() {
 /// Pretty-printed JSON on one line.
 pub(crate) fn compact(json: &str) -> String {
     serde_json::from_str::<Value>(json).unwrap().to_string()
-}
-
-/// `outcome`, an `outcome.json`, compact, with the times of its usage, how long its sandboxes
-/// lasted and were charged for, and busy, which a run on the system's clock takes as it goes, as
-/// `<ns>`.
-pub(crate) fn compact_outcome(outcome: &str) -> String {
-    let mut outcome: Value = serde_json::from_str(outcome).unwrap();
-    if let Some(usage) = outcome.get_mut("usage") {
-        usage["ran_ns"] = "<ns>".into();
-        for sandboxes in usage["sandboxes"].as_array_mut().unwrap() {
-            sandboxes["lasted_ns"] = "<ns>".into();
-            for key in ["charged_ns", "busy_ns"] {
-                if let Some(time) = sandboxes.get_mut(key) {
-                    *time = "<ns>".into();
-                }
-            }
-            if let Some(usd) = sandboxes.get_mut("usd") {
-                *usd = "<usd>".into();
-            }
-        }
-        if let Some(usd) = usage.get_mut("usd") {
-            *usd = "<usd>".into();
-        }
-    }
-    outcome.to_string()
 }
 
 // None of the 429, the cut stream, the failing 200, the route's refusal and the bar is good, so the
