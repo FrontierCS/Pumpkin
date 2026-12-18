@@ -74,7 +74,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             collect: self.hard_end,
         };
         let mut inputs = Vec::new();
-        let outputs = selections
+        let outputs: Vec<(Name, Option<usize>)> = selections
             .into_iter()
             .map(|(agent, selected)| {
                 let role = self.workflow().sandbox(agent.role()).name.clone();

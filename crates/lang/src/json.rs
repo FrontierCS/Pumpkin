@@ -558,7 +558,7 @@ fn nested_value_of(
             return Err(Fault::new(at, message));
         }
         serde_json::Value::Array(items) => {
-            let items = (items.iter())
+            let items: Vec<Value> = (items.iter())
                 .map(|item| nested_value_of(item, at, budget, depth + 1))
                 .collect::<Result<_, _>>()?;
             Kind::List(Nested::try_new(items, at, budget)?)

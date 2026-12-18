@@ -83,7 +83,7 @@ pub(crate) const COMPANIONS: CompanionLimit = CompanionLimit {
 
 /// `bytes` exactly, in the largest binary unit that divides it, as "3 GiB" or "1536 MiB".
 fn binary(bytes: impl Into<u128>) -> String {
-    let bytes = bytes.into();
+    let bytes: u128 = bytes.into();
     let units = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
     match units
         .into_iter()

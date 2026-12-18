@@ -113,7 +113,7 @@ impl<'c> Case<'c> {
         }
         let entry = parsed[0].0;
         let held = parsed.into_iter().filter(|(_, text)| !text.is_empty());
-        let held = held.collect();
+        let held: Vec<(&str, &str)> = held.collect();
         let case = Self {
             entry,
             held,
@@ -5561,7 +5561,7 @@ impl<T: Clone> lang::Resolver<T> for DagProbeResolver<T> {
                  }| {
                     assert_eq!(index, prepared);
                     self.built.push((index, target.clone()));
-                    let parents = declared
+                    let parents: BTreeMap<String, ir::Image> = declared
                         .contexts
                         .iter()
                         .map(|(k, v)| ((*k).to_owned(), v.0.clone()))

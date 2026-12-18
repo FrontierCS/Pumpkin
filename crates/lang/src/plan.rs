@@ -328,7 +328,7 @@ impl Plan {
                 Err(error) => return Ok(Err(error)),
             }
         }
-        let roots = uses.iter().map(|u| !u.is_empty()).collect();
+        let roots: Vec<bool> = uses.iter().map(|u| !u.is_empty()).collect();
         Ok(Ok(TargetedPlan {
             plan: self,
             targets,
@@ -546,7 +546,7 @@ impl<T> TargetedPlan<T> {
     fn build_problems(&self, mut failed: Vec<(usize, String)>) -> Problems {
         // By the order of the declarations, whatever the order the builds ended in.
         failed.sort_by_key(|(index, _)| *index);
-        let problems = (failed.into_iter())
+        let problems: Vec<Problem> = (failed.into_iter())
             .map(|(index, why)| {
                 let fault = (self.plan.images[index].place)
                     .fault(format!("building the image failed: {why}"));

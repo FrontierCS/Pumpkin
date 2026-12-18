@@ -316,7 +316,7 @@ impl<H: Host> Sandboxes<'_, H> {
             let met = iter::once((Container::Main, main.met)).chain(companions);
             self.send(met_entries(&sandbox, met.collect()));
         }
-        let companions = (companions.into_iter())
+        let companions: Vec<_> = (companions.into_iter())
             .map(|(name, opened)| (name, opened.session))
             .collect();
         let (main, companions) = gathered(main.session, companions, ended)?;

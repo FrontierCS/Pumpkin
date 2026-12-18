@@ -225,7 +225,7 @@ pub fn build_oci_spec_json(input: &ContainerSpec) -> Result<Vec<u8>, String> {
 }
 
 fn build_process(input: &ContainerSpec) -> OciProcess<'_> {
-    let args = iter::once(input.argv.program())
+    let args: Vec<&str> = iter::once(input.argv.program())
         .chain(input.argv.args().iter().map(String::as_str))
         .collect();
     OciProcess {

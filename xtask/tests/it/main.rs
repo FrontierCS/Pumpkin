@@ -318,6 +318,33 @@ fn constructors() {
 }
 
 #[test]
+fn inference() {
+    use Standing::Tracked;
+    let lets = "fn f() {\n    let a = it.collect();\n    let b: Vec<_> = it.collect();\n    \
+                let c = it.collect::<Vec<_>>();\n    let d = s.parse::<u32>()?;\n    \
+                let mut e = (s.parse().unwrap());\n    let g = s.parse().map_err(f)?.into();\n    \
+                let (h, i) = pair.into();\n    let Point { x, y } = s.parse()?;\n    \
+                let Ok(j) = s.parse::<u32>() else { return };\n    let _ = s.parse::<u32>();\n    \
+                let k = x.to_string();\n    let l = it.collect::<Vec<_>>().len();\n    \
+                let m = xs.iter().sum::<u64>();\n    let n = || {\n        let o = z.into();\n        \
+                o\n    };\n    let r = s.collect(path);\n    let t = s.into(1).unwrap();\n}\n"
+        .to_owned();
+    check(
+        &[("lets.rs", lets, Tracked)],
+        tidy,
+        &expect![[r#"
+            lets.rs:2:5: a `let` holds what `.collect()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:4:5: a `let` holds what `.collect()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:5:5: a `let` holds what `.parse()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:6:5: a `let` holds what `.parse()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:7:5: a `let` holds what `.into()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:8:5: a `let` holds what `.into()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:14:5: a `let` holds what `.sum()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
+            lets.rs:16:9: a `let` holds what `.into()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer"#]],
+    );
+}
+
+#[test]
 fn exempt() {
     use Standing::Tracked;
     use tidy_repository::exempt::Check::Constructors;
@@ -361,13 +388,18 @@ fn exempt() {
 #[test]
 fn exempt_grown() {
     use Standing::Tracked;
-    use tidy_repository::exempt::Check::Constructors;
+    use tidy_repository::exempt::Check::{Constructors, Inference};
     use tidy_repository::exempt::grown;
     let base = "pub(crate) enum Check {\n    Constructors,\n}\n\
                 pub(crate) const EXEMPT: &[(&str, Check, usize)] = \
                 &[(\"src/a.rs\", Check::Constructors, 2)];\n"
         .to_owned();
-    let list = [("src/a.rs", Constructors, 3), ("src/b.rs", Constructors, 1)];
+    // The list at origin/main has no `Inference`, a check that starts its own list.
+    let list = [
+        ("src/a.rs", Constructors, 3),
+        ("src/b.rs", Constructors, 1),
+        ("src/a.rs", Inference, 4),
+    ];
     check(
         &[("xtask/tests/it/tidy_repository/exempt.rs", base, Tracked)],
         |repo| {

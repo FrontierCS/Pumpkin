@@ -23,6 +23,7 @@ mod docs;
 pub(crate) mod exempt;
 mod figures;
 mod formatting;
+mod inference;
 pub(crate) mod limits;
 mod links;
 mod markdown;
@@ -80,7 +81,10 @@ pub(crate) fn check(
         let mut found = formatting::check(&text, tokens.clone());
         match syntax::parse(tokens.clone()) {
             Ok(file) => {
-                let checked = vec![(exempt::Check::Constructors, constructors::check(&file))];
+                let checked = vec![
+                    (exempt::Check::Constructors, constructors::check(&file)),
+                    (exempt::Check::Inference, inference::check(&file)),
+                ];
                 found.extend(exempt.kept(&path, checked));
             }
             Err(at) => found.push((at, INVALID.to_owned())),

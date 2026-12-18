@@ -465,7 +465,7 @@ fn rebuilt_body(record: &Path, number: u64, kept: &Map<String, Value>) -> Result
     } = parts;
     let mut body = Map::new();
     if let Some((field, items)) = conversation {
-        let items = items.into_iter().map(resolved).collect::<Result<_, _>>()?;
+        let items: Vec<Value> = items.into_iter().map(resolved).collect::<Result<_, _>>()?;
         body.insert(field, Value::Array(items));
     }
     for (field, part) in fields {

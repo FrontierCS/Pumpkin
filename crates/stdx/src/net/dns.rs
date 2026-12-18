@@ -92,7 +92,8 @@ impl Resolver {
             ]));
         }
         if let Some(ips) = self.hosts.get(&key) {
-            let addresses = ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
+            let addresses: Vec<SocketAddr> =
+                ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect();
             return Ok(Lookup::Ready(interleave(addresses)));
         }
         let questions = Box::new(Questions::try_new(host, port, linux::ids()?)?);

@@ -56,7 +56,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             kind: Kind::Hosted(Hosted::Runner(lease)),
             span: at,
         };
-        let positional = core::iter::once((at, runner))
+        let positional: Vec<(Span, Value)> = core::iter::once((at, runner))
             .chain(arguments.iter().cloned())
             .collect();
         let callback = Call::of(at, positional, Vec::new(), call.budget);

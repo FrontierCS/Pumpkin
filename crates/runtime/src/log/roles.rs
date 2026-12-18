@@ -44,7 +44,7 @@ impl Roles {
                 .map(|companion| companion.name.clone());
             Some((role.name.to_string(), names.collect()))
         });
-        let agents = roles
+        let agents: BTreeMap<CallerName, Agent> = roles
             .iter()
             .enumerate()
             .filter_map(|(index, role)| {

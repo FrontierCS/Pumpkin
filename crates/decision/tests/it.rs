@@ -234,7 +234,7 @@ fn call_event(words: &[&str]) -> Event {
         "call_timed_out" => Event::CallTimedOut { job },
         "call_torn_down" => Event::CallTornDown { job },
         "call_returned" => {
-            let returned = (rest.split(' '))
+            let returned: Vec<(Name, Value)> = (rest.split(' '))
                 .filter(|field| !field.is_empty())
                 .map(|field| {
                     let (name, value) = field.split_once('=').unwrap();
@@ -326,7 +326,7 @@ impl Run<'_> {
                     digest: Sha256Digest::try_from(format!("sha256:{:064x}", self.ops + 1))
                         .unwrap(),
                 };
-                let arguments = rest
+                let arguments: BTreeMap<Name, String> = rest
                     .map(|word| {
                         let (name, text) = word.split_once('=').unwrap();
                         (Name::try_from(name.to_owned()).unwrap(), text.to_owned())
@@ -547,7 +547,7 @@ fn lease_event(words: &[&str]) -> Event {
     match words[0] {
         "transfer_ended" => {
             let mut ended = words[2].splitn(3, ' ');
-            let transfer = ended.next().unwrap().parse().unwrap();
+            let transfer: u64 = ended.next().unwrap().parse().unwrap();
             let end = match (ended.next().unwrap(), ended.next().unwrap()) {
                 ("moved", sizes) => {
                     let (entries, bytes) = sizes.split_once(' ').unwrap();
@@ -568,7 +568,7 @@ fn lease_event(words: &[&str]) -> Event {
         "lease_ready" => Event::LeaseReady { lease: lease() },
         "command_ended" => {
             let mut ended = words[2].splitn(3, ' ');
-            let command = ended.next().unwrap().parse().unwrap();
+            let command: u64 = ended.next().unwrap().parse().unwrap();
             let end = match ended.next().unwrap() {
                 "timed_out" => CommandEnd::TimedOut,
                 "unstarted" => CommandEnd::Unstarted,
@@ -604,7 +604,7 @@ fn session_op(op: &str, words: &[&str]) -> SessionOp {
         },
         "run" => {
             let (timeout, argv) = words[2].split_once(' ').unwrap();
-            let argv = argv.split(' ').map(str::to_owned).collect::<Vec<_>>();
+            let argv: Vec<String> = argv.split(' ').map(str::to_owned).collect();
             SessionOp::Run {
                 lease: lease(),
                 container: container(),
@@ -666,11 +666,11 @@ fn outcome_text(outcome: &Outcome, workflow: &Workflow) -> String {
         .join("\n  ");
     let result = match &outcome.result {
         Ok(result) => {
-            let values = result
+            let values: Vec<String> = result
                 .values()
                 .iter()
                 .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>();
+                .collect();
             format!("returned [{}]", values.join(" "))
         }
         Err(failure) => format!("failed: {failure:?}"),

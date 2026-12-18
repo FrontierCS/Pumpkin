@@ -360,7 +360,7 @@ fn held(ledger: &Ledger<'_>) -> Result<BTreeMap<String, CpuList>, String> {
             Err(TryLockError::WouldBlock) => {
                 let text = fs::read_to_string(&path).context(path.display())?;
                 let EntryJson { roles } = parse_entry(&path, &text)?;
-                let cpus = roles.into_values().flat_map(|share| share.0).collect();
+                let cpus: BTreeSet<u32> = roles.into_values().flat_map(|share| share.0).collect();
                 held.insert(run, CpuList(cpus));
             }
             Err(TryLockError::Error(error)) => return Err(error).context(path.display()),

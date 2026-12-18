@@ -235,7 +235,7 @@ impl Ec2<'_> {
         let ConsoleOutput { output } =
             (self.reached.cli).json(&CALLS.console, &read, Bound::Call)?;
         let output = output.unwrap_or_default();
-        let text = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
+        let text: String = boot_lines(&output).flat_map(|line| [line, "\n"]).collect();
         Ok(Console { text })
     }
 }

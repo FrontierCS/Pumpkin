@@ -541,7 +541,7 @@ impl Parser<'_> {
         else {
             return None;
         };
-        let text = self.spelling().into();
+        let text: String = self.spelling().into();
         let span = self.advance();
         self.advance();
         Some(Name { text, span })
@@ -551,7 +551,7 @@ impl Parser<'_> {
         let TokenKind::Name = self.peek().kind else {
             return Err(self.unexpected(expected));
         };
-        let text = self.spelling().into();
+        let text: String = self.spelling().into();
         Ok(Name {
             text,
             span: self.advance(),
@@ -736,7 +736,7 @@ fn target(expr: Expr) -> Result<Target, Fault> {
     let what = match kind {
         ExprKind::Name(text) => return Ok(Target::Name(Name { text, span })),
         ExprKind::Tuple(items) | ExprKind::List(items) => {
-            let targets = items.into_iter().map(target).collect::<Result<_, _>>()?;
+            let targets: Vec<Target> = items.into_iter().map(target).collect::<Result<_, _>>()?;
             return Ok(Target::Each { targets, span });
         }
         ExprKind::Index { .. } => {

@@ -73,7 +73,7 @@ impl Line {
             actions,
         } = frame;
         let event = event.and_then(|event| read_part(event, (number, Part::Event), unread));
-        let actions = (actions.into_iter().enumerate())
+        let actions: Vec<Action> = (actions.into_iter().enumerate())
             .filter_map(|(index, action)| read_part(action, (number, Part::Action(index)), unread))
             .collect();
         Some(Self {
@@ -564,7 +564,7 @@ fn read_part<T: DeserializeOwned>(
 /// Reads a time written as the log writes every `..._ns`: a string of decimal digits.
 pub(super) fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;
-    let nanos = text.parse().map_err(|_| {
+    let nanos: u64 = text.parse().map_err(|_| {
         D::Error::invalid_value(de::Unexpected::Str(&text), &"nanoseconds, a decimal string")
     })?;
     Ok(Duration::from_nanos(nanos))

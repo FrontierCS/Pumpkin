@@ -341,7 +341,7 @@ fn create_task(
     log_uri: &str,
     deadline: Deadline,
 ) -> Result<(), String> {
-    let rootfs = mounts
+    let rootfs: Vec<proto::Mount> = mounts
         .into_iter()
         .map(|mount| proto::Mount {
             r#type: mount.kind,

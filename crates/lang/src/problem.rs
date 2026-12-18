@@ -133,7 +133,7 @@ struct Source {
 impl Sources {
     pub(crate) fn add(&mut self, label: Label, text: String) -> FileId {
         let starts = text.match_indices('\n').map(|(newline, _)| newline + 1);
-        let lines = core::iter::once(0).chain(starts).collect();
+        let lines: Vec<usize> = core::iter::once(0).chain(starts).collect();
         self.0.push(Source { label, text, lines });
         FileId(self.0.len() - 1)
     }

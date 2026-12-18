@@ -186,7 +186,7 @@ impl<T: Element> Nested<T> {
     pub(crate) fn try_new(elements: Vec<T>, at: Span, budget: &Budget) -> Result<Self, Fault> {
         budget.charge(elements.len().checked_mul(T::BYTES), at)?;
         let depth = deeper(elements.iter().map(Element::depth), at)?;
-        let elements = elements.into();
+        let elements: Rc<[T]> = elements.into();
         Ok(Self { elements, depth })
     }
 }
@@ -207,7 +207,7 @@ impl<T: Clone + Element> Nested<T> {
     pub(crate) fn concat(&self, other: &Self, at: Span, budget: &Budget) -> Result<Self, Fault> {
         let count = self.len().checked_add(other.len());
         budget.charge(count.and_then(|n| n.checked_mul(T::BYTES)), at)?;
-        let elements = self.iter().chain(other.iter()).cloned().collect();
+        let elements: Rc<[T]> = self.iter().chain(other.iter()).cloned().collect();
         let depth = self.depth.max(other.depth);
         Ok(Self { elements, depth })
     }

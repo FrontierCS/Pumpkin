@@ -23,12 +23,15 @@ const LIST: &str = "xtask/tests/it/tidy_repository/exempt.rs";
 pub(crate) enum Check {
     /// A `fn new` that returns a `Result`.
     Constructors,
+    /// A `let` without a type of what a method with a generic return type gives.
+    Inference,
 }
 
 impl Check {
     fn findings(self) -> &'static str {
         match self {
             Self::Constructors => "`fn new` returning a `Result`",
+            Self::Inference => "`let` without a type",
         }
     }
 }
@@ -39,13 +42,39 @@ pub(crate) type List<'a> = &'a [(&'a str, Check, usize)];
 pub(super) const EXEMPT: List<'static> = &[
     ("crates/gateway/src/lib.rs", Check::Constructors, 1),
     ("crates/http-client/src/lib.rs", Check::Constructors, 1),
+    ("crates/http-client/tests/it/main.rs", Check::Inference, 1),
+    ("crates/pumpkin/src/config.rs", Check::Inference, 1),
     (
         "crates/pumpkin/src/controller/location.rs",
         Check::Constructors,
         1,
     ),
+    (
+        "crates/pumpkin/src/controller/send/upload.rs",
+        Check::Inference,
+        1,
+    ),
+    ("crates/pumpkin/src/host/active.rs", Check::Inference, 1),
     ("crates/pumpkin/src/host/file.rs", Check::Constructors, 1),
+    ("crates/pumpkin/src/job/settings.rs", Check::Inference, 1),
+    ("crates/pumpkin/src/main.rs", Check::Inference, 1),
+    ("crates/pumpkin/src/manifest.rs", Check::Inference, 2),
+    ("crates/pumpkin/src/star.rs", Check::Inference, 1),
+    ("crates/pumpkin/tests/it/controller.rs", Check::Inference, 1),
+    ("crates/pumpkin/tests/it/view.rs", Check::Inference, 2),
+    ("crates/route/src/read/chat.rs", Check::Inference, 1),
+    (
+        "crates/route/src/read/generate_content.rs",
+        Check::Inference,
+        1,
+    ),
+    ("crates/route/src/read/messages.rs", Check::Inference, 1),
+    ("crates/route/tests/it/upstream.rs", Check::Inference, 1),
+    ("crates/sandboxd/src/ctl/call.rs", Check::Inference, 1),
+    ("crates/sandboxd/tests/session.rs", Check::Inference, 1),
     ("crates/tls/src/lib.rs", Check::Constructors, 1),
+    ("crates/tls/src/lib.rs", Check::Inference, 1),
+    ("crates/tls/tests/it.rs", Check::Inference, 1),
 ];
 
 /// The list, with how many findings of each of its entries the walk found.

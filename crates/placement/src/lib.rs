@@ -77,7 +77,7 @@ pub fn place<P>(
         })
     })?;
     let used: BTreeSet<_> = placements.values().map(|p| &p.provider).collect();
-    let providers = offered
+    let providers: BTreeMap<Name, P> = offered
         .into_iter()
         .filter(|(name, _)| used.contains(name))
         .collect();
@@ -162,7 +162,7 @@ where
 {
     let mut rejected = Vec::new();
     for entry @ (candidate, offer) in candidates {
-        let facts = (*offer).into();
+        let facts: Facts<'_> = (*offer).into();
         let unmet = misfit::unmet(&sandbox.needs, facts, candidate.policy);
         let features = features(sandbox, companions, candidate.policy, facts);
         if unmet.is_empty() && features.is_empty() {

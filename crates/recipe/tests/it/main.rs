@@ -12,7 +12,7 @@ use recipe::{Given, Stage};
 /// compares with `expect` what each gives: that it passes, or why the check refuses it.
 fn check(recipes: &[(&str, &str)], given: &Given<()>, expect: &Expect) {
     let digest = format!("sha256:{}", "0123456789abcdef".repeat(4));
-    let args = (given.args.iter())
+    let args: BTreeMap<String, String> = (given.args.iter())
         .map(|(name, value)| (name.clone(), value.replace("<sha256>", &digest)))
         .collect();
     let given = Given {

@@ -213,7 +213,7 @@ fn no_classes_reports_each_role_in_order() {
 
 #[test]
 fn placed_companions() {
-    let companions = (0..15).map(|i| companion(&format!("c{i}"), '4')).collect();
+    let companions: Value = (0..15).map(|i| companion(&format!("c{i}"), '4')).collect();
     let mut runner = accompanied(companions);
     runner["roles"][3]["needs"] = json!({
         "cpu_millis": 500, "memory_bytes": 1 << 30, "gpu": { "count": 1, "model": "NVIDIA H100 80GB HBM3" },

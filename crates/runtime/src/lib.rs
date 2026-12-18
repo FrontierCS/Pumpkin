@@ -490,7 +490,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             // is written, so that a refusal heard after the lock counts against neither the agent
             // nor the run.
             if let Some(agent) = locking.filter(|id| core.output_locked(*id)) {
-                let held = self
+                let held: Vec<Caller> = self
                     .served
                     .iter()
                     .filter_map(|(&caller, served)| {

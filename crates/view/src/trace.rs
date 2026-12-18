@@ -675,7 +675,7 @@ impl Trace {
         let same = match (field, &value) {
             (None, Ok(item)) => {
                 let unmarked = read::unmarked(api, item).to_string();
-                let digest = Sha256::digest(unmarked.as_bytes()).into();
+                let digest: [u8; 32] = Sha256::digest(unmarked.as_bytes()).into();
                 *self.unmarked.entry(digest).or_insert(index)
             }
             _ => index,

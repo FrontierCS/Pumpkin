@@ -88,7 +88,7 @@ impl Ended {
     pub(super) fn of(workflow: &Workflow, ended: &Result<Outcome, Stopped>) -> Self {
         match ended {
             Ok(Outcome { agents, result }) => {
-                let agents = agents
+                let agents: Vec<AgentEnding> = agents
                     .iter()
                     .map(|outcome| AgentEnding {
                         role: workflow.sandbox(outcome.agent.role()).name.clone(),

@@ -225,7 +225,7 @@ fn workflow(call: &Call<'_>, site: &Site<'_>, planned: &mut Planned<'_>) -> Resu
         let message = "`workflow()` is called a second time: call it once";
         return Err(Fault::new(at, message).note("it is first called at", Some(first.at)));
     }
-    let fields = (call.keywords())
+    let fields: Vec<Entry> = (call.keywords())
         .map(|keyword| {
             Ok(Entry {
                 key: Key::Str(Text::try_new(keyword.name, keyword.span, call.budget)?),

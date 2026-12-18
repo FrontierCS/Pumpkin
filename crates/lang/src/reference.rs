@@ -72,7 +72,7 @@ fn language_reference() {
     );
     let handles = Hosted::TYPES.map(|(handle, ty)| {
         let methods = ty.methods().unwrap_or_default();
-        let method_names = methods.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        let method_names: Vec<&str> = methods.iter().map(|(name, _)| *name).collect();
         (format!("`{handle}`"), names(&method_names))
     });
     assert_snapshot(

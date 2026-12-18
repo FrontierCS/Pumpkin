@@ -438,7 +438,7 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
         items: &[Expr],
         at: Span,
     ) -> Result<Nested<Value>, Fault> {
-        let items = (items.iter())
+        let items: Vec<Value> = (items.iter())
             .map(|item| self.eval(scope, item))
             .collect::<Result<_, _>>()?;
         Nested::try_new(items, at, self.budget)
@@ -546,10 +546,10 @@ impl<'l, 'h, L: Loader> Evaluation<'l, 'h, L> {
     where
         'l: 'a,
     {
-        let positional = (args.positional.iter())
+        let positional: Vec<(Span, Value)> = (args.positional.iter())
             .map(|arg| Ok((arg.span, self.eval(scope, arg)?)))
             .collect::<Result<_, Fault>>()?;
-        let keyword = (args.keyword.iter())
+        let keyword: Vec<(&Name, Value)> = (args.keyword.iter())
             .map(|(name, arg)| Ok((name, self.eval(scope, arg)?)))
             .collect::<Result<_, Fault>>()?;
         let kwargs = match &args.kwargs {

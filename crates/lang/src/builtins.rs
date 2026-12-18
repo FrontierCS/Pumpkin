@@ -517,7 +517,7 @@ fn sorted(argument: &(Span, Value), budget: &Budget) -> Result<Nested<Value>, Fa
     };
     // Numbers alone, or strings alone, compare as their keys do; the sort is stable.
     keyed.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let elements = keyed.into_iter().map(|(_, element)| element).collect();
+    let elements: Vec<Value> = keyed.into_iter().map(|(_, element)| element).collect();
     Nested::try_new(elements, *at, budget)
 }
 
@@ -605,7 +605,7 @@ pub(crate) fn method<'v>(
             if let Some((_, run)) = STRING_METHODS.iter().find(|(has, _)| *has == method) {
                 return Ok(BoundMethod::String(text, receiver, *run));
             }
-            let methods = STRING_METHODS.iter().map(|(has, _)| *has).collect();
+            let methods: Vec<&str> = STRING_METHODS.iter().map(|(has, _)| *has).collect();
             (Ok(methods), &STRING_LEFT_OUT)
         }
         Kind::List(_) => {
@@ -618,7 +618,7 @@ pub(crate) fn method<'v>(
             if let Some((_, run)) = JSON_METHODS.iter().find(|(has, _)| *has == method) {
                 return Ok(BoundMethod::Module(*run));
             }
-            let methods = JSON_METHODS.iter().map(|(has, _)| *has).collect();
+            let methods: Vec<&str> = JSON_METHODS.iter().map(|(has, _)| *has).collect();
             (Ok(methods), &JSON_LEFT_OUT)
         }
         Kind::Hosted(hosted) => match hosted.methods() {
@@ -816,7 +816,7 @@ fn split(name: &str, text: &str, _: &(Span, Value), call: &Call<'_>) -> Result<K
             span: call.at,
         })
     });
-    let parts = parts.collect::<Result<_, Fault>>()?;
+    let parts: Vec<Value> = parts.collect::<Result<_, Fault>>()?;
     Ok(Kind::List(Nested::try_new(parts, call.at, call.budget)?))
 }
 

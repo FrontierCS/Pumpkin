@@ -165,7 +165,7 @@ impl<L: Loader> Evaluation<'_, '_, L> {
             }
             _ => value::Kind::Hosted(Hosted::Payload(0)),
         };
-        let positional = [value::Kind::Hosted(Hosted::Target), input]
+        let positional: Vec<(Span, Value)> = [value::Kind::Hosted(Hosted::Target), input]
             .into_iter()
             .map(|kind| (at, Value { kind, span: at }))
             .collect();

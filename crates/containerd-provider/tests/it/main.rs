@@ -1307,7 +1307,7 @@ fn respond(incoming: IncomingModelRequest) -> String {
         _ => (200, "text/event-stream"),
     };
     let headers = [("content-type", kind), ("Content-Length", "1")];
-    let headers = (headers.iter())
+    let headers: Vec<(String, String)> = (headers.iter())
         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     let mut response = incoming

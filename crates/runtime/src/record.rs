@@ -507,7 +507,7 @@ impl Record {
             Err(TryLockError::Error(error)) => return Err(error).context(path.display()),
         }
         let text = fs::read_to_string(&path).context(path.display())?;
-        let read = text.trim().parse();
+        let read: Result<u32, _> = text.trim().parse();
         read.map(Some).map_err(|error| {
             format!(
                 "{} holds `{}`, which is no process ID ({error}): expected the one its driver \
@@ -702,7 +702,7 @@ fn entries(file: &str) -> impl Iterator<Item = (&str, u32, std::str::Split<'_, c
     file.lines().filter_map(|line| {
         let mut fields = line.split(':');
         let name = fields.next()?;
-        let id = fields.nth(1)?.parse().ok()?;
+        let id: u32 = fields.nth(1)?.parse().ok()?;
         Some((name, id, fields))
     })
 }
@@ -715,7 +715,7 @@ pub(super) fn provided(
     routes: &ByRole<Vec<Serving>>,
     prices: &BTreeMap<ModelName, TokenPrices>,
 ) -> Value {
-    let declared = (providers.iter())
+    let declared: Map<String, Value> = (providers.iter())
         .map(|(name, provider)| {
             let Ready { report, classes } = provider.ready();
             let classes = (classes.iter()).map(|(name, class)| {
@@ -746,7 +746,7 @@ pub(super) fn provided(
     });
     // Names alone: the upstream's URL and key are the deployment's, and stay out of the record.
     let entry = |serving: &Serving| {
-        let models = serving
+        let models: Map<String, Value> = serving
             .models
             .iter()
             .map(|(model, upstream_name)| {

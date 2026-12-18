@@ -136,7 +136,7 @@ impl Core<'_> {
                         }
                         return;
                     }
-                    let selections = self
+                    let selections: Vec<(AgentId, Option<PayloadRef>)> = self
                         .agents
                         .iter()
                         .map(|(&agent, work)| (agent, work.output.clone()))
@@ -163,7 +163,7 @@ impl Core<'_> {
                 }) = self.jobs.get(job)
                     && self.leases.all_ended()
                 {
-                    let agents = self
+                    let agents: Vec<AgentOutcome> = self
                         .agents
                         .iter()
                         .map(|(&id, work)| work.outcome(id))

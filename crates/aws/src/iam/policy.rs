@@ -39,7 +39,7 @@ pub fn policy(allows: &[&'static Allow]) -> String {
             but,
             conditions,
         } = allow;
-        let resources = resources.iter().map(resource).collect();
+        let resources: BTreeSet<String> = resources.iter().map(resource).collect();
         let conditions = tested(conditions);
         let text = Value::Object(conditions.clone()).to_string();
         let (_, merged) = merged

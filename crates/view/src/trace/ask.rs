@@ -80,7 +80,7 @@ pub(crate) enum Side {
 /// is there, or a number, caller, kind or digest is none.
 pub(crate) fn asked(parts: &[&str], request: &Request) -> Result<Asked, Response> {
     let exchange = |n: &str, part| {
-        let request = n
+        let request: u64 = n
             .parse()
             .map_err(|_| bad(&format!("the request is `{n}`: expected a whole number")))?;
         Ok(Asked::Exchange { request, part })

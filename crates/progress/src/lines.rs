@@ -109,8 +109,8 @@ pub(crate) fn json(listing: &Listing, unlisted: &[Unlisted], pretty: bool) -> St
         older: Vec<&'a str>,
         unlisted: &'a [Unlisted],
     }
-    let runs = listing.runs.values().rev().filter_map(Entry::row).collect();
-    let older = (listing.runs.iter())
+    let runs: Vec<&Row> = listing.runs.values().rev().filter_map(Entry::row).collect();
+    let older: Vec<&str> = (listing.runs.iter())
         .filter(|(_, entry)| matches!(entry, Entry::Older))
         .map(|(id, _)| id.as_str())
         .rev()

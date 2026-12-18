@@ -1901,7 +1901,7 @@ impl Case for Given {
             "note": { "type": "str", "default": "none" },
         }))
         .unwrap();
-        let given = (self.0.iter())
+        let given: BTreeMap<ir::Name, String> = (self.0.iter())
             .map(|(name, text)| (valid::<ir::Name>(name), (*text).to_owned()))
             .collect();
         match ir::argument::read(&function, &parameters, &given) {

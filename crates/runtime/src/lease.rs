@@ -444,7 +444,7 @@ fn staged_move(
     let collected = source.collect(from, staging, limits, by, stopped);
     let listed = collected.context(format_args!("collecting {from} failed"))?;
     let entries = listed.len() as u64;
-    let bytes = (listed.iter())
+    let bytes: u64 = (listed.iter())
         .map(|entry| match entry {
             Entry::Dir { .. } => 0,
             Entry::File { size, .. } => *size,

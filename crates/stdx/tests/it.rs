@@ -265,7 +265,7 @@ fn a_child_that_exited_after_its_bound_times_out_when_next_polled() {
         how,
     )
     .unwrap();
-    let pid = stdx::process::printed(output).unwrap().parse().unwrap();
+    let pid: i32 = stdx::process::printed(output).unwrap().parse().unwrap();
     let pid = Pid::from_raw(pid).unwrap();
     rustix::process::waitid(
         WaitId::Pid(pid),

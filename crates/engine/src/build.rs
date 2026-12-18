@@ -422,7 +422,7 @@ impl Inputs {
         let args = (args.iter())
             .map(|(name, value)| format!("arg {name} {}", hex(Sha256::digest(value).into())));
         let contexts = (contexts.iter()).map(|(name, tag)| format!("context {name} {tag}"));
-        let lines = platform.chain(target).chain(args).chain(contexts).collect();
+        let lines: Vec<String> = platform.chain(target).chain(args).chain(contexts).collect();
         Ok(Self {
             recipe,
             given: lines,

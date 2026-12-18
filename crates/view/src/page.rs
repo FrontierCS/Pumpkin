@@ -179,7 +179,7 @@ impl Page {
             let deflated = http::deflated(&body, CompressionLevel::UberCompression);
             (body, deflated)
         });
-        let files = files.collect();
+        let files: Vec<(Vec<u8>, Option<Vec<u8>>)> = files.collect();
         Self { dir, files }
     }
 

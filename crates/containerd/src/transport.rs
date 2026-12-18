@@ -692,7 +692,7 @@ fn extract_grpc_status(headers: &[(String, String)]) -> Result<Option<GrpcStatus
     let mut raw_message: Option<&str> = None;
     for (name, value) in headers {
         if name == "grpc-status" {
-            let parsed = value.trim().parse::<u32>().map_err(|_| {
+            let parsed: u32 = value.trim().parse().map_err(|_| {
                 GrpcError::Transport(format!("invalid grpc-status header `{value}`"))
             })?;
             code = Some(GrpcCode::from_u32(parsed));
