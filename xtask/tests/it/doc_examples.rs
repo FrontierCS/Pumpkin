@@ -239,19 +239,19 @@ fn provider_run_tags() {
         (
             "Containerd",
             "Container label",
-            "providers/containerd/src/lib.rs",
+            "crates/containerd-provider/src/lib.rs",
             "const RUN_LABEL: &str",
         ),
         (
             "EC2",
             "Instance tag",
-            "providers/ec2/src/launch.rs",
+            "crates/ec2/src/launch.rs",
             "pub(crate) const RUN_TAG: &str",
         ),
         (
             "Modal",
             "Sandbox tag",
-            "providers/modal/helper/pumpkin-modal.py",
+            "crates/modal/helper/pumpkin-modal.py",
             "RUN_TAG",
         ),
     ] {

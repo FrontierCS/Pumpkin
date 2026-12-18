@@ -236,7 +236,7 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
     let bin = root.join("bin");
     let bin = std::path::absolute(&bin)
         .map_err(|error| format!("making {} absolute failed: {error}", bin.display()))?;
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../providers/modal/helper");
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/modal/helper");
     let pumpkin = release_binary("pumpkin", target)?;
     let buildifier = star::buildifier()?;
     let sandboxd = sandboxd()?;
