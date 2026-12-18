@@ -1,6 +1,6 @@
 # Coding style
 
-This guide is for anyone changing Pumpkin's Rust code.
+This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writing.md) covers its comments and names. Several rules here come from [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html). Where the two differ, follow this guide and the code around you.
 
 ## Types and ownership
 
@@ -9,6 +9,12 @@ Parse input into types that express what the rest of the program can rely on. Se
 A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../crates/pumpkin/src/config.rs)
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
+
+Prefer an enum to a `bool` parameter whose meaning a call site doesn't show. `copy(true)` says nothing, and `copy(Overwrite::Replace)` says what it does.
+
+Prefer borrowing to cloning, and one owner to `Rc` or `Arc`. Share ownership only when the code that avoids it is much harder to follow.
+
+Define a trait for code that is generic over it or takes it as `dyn`, test doubles included. Methods of one type belong in its `impl`, not in a trait of their own.
 
 Return a small private struct rather than a multi-value tuple when callers may stop needing one of its parts, so `rustc`'s `dead_code` lint flags unused fields instead of hiding them behind `_`.
 
@@ -21,6 +27,8 @@ Give each setting one home. Use a flag for a per-run choice and `pumpkin.toml` f
 Keep secrets out of a child's arguments, which any process on the machine can read. Pass them in a file or on standard input. Use the environment only when the program takes the secret no other way. Only processes that may trace the child can read its environment. For example, an upstream's `key_file` names the file the driver reads its API key from. [Upstream configuration](../models.md#upstreams-and-prices)
 
 ## Changing state
+
+Sync a file only when a later reader trusts it without a check. After a machine crash, a reap must read the files that name a run's sandboxes, so the runtime syncs those files and their directories. A crash may cut short the rest of the record, and its readers allow for that. [Record durability](../../crates/runtime/src/record.rs)
 
 When a caller expects one change, check every part before applying the first. An agent can replace and lock its output in one call. If the new payload is too large or the `finalize` argument is invalid, the previous output must stay in place and the agent must still be able to submit. [Decision tests](../../crates/decision/tests/it.rs)
 
@@ -38,11 +46,11 @@ When bounding a remote operation, ask what the other side might have done by the
 
 Handle reachable input, I/O, and permission errors at the boundary. Prefer a type or an exhaustive match that rules out an impossible case. If an `unreachable!` remains, trace its premise to the code that establishes it, and say in its message why only a bug reaches it.
 
-When a comment describes an internal condition that must hold, first try to express it in a type. If a bug could still break that condition, check it with `assert!`, not `debug_assert!`, which release builds skip. Keep the reason for the constraint when a maintainer would otherwise have to guess it. [TigerStyle on assertions](https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/docs/TIGER_STYLE.md#safety)
+When a comment describes an internal condition that must hold, first try to express it in a type. If a bug could still break that condition, check it with `assert!`, not `debug_assert!`, which release builds skip. Never assert on what the program read, such as a file, a reply or an older record: that is input, and the boundary handles it as an error. Keep the reason for the constraint when a maintainer would otherwise have to guess it. [TigerStyle on assertions](https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/docs/TIGER_STYLE.md#safety)
 
 When constants depend on each other, check their relationship at compile time. The image pruner does this for its disk thresholds. [Disk pruning](../../crates/engine/src/prune.rs)
 
-Give an error its own type when the caller needs to distinguish outcomes. Report parse problems together so users can fix them in one pass. For an error that only needs displaying, a message is usually enough.
+Give an error its own type when the caller needs to distinguish outcomes. Report parse problems together so users can fix them in one pass. For an error that only needs displaying, return a `String`, and add context such as a path with `stdx::Context`.
 
 Describe what went wrong and what input would work. For example, `the program is empty: name one`. When reporting a failure from another operation, add context such as the affected path. Callers branch on typed errors, never on Pumpkin's wording.
 
@@ -50,7 +58,17 @@ On a reusable connection, decide what the peer will be doing when it receives an
 
 ## Code boundaries
 
+Put a decision where it can be tested on plain values, and leave reading and writing at the edges. The controller's prune reads its directories, then asks `retention` what to remove, given the values it saw and the time. [Prune decisions](../../crates/retention/src/lib.rs)
+
+When a caller already knows which case it is in, let it branch, rather than passing a flag down for the callee to test. Push loops the other way, into a function that takes the whole batch.
+
+When one function visible outside its module, `pub` or `pub(crate)`, would call another such function of the same module, move what they share into a private helper that both call. A public function shapes its parameters for its callers, so reusing it inside the module tends to grow options that only the module sets. A public shortcut made only of other public calls is the exception.
+
 Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `crates/test-support` when a second crate needs it.
+
+Prefer a clean break to a bridge that keeps an old interface working. Interfaces inside one build, such as those between crates or between a client and the controller it installs its build on, change freely. A workflow or configuration file may break when the [review guide](review.md) shows its authors how to migrate. A run's record must stay readable by later builds, as the run's IR reader shows with older forms. [Older IR forms](../../crates/runtime/src/log/roles.rs)
+
+Delete the code, docs and tests that a change makes obsolete, in that same change.
 
 Place new code according to [the architecture guide](../architecture.md). Update the guide when you add, remove, or rename a crate or change a documented boundary. Prefer an interface that expresses the choices its callers need. If two consumers must agree on a rule, give the rule one owner. Keep provider-specific behavior inside the provider.
 
