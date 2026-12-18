@@ -1,6 +1,6 @@
 # Coding style
 
-This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writing.md) covers its comments and names. Several rules here come from [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html). Where the two differ, follow this guide and the code around you.
+This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writing.md) covers its comments and names. Where this guide is silent, follow [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html), except its rules for Chromium alone. Where the two differ, follow this guide: Pumpkin's public enums stay exhaustive, so the compiler finds the callers a new variant affects. Existing code that breaks either guide is no precedent.
 
 ## Types and ownership
 
