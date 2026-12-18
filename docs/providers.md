@@ -86,7 +86,7 @@ With each job, the client sends these credentials and settings, and nothing else
 
 The controller writes them to the job's directory under `/run/user/<uid>/pumpkin/`, which is in memory and readable only by the `pumpkin` user. The job's unit deletes the directory when it ends. Until then, any member's job could read them, because every job runs as `pumpkin`. `cancel` and `reap` send the same Modal file, which the controller keeps in memory for that request only.
 
-An AWS controller relies on BuildKit's garbage collection to manage its build cache; a containerd controller prunes unused local containerd images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, once every sandbox named in its v1 record has a confirmed deletion.
+An AWS controller relies on BuildKit's garbage collection to manage its build cache; a containerd controller prunes unused local containerd images under disk pressure. The controller keeps a run's record until its member copies it, which `wait` and `cancel` do. A prune removes it no sooner than 14 days after the last copy, and only if no reap has changed its outcome or reap receipts since. It also waits until every sandbox named in its v1 record has a confirmed deletion.
 
 ### Following controller runs
 
@@ -99,3 +99,5 @@ Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `-
 A run that is live when the controller restarts is lost, and `ls` lists it as `lost` and gives the command that reaps it. Its sandboxes stay until a reap, or on EC2 and Modal until the run's [hard end](#how-long-a-sandbox-can-last): run `pumpkin reap` from a client with the build and provider configuration that started the run. The reap lists runs that need another build. If a provider can't confirm a deletion, remove what is left as [Stopping runs and cleaning up](running.md#stopping-runs-and-cleaning-up) says.
 
 Older releases reaped lost runs at boot through a `pumpkin-boot.service` unit, which installing a newer release removes. Until a newer build runs a job on the upgraded controller, older builds' jobs there skip record and installation pruning.
+
+The prune keeps a record that its member copied with an older release until they copy it again, with `pumpkin wait <id>`, because the older release's note of the copy doesn't say which outcome and reap receipts it held.

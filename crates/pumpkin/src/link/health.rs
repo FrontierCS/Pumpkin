@@ -2,10 +2,11 @@
 
 use std::io;
 
+use controller_link::stream::Unanswered;
 use engine::prune::Disk;
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Link, Request, Unanswered};
+use super::{Ask, Link, Request};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HealthRequest {}

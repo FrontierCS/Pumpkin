@@ -12,7 +12,6 @@ use crate::KEPT;
 /// A run's job, `jobs/<id>/`, and the run's record, as a prune observed them.
 #[derive(Clone, Debug)]
 pub struct Record {
-    pub id: String,
     /// When the run's member last copied its record whole, if they have.
     pub copied: Option<SystemTime>,
     /// Whether the run's job runs, which its directory in tmpfs shows.
@@ -21,15 +20,13 @@ pub struct Record {
     pub recorded: bool,
 }
 
-/// The records in `records` that a prune removes at `now`, in their order.
-///
-/// Each comes as its run's id, with when its member last copied it. Each record is there. Its job
-/// no longer runs. Its member last copied it more than `KEPT_DAYS` days before `now`. It takes no
-/// account of what holds a record, or of what was written to it since that copy.
-pub fn removed(records: &[Record], now: SystemTime) -> Vec<(&str, SystemTime)> {
-    (records.iter())
-        .filter(|record| record.recorded && !record.running)
-        .filter_map(|record| Some((record.id.as_str(), record.copied?)))
-        .filter(|&(_, copied)| crate::past(copied, KEPT, now))
-        .collect()
+impl Record {
+    /// When its member last copied the record, if a prune at `now` removes it: the record is
+    /// there, its job no longer runs, and its member last copied it more than `KEPT_DAYS` days
+    /// before `now`. The caller checks under the record's lock that the copy is still current and
+    /// nothing holds the record.
+    pub fn expired(&self, now: SystemTime) -> Option<SystemTime> {
+        (self.copied)
+            .filter(|&copied| self.recorded && !self.running && crate::past(copied, KEPT, now))
+    }
 }

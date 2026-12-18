@@ -6,6 +6,7 @@
 
 use std::time::SystemTime;
 
+use controller_link::stream::Unanswered;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
 
@@ -15,9 +16,7 @@ use super::send::{send, tree};
 use super::{Name, Reached};
 use crate::cli::Exit;
 use crate::ending::Printed;
-use crate::link::{
-    Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest, Unanswered,
-};
+use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::ReapedRuns;
 use crate::workspace::Workspace;
 use crate::{cli, config, next, say};
@@ -291,7 +290,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
             link.send(&ask, modal.as_deref().unwrap_or_default())?;
-            CancelAnswer::read(link, || {
+            link.read_cancel(|| {
                 say(format_args!(
                     "stopping run {id}: {}",
                     crate::reaping::STOPPING

@@ -109,6 +109,11 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     fs::create_dir_all(&dir).context(dir.display())?;
     // Record that the unit ran even if its start receipt could not be written.
     point(&dir.join(OWN), &dir.join(format!(".{OWN}")))?;
+    // Collect records first so `prune` removes job directories whose records were dropped. It
+    // needs no settings, so a job refused for them still runs it.
+    if let Err(error) = records::collect(&home, &jobs) {
+        say(format_args!("the prune of the records failed: {error}"));
+    }
     let target = crate::host::target()?;
     let (assembled, controller) = assemble(&target, &sent)?;
     let path = dir.join("pumpkin.toml");
@@ -120,10 +125,6 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
             path.display()
         ));
     };
-    // Collect records first so `prune` removes job directories whose records were dropped.
-    if let Err(error) = records::collect(&home, &jobs) {
-        say(format_args!("the prune of the records failed: {error}"));
-    }
     if let Err(error) = prune(&home, &path, &jobs) {
         say(format_args!("the prune at the job's start failed: {error}"));
     }

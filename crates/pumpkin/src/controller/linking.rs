@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
+use controller_link::retry::{self, AGAIN, Attempt};
+use controller_link::stream::Unanswered;
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Failure, Run};
 use stdx::terminal::Text;
 
-use super::{AGAIN, Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
-use crate::link::{self, Link, Request, Said, Unanswered};
+use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
+use crate::link::{self, Link, Request, Said};
 use crate::{manifest, say, workspace};
 
 /// This build's files, which the controller installs whole. The controller runs their `pumpkin`
@@ -201,6 +203,28 @@ impl Reached {
         self.connected(build, self.found()?)
     }
 
+    fn attempt<T>(
+        &mut self,
+        build: &Build,
+        ask: impl FnOnce(&Self, &mut Linked, &Located) -> Result<T, Unlinked>,
+    ) -> Result<Attempt<T, Found>, String> {
+        let (mut linked, found) = match self.linked.take() {
+            Some(link) => link,
+            None => self.opening(build)?,
+        };
+        match ask(self, &mut linked, &found.at) {
+            Ok(answer) => {
+                self.linked = Some((linked, found));
+                Ok(Attempt::Done(answer))
+            }
+            Err(Unlinked::Cut { said, .. }) => Ok(Attempt::Cut {
+                reason: said,
+                at: found,
+            }),
+            Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => Err(error),
+        }
+    }
+
     /// Keeps a link to this build across requests, asking again after a cut. `what` names the
     /// operation, as in "listing the runs".
     pub(super) fn asked<T>(
@@ -224,35 +248,27 @@ impl Reached {
             &mut (dyn FnMut() + Send),
         ) -> Result<T, Unlinked>,
     ) -> Result<T, String> {
-        let mut attempt = 0;
-        loop {
-            let (mut linked, found) = match self.linked.take() {
-                Some(link) => link,
-                None => self.opening(build)?,
-            };
-            let error = match ask(self, &mut linked, &found.at, &mut || attempt = 0) {
-                Ok(answer) => {
-                    self.linked = Some((linked, found));
-                    return Ok(answer);
-                }
-                Err(Unlinked::Cut { said, .. }) => said,
-                Err(Unlinked::HostKey(error) | Unlinked::Failed(error)) => return Err(error),
-            };
-            drop(linked);
-            let Some(pause) = AGAIN.get(attempt) else {
-                let error =
-                    format!("{error}: run the command again when the controller is reachable");
-                self.location.failed(&self.name, &found, &error)?;
-                return Err(error);
-            };
-            attempt += 1;
+        let request = |progress: &mut (dyn FnMut() + Send)| {
+            self.attempt(build, |reached, linked, at| {
+                ask(reached, linked, at, progress)
+            })
+        };
+        let result = retry::run(request, |error, pause, attempt| {
             say(format_args!(
-                "{error}: {what} again {}, attempt {} of {}",
-                when(*pause),
-                attempt + 1,
+                "{error}: {what} again {}, attempt {attempt} of {}",
+                when(pause),
                 AGAIN.len() + 1
             ));
-            thread::sleep(*pause);
+            thread::sleep(pause);
+        })?;
+        match result {
+            Attempt::Done(answer) => Ok(answer),
+            Attempt::Cut { reason, at } => {
+                let error =
+                    format!("{reason}: run the command again when the controller is reachable");
+                self.location.failed(&self.name, &at, &error)?;
+                Err(error)
+            }
         }
     }
 }
