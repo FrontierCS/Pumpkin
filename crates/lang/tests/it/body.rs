@@ -10,7 +10,7 @@ use lang::{Args, Body, BodyKind, Bounds, Host, Label};
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Container, Name};
 use schema::sandbox::op::{CommandEnd, RunnerOutput};
 use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES, RESULT_MAX_DEPTH};
-use schema::workflow::body::{Effect, Target};
+use schema::workflow::body::Target;
 use serde_json::{Value, json};
 
 use crate::{Case, Sources, assert_snapshot, files, on_stack};
@@ -206,20 +206,13 @@ pub(crate) fn shown(
         };
         let checked = lang::check(&body, kind, &mut sources, &args, bounds);
         let mut host = Logged::default();
-        let mut effects = Vec::new();
-        let submissions = [("z", Some(1)), ("a", None), ("b", Some(0))]
+        let outputs = [("z", Some(1)), ("a", None), ("b", Some(0))]
             .map(|(role, slot)| (Name::try_from(role.to_owned()).unwrap(), slot));
         let host_of_kind = match kind {
             BodyKind::Job => Host::Job(&mut host),
-            BodyKind::Now => Host::Now(&mut effects),
-            BodyKind::Final => Host::Final(&mut host, &submissions),
+            BodyKind::Final => Host::Final(&mut host, &outputs),
         };
         let called = lang::call(&body, host_of_kind, &arguments, &mut sources, &args, bounds);
-        host.0
-            .extend(effects.into_iter().map(|effect| match effect {
-                Effect::SetSubmission => "set the submission".to_owned(),
-                Effect::EndWork => "end the work".to_owned(),
-            }));
         match (checked, called) {
             (Ok(()), called) => {
                 let logged: String = host.0.iter().flat_map(|line| [line, "\n"]).collect();
@@ -263,7 +256,7 @@ fn return_limits_include_the_dict() {
             json!({}),
             r#"
 #- //judge.star
-def judge(target, submissions, *, data):
+def judge(target, outputs, *, data):
     return {"ok": True, "data": data}
 "#,
         )
@@ -476,7 +469,7 @@ fn callback_error_survives_a_failed_close() {
 #- //score.star
 def check(runner):
     return fail("invalid checker data")
-def judge(target, submissions):
+def judge(target, outputs):
     return target.with_runner("lost", check)
 "#,
         &expect![[r#"
@@ -503,7 +496,7 @@ def identity(runner: Runner):
     return runner
 def run_with(runner: Runner, earlier: Runner):
     return earlier.run(["outside"])
-def judge(target: Target, submissions):
+def judge(target: Target, outputs):
     earlier = target.with_runner("cpp", identity)
     return target.with_runner("cpp", run_with, earlier)
 "#,
@@ -528,8 +521,8 @@ fn captures_stdout_with_the_selected_input() {
         json!({}),
         r#"
 #- //score.star
-def judge(target: Target, submissions):
-    return {name: json.decode(target.capture(["worker"], stdin = submission))["raw_score"] for name, submission in submissions.items()}
+def judge(target: Target, outputs):
+    return {name: json.decode(target.capture(["worker"], stdin = output))["raw_score"] for name, output in outputs.items()}
 "#,
         &expect![[r#"
             capture worker with stdin Some(1)
@@ -572,11 +565,11 @@ def train_call(target: Target, payload: Payload, *, metrics: list[str]):
         json!({}),
         r#"
 #- //lib/verify.star
-def final_call(target: Target, submissions, *, mode: str = "final"):
-    _ = [target.put("/in/" + name, submissions[name]) for name in submissions if submissions[name] != None]
-    target.put("/another", submissions["z"])
+def final_call(target: Target, outputs, *, mode: str = "final"):
+    _ = [target.put("/in/" + name, outputs[name]) for name in outputs if outputs[name] != None]
+    target.put("/another", outputs["z"])
     target.run(["/opt/task/verifier", mode])
-    return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"], "missing": submissions["a"]}
+    return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"], "missing": outputs["a"]}
 "#,
         &expect![[r#"
             put payload 1 at /in/z
@@ -590,48 +583,48 @@ def final_call(target: Target, submissions, *, mode: str = "final"):
 
 #[test]
 fn arguments() {
-    let submit = r#"
-#- //lib/submit.star
-def submit(run: Run, payload: Payload, finalize: bool, note: str = "none"):
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
+    let verify = r#"
+#- //lib/verify.star
+def verify(target: Target, payload: Payload, strict: bool, note: str = "none") -> dict[str, str]:
+    if strict:
+        target.put("/in", payload)
     return {"note": note}
 "#;
     let check = |given, expect| {
-        let (keywords, bounds) = (json!({}), Bounds::WORKFLOW);
         check_within(
-            bounds,
-            "submit",
-            BodyKind::Now,
-            keywords,
+            Bounds::WORKFLOW,
+            "verify",
+            BodyKind::Job,
+            json!({}),
             given,
-            submit,
+            verify,
             expect,
         );
     };
     check(
-        json!({"finalize": true, "note": "last"}),
+        json!({"strict": true, "note": "last"}),
         &expect![[r#"
-            set the submission
-            end the work
+            put payload 0 at /in
             returns note="last""#]],
+    );
+    check(
+        json!({"strict": false}),
+        &expect![[r#"returns note="none""#]],
     );
     check(
         json!({"note": "last"}),
         &expect![[r#"
-        lib/submit.star:1:5: `submit` lacks `finalize`: give it
-            1 | def submit(run: Run, payload: Payload, finalize: bool, note: str = "none"):
+        lib/verify.star:1:5: `verify` lacks `strict`: give it
+            1 | def verify(target: Target, payload: Payload, strict: bool, note: str = "none") -> dict[str, str]:
               |     ^^^^^^"#]],
     );
     check(
-        json!({"finalize": false, "mode": 1}),
+        json!({"strict": false, "mode": 1}),
         &expect![[r#"
-        lib/submit.star:1:5: `submit` takes no `mode` after the payload, which its caller gives: give only those it takes
-            1 | def submit(run: Run, payload: Payload, finalize: bool, note: str = "none"):
+        lib/verify.star:1:5: `verify` takes no `mode` after the payload, which its caller gives: give only those it takes
+            1 | def verify(target: Target, payload: Payload, strict: bool, note: str = "none") -> dict[str, str]:
               |     ^^^^^^"#]],
     );
-    // A job's body takes its caller's arguments as a now function's does.
     let train = r#"
 #- //lib/verify.star
 def train(target: Target, payload: Payload, runs: int, *, metric: str):
@@ -653,43 +646,6 @@ def train(target: Target, payload: Payload, runs: int, *, metric: str):
 }
 
 #[test]
-fn now() {
-    check(
-        "submit",
-        BodyKind::Now,
-        json!({}),
-        r#"
-#- //lib/submit.star
-def submit(run: Run, payload: Payload, finalize: bool = False) -> dict[str, str]:
-    run.set_submission(payload)
-    if finalize:
-        run.end_work()
-        return {"state": "accepted"}
-    return {"state": "stored"}
-"#,
-        &expect![[r#"
-            set the submission
-            returns state="stored""#]],
-    );
-    check(
-        "final",
-        BodyKind::Now,
-        json!({}),
-        r#"
-#- //lib/submit.star
-def final(run, payload):
-    run.set_submission(payload)
-    run.end_work()
-    return {}
-"#,
-        &expect![[r#"
-            set the submission
-            end the work
-            returns"#]],
-    );
-}
-
-#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "most of it is the cases and their snapshots"
@@ -701,13 +657,13 @@ fn refusals() {
         json!({}),
         r#"
 #- //lib/judge.star
-def judge(target: Target, submissions: Payload):
+def judge(target: Target, outputs: Payload):
     return {}
 "#,
         &expect![[r#"
-            lib/judge.star:1:27: `judge` takes the submissions by role: leave `submissions` unannotated
-                1 | def judge(target: Target, submissions: Payload):
-                  |                           ^^^^^^^^^^^"#]],
+            lib/judge.star:1:27: `judge` takes the outputs by role: leave `outputs` unannotated
+                1 | def judge(target: Target, outputs: Payload):
+                  |                           ^^^^^^^"#]],
     );
     check(
         "train_call",
@@ -780,30 +736,30 @@ def train_call(target):
                   |     ^^^^^^^^^^"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
+#- //lib/verify.star
+def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
     pass
 "#,
         &expect![[r#"
-            lib/submit.star:1:12: `submit`'s first parameter is a `Target`, and a now function's body takes its `Run`: write `def submit(target: Run, …)`
-                1 | def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
+            lib/verify.star:1:12: `verify`'s first parameter is a `Runner`, and a job's body takes its `Target`: write `def verify(target: Target, …)`
+                1 | def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
                   |            ^^^^^^
-            lib/submit.star:1:28: `submit`'s second parameter is a string, and a now function's body takes the payload second: annotate `payload` `Payload`
-                1 | def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
+            lib/verify.star:1:28: `verify`'s second parameter is a string, and a job's body takes the payload second: annotate `payload` `Payload`
+                1 | def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
                   |                            ^^^^^^^
-            lib/submit.star:1:43: `submit`'s `payload` has a default, and a now function's body is always given its `Run` and the payload: drop the default
-                1 | def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
+            lib/verify.star:1:43: `verify`'s `payload` has a default, and a job's body is always given its `Target` and the payload: drop the default
+                1 | def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
                   |                                           ^^
-            lib/submit.star:1:47: `submit`'s `finalize` follows the payload, so its caller gives it: annotate it `str`, `int` or `bool`
-                1 | def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
-                  |                                               ^^^^^^^^
-            lib/submit.star:1:68: `submit` takes the keyword `mode`, and a now function has no `keywords` to give it: give it a default, or make it a positional parameter after the payload, for its caller to give
-                1 | def submit(target: Target, payload: str = "", finalize = False, *, mode: int, extra: str = ""):
-                  |                                                                    ^^^^"#]],
+            lib/verify.star:1:47: `verify`'s `strict` follows the payload, so its caller gives it: annotate it `str`, `int` or `bool`
+                1 | def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
+                  |                                               ^^^^^^
+            lib/verify.star:1:66: `verify` takes the keyword `mode`, which the grant's `keywords` does not give: give it, or a default
+                1 | def verify(target: Runner, payload: str = "", strict = False, *, mode: int, extra: str = ""):
+                  |                                                                  ^^^^"#]],
     );
     check(
         "train_call",
@@ -836,21 +792,21 @@ def train_call(target, payload, *, metrics: list[str], deep: int = 0, ratio: int
         json!({}),
         r#"
 #- //lib/final.star
-def final_call(target: Run, payload, level: int, mode = "x", *, metric, extra = ""):
+def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
     pass
 "#,
         &expect![[r#"
-            lib/final.star:1:16: `final_call`'s first parameter is a `Run`, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
-                1 | def final_call(target: Run, payload, level: int, mode = "x", *, metric, extra = ""):
+            lib/final.star:1:16: `final_call`'s first parameter is a string, and the final call's body takes its `Target`: write `def final_call(target: Target, …)`
+                1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                ^^^^^^
-            lib/final.star:1:38: `final_call`'s `level` follows the submissions, and the final call has no caller to give it: remove it
-                1 | def final_call(target: Run, payload, level: int, mode = "x", *, metric, extra = ""):
+            lib/final.star:1:38: `final_call`'s `level` follows the outputs, and the final call has no caller to give it: remove it
+                1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                                      ^^^^^
-            lib/final.star:1:50: `final_call`'s `mode` follows the submissions, and the final call has no caller to give it: remove it
-                1 | def final_call(target: Run, payload, level: int, mode = "x", *, metric, extra = ""):
+            lib/final.star:1:50: `final_call`'s `mode` follows the outputs, and the final call has no caller to give it: remove it
+                1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                                                  ^^^^
             lib/final.star:1:65: `final_call` takes the keyword `metric`, which the final call's `keywords` does not give: give it, or a default
-                1 | def final_call(target: Run, payload, level: int, mode = "x", *, metric, extra = ""):
+                1 | def final_call(target: str, payload, level: int, mode = "x", *, metric, extra = ""):
                   |                                                                 ^^^^^^"#]],
     );
     let deep = (0..129).fold(json!(1), |inner, _| json!([inner]));
@@ -883,14 +839,14 @@ fn failures() {
         json!({}),
         r#"
 #- //lib/judge.star
-def judge(target: Target, submissions):
-    target.put("/in/absent", submissions["a"])
+def judge(target: Target, outputs):
+    target.put("/in/absent", outputs["a"])
     return {}
 "#,
         &expect![[r#"
             lib/judge.star:2:30: `put` can't put `None`: give it the payload
-                2 |     target.put("/in/absent", submissions["a"])
-                  |                              ^^^^^^^^^^^^^^^^
+                2 |     target.put("/in/absent", outputs["a"])
+                  |                              ^^^^^^^^^^^^
                 the argument, `None`, is made at lib/judge.star:1:5
                 in `judge()`, called at lib/judge.star:1:5"#]],
     );
@@ -960,67 +916,36 @@ def train_call(target, payload):
                 in `train_call()`, called at lib/verify.star:1:5"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(run, payload):
+#- //lib/verify.star
+def verify(target, payload):
     return payload.read()
 "#,
         &expect![[r#"
-            lib/submit.star:2:20: the payload has no method `read`: pass it to `target.put`, `target.capture` as stdin, or `run.set_submission`
+            lib/verify.star:2:20: the payload has no method `read`: pass it to `target.put` or to `target.capture` as stdin
                 2 |     return payload.read()
                   |                    ^^^^
-                the receiver, the payload, is made at lib/submit.star:1:5
-                in `submit()`, called at lib/submit.star:1:5"#]],
+                the receiver, the payload, is made at lib/verify.star:1:5
+                in `verify()`, called at lib/verify.star:1:5"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(run, payload):
-    run.select(payload)
+#- //lib/verify.star
+def verify(target, payload):
+    return {"handle": target}
 "#,
         &expect![[r#"
-            lib/submit.star:2:9: `select` is no method of a `Run`: call one of `end_work`, `set_submission`
-                2 |     run.select(payload)
-                  |         ^^^^^^
-                the receiver, a `Run`, is made at lib/submit.star:1:5
-                in `submit()`, called at lib/submit.star:1:5"#]],
-    );
-    check(
-        "submit",
-        BodyKind::Now,
-        json!({}),
-        r#"
-#- //lib/submit.star
-def submit(run, payload):
-    run.set_submission("text")
-"#,
-        &expect![[r#"
-            lib/submit.star:2:24: `set_submission` can't use a string: give it the payload
-                2 |     run.set_submission("text")
-                  |                        ^^^^^^
-                in `submit()`, called at lib/submit.star:1:5"#]],
-    );
-    check(
-        "submit",
-        BodyKind::Now,
-        json!({}),
-        r#"
-#- //lib/submit.star
-def submit(run, payload):
-    return {"run": run}
-"#,
-        &expect![[r#"
-            lib/submit.star:2:12: `json.encode` can't encode a `Run`: give it `None`, bools, numbers and strings, and lists, tuples and dicts of them
-                2 |     return {"run": run}
-                  |            ^^^^^^^^^^^^
-                the value, a `Run`, is made at lib/submit.star:1:5
-                it is `run` of what `submit` returns, as JSON"#]],
+            lib/verify.star:2:12: `json.encode` can't encode a `Target`: give it `None`, bools, numbers and strings, and lists, tuples and dicts of them
+                2 |     return {"handle": target}
+                  |            ^^^^^^^^^^^^^^^^^^
+                the value, a `Target`, is made at lib/verify.star:1:5
+                it is `handle` of what `verify` returns, as JSON"#]],
     );
     let diagnostic = shown(
         Bounds::WORKFLOW,
@@ -1073,49 +998,49 @@ def train_call(target, payload):
                 in `train_call()`, called at lib/verify.star:1:5"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(run, payload):
-    run.set_submission(payload)
+#- //lib/verify.star
+def verify(target, payload):
+    target.put("/in", payload)
 "#,
         &expect![[r#"
-            set the submission
-            lib/submit.star:1:5: `submit` returns `None`, and a body returns a dict of names to values: return a dict
-                1 | def submit(run, payload):
+            put payload 0 at /in
+            lib/verify.star:1:5: `verify` returns `None`, and a body returns a dict of names to values: return a dict
+                1 | def verify(target, payload):
                   |     ^^^^^^"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(run, payload):
+#- //lib/verify.star
+def verify(target, payload):
     return {"state": "stored", "Bad name": 1}
 "#,
         &expect![[r#"
-            lib/submit.star:2:12: a key of the dict that `submit` returns is no name: `Bad name` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
+            lib/verify.star:2:12: a key of the dict that `verify` returns is no name: `Bad name` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
                 2 |     return {"state": "stored", "Bad name": 1}
                   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-                the key, `"Bad name"`, is made at lib/submit.star:2:32"#]],
+                the key, `"Bad name"`, is made at lib/verify.star:2:32"#]],
     );
     check(
-        "submit",
-        BodyKind::Now,
+        "verify",
+        BodyKind::Job,
         json!({}),
         r#"
-#- //lib/submit.star
-def submit(run, payload):
+#- //lib/verify.star
+def verify(target, payload):
     return {1: "stored"}
 "#,
         &expect![[r#"
-            lib/submit.star:2:12: a key of the dict that `submit` returns is no name: `1` is no string: key it with a name
+            lib/verify.star:2:12: a key of the dict that `verify` returns is no name: `1` is no string: key it with a name
                 2 |     return {1: "stored"}
                   |            ^^^^^^^^^^^^^
-                the key, `1`, is made at lib/submit.star:2:13"#]],
+                the key, `1`, is made at lib/verify.star:2:13"#]],
     );
 }
 

@@ -1,6 +1,5 @@
 """The hypergraph team's workflow: its board, its final call and, given `evaluations`, its `eval` job."""
 
-load("//submit.star", "submission")
 load("//team/board.star", "BOARD_GRANTS", "board")
 load("//team/bodies.star", "evaluate", "judge")
 
@@ -39,7 +38,7 @@ def team(name, agent_image, runtimes, *, toolchain, needs, deadline_seconds, eva
                 "image": agent_image,
                 "user": USER,
                 "needs": needs,
-                "runtime": {"agent": runtimes[role] | {"grants": draft + BOARD_GRANTS + [submission("submit", SOURCE_BYTES)]}},
+                "runtime": {"agent": runtimes[role] | {"grants": draft + BOARD_GRANTS + [{"name": "submit", "output": "submit"}]}},
             }
             for role in PARTICIPANTS
         ] + [

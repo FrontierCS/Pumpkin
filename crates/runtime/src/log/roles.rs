@@ -138,16 +138,15 @@ pub(super) struct Agent {
     pub(super) routed: bool,
 }
 
-#[derive(Clone, Default)]
 pub(super) struct Grant {
-    pub(super) role: Option<String>,
+    pub(super) role: String,
     pub(super) ready_for: Option<Duration>,
 }
 
-/// Each grant that `runtime` holds, by its name: the agent's grants, and a target's sessions.
+/// Grants that start a job or a lease.
 fn held(runtime: &ir::Runtime) -> impl Iterator<Item = (&Name, Grant)> {
     let session = |session: &ir::Session| Grant {
-        role: Some(session.runner.to_string()),
+        role: session.runner.to_string(),
         ready_for: Some(Duration::from_secs(session.instance_seconds.get())),
     };
     let (agent, sessions) = match runtime {
@@ -155,19 +154,16 @@ fn held(runtime: &ir::Runtime) -> impl Iterator<Item = (&Name, Grant)> {
         ir::Runtime::Target(ir::TargetRuntime { sessions, .. }) => (&[][..], sessions.as_slice()),
         ir::Runtime::Runner(_) => (&[][..], &[][..]),
     };
-    let agent = agent.iter().map(move |grant| {
+    let agent = agent.iter().filter_map(move |grant| {
         let held = match &grant.function {
             ir::Function::Job(job) => Grant {
-                role: Some(job.target.to_string()),
+                role: job.target.to_string(),
                 ready_for: None,
             },
             ir::Function::Session(held) => session(held),
-            ir::Function::Now(_) => Grant {
-                role: None,
-                ready_for: None,
-            },
+            ir::Function::Output(_) => return None,
         };
-        (&grant.name, held)
+        Some((&grant.name, held))
     });
     agent.chain(
         sessions
@@ -195,8 +191,9 @@ pub(crate) fn ir_in(dir: &Path) -> Result<Option<ir::Workflow>, ReadError> {
 
 /// `bytes` read as an IR in an older form, which a record may hold. A role's `shared` runtime
 /// reads as a `work_phase` target. A target's `lifetime` of `call` or `work` reads as `per_call`
-/// or `work_phase`. `None` if no role holds an older form, or the result isn't an IR. Only record
-/// readers accept it.
+/// or `work_phase`. An agent's `now` grant, which ran a body to save or lock its output, reads as
+/// a `submit` output grant. `None` if no role holds an older form, or the result isn't an IR. Only
+/// record readers accept it.
 fn legacy_ir(bytes: &[u8]) -> Option<ir::Workflow> {
     let mut ir: Value = serde_json::from_slice(bytes).ok()?;
     let mut converted = false;
@@ -210,6 +207,20 @@ fn legacy_ir(bytes: &[u8]) -> Option<ir::Workflow> {
             target.insert("lifetime".to_owned(), Value::from("work_phase"));
             runtime.insert("target".to_owned(), shared);
             converted = true;
+        }
+        let grants = runtime
+            .get_mut("agent")
+            .and_then(|agent| agent.get_mut("grants"))
+            .and_then(Value::as_array_mut);
+        for grant in grants
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            if grant.remove("now").is_some() {
+                grant.insert("output".to_owned(), Value::from("submit"));
+                converted = true;
+            }
         }
         let lifetime = runtime
             .get_mut("target")

@@ -1,5 +1,4 @@
-//! The final call receives the submissions once the work phase has ended and returns the run's
-//! result.
+//! The final call receives the agents' outputs after work ends and returns the run's result.
 
 use std::num::NonZeroU64;
 
@@ -7,10 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Label, Name};
 
-/// The body receives a fresh sandbox of `target` and every agent's submission, by role, in
-/// declaration order. A submission is a payload of zero or more bytes, or `None` if absent.
+/// The body receives a fresh sandbox of `target` and every agent's output, by role, in
+/// declaration order. An output is a payload of zero or more bytes, or `None` if absent.
 ///
-/// The host starts the target, calls the body even if every submission is `None`, and ends
+/// The host starts the target, calls the body even if every output is `None`, and ends
 /// the target once the body returns. What it returns is the run's result: each of its entries is
 /// a value the run shows, in the order the body gives them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,9 +22,8 @@ pub struct Final {
     /// names; absent, none.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub keywords: serde_json::Map<String, serde_json::Value>,
-    /// The most bytes a submission may hold, at most
-    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES), since each comes in an op:
-    /// every submission fits the call.
+    /// Maximum bytes per agent output. Each arrives in one op, so this cannot exceed
+    /// [`MAX_OP_PAYLOAD_BYTES`](crate::sandbox::MAX_OP_PAYLOAD_BYTES).
     pub payload_max_bytes: NonZeroU64,
     /// The call's timeout, counted from its target's start.
     pub timeout_seconds: NonZeroU64,

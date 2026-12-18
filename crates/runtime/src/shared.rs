@@ -14,12 +14,11 @@ use stdx::Context;
 use stdx::time::Clock as _;
 
 use crate::agent::Ready;
-use crate::call::job;
 use crate::child::{Child, End, Message, Report};
 use crate::sandbox::{Sandboxes, Started, Which, collect};
-use crate::{Entry, Host, Inbox, Input, Runtime};
+use crate::{Entry, Host, Inbox, Input, Runtime, call};
 
-type Call<'r, H> = (job::Call<'r>, Child<'r, H, crate::relay::Order>);
+type Call<'r, H> = (call::Call<'r>, Child<'r, H, crate::relay::Order>);
 
 pub(super) struct Resident<'r, H: Host> {
     orders: Option<Sender<Call<'r, H>>>,
@@ -40,7 +39,7 @@ impl<'r, H: Host> Resident<'r, H> {
 
     pub(super) fn call(
         &mut self,
-        call: job::Call<'r>,
+        call: call::Call<'r>,
         child: Child<'r, H, crate::relay::Order>,
     ) -> Result<(), String> {
         let active = (call.job, child.inbox.sender());
@@ -189,7 +188,7 @@ fn serve<H: Host>(
     let mut stdin = crate::body::Stdin::default();
     for (call, mut child) in orders {
         let end = match sandbox.as_deref_mut() {
-            Some(started) => job::evaluate(
+            Some(started) => call::evaluate(
                 call,
                 bodies,
                 &mut child,

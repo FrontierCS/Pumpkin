@@ -25,7 +25,7 @@ use schema::sandbox::{
     ExitStatus, Launch, RESULT_MAX_BYTES, RelativePath, Root, command_env, dir_mode, file_mode,
     log_dir, out_dir, pumpkin_dir,
 };
-use schema::workflow::body::{Effect, Target};
+use schema::workflow::body::Target;
 use schema::workflow::{self, Final, JobFunction, TargetId};
 use serde_json::{Map, Value};
 use stdx::Context;
@@ -61,7 +61,7 @@ pub trait Bodies: Sync {
         target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String>;
 
-    /// Calls the final body with one entry per agent, in role order. Each submission names
+    /// Calls the final body with one entry per agent, in role order. Each output names
     /// an input slot for [`Target::put`] or [`Target::capture`] on this call.
     ///
     /// # Errors
@@ -71,22 +71,8 @@ pub trait Bodies: Sync {
         &self,
         body: &ir::FinalBody,
         keywords: &Map<String, Value>,
-        submissions: &[(Name, Option<usize>)],
+        outputs: &[(Name, Option<usize>)],
         target: &mut dyn Target,
-    ) -> Result<Vec<(Name, Value)>, String>;
-
-    /// Calls the now function's body `body`, given its caller's `arguments` and payload. Appends
-    /// the effects it proposes, in order, on the calling thread, whose stack is
-    /// [`stack_bytes`](Self::stack_bytes).
-    ///
-    /// # Errors
-    ///
-    /// Why the body didn't return: what its evaluation refused or failed on.
-    fn now(
-        &self,
-        body: &ir::Body,
-        arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        effects: &mut Vec<Effect>,
     ) -> Result<Vec<(Name, Value)>, String>;
 }
 
@@ -116,7 +102,7 @@ pub(crate) enum Of<'r> {
     },
     Final {
         final_call: &'r Final,
-        submissions: Vec<(Name, Option<usize>)>,
+        outputs: Vec<(Name, Option<usize>)>,
     },
 }
 
@@ -184,13 +170,8 @@ pub(crate) fn evaluate<H: Host>(
         } => bodies.job(&function.body, &function.keywords, arguments, &mut target),
         Of::Final {
             final_call,
-            submissions,
-        } => bodies.final_call(
-            &final_call.body,
-            &final_call.keywords,
-            submissions,
-            &mut target,
-        ),
+            outputs,
+        } => bodies.final_call(&final_call.body, &final_call.keywords, outputs, &mut target),
     });
     let returned = if resident && target.cut.is_none() {
         target.going().and(returned)

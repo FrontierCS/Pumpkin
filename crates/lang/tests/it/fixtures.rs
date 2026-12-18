@@ -164,19 +164,7 @@ fn tasks() {
                         },
                         {
                           "name": "final",
-                          "now": {
-                            "body": {
-                              "arguments": {
-                                "finalize": {
-                                  "default": false,
-                                  "type": "bool"
-                                }
-                              },
-                              "def": "submit",
-                              "file": "//lib/submit.star"
-                            },
-                            "payload_max_bytes": 1048576
-                          }
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve judged_neutral, scored by 3 metrics: solved, _internal, rejected.\n"
@@ -304,6 +292,12 @@ fn tasks() {
                         {
                           "job": {
                             "body": {
+                              "arguments": {
+                                "strict": {
+                                  "default": false,
+                                  "type": "bool"
+                                }
+                              },
                               "def": "verify",
                               "file": "//lib/verify.star"
                             },
@@ -324,6 +318,12 @@ fn tasks() {
                         {
                           "job": {
                             "body": {
+                              "arguments": {
+                                "strict": {
+                                  "default": false,
+                                  "type": "bool"
+                                }
+                              },
                               "def": "verify",
                               "file": "//lib/verify.star"
                             },
@@ -340,19 +340,7 @@ fn tasks() {
                         },
                         {
                           "name": "final",
-                          "now": {
-                            "body": {
-                              "arguments": {
-                                "finalize": {
-                                  "default": false,
-                                  "type": "bool"
-                                }
-                              },
-                              "def": "submit",
-                              "file": "//lib/submit.star"
-                            },
-                            "payload_max_bytes": 16384
-                          }
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md, then submit with \"sandboxctl\".\n"
@@ -458,19 +446,7 @@ fn tasks() {
                       "grants": [
                         {
                           "name": "final",
-                          "now": {
-                            "body": {
-                              "arguments": {
-                                "finalize": {
-                                  "default": false,
-                                  "type": "bool"
-                                }
-                              },
-                              "def": "submit",
-                              "file": "//lib/submit.star"
-                            },
-                            "payload_max_bytes": 65536
-                          }
+                          "output": "submit"
                         }
                       ],
                       "stdin": "Solve the task in /task/README.md.\n"
@@ -587,8 +563,6 @@ fn lib() {
             == lib/neutral.star
 
             == lib/parts.star
-
-            == lib/submit.star
 
             == lib/verify.star"#]],
     );

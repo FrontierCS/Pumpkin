@@ -364,7 +364,7 @@ struct Runtime<'r, H: Host> {
     waiting: BTreeMap<LeaseId, scoped::Waiter>,
     next_op: u64,
     next_model_request: u64,
-    // The callers whose routes had no key refused when a submission was accepted for good.
+    // The callers whose routes had no key refused when their agent locked its output.
     held_at_lock: BTreeSet<Caller>,
     jobs: BTreeMap<JobId, Called>,
     leases: BTreeMap<LeaseId, Sender<Message<lease::Order>>>,
@@ -468,19 +468,28 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 Event::OpArrived {
                     caller: Caller::Agent(agent),
                     ..
-                } if !core.submission_locked(*agent) => Some(*agent),
+                } if !core.output_locked(*agent) => Some(*agent),
                 _ => None,
             };
             actions = core.handle(at, event.clone());
             // A call's route is open from its command's or its body's start, as the agent's is
             // from the run's.
             if let Event::CallStarted { job } = event {
-                self.serve(Caller::Job(job));
+                let caller = Caller::Job(job);
+                self.serve(caller);
+                // A job admitted before its agent locked its output may start during the grace.
+                if self.served.contains_key(&caller)
+                    && self
+                        .owner(caller)
+                        .is_some_and(|agent| core.output_locked(agent))
+                {
+                    self.held_at_lock.insert(caller);
+                }
             }
-            // The keys' refusals are read as the core locks the submission, before the record of it
+            // The keys' refusals are read as the core locks the output, before the record of it
             // is written, so that a refusal heard after the lock counts against neither the agent
             // nor the run.
-            if let Some(agent) = locking.filter(|id| core.submission_locked(*id)) {
+            if let Some(agent) = locking.filter(|id| core.output_locked(*id)) {
                 let held = self
                     .served
                     .iter()
@@ -609,13 +618,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         // answer wasn't sent.
         let event = match arrival {
             Arrival::Op(incoming) => {
-                let (workflow, bodies) = (self.workflow(), self.bodies);
-                // The agent's now function's body is evaluated as its call arrives.
-                let (request, unanswered) = request(incoming, |function, arguments| {
-                    let mut now = workflow.now_functions_of(id.role());
-                    let (_, now) = now.find(|(_, now)| now.name == *function)?;
-                    Some(call::now::evaluate(now, arguments, bodies))
-                });
+                let (request, unanswered) = request(incoming);
                 Some(self.op(Asked::Agent(id, unanswered), request))
             }
             Arrival::Refused(refused) => {

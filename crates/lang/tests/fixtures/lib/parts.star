@@ -1,8 +1,6 @@
 """The parts of a neutral workflow that the fixtures' workflows share: `AGENT`, `FINAL_TARGET` and
 `FINAL` make a whole one, which a case changes a field of, as `FINAL_TARGET | {"status": "ready"}`."""
 
-load("//lib/submit.star", "submit")
-
 AGENT = {
     "name": "agent",
     "image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -12,7 +10,7 @@ AGENT = {
         "command": {"argv": ["/usr/local/bin/agent"], "cwd": "/workspace"},
         "stdin": "Solve the task in /task/README.md.\n",
         "finalize_grace_seconds": 0,
-        "grants": [{"name": "final", "now": {"body": submit, "payload_max_bytes": 64 * KiB}}],
+        "grants": [{"name": "final", "output": "submit"}],
     }},
 }
 
@@ -29,9 +27,9 @@ FINAL_TARGET = {
     "runtime": {"target": {"cwd": "/pumpkin/home"}},
 }
 
-def final_call(target: Target, submissions):
-    """Runs the judge on the submission, and shows the result it wrote."""
-    target.put("/pumpkin/in/payload", submissions["agent"])
+def final_call(target: Target, outputs):
+    """Runs the judge on the output, and shows the result it wrote."""
+    target.put("/pumpkin/in/payload", outputs["agent"])
     target.run(["/opt/judge/run"])
     return {"result": target.get("/pumpkin/out/result.json")}
 

@@ -49,17 +49,17 @@ def evaluate(target: Target, payload: Payload):
     row = _score_source(target, target.caller(), payload)
     return {"status": row["status"], "score": row["score"]}
 
-def judge(target: Target, submissions):
+def judge(target: Target, outputs):
     """Scores the selected programs, keeping a result row for every agent.
 
     Args:
       target: the trusted judge with a compiler grant.
-      submissions: maps each agent role to its C++ payload or None.
+      outputs: maps each agent role to its C++ payload or None.
 
     Returns:
       The highest score and the per-role scores, digests and statuses.
     """
-    rows = [_score_source(target, role, source) for role, source in submissions.items()]
+    rows = [_score_source(target, role, source) for role, source in outputs.items()]
     result = "/pumpkin/out/result.json"
     target.run(["python3", JUDGE, "final", result, json.encode(rows)])
     return json.decode(target.get(result))

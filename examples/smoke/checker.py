@@ -1,5 +1,5 @@
-"""The smoke's checker: runs the probe here, and counts each line of its own and of the
-submission's that says `ok`; its result's `detail` holds every line."""
+"""Count the lines that say `ok` in the agent's and checker's probe results.
+Keep every line in `detail`."""
 
 import json
 import subprocess

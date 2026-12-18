@@ -22,7 +22,7 @@ Keep secrets out of a child's arguments, which any process on the machine can re
 
 ## Changing state
 
-When a caller expects one change, work out all its effects before applying the first. A now function that sets a submission, ends the agent's work, and then sets a submission again is refused because of its last effect. The decision core checks the whole sequence before committing any of it, so the refused call changes nothing. [Now functions](../../crates/decision/src/call/now.rs) · [Decision tests](../../crates/decision/tests/it.rs)
+When a caller expects one change, check every part before applying the first. An agent can replace and lock its output in one call. If the new payload is too large or the `finalize` argument is invalid, the previous output must stay in place and the agent must still be able to submit. [Decision tests](../../crates/decision/tests/it.rs)
 
 ## Limits and deadlines
 

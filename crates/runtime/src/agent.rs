@@ -14,9 +14,9 @@ use provider::UnixTime;
 use schema::ir::{AbsolutePath, Dir, File};
 use schema::sandbox::op::OpReply;
 use schema::sandbox::{
-    ExitStatus, Launch, OpPayloadLimit, command_stdin, file_mode, log_dir, out_dir, pumpkin_dir,
+    ExitStatus, Launch, command_stdin, file_mode, log_dir, out_dir, pumpkin_dir,
 };
-use schema::workflow::{self, AgentId, TargetId, Workflow};
+use schema::workflow::{self, AgentId, TargetId};
 use stdx::Context;
 use stdx::time::Clock as _;
 
@@ -46,7 +46,7 @@ impl<C: Clock> Agent<C> {
         clock: &C,
     ) -> Result<(Self, Result<Launch, String>), Unstarted> {
         let id = agent.id;
-        let ops = Some(op_payload_limit(sandboxes.workflow(), id));
+        let ops = Some(sandboxes.workflow().op_payload_limit(id));
         let stamp = clock.clone();
         // The agent's sandbox holds `main` alone.
         let wrap = move |_, arrival| Input::Agent(id, stamp.now(), arrival);
@@ -415,16 +415,4 @@ fn put(
     let put = [Put::File(stdin.clone(), file_mode(), text.as_bytes())];
     (session.put(&pumpkin_dir(), put, by)).context("the agent's standard input can't be put")?;
     Ok(Some(pumpkin_dir().join(&stdin)))
-}
-
-/// The largest payload the agent may send: the largest `payload_max_bytes` of its job and now
-/// functions.
-fn op_payload_limit(workflow: &Workflow, agent: AgentId) -> OpPayloadLimit {
-    workflow
-        .job_functions_of(agent.role())
-        .map(|(_, function)| function.payload_limit())
-        .chain(
-            (workflow.now_functions_of(agent.role())).map(|(_, function)| function.payload_limit()),
-        )
-        .fold(OpPayloadLimit::NONE, OpPayloadLimit::max)
 }

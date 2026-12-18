@@ -22,10 +22,10 @@ cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_
 
 ## Examples in documentation
 
-In [examples/submit.star](../../examples/submit.star), `# section:submit` and `# endsection:submit` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
+In [examples/hello/count.star](../../examples/hello/count.star), `# section:count` and `# endsection:count` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
 
 ````markdown
-<!-- include: examples/submit.star#submit -->
+<!-- include: examples/hello/count.star#count -->
 
 ```python
 

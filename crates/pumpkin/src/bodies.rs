@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use lang::{Args, Body, BodyKind, Bounds, Host, Label, Loader, Problems};
 use schema::ir::{self, Name};
 use schema::workflow::Workflow;
-use schema::workflow::body::{Effect, Target};
+use schema::workflow::body::Target;
 use serde_json::{Map, Value};
 
 /// The text of each file that the workflow's evaluation read, by its label.
@@ -75,12 +75,6 @@ pub(crate) fn check(
     for (_, function) in workflow.job_functions() {
         let body = body(&function.body.file, &function.body.def, &function.keywords);
         lang::check(&body, BodyKind::Job, &mut &sources, args, Bounds::WORKFLOW)?;
-    }
-    // A now function gives its body no keywords.
-    let keywords = Map::new();
-    for (_, function) in workflow.now_functions() {
-        let body = body(&function.body.file, &function.body.def, &keywords);
-        lang::check(&body, BodyKind::Now, &mut &sources, args, Bounds::WORKFLOW)?;
     }
     let final_call = workflow.final_call();
     let body = body(
@@ -159,21 +153,10 @@ impl runtime::Bodies for Bodies<'_> {
         &self,
         body: &ir::FinalBody,
         keywords: &Map<String, Value>,
-        submissions: &[(Name, Option<usize>)],
+        outputs: &[(Name, Option<usize>)],
         target: &mut dyn Target,
     ) -> Result<Vec<(Name, Value)>, String> {
         let body = self::body(&body.file, &body.def, keywords);
-        self.call(&body, Host::Final(target, submissions), &BTreeMap::new())
-    }
-
-    fn now(
-        &self,
-        body: &ir::Body,
-        arguments: &BTreeMap<Name, ir::ArgumentValue>,
-        effects: &mut Vec<Effect>,
-    ) -> Result<Vec<(Name, Value)>, String> {
-        let keywords = Map::new();
-        let body = self::body(&body.file, &body.def, &keywords);
-        self.call(&body, Host::Now(effects), arguments)
+        self.call(&body, Host::Final(target, outputs), &BTreeMap::new())
     }
 }

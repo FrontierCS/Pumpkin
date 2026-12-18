@@ -6,7 +6,7 @@ Sentences that give a reason state their section's boundaries. Keep them true, o
 
 ## Bird's-eye view
 
-Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives what they submit and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
+Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives their [outputs](glossary.md#output) and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
 
 A run takes five steps.
 
@@ -30,7 +30,7 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 ### `crates/schema`
 
-`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `workflow::body` defines the target operations that a job or final body calls and the effects that a now body proposes. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
+`ir::Workflow` is the IR as evaluated. `workflow::Workflow` is the IR parsed and cross-checked for execution. `workflow::body` defines the target operations that a job or final body calls. `schema`'s only production dependencies are `serde` and `serde_json`, because the small static binaries `sandboxd` and `ec2-boot` link it.
 
 ### `crates/placement`
 
@@ -40,7 +40,7 @@ A `Placed` workflow assigns each role to a provider and class. Providers supply 
 
 `Core`, in `lib.rs`, takes each `Event` with the run's elapsed time and returns `Action`s. It does no I/O and reads no clock or randomness, so the same timed events always give the same actions.
 
-Only the core authorizes ops, so every grant is checked in one place. `ops.rs` lists the checks. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted, so nothing from work runs during the final call.
+Only the core authorizes ops. It applies output grants in the same turn that checks the payload and arguments, so saving and locking an output together is atomic. `ops.rs` lists the checks. The final call starts once every agent, call, and lease has ended and every work target's sandbox is deleted, so nothing from work runs during the final call.
 
 ### `crates/lang`, `crates/recipe`
 

@@ -217,7 +217,7 @@ fn setup_fake_buildkit_build(
     scratch.write("build/Dockerfile", "FROM scratch\n");
     scratch.write(
         "build/lib.star",
-        "def finish(h, _submissions):\n    return {}\n",
+        "def finish(h, _outputs):\n    return {}\n",
     );
     scratch.write("build/task.star", BUILD_CANCEL_TASK);
     scratch.write_sandboxd("sandboxd");

@@ -1,7 +1,7 @@
 """Replay the selected C++ patches from a benchmark run and compare their timings without a model."""
 
 load("//hypergraph-benchmark/images.star", "judge_image")
-load("//hypergraph-benchmark/replay/calls.star", "replay", "start")
+load("//hypergraph-benchmark/replay/calls.star", "replay")
 
 workflow(
     name = "examples/hypergraph-benchmark/replay",
@@ -13,9 +13,8 @@ workflow(
             "user": {"uid": 1000, "gid": 1000},
             "needs": {"cpu_millis": 500, "memory_bytes": 128 * MiB},
             "runtime": {"agent": {
-                "command": {"argv": ["sh", "-ec", "echo ready > ready && exec /.pumpkin/bin/sandboxctl call start ready"], "cwd": "/pumpkin/home"},
-                "finalize_grace_seconds": 1,
-                "grants": [{"name": "start", "now": {"body": start, "payload_max_bytes": 16}}],
+                "command": {"argv": ["true"], "cwd": "/pumpkin/home"},
+                "finalize_grace_seconds": 0,
             }},
         },
         {

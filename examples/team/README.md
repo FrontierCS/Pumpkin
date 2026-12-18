@@ -20,7 +20,7 @@ Alice and Bob work in separate sandboxes. Alice uses `post` to publish a test gr
 
 The board processes one Python command at a time on a [work target](../../docs/glossary.md#work-target), one sandbox that lasts throughout work. Posts and private messages accept UTF-8 text. The [Codex workflow settings](#run-two-codex-agents) list the call limits for `post`, `send`, and `eval`. Every successful post or send replaces `board.json`. Operators can inspect public and private messages in the run record at `shared/board/out/board.json`.
 
-Each agent selects its source with `submit`. The final call stages each submission in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and the [single-agent fixture](../hypergraph/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
+Each agent selects its source with `submit`. The final call stages each source file in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and the [single-agent fixture](../hypergraph/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
 
 ## Run two Codex agents
 
@@ -66,7 +66,7 @@ python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
 
 The checker prints `alice: wrong, score 1` and `bob: scored, score 2`, and ends with `<id>: best 2, <n> sandboxes deleted`. Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
 
-To test Bob leaving without a submission, give the run and its checker the same case:
+To test Bob leaving without selecting a source file, use the same case for the run and its checker.
 
 ```sh
 missing=$(.pumpkin/bin/pumpkin run examples/team/task.star --arg omit=bob) &&
@@ -74,4 +74,4 @@ missing=$(.pumpkin/bin/pumpkin run examples/team/task.star --arg omit=bob) &&
 python3 examples/team/verify.py "${records:-.pumpkin/runs}/$missing" --omit bob
 ```
 
-Use `--arg omit=all` and `--omit all` for two missing submissions. A missing submission has a null score, and the team score is null if both submissions are missing. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.
+Use `--arg omit=all` and `--omit all` to have both agents leave without selecting a source file. An agent that selects no file has a null score, and the team score is null if neither selects a file. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.

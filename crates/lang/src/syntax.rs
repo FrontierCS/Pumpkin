@@ -17,7 +17,7 @@
 //! It adds the annotations that the crate's doc names: each parameter with a type after `:` or
 //! without, as is a `def`'s return after `->`, a type being `None`, `bool`, `int`, `float`,
 //! `str`, `list[T]` or `dict[K, V]`, whose `K` is `int`, `float` or `str`, or the host's
-//! `Target`, `Runner`, `Run` or `Payload`.
+//! `Target`, `Runner` or `Payload`.
 //!
 //! Each place where the subset is narrower than the specification is refused at its token, and
 //! the rule of the refusal is written where it is checked: the lexical ones in `lex`, the
@@ -275,7 +275,6 @@ impl Type {
             }
             Self::Hosted(Hosted::Target) => String::from("`Target`s"),
             Self::Hosted(Hosted::Runner(())) => String::from("`Runner`s"),
-            Self::Hosted(Hosted::Run) => String::from("`Run`s"),
             Self::Hosted(Hosted::Payload(())) => String::from("payloads"),
         }
     }

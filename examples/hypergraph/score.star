@@ -12,17 +12,17 @@ def score(target: Target, payload: Payload) -> dict[str, int]:
     """
     return json.decode(target.capture(["python3", "/opt/hypergraph/judge.py"], stdin = payload))
 
-def final_score(target: Target, submissions) -> dict[str, int]:
-    """Scores the agent's final submission.
+def final_score(target: Target, outputs) -> dict[str, int]:
+    """Scores the agent's final vector.
 
     Args:
       target: the judge's sandbox.
-      submissions: each role's payload, or None if it is absent.
+      outputs: each role's payload, or None if it is absent.
 
     Returns:
       The score, zero if the agent submitted nothing.
     """
-    payload = submissions["agent"]
+    payload = outputs["agent"]
     if payload == None:
         return {"score": 0}
     return score(target, payload)

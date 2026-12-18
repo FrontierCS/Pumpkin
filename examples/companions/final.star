@@ -66,12 +66,12 @@ def _round_trip(line):
         return {"said": line}
     return {"median": float(parts[0]), "slowest": float(parts[1]), "exchanges": int(parts[2])}
 
-def final_call(target: Target, _submissions, *, user, companions, hold_seconds):
+def final_call(target: Target, _outputs, *, user, companions, hold_seconds):
     """Checks what holds of the runner's containers, and times the round trips between them.
 
     Args:
       target: the call's target, which holds the runner's session.
-      _submissions: the agent's submission, which it never makes.
+      _outputs: outputs by role. The agent saves none.
       user: `main`'s user.
       companions: each companion in the order declared: its `name`, its `user`, and `before`,
         the name of the one declared before it, if any.

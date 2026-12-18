@@ -20,7 +20,7 @@ Read-only files, such as model weights, mounted in each [sandbox](#sandbox) of a
 
 ### Body
 
-A [task](#task) function that a [call](#call) runs with a handle to its [target](#target) or the caller's state ([bodies](workflows.md#bodies)).
+A [task](#task) function that a [call](#call) runs with a handle to its [target](#target) ([bodies](workflows.md#bodies)).
 
 ### Budget
 
@@ -76,7 +76,7 @@ An observation, such as a call's end, that the [driver](#driver) logs and passes
 
 ### Final call
 
-The one [call](#call) that every [workflow](#workflow) declares. It receives the agents' [submissions](#submission) once their work ends, and its [body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)). **Not** judge, or final target for its target.
+The one [call](#call) that every [workflow](#workflow) declares. It receives the agents' [outputs](#output) once their work ends, and its [body](#body) returns the run's [result](#result) ([the final call](workflows.md#the-final-call)). **Not** judge, or final target for its target.
 
 ### Gateway
 
@@ -84,7 +84,7 @@ The part of the [driver](#driver) that holds its end of each [sandbox](#sandbox)
 
 ### Grant
 
-A role's permission to call a function by a name: a [job function](#job-function), a [now function](#now-function), or a [session](#session)'s lease functions, such as `<name>.open`.
+A role's permission to call a [job function](#job-function), save or lock its [output](#output), or use a [session](#session)'s lease functions, such as `<name>.open`.
 
 ### Hard end
 
@@ -166,10 +166,6 @@ A request from a [sandbox](#sandbox) to an AI model. The [model route](#model-ro
 
 A [role](#role)'s list of the model APIs its code may use, each with the models it allows and any [budget](#budget). Also **route**.
 
-### Now function
-
-A [grant](#grant)'s function whose [body](#body) answers at once, with no sandbox. It may set the caller's [submission](#submission) or end its work.
-
 ### Op
 
 A request, such as a [call](#call), that code in a [sandbox](#sandbox) makes with the `sandboxctl` command. The [decision core](#decision-core) answers each. **Not** operation.
@@ -180,11 +176,15 @@ Whoever runs `pumpkin` on a [machine](#machine). **Not** user, a role's numeric 
 
 ### Outcome
 
-The account of how a [run](#run) ended, in `outcome.json`. For a finished run it includes each agent's [submission](#submission) and the [verdict](#verdict).
+The account of how a [run](#run) ended, in `outcome.json`. For a finished run it includes each agent's [output](#output) and the [verdict](#verdict).
+
+### Output
+
+The last [payload](#payload) an [agent](#agent) saved through an [output grant](workflows.md#agent-output). The [final call](#final-call) receives it once work ends.
 
 ### Payload
 
-The bytes a caller passes to a [job function](#job-function) or [now function](#now-function), which its [body](#body) receives as a `Payload`.
+The bytes a caller sends with a [job function](#job-function) call or saves as its [output](#output). A [body](#body) receives them as a `Payload`.
 
 ### Placing
 
@@ -242,10 +242,6 @@ The isolated environment a [provider](#provider) creates for one instance of a [
 
 In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and use their [runners](#runner). In the [gateway](#gateway), the connection to one [container](#container)'s `sandboxd`, so a sandbox has one session per container.
 
-### Submission
-
-The bytes an [agent](#agent)'s [now function](#now-function) last set with `run.set_submission`. The [final call](#final-call) receives them.
-
 ### Sweep
 
 The [provider](#provider) interface a [reap](#reap) uses to list and delete sandboxes by [run](#run) tag.
@@ -276,7 +272,7 @@ The part of an [outcome](#outcome) that records the [final call](#final-call): t
 
 ### Work
 
-The first of a run's two phases, in which [agents](#agent) run and may submit, until each finishes or the [work deadline](#work-deadline) passes.
+The first of a run's two phases, in which [agents](#agent) run and may save their outputs, until each finishes or the [work deadline](#work-deadline) passes.
 
 ### Work deadline
 

@@ -103,10 +103,9 @@ pub fn pumpkin_dir() -> AbsolutePath {
 /// The directories below [`pumpkin_dir()`], there before a role's first command starts: the
 /// in-sandbox contract that a task's images are written against, the same for every workflow.
 ///
-/// `in` holds what the session's owner puts in, as the agent's standard input
-/// ([`command_stdin()`]); [`out_dir()`] what it collects, as the agent's output; `home` the
-/// commands' home ([`command_env()`]); and [`log_dir()`] their output ([`command_stdout()`],
-/// [`command_stderr()`]). These paths are relative to [`pumpkin_dir()`].
+/// `in` holds inputs such as [`command_stdin()`]. The host collects files from [`out_dir()`].
+/// `home` is the commands' home ([`command_env()`]). [`log_dir()`] holds [`command_stdout()`]
+/// and [`command_stderr()`]. These paths are relative to [`pumpkin_dir()`].
 pub fn pumpkin_subdirs() -> [RelativePath; 4] {
     [in_dir(), out_dir(), home_dir(), log_dir()]
 }
@@ -222,7 +221,7 @@ pub fn model_url() -> String {
 }
 
 // Keep in sync with PROTOCOL_VERSION in examples/smoke/probe.py.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// The most bytes the message of a [`Hello`], or of a presentation, holds, at any version
 /// ([the protocol](crate::sandbox)).

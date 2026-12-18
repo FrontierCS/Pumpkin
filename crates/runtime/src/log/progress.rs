@@ -22,7 +22,7 @@ use super::Direction;
 use super::call::{CallEnd, CallOf, CallSpan};
 use super::logged::{self, CommandOf, Line};
 use super::model_use::{Answered, ModelUse};
-use super::roles::{Grant, Roles};
+use super::roles::Roles;
 use crate::TokenPrices;
 use crate::read_error::{ReadError, form, read_optional};
 use crate::sandbox::SandboxName;
@@ -827,12 +827,11 @@ impl Reading {
                 payload: _,
                 timeout_ns,
             } => {
-                let granted = roles
+                let role = roles
                     .agent_name(*caller)
                     .and_then(|role| roles.grants.get(&(role.to_owned(), grant.clone())))
-                    .cloned()
-                    .unwrap_or_default();
-                let (of, role) = (CallOf::Function(grant.clone()), granted.role);
+                    .map(|grant| grant.role.clone());
+                let of = CallOf::Function(grant.clone());
                 let sandbox = roles.sandbox(role.as_deref(), at);
                 let shared = role
                     .as_ref()
@@ -914,14 +913,13 @@ impl Reading {
             }
         }
         .unwrap_or_default();
-        let granted = roles.grants.get(&(role, grant.to_owned())).cloned();
-        let Grant { role, ready_for } = granted.unwrap_or_default();
+        let granted = roles.grants.get(&(role, grant.to_owned()));
         self.leases.push(LeaseSpan {
             lease,
             grant: grant.to_owned(),
             holder,
-            sandbox: roles.sandbox(role.as_deref(), at),
-            ready_for,
+            sandbox: roles.sandbox(granted.map(|grant| grant.role.as_str()), at),
+            ready_for: granted.and_then(|grant| grant.ready_for),
             closed: None,
             commands: 0,
             last: None,

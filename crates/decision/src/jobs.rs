@@ -40,17 +40,16 @@ pub enum Failure {
     Error(String),
 }
 
-/// What the caller of a function whose body failed hears: a fixed sentence, as the record says
-/// why.
-pub(crate) const BODY_FAILED: &str = "the call's body failed: the run's record says why";
-
 impl Failure {
     /// The failure as the caller of a job function hears of it in a status reply: a fixed
     /// sentence, as the record says why.
     pub(super) fn reply(&self) -> op::Failure {
         let (code, message) = match self {
             Self::Timeout => (FailureCode::CallTimeout, "the call ran past its timeout"),
-            Self::Error(_) => (FailureCode::CallError, BODY_FAILED),
+            Self::Error(_) => (
+                FailureCode::CallError,
+                "the call's body failed: the run's record says why",
+            ),
         };
         op::Failure {
             code,

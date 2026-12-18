@@ -26,7 +26,6 @@ use placement::Placed;
 use schema::ir::{AbsolutePath, ArgumentValue, Argv, Name, Sha256Digest};
 use schema::sandbox::ExitStatus;
 use schema::sandbox::op::{CommandEnd, OpReply, SessionOp, TransferEnd};
-use schema::workflow::body::Effect;
 use schema::workflow::{AgentId, ContainerId, JobFunctionId, SessionId, TargetId, Workflow};
 
 mod call;
@@ -79,44 +78,16 @@ pub struct PayloadRef {
 pub enum Request {
     /// See [`OpCall::Ops`](schema::sandbox::op::OpCall::Ops).
     Ops,
-    /// See [`OpCall::Call`](schema::sandbox::op::OpCall::Call): a call of any function but a now
-    /// function.
+    /// Calls a job function or an output grant.
     Call {
         function: Name,
         payload: PayloadRef,
         arguments: BTreeMap<Name, String>,
     },
-    /// A call of the now function named `function`, as [`OpCall::Call`] makes it, with what its
-    /// body's evaluation gave, or why it gave nothing.
-    ///
-    /// [`OpCall::Call`]: schema::sandbox::op::OpCall::Call
-    Now {
-        function: Name,
-        payload: PayloadRef,
-        evaluated: Result<Evaluated, Unevaluated>,
-    },
     /// See [`OpCall::Status`](schema::sandbox::op::OpCall::Status).
     Status { job: u64 },
     /// See [`OpCall::Session`](schema::sandbox::op::OpCall::Session).
     Session { grant: Name, op: SessionOp },
-}
-
-/// What a now function's body gave: the effects it proposes, in order, and what it returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Evaluated {
-    pub effects: Vec<Effect>,
-    /// See [`CallResult::returned_by`].
-    pub returned: CallResult,
-}
-
-/// Why a now function's call gave no evaluation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unevaluated {
-    /// One of its caller's arguments didn't read, in the words its caller hears.
-    Unread(String),
-    /// Its body failed, for this reason, which the record keeps, and its caller hears a fixed
-    /// sentence of.
-    Failed(String),
 }
 
 /// What the runtime observed.
@@ -223,11 +194,11 @@ pub enum Action {
     StartAgents,
     /// Answers op `op`.
     Reply { op: OpId, reply: OpReply },
-    /// Runs the final body on a fresh sandbox of its target with the agents' submissions.
+    /// Runs the final body on a fresh sandbox of its target with the agents' outputs.
     /// Its timeout and the runtime's reports are as for [`Action::StartCall`].
     StartFinalCall {
         job: JobId,
-        /// One entry for each agent in declaration order, including those that submitted nothing.
+        /// One entry for each agent in declaration order, including those that saved nothing.
         selections: Vec<(AgentId, Option<PayloadRef>)>,
         timeout: Duration,
     },
@@ -293,7 +264,7 @@ pub enum Action {
     },
     /// Closes lease `lease` wherever it is, and destroys its sandbox with whatever runs in it.
     CloseLease { lease: LeaseId },
-    /// Freezes this agent's sandbox, collects its outputs and destroys it. The runtime
+    /// Freezes this agent's sandbox, collects its files and destroys it. The runtime
     /// reports [`Event::AgentTornDown`] once teardown completes, including a failed start.
     TearDownAgent { agent: AgentId },
     /// Stop and delete the shared sandbox after all work calls have drained.
@@ -337,16 +308,16 @@ pub enum WorkEnd {
     Deadline,
     /// A call ended the agent's work, and the agent was still running when the grace after it ran
     /// out ([`finalize_grace`](schema::workflow::Agent::finalize_grace)). An agent that exits
-    /// within it ends its work with [`AgentExited`](Self::AgentExited), and its submission
+    /// within it ends its work with [`AgentExited`](Self::AgentExited), and its output
     /// is still the locked one.
     Finalized,
     AgentExited(ExitStatus),
     AgentFailed(String),
 }
 
-/// A submission the agent made.
+/// The agent's last saved output.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Submission {
+pub struct AgentOutput {
     pub payload: PayloadRef,
     /// Whether the agent marked it as its final one.
     pub finalized: bool,
@@ -356,7 +327,7 @@ pub struct Submission {
 pub struct AgentOutcome {
     pub agent: AgentId,
     pub work_end: WorkEnd,
-    pub submission: Option<Submission>,
+    pub output: Option<AgentOutput>,
     /// The runtime records a model route failure here after its in-flight requests have ended.
     pub route_failure: Option<String>,
 }
@@ -612,8 +583,8 @@ impl<'w> Core<'w> {
         self.leases_due().map_or(phase, |lease| phase.min(lease))
     }
 
-    /// Whether this agent locked its submission with `run.end_work()`.
-    pub fn submission_locked(&self, agent: AgentId) -> bool {
+    /// Whether `agent` has locked its output, even if it saved none, and even once it is torn down.
+    pub fn output_locked(&self, agent: AgentId) -> bool {
         self.agents
             .get(&agent)
             .is_some_and(|work| work.grace_end.is_some())
@@ -641,7 +612,7 @@ impl<'w> Core<'w> {
     pub fn model_requests_allowed(&self, caller: Caller, at: Duration) -> bool {
         match caller {
             // A harness asks its model after each command, the finalize's too, and fails its turn
-            // if refused; the locked submission keeps any answer off the result.
+            // if refused; the locked output keeps any answer off the result.
             Caller::Agent(agent) => self.work_due(agent).is_some_and(|(end, _)| at < end),
             // A call's route is open while it may make ops, which its timeout bounds.
             Caller::Job(_) => self.working(caller).is_ok_and(|working| at < working.end()),

@@ -51,15 +51,6 @@ impl Write for Count {
     }
 }
 
-/// An effect on the run's state that a now function's body proposes, which its call applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effect {
-    /// The call's payload becomes the caller's submission, replacing the last.
-    SetSubmission,
-    /// Locks the caller's submission and ends its work once its grace has run out.
-    EndWork,
-}
-
 /// The target of a job's call, as its body drives it. A method's `Err` is why it failed, which
 /// ends the call.
 pub trait Target {

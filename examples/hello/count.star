@@ -1,3 +1,4 @@
+# section:count
 """The body of the agent's job function `count`."""
 
 def count(target: Target, payload: Payload) -> dict[str, int]:
@@ -13,3 +14,5 @@ def count(target: Target, payload: Payload) -> dict[str, int]:
     target.put("/workspace/greeting", payload)
     target.run(["sh", "-c", "printf '{\"lines\": %s, \"bytes\": %s}' $(wc -l < greeting) $(wc -c < greeting) > counts.json"])
     return json.decode(target.get("/workspace/counts.json"))
+
+# endsection:count

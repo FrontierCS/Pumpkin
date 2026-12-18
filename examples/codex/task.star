@@ -4,7 +4,6 @@ the submitted bytes."""
 load("//budget.star", "budgeted")
 load("//codex/final.star", "final_call")
 load("//harness/codex/codex.star", "codex")
-load("//submit.star", "submission")
 
 MODEL = arg("model", str)
 EFFORT = arg("effort", str, default = "high")
@@ -18,7 +17,7 @@ agent = codex(
     tools = "native",
     catalog_entry = None,
     workspace = "/workspace",
-    prompt = "Write a greeting to the file `greeting` and finalize it as your submission.\n",
+    prompt = "Write a greeting to the file `greeting` and finalize it as your output.\n",
     finalize_grace_seconds = 60,
 )
 
@@ -33,7 +32,7 @@ workflow(
             "needs": {"cpu_millis": 1000, "memory_bytes": 1 * GiB},
             "runtime": {"agent": agent["runtime"]["agent"] | {
                 "egress": {"model": budgeted(agent["runtime"]["agent"]["egress"]["model"])},
-                "grants": [submission("final", 1 * KiB)],
+                "grants": [{"name": "final", "output": "submit"}],
             }},
         },
         {

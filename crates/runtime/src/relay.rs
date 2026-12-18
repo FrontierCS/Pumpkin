@@ -166,8 +166,7 @@ impl Relay {
                 }
             }
             Message::Session(_, _, Arrival::Op(incoming)) => {
-                // A call's target holds no now function.
-                let (request, unanswered) = request(incoming, |_, _| None);
+                let (request, unanswered) = request(incoming);
                 self.asked = Some(unanswered.into_incoming());
                 let (at, trees) = (child.clock.now(), session.trees());
                 child.report(Report::Op {
