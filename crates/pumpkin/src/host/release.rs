@@ -354,8 +354,8 @@ fn active_protected() -> BTreeSet<String> {
         protected.insert(tag);
     }
     if let Ok(Some(passwd)) = super::user_passwd() {
-        let jobs_dir = passwd.home.join(crate::job::JOBS);
-        let runtime_jobs = crate::job::runtime_jobs_for(passwd.uid);
+        let jobs_dir = passwd.home.join(jobs::JOBS);
+        let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
         protected.extend(layout::active_job_releases(
             &jobs_dir,
             &runtime_jobs,

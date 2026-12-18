@@ -146,6 +146,16 @@ fn ended(dir: &Path) -> Result<Option<UnixTime>, ReadError> {
     }
 }
 
+/// A job whose run has no record, as `ls` lists it: `building` while its unit is `running`, or
+/// `unstarted` once the unit has ended.
+pub fn job_listed(running: bool) -> Listed {
+    if running {
+        Listed::Building
+    } else {
+        Listed::Unstarted
+    }
+}
+
 /// Whether `id` starts with one of `prefixes`, or there are none, as [`listed_in`] picks a run.
 pub fn picked(prefixes: &[String], id: &str) -> bool {
     prefixed(prefixes, id)

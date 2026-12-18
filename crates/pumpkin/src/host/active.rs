@@ -7,13 +7,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
+use jobs::JOBS;
 use rustix::process::Signal;
 use stdx::Context as _;
 use voice::{Exit, say};
 
 use super::{UserPasswd, command, run};
 use crate::counted;
-use crate::job::{DrainStatus, JOBS, UNIT_PREFIX};
+use crate::job::{DrainStatus, UNIT_PREFIX};
 
 const POLL: Duration = Duration::from_secs(2);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -193,7 +194,7 @@ fn interrupted_sleep(duration: Duration) -> bool {
 }
 
 fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
-    let runtime_jobs = crate::job::runtime_jobs_for(passwd.uid);
+    let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
     let runtime_ids = crate::job::ids(&runtime_jobs)?;
     let mut states = systemd_job_states(passwd)?;
     for id in runtime_ids {
@@ -217,7 +218,7 @@ fn collect(passwd: &UserPasswd) -> Result<Vec<ActiveJob>, String> {
 }
 
 fn systemd_job_states(passwd: &UserPasswd) -> Result<BTreeMap<String, JobState>, String> {
-    let runtime_dir = crate::job::runtime_dir_for(passwd.uid);
+    let runtime_dir = jobs::runtime_dir_for(passwd.uid);
     let socket = runtime_dir.join("systemd/private");
     if !socket.try_exists().context(socket.display())? {
         return Ok(BTreeMap::new());

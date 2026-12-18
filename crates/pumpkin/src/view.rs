@@ -149,8 +149,8 @@ impl Answering {
         // The command that runs a run again from here would name the controller's paths.
         let view = self.view.get_or_insert_with(|| View {
             again: false,
-            jobs: Some(home.join(crate::job::JOBS)),
-            ..View::new(home.join(crate::job::runs()), false, at.clone())
+            jobs: Some(home.join(jobs::JOBS)),
+            ..View::new(workspace::runs_below(home), false, at.clone())
         });
         view.at = at;
         let response = match Request::get(target, deflate) {
@@ -628,7 +628,7 @@ impl View {
             Record::names(&self.runs)?
         };
         if let Some(jobs) = &self.jobs {
-            names.extend(crate::serve::job_ids(jobs)?);
+            names.extend(jobs::job_ids(jobs)?);
             names.sort_unstable();
             names.dedup();
         }
@@ -679,7 +679,7 @@ impl View {
         if !job.try_exists().context(job.display())? {
             return Ok(None);
         }
-        let listed = crate::serve::job_listed(id)?;
+        let listed = progress::listing::job_listed(jobs::running(id)?);
         let row = progress::Row::of(id, &listed, UnixTime::now(), &self.at);
         Ok(Some(listed_json(&self.membered(row)?, None).into()))
     }
@@ -687,7 +687,7 @@ impl View {
     /// `row` with its run's member, if a job started the run.
     fn membered(&self, mut row: progress::Row) -> Result<progress::Row, String> {
         if let Some(jobs) = &self.jobs {
-            row.member = crate::job::run_member(&jobs.join(&row.id))?;
+            row.member = jobs::run_member(&jobs.join(&row.id))?;
         }
         Ok(row)
     }

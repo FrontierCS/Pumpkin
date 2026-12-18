@@ -607,6 +607,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs"
+version = "0.0.0"
+dependencies = [
+ "members",
+ "stdx",
+]
+
+[[package]]
 name = "lang"
 version = "0.0.0"
 dependencies = [
@@ -883,6 +891,7 @@ dependencies = [
  "guide",
  "install",
  "jiff",
+ "jobs",
  "lang",
  "libc",
  "members",

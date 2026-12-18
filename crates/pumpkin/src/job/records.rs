@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use controller_link::record::Revision;
+use jobs::JOBS;
 use members::Member;
 use provider::RunTag;
 use retention::KEPT_DAYS;
@@ -17,7 +18,7 @@ use runtime::Record;
 use stdx::Context as _;
 use voice::say;
 
-use super::{JOBS, ids};
+use super::ids;
 use crate::{counted, size};
 
 // Older builds write `copied`, which names no revision, and prune on its time. A name of its own
@@ -35,10 +36,10 @@ pub(crate) fn mark_copied(
     revision: &Revision,
 ) -> Result<(), String> {
     let job = home.join(JOBS).join(id.as_str());
-    if super::run_member(&job)?.as_ref() != Some(member) {
+    if jobs::run_member(&job)?.as_ref() != Some(member) {
         return Ok(());
     }
-    let dir = home.join(super::runs()).join(id.as_str());
+    let dir = workspace::runs_below(home).join(id.as_str());
     Record::released(&dir, || {
         if !current(&dir, revision)? {
             return Err(format!(

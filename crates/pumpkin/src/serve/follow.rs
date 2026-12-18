@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use controller_link::follow::{self, Message};
+use jobs::JOBS;
 use progress::ending::{Polls, milestones};
 use provider::RunTag;
 use runtime::{ReadError, Record, Writer};
@@ -14,7 +15,6 @@ use schema::frame;
 use stdx::Context as _;
 
 use super::exists;
-use crate::job::{self, JOBS};
 use crate::link;
 
 pub(super) fn answer(
@@ -43,7 +43,7 @@ fn follow(
     if !exists(&dir)? {
         return Err(format!("there is no job {id} here"));
     }
-    let active = job::jobs()?.join(id);
+    let active = jobs::tmpfs()?.join(id);
     let log = dir.join("log");
     let out = dir.join("out");
     let mut polls = Polls::default();
@@ -67,7 +67,7 @@ fn follow(
     }
     ran(
         output,
-        &home.join(job::runs()).join(id),
+        &workspace::runs_below(home).join(id),
         id,
         &active,
         after_cut,

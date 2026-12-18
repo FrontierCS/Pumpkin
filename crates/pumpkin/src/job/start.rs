@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use jobs::JOBS;
 use members::Member;
 use provider::RunTag;
 use retention::KEPT_DAYS;
@@ -13,7 +14,7 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
-use super::{JOBS, OWN, SENT_CONFIG, SENT_MODAL, TREES};
+use super::{OWN, SENT_CONFIG, SENT_MODAL, TREES};
 use crate::link::{self, JobStart, StartAnswer};
 use crate::manifest;
 
@@ -44,7 +45,7 @@ pub(crate) fn start(
     {
         return Err(super::drained(&status.named, &drain));
     }
-    let jobs = super::jobs()?;
+    let jobs = jobs::tmpfs()?;
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -98,7 +99,7 @@ fn new_job(jobs: &Path, id: &str, member: &Member) -> Result<Made, String> {
         .permissions(fs::Permissions::from_mode(0o755))
         .tempdir_in(jobs)
         .context(jobs.display())?;
-    super::write_member(staged.path(), member)?;
+    jobs::write_member(staged.path(), member)?;
     super::release::write(staged.path())?;
     let dir = jobs.join(id);
     fs::rename(staged.path(), &dir).context(dir.display())?;

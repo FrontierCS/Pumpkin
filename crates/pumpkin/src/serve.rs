@@ -20,6 +20,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use jobs::JOBS;
 use members::Member;
 use progress::{Entry, Listing, Row, Unlisted};
 use provider::{RunTag, UnixTime};
@@ -29,7 +30,6 @@ use schema::frame;
 use stdx::Context as _;
 use voice::{Exit, next, say};
 
-use crate::job::JOBS;
 use crate::link::copy::CopiedRequest;
 use crate::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
@@ -133,7 +133,7 @@ fn jobs(home: &Path, member: &Member) -> Result<Jobs, String> {
     let dir = home.join(JOBS);
     let ids = crate::job::ids(&dir)?;
     let jobs = ids.into_iter().map(|id| {
-        let owner = Owner::from(crate::job::member(&dir.join(&id)));
+        let owner = Owner::from(jobs::member(&dir.join(&id)));
         Job { id, owner }
     });
     Ok(Jobs {
@@ -310,7 +310,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
     let now = UnixTime::now();
     let since = progress::listed_since(prefixes, all, now);
-    let runs = home.join(crate::job::runs());
+    let runs = workspace::runs_below(home);
     let (mut listing, mut unlisted) =
         progress::listing::listed_in(&runs, false, prefixes, since, now, at)?;
     unstarted(home, prefixes, since, now, at, &mut listing)?;
@@ -320,7 +320,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         let Entry::Row(row) = entry else {
             return true;
         };
-        match crate::job::run_member(&jobs.join(id)) {
+        match jobs::run_member(&jobs.join(id)) {
             Ok(member) => {
                 row.member = member;
                 true
@@ -350,13 +350,13 @@ fn unstarted(
     listing: &mut Listing,
 ) -> Result<(), String> {
     let jobs = home.join(JOBS);
-    for id in job_ids(&jobs)? {
+    for id in jobs::job_ids(&jobs)? {
         // A run whose directory is made, or whose record is written, after `listed_in` read the
         // runs is not in `listing` yet, and its job is its row, so that no job drops out.
         if !progress::listing::picked(prefixes, &id) || listing.runs.contains_key(&id) {
             continue;
         }
-        let listed = job_listed(&id)?;
+        let listed = progress::listing::job_listed(jobs::running(&id)?);
         if matches!(listed, progress::Listed::Unstarted)
             && !logged_since(&jobs.join(&id).join("log"), since)?
         {
@@ -369,44 +369,8 @@ fn unstarted(
     Ok(())
 }
 
-/// The ids of the jobs in `jobs`, a home's `JOBS`, which may be missing.
-pub(crate) fn job_ids(jobs: &Path) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(jobs) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context(jobs.display()),
-    };
-    let mut ids = Vec::new();
-    for entry in entries {
-        let name = entry.context(jobs.display())?.file_name();
-        // As `ls` lists them, which leaves out a name that starts with a dot.
-        if let Some(id) = name.to_str().filter(|id| !id.starts_with('.')) {
-            ids.push(id.to_owned());
-        }
-    }
-    Ok(ids)
-}
-
-/// Job `id`, whose run has no record, as `ls` lists it: `building`, or `unstarted` once its unit
-/// has ended.
-pub(crate) fn job_listed(id: &str) -> Result<progress::Listed, String> {
-    let tmpfs = crate::job::jobs()?.join(id);
-    if is_dir(&tmpfs)? {
-        return Ok(progress::Listed::Building);
-    }
-    Ok(progress::Listed::Unstarted)
-}
-
 fn exists(path: &Path) -> Result<bool, String> {
     path.try_exists().context(path.display())
-}
-
-fn is_dir(path: &Path) -> Result<bool, String> {
-    match fs::metadata(path) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).context(path.display()),
-    }
 }
 
 /// Whether `log`, a job's, was written since `since`, or is missing.

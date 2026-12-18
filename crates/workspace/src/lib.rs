@@ -9,11 +9,16 @@ use tempfile::TempDir;
 
 pub const DIR: &str = ".pumpkin";
 
-pub const RUNS: &str = "runs";
+const RUNS: &str = "runs";
 
 /// The repository's working state. The launcher names it when the executable is in the user's
 /// release cache. A directly installed executable finds its enclosing [`DIR`].
 pub struct Workspace(PathBuf);
+
+/// The runs directory below `home`, in the workspace that a controller's user keeps there.
+pub fn runs_below(home: &Path) -> PathBuf {
+    home.join(DIR).join(RUNS)
+}
 
 /// The path of this executable. `expected` ends the message of a failure to find it.
 pub fn exe(expected: &str) -> Result<PathBuf, String> {
