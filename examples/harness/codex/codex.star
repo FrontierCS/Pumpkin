@@ -1,4 +1,4 @@
-"""Codex, OpenAI's coding agent, as an agent's harness: `codex` adds Codex 0.172.0 to an agent's
+"""Codex, OpenAI's coding agent, as an agent's harness: `codex` adds Codex 0.179.0 to an agent's
 image and writes the runtime of one unattended `codex exec`, with the route to its model and,
 if the caller gives one, Codex's catalog entry for it.
 
@@ -10,7 +10,7 @@ host holds the key.
 """
 
 # Where `layer/Dockerfile` installs Codex.
-_ROOT = "/harness/codex-0.172.0"
+_ROOT = "/harness/codex-0.179.0"
 
 # The values of Codex's `model_reasoning_effort`, how hard the model reasons.
 _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
@@ -34,11 +34,13 @@ _FUNCTIONS = {
     # `apply_patch` has no other form than `freeform`, a `custom` tool; the model runs it through
     # the shell, on whose `PATH` Codex puts it.
     "apply_patch_tool_type": None,
-    # Sub-agents' tools are a `namespace` under either multi-agent version.
+    # Sub-agents' tools are a `namespace` under every multi-agent version.
     "multi_agent_version": "disabled",
     # The tools an entry adds to Codex's own, such as `clock`, a `namespace`, and second ways to
-    # ask a user, beside `request_user_input`, which stays.
+    # ask a user.
     "experimental_supported_tools": [],
+    # Tool search, a `tool_search` tool, through which the model finds the tools Codex defers.
+    "supports_search_tool": False,
 }
 
 # The request headers Codex sends that the route passes upstream, besides the Responses API's
@@ -130,8 +132,14 @@ enabled = false
 plugins = false
 apps = false
 image_generation = false
+# No goal tools, which need a thread that Codex keeps, and an ephemeral session keeps none.
+goals = false
 
 [plugins._default]
+enabled = false
+
+# No tool to ask a user a question, which `exec` refuses.
+[tools.experimental_request_user_input]
 enabled = false
 """
 
