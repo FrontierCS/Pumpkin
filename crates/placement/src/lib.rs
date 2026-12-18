@@ -27,6 +27,7 @@ impl Offer<'_> {
             classes,
             policy: Policy {
                 classes: Classes::Configurable(|_, _| true),
+                resources: None,
                 companions: None,
                 asset_path: None,
             },
@@ -162,7 +163,7 @@ where
     let mut rejected = Vec::new();
     for entry @ (candidate, offer) in candidates {
         let facts = (*offer).into();
-        let unmet = misfit::unmet(&sandbox.needs, facts);
+        let unmet = misfit::unmet(&sandbox.needs, facts, candidate.policy);
         let features = features(sandbox, companions, candidate.policy, facts);
         if unmet.is_empty() && features.is_empty() {
             return Ok(entry);
@@ -340,7 +341,11 @@ fn add_class(sandbox: &Sandbox, companions: usize, policies: &[(&Name, Policy)])
         .iter()
         .filter(|(_, p)| {
             matches!(p.classes, Classes::Configurable(can) if can(sandbox, companions))
-                && p.holds_companions(sandbox.needs.resources(), companions)
+                && p.supports(
+                    sandbox.needs.resources(),
+                    sandbox.needs.gpu.as_ref(),
+                    companions,
+                )
                 && p.asset_path
                     .is_none_or(|check| sandbox.assets.iter().all(|a| check(&a.path).is_ok()))
         })

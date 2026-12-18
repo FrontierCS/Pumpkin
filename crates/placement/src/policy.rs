@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
-use schema::ir::{AssetPath, CpuFlag, Name};
+use schema::ir::{AssetPath, CpuFlag, Gpu, Name};
 use schema::workflow::{Offers, Resources, Sandbox};
 
 /// How a provider can satisfy a role that fits none of its classes.
@@ -28,21 +28,31 @@ impl CompanionLimit {
 }
 
 type AssetCheck = fn(&AssetPath) -> Result<(), String>;
+type ResourceCheck = fn(Resources, Option<&Gpu>) -> Result<(), &'static str>;
 
 /// Provider-wide restrictions in addition to each class's offers.
 #[derive(Clone, Copy)]
 pub struct Policy {
     pub classes: Classes,
+    /// Whether the provider can enforce these exact CPU and memory limits for a role that needs
+    /// this GPU.
+    pub resources: Option<ResourceCheck>,
     pub companions: Option<CompanionLimit>,
     pub asset_path: Option<AssetCheck>,
 }
 
 impl Policy {
-    pub(crate) fn holds_companions(self, resources: Resources, declared: usize) -> bool {
-        declared == 0
-            || self
+    pub(crate) fn supports(
+        self,
+        resources: Resources,
+        gpu: Option<&Gpu>,
+        companions: usize,
+    ) -> bool {
+        self.resources
+            .is_none_or(|check| check(resources, gpu).is_ok())
+            && self
                 .companions
-                .is_none_or(|limit| limit.exceeded(resources, declared).is_none())
+                .is_none_or(|limit| limit.exceeded(resources, companions).is_none())
     }
 }
 

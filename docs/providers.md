@@ -15,6 +15,7 @@ The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]
 Pumpkin chooses the smallest fitting class for each role. It compares offered memory first, then CPU. Provider name and class name break ties in lexical order.
 
 - A class must offer at least the requested CPU and memory and have every requested CPU flag. The sandbox receives the role's limits even in a larger class.
+- The provider must support the requested limits. For example, [Modal's CPU-only sandboxes](https://modal.com/docs/guide/resources) support 0.125 to 64 CPUs and 128 MiB to 336 GiB of memory.
 - The stated CPU model, GPU model, and GPU count must match the role's request, including when the role requests none.
 - The class must support every companion and each asset's mount path. On Modal, the companion limit depends on the role's CPU and memory limits.
 

@@ -301,6 +301,7 @@ fn fixed_capacity() {
     };
     let policy = placement::Policy {
         classes: placement::Classes::Fixed("use a larger host"),
+        resources: None,
         companions: None,
         asset_path: None,
     };
@@ -350,6 +351,7 @@ fn eligible_before_size() {
     big.offers.assets = true;
     let policy = placement::Policy {
         classes: placement::Classes::Configurable(|_, _| true),
+        resources: None,
         companions: None,
         asset_path: None,
     };
