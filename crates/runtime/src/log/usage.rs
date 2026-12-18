@@ -14,19 +14,20 @@ use decision::Outcome;
 use schema::ir::{Api, ApiRoute};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use stdx::time::Clock;
 
 use super::call::CallOf;
 use super::model_use::{ModelUse, Tokens};
 use super::progress::{Place, Progress, Sandbox};
 use super::{Log, logged, nanos};
-use crate::{Host, Stopped, TokenPrices, failed_also};
+use crate::{Stopped, TokenPrices, failed_also};
 
 pub(crate) struct Report {
     pub(crate) outcome: Result<Outcome, Stopped>,
     pub(crate) usage: Option<Value>,
 }
 
-impl<H: Host> Log<'_, H> {
+impl<C: Clock> Log<C> {
     pub(crate) fn finish(mut self, dir: &Path, outcome: Result<Outcome, Stopped>) -> Report {
         // An interruption is already recorded when the loop observes it.
         let noted = match &outcome {
@@ -35,8 +36,7 @@ impl<H: Host> Log<'_, H> {
             }
             _ => Ok(()),
         };
-        // Even lines that led to no action must last before publishing the outcome.
-        let outcome = failed_also(failed_also(outcome, noted), self.sync());
+        let outcome = failed_also(outcome, noted);
         match super::progress(dir) {
             Ok(readout) => {
                 let partial = self.incomplete() || !readout.unread.is_empty();

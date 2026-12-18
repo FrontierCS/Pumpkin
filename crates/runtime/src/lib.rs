@@ -57,7 +57,7 @@ pub use body::Bodies;
 use budget::Budget;
 pub use budget::{Budgets, budgets};
 use child::{Message, Report};
-pub use host::{Clock, Durable, Host, Inbox, System};
+pub use host::{Clock, Host, Inbox, System};
 pub use interruption::{Signal, Stopped};
 pub use log::{
     AgentEnd, AgentSpan, CallEnd, CallOf, CallSpan, CallStart, CallerName, Closed, Cost, Direction,
@@ -147,9 +147,9 @@ impl<'r, H: Host> Run<'r, H> {
             (providers.get(name).reserve(&id, &phases))
                 .context(format_args!("reserving on provider `{name}`"))
         })?;
-        let (dir, lock) = record::create(host, runs, id.as_str(), args)?;
-        record::write_ir(host, &dir, placed.workflow())?;
-        sources::write(host, &dir, sources)?;
+        let (dir, lock) = record::create(runs, id.as_str(), args)?;
+        record::write_ir(&dir, placed.workflow())?;
+        sources::write(&dir, sources)?;
         Ok(Self {
             host,
             placed,
@@ -204,7 +204,7 @@ impl<'r, H: Host> Run<'r, H> {
         // The run's calls, leases and model exchanges have ended, and its providers are swept. So
         // the figures cover all that the run did but the write of its outcome.
         recorded["driver"] = log::driver_json(&used());
-        let written = record::write_json(self.host, &self.dir, "outcome.json", &recorded);
+        let written = record::write_json(&self.dir, "outcome.json", &recorded);
         // Released before the lock, which `pumpkin wait` follows, so that a run it saw end holds
         // nothing.
         drop(self.reserved);
@@ -221,7 +221,7 @@ impl<'r, H: Host> Run<'r, H> {
     ) -> Result<log::Report, Stopped> {
         let host = self.host;
         let provided = record::provided(&self.placed, &self.providers, &self.routes, self.prices);
-        record::write_json(host, &self.dir, "provider.json", &provided)?;
+        record::write_json(&self.dir, "provider.json", &provided)?;
         let (published, published_assets) = Published::create(
             &self.id,
             &self.providers,
@@ -238,15 +238,14 @@ impl<'r, H: Host> Run<'r, H> {
         let clock = host.start();
         let unix = UnixTime::of(clock.realtime())?;
         let inbox = clock.inbox();
-        let sandboxes = Sandboxes::new(
+        let sandboxes = Sandboxes::<H>::new(
             published,
             self.id.clone(),
             &self.placed,
             &self.dir,
-            host,
             inbox.sender(),
         );
-        let log = Log::create(host, clock.clone(), &self.dir, published_assets)?;
+        let log = Log::create(clock.clone(), &self.dir, published_assets)?;
         let mut runtime = Runtime {
             placed: &self.placed,
             routes: &self.routes,
@@ -258,7 +257,7 @@ impl<'r, H: Host> Run<'r, H> {
             clock,
             unix_start: unix,
             log,
-            payloads: Payloads::create(host, &self.dir)?,
+            payloads: Payloads::create(&self.dir)?,
             agents: BTreeMap::new(),
             starting: BTreeMap::new(),
             residents: BTreeMap::new(),
@@ -344,8 +343,8 @@ struct Runtime<'r, H: Host> {
     clock: H::Clock,
     /// When the run started, by this host's clock.
     unix_start: UnixTime,
-    log: Log<'r, H>,
-    payloads: Payloads<'r, H>,
+    log: Log<H::Clock>,
+    payloads: Payloads,
     agents: BTreeMap<AgentId, Agent<H::Clock>>,
     // Whether teardown was requested before setup handed over the session or disposed of it.
     starting: BTreeMap<AgentId, bool>,
@@ -480,8 +479,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 self.held_at_lock.extend(held);
             }
             let receipt = self.receipt(core, &event);
-            self.log
-                .event(self.workflow(), at, &event, &actions, receipt.is_some())?;
+            self.log.event(self.workflow(), at, &event, &actions)?;
             if let Some((job, reply)) = receipt {
                 self.answer_body(job, reply);
             }
@@ -490,7 +488,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             // performed: its exchanges in flight then end while the agent's teardown, if the
             // actions hold it, still needs the agent's session. The event that first stops the
             // agent's ends the work phase or the run, so its record lists the agent's teardown or
-            // the run's abandon, and is synced before the route ends too.
+            // the run's abandon, and is written before the route ends too.
             self.end_routes(Some((core, at)));
         }
     }
@@ -677,8 +675,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                 continue;
             };
             let actions = core.handle(at, event.clone());
-            self.log
-                .event(self.workflow(), at, &event, &actions, false)?;
+            self.log.event(self.workflow(), at, &event, &actions)?;
             for action in actions {
                 match action {
                     Action::Reply { op, reply } => self.reply(op, reply, core)?,
@@ -859,11 +856,10 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
     ) -> Result<(), String> {
         let sent = match self.agents.get_mut(&id) {
             // A write past `by` would end the session, which the agent's teardown still needs, for
-            // a delay of the host's own, such as hashing the payload, the log's sync or storing the
-            // payload. The op stays in flight, which wedges the agent's ops, but only until the
-            // core's next act: while the agent works, `by` is the end of the work phase
-            // (`Core::tick_due`), so that act tears the agent down; after `Abandon`, the run's end
-            // drops it.
+            // a delay of the host's own, such as hashing or storing the payload. The op stays in
+            // flight, which wedges the agent's ops, but only until the core's next act: while the
+            // agent works, `by` is the end of the work phase (`Core::tick_due`), so that act tears
+            // the agent down; after `Abandon`, the run's end drops it.
             Some(_) if self.clock.now() >= by => Err(format!(
                 "{what} wasn't sent: it was due by the core's next act, which has come"
             )),

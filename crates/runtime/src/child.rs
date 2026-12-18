@@ -24,7 +24,7 @@ use super::log::Entry;
 use super::sandbox::{Sandboxes, Sessions, Which};
 use super::{Asked, Clock, Host, Inbox, Input, Runtime};
 
-/// A child of the run, as its thread sees it, timed and synced by the host `H`, whose driver
+/// A child of the run, as its thread sees it, timed by the host `H`, whose driver
 /// takes orders of type `O`.
 pub(super) struct Child<'r, H: Host, O: Send + 'static> {
     pub(super) which: Which,
@@ -135,9 +135,9 @@ pub(super) fn run<H: Host, O: Send + 'static>(
 ) {
     let which = child.which;
     let noun = which.noun();
-    // The loop can be held past a child's start, by the agent's teardown's delete or a sync of
-    // the run log, and a sandbox created for a start already due would only be deleted, at or past
-    // the hard end at worst.
+    // The loop can be held past a child's start, as by the agent's teardown's delete, and a
+    // sandbox created for a start already due would only be deleted, at or past the hard end at
+    // worst.
     if child.clock.now() >= child.deadlines.startup {
         let reason =
             format!("{noun} sandbox wasn't created: its start was due by a time that had passed");

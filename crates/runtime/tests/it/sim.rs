@@ -21,8 +21,7 @@
 //! a create's deadline is the clock's, and a step's `sleep <seconds>` moves the clock on that far.
 //!
 //! A test chooses a fault by naming a sentinel, such as `HUNG`, as the sandboxd's path or, through
-//! [`image`], as the image. What a run acts on may go to a [`Journal`], in order with what other
-//! parts of the test's simulated world tell it.
+//! [`image`], as the image.
 
 #![expect(
     clippy::unwrap_used,
@@ -159,7 +158,6 @@ pub(crate) struct Sim {
     // which each instance that `Subject::connect` makes shares, as a platform's instances share
     // its sandboxes.
     state: Arc<Mutex<State>>,
-    journal: Option<Journal>,
     set_ups: Option<Arc<SetUps>>,
     once_logged: Option<OnceLogged>,
     // How long each step of a create takes, if any time.
@@ -216,24 +214,6 @@ impl SetUps {
     }
 }
 
-#[derive(Clone, Default)]
-/// What the simulated provider and host tell, in the order it happened, so that a test reads how
-/// their events interleaved.
-pub(crate) struct Journal {
-    // Shared, as each part tells it from its own thread, and the test reads it.
-    entries: Arc<Mutex<Vec<String>>>,
-}
-
-impl Journal {
-    pub(crate) fn tell(&self, entry: String) {
-        stdx::unpoisoned(self.entries.lock()).push(entry);
-    }
-
-    pub(crate) fn entries(&self) -> Vec<String> {
-        stdx::unpoisoned(self.entries.lock()).clone()
-    }
-}
-
 struct State {
     next: u64,
     sandboxes: BTreeMap<String, Sandbox>,
@@ -254,6 +234,43 @@ struct State {
     record: Option<PathBuf>,
     /// The run's clock, on a simulated host.
     time: Option<SimTime>,
+    /// What each call does as it returns, in the order given, each once.
+    returning: Vec<(Call, Returns)>,
+}
+
+// A call scripted and never made means that the run never reached the order its test forces.
+impl Drop for State {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            assert!(
+                self.returning.is_empty(),
+                "a create or delete that the test scripted never returned: expected the run to \
+                 make it"
+            );
+        }
+    }
+}
+
+/// A create or a delete of a sandbox, by the sandbox's name in its run, such as `job-0`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Call {
+    Create(&'static str),
+    Delete(&'static str),
+}
+
+/// What a call does before it returns, as the machine may hold or slow the thread that makes it.
+#[derive(Clone, Copy)]
+pub(crate) enum Returns {
+    /// Waits until the run log holds this in a line.
+    OnceLogged(&'static str),
+    /// Moves the clock to this time.
+    At(Duration),
+    /// Returns, and moves the clock to this time once the start that made a create has begun to
+    /// look for its sandbox: once it has read the clock to tell when the create returned, and
+    /// then to time its looks.
+    Looking(Duration),
+    /// As `Looking`, once the run log also holds this in a line.
+    LookingOnceLogged(Duration, &'static str),
 }
 
 struct Reserved {
@@ -265,6 +282,8 @@ struct Reserved {
 
 struct Sandbox {
     run: RunTag,
+    // Its name in its run.
+    name: String,
     refusals: u32,
     last: bool,
     listing: Listing,
@@ -313,7 +332,6 @@ struct Status {
     freezing: Freezing,
     // Whether its session ends once its first put is answered.
     brief: bool,
-    journal: Option<Journal>,
     record: Option<PathBuf>,
     time: Option<SimTime>,
     // Taken by the sandbox's first put.
@@ -355,9 +373,8 @@ impl Freezing {
 }
 
 impl Status {
-    fn new(journal: Option<Journal>, record: Option<PathBuf>, time: Option<SimTime>) -> Self {
+    fn new(record: Option<PathBuf>, time: Option<SimTime>) -> Self {
         Self {
-            journal,
             record,
             time,
             ..Self::default()
@@ -392,8 +409,8 @@ impl Sim {
                 assets: Vec::new(),
                 record: None,
                 time: None,
+                returning: Vec::new(),
             })),
-            journal: None,
             set_ups: None,
             once_logged: None,
             step: None,
@@ -422,10 +439,36 @@ impl Sim {
         self
     }
 
+    /// Makes `call`, the first time it is made, do as `returns` says before it returns, after what
+    /// is given for it before.
     #[must_use]
-    pub(crate) fn journaled(mut self, journal: &Journal) -> Self {
-        self.journal = Some(journal.clone());
+    pub(crate) fn returning(self, call: Call, returns: Returns) -> Self {
+        self.state().returning.push((call, returns));
         self
+    }
+
+    // Does what each call that `made` matches is to do as it returns.
+    fn returned(&self, made: impl Fn(Call) -> bool) {
+        let mut state = self.state();
+        let (record, time) = (state.record.clone(), state.time.clone());
+        let returns: Vec<Returns> = (state.returning)
+            .extract_if(.., |(call, _)| made(*call))
+            .map(|(_, returns)| returns)
+            .collect();
+        drop(state);
+        for returns in returns {
+            match (returns, &time) {
+                (Returns::OnceLogged(part), _) => logged(record.as_ref().unwrap(), part),
+                (Returns::At(at), Some(time)) => time.move_to(at),
+                (Returns::Looking(at), Some(time)) => time.moving_after_reads(2, None, at),
+                (Returns::LookingOnceLogged(at, part), Some(time)) => {
+                    time.moving_after_reads(2, Some(part), at);
+                }
+                (Returns::At(_) | Returns::Looking(_) | Returns::LookingOnceLogged(..), None) => {
+                    panic!("a call moves the clock only on a simulated host")
+                }
+            }
+        }
     }
 
     /// Holds the set-ups of the first `sandboxes_count` sandboxes until each has sent its put
@@ -464,10 +507,6 @@ impl Sim {
                 let _ = connection.shutdown(Shutdown::Both);
             }
         }
-    }
-
-    pub(crate) fn journal(&self) -> Option<&Journal> {
-        self.journal.as_ref()
     }
 
     /// Names `record` as the record of the run whose sandboxes it creates, whose log `await_log`
@@ -539,12 +578,6 @@ impl Sim {
             create.instance,
             create.role.name
         ))
-    }
-
-    fn tell(&self, entry: impl FnOnce() -> String) {
-        if let Some(journal) = &self.journal {
-            journal.tell(entry());
-        }
     }
 
     #[must_use]
@@ -756,6 +789,11 @@ impl Sweep for Sim {
             state = self.state();
         }
         state.deleting += 1;
+        let deleting: Vec<String> = (ids.iter())
+            .filter_map(|id| state.sandboxes.get(id.as_str()))
+            .filter(|sandbox| sandbox.of(run))
+            .map(|sandbox| sandbox.name.clone())
+            .collect();
         for sandbox_id in ids {
             let id = sandbox_id.as_str();
             let found = state.sandboxes.get_mut(id);
@@ -793,11 +831,13 @@ impl Sweep for Sim {
             }));
         // Each thread ends once told, and joining it waits for nothing the lock holds.
         drop(state);
-        for (id, sandbox) in deleted {
-            self.tell(|| format!("deleted {id}"));
+        for (_, sandbox) in deleted {
             stop(sandbox);
         }
         self.state().deleting -= 1;
+        self.returned(
+            |call| matches!(call, Call::Delete(name) if deleting.iter().any(|named| named == name)),
+        );
         Undeleted::of(failures)
     }
 
@@ -978,7 +1018,9 @@ impl Creator<SocketDial> for Sim {
     fn create(&self, create: &Create, dial: SocketDial) -> Result<Created, String> {
         self.held(create)?;
         let meets = Meets::Dials(dial.dir.join(SOCKET_NAME));
-        self.timed(|| self.made(create, meets, Vec::new()))
+        let created = self.timed(|| self.made(create, meets, Vec::new()))?;
+        self.returned(|call| matches!(call, Call::Create(name) if name == create.name.as_str()));
+        Ok(created)
     }
 }
 
@@ -1005,6 +1047,7 @@ impl Creator<ListenDials, Listened> for Sim {
         });
         let meets = Meets::Listens(listener, main.grant);
         let created = self.timed(|| self.made(create, meets, beside))?;
+        self.returned(|call| matches!(call, Call::Create(name) if name == create.name.as_str()));
         Ok(Listened {
             created,
             main: main_endpoint,
@@ -1134,6 +1177,7 @@ impl Sim {
         (state.hard_ends).push((create.name.to_string(), create.hard_end));
         let sandbox = Sandbox {
             run: create.run.clone(),
+            name: create.name.to_string(),
             refusals,
             last,
             listing,
@@ -1142,7 +1186,6 @@ impl Sim {
             companions,
         };
         state.sandboxes.insert(id.clone(), sandbox);
-        self.tell(|| format!("created {id}"));
         if made == Made::Lost || late {
             let failed = if made == Made::Lost {
                 "failed"
@@ -1164,14 +1207,11 @@ impl Sim {
         let state = self.state();
         let (record, time) = (state.record.clone(), state.time.clone());
         drop(state);
-        let (journal, turn) = (
-            self.journal.clone(),
-            turns_of(self.turns.filter(|_| accompanied)),
-        );
+        let turn = turns_of(self.turns.filter(|_| accompanied));
         let brief = (self.brief).and_then(|(sandbox, brief)| (sandbox == name).then_some(brief));
         let ends_main = self.ends_main;
         move |container| {
-            let mut status = Status::new(journal.clone(), record.clone(), time.clone());
+            let mut status = Status::new(record.clone(), time.clone());
             status.turn = turn(container);
             status.ends = status.turn.as_ref().map(|turn| Arc::clone(&turn.turns));
             status.brief = brief == Some(container);
@@ -1303,7 +1343,6 @@ impl Subject for Sim {
                 classes: self.ready.classes.clone(),
             },
             state: Arc::clone(&self.state),
-            journal: self.journal.clone(),
             set_ups: self.set_ups.clone(),
             once_logged: self.once_logged.clone(),
             step: self.step,
@@ -1449,6 +1488,7 @@ impl Faults {
 fn stop(sandbox: Sandbox) {
     let Sandbox {
         run: _,
+        name: _,
         refusals: _,
         last: _,
         listing: _,
@@ -2737,16 +2777,10 @@ impl Served {
         op: u32,
         reply: &OpReply,
         replies: &mut Vec<(FromSandbox, Vec<u8>)>,
-        shared: &Mutex<Status>,
     ) -> Option<bool> {
         let caller = self.caller.as_mut().filter(|caller| caller.op == op)?;
         if let Some(stream) = self.pending_start.take() {
             replies.push((FromSandbox::Done { stream }, Vec::new()));
-        }
-        if let Some(journal) = &status(shared).journal {
-            let kind = json!(reply)["kind"].as_str().unwrap().to_owned();
-            // The session numbers its ops from 1, the run log from 0.
-            journal.tell(format!("a session read op {}'s reply: {kind}", op - 1));
         }
         Some(caller.answered(reply, replies))
     }
@@ -2841,7 +2875,7 @@ fn serve(mut connection: Wire, model: bool, shared: &Mutex<Status>) {
                 collect(stream, &path, &mut served, &mut replies);
             }
             ToSandbox::OpReply { op, reply } => {
-                let Some(next) = served.answered(op, &reply, &mut replies, shared) else {
+                let Some(next) = served.answered(op, &reply, &mut replies) else {
                     return;
                 };
                 crashed = next;

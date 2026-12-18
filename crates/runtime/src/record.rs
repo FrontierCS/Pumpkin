@@ -43,10 +43,10 @@ use schema::workflow::{ByRole, Class, Workflow};
 use serde_json::{Map, Value, json};
 use stdx::Context;
 
+use super::TokenPrices;
 use super::log::{self, LogFold, Place, Readout};
 use super::model::{KeptPart, KeptRequest};
 use super::read_error::{ReadError, failed, form, open_required, read_optional};
-use super::{Durable, Host, TokenPrices};
 
 mod ending;
 mod payload;
@@ -219,19 +219,14 @@ pub fn named<'n>(names: &'n [String], run: &str, among: &str) -> Result<&'n str,
 }
 
 /// Makes the record directory of run `id` in `runs`, creating `runs` if need be, with its
-/// `record.json` and its locked `driver.pid`, syncing on `host` each directory that gains an entry;
-/// returns its path, in the canonical path of `runs`.
+/// `record.json` and its locked `driver.pid`, each directory that gains an entry synced; returns
+/// its path, in the canonical path of `runs`.
 ///
 /// It is made as `.<id>.partial`, renamed to `<id>` once locked, so that no reader of `runs` sees
 /// it before its lock. Fails, before it makes anything, if another user could rename an entry on
 /// the path to `runs`.
-pub(super) fn create(
-    host: &impl Host,
-    runs: &Path,
-    id: &str,
-    args: &[String],
-) -> Result<(PathBuf, Lock), String> {
-    create_dirs(host, runs)?;
+pub(super) fn create(runs: &Path, id: &str, args: &[String]) -> Result<(PathBuf, Lock), String> {
+    create_dirs(runs)?;
     // Only the checked path is used from here on: a symlink on `runs` as given may sit in a
     // directory another user may write, who could repoint it once the check is done.
     let runs = &checked(runs)?;
@@ -240,7 +235,7 @@ pub(super) fn create(
         .create(&partial)
         .context(partial.display())?;
     let dir = runs.join(id);
-    match fill(host, &partial, &dir, runs, args) {
+    match fill(&partial, &dir, runs, args) {
         Ok(lock) => Ok((dir, lock)),
         // What was made in `partial` is no record, and nothing else would remove it.
         Err(error) => match fs::remove_dir_all(&partial) {
@@ -254,15 +249,8 @@ pub(super) fn create(
     }
 }
 
-fn fill(
-    host: &impl Host,
-    partial: &Path,
-    dir: &Path,
-    runs: &Path,
-    args: &[String],
-) -> Result<Lock, String> {
+fn fill(partial: &Path, dir: &Path, runs: &Path, args: &[String]) -> Result<Lock, String> {
     write_json(
-        host,
         partial,
         "record.json",
         &json!({ "record_version": RECORD_VERSION, "pumpkin": BUILD.json(), "args": args }),
@@ -272,14 +260,11 @@ fn fill(
     let pid_path = partial.join("driver.pid");
     let mut pid = File::create(&pid_path).context(pid_path.display())?;
     pid.lock().context(pid_path.display())?;
-    writeln!(pid, "{}", std::process::id())
-        .and_then(|()| host.sync(&pid, Durable::All))
-        .context(pid_path.display())?;
-    sync_dir(host, partial)?;
+    writeln!(pid, "{}", std::process::id()).context(pid_path.display())?;
     // Last, so that a record that exists is whole and its `driver.pid` locked. A record directory
     // is never empty, so the rename fails rather than replace one that an id collision names.
     fs::rename(partial, dir).context(dir.display())?;
-    sync_dir(host, runs)?;
+    sync_dir(runs)?;
     Ok(Lock { _file: pid })
 }
 
@@ -625,23 +610,6 @@ pub(super) fn sockets(dir: &Path) -> PathBuf {
 // Never group/world-writable (umask only clears bits), so other users cannot swap sockets below.
 const DIR_MODE: u32 = 0o755;
 
-fn create_dirs(host: &impl Host, dir: &Path) -> Result<(), String> {
-    let missing: Vec<&Path> = (dir.ancestors())
-        .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
-        .collect();
-    (DirBuilder::new().recursive(true).mode(DIR_MODE))
-        .create(dir)
-        .context(dir.display())?;
-    for made in missing.into_iter().rev() {
-        // The parent of a relative path's first component is the empty path: the current directory.
-        let parent = made
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
-        sync_dir(host, parent.unwrap_or(Path::new(".")))?;
-    }
-    Ok(())
-}
-
 /// `runs` made canonical, if no directory on its path, from the root down, can be written by a user
 /// other than this process's, or root, or by a group of more than that user, unless it is sticky,
 /// as `/tmp` is: else another user could rename the record, or a directory above it, and put one of
@@ -816,23 +784,19 @@ pub fn ir_json(workflow: &Workflow) -> String {
     format!("{ir}\n")
 }
 
-pub(super) fn write_json(
-    host: &impl Host,
-    dir: &Path,
-    name: &str,
-    value: &Value,
-) -> Result<(), String> {
-    replace(host, dir, name, format!("{value:#}\n").as_bytes())
+/// Writes `dir/name`, one of the files that a reap reads, as `value`, so that it lasts through a
+/// crash of the machine.
+pub(super) fn write_json(dir: &Path, name: &str, value: &Value) -> Result<(), String> {
+    replace(dir, name, format!("{value:#}\n").as_bytes(), Lasts::Synced)
 }
 
-pub(super) fn write_ir(host: &impl Host, dir: &Path, workflow: &Workflow) -> Result<(), String> {
-    replace(host, dir, "ir.json", ir_json(workflow).as_bytes())
+pub(super) fn write_ir(dir: &Path, workflow: &Workflow) -> Result<(), String> {
+    replace(dir, "ir.json", ir_json(workflow).as_bytes(), Lasts::Written)
 }
 
 /// Writes `dir`'s `sandbox.json`, `dir` made if need be: the sandbox's provider and id, its GPUs if
 /// known, and how its latest delete went, if one was tried.
 pub(super) fn write_sandbox(
-    host: &impl Host,
     dir: &Path,
     provider: &Name,
     id: &SandboxId,
@@ -850,17 +814,31 @@ pub(super) fn write_sandbox(
         };
     }
     fs::create_dir_all(dir).context(dir.display())?;
-    write_json(host, dir, "sandbox.json", &sandbox)
+    write_json(dir, "sandbox.json", &sandbox)
 }
 
-/// Makes `dir/name` hold `bytes`, as it is or as it was, whenever the machine fails: written and
-/// synced aside, then renamed over it, then the directory synced.
-fn replace(host: &impl Host, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+/// Whether a file of the record lasts through a crash of the machine. A reap of a run that a crash
+/// cut short reads `record.json`, `provider.json`, each `sandbox.json`, `outcome.json` and
+/// `reaps.jsonl` to sweep its sandboxes, so each is `Synced`, with the directory that holds it. The
+/// rest is best effort: a crash may cut it short or leave it empty.
+#[derive(Clone, Copy)]
+enum Lasts {
+    Written,
+    Synced,
+}
+
+/// Makes `dir/name` hold `bytes`, written aside and then renamed over it, so that a reader finds
+/// the file as it was or as it is, never a part. If `lasts` says so, the file is synced before the
+/// rename and the directory after it.
+fn replace(dir: &Path, name: &str, bytes: &[u8], lasts: Lasts) -> Result<(), String> {
     let temporary = dir.join(format!(".{name}.partial"));
     let path = dir.join(name);
     let written = File::create(&temporary).and_then(|mut file| {
         file.write_all(bytes)?;
-        host.sync(&file, Durable::All)
+        match lasts {
+            Lasts::Written => Ok(()),
+            Lasts::Synced => file.sync_all(),
+        }
     });
     let renamed = (written.context(temporary.display()))
         .and_then(|()| fs::rename(&temporary, &path).context(path.display()));
@@ -875,21 +853,46 @@ fn replace(host: &impl Host, dir: &Path, name: &str, bytes: &[u8]) -> Result<(),
             )),
         };
     }
-    sync_dir(host, dir)
+    match lasts {
+        Lasts::Written => Ok(()),
+        Lasts::Synced => sync_dir(dir),
+    }
+}
+
+/// Creates `dir` and its missing ancestors, and syncs the directory that gains each.
+fn create_dirs(dir: &Path) -> Result<(), String> {
+    let missing: Vec<&Path> = (dir.ancestors())
+        .take_while(|path| !path.as_os_str().is_empty() && !path.exists())
+        .collect();
+    (DirBuilder::new().recursive(true).mode(DIR_MODE))
+        .create(dir)
+        .context(dir.display())?;
+    for made in missing.into_iter().rev() {
+        // The parent of a relative path's first component is the empty path: the current directory.
+        let parent = made
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        sync_dir(parent.unwrap_or(Path::new(".")))?;
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    File::open(dir)
+        .and_then(|dir| dir.sync_all())
+        .context(dir.display())
 }
 
 /// The record's `payloads/`, where each accepted payload is kept under the digest of its bytes.
-pub(super) struct Payloads<'h, H> {
+pub(super) struct Payloads {
     dir: PathBuf,
-    host: &'h H,
 }
 
-impl<'h, H: Host> Payloads<'h, H> {
-    pub(super) fn create(host: &'h H, record: &Path) -> Result<Self, String> {
+impl Payloads {
+    pub(super) fn create(record: &Path) -> Result<Self, String> {
         let dir = record.join("payloads");
         fs::create_dir(&dir).context(dir.display())?;
-        sync_dir(host, record)?;
-        Ok(Self { dir, host })
+        Ok(Self { dir })
     }
 
     /// Keeps `bytes`, whose reference is `payload`, unless a payload of that digest is kept
@@ -899,7 +902,7 @@ impl<'h, H: Host> Payloads<'h, H> {
         match fs::symlink_metadata(&path) {
             Ok(_) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                replace(self.host, &self.dir, payload.digest.hex(), bytes)
+                replace(&self.dir, payload.digest.hex(), bytes, Lasts::Written)
             }
             Err(error) => Err(error).context(path.display()),
         }
@@ -976,11 +979,4 @@ fn tree_size(dir: &Path) -> io::Result<TreeSize> {
         }
     }
     Ok(size)
-}
-
-/// Syncs `dir` on `host`, so that the entries made in it, or renamed into it, last.
-pub(super) fn sync_dir(host: &impl Host, dir: &Path) -> Result<(), String> {
-    File::open(dir)
-        .and_then(|dir| host.sync(&dir, Durable::All))
-        .context(dir.display())
 }
