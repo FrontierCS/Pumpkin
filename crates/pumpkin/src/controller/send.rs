@@ -18,6 +18,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use controller_protocol::link::store::Missing;
+use controller_protocol::link::{JobStart, StartAnswer, StartRequest};
+use controller_protocol::manifest;
 use provider::RunTag;
 use schema::workflow::Workflow;
 use stdx::Context as _;
@@ -26,9 +29,6 @@ use voice::say;
 
 use super::linking::Build;
 use super::{Name, Reached, SHORT_TIMEOUT};
-use crate::link::store::Missing;
-use crate::link::{JobStart, StartAnswer, StartRequest};
-use crate::manifest;
 
 // How often a send says how much it has sent: often enough that a person sees a send move, and
 // seldom enough that a log of a send of minutes keeps a few lines of it. BuildKit's plain progress

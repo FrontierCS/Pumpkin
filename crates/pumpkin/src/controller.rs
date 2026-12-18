@@ -22,6 +22,7 @@ use std::time::Duration;
 pub(crate) use commands::{cancel, reap, run, wait};
 use config::controller::{Address, Name};
 use config::{Find, Interface};
+use controller_protocol::link::USER;
 pub(crate) use listing::ls;
 use location::{Found, Located, Location};
 use stdx::Context as _;
@@ -31,7 +32,6 @@ use voice::{next, say};
 use workspace::Workspace;
 
 use self::aws::{find, kept};
-use crate::link::USER;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_mins(10);

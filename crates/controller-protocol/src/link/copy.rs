@@ -17,8 +17,8 @@ use super::{Ask, Link, Request};
 const RECORD_ENTRIES: usize = 100_000;
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct CopyRequest {
-    pub(crate) id: String,
+pub struct CopyRequest {
+    pub id: String,
     pub(super) held_bytes: usize,
 }
 
@@ -26,14 +26,14 @@ pub(crate) struct CopyRequest {
 /// If that member is the run's, the controller keeps its record `retention::KEPT_DAYS` days from
 /// then.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct CopiedRequest {
-    pub(crate) id: String,
-    pub(crate) revision: Revision,
+pub struct CopiedRequest {
+    pub id: String,
+    pub revision: Revision,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum CopiedHead {
+pub enum CopiedHead {
     Noted,
 }
 
@@ -55,21 +55,21 @@ impl Request for CopiedRequest {
     }
 }
 
-pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
+pub fn open_file(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
 }
 
-pub(crate) fn stamp_of(metadata: &fs::Metadata) -> Stamp {
+pub fn stamp_of(metadata: &fs::Metadata) -> Stamp {
     Stamp {
         size_bytes: metadata.len(),
         modified_seconds: metadata.mtime(),
     }
 }
 
-pub(crate) fn entries(root: &Path) -> Result<Entries, String> {
+pub fn entries(root: &Path) -> Result<Entries, String> {
     let mut found = Entries::default();
     walk(root, |entry| {
         match entry {
@@ -95,7 +95,7 @@ pub(crate) fn entries(root: &Path) -> Result<Entries, String> {
 }
 
 /// A JSON stream of the names and stamps found in the copy. A file left out is sent again.
-pub(crate) fn held(root: &Path, limit: usize) -> Vec<u8> {
+pub fn held(root: &Path, limit: usize) -> Vec<u8> {
     let mut body = Vec::new();
     let mut left = RECORD_ENTRIES;
     let _ = walk(root, |entry| {

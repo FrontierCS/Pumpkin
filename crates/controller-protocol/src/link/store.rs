@@ -1,5 +1,6 @@
-//! A store query and resumable uploads. Small whole blobs may share one request, as in Bazel's
-//! `BatchUpdateBlobs`
+//! A store query and resumable uploads.
+//!
+//! Small whole blobs may share one request, as in Bazel's `BatchUpdateBlobs`
 //! (<https://github.com/bazelbuild/remote-apis/blob/c2c07e3d718d3d490a4958344d9c3e47de0bfaf3/build/bazel/remote/execution/v2/remote_execution.proto#L365-L388>).
 //! A group gets a `Stored` per blob in order, up to its first failure, which ends its answers.
 
@@ -17,14 +18,14 @@ use super::{Ask, Link, Part, Request};
 use crate::manifest;
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Lacks {
-    pub(crate) manifest: Sha256Digest,
-    pub(crate) body_bytes: usize,
+pub struct Lacks {
+    pub manifest: Sha256Digest,
+    pub body_bytes: usize,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum LacksHead {
+pub enum LacksHead {
     Missing { body_bytes: u64 },
 }
 
@@ -67,15 +68,15 @@ impl Request for Lacks {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Missing {
-    pub(crate) digest: Sha256Digest,
-    pub(crate) size_bytes: u64,
-    pub(crate) held_bytes: u64,
+pub struct Missing {
+    pub digest: Sha256Digest,
+    pub size_bytes: u64,
+    pub held_bytes: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum PutAnswer {
+pub enum PutAnswer {
     Stored,
     NotItsDigest,
     /// The client must ask again which prefix is held before resuming.
@@ -91,7 +92,7 @@ fn small(from: u64, size_bytes: u64) -> bool {
     from == 0 && size_bytes <= SMALL_BYTES
 }
 
-pub(crate) fn groups(mut missing: &[Missing]) -> impl Iterator<Item = &[Missing]> {
+pub fn groups(mut missing: &[Missing]) -> impl Iterator<Item = &[Missing]> {
     std::iter::from_fn(move || {
         missing.first()?;
         let count = missing
@@ -106,7 +107,7 @@ pub(crate) fn groups(mut missing: &[Missing]) -> impl Iterator<Item = &[Missing]
     })
 }
 
-pub(crate) fn check_group(blobs: &[Put]) -> io::Result<()> {
+pub fn check_group(blobs: &[Put]) -> io::Result<()> {
     if !(2..=GROUP_BLOBS).contains(&blobs.len())
         || !blobs.iter().all(|blob| small(blob.from, blob.size_bytes))
     {
@@ -121,14 +122,14 @@ pub(crate) fn check_group(blobs: &[Put]) -> io::Result<()> {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Put {
-    pub(crate) digest: Sha256Digest,
-    pub(crate) from: u64,
-    pub(crate) size_bytes: u64,
+pub struct Put {
+    pub digest: Sha256Digest,
+    pub from: u64,
+    pub size_bytes: u64,
 }
 
 impl Put {
-    pub(crate) fn body_bytes(&self) -> io::Result<u64> {
+    pub fn body_bytes(&self) -> io::Result<u64> {
         self.size_bytes
             .checked_sub(self.from)
             .filter(|_| self.size_bytes <= manifest::BLOB_BYTES)
@@ -142,7 +143,7 @@ impl Put {
 }
 
 /// The bytes of exactly one request, stopped at the next frame when its body is whole.
-pub(crate) struct Parts<'a, R> {
+pub struct Parts<'a, R> {
     input: &'a mut R,
     part: Cursor<Vec<u8>>,
     left: u64,
@@ -150,7 +151,7 @@ pub(crate) struct Parts<'a, R> {
 }
 
 impl<'a, R: Read> Parts<'a, R> {
-    pub(crate) fn new(input: &'a mut R, bytes: u64) -> Self {
+    pub fn new(input: &'a mut R, bytes: u64) -> Self {
         Self {
             input,
             part: Cursor::new(Vec::new()),
@@ -160,7 +161,7 @@ impl<'a, R: Read> Parts<'a, R> {
     }
 
     /// Consumes a body left by a store error or a racing upload that finished first.
-    pub(crate) fn finish(mut self) -> io::Result<()> {
+    pub fn finish(mut self) -> io::Result<()> {
         if let Some(kind) = self.broken {
             return Err(kind.into());
         }
@@ -204,7 +205,7 @@ impl<R: Read> Read for Parts<'_, R> {
 
 impl Link {
     /// Sends the group. Read one `put_answer` per input until its first failure.
-    pub(crate) fn send_puts(
+    pub fn send_puts(
         &mut self,
         inputs: Vec<(&Missing, Box<dyn Read + '_>)>,
         mut progress: impl FnMut(u64),
@@ -250,7 +251,7 @@ impl Link {
         Ok(())
     }
 
-    pub(crate) fn put_answer(&mut self) -> Result<Result<PutAnswer, String>, Unanswered> {
+    pub fn put_answer(&mut self) -> Result<Result<PutAnswer, String>, Unanswered> {
         match self.received("the upload's answer")? {
             Head::Answered(answer) => Ok(Ok(answer)),
             Head::Refused { message } => Ok(Err(message)),

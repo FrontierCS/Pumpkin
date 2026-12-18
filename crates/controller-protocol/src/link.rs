@@ -1,6 +1,5 @@
-//! The link between a client and its controller: `pumpkin controller serve` ([`crate::serve`]),
-//! of the client's own build, on the standard input and output of one `ssh`, in
-//! [`schema::frame`]'s frames.
+//! The link between a client and its controller: `pumpkin controller serve`, of the client's own
+//! build, on the standard input and output of one `ssh`, in [`schema::frame`]'s frames.
 //!
 //! `serve` speaks first, a [`Hello`], whose form never changes. Then the client asks one
 //! [`Request`] at a time, and each gets its own [`Request::Answer`], whose body, if it has one,
@@ -17,10 +16,10 @@
 //! With none there, the command says [`Hello::Absent`], and the client uploads its build
 //! ([`installing`]) and links again.
 
-pub(crate) mod copy;
+pub mod copy;
 mod health;
 mod said;
-pub(crate) mod store;
+pub mod store;
 
 use std::io::{self, BufReader, Read, Write};
 use std::ops::ControlFlow;
@@ -30,7 +29,6 @@ use std::thread;
 use std::time::SystemTime;
 
 use controller_link::follow::{Finished, Follower, Output};
-pub(crate) use controller_link::stream::refuse;
 use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
 use controller_link::{cancel, record};
 use members::Member;
@@ -42,23 +40,23 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use view::{ContentType, Status, Viewed};
 
-pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
+pub use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
-pub(crate) use self::said::{Said, ssh_failed};
+pub use self::said::{Said, ssh_failed};
 use crate::manifest;
 
 /// The controller's user, which runs every Pumpkin process there.
-pub(crate) const USER: &str = "pumpkin";
+pub const USER: &str = "pumpkin";
 
 // Room for a job's keys and configuration.
-pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
+pub const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
 
-pub(crate) type CancelAnswer = cancel::Answer<RunReaped>;
+pub type CancelAnswer = cancel::Answer<RunReaped>;
 
 /// What `serve` says first, in a frame with no body.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Hello {
+pub enum Hello {
     /// It answers what follows.
     Serving,
     /// The controller has no `serve` of the client's build, so [`command`] printed this.
@@ -66,7 +64,7 @@ pub(crate) enum Hello {
 }
 
 /// A request, which `serve` answers with its [`Request::Answer`], or refuses.
-pub(crate) trait Request {
+pub trait Request {
     type Answer;
     /// The answer's head: an enum tagged by `type`, as [`Head`] is, by tags of its own, so that no
     /// other request's answer reads as one.
@@ -85,7 +83,7 @@ pub(crate) trait Request {
 /// A request's head, followed by its body in frames of their own.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Ask {
+pub enum Ask {
     Copy(copy::CopyRequest),
     Copied(copy::CopiedRequest),
     Follow {
@@ -127,7 +125,7 @@ impl Ask {
     }
 
     /// Reads the buffered body before the request takes effect. A `Put` streams its own body.
-    pub(crate) fn read_buffered_body(&self, input: &mut impl Read) -> io::Result<Vec<u8>> {
+    pub fn read_buffered_body(&self, input: &mut impl Read) -> io::Result<Vec<u8>> {
         let bytes = self.buffered_bytes()?;
         let mut body = Vec::new();
         store::Parts::new(input, bytes as u64).read_to_end(&mut body)?;
@@ -135,21 +133,22 @@ impl Ask {
     }
 }
 
-/// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
-/// none, as `ls` lists them, with those that ended before [`progress::listed_since`] by
-/// `serve`'s clock named only as older. Their commands to run next name `controller`, the client's
-/// name for the controller.
+/// A listing of the runs there, as `ls` lists them.
+///
+/// It lists the runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all
+/// with none, with those that ended before [`progress::listed_since`] by `serve`'s clock named only
+/// as older. Their commands to run next name `controller`, the client's name for the controller.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct ListRequest {
-    pub(crate) prefixes: Vec<String>,
+pub struct ListRequest {
+    pub prefixes: Vec<String>,
     /// Whether to list each run, not only those that are live or ended within the last day.
-    pub(crate) all: bool,
-    pub(crate) controller: config::controller::Name,
+    pub all: bool,
+    pub controller: config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum ListedHead {
+pub enum ListedHead {
     /// The [`Listed`]'s JSON, in a body of `body_bytes`.
     Listed { body_bytes: u64 },
 }
@@ -176,45 +175,45 @@ impl Request for ListRequest {
 
 /// The runs that `serve` listed, and those that it couldn't list.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Listed {
-    pub(crate) listing: Listing,
-    pub(crate) unlisted: Vec<Unlisted>,
+pub struct Listed {
+    pub listing: Listing,
+    pub unlisted: Vec<Unlisted>,
 }
 
 /// The runs' jobs there, as `jobs::ids` lists them, each with its member.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct JobsRequest {}
+pub struct JobsRequest {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum JobsHead {
+pub enum JobsHead {
     /// The [`Jobs`]' JSON, in a body of `body_bytes`, as it may outgrow a frame's message.
     Jobs { body_bytes: u64 },
 }
 
 /// The jobs there, and the member that `serve` acts for.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Jobs {
-    pub(crate) member: Member,
-    pub(crate) jobs: Vec<Job>,
+pub struct Jobs {
+    pub member: Member,
+    pub jobs: Vec<Job>,
 }
 
 /// A run's job, and whom it names as the member who started it.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Job {
-    pub(crate) id: String,
-    pub(crate) owner: Owner,
+pub struct Job {
+    pub id: String,
+    pub owner: Owner,
 }
 
 /// When job `id` started, which is when its id was minted, or `None` if it is no id.
-pub(crate) fn started(id: &str) -> Option<SystemTime> {
+pub fn started(id: &str) -> Option<SystemTime> {
     runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
 }
 
 /// The member that a job names.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Owner {
+pub enum Owner {
     Member {
         member: Member,
     },
@@ -257,25 +256,25 @@ impl Request for JobsRequest {
 /// The body holds one key per upstream, in name order, the optional Modal file, then the job's
 /// JSON. A repeat of the same id leaves the first job alone.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct StartRequest {
+pub struct StartRequest {
     body_bytes: usize,
     credential_bytes: usize,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct JobStart {
-    pub(crate) id: String,
-    pub(crate) repo: String,
-    pub(crate) tree: Sha256Digest,
-    pub(crate) install: Sha256Digest,
-    pub(crate) words: Vec<String>,
-    pub(crate) sent: config::Sent,
-    pub(crate) key_bytes: Vec<usize>,
-    pub(crate) modal_bytes: Option<usize>,
+pub struct JobStart {
+    pub id: String,
+    pub repo: String,
+    pub tree: Sha256Digest,
+    pub install: Sha256Digest,
+    pub words: Vec<String>,
+    pub sent: config::Sent,
+    pub key_bytes: Vec<usize>,
+    pub modal_bytes: Option<usize>,
 }
 
 impl StartRequest {
-    pub(crate) fn encode(start: &JobStart, body: &mut Vec<u8>) -> Result<Self, String> {
+    pub fn encode(start: &JobStart, body: &mut Vec<u8>) -> Result<Self, String> {
         let credential_bytes = body.len();
         serde_json::to_writer(&mut *body, start)
             .map_err(|error| format!("writing the job's start: {error}"))?;
@@ -285,7 +284,7 @@ impl StartRequest {
         })
     }
 
-    pub(crate) fn decode(self, body: &[u8]) -> Result<(JobStart, &[u8]), String> {
+    pub fn decode(self, body: &[u8]) -> Result<(JobStart, &[u8]), String> {
         let (credentials, job) = body
             .split_at_checked(self.credential_bytes)
             .ok_or("the job's credentials exceed its request body")?;
@@ -304,7 +303,7 @@ impl StartRequest {
     }
 }
 
-pub(crate) enum StartAnswer {
+pub enum StartAnswer {
     Started { unrecorded: Option<String> },
     AlreadyStarted,
     Unconfirmed { message: String },
@@ -312,7 +311,7 @@ pub(crate) enum StartAnswer {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum StartHead {
+pub enum StartHead {
     /// The job started, though the controller couldn't record that it did, for the reason that
     /// `unrecorded` gives, if any.
     Started {
@@ -354,24 +353,24 @@ impl Request for StartRequest {
 /// Stops a job, with the optional Modal credentials needed to reap its run. Unless
 /// `any_member`, a job of another member than the one `serve` acts for is refused.
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct CancelRequest {
-    pub(crate) id: String,
-    pub(crate) any_member: bool,
-    pub(crate) modal_bytes: Option<usize>,
+pub struct CancelRequest {
+    pub id: String,
+    pub any_member: bool,
+    pub modal_bytes: Option<usize>,
 }
 
 /// Reaps the ended or lost runs that this build wrote there, with the optional Modal credentials
 /// needed to reach their providers.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct ReapRequest {
-    pub(crate) modal_bytes: Option<usize>,
+pub struct ReapRequest {
+    pub modal_bytes: Option<usize>,
 }
 
 /// What `serve` streams in answer to a [`ReapRequest`]: a [`Self::Run`] for each run, as it is
 /// reaped, then [`Self::Reaped`].
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum ReapHead {
+pub enum ReapHead {
     /// What came of a run, a [`Reaping`]'s JSON, in a body of `body_bytes`.
     Run { body_bytes: u64 },
     /// The reap is whole.
@@ -380,13 +379,13 @@ pub(crate) enum ReapHead {
 
 impl ReapRequest {
     /// Writes what came of a run, as the answer's next [`ReapHead::Run`].
-    pub(crate) fn write_run(output: &mut impl Write, reaping: &Reaping) -> io::Result<()> {
+    pub fn write_run(output: &mut impl Write, reaping: &Reaping) -> io::Result<()> {
         stream::json::write(output, |body_bytes| ReapHead::Run { body_bytes }, reaping)
     }
 
     /// Reads the answer to a reap, once sent, giving `reported` what came of each run as it
     /// arrives; or the message of its refusal, or `reported`'s error.
-    pub(crate) fn read(
+    pub fn read(
         link: &mut Link,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<Result<(), String>, Unanswered> {
@@ -406,20 +405,21 @@ impl ReapRequest {
     }
 }
 
-/// A `GET` of `target`, a path with an optional query, of the view's data of the runs there
-/// ([`view`]), whose body may come deflated if `deflate`. What fails, such as a run that
-/// isn't there, is answered with the view's status for it, never refused.
+/// A `GET` of the view's data of the runs there ([`view`]).
+///
+/// `target` is a path with an optional query, and the body may come deflated if `deflate`. What
+/// fails, such as a run that isn't there, is answered with the view's status for it, never refused.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct ViewRequest {
-    pub(crate) target: String,
-    pub(crate) deflate: bool,
+pub struct ViewRequest {
+    pub target: String,
+    pub deflate: bool,
     /// The client's name for the controller, which the reply's commands to run next name.
-    pub(crate) controller: config::controller::Name,
+    pub controller: config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum ViewedHead {
+pub enum ViewedHead {
     /// The view's reply, whose body is of `body_bytes`.
     Viewed {
         status: String,
@@ -488,7 +488,7 @@ impl Request for ViewRequest {
 
 /// Writes the answer to `request` that `answering` gives, or the refusal of the message it
 /// returns.
-pub(crate) fn answer<R: Request>(
+pub fn answer<R: Request>(
     output: &mut impl Write,
     request: R,
     answering: impl FnOnce(R) -> Result<R::Answer, String>,
@@ -505,17 +505,21 @@ pub(crate) fn answer<R: Request>(
 }
 
 /// The install of the build whose manifest has the SHA-256 `digest`, relative to the controller
-/// user's home. Its `bin/` holds the build's files whole. Its `pumpkin` is the build's `serve`, and
-/// each job of the build runs it.
-pub(crate) fn install(digest: &Sha256Digest) -> String {
+/// user's home.
+///
+/// Its `bin/` holds the build's files whole. Its `pumpkin` is the build's `serve`, and each job of
+/// the build runs it.
+pub fn install(digest: &Sha256Digest) -> String {
     format!("{}/{}", workspace::DIR, digest.hex())
 }
 
-/// The command that a link's `ssh` runs on the controller: the `serve` installed there for the
-/// build whose manifest has the SHA-256 `digest`, or the frame of [`Hello::Absent`] if it is
-/// missing. `serve` takes the shell's positional parameters, which the controller's forced
-/// command gives ([`members::Members::authorized_keys`]), as `--member <name>`.
-pub(crate) fn command(digest: &Sha256Digest) -> String {
+/// The command that a link's `ssh` runs on the controller.
+///
+/// It runs the `serve` installed there for the build whose manifest has the SHA-256 `digest`, or
+/// prints the frame of [`Hello::Absent`] if it is missing. `serve` takes the shell's positional
+/// parameters, which the controller's forced command gives
+/// ([`members::Members::authorized_keys`]), as `--member <name>`.
+pub fn command(digest: &Sha256Digest) -> String {
     let mut absent = Vec::new();
     if let Err(error) = frame::write(&mut absent, &Hello::Absent, &[]) {
         unreachable!("a `Vec` takes every byte of a frame with no body: {error}");
@@ -530,11 +534,13 @@ pub(crate) fn command(digest: &Sha256Digest) -> String {
 }
 
 /// The script that installs the `tar` archive on standard input as the `serve` that [`command`]
-/// runs. Its files must match `manifest`. The script writes them into a directory of its own in
-/// the install and checks them. It makes them 0555 and renames the directory into place whole as
-/// the install's `bin/`, so that no `serve` or job runs a part of an install. An install that
-/// another client renamed there first is as good.
-pub(crate) fn installing(manifest: &manifest::Manifest) -> String {
+/// runs.
+///
+/// Its files must match `manifest`. The script writes them into a directory of its own in the
+/// install and checks them. It makes them 0555 and renames the directory into place whole as the
+/// install's `bin/`, so that no `serve` or job runs a part of an install. An install that another
+/// client renamed there first is as good.
+pub fn installing(manifest: &manifest::Manifest) -> String {
     let install = install(&manifest.name());
     let listing: String = manifest
         .entries()
@@ -570,7 +576,7 @@ mv --no-target-directory "$made" bin 2>/dev/null || [ -x bin/pumpkin ] || {{
 
 /// An `ssh` that runs [`command`], and its standard input and output, until the link is dropped,
 /// which ends the `ssh`.
-pub(crate) struct Link {
+pub struct Link {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -579,7 +585,7 @@ pub(crate) struct Link {
 
 impl Link {
     /// Runs `ssh`, an `ssh` that runs [`command`]; an error says why it didn't start.
-    pub(crate) fn start(mut ssh: Command) -> Result<Self, String> {
+    pub fn start(mut ssh: Command) -> Result<Self, String> {
         // A pipe, never this process's own standard error. OpenSSH makes each of its standard
         // streams that isn't a terminal non-blocking, and blocking again only as it closes it,
         // which an `ssh` killed, or ended by a fatal error, never does. A write to a stream left
@@ -617,7 +623,7 @@ impl Link {
     }
 
     /// Reads `serve`'s hello: whether it is there, which [`Hello::Absent`] says it isn't.
-    pub(crate) fn hello(&mut self) -> Result<bool, Unanswered> {
+    pub fn hello(&mut self) -> Result<bool, Unanswered> {
         Ok(match self.received("its hello")? {
             Hello::Serving => true,
             Hello::Absent => false,
@@ -627,7 +633,7 @@ impl Link {
     /// What the `ssh` wrote to its standard error before the link gave `error`, which ends it. An
     /// `ssh` that a cut ends says why last, so after [`Unanswered::Unreached`] this first waits
     /// for the `ssh` to end, but not for long.
-    pub(crate) fn said(&mut self, error: &Unanswered) -> Said {
+    pub fn said(&mut self, error: &Unanswered) -> Said {
         let mut said = (self.said).taken(matches!(error, Unanswered::Unreached(_)));
         self.end();
         said.ssh_failed = matches!(self.child.wait(), Ok(status) if ssh_failed(status));
@@ -640,7 +646,7 @@ impl Link {
     }
 
     /// Sends one request and its body.
-    pub(crate) fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
+    pub fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
         let mut write = || -> io::Result<()> {
             if ask.buffered_bytes()? != body.len() {
                 return Err(io::Error::new(
@@ -660,21 +666,21 @@ impl Link {
     }
 
     /// Reads the answer once the whole request has been sent, or the message of its refusal.
-    pub(crate) fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
+    pub fn answer<R: Request>(&mut self) -> Result<Result<R::Answer, String>, Unanswered> {
         match self.received("the answer")? {
             Head::Refused { message } => Ok(Err(message)),
             Head::Answered(head) => R::received(head, self).map(Ok),
         }
     }
 
-    pub(crate) fn read_cancel(
+    pub fn read_cancel(
         &mut self,
         stopping: impl FnMut(),
     ) -> Result<Result<CancelAnswer, String>, Unanswered> {
         cancel::read(&mut self.stdout, stopping)
     }
 
-    pub(crate) fn read_follow(
+    pub fn read_follow(
         &mut self,
         follower: &mut Follower,
         mut show: impl FnMut(Output<'_>),
@@ -689,7 +695,7 @@ impl Link {
         }
     }
 
-    pub(crate) fn receive_copy(
+    pub fn receive_copy(
         &mut self,
         id: &provider::RunTag,
         destination: &mut impl record::Destination,

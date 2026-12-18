@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use controller_link::follow::{self, Message};
+use controller_link::stream::refuse;
 use jobs::JOBS;
 use progress::ending::{Polls, milestones};
 use provider::RunTag;
@@ -15,7 +16,6 @@ use schema::frame;
 use stdx::Context as _;
 
 use super::exists;
-use crate::link;
 
 pub(super) fn answer(
     output: &mut impl Write,
@@ -26,7 +26,7 @@ pub(super) fn answer(
 ) -> io::Result<()> {
     match follow(output, home, id, log_from_bytes, after_cut) {
         Ok(()) => Ok(()),
-        Err(message) => link::refuse(output, message),
+        Err(message) => refuse(output, message),
     }
 }
 

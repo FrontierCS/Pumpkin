@@ -6,13 +6,13 @@ use std::fs::{self, File};
 use std::io;
 use std::time::{Duration, SystemTime};
 
+use controller_protocol::link::USER;
 use stdx::Context as _;
 use stdx::process::Failure;
 use voice::Exit;
 
 use super::{command, ran, run};
 use crate::job::UNIT_PREFIX;
-use crate::link::USER;
 
 /// How long the controller has been idle before it stops.
 const IDLE: Duration = Duration::from_mins(30);

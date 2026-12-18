@@ -15,12 +15,11 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use controller_protocol::link::store::{Missing, PutAnswer};
+use controller_protocol::manifest::{self, Entry, Kind, Manifest};
 use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use voice::say;
-
-use crate::link::store::{Missing, PutAnswer};
-use crate::manifest::{self, Entry, Kind, Manifest};
 
 pub(crate) const MANIFESTS: &str = "manifests";
 

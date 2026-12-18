@@ -255,7 +255,7 @@ fn stage_release(root: &Path, target_dir: &Path, pin: &ReleasePin) -> Result<(),
         Run::new(Bound::Within(DOWNLOAD_TIMEOUT), Echo::Silent),
     )
     .map_err(|failure| failure.to_string())?;
-    let (actual, _) = crate::manifest::file_sha256(&tarball)?;
+    let (actual, _) = controller_protocol::manifest::file_sha256(&tarball)?;
     if actual != *pin.sha256() {
         return Err(format!(
             "{url} has SHA-256 {}, not {} pinned by settings",

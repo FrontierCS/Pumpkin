@@ -7,13 +7,12 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use controller_link::record::{self, Entries, Source, Stamp};
+use controller_link::stream::refuse;
+use controller_protocol::link::copy::{CopyRequest, entries, open_file, stamp_of};
 use provider::RunTag;
 use runtime::Record;
 use schema::ir::Mode;
 use stdx::Context as _;
-
-use crate::link;
-use crate::link::copy::{CopyRequest, entries, open_file, stamp_of};
 
 pub(super) fn answer(
     output: &mut impl Write,
@@ -23,7 +22,7 @@ pub(super) fn answer(
 ) -> io::Result<()> {
     match send(output, home, request, body) {
         Ok(()) => Ok(()),
-        Err(message) => link::refuse(output, message),
+        Err(message) => refuse(output, message),
     }
 }
 

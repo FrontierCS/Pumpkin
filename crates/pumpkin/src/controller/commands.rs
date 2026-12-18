@@ -7,6 +7,9 @@
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
+use controller_protocol::link::{
+    self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
+};
 use progress::ending::{Printed, here};
 use reap::ReapedRuns;
 use retention::KEPT_DAYS;
@@ -17,9 +20,6 @@ use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
-use crate::link::{
-    self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
-};
 
 /// Sends the task of `entry`, given `args`, to the controller as a job that builds and runs it
 /// there.

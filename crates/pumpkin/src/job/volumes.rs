@@ -4,10 +4,9 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use controller_protocol::link::HealthDisks;
 use engine::prune::Disk;
 use stdx::Context as _;
-
-use crate::link::HealthDisks;
 
 const ENGINE_VOLUME: &str = "/srv/engine";
 

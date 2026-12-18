@@ -7,6 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use controller_link::cancel;
+use controller_link::stream::refuse;
+use controller_protocol::link::{CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use members::Member;
 use provider::RunTag;
 use reap::Scope;
@@ -19,7 +21,6 @@ use voice::next;
 use workspace::Workspace;
 
 use crate::job;
-use crate::link::{self, CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 
 /// Answers `request`, as [`cancelled`] does, or refuses it.
 pub(super) fn cancel(
@@ -162,6 +163,6 @@ pub(super) fn reap(
     });
     match swept {
         Ok(()) => frame::write(output, &ReapHead::Reaped, &[]),
-        Err(message) => link::refuse(output, message),
+        Err(message) => refuse(output, message),
     }
 }

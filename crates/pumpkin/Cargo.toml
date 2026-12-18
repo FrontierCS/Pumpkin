@@ -17,6 +17,7 @@ config = { path = "../config" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../containerd-provider" }
 controller-link = { path = "../controller-link" }
+controller-protocol = { path = "../controller-protocol" }
 ec2 = { path = "../ec2" }
 engine = { path = "../engine" }
 iam = { path = "../iam" }
@@ -45,7 +46,6 @@ libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tempfile.workspace = true
 toml = { workspace = true, features = ["display"] }
 webpki-roots.workspace = true
@@ -63,6 +63,7 @@ anstream.workspace = true
 anstyle-svg.workspace = true
 expect-test.workspace = true
 miniz_oxide.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true

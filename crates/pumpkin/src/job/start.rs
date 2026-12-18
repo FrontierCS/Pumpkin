@@ -6,6 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use controller_protocol::link::{self, JobStart, StartAnswer};
 use jobs::JOBS;
 use members::Member;
 use provider::RunTag;
@@ -15,7 +16,6 @@ use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
 use super::{OWN, SENT_CONFIG, SENT_MODAL, TREES};
-use crate::link::{self, JobStart, StartAnswer};
 
 mod preflight;
 

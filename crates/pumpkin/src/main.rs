@@ -24,8 +24,6 @@ mod driver;
 mod host;
 mod job;
 mod keydir;
-mod link;
-mod manifest;
 mod run;
 mod sandboxd;
 mod serve;

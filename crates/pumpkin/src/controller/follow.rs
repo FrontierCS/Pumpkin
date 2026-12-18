@@ -2,11 +2,11 @@ use std::io::{self, Write as _};
 
 pub(super) use controller_link::follow::Finished;
 use controller_link::follow::{Follower, Output};
+use controller_protocol::link::Ask;
 use stdx::terminal::Relay;
 
 use super::Reached;
 use super::linking::Build;
-use crate::link::Ask;
 
 pub(super) fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Finished, String> {
     let mut follower = Follower::default();

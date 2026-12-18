@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use super::{Ask, Link, Request};
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct HealthRequest {}
+pub struct HealthRequest {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum HealthHead {
+pub enum HealthHead {
     Health(Health),
 }
 
@@ -37,7 +37,7 @@ impl Request for HealthRequest {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum HealthDisks {
+pub enum HealthDisks {
     Shared(Disk),
     Split { records: Disk, engine: Disk },
 }
@@ -45,23 +45,23 @@ pub(crate) enum HealthDisks {
 /// The controller's uptime, disk usage and drain status.
 /// It judges nothing: it reads the same whether or not the controller can run a job.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Health {
-    pub(crate) up_seconds: u64,
-    pub(crate) disks: HealthDisks,
+pub struct Health {
+    pub up_seconds: u64,
+    pub disks: HealthDisks,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) drain: Option<HealthDrain>,
+    pub drain: Option<HealthDrain>,
 }
 
 /// Wire drain state in [`Health`]; omits `deny_unknown_fields` for forward compatibility.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct HealthDrain {
+pub struct HealthDrain {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reason: Option<String>,
+    pub reason: Option<String>,
 }
 
 impl HealthDrain {
     /// Sanitizes an untrusted wire reason into a single non-empty line for terminal output.
-    pub(crate) fn single_line_reason(&self) -> Option<String> {
+    pub fn single_line_reason(&self) -> Option<String> {
         let cleaned: String = self
             .reason
             .as_deref()?

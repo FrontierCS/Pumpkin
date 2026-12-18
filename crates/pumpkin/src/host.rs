@@ -17,6 +17,7 @@ use std::time::Duration;
 use std::{fs, io};
 
 pub(crate) use active::active;
+use controller_protocol::link::USER;
 pub(crate) use file::{Kind, Target, target, target_if_present};
 use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
@@ -25,8 +26,6 @@ pub(crate) use release::{ReleasePin, release};
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
-
-use crate::link::USER;
 
 const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 

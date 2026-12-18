@@ -38,7 +38,7 @@ Bound queues, buffers, reads, retries, recursion, and waits that a caller or sta
 
 When a caller sets a deadline for an operation, pass it through every step. With a fresh timeout at each step, a slow step could use its full allowance, and the later waits would get theirs. The EC2 launch passes one `Deadline` through its steps, so time spent on one counts against the rest. [EC2 launch sequence](../../crates/ec2/src/launch.rs)
 
-For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../crates/pumpkin/src/link/store.rs)
+For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../crates/controller-protocol/src/link/store.rs)
 
 When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A container creation RPC that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If containerd registers it after the run's last sweep, a later `pumpkin reap` finds it. [Containerd create](../../crates/containerd-provider/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
 
@@ -80,7 +80,7 @@ For a batch operation, decide what the caller needs when only part of the batch 
 
 ## Performance
 
-Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../crates/pumpkin/src/link/store.rs)
+Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../crates/controller-protocol/src/link/store.rs)
 
 Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, which costs a handshake, only when enough large files remain. [Upload scheduling](../../crates/pumpkin/src/controller/send/upload.rs)
 

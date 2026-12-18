@@ -1,5 +1,6 @@
-//! `pumpkin controller serve`: the controller's end of a client's link ([`crate::link`]), on its
-//! standard input and output, which answers from the runs, the jobs and the machine there.
+//! `pumpkin controller serve`: the controller's end of a client's link
+//! ([`controller_protocol::link`]), on its standard input and output, which answers from the runs,
+//! the jobs and the machine there.
 //!
 //! It answers each request until its input ends or brings no request for [`IDLE`]. As it starts,
 //! and at each request, it marks its install as used, and the prune of installs reads that mark.
@@ -20,6 +21,13 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use controller_link::stream::refuse;
+use controller_protocol::link::copy::CopiedRequest;
+use controller_protocol::link::store::{Missing, PutAnswer};
+use controller_protocol::link::{
+    self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
+    Listed, Owner, ViewRequest,
+};
 use jobs::JOBS;
 use members::Member;
 use progress::{Entry, Listing, Row, Unlisted};
@@ -30,13 +38,6 @@ use schema::frame;
 use stdx::Context as _;
 use view::Answering;
 use voice::{Exit, next, say};
-
-use crate::link::copy::CopiedRequest;
-use crate::link::store::{Missing, PutAnswer};
-use crate::link::{
-    self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
-    Listed, Owner, ViewRequest,
-};
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so
 /// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.
@@ -90,7 +91,7 @@ fn requests(
             }
             Ask::Put(put) => match receive_put(home, &put, input) {
                 Ok(Ok(answer)) => frame::write(output, &answer, &[]),
-                Ok(Err(message)) => link::refuse(output, message),
+                Ok(Err(message)) => refuse(output, message),
                 Err(error) => match error.kind() {
                     io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe => break,
                     _ => return invalid_request(output, error),
@@ -162,12 +163,12 @@ fn request_head(input: &mut impl io::Read) -> io::Result<Option<Ask>> {
 
 fn invalid_request(output: &mut impl Write, error: impl std::fmt::Display) -> Result<Exit, String> {
     let message = format!("{error}: expected a request of this pumpkin");
-    delivered(link::refuse(output, message))?;
+    delivered(refuse(output, message))?;
     Ok(Exit::Failure)
 }
 
 fn missing(home: &Path, request: &link::store::Lacks, body: &[u8]) -> Result<Vec<Missing>, String> {
-    let manifest = crate::manifest::Manifest::parse(body)?;
+    let manifest = controller_protocol::manifest::Manifest::parse(body)?;
     if manifest.name() != request.manifest {
         return Err(
             "the manifest that arrived differs from its digest: send the task again".to_owned(),
@@ -210,7 +211,7 @@ fn receive_group(
             failed = !matches!(stored, Ok(PutAnswer::Stored));
             match stored {
                 Ok(answer) => frame::write(&mut answers, &answer, &[])?,
-                Err(error) => link::refuse(&mut answers, error)?,
+                Err(error) => refuse(&mut answers, error)?,
             }
         }
     }

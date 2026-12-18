@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
+use controller_protocol::link::{self, HealthDrain};
+use controller_protocol::manifest::{Entry, Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
 use iam::JOB;
 use provider::RunTag;
@@ -28,8 +30,6 @@ use voice::say;
 use workspace::Workspace;
 
 use self::store::{INCOMING, MANIFESTS};
-use crate::link::{self, HealthDrain};
-use crate::manifest::{Entry, Kind, Manifest};
 
 mod installs;
 mod records;

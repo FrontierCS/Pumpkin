@@ -1,6 +1,7 @@
-//! A task's tree as the client sends it to the controller: by content, to a store there of files
-//! named by their SHA-256, which keeps each for every later send, whatever task, repository or
-//! commit names it.
+//! A task's tree as the client sends it to the controller: by content.
+//!
+//! It goes to a store there of files named by their SHA-256, which keeps each for every later
+//! send, whatever task, repository or commit names it.
 //!
 //! The client hashes each tree into a manifest, asks which blobs the controller lacks, and sends
 //! the rest by offset. The controller's store admits each complete blob by its SHA-256, as
@@ -29,7 +30,7 @@ const FORM: &str = "pumpkin-tree/1";
 pub(crate) const BLOB_BYTES: u64 = 100_000 * (16 << 20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// Staged as 0644.
     File,
     /// A file that its owner may execute, staged as 0755, as the builder reads that bit.
@@ -58,31 +59,31 @@ impl Kind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Entry {
-    pub(crate) kind: Kind,
-    pub(crate) digest: Sha256Digest,
-    pub(crate) size_bytes: u64,
-    pub(crate) path: String,
+pub struct Entry {
+    pub kind: Kind,
+    pub digest: Sha256Digest,
+    pub size_bytes: u64,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// The files of a tree, sorted by the bytes of their paths, so that equal trees have one text.
-pub(crate) struct Manifest {
+pub struct Manifest {
     entries: Vec<Entry>,
 }
 
 impl Manifest {
-    pub(crate) fn new(mut entries: Vec<Entry>) -> Self {
+    pub fn new(mut entries: Vec<Entry>) -> Self {
         entries.sort_by(|one, other| one.path.as_bytes().cmp(other.path.as_bytes()));
         Self { entries }
     }
 
-    pub(crate) fn entries(&self) -> &[Entry] {
+    pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
     /// The text that is sent, and that [`Manifest::name`] hashes.
-    pub(crate) fn text(&self) -> Vec<u8> {
+    pub fn text(&self) -> Vec<u8> {
         let lines = self.entries.iter().map(|entry| {
             let Entry {
                 kind,
@@ -97,11 +98,11 @@ impl Manifest {
     }
 
     /// The tree's name, by which the store keeps its manifest.
-    pub(crate) fn name(&self) -> Sha256Digest {
+    pub fn name(&self) -> Sha256Digest {
         sha256(&self.text())
     }
 
-    pub(crate) fn parse(text: &[u8]) -> Result<Self, String> {
+    pub fn parse(text: &[u8]) -> Result<Self, String> {
         let lines = lines(text)?;
         let entries = lines.map(entry).collect::<Result<_, _>>()?;
         Ok(Self { entries })
@@ -110,7 +111,7 @@ impl Manifest {
 
 /// The prune also reads manifests of builds that carried a git bundle. Its row names a blob,
 /// just as a file does, but its path is the commit that the bundle holds.
-pub(crate) fn referenced(text: &[u8]) -> Result<BTreeSet<Sha256Digest>, String> {
+pub fn referenced(text: &[u8]) -> Result<BTreeSet<Sha256Digest>, String> {
     lines(text)?
         .map(|line| {
             if let Some(fields) = line.strip_prefix("b ") {
@@ -178,7 +179,7 @@ fn entry(line: &str) -> Result<Entry, String> {
     })
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> Sha256Digest {
+pub fn sha256(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
 }
 
@@ -205,7 +206,7 @@ fn sendable(path: &str) -> Result<(), String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// Where a blob's bytes are.
-pub(crate) enum Source {
+pub enum Source {
     /// A file of the tree.
     File(PathBuf),
     /// A symbolic link's target, its text.
@@ -213,7 +214,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    pub(crate) fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
+    pub fn at(&self, from: u64, expected_bytes: u64) -> Result<Box<dyn Read + '_>, String> {
         let changed = || {
             format!(
                 "{} changed since the task was hashed: send the task again",
@@ -238,14 +239,14 @@ impl Source {
 }
 
 /// A manifest, and where the bytes of each blob that it names are.
-pub(crate) struct Hashed {
-    pub(crate) manifest: Manifest,
-    pub(crate) sources: BTreeMap<Sha256Digest, Source>,
+pub struct Hashed {
+    pub manifest: Manifest,
+    pub sources: BTreeMap<Sha256Digest, Source>,
 }
 
 impl Hashed {
     /// How a message names the blob with `digest`.
-    pub(crate) fn shown(&self, digest: &Sha256Digest) -> String {
+    pub fn shown(&self, digest: &Sha256Digest) -> String {
         (self.sources.get(digest)).map_or_else(|| format!("the blob {}", digest.hex()), shown)
     }
 }
@@ -257,7 +258,7 @@ impl Hashed {
 /// left out. It fails on a path that a manifest
 /// can't hold, a file that is neither a regular file nor a symbolic link, or one over
 /// `BLOB_BYTES`.
-pub(crate) fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
+pub fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
     let mut entries = Vec::new();
     let mut sources = BTreeMap::new();
     // A path listed twice, as git lists one in a merge's conflict once for each of its stages.
@@ -336,13 +337,13 @@ fn hashed(source: &Source) -> Result<(Sha256Digest, u64), String> {
 }
 
 /// The SHA-256 of the file at `path`, and its length in bytes.
-pub(crate) fn file_sha256(path: &Path) -> Result<(Sha256Digest, u64), String> {
+pub fn file_sha256(path: &Path) -> Result<(Sha256Digest, u64), String> {
     let file = File::open(path).context(path.display())?;
     read_sha256(file).context(path.display())
 }
 
 /// The SHA-256 of what `file` reads to its end, and how many bytes that is.
-pub(crate) fn hash_reader(file: impl Read) -> io::Result<(Sha256Digest, u64)> {
+pub fn hash_reader(file: impl Read) -> io::Result<(Sha256Digest, u64)> {
     read_sha256(file)
 }
 
@@ -381,7 +382,7 @@ const BLOCK: usize = 512;
 /// # Panics
 ///
 /// If a name is over 100 bytes, which a ustar header holds at most.
-pub(crate) fn archive(files: &[(&str, PathBuf)]) -> Result<Vec<u8>, String> {
+pub fn archive(files: &[(&str, PathBuf)]) -> Result<Vec<u8>, String> {
     let mut archive = Vec::new();
     for (name, path) in files {
         let holds = fs::read(path).context(path.display())?;

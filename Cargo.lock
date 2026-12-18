@@ -321,6 +321,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "controller-protocol"
+version = "0.0.0"
+dependencies = [
+ "config",
+ "controller-link",
+ "engine",
+ "libc",
+ "members",
+ "progress",
+ "provider",
+ "reap",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stdx",
+ "view",
+ "workspace",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -916,6 +939,7 @@ dependencies = [
  "containerd",
  "containerd-provider",
  "controller-link",
+ "controller-protocol",
  "ec2",
  "engine",
  "expect-test",
