@@ -25,15 +25,15 @@ use rustix::process::{Resource, Signal};
 use schema::ir::{ModelName, Name};
 use schema::workflow::{ByRole, Class, ParseErrors, Workflow};
 use stdx::Context;
+use task::arg_flags;
+use task::bodies::{Bodies, Sources};
 use voice::paint::{self, Paint};
 use voice::{Exit, advise, next, print, say, say_painted};
 use workspace::{Workspace, absolute_utf8};
 
-use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
-use crate::star::arg_flags;
-use crate::{Reader, cli, closing_problems, config_path, controller, driver, job, runs_dir, star};
+use crate::{Reader, cli, closing_problems, config_path, controller, driver, job, runs_dir};
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {
     if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
@@ -289,10 +289,10 @@ fn build_local<'e>(
             config,
         },
     };
-    star::checked(&run.entry, &run.args.0, |task| {
+    task::checked(&run.entry, &run.args.0, |task| {
         build(id, task, config, &offered, buildkit, reader)
     })?
-    .map_err(|problems| star::problems(&run.entry, &problems))
+    .map_err(|problems| task::problems(&run.entry, &problems))
 }
 
 fn connect_remote<'e>(
@@ -326,7 +326,7 @@ fn connect_remote<'e>(
 
 fn build_containerd_images(
     id: &RunTag,
-    images: star::TaskImages<'_>,
+    images: task::TaskImages<'_>,
     placed: Placed,
     buildkit: &BuildKit,
     containerd: Arc<containerd::Client>,
@@ -337,7 +337,7 @@ fn build_containerd_images(
             let mut hold = job::LocalHold::start(id)?;
             match images.build(
                 placed,
-                star::BuildMode::Local {
+                task::BuildMode::Local {
                     buildkit,
                     containerd,
                     hold: &mut hold,
@@ -355,7 +355,7 @@ fn build_containerd_images(
             Ok(images
                 .build(
                     placed,
-                    star::BuildMode::Local {
+                    task::BuildMode::Local {
                         buildkit,
                         containerd,
                         hold: &mut no_hold,
@@ -380,7 +380,7 @@ struct LocalExecution {
 
 fn prepare_local<'e>(
     id: &RunTag,
-    task: star::Task<'_>,
+    task: task::Task<'_>,
     local: LocalExecution,
     offered: &Offered<'_>,
     buildkit_slot: &'e mut Option<BuildKit>,
@@ -419,7 +419,7 @@ fn prepare_local<'e>(
 }
 
 fn prepare_remote<'e>(
-    task: star::Task<'_>,
+    task: task::Task<'_>,
     bk_config: engine::BuildKitConfig,
     providers: &config::Providers<config::RemoteKind>,
     gateway: &config::Gateway,
@@ -441,7 +441,7 @@ fn prepare_remote<'e>(
         .images
         .build(
             placed,
-            star::BuildMode::Remote {
+            task::BuildMode::Remote {
                 buildkit,
                 provider_targets: &targets,
             },
@@ -453,7 +453,7 @@ fn prepare_remote<'e>(
 /// Reject tasks that cannot fit before connecting a builder or building images.
 fn build<'e>(
     id: &RunTag,
-    task: star::Task<'_>,
+    task: task::Task<'_>,
     config: &Path,
     offered: &Offered<'_>,
     buildkit: &'e mut Option<BuildKit>,

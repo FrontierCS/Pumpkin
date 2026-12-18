@@ -1,0 +1,29 @@
+[package]
+name = "task"
+version.workspace = true
+description = "A task: its files below the root that `PUMPKIN.star` marks, its evaluation and images, the bodies that a run calls, and the formatter of its `.star` files"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+containerd = { path = "../containerd" }
+engine = { path = "../engine" }
+install = { path = "../install" }
+lang = { path = "../lang" }
+placement = { path = "../placement" }
+recipe = { path = "../recipe" }
+runtime = { path = "../runtime" }
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+voice = { path = "../voice" }
+workspace = { path = "../workspace" }
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

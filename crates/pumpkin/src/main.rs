@@ -16,7 +16,6 @@ use view::Remote as _;
 use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
-mod bodies;
 mod cli;
 mod controller;
 mod deployment;
@@ -29,8 +28,6 @@ mod manifest;
 mod run;
 mod sandboxd;
 mod serve;
-mod star;
-mod style;
 
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
@@ -344,19 +341,19 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
         args: cli::TaskArgs(args),
         config,
     } = flags;
-    let formatter = style::Formatter::beside()?;
+    let formatter = task::style::Formatter::beside()?;
     let settings = check_config(config.as_deref())?;
     let mut failed = Vec::new();
     for entry in &entries {
-        match star::check(entry, &args, &formatter) {
-            Ok(Ok(star::Checked {
+        match task::check(entry, &args, &formatter) {
+            Ok(Ok(task::Checked {
                 lint,
                 workflow,
                 source_map,
             })) => {
                 let mut passed = true;
                 if let Err(problems) = lint {
-                    say(star::problems(entry, &problems));
+                    say(task::problems(entry, &problems));
                     passed = false;
                 }
                 if let Some((path, config)) = &settings {
@@ -382,7 +379,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
                     continue;
                 }
             }
-            Ok(Err(problems)) => say(star::problems(entry, &problems)),
+            Ok(Err(problems)) => say(task::problems(entry, &problems)),
             Err(error) => say(format_args!("{entry}: {error}")),
         }
         failed.push(entry);
@@ -390,7 +387,7 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     if failed.is_empty() {
         return Ok(Exit::Success);
     }
-    let mut flags = star::arg_flags(&args).collect::<Vec<String>>();
+    let mut flags = task::arg_flags(&args).collect::<Vec<String>>();
     if let Some(config) = &config {
         flags.extend([
             "--config".to_owned(),
@@ -421,10 +418,10 @@ fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForChec
 
 fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     let cli::Fmt { paths, check } = flags;
-    let formatter = style::Formatter::beside()?;
+    let formatter = task::style::Formatter::beside()?;
     let mut files = Vec::new();
     if paths.is_empty() {
-        style::star_files(Path::new("."), &mut files)?;
+        task::style::star_files(Path::new("."), &mut files)?;
         // Said by their paths below the working directory, as `.` adds nothing to them.
         for file in &mut files {
             if let Ok(below) = file.strip_prefix(".") {
@@ -433,11 +430,11 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
         }
     }
     for path in &paths {
-        style::star_files(Path::new(path), &mut files)?;
+        task::style::star_files(Path::new(path), &mut files)?;
     }
     let mut failed = Vec::new();
     for file in files {
-        let problem = match style::formatted(&formatter, &file, check) {
+        let problem = match task::style::formatted(&formatter, &file, check) {
             Ok(false) if check => format!("{}: the file isn't formatted", file.display()),
             Ok(_) => continue,
             Err(problem) => problem,

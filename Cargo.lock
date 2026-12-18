@@ -933,7 +933,6 @@ dependencies = [
  "progress",
  "provider",
  "reap",
- "recipe",
  "retention",
  "route",
  "runtime",
@@ -943,6 +942,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "task",
  "tempfile",
  "test-support",
  "tls",
@@ -1280,6 +1280,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "task"
+version = "0.0.0"
+dependencies = [
+ "containerd",
+ "engine",
+ "install",
+ "lang",
+ "placement",
+ "recipe",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
 ]
 
 [[package]]

@@ -28,10 +28,10 @@ use members::Member;
 use progress::ending::Printed;
 use provider::RunTag;
 use schema::ir::Sha256Digest;
+use task::Entry;
 
 use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
 use crate::Reader;
-use crate::star::Entry;
 
 /// Run workflows of agents in sandboxes.
 ///

@@ -154,11 +154,11 @@ impl Position {
     }
 }
 
-pub(crate) struct Formatter(PathBuf);
+pub struct Formatter(PathBuf);
 
 impl Formatter {
     /// The formatter installed beside this `pumpkin`.
-    pub(crate) fn beside() -> Result<Self, String> {
+    pub fn beside() -> Result<Self, String> {
         let pumpkin = workspace::exe("expected the formatter beside it")?;
         let formatter = pumpkin.with_file_name(install::File::Buildifier.name());
         if !formatter.is_file() {
@@ -250,7 +250,7 @@ impl Formatter {
 }
 
 /// Whether `file` was already formatted; if not, rewrites it, unless `check`.
-pub(crate) fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, String> {
+pub fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Result<bool, String> {
     let shown = file.display();
     let text =
         fs::read(file).map_err(|error| format!("{shown}: the file can't be read: {error}"))?;
@@ -279,7 +279,7 @@ pub(crate) fn formatted(formatter: &Formatter, file: &Path, check: bool) -> Resu
     Ok(false)
 }
 
-pub(crate) fn star_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+pub fn star_files(path: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     let shown = path.display();
     let metadata = fs::metadata(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => {

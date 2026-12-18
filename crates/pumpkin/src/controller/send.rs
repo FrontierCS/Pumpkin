@@ -51,7 +51,7 @@ pub(super) struct Tree {
 
 /// Hashes every file below the paths that the task reaches in its repository, whether git tracks
 /// it, ignores it or neither.
-pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree, String> {
+pub(super) fn tree(entry: &task::Entry, args: &lang::Args) -> Result<Tree, String> {
     let path = fs::canonicalize(entry.path()).context(entry.path())?;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let git = |dir: &Path, args: &[&str]| {
@@ -86,9 +86,9 @@ pub(super) fn tree(entry: &crate::star::Entry, args: &lang::Args) -> Result<Tree
              to the controller"
         )
     })?;
-    let reach = match crate::star::reached(entry, args)? {
+    let reach = match task::reached(entry, args)? {
         Ok(reach) => reach,
-        Err(problems) => return Err(crate::star::problems(entry, &problems)),
+        Err(problems) => return Err(task::problems(entry, &problems)),
     };
     let pathspecs = pathspecs(entry, &reach.root, &reach.paths, &top)?;
     // Without `--exclude-standard`, `--others` lists the files that git ignores too: a file that a
@@ -124,7 +124,7 @@ fn plain(name: &str) -> String {
 /// `reached` below its `root`, each a file or a directory, that names it below `top`, the
 /// repository's top, and nothing else.
 fn pathspecs(
-    entry: &crate::star::Entry,
+    entry: &task::Entry,
     root: &Path,
     reached: &BTreeSet<String>,
     top: &Path,
@@ -136,7 +136,7 @@ fn pathspecs(
              run on the controller is sent: put the root's `{}` in the repository",
             root.display(),
             top.display(),
-            crate::star::MARKER
+            task::MARKER
         )
     })?;
     let prefix = prefix.to_string_lossy();
@@ -186,7 +186,7 @@ pub(super) fn send(
         repo: tree.repo.clone(),
         tree: tree.hashed.manifest.name(),
         install: build.hashed.manifest.name(),
-        words: crate::star::arg_flags(args)
+        words: task::arg_flags(args)
             .chain(["--".to_owned(), tree.entry.clone()])
             .collect(),
         sent,

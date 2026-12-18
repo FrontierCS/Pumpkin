@@ -18,7 +18,7 @@ use voice::say;
 use super::{Root, Tags, TaskImages};
 use crate::bodies::Sources;
 
-pub(crate) enum BuildMode<'a> {
+pub enum BuildMode<'a> {
     Local {
         buildkit: &'a BuildKit,
         containerd: Arc<containerd::Client>,
@@ -33,7 +33,7 @@ pub(crate) enum BuildMode<'a> {
 impl TaskImages<'_> {
     /// Keeps the role assignments made before the build. Fails if the built workflow's
     /// placement requirements changed.
-    pub(crate) fn build(
+    pub fn build(
         self,
         placed: placement::Placed,
         mode: BuildMode<'_>,

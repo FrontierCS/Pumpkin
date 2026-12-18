@@ -29,12 +29,12 @@ placement = { path = "../placement" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }
 reap = { path = "../reap" }
-recipe = { path = "../recipe" }
 retention = { path = "../retention" }
 route = { path = "../route" }
 runtime = { path = "../runtime" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
+task = { path = "../task" }
 tls = { path = "../tls" }
 view = { path = "../view" }
 voice = { path = "../voice" }
