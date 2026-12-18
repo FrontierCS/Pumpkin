@@ -41,7 +41,7 @@ xflags::xflags! {
         cmd aws-certificates {}
         /// Run checks that need containerd and BuildKit.
         cmd live {
-            /// For `controller`, kill the smoke job and check that the controller reaps it.
+            /// For `controller`, kill the smoke job and check `pumpkin reap` after restart.
             optional --lost
             /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
             cmd containerd {}

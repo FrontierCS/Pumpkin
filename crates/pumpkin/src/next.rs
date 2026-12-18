@@ -3,9 +3,7 @@
 //! need to be ([`quoted`]) and its paths absolute; a flag left at its default is left out, as
 //! the default is the same for the next command. Where the runs are is always named ([`At`]):
 //! without `--runs` or `--controller`, a command goes to the controller that the machine's
-//! configuration names, if it names one, even of a run made on this machine. The one bare command
-//! is the reap that a controller's boot advises, which a client reads
-//! ([`crate::reaping::Reaper::Boot`]).
+//! configuration names, if it names one, even of a run made on this machine.
 //!
 //! A run is run again from its task's source, with the arguments that started it, as its record
 //! keeps them ([`runtime::Record::args`]).

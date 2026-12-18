@@ -168,73 +168,23 @@ fn job_refusals() {
 }
 
 #[test]
-fn boot_without_runs() {
-    let scratch = Scratch::new();
-    install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
-    let mut boot = scratch.program(controllers(&scratch), &["controller", "boot"]);
-    boot.env("XDG_RUNTIME_DIR", scratch.0.join("run"));
-    check(
-        &scratch,
-        &super::ran(boot, &scratch.0, false),
-        &[],
-        &expect![[r#"
-            $ XDG_RUNTIME_DIR=<scratch>/run pumpkin controller boot
-            exit status: Some(0)"#]],
-    );
-}
-
-// A run that the boot can't reap is to be reaped again by the command that reaches the controller
-// from a client, as `ls` there relays the end of the boot's log.
-#[test]
-fn boot_advises_a_reap_that_a_client_can_run() {
+fn an_older_hosts_boot_leaves_lost_runs_for_the_operator() {
     let scratch = Scratch::new();
     install(&scratch, &format!("home/.pumpkin/{PINNED}/bin"));
     let id = "20261108-120210-0a00000e";
     write_record(&scratch, id, true, None);
-    scratch.write(&format!("runs/{id}/outcome.json"), "{");
     move_runs(&scratch, "home/.pumpkin/runs");
-    let mut boot = scratch.program(controllers(&scratch), &["controller", "boot"]);
-    boot.env("XDG_RUNTIME_DIR", scratch.0.join("run"));
-    check(
-        &scratch,
-        &super::ran(boot, &scratch.0, false),
-        &[],
-        &expect![[r#"
-            $ XDG_RUNTIME_DIR=<scratch>/run pumpkin controller boot
-            exit status: Some(1)
-            pumpkin: <scratch>/home/.pumpkin/runs/20261108-120210-0a00000e/outcome.json: EOF while parsing an object at line 1 column 1
-            pumpkin: 1 run can't be reaped, as said above: fix what each says, and reap again
-            pumpkin: to reap again: pumpkin reap"#]],
-    );
-}
-
-#[test]
-fn boot_installed_builds() {
-    let scratch = Scratch::new();
-    let (_, id, _) = started_job(&scratch);
-    write_record(&scratch, &id, true, None);
-    move_runs(&scratch, "home/.pumpkin/runs");
-    // An install whose `pumpkin` fails its boot, beside the started job's.
-    let broken = scratch.0.join("home/.pumpkin/0/bin");
-    fs::create_dir_all(&broken).unwrap();
-    symlink("/bin/false", broken.join("pumpkin")).unwrap();
-    // As the boot's unit runs it, from outside every install.
-    let status = scratch.admin(&["boot-all"]).status().unwrap();
-    let home = scratch.0.join("home");
-    let log = fs::read_to_string(home.join("boot.log")).unwrap();
-    let recovered = home
-        .join(format!(".pumpkin/runs/{id}/outcome.json"))
-        .is_file();
-    check(
-        &scratch,
-        &format!("{status}\n{log}recovered: {recovered}"),
-        &[(&id, "<id>")],
-        &expect![[r#"
-            exit status: 1
-            pumpkin: run <id> was lost, as its driver ended without an outcome.json: it is now recorded as failed
-            <id>
-            controller boot failed for <scratch>/home/.pumpkin/0/bin/pumpkin (exit 1)
-            recovered: true"#]],
+    let output = scratch
+        .program(controllers(&scratch), &["controller", "boot"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("pumpkin reap"));
+    assert!(
+        !scratch
+            .0
+            .join(format!("home/.pumpkin/runs/{id}/outcome.json"))
+            .exists()
     );
 }
 
@@ -2714,7 +2664,6 @@ fn member_unread() {
             $ pumpkin cancel --any-member <unread>
             exit status: Some(0)
             pumpkin: run <unread>'s job on controller `alice` is stopped, before the run started
-            show --property=ActiveState --property=ExecMainStatus --property=ExecMainExitTimestamp pumpkin-boot.service
             --user stop pumpkin-job-<unread>"#]],
     );
 }
@@ -3601,7 +3550,6 @@ fn ls_reports_separate_engine_volume() {
                 "records": { "size_bytes": 1000, "free_bytes": 880 },
                 "engine": { "size_bytes": 1000, "free_bytes": 360 },
             },
-            "boot": {"type": "done"},
         }),
         &[],
     )
@@ -3676,7 +3624,6 @@ fn ls_reports_draining_with_and_without_reason() {
         "type": "health",
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
-        "boot": {"type": "done"},
         "drain": {},
     }));
     check(
@@ -3693,7 +3640,6 @@ fn ls_reports_draining_with_and_without_reason() {
         "type": "health",
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
-        "boot": {"type": "done"},
         "drain": { "reason": "upgrading host" },
     }));
     check(
@@ -3710,7 +3656,6 @@ fn ls_reports_draining_with_and_without_reason() {
         "type": "health",
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
-        "boot": {"type": "done"},
         "drain": { "reason": "upgrading\nhost\tnow\r", "unknown_future_field": true },
     }));
     check(
@@ -3727,7 +3672,6 @@ fn ls_reports_draining_with_and_without_reason() {
         "type": "health",
         "up_seconds": 120,
         "disks": { "type": "shared", "size_bytes": 1000, "free_bytes": 800 },
-        "boot": {"type": "done"},
         "drain": { "reason": " \t\n\r " },
     }));
     check(

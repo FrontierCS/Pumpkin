@@ -18,7 +18,7 @@ use crate::ending::Printed;
 use crate::link::{
     Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest, Unanswered,
 };
-use crate::reaping::{ReapedRuns, Reaper};
+use crate::reaping::ReapedRuns;
 use crate::workspace::Workspace;
 use crate::{cli, config, next, say};
 
@@ -319,7 +319,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
             ));
             return Ok(Exit::Success);
         }
-        CancelAnswer::Ended { reaped } => reaped.said(&at, Reaper::Controller),
+        CancelAnswer::Ended { reaped } => reaped.said(&at),
         CancelAnswer::EndedUnreaped { message } => Err(message),
     };
     let reached_all = match reaped {
@@ -357,9 +357,7 @@ pub(crate) fn reap(client: &config::Client) -> Result<Exit, String> {
             // A reap asked again after a cut says again each run that it leaves a problem of, so
             // the last attempt's runs alone are counted.
             let mut reaped = ReapedRuns::default();
-            let read = ReapRequest::read(link, |reaping| {
-                reaped.said(reaping, &at, Reaper::Controller)
-            });
+            let read = ReapRequest::read(link, |reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {
                 if matches!(error, Unanswered::Unreached(_)) {
                     say(
@@ -370,5 +368,5 @@ pub(crate) fn reap(client: &config::Client) -> Result<Exit, String> {
             Ok(read.map(|()| reaped))
         })
     })??;
-    Ok(reaped.report(&at, Reaper::Controller))
+    Ok(reaped.report(&at))
 }

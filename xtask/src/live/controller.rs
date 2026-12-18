@@ -47,7 +47,7 @@ const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
 
 const BOOT_POLL: Duration = Duration::from_secs(1);
 
-/// Checks placement, smoke and member isolation on a fresh controller, or boot-time reaping with
+/// Checks placement, smoke and member isolation on a fresh controller, or manual reaping with
 /// `lost`. Cleans up the Compose project before starting and after either check.
 pub(crate) fn controller(lost: bool) -> Result<()> {
     let again = if lost {
@@ -76,7 +76,7 @@ pub(crate) fn controller(lost: bool) -> Result<()> {
     let ran = made(&compose, &scratch).and_then(|()| {
         let client = Client::join(&compose, &repo, &scratch, FIRST, &[])?;
         if lost {
-            return reaped_at_boot(&compose, &client);
+            return reaped_after_restart(&compose, &client);
         }
         never_fits(&compose, &client)?;
         smoke(&compose, &client)?;
@@ -481,16 +481,46 @@ fn never_fits(compose: &Compose, client: &Client) -> Result<()> {
     Err(failed.join("; ").into())
 }
 
-/// Recreates the controller with existing volumes, as an upgrade would, to check boot-time reaping.
-fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
+fn reaped_after_restart(compose: &Compose, client: &Client) -> Result<()> {
+    // Exercise an in-place upgrade before replacing the controller's container.
+    let old = "/etc/systemd/system/pumpkin-boot.service";
+    let link = "/etc/systemd/system/multi-user.target.wants/pumpkin-boot.service";
+    compose.exec(&["test", "!", "-e", old])?;
+    compose.exec(&["cp", "/etc/systemd/system/pumpkin-members.service", old])?;
+    compose.exec(&["ln", "--symbolic", old, link])?;
+    compose.exec(&["systemctl", "restart", "pumpkin-install.service"])?;
+    compose.exec(&["test", "!", "-L", link])?;
+    compose.exec(&["test", "!", "-e", old])?;
+
     let pumpkin = |args: &[&str]| client.pumpkin(args);
     let id = holding(&pumpkin)?;
     let alias = format!("[127.0.0.1]:{}", compose.port);
     kill_job(&client.home, "127.0.0.1", Some(compose.port), &alias, &id)?;
+    let mut before = left(compose, &id)?;
+    if before.is_empty() {
+        return Err(format!("expected lost run {id} to leave containers").into());
+    }
     println!("xtask: run {id} is lost: its job was killed; making the controller's container anew");
     let again = ["up", "--detach", "--no-build", "--force-recreate"];
     compose.run(&again, STEP_TIMEOUT)?;
     compose.booted()?;
+    let record = format!("/home/pumpkin/.pumpkin/runs/{id}");
+    compose.exec(&["test", "-f", &format!("{record}/record.json")])?;
+    compose.exec(&["test", "!", "-e", &format!("{record}/outcome.json")])?;
+    let mut after = left(compose, &id)?;
+    before.sort();
+    after.sort();
+    if before != after {
+        return Err(format!("run {id} had {before:?} before restart and {after:?} after").into());
+    }
+    let how = Run::new(Bound::Within(PUMPKIN_TIMEOUT), Echo::Silent).named("./pumpkin reap");
+    let output = process::run(&mut pumpkin(&["reap"]), how).map_err(|error| error.to_string())?;
+    if !String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == id)
+    {
+        return Err(format!("expected `./pumpkin reap` to report lost run {id}").into());
+    }
     let left = left(compose, &id)?;
     let how = Run::new(Bound::Within(PUMPKIN_TIMEOUT), Echo::Silent).named("./pumpkin wait");
     let waited = match process::run(&mut client.pumpkin(&["wait", &id]), how) {
@@ -502,21 +532,22 @@ fn reaped_at_boot(compose: &Compose, client: &Client) -> Result<()> {
     let mut failed = Vec::new();
     if !left.is_empty() {
         failed.push(format!(
-            "left of run {id} after the boot: containers {}",
+            "left of run {id} after the reap: containers {}",
             left.join(", ")
         ));
     }
-    if !said.contains(&format!(
-        "run {id} failed: its driver ended without an outcome"
-    )) {
+    if waited.status.code() != Some(1)
+        || !said.contains(&format!(
+            "run {id} failed: its driver ended without an outcome"
+        ))
+    {
         failed.push(format!(
-            "`./pumpkin wait {id}` ended with {} and didn't say that the run failed as its \
-             driver ended without an outcome",
+            "`./pumpkin wait {id}` ended with {}: expected status 1 and a lost driver",
             waited.status
         ));
     }
     if failed.is_empty() {
-        println!("xtask: the controller's boot reaped lost run {id}, and nothing of it is left");
+        println!("xtask: `./pumpkin reap` reaped lost run {id}, and nothing of it is left");
         return Ok(());
     }
     Err(failed.join("; ").into())

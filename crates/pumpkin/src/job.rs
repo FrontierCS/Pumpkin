@@ -27,7 +27,6 @@ use crate::iam::JOB;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
 use crate::{cli, config, say, workspace};
 
-mod boot;
 mod installs;
 mod member;
 mod records;
@@ -38,7 +37,6 @@ mod start;
 mod store;
 mod volumes;
 
-pub(crate) use boot::{BOOT_LOG, BOOT_UNIT, boot, state as boot_state};
 pub(crate) use member::{member, run_member, write_member};
 pub(crate) use records::mark_copied;
 pub(crate) use settings::{
@@ -266,6 +264,12 @@ fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
 // Locked exclusively by prunes and shared by `LocalHold` so held images are never evicted.
 fn open_jobs(jobs: &Path) -> Result<File, String> {
     File::open(jobs).context(jobs.display())
+}
+
+fn lock_jobs(jobs: &Path) -> Result<File, String> {
+    let file = open_jobs(jobs)?;
+    file.lock().context(jobs_named(jobs))?;
+    Ok(file)
 }
 
 // Serializes image prunes separately from `open_jobs` so cancels and starts do not block.
@@ -521,8 +525,7 @@ fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Resul
         .open(&path)
         .context(path.display())?;
     pruning.lock().context(path.display())?;
-    let locked = open_jobs(jobs)?;
-    locked.lock().context(jobs_named(jobs))?;
+    let locked = lock_jobs(jobs)?;
     let held = held(jobs, &runs)?;
     let last_used = |image: &Image| last_used.get(image).cloned();
     let collected = engine::prune::collect(client, || volumes.engine_disk(), last_used, &held)?;

@@ -107,17 +107,6 @@ impl Record {
         })
     }
 
-    /// Whether the run's own end finished it, with every sandbox that the record holds deleted, so
-    /// that a reap would find of it only what a create that gave up made after the end's sweep,
-    /// which ends by the run's hard end ([`Creator::create`](provider::Creator::create)).
-    pub fn ended_clean(&self) -> Result<bool, String> {
-        let finished = match State::read(&self.dir)? {
-            Some(State::Finished) => true,
-            Some(State::Failed | State::Interrupted) | None => false,
-        };
-        Ok(finished && Self::undeleted(&self.dir)?.is_empty())
-    }
-
     fn sandbox_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
         let mut dirs = Vec::new();
         for of in ["agents", "shared", "jobs", "leases"] {

@@ -3,8 +3,7 @@
 //! A link uploads a build's install to run its `serve`. Each of the build's jobs runs it too.
 //!
 //! An install lasts `KEPT_DAYS` days after a `serve` or a start last marked it, and while a running
-//! job's link names it. So it outlasts the hard ends of the runs of a start and the boot after
-//! them, which runs the install's reap, even if the controller stays stopped for days.
+//! job's link names it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

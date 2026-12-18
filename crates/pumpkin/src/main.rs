@@ -52,7 +52,7 @@ mod whole;
 mod workspace;
 
 use ending::{end, follow};
-use reaping::{Reaper, cancel, reap};
+use reaping::{cancel, reap};
 use run::{driver_run, run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
@@ -90,12 +90,11 @@ fn main() -> Exit {
         Ok(cli::Command::Wait(flags)) => wait(flags),
         Ok(cli::Command::Ls(flags)) => ls(flags),
         Ok(cli::Command::Cancel(flags)) => cancel(flags),
-        Ok(cli::Command::Reap(flags)) => reap(flags, Reaper::Command),
+        Ok(cli::Command::Reap(flags)) => reap(flags),
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => style::fmt(flags),
         Ok(cli::Command::View(flags)) => view::view(flags),
         Ok(cli::Command::Job(flags)) => job::job(flags),
-        Ok(cli::Command::Boot) => job::boot(),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
         Ok(cli::Command::CheckDeployment(settings)) => deployment::check(&settings),
@@ -103,7 +102,6 @@ fn main() -> Exit {
         Ok(cli::Command::Release) => host::release(),
         Ok(cli::Command::Active { wait }) => host::active(wait),
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
-        Ok(cli::Command::BootAll) => host::boot_all(),
         Ok(cli::Command::Idle) => host::idle(),
         Ok(cli::Command::Serve(member)) => serve::serve(&member),
         Ok(cli::Command::Help(help)) => printed(&help.render()),
@@ -278,6 +276,13 @@ fn printed_listing(
     since: Option<UnixTime>,
     json: bool,
 ) -> Result<(), String> {
+    let lost = (listing.runs.values())
+        .filter_map(|entry| entry.row())
+        .any(|row| row.state == progress::State::Lost);
+    if lost {
+        // No reaper runs at a controller's boot, so what a lost run left stays until a reap.
+        advise("remove what lost runs left", &next::reap(at));
+    }
     let (styled, width) = terminal();
     if json {
         // Indented where the output is styled, for a person, and compact for a program, as gh

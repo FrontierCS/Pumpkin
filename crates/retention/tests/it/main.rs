@@ -1,7 +1,6 @@
 //! Each case is what a prune observed. Its snapshot shows what the prune removes and what it
 //! keeps.
 
-mod boot;
 mod installs;
 mod jobs;
 mod records;

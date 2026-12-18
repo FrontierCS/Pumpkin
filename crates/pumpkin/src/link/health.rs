@@ -41,13 +41,12 @@ pub(crate) enum HealthDisks {
     Split { records: Disk, engine: Disk },
 }
 
-/// What the controller's machine reads of itself: how long it has been up, its disk and its boot.
+/// The controller's uptime, disk usage and drain status.
 /// It judges nothing: it reads the same whether or not the controller can run a job.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Health {
     pub(crate) up_seconds: u64,
     pub(crate) disks: HealthDisks,
-    pub(crate) boot: Boot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) drain: Option<HealthDrain>,
 }
@@ -79,21 +78,4 @@ impl From<crate::job::Drain> for HealthDrain {
             reason: drain.reason.map(|reason| reason.as_str().to_owned()),
         }
     }
-}
-
-/// The state of the controller's boot, the unit `pumpkin-boot.service`, as `systemctl` gives it.
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum Boot {
-    Done,
-    Running,
-    /// It failed: its main process exited with `status`, at `at`, as `systemctl` words the time,
-    /// if it gives one.
-    Failed {
-        status: i32,
-        at: Option<String>,
-        log: String,
-    },
-    /// `systemctl` gave no state.
-    Unknown,
 }

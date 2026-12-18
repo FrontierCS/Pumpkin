@@ -50,8 +50,7 @@ pub(crate) fn start(
         .mode(0o700)
         .create(&jobs)
         .context(jobs.display())?;
-    let lock = File::open(&jobs).context(jobs.display())?;
-    lock.lock().context(jobs.display())?;
+    let _locked = super::lock_jobs(&jobs)?;
     if dir.try_exists().context(dir.display())? {
         // The job itself makes OWN, including one whose start wasn't recorded.
         if preflight::already_started(&dir) {

@@ -75,6 +75,7 @@ fn lists() {
             $ pumpkin ls --runs runs
             exit status: Some(1)
             pumpkin: <scratch>/runs/20261107-120600-7130006/driver.pid isn't there: expected the record of a run to have it
+            pumpkin: to remove what lost runs left: pumpkin reap --runs <scratch>/runs
             pumpkin: 1 run can't be listed, as said above
             printed:
               live

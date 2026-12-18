@@ -24,20 +24,16 @@ use crate::{
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 
-pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
-    let cli::CancelRun {
-        cancel: flags,
-        controller,
-        any_member,
-    } = flags;
-    if let Some((client, prefix)) = crate::client_of(&flags.run, flags.runs.as_ref(), controller)? {
-        return controller::cancel(&client, prefix, any_member);
-    }
+pub(crate) fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     let cli::Cancel {
         run,
         runs,
-        modal_config,
+        controller,
+        any_member,
     } = flags;
+    if let Some((client, prefix)) = crate::client_of(&run, runs.as_ref(), controller)? {
+        return controller::cancel(&client, prefix, any_member);
+    }
     let (record, runs) = found(run, runs)?;
     let named = &next::At::Runs(runs);
     if signalled(&record)? {
@@ -47,7 +43,7 @@ pub(crate) fn cancel(flags: cli::CancelRun) -> Result<Exit, String> {
             record.dir().display()
         ));
     }
-    let reached = ended(&record, modal_config)??.said(named, Reaper::Command)?;
+    let reached = Scope::Local.ended(&record)??.said(named)?;
     // Exit status reflects whether the run ended and every provider was reached.
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named, record.args())?;
@@ -81,35 +77,18 @@ pub(crate) fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Waits for `record` to end, then reaps it (provider reports are final only after exit).
-pub(crate) fn ended(
-    record: &Record,
-    modal_config: Option<PathBuf>,
-) -> Result<Result<RunReaped, String>, String> {
-    record.wait(|| {})?;
-    Ok(reaped(record, &mut Reaching::new(modal_config)))
+/// Whose runs a reap serves: this machine's, or a client's on the controller, with the Modal
+/// configuration file that the client sent, if any.
+#[derive(Clone, Copy)]
+pub(crate) enum Scope<'a> {
+    Local,
+    Controller(Option<&'a Path>),
 }
 
-/// Caller context controlling which runs are reaped and how unreachable providers are reported.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reaper {
-    /// `pumpkin reap`/`cancel`: all ended or lost runs; unreachable providers exit partial.
-    Command,
-    /// Client request on a controller: this build's runs plus notices for other builds' runs.
-    Controller,
-    /// Controller boot: only runs that did not end cleanly; unreachable providers exit success.
-    Boot,
-}
-
-/// Reaps ended or lost runs selected by `reaper`, leaving live runs to their drivers.
-pub(crate) fn reap(flags: cli::Reap, reaper: Reaper) -> Result<Exit, String> {
-    let cli::Reap {
-        runs,
-        controller,
-        modal_config,
-    } = flags;
-    if reaper == Reaper::Command
-        && runs.is_none()
+/// Reaps ended or lost runs, leaving live runs to their drivers.
+pub(crate) fn reap(flags: cli::Reap) -> Result<Exit, String> {
+    let cli::Reap { runs, controller } = flags;
+    if runs.is_none()
         && let Some(client) = config::client(None, controller.as_ref())?
     {
         return controller::reap(&client);
@@ -117,64 +96,67 @@ pub(crate) fn reap(flags: cli::Reap, reaper: Reaper) -> Result<Exit, String> {
     let (runs, absolute) = runs_dir(runs)?;
     let named = &next::At::Runs(absolute);
     let mut swept = ReapedRuns::default();
-    sweep(Path::new(&runs), modal_config, reaper, |reaping| {
-        swept.said(reaping, named, reaper)
-    })?;
-    Ok(swept.report(named, reaper))
+    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
+    Ok(swept.report(named))
 }
 
-/// Reaps each eligible run in `runs`, reporting any with leftovers or errors to `reported`.
-pub(crate) fn sweep(
-    runs: &Path,
-    modal_config: Option<PathBuf>,
-    reaper: Reaper,
-    mut reported: impl FnMut(Reaping) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut reaching = Reaching::new(modal_config);
-    if reaper != Reaper::Command && !runs.try_exists().context(runs.display())? {
-        return Ok(());
+impl Scope<'_> {
+    pub(crate) fn ended(self, record: &Record) -> Result<Result<RunReaped, String>, String> {
+        record.wait(|| {})?;
+        Ok(reaped(record, &mut Reaching::new(self)))
     }
-    for id in Record::names(runs)? {
-        let dir = runs.join(&id);
-        let mut swept = || -> Result<Option<Reaping>, String> {
-            let path = dir.join("record.json");
-            if !path.try_exists().context(path.display())? {
-                return Ok(None);
-            }
-            if reaper != Reaper::Command {
-                let other = |build| {
-                    let other = Reaping::Other {
-                        id: id.clone(),
-                        build,
-                    };
-                    Ok((reaper == Reaper::Controller).then_some(other))
-                };
-                match runtime::writer(&dir)? {
-                    Writer::This => {}
-                    Writer::Other(build) => return other(Some(build)),
-                    Writer::Older => return other(None),
+
+    pub(crate) fn sweep(
+        self,
+        runs: &Path,
+        mut reported: impl FnMut(Reaping) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let controller = matches!(self, Self::Controller(_));
+        if controller && !runs.try_exists().context(runs.display())? {
+            return Ok(());
+        }
+        let mut reaching = Reaching::new(self);
+        for id in Record::names(runs)? {
+            let dir = runs.join(&id);
+            let mut swept = || -> Result<Option<Reaping>, String> {
+                let path = dir.join("record.json");
+                if !path.try_exists().context(path.display())? {
+                    return Ok(None);
                 }
-            }
-            let record = Record::open(&dir)?;
-            if record.driver()?.is_some() || reaper == Reaper::Boot && record.ended_clean()? {
-                return Ok(None);
-            }
-            // A run that left nothing, on providers all reached, has nothing to say.
-            let run = reaped(&record, &mut reaching)?;
-            let said = run.left() || !run.reached() || run.failed.is_some();
-            Ok(said.then_some(Reaping::Reaped(run)))
-        };
-        let reaping = match swept() {
-            Ok(Some(reaping)) => reaping,
-            Ok(None) => continue,
-            Err(message) => Reaping::Unreaped {
-                id: id.clone(),
-                message,
-            },
-        };
-        reported(reaping)?;
+                if controller {
+                    let other = |build| {
+                        Ok(Some(Reaping::Other {
+                            id: id.clone(),
+                            build,
+                        }))
+                    };
+                    match runtime::writer(&dir)? {
+                        Writer::This => {}
+                        Writer::Other(build) => return other(Some(build)),
+                        Writer::Older => return other(None),
+                    }
+                }
+                let record = Record::open(&dir)?;
+                if record.driver()?.is_some() {
+                    return Ok(None);
+                }
+                // A run that left nothing, on providers all reached, has nothing to say.
+                let run = reaped(&record, &mut reaching)?;
+                let said = run.left() || !run.reached() || run.failed.is_some();
+                Ok(said.then_some(Reaping::Reaped(run)))
+            };
+            let reaping = match swept() {
+                Ok(Some(reaping)) => reaping,
+                Ok(None) => continue,
+                Err(message) => Reaping::Unreaped {
+                    id: id.clone(),
+                    message,
+                },
+            };
+            reported(reaping)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,15 +189,15 @@ impl RunReaped {
         self.unreached.is_empty()
     }
 
-    pub(crate) fn said(self, at: &next::At, reaper: Reaper) -> Result<bool, String> {
-        self.say(at, reaper);
+    pub(crate) fn said(self, at: &next::At) -> Result<bool, String> {
+        self.say(at);
         match self.failed {
             Some(failed) => Err(failed),
             None => Ok(self.unreached.is_empty()),
         }
     }
 
-    fn say(&self, at: &next::At, reaper: Reaper) {
+    fn say(&self, at: &next::At) {
         let Self {
             id,
             record,
@@ -227,19 +209,13 @@ impl RunReaped {
             failed: _,
         } = self;
         for (name, error) in unreached {
-            match reaper {
-                Reaper::Command | Reaper::Controller => say(format_args!(
-                    "run {id}'s sandboxes on provider `{name}`, if it left any, can't be \
-                     removed, as it can't be reached: {error}; once it can be, `{}` removes \
-                     them, and if it is gone for good, remove the record, {record}, to stop \
-                     reaping it",
-                    next::reap(at),
-                )),
-                Reaper::Boot => say(format_args!(
-                    "run {id}'s sandboxes on provider `{name}`, if it left any, end by the run's \
-                     hard end, as the boot can't reach it: {error}"
-                )),
-            }
+            say(format_args!(
+                "run {id}'s sandboxes on provider `{name}`, if it left any, can't be \
+                 removed, as it can't be reached: {error}; once it can be, `{}` removes \
+                 them, and if it is gone for good, remove the record, {record}, to stop \
+                 reaping it",
+                next::reap(at),
+            ));
         }
         for (name, ids) in sandboxes {
             if ids.is_empty() {
@@ -279,15 +255,10 @@ pub(crate) struct ReapedRuns {
 }
 
 impl ReapedRuns {
-    pub(crate) fn said(
-        &mut self,
-        reaping: Reaping,
-        at: &next::At,
-        reaper: Reaper,
-    ) -> Result<(), String> {
+    pub(crate) fn said(&mut self, reaping: Reaping, at: &next::At) -> Result<(), String> {
         match reaping {
             Reaping::Reaped(run) => {
-                run.say(at, reaper);
+                run.say(at);
                 if let Some(failed) = &run.failed {
                     say(failed);
                     self.unreaped.push(run.id);
@@ -315,7 +286,7 @@ impl ReapedRuns {
         Ok(())
     }
 
-    pub(crate) fn report(self, at: &next::At, reaper: Reaper) -> Exit {
+    pub(crate) fn report(self, at: &next::At) -> Exit {
         let Self {
             unreaped,
             unreached,
@@ -332,15 +303,10 @@ impl ReapedRuns {
             say(format_args!(
                 "{runs} can't be reaped, as said above: fix what each says, and reap again"
             ));
-            // Clients also read boot logs; bare `pumpkin reap` targets the controller there.
-            let again = match reaper {
-                Reaper::Boot => "pumpkin reap".to_owned(),
-                Reaper::Command | Reaper::Controller => next::reap(at),
-            };
-            advise("reap again", &again);
+            advise("reap again", &next::reap(at));
             return Exit::Failure;
         }
-        if !unreached.is_empty() && reaper != Reaper::Boot {
+        if !unreached.is_empty() {
             let runs = counted(unreached.len(), "run");
             say(format_args!(
                 "{runs} ran on a provider that can't be reached, as said above: what each left \
@@ -358,10 +324,10 @@ fn printed_id(id: &str) -> Result<(), String> {
 }
 
 // Caches provider connections and parsed configs across runs during a sweep.
-struct Reaching {
+struct Reaching<'a> {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, String>>,
     configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
-    modal_config: Option<PathBuf>,
+    modal_config: Option<&'a Path>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -434,12 +400,15 @@ fn other_kind(path: &Path, name: &Name, configured: &str, recorded: &str) -> Str
     )
 }
 
-impl Reaching {
-    fn new(modal_config: Option<PathBuf>) -> Self {
+impl<'a> Reaching<'a> {
+    fn new(scope: Scope<'a>) -> Self {
         Self {
             reached: BTreeMap::new(),
             configurations: BTreeMap::new(),
-            modal_config,
+            modal_config: match scope {
+                Scope::Local => None,
+                Scope::Controller(file) => file,
+            },
         }
     }
 
@@ -502,9 +471,7 @@ impl Reaching {
             config::Execution::Local { .. } => return Err(missing()),
             config::Execution::Remote { providers, .. } => match providers.get(name) {
                 None => return Err(missing()),
-                Some(provider) => {
-                    remote.connect(&path, name, provider, self.modal_config.as_deref())
-                }
+                Some(provider) => remote.connect(&path, name, provider, self.modal_config),
             },
         };
         self.reached.insert(reachable.clone(), reached);
@@ -526,7 +493,7 @@ fn run_config(record: &Record) -> Result<PathBuf, String> {
     }
 }
 
-fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String> {
+fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, String> {
     let id = record.id();
     let failed = |error| format!("run {id} can't be reaped: {error}");
     let reports = record.provider_reports().map_err(failed)?;

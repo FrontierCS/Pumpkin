@@ -4,7 +4,6 @@
 //! `sshd` drop-ins as root, writing files only when changed and reloading only affected units.
 
 mod active;
-mod boot;
 mod file;
 mod gateway_ports;
 mod idle;
@@ -18,7 +17,6 @@ use std::time::Duration;
 use std::{fs, io};
 
 pub(crate) use active::active;
-pub(crate) use boot::boot_all;
 pub(crate) use file::{Kind, Target, target, target_if_present};
 use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
@@ -41,15 +39,13 @@ const UID: u32 = 1001;
 
 const UNITS_DIR: &str = "/etc/systemd/system";
 
-const BOOT_UNIT: &str = crate::job::BOOT_UNIT;
-
 const IDLE_TIMER: &str = "pumpkin-idle.timer";
 
 const MEMBERS_TIMER: &str = "pumpkin-members.timer";
 
 const RELEASE_TIMER: &str = "pumpkin-release.timer";
-const UNITS: [(&str, &str); 3] = [
-    (BOOT_UNIT, include_str!("host/pumpkin-boot.service")),
+
+const UNITS: [(&str, &str); 2] = [
     (
         "pumpkin-members.service",
         include_str!("host/pumpkin-members.service"),
@@ -72,9 +68,6 @@ const RELEASE_UNITS: [(&str, &str); 2] = [
     ),
     (RELEASE_TIMER, include_str!("host/pumpkin-release.timer")),
 ];
-const ENABLED: [&str; 2] = [BOOT_UNIT, MEMBERS_TIMER];
-
-const STARTED: [&str; 1] = [MEMBERS_TIMER];
 
 const SSHD_DIR: &str = "/etc/ssh/sshd_config.d";
 
@@ -120,13 +113,23 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
 
 fn install_units(target: &Target) -> Result<(), String> {
     let mut units = UNITS.to_vec();
+    let mut timers = vec![MEMBERS_TIMER];
     if target.idles() {
         units.extend_from_slice(&IDLE_UNITS);
+        timers.push(IDLE_TIMER);
     }
     if target.syncs_release() {
         units.extend_from_slice(&RELEASE_UNITS);
+        timers.push(RELEASE_TIMER);
     }
-    let mut changed = false;
+    // Earlier releases enabled this unit, whose `pumpkin-admin boot-all` no longer exists.
+    let old = "pumpkin-boot.service";
+    let path = Path::new(UNITS_DIR).join(old);
+    let mut changed = path.try_exists().context(path.display())?;
+    if changed {
+        systemctl(&["disable", "--no-reload", old])?;
+        fs::remove_file(&path).context(path.display())?;
+    }
     for &(file, text) in &units {
         changed |= wrote(
             &Path::new(UNITS_DIR).join(file),
@@ -135,19 +138,7 @@ fn install_units(target: &Target) -> Result<(), String> {
         )?;
     }
     let names: Vec<&str> = units.iter().map(|&(unit, _)| unit).collect();
-    let extra = [
-        target.idles().then_some(IDLE_TIMER),
-        target.syncs_release().then_some(RELEASE_TIMER),
-    ];
-    let enabled: Vec<&str> = ENABLED
-        .into_iter()
-        .chain(extra.into_iter().flatten())
-        .collect();
-    let started: Vec<&str> = STARTED
-        .into_iter()
-        .chain(extra.into_iter().flatten())
-        .collect();
-    self::units(&names, changed, &enabled, &started)
+    self::units(&names, changed, &timers)
 }
 
 fn install_sshd() -> Result<(), String> {
@@ -338,13 +329,13 @@ fn getent(database: &str, key: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn units(units: &[&str], changed: bool, enabled: &[&str], started: &[&str]) -> Result<(), String> {
+fn units(units: &[&str], changed: bool, timers: &[&str]) -> Result<(), String> {
     if changed || unloaded(units)? {
         systemctl(&["daemon-reload"])?;
     }
     let mut disabled = Vec::new();
     // `is-enabled` exits 0 if any listed unit is enabled, so check one by one.
-    for &unit in enabled {
+    for &unit in timers {
         match run(command("systemctl", &["is-enabled", "--quiet", unit])) {
             Ok(_) => {}
             Err(Failure::Exited { .. }) => disabled.push(unit),
@@ -355,7 +346,7 @@ fn units(units: &[&str], changed: bool, enabled: &[&str], started: &[&str]) -> R
         systemctl(&[&["enable"], &disabled[..]].concat())?;
         say(format_args!("enabled {}", disabled.join(" ")));
     }
-    systemctl(&[&["start"], started].concat())
+    systemctl(&[&["start"], timers].concat())
 }
 
 fn unloaded(units: &[&str]) -> Result<bool, String> {
