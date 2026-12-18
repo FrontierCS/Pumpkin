@@ -25,7 +25,7 @@ use provider::{
 use schema::ir::{AbsolutePath, Argv, Image, Name};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
 use schema::workflow::{Class, Offers, StartupSeconds};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
 
@@ -94,9 +94,10 @@ impl Containerd {
         })
     }
 
-    /// Connects to containerd solely to sweep a run's containers, skipping host confinement checks.
-    pub fn reach(socket: &Path, namespace: &str) -> Result<Reached, String> {
-        let client = Client::connect(socket, namespace)?;
+    /// Connects to the containerd that `report` names solely to sweep a run's containers,
+    /// skipping host confinement checks.
+    pub fn reach(report: &Report) -> Result<Reached, String> {
+        let client = Client::connect(Path::new(&report.socket), &report.namespace)?;
         Ok(Reached { client })
     }
 }
@@ -364,21 +365,36 @@ fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> 
     ))
 }
 
+/// What a run's record keeps of the containerd that ran it, which a reap reaches again
+/// ([`Containerd::reach`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(tag = "runtime", rename = "containerd")]
+pub struct Report {
+    socket: String,
+    namespace: String,
+    version: String,
+    revision: String,
+    platform: String,
+}
+
 fn ready(socket: &Path, namespace: &str, version: &Version, offers: Offers) -> Ready {
     let class = Class {
         offers,
         startup_seconds: STARTUP_SECONDS,
         usd_per_hour: None,
     };
+    let report = Report {
+        socket: socket.display().to_string(),
+        namespace: namespace.to_owned(),
+        version: version.version.clone(),
+        revision: version.revision.clone(),
+        platform: Platform::linux_amd64().to_string(),
+    };
+    let Ok(report) = serde_json::to_value(report) else {
+        unreachable!("a report of strings is always JSON")
+    };
     Ready {
-        report: json!({
-            "runtime": "containerd",
-            "socket": socket.display().to_string(),
-            "namespace": namespace,
-            "version": version.version,
-            "revision": version.revision,
-            "platform": Platform::linux_amd64().to_string(),
-        }),
+        report,
         classes: BTreeMap::from([(HOST.class, class)]),
     }
 }

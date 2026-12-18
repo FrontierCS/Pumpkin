@@ -24,8 +24,7 @@ use provider::{
 use schema::ir::{self, CpuFlag, CpuModel, Image, Name};
 use schema::sandbox::PrivateDial;
 use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use crate::iam::CALLS;
 
@@ -257,15 +256,22 @@ impl<'e> Ec2<'e> {
         registry.check_repository(&images.roles)?;
         registry.check_repository(&images.sandboxd)?;
         let Timer { group, role_arn } = timer.clone();
-        let report = json!({
-            "account": account,
-            "caller": arn,
-            "repositories": {
-                "roles": format!("{}/{}", registry.address(), images.roles),
-                "sandboxd": format!("{}/{}", registry.address(), images.sandboxd),
+        let report = Report {
+            region: region.as_str().to_owned(),
+            account,
+            caller: arn,
+            repositories: Repositories {
+                roles: format!("{}/{}", registry.address(), images.roles),
+                sandboxd: format!("{}/{}", registry.address(), images.sandboxd),
             },
-            "timer": { "group": group.0, "role_arn": role_arn },
-        });
+            timer: RecordedTimer {
+                group: group.0.clone(),
+                role_arn: role_arn.as_str().to_owned(),
+            },
+        };
+        let Ok(report) = serde_json::to_value(report) else {
+            unreachable!("a report of strings is always JSON")
+        };
         Ok(Self {
             reached: Reached { cli, group },
             buildkit,
@@ -283,11 +289,66 @@ impl<'e> Ec2<'e> {
     }
 }
 
+/// What a run's record keeps of the AWS account and region that [`Ec2::connect`] reached.
+///
+/// A reap checks its region, scheduler group and account ([`Ec2::reach`]). It also names the
+/// caller, repositories and timer role that the run used.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(tag = "runtime", rename = "ec2")]
+pub struct Report {
+    region: String,
+    account: String,
+    caller: String,
+    repositories: Repositories,
+    timer: RecordedTimer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+struct Repositories {
+    roles: String,
+    sandboxd: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+struct RecordedTimer {
+    group: String,
+    role_arn: String,
+}
+
 impl Ec2<'_> {
-    /// Connects to AWS in `settings.region` solely for sweeping a run's instances.
-    pub fn reach(settings: &Settings) -> Result<Reached, String> {
+    /// Connects to AWS in `settings.region` solely for sweeping a run's instances, once the
+    /// settings and the credentials match the region, scheduler group and account that `report`
+    /// recorded.
+    pub fn reach(settings: &Settings, report: &Report) -> Result<Reached, String> {
+        let Report {
+            region,
+            account,
+            timer: RecordedTimer { group, .. },
+            ..
+        } = report;
+        let configured = settings.region.as_str();
+        if region != configured {
+            return Err(format!(
+                "the run ran in EC2 region `{region}`, but the configuration's `region` is \
+                 `{configured}`: set it back to `{region}`"
+            ));
+        }
+        let configured = &settings.timer.group.0;
+        if group != configured {
+            return Err(format!(
+                "the run's instance timers are in scheduler group `{group}`, but the \
+                 configuration's `timer.group` is `{configured}`: set it back to `{group}`"
+            ));
+        }
         let cli = Cli::connect(settings.region.clone())?;
-        let Identity { .. } = cli.json(&CALLS.identity, &[], Bound::Call)?;
+        let identity: Identity = cli.json(&CALLS.identity, &[], Bound::Call)?;
+        if identity.account != *account {
+            return Err(format!(
+                "the AWS credentials reach account {}, but the run ran in account {account}: use \
+                 credentials for account {account}",
+                identity.account
+            ));
+        }
         let group = settings.timer.group.clone();
         Ok(Reached { cli, group })
     }

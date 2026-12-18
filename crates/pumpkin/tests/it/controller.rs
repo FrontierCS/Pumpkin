@@ -1642,7 +1642,8 @@ fn reap_by_writer() {
     // Its provider can't be reached, as the configuration that ran it is gone.
     let unreached = id_ago(0, "0e000004");
     let gone = scratch.0.join("gone.toml");
-    let aws = json!({ "aws": { "report": { "region": "us-west-1" } } });
+    let recorded = super::ec2_report("us-west-1", "123456789012", "pumpkin");
+    let aws = json!({ "aws": { "report": recorded } });
     lost(&unreached, json!(["--config", gone]), aws);
     let mut lines = Vec::new();
     for _ in 0..2 {

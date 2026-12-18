@@ -366,8 +366,72 @@ struct Reaching {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Reachable {
-    Containerd(PathBuf, String),
-    Configured(PathBuf, Name),
+    Containerd(containerd_provider::Report),
+    Configured(PathBuf, Name, Remote),
+}
+
+/// What a provider recorded of itself, in the provider's own type, by the `runtime` that it names.
+#[derive(Deserialize)]
+#[serde(tag = "runtime", rename_all = "lowercase")]
+enum Report {
+    Containerd(containerd_provider::Report),
+    Ec2(ec2::Report),
+    Modal(modal::Report),
+}
+
+/// The report of a provider that a reap reaches through the configuration that ran the run.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Remote {
+    Ec2(ec2::Report),
+    Modal(modal::Report),
+}
+
+impl Remote {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Ec2(_) => "ec2",
+            Self::Modal(_) => "modal",
+        }
+    }
+
+    /// Reaches the provider that this report recorded as `provider`, which the configuration at
+    /// `path` names `name`.
+    fn connect(
+        self,
+        path: &Path,
+        name: &Name,
+        provider: &config::RemoteKind,
+        modal_config: Option<&Path>,
+    ) -> Result<Box<dyn Sweep>, String> {
+        let recorded = self.kind();
+        match (self, provider) {
+            (Self::Ec2(report), config::RemoteKind::Ec2 { settings, .. }) => {
+                let reached = Ec2::reach(settings, &report)?;
+                Ok(Box::new(reached))
+            }
+            (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
+                let script = modal_helper()?;
+                let dir = Workspace::find()?.modal();
+                let reached = Modal::reach(settings, modal_config, &script, &dir, &report)?;
+                Ok(Box::new(reached))
+            }
+            (Self::Modal(_), config::RemoteKind::Ec2 { .. }) => {
+                Err(other_kind(path, name, "ec2", recorded))
+            }
+            (Self::Ec2(_), config::RemoteKind::Modal { .. }) => {
+                Err(other_kind(path, name, "modal", recorded))
+            }
+        }
+    }
+}
+
+fn other_kind(path: &Path, name: &Name, configured: &str, recorded: &str) -> String {
+    format!(
+        "the configuration that ran it, {}, names provider `{name}` of kind `{configured}`, but \
+         the run recorded one of kind `{recorded}`: put its `[providers.{name}]` table back there, \
+         as it was when the run ran",
+        path.display()
+    )
 }
 
 impl Reaching {
@@ -379,39 +443,36 @@ impl Reaching {
         }
     }
 
-    fn reach_containerd(&mut self, report: &serde_json::Value) -> Option<Reachable> {
-        if report["runtime"].as_str() != Some("containerd") {
-            return None;
-        }
-        let socket = PathBuf::from(report["socket"].as_str()?);
-        let namespace = report["namespace"].as_str()?;
-        let reachable = Reachable::Containerd(socket.clone(), namespace.to_owned());
-        if !self.reached.contains_key(&reachable) {
-            let reached =
-                Containerd::reach(&socket, namespace).map(|reached| Box::new(reached) as _);
-            self.reached.insert(reachable.clone(), reached);
-        }
-        Some(reachable)
+    fn reach_containerd(&mut self, report: containerd_provider::Report) -> Reachable {
+        let entry = self.reached.entry(Reachable::Containerd(report.clone()));
+        entry.or_insert_with(|| Containerd::reach(&report).map(|reached| Box::new(reached) as _));
+        Reachable::Containerd(report)
     }
 
-    // Connects via containerd report when present, else via the run's `--config`; outer Err
-    // indicates a corrupt record.
+    // Connects to the containerd that the report names, else to the provider of `name` in the
+    // run's `--config`.
     fn reach(
         &mut self,
         record: &Record,
         name: &Name,
         report: &serde_json::Value,
-    ) -> Result<Result<Reachable, String>, String> {
-        if let Some(reachable) = self.reach_containerd(report) {
-            return Ok(Ok(reachable));
-        }
-        let path = match run_config(record) {
-            Ok(path) => path,
-            Err(error) => return Ok(Err(error)),
+    ) -> Result<Reachable, String> {
+        let report = Report::deserialize(report).map_err(|error| {
+            format!(
+                "provider.json does not identify the run's provider ({error}): reap it with the \
+                 Pumpkin build that ran it"
+            )
+        })?;
+        let remote = match report {
+            Report::Containerd(report) => return Ok(self.reach_containerd(report)),
+            Report::Ec2(report) => Remote::Ec2(report),
+            Report::Modal(report) => Remote::Modal(report),
         };
-        let reachable = Reachable::Configured(path.clone(), name.clone());
+        let path = run_config(record)?;
+        // Two runs with the same config path and provider name can require different accounts.
+        let reachable = Reachable::Configured(path.clone(), name.clone(), remote.clone());
         if self.reached.contains_key(&reachable) {
-            return Ok(Ok(reachable));
+            return Ok(reachable);
         }
         let read = (self.configurations.entry(path.clone())).or_insert_with(|| {
             let text = fs::read_to_string(&path).map_err(|error| {
@@ -426,10 +487,7 @@ impl Reaching {
             });
             parsed.map(|config| config.execution)
         });
-        let execution = match read {
-            Ok(execution) => execution,
-            Err(error) => return Ok(Err(error.clone())),
-        };
+        let execution = read.as_ref().map_err(Clone::clone)?;
         let missing = || {
             format!(
                 "the configuration that ran it, {}, names no provider `{name}`: put its \
@@ -437,32 +495,20 @@ impl Reaching {
                 path.display()
             )
         };
-        let reached: Result<Box<dyn Sweep>, String> = match execution {
+        let reached = match execution {
             config::Execution::Local { provider, .. } if provider == name => {
-                return Err(format!(
-                    "{}/provider.json names no containerd endpoint of provider `{name}`, which \
-                     the configuration that ran it, {}, names of kind `containerd`: expected the \
-                     report of a provider of kind `containerd`",
-                    record.dir().display(),
-                    path.display()
-                ));
+                Err(other_kind(&path, name, "containerd", remote.kind()))
             }
-            config::Execution::Local { .. } => return Ok(Err(missing())),
+            config::Execution::Local { .. } => return Err(missing()),
             config::Execution::Remote { providers, .. } => match providers.get(name) {
-                None => return Ok(Err(missing())),
-                Some(config::RemoteKind::Ec2 { settings, .. }) => {
-                    Ec2::reach(settings).map(|reached| Box::new(reached) as _)
+                None => return Err(missing()),
+                Some(provider) => {
+                    remote.connect(&path, name, provider, self.modal_config.as_deref())
                 }
-                Some(config::RemoteKind::Modal { settings, .. }) => (modal_helper())
-                    .and_then(|helper| {
-                        let config = self.modal_config.as_deref();
-                        Modal::reach(settings, config, &helper, &Workspace::find()?.modal())
-                    })
-                    .map(|reached| Box::new(reached) as _),
             },
         };
         self.reached.insert(reachable.clone(), reached);
-        Ok(Ok(reachable))
+        Ok(reachable)
     }
 }
 
@@ -486,7 +532,7 @@ fn reaped(record: &Record, reaching: &mut Reaching) -> Result<RunReaped, String>
     let reports = record.provider_reports().map_err(failed)?;
     let mut reachable = Vec::new();
     for (name, report) in &reports {
-        reachable.push((name, reaching.reach(record, name, report).map_err(failed)?));
+        reachable.push((name, reaching.reach(record, name, report)));
     }
     let mut providers = Vec::new();
     let mut unreached = Vec::new();

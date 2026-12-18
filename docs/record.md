@@ -32,6 +32,12 @@ jq --compact-output 'select(.event.kind == "asset_published")' log.jsonl
 
 The [record module](../crates/runtime/src/record.rs) lists each file, and the [log module](../crates/runtime/src/log.rs) lists each log line's fields. A live driver holds the lock on `driver.pid`. If the driver exits without writing `outcome.json`, the run is lost, and a later reap writes a failed outcome for it.
 
+To retry cleanup, keep the recorded provider available. `pumpkin reap` reads `provider.json`. For cloud providers it also reads the configuration at the run's `--config` path or the default location. If the provider kind or identity check fails, restore the original settings and credentials before retrying.
+
+- Containerd uses the recorded socket and namespace. Keep the original daemon at that address.
+- EC2 checks the AWS account, region and scheduler group.
+- Modal checks the workspace name and the recorded environment's name and ID. A change to the profile's default environment does not redirect cleanup. Modal finds an environment by its name, so if the environment was renamed, give it back its old name before retrying.
+
 ## Reading the outcome
 
 A finished `outcome.json` has `state: "finished"`. Its `agents` array lists every agent in declaration order. Each entry names the role and the reason its work ended. If the agent never saved an output, `output` is `null`. Otherwise, `output.payload.digest` identifies the saved bytes, `output.payload.size` gives their count (zero for an empty output), and `output.finalized` says whether the agent locked the output.
