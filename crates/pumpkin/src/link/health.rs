@@ -72,11 +72,3 @@ impl HealthDrain {
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     }
 }
-
-impl From<crate::job::Drain> for HealthDrain {
-    fn from(drain: crate::job::Drain) -> Self {
-        Self {
-            reason: drain.reason.map(|reason| reason.as_str().to_owned()),
-        }
-    }
-}

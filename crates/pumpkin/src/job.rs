@@ -25,6 +25,7 @@ use stdx::Context as _;
 use voice::{Exit, say};
 
 use crate::cli;
+use crate::link::HealthDrain;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
 
 mod installs;
@@ -66,6 +67,14 @@ const HELD: &str = "held";
 pub(crate) struct DrainStatus {
     pub(crate) named: String,
     pub(crate) drain: Option<Drain>,
+}
+
+impl From<Drain> for HealthDrain {
+    fn from(drain: Drain) -> Self {
+        Self {
+            reason: drain.reason.map(|reason| reason.as_str().to_owned()),
+        }
+    }
 }
 
 // Bound best-effort drain checks so an unreachable SSM endpoint cannot stall `pumpkin ls`,
