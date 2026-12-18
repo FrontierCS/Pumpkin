@@ -38,7 +38,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
             .min(core.phase_due());
         let deadlines = Deadlines {
             startup,
-            collect: self.teardown_end(),
+            collect: self.teardown_due,
         };
         let call = call::job::Call {
             job,
@@ -66,13 +66,12 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let role = final_call.target.role();
         // The final call's body starts in time to run its whole timeout before the hard end, by
         // which what it left is collected.
-        let start = self.hard_end().saturating_sub(timeout);
         let startup = (self.clock.now())
             .saturating_add(self.placed.startup(role))
-            .min(start);
+            .min(self.final_start_due);
         let deadlines = Deadlines {
             startup,
-            collect: self.hard_end(),
+            collect: self.hard_end,
         };
         let mut inputs = Vec::new();
         let submissions = selections
@@ -167,7 +166,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         let (start, holder_collect) = match holder {
             // A lease of the agent's ends with the work phase, which ends by the core's next end of
             // a phase. The agent's teardown's end bounds its runner's collect, as it does a call's.
-            Caller::Agent(_) => (core.phase_due(), self.teardown_end()),
+            Caller::Agent(_) => (core.phase_due(), self.teardown_due),
             // A call's ends with the call's body, and its runner is collected by when the call's
             // target is.
             Caller::Job(job) => {
@@ -184,8 +183,8 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         // The core closes the lease once `life` has passed since `LeaseReady`. The runner's thread
         // reports that after the sandbox is set up, by `startup`, and after local writes to the
         // record. A class's startup is also the time that a leased runner has to be frozen and
-        // collected after its lease ends, less those writes and the loop's delays. `lasts` likewise
-        // gives the agents' teardown one more startup.
+        // collected after its lease ends, less those writes and the loop's delays. The core's hard
+        // end likewise gives the agents' teardown one more startup.
         let collect = (startup.saturating_add(life))
             .saturating_add(runner_startup)
             .min(holder_collect);

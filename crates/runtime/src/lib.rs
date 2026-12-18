@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use carrier::attested::Listener;
 use carrier::tunnel::Dialer;
-use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request, lasts};
+use decision::{Action, Caller, Core, Event, JobId, LeaseId, OpId, Outcome, Request};
 use gateway::{Arrival, RefusedOp, Trees};
 use placement::{ByProvider, Placed};
 use provider::{Provider, Reservation, RunTag, UnixTime};
@@ -246,8 +246,12 @@ impl<'r, H: Host> Run<'r, H> {
             inbox.sender(),
         );
         let log = Log::create(clock.clone(), &self.dir, published_assets)?;
+        let (core, actions) = Core::start(&self.placed);
         let mut runtime = Runtime {
             placed: &self.placed,
+            teardown_due: core.teardown_due(),
+            final_start_due: core.final_start_due(),
+            hard_end: core.hard_end(),
             routes: &self.routes,
             served: BTreeMap::new(),
             budgets: self.budgets.unspent(),
@@ -272,7 +276,7 @@ impl<'r, H: Host> Run<'r, H> {
             inbox,
             held: None,
         };
-        let mut outcome = runtime.drive(unix);
+        let mut outcome = runtime.drive(unix, core, actions);
         // In-flight exchanges have ended, so each route has its final status.
         let keyed = runtime.routes_held(&mut outcome);
         let outcome = failed_also(failed_also(outcome, keyed), runtime.sweep());
@@ -333,6 +337,11 @@ enum Asked {
 
 struct Runtime<'r, H: Host> {
     placed: &'r Placed,
+    // The core's deadlines, as times since the run started: by when the agents' and the work
+    // targets' sandboxes are collected, by when the final call's body starts, and the hard end.
+    teardown_due: Duration,
+    final_start_due: Duration,
+    hard_end: Duration,
     routes: &'r ByRole<Vec<Serving>>,
     // The model routes of the callers whose roles have one.
     served: BTreeMap<Caller, Arc<Served>>,
@@ -402,10 +411,14 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         self.placed.workflow()
     }
 
-    fn drive(&mut self, unix: UnixTime) -> Result<Outcome, Stopped> {
-        let (mut core, actions) = Core::start(self.placed);
+    fn drive(
+        &mut self,
+        unix: UnixTime,
+        mut core: Core<'_>,
+        actions: Vec<Action>,
+    ) -> Result<Outcome, Stopped> {
         self.log
-            .start(self.workflow(), unix, self.hard_end(), &actions)?;
+            .start(self.workflow(), unix, self.hard_end, &actions)?;
         // The threads of calls borrow the run's workflow and sandboxes, and the scope ends
         // once each has, so that no sandbox starts after the run's end, and the drain takes all
         // they reported. A stop waits so for a child whose provider's create is under way, which
@@ -500,23 +513,10 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         Ok(())
     }
 
-    fn hard_end(&self) -> Duration {
-        lasts(self.placed)
-    }
-
     /// `at`, a time since the run started, by this host's clock: a sandbox's hard end, as its
     /// create takes it ([`Create::hard_end`](provider::Create::hard_end)).
     fn unix_at(&self, at: Duration) -> UnixTime {
         self.unix_start.saturating_add(at)
-    }
-
-    // When the agent's teardown must have ended, as a time since the run started: the hard end
-    // less what the final call's target, the run's last sandbox, may take to start and to run.
-    fn teardown_end(&self) -> Duration {
-        let final_call = self.workflow().final_call();
-        let startup = self.placed.startup(final_call.target.role());
-        let final_share = startup.saturating_add(final_call.timeout);
-        self.hard_end().saturating_sub(final_share)
     }
 
     fn next_event<'s>(
@@ -795,7 +795,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
                         "the run was still going at its hard end, {} s after it started: \
                          expected it to end within its deadline, its finalize grace, its final \
                          call's timeout and its sandboxes' startups",
-                        self.hard_end().as_secs()
+                        self.hard_end.as_secs()
                     )));
                 }
             }

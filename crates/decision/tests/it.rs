@@ -22,7 +22,7 @@
 //! - `tick`;
 //! - `model`, no event, but the question whether the agent's model requests are allowed then,
 //!   or, after `@<job>`, that job's call's;
-//! - `locked`, whether the agent ended its work with a call.
+//! - `locked`, whether the agent ended its work with a call; `deadlines`, when each phase ends.
 
 #![expect(
     clippy::unwrap_used,
@@ -56,9 +56,7 @@ const STARTUP: Duration = Duration::from_secs(10);
 /// How long a sandbox may take to start in class `slow`.
 const SLOW_STARTUP: Duration = Duration::from_secs(30);
 
-/// Runs `script` on [`workflow`] with `edit` applied, and compares what the core did
-/// with `expect`.
-fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
+fn placed(edit: impl FnOnce(&mut Value)) -> placement::Placed {
     let mut ir = workflow();
     edit(&mut ir);
     let ir: ir::Workflow = serde_json::from_value(ir).unwrap();
@@ -69,6 +67,13 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
         placement::Offer::declared,
     )
     .unwrap();
+    placed
+}
+
+/// Runs `script` on [`workflow`] with `edit` applied, and compares what the core did
+/// with `expect`.
+fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
+    let placed = placed(edit);
     let mut run = Run {
         workflow: placed.workflow(),
         ops: 0,
@@ -110,6 +115,16 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
                     run.transcript,
                     "{line}\n  submission locked: {}",
                     core.submission_locked(agent)
+                )
+                .unwrap();
+            }
+            "deadlines" => {
+                writeln!(
+                    run.transcript,
+                    "{line}\n  teardown due at {}, final start due at {}, hard end at {}",
+                    millis(core.teardown_due()),
+                    millis(core.final_start_due()),
+                    millis(core.hard_end()),
                 )
                 .unwrap();
             }
@@ -384,12 +399,7 @@ impl Run<'_> {
         }
         if self.tick_due != Some(tick_due) {
             self.tick_due = Some(tick_due);
-            // In milliseconds, as the script gives times, and the nanoseconds past them, if any.
-            let due = match tick_due.subsec_nanos() % 1_000_000 {
-                0 => format!("{}", tick_due.as_millis()),
-                nanos => format!("{}.{nanos:06}", tick_due.as_millis()),
-            };
-            writeln!(self.transcript, "  (tick due at {due})").unwrap();
+            writeln!(self.transcript, "  (tick due at {})", millis(tick_due)).unwrap();
         }
     }
 
@@ -511,6 +521,14 @@ impl Run<'_> {
             }
             Action::Abandon => "abandon the run at its hard end".to_owned(),
         }
+    }
+}
+
+// In milliseconds, as the script gives times, and the nanoseconds past them, if any.
+fn millis(time: Duration) -> String {
+    match time.subsec_nanos() % 1_000_000 {
+        0 => format!("{}", time.as_millis()),
+        nanos => format!("{}.{nanos:06}", time.as_millis()),
     }
 }
 
@@ -1216,6 +1234,21 @@ fn hard_end_covers_the_run() {
             269999 call_torn_down 0
               finish: agent: Deadline, stored op 1's payload of 10 bytes
               final returned [score=7]
+        "#]],
+    );
+}
+
+#[test]
+fn phase_deadlines() {
+    check(
+        |ir| ir["deadline_seconds"] = json!(60),
+        "0 deadlines",
+        &expect![[r#"
+            start
+              start agents
+              (tick due at 70000)
+            0 deadlines
+              teardown due at 140000, final start due at 150000, hard end at 270000
         "#]],
     );
 }

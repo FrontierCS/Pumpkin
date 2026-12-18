@@ -55,7 +55,7 @@ impl<'r, H: Host + 'r> Runtime<'r, H> {
         // needs, so it is due by then; the core's stop of its requests ends it before that
         // (`end_routes`).
         let by = match caller {
-            Caller::Agent(_) => self.teardown_end(),
+            Caller::Agent(_) => self.teardown_due,
             Caller::Job(job) => self.call(job).collect,
         };
         let reports = self.inbox.sender();
