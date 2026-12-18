@@ -2,6 +2,7 @@
 //! small commands. `voice` says how they speak to the person at the terminal.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
@@ -32,7 +33,7 @@ mod serve;
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reap::{ReapedRuns, STOPPING, Scope, signalled};
-use run::{driver_run, run, start};
+use run::{driver_run, start};
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
 // own work, and mimalloc builds with a C compiler alone, where jemalloc needs `make`:
@@ -182,6 +183,53 @@ fn client_of<'r>(
             Ok(client.map(|client| (client, prefix.as_str())))
         }
     }
+}
+
+/// Starts a run here, or sends it to the controller that the configuration names.
+fn run(flags: cli::Run) -> Result<Exit, String> {
+    if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
+        let cli::Run {
+            entry,
+            args: cli::TaskArgs(args),
+            runs,
+            config,
+            controller: _,
+            sandboxd,
+            wait: cli::Waiting(wait),
+        } = flags;
+        unsendable(
+            &client,
+            &[
+                ("`--runs`", runs.is_some()),
+                ("`--sandboxd`", sandboxd.is_some()),
+            ],
+        )?;
+        return controller::run(&client, &entry, &args, config.as_deref(), wait);
+    }
+    start(
+        &runtime::new_id(SystemTime::now())?,
+        flags,
+        Reader::Operator,
+    )
+}
+
+/// Fails, naming each flag given, as each names something of this machine's that a run on the
+/// controller can't use.
+fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), String> {
+    let given: Vec<&str> = flags
+        .iter()
+        .filter(|(_, given)| *given)
+        .map(|(flag, _)| *flag)
+        .collect();
+    if given.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} names this machine's, but its configuration sends runs to controller `{}`: leave it \
+         out",
+        given.join(" and "),
+        client.controller.name
+    ))
 }
 
 fn wait(flags: cli::Wait) -> Result<Exit, String> {

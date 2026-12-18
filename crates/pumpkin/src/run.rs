@@ -8,7 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use carrier::attested::{GatewayAddress, Listener};
 use carrier::tunnel::Dialer;
@@ -33,18 +32,7 @@ use workspace::{Workspace, absolute_utf8};
 
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
-use crate::{Reader, cli, closing_problems, config_path, controller, driver, job, runs_dir};
-
-pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {
-    if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
-        return controller::run(&client, flags);
-    }
-    start(
-        &runtime::new_id(SystemTime::now())?,
-        flags,
-        Reader::Operator,
-    )
-}
+use crate::{Reader, cli, closing_problems, config_path, driver, job, runs_dir};
 
 /// Starts run `id` in a driver of its own, and returns once the run has started, or with
 /// `flags.wait` once it has ended. It says nothing of how to follow the run to a follower

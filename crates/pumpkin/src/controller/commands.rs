@@ -17,53 +17,26 @@ use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
-use crate::cli;
 use crate::link::{
     self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
 };
 
-/// Fails, naming each flag given, as each names something of this machine's that a run on the
-/// controller can't use.
-fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), String> {
-    let given: Vec<&str> = flags
-        .iter()
-        .filter(|(_, given)| *given)
-        .map(|(flag, _)| *flag)
-        .collect();
-    if given.is_empty() {
-        return Ok(());
-    }
-    Err(format!(
-        "{} names this machine's, but its configuration sends runs to controller `{}`: leave it \
-         out",
-        given.join(" and "),
-        client.controller.name
-    ))
-}
-
-/// Sends the task to the controller as a job that builds and runs it there. Without `--wait`
-/// it prints the run's id and the commands that follow and stop it; with, it follows the run
-/// as [`wait`] does.
-pub(crate) fn run(client: &config::Client, flags: cli::Run) -> Result<Exit, String> {
-    let cli::Run {
-        entry,
-        args: cli::TaskArgs(args),
-        runs,
-        config,
-        controller: _,
-        sandboxd,
-        wait: cli::Waiting(wait),
-    } = flags;
-    unsendable(
-        client,
-        &[
-            ("`--runs`", runs.is_some()),
-            ("`--sandboxd`", sandboxd.is_some()),
-        ],
-    )?;
+/// Sends the task of `entry`, given `args`, to the controller as a job that builds and runs it
+/// there.
+///
+/// Without `wait` it prints the run's id and the commands that follow and stop it; with, it follows
+/// the run as [`wait`] does, and prints what `wait` asks for. The command that runs it again from
+/// here names `config`, if given.
+pub(crate) fn run(
+    client: &config::Client,
+    entry: &task::Entry,
+    args: &lang::Args,
+    config: Option<&str>,
+    wait: Option<Printed>,
+) -> Result<Exit, String> {
     let id = runtime::new_id(SystemTime::now())?;
     let name = &client.controller.name;
-    let tree = tree(&entry, &args)?;
+    let tree = tree(entry, args)?;
     // The job refuses a model that the upstreams sent with it don't serve, or a budget that their
     // prices can't count: refused here, before anything is sent.
     (client.upstreams.models(&tree.workflow)).context(client.path.display())?;
@@ -72,13 +45,13 @@ pub(crate) fn run(client: &config::Client, flags: cli::Run) -> Result<Exit, Stri
         id.as_str()
     ));
     let mut reached = Reached::reach(&client.controller)?;
-    let build = send(&mut reached, client, &id, &tree, &args)?;
+    let build = send(&mut reached, client, &id, &tree, args)?;
     let id = id.as_str();
     say(format_args!(
         "run {id} is a job on controller `{name}`, which builds it, then runs it"
     ));
     if let Some(printed) = wait {
-        return follow(&mut reached, &build, id, config.as_deref(), printed);
+        return follow(&mut reached, &build, id, config, printed);
     }
     let at = next::At::Controller(name.to_string());
     voice::advise("follow it", &next::of_run("wait", &at, id));
