@@ -46,7 +46,7 @@ use schema::ir::{
 use schema::sandbox::op::{CommandEnd, OpReply, REASON_BYTES, SessionOp, TransferEnd};
 use schema::sandbox::{ExitStatus, RESULT_MAX_BYTES};
 use schema::workflow::body::Effect;
-use schema::workflow::{Class, ContainerId, Offers, Workflow};
+use schema::workflow::{Class, ContainerId, Offers, StartupSeconds, Workflow};
 use serde_json::{Value, json};
 use test_support::workflow;
 
@@ -181,7 +181,7 @@ fn offered() -> BTreeMap<Name, BTreeMap<Name, Class>> {
         };
         let declared = Class {
             offers,
-            startup_seconds: NonZeroU64::new(startup.as_secs()).unwrap(),
+            startup_seconds: StartupSeconds::new(startup.as_secs()).unwrap(),
             usd_per_hour: None,
         };
         (name(class), declared)
@@ -1437,7 +1437,6 @@ fn hard_end_after_work() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "most of it is the transcript")]
 fn hard_end_bounds() {
     check(
         |ir| ir["deadline_seconds"] = json!(60),
@@ -1493,29 +1492,6 @@ fn hard_end_bounds() {
             214999 tick
             215000 tick
               abandon the run at its hard end
-        "#]],
-    );
-    check(
-        |ir| ir["deadline_seconds"] = json!(u64::MAX),
-        r"
-        0 work_started
-        1000 now submit 10 set_submission
-        2000 agent_exited 0
-        2000 agent_torn_down
-        ",
-        &expect![[r#"
-            start
-              start agents
-              (tick due at 18446744073709551615999.999999)
-            0 work_started
-              (tick due at 18446744073709551615000)
-            1000 now submit 10 set_submission
-              reply to op 1: {"kind":"call","returned":{"state":"done"},"remaining_seconds":18446744073709551614}
-            2000 agent_exited 0
-              tear down agent
-              (tick due at 18446744073709551615999.999999)
-            2000 agent_torn_down
-              start call 0 of final on agent=op 1's payload of 10 bytes, with a timeout of 120s
         "#]],
     );
 }

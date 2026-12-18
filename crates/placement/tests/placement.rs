@@ -8,7 +8,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use placement::{ByProvider, Placed};
 use schema::ir;
-use schema::workflow::{Class, Offers, ParseError, ParseErrors, Workflow};
+use schema::workflow::{Class, Offers, ParseError, ParseErrors, StartupSeconds, Workflow};
 use serde_json::{Value, json};
 use test_support::workflow;
 use test_support::workflows::{accompanied, asset_file, companion, holding};
@@ -71,7 +71,7 @@ fn offered() -> Providers {
     let class = |provider: &str, class: &str, offers, startup_seconds| {
         let declared = Class {
             offers,
-            startup_seconds: NonZeroU64::new(startup_seconds).unwrap(),
+            startup_seconds: StartupSeconds::new(startup_seconds).unwrap(),
             usd_per_hour: None,
         };
         (name(provider), name(class), declared)

@@ -22,6 +22,12 @@ mod parse;
 pub use capacity::Capacity;
 pub use errors::{At, ParseError, ParseErrors, Part};
 
+/// The most seconds that a run's deadline, longest finalize grace and final timeout may add up to.
+///
+/// A run's hard end adds its sandboxes' startups, each at most [`MAX_STARTUP_SECONDS`], so every
+/// time derived from it fits the providers' timers and the log's times.
+pub const MAX_RUN_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// A workflow that parsing checked: only parsing makes one, so code past it needn't check again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workflow {
@@ -188,10 +194,61 @@ pub struct Class {
     pub offers: Offers,
     /// The most seconds a sandbox's start takes, from the start of its create until its
     /// `sandboxd` has met the gateway and its session is set up.
-    pub startup_seconds: NonZeroU64,
+    pub startup_seconds: StartupSeconds,
     /// What a sandbox of the class costs an hour, as the operator's settings give it, if they do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd_per_hour: Option<UsdPerHour>,
+}
+
+/// The most seconds that a sandbox's start may take: a day.
+pub const MAX_STARTUP_SECONDS: u64 = 24 * 60 * 60;
+
+/// How many seconds a sandbox's start may take, from 1 to [`MAX_STARTUP_SECONDS`].
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize
+)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct StartupSeconds(NonZeroU64);
+
+impl StartupSeconds {
+    /// `seconds`, if it is from 1 to [`MAX_STARTUP_SECONDS`].
+    pub const fn new(seconds: u64) -> Option<Self> {
+        match NonZeroU64::new(seconds) {
+            Some(seconds) if seconds.get() <= MAX_STARTUP_SECONDS => Some(Self(seconds)),
+            _ => None,
+        }
+    }
+
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
+impl TryFrom<u64> for StartupSeconds {
+    type Error = String;
+
+    fn try_from(seconds: u64) -> Result<Self, Self::Error> {
+        Self::new(seconds).ok_or_else(|| {
+            format!(
+                "`startup_seconds` is {seconds}: give 1 to {MAX_STARTUP_SECONDS}, a day, the most \
+                 that a sandbox's start may take"
+            )
+        })
+    }
+}
+
+impl From<StartupSeconds> for u64 {
+    fn from(seconds: StartupSeconds) -> Self {
+        seconds.get()
+    }
 }
 
 /// A price in US dollars an hour, to the millionth of a dollar, such as `0.3672`, from 0 to a

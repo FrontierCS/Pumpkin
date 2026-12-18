@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use super::errors::{Errors, Reported};
 use super::{
-    Agent, AgentId, Capacity, Final, Holder, JobFunction, Needs, NowFunction, ParseErrors, RoleId,
-    Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
+    Agent, AgentId, Capacity, Final, Holder, JobFunction, MAX_RUN_SECONDS, Needs, NowFunction,
+    ParseErrors, RoleId, Runner, RunnerId, Sandbox, Session, Target, TargetId, Workflow,
 };
 use crate::ir::{self, JsonPointer, Name, RolePath};
 use crate::sandbox::{MAX_OP_PAYLOAD_BYTES, MAX_TRANSFER_BYTES};
@@ -71,6 +71,7 @@ impl<'ir> Parser<'ir> {
             self.uncalled(target.as_ref().ok().copied());
         }
         let final_call = self.final_call(&ir.final_call, target);
+        self.lifetime(ir, &agents);
         let sessions = self.sessions();
         let (final_call, sessions) = self
             .errors
@@ -669,6 +670,45 @@ impl<'ir> Parser<'ir> {
             return Err(self.errors.report(at, message));
         }
         Ok(id)
+    }
+
+    fn lifetime(&mut self, ir: &ir::Workflow, agents: &[DeclaredAgent<'_>]) {
+        let root = JsonPointer::root();
+        let grace = agents
+            .iter()
+            .map(|declared| {
+                let at = declared.at.token("finalize_grace_seconds");
+                (declared.runtime.finalize_grace_seconds, at)
+            })
+            .max_by_key(|(seconds, _)| *seconds);
+        let parts = [
+            (ir.deadline_seconds.get(), root.token("deadline_seconds")),
+            (
+                ir.final_call.timeout_seconds.get(),
+                root.token("final").token("timeout_seconds"),
+            ),
+        ];
+        let mut longest = None;
+        let mut total = 0_u128;
+        for (seconds, at) in parts.into_iter().chain(grace) {
+            total += u128::from(seconds);
+            if longest.as_ref().is_none_or(|(most, _)| seconds > *most) {
+                longest = Some((seconds, at));
+            }
+        }
+        if total <= u128::from(MAX_RUN_SECONDS) {
+            return;
+        }
+        if let Some((_, at)) = longest {
+            self.errors.report(
+                at,
+                format!(
+                    "the deadline, the longest finalize grace and the final call's timeout add up \
+                     to {total} s, over the {MAX_RUN_SECONDS} s, 30 days, that a run may last \
+                     besides its sandboxes' startups: shorten this one"
+                ),
+            );
+        }
     }
 
     fn final_call(

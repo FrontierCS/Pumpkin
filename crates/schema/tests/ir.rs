@@ -24,7 +24,7 @@ use schema::sandbox::{
     command_stderr, command_stdin, command_stdout, hello_decoder, pumpkin_dir, pumpkin_subdirs,
     read_attestation, read_grant, read_hello, read_route, route, write_presentation,
 };
-use schema::workflow::{UsdPerHour, Workflow};
+use schema::workflow::{MAX_RUN_SECONDS, StartupSeconds, UsdPerHour, Workflow};
 use schema::{frame, ir};
 use serde_json::{Value, json};
 use test_support::workflow;
@@ -1837,4 +1837,46 @@ fn caller_arguments() {
             `--arg seed` is required, as `submit` gives it no default: give it as `--arg seed=<value>`
             `--arg mode` is given, and `submit` takes no such argument: give only those that `ops` lists"#]],
     );
+}
+
+// A run's deadline, longest finalize grace and final call's timeout are bounded together, so its
+// hard end fits every provider's timers. The error points at the longest of them.
+#[test]
+fn run_lifetime() {
+    let ir = workflow();
+    let timeout = ir["final"]["timeout_seconds"].as_u64().unwrap();
+    let grace = ir["roles"][0]["runtime"]["agent"]["finalize_grace_seconds"]
+        .as_u64()
+        .unwrap();
+    let at_most = MAX_RUN_SECONDS - timeout - grace;
+    check(
+        [
+            fixture_with("/deadline_seconds", json!(at_most)),
+            fixture_with("/deadline_seconds", json!(at_most + 1)),
+            fixture_with("/deadline_seconds", json!(u64::MAX)),
+            fixture_with("/final/timeout_seconds", json!(u64::MAX)),
+        ],
+        &expect![[r#"
+            parsed
+            error: the deadline, the longest finalize grace and the final call's timeout add up to 2592001 s, over the 2592000 s, 30 days, that a run may last besides its sandboxes' startups: shorten this one
+              --> deadline_seconds
+            error: the deadline, the longest finalize grace and the final call's timeout add up to 18446744073709551795 s, over the 2592000 s, 30 days, that a run may last besides its sandboxes' startups: shorten this one
+              --> deadline_seconds
+            error: the deadline, the longest finalize grace and the final call's timeout add up to 18446744073709569675 s, over the 2592000 s, 30 days, that a run may last besides its sandboxes' startups: shorten this one
+              --> final.timeout_seconds"#]],
+    );
+}
+
+#[test]
+fn startup_seconds() {
+    let read = |seconds: u64| match serde_json::from_value::<StartupSeconds>(json!(seconds)) {
+        Ok(read) => format!("{}", read.get()),
+        Err(error) => error.to_string(),
+    };
+    let read = [0, 1, 86_400, 86_401].map(read);
+    expect![[r#"
+        `startup_seconds` is 0: give 1 to 86400, a day, the most that a sandbox's start may take
+        1
+        86400
+        `startup_seconds` is 86401: give 1 to 86400, a day, the most that a sandbox's start may take"#]].assert_eq(&read.join("\n"));
 }

@@ -24,7 +24,7 @@ use provider::{
 };
 use schema::ir::{AbsolutePath, Argv, Image, Name};
 use schema::sandbox::{RelativePath, SANDBOXCTL_PATH, SANDBOXD_PATH, SOCKET_NAME, SocketDial};
-use schema::workflow::{Class, Offers};
+use schema::workflow::{Class, Offers, StartupSeconds};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use stdx::{Context as _, Deadline};
@@ -48,7 +48,7 @@ pub const HOST: placement::Host = placement::Host {
     assets: true,
 };
 
-const STARTUP_SECONDS: NonZeroU64 = NonZeroU64::MIN.saturating_add(539);
+const STARTUP_SECONDS: StartupSeconds = StartupSeconds::new(540).unwrap();
 
 const GATEWAY_DIR: &str = "/.pumpkin/gateway";
 

@@ -34,7 +34,7 @@ use provider::{
 };
 use schema::ir::{self, GpuModel, Image, Name};
 use schema::sandbox::SANDBOXD_PATH;
-use schema::workflow::{Class, Offers, UsdPerHour};
+use schema::workflow::{Class, Offers, StartupSeconds, UsdPerHour};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use stdx::Deadline;
@@ -144,7 +144,7 @@ struct ClassTable {
     gpu_model: Option<GpuModel>,
     cpu_millis: NonZeroU64,
     memory_bytes: NonZeroU64,
-    startup_seconds: NonZeroU64,
+    startup_seconds: StartupSeconds,
     usd_per_hour: Option<UsdPerHour>,
 }
 
