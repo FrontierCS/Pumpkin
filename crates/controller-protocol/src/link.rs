@@ -494,6 +494,10 @@ pub fn answer<R: Request>(
 /// Its `bin/` holds the build's files whole. Its `pumpkin` is the build's `serve`, and each job of
 /// the build runs it.
 pub fn install(digest: &Sha256Digest) -> String {
+    install_of(digest)
+}
+
+fn install_of(digest: &Sha256Digest) -> String {
     format!("{}/{}", workspace::DIR, digest.hex())
 }
 
@@ -512,7 +516,7 @@ pub fn command(digest: &Sha256Digest) -> String {
     let escaped: Vec<String> = absent.iter().map(|byte| format!("\\{byte:03o}")).collect();
     format!(
         "serve={}/bin/pumpkin\ncd && [ -x \"$serve\" ] && exec \"$serve\" controller serve \"$@\"\nprintf '{}'\n",
-        install(digest),
+        install_of(digest),
         escaped.concat()
     )
 }

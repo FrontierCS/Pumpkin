@@ -82,22 +82,12 @@ impl Manifest {
 
     /// The text that is sent, and that [`Manifest::name`] hashes.
     pub fn text(&self) -> Vec<u8> {
-        let lines = self.entries.iter().map(|entry| {
-            let Entry {
-                kind,
-                digest,
-                size_bytes,
-                path,
-            } = entry;
-            format!("{} {} {size_bytes} {path}\n", kind.letter(), digest.hex())
-        });
-        let text: String = iter::once(format!("{FORM}\n")).chain(lines).collect();
-        text.into_bytes()
+        text_of(&self.entries)
     }
 
     /// The tree's name, by which the store keeps its manifest.
     pub fn name(&self) -> Sha256Digest {
-        sha256(&self.text())
+        digest_of(&text_of(&self.entries))
     }
 
     pub fn parse(text: &[u8]) -> Result<Self, String> {
@@ -178,7 +168,26 @@ fn entry(line: &str) -> Result<Entry, String> {
 }
 
 pub fn sha256(bytes: &[u8]) -> Sha256Digest {
+    digest_of(bytes)
+}
+
+fn digest_of(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
+}
+
+/// The text of a manifest of `entries`, its form's line first.
+fn text_of(entries: &[Entry]) -> Vec<u8> {
+    let lines = entries.iter().map(|entry| {
+        let Entry {
+            kind,
+            digest,
+            size_bytes,
+            path,
+        } = entry;
+        format!("{} {} {size_bytes} {path}\n", kind.letter(), digest.hex())
+    });
+    let text: String = iter::once(format!("{FORM}\n")).chain(lines).collect();
+    text.into_bytes()
 }
 
 /// Whether a manifest can hold `path`, which a job's tree would hold, or why not.
