@@ -9,3 +9,8 @@ CARGO_WORKSPACE_DIR = { value = "", relative = true }
 # Where pumpkin's tests find buildifier, the formatter of `.star` files.
 # xtask fetches the pinned build into the shared tool cache and links it here.
 PUMPKIN_BUILDIFIER = { value = "bin/buildifier", relative = true }
+
+# Resolve only crate versions published at least a week ago, so a release compromised and yanked
+# within days never enters Cargo.lock. Versions already in the lockfile stay usable.
+[registry]
+global-min-publish-age = "7 days"
