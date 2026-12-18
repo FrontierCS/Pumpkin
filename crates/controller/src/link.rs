@@ -98,22 +98,7 @@ impl Link {
 
     /// Sends one request and its body.
     pub(crate) fn send(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
-        let mut write = || -> io::Result<()> {
-            if ask.buffered_bytes()? != body.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "the request gives a different length for its body",
-                ));
-            }
-            frame::write(&mut self.stdin, ask, &[])?;
-            write_parts(&mut self.stdin, body)
-        };
-        write().map_err(|error| match error.kind() {
-            io::ErrorKind::BrokenPipe => {
-                Unanswered::Unreached("ended before the request".to_owned())
-            }
-            _ => Unanswered::Failed(format!("writing to `ssh` failed: {error}")),
-        })
+        self.sent(ask, body)
     }
 
     /// Reads the answer once the whole request has been sent, or the message of its refusal.
@@ -165,8 +150,27 @@ impl Link {
                 id: id.as_str().to_owned(),
                 held_bytes: held.len(),
             });
-            self.send(&ask, held)?;
+            self.sent(&ask, held)?;
             Ok(&mut self.stdout)
+        })
+    }
+
+    fn sent(&mut self, ask: &Ask, body: &[u8]) -> Result<(), Unanswered> {
+        let mut write = || -> io::Result<()> {
+            if ask.buffered_bytes()? != body.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the request gives a different length for its body",
+                ));
+            }
+            frame::write(&mut self.stdin, ask, &[])?;
+            write_parts(&mut self.stdin, body)
+        };
+        write().map_err(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => {
+                Unanswered::Unreached("ended before the request".to_owned())
+            }
+            _ => Unanswered::Failed(format!("writing to `ssh` failed: {error}")),
         })
     }
 
