@@ -11,9 +11,9 @@ use containerd::proto::{
     WaitResponse,
 };
 use containerd::{
-    BindMount, CPU_PERIOD_MICROS, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode,
-    PUMPKIN_TMPFS_BYTES, RUNTIME, SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in,
-    check_seccomp_in, file_stdio_uri,
+    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
+    RUNTIME, SNAPSHOTTER, build_oci_spec_json, chain_id, check_cgroup_v2_in, check_seccomp_in,
+    file_stdio_uri,
 };
 use prost::Message as _;
 use schema::ir::{AbsolutePath, Argv};
@@ -133,7 +133,7 @@ fn oci_spec_enforces_process_and_cgroup_limits() {
     let linux = &json["linux"];
     assert_eq!(linux["cgroupsPath"], "/pumpkin/test-1");
     assert_eq!(linux["resources"]["cpu"]["quota"], 50_000);
-    assert_eq!(linux["resources"]["cpu"]["period"], CPU_PERIOD_MICROS);
+    assert_eq!(linux["resources"]["cpu"]["period"], 100_000);
     assert_eq!(linux["resources"]["cpu"]["cpus"], "0-1");
     assert_eq!(linux["resources"]["memory"]["limit"], 256 << 20);
     assert_eq!(linux["resources"]["memory"]["swap"], 256 << 20);
@@ -314,6 +314,25 @@ fn seccomp_profile_matches_containerd_defaults() {
         .unwrap();
     assert_eq!(deny_clone3["action"], "SCMP_ACT_ERRNO");
     assert_eq!(deny_clone3["errnoRet"], 38);
+}
+
+#[test]
+fn oci_spec_preserves_small_cpu_limits() {
+    let mut spec = sample_spec(NetworkMode::None);
+    for millis in 1..=10 {
+        spec.confinement.cpu_millis = NonZeroU64::new(millis).unwrap();
+        let bytes = build_oci_spec_json(&spec).unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        let cpu = &json["linux"]["resources"]["cpu"];
+        let quota = cpu["quota"].as_u64().unwrap();
+        let period = cpu["period"].as_u64().unwrap();
+        assert!(quota >= 1_000, "{cpu}");
+        assert!((100_000..=1_000_000).contains(&period), "{cpu}");
+        assert_eq!(quota * 1_000, period * millis);
+        if millis == 10 {
+            assert_eq!(period, 100_000);
+        }
+    }
 }
 
 #[test]

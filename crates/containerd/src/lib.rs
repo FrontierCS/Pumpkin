@@ -23,8 +23,8 @@ pub use containers::{ContainerSummary, RunConfig, TaskState, TaskStatus, file_st
 pub use hpack::format_grpc_timeout;
 pub use images::{ImageInfo, ListedImage, MANIFEST_MEDIA_TYPES, PullAuth, chain_id};
 pub use spec::{
-    BindMount, CPU_PERIOD_MICROS, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode,
-    PUMPKIN_TMPFS_BYTES, READ_ONLY_TMP, build_oci_spec_json,
+    BindMount, Confinement, ContainerSpec, DEFAULT_PIDS_LIMIT, NetworkMode, PUMPKIN_TMPFS_BYTES,
+    READ_ONLY_TMP, build_oci_spec_json,
 };
 
 pub const DEFAULT_SOCKET: &str = "/run/containerd/containerd.sock";
