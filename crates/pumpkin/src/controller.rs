@@ -20,6 +20,8 @@ use std::process::Command;
 use std::time::Duration;
 
 pub(crate) use commands::{cancel, reap, run, wait};
+use config::controller::{Address, Name};
+use config::{Find, Interface};
 pub(crate) use listing::ls;
 use location::{Found, Located, Location};
 use stdx::Context as _;
@@ -30,8 +32,6 @@ use workspace::Workspace;
 
 use self::aws::{find, kept};
 pub(crate) use self::aws::{instances, live, tag, tagged};
-use crate::config::controller::{Address, Name};
-use crate::config::{self, Find, Interface};
 
 /// The controller's user, which runs every Pumpkin process there.
 pub(crate) const USER: &str = "pumpkin";

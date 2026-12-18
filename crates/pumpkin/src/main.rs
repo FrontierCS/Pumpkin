@@ -18,7 +18,6 @@ use workspace::Workspace;
 
 mod bodies;
 mod cli;
-mod config;
 mod controller;
 mod deployment;
 mod driver;

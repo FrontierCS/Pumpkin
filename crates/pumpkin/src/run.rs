@@ -33,8 +33,8 @@ use crate::bodies::{Bodies, Sources};
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
 use crate::{
-    Reader, arg_flags, cli, closing_problems, config, config_path, controller, driver, job,
-    modal_helper, runs_dir, star, task_problems,
+    Reader, arg_flags, cli, closing_problems, config_path, controller, driver, job, modal_helper,
+    runs_dir, star, task_problems,
 };
 
 pub(crate) fn run(flags: cli::Run) -> Result<Exit, String> {

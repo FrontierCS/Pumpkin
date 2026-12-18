@@ -16,14 +16,13 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use ::aws::Cli;
+use config::{Find, Interface};
 use view::{Remote, Unviewed, Viewed};
 use voice::say;
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
 use super::{Address, CONNECT_TIMEOUT, Located, Reached};
-use crate::config;
-use crate::config::{Find, Interface};
 use crate::link::ViewRequest;
 
 /// What one request over one link came to.

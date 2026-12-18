@@ -17,7 +17,7 @@ use stdx::Context;
 use voice::{Exit, advise, next, print, say};
 use workspace::Workspace;
 
-use crate::{cli, config, controller, counted, found, modal_helper, runs_dir};
+use crate::{cli, controller, counted, found, modal_helper, runs_dir};
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 

@@ -24,8 +24,8 @@ use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
 use voice::{Exit, say};
 
+use crate::cli;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::{cli, config};
 
 mod installs;
 mod records;
@@ -251,7 +251,7 @@ fn point(link: &Path, staged: &Path) -> Result<(), String> {
 fn assemble(
     target: &crate::host::Target,
     sent: &Path,
-) -> Result<(String, crate::config::controller::Name), String> {
+) -> Result<(String, config::controller::Name), String> {
     let settings = target.settings();
     let value = settings.read(&JOB.settings)?;
     let named = format!("the controller's settings, {settings},");

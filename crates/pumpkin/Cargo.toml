@@ -13,6 +13,7 @@ test = false
 [dependencies]
 aws = { path = "../aws" }
 carrier = { path = "../carrier" }
+config = { path = "../config" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../containerd-provider" }
 controller-link = { path = "../controller-link" }
@@ -42,7 +43,6 @@ jiff.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
-serde_ignored.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

@@ -10,6 +10,7 @@ use std::{env, io, thread};
 
 use aws::iam::Call;
 use aws::{Bound, Cli, Region};
+use config::Interface;
 use iam::CLIENT;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -19,7 +20,6 @@ use stdx::{Context as _, Deadline};
 use voice::say;
 
 use super::{Located, Name, SHORT_TIMEOUT};
-use crate::config::Interface;
 
 // The tag that `deploy/aws` puts on the controller's instance, valued with the controller's name.
 const TAG: &str = "pumpkin:controller";

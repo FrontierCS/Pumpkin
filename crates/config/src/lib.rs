@@ -7,7 +7,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-pub(crate) mod controller;
+pub mod controller;
 mod unknown;
 
 use carrier::attested::GatewayAddress;
@@ -18,10 +18,10 @@ use schema::ir::{Api, ApiRoute, ModelName, ModelRoute, Name};
 use schema::workflow::{ByRole, Workflow};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use stdx::Context;
-pub(crate) use unknown::remove_unknown;
+pub use unknown::remove_unknown;
 use unknown::{known, tables};
 
-pub(crate) enum Execution {
+pub enum Execution {
     Local {
         buildkit: BuildKitConfig,
         containerd: ContainerdConfig,
@@ -33,17 +33,17 @@ pub(crate) enum Execution {
     },
 }
 
-pub(crate) struct Config {
-    pub(crate) execution: Execution,
-    pub(crate) gateway: Gateway,
-    pub(crate) upstreams: Upstreams,
+pub struct Config {
+    pub execution: Execution,
+    pub gateway: Gateway,
+    pub upstreams: Upstreams,
 }
 
 /// Selected controller configuration and upstreams sent with each job.
-pub(crate) struct Client {
-    pub(crate) controller: Controller,
-    pub(crate) upstreams: Upstreams,
-    pub(crate) path: PathBuf,
+pub struct Client {
+    pub controller: Controller,
+    pub upstreams: Upstreams,
+    pub path: PathBuf,
 }
 
 enum Target {
@@ -71,14 +71,14 @@ struct Tables {
     controllers: Option<BTreeMap<controller::Name, ControllerTable>>,
 }
 
-pub(crate) struct Controller {
-    pub(crate) name: controller::Name,
-    pub(crate) find: Find,
-    pub(crate) modal: Option<ClientModal>,
+pub struct Controller {
+    pub name: controller::Name,
+    pub find: Find,
+    pub modal: Option<ClientModal>,
 }
 
 #[derive(Clone)]
-pub(crate) enum Find {
+pub enum Find {
     Ec2 {
         region: aws::Region,
         interface: Interface,
@@ -89,14 +89,14 @@ pub(crate) enum Find {
 /// Which address of an EC2 controller (`ssh_interface`) the client dials.
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Interface {
+pub enum Interface {
     #[default]
     PrivateIp,
     PublicIp,
 }
 
 impl Interface {
-    pub(crate) fn address(self) -> &'static str {
+    pub fn address(self) -> &'static str {
         match self {
             Self::PrivateIp => "private address",
             Self::PublicIp => "public address",
@@ -156,7 +156,7 @@ impl Controller {
 /// Client-side Modal config completed on the controller with `images` and `dials_from`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ClientModal {
+pub struct ClientModal {
     profile: String,
     classes: BTreeMap<Name, modal::SandboxClass>,
 }
@@ -164,27 +164,27 @@ pub(crate) struct ClientModal {
 /// Client configuration subset sent with each controller job.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Sent {
-    pub(crate) controller: controller::Name,
+pub struct Sent {
+    pub controller: controller::Name,
     #[serde(default)]
-    pub(crate) upstreams: Upstreams,
-    pub(crate) modal: Option<SentModal>,
+    pub upstreams: Upstreams,
+    pub modal: Option<SentModal>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SentModal {
+pub struct SentModal {
     profile: String,
     classes: BTreeMap<Name, modal::SandboxClass>,
 }
 
 // Without `deny_unknown_fields`, as `Tables`.
 #[derive(Deserialize)]
-pub(crate) struct ContainerdConfig {
+pub struct ContainerdConfig {
     #[serde(default = "default_containerd_socket")]
-    pub(crate) socket: PathBuf,
+    pub socket: PathBuf,
     #[serde(default = "default_containerd_namespace")]
-    pub(crate) namespace: String,
+    pub namespace: String,
 }
 
 fn default_containerd_socket() -> PathBuf {
@@ -217,7 +217,7 @@ enum RawKind {
     Modal(modal::Settings),
 }
 
-pub(crate) enum RemoteKind {
+pub enum RemoteKind {
     Ec2 {
         settings: ec2::Settings,
         registry: RegistryConfig,
@@ -231,20 +231,20 @@ pub(crate) enum RemoteKind {
 // Without `deny_unknown_fields`, as `Tables`.
 #[derive(Deserialize)]
 #[serde(expecting = "an empty table, as the provider's kind takes no settings")]
-pub(crate) struct Empty {}
+struct Empty {}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Gateway {
+pub struct Gateway {
     #[serde(default, deserialize_with = "address")]
-    pub(crate) private: Option<GatewayAddress>,
+    pub private: Option<GatewayAddress>,
 }
 
-pub(crate) struct Providers<T>(BTreeMap<Name, T>);
+pub struct Providers<T>(BTreeMap<Name, T>);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct Upstreams(BTreeMap<Name, Upstream>);
+pub struct Upstreams(BTreeMap<Name, Upstream>);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -445,24 +445,24 @@ fn check_unused_registries(
 }
 
 impl<T> Providers<T> {
-    pub(crate) fn by_name(&self) -> &BTreeMap<Name, T> {
+    pub fn by_name(&self) -> &BTreeMap<Name, T> {
         &self.0
     }
 
-    pub(crate) fn get(&self, name: &Name) -> Option<&T> {
+    pub fn get(&self, name: &Name) -> Option<&T> {
         self.0.get(name)
     }
 }
 
-pub(crate) struct Models {
-    pub(crate) servings: ByRole<Vec<Serving>>,
-    pub(crate) budgets: Budgets,
-    pub(crate) prices: BTreeMap<ModelName, TokenPrices>,
+pub struct Models {
+    pub servings: ByRole<Vec<Serving>>,
+    pub budgets: Budgets,
+    pub prices: BTreeMap<ModelName, TokenPrices>,
 }
 
 impl Upstreams {
     /// Resolves every model route and budget in `workflow` against these upstreams.
-    pub(crate) fn models(&self, workflow: &Workflow) -> Result<Models, String> {
+    pub fn models(&self, workflow: &Workflow) -> Result<Models, String> {
         let servings = workflow.by_role(|(role, _)| match workflow.model(role) {
             Some(route) => self.serving(route),
             None => Ok(Vec::new()),
@@ -490,12 +490,12 @@ impl Upstreams {
         priced.collect()
     }
 
-    pub(crate) fn key_files(&self) -> impl ExactSizeIterator<Item = String> {
+    pub fn key_files(&self) -> impl ExactSizeIterator<Item = String> {
         self.0.keys().map(key_file)
     }
 
     /// Rewrites each upstream's `key_file` to point inside `dir`.
-    pub(crate) fn keys_in(&mut self, dir: &Path) {
+    pub fn keys_in(&mut self, dir: &Path) {
         for (name, upstream) in &mut self.0 {
             upstream.key_file = dir.join(key_file(name));
         }
@@ -592,8 +592,8 @@ fn address<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GatewayA
         .map_err(de::Error::custom)
 }
 
-pub(crate) fn read(path: &Path) -> Result<Config, String> {
-    parse(path, &text(path)?)
+pub fn read(path: &Path) -> Result<Config, String> {
+    machine(path, &text(path)?)
 }
 
 fn text(path: &Path) -> Result<String, String> {
@@ -606,13 +606,13 @@ fn text(path: &Path) -> Result<String, String> {
     })
 }
 
-pub(crate) struct ForCheck {
-    pub(crate) upstreams: Upstreams,
+pub struct ForCheck {
+    pub upstreams: Upstreams,
     /// Only a machine configuration has these settings. A controller assembles them for each job.
-    pub(crate) local: Option<(Execution, Gateway)>,
+    pub local: Option<(Execution, Gateway)>,
 }
 
-pub(crate) fn for_check(path: &Path) -> Result<ForCheck, String> {
+pub fn for_check(path: &Path) -> Result<ForCheck, String> {
     Ok(match target(path, &text(path)?)? {
         Target::Machine(Config {
             execution,
@@ -629,7 +629,11 @@ pub(crate) fn for_check(path: &Path) -> Result<ForCheck, String> {
     })
 }
 
-pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, String> {
+pub fn parse(path: &Path, text: &str) -> Result<Config, String> {
+    machine(path, text)
+}
+
+fn machine(path: &Path, text: &str) -> Result<Config, String> {
     match target(path, text)? {
         Target::Machine(config) => Ok(config),
         Target::Controllers(_) => Err(format!(
@@ -641,7 +645,7 @@ pub(crate) fn parse(path: &Path, text: &str) -> Result<Config, String> {
 }
 
 /// The configuration that a command reads unless `--config` names another.
-pub(crate) fn default_path() -> Result<PathBuf, String> {
+pub fn default_path() -> Result<PathBuf, String> {
     below_home()
 }
 
@@ -653,7 +657,7 @@ fn below_home() -> Result<PathBuf, String> {
 
 /// Loads the selected controller from `config` (or the default path), returning `None` for a
 /// machine config when `controller` is omitted.
-pub(crate) fn client(
+pub fn client(
     config: Option<&str>,
     controller: Option<&controller::Name>,
 ) -> Result<Option<Client>, String> {
@@ -871,7 +875,7 @@ fn resolve_registry(
 
 impl Client {
     /// Returns the job payload and source key paths in upstream order.
-    pub(crate) fn sent(&self) -> (Sent, Vec<PathBuf>) {
+    pub fn sent(&self) -> (Sent, Vec<PathBuf>) {
         let mut upstreams = self.upstreams.clone();
         let mut keys = Vec::new();
         for (name, upstream) in &mut upstreams.0 {
@@ -897,7 +901,7 @@ impl Client {
     }
 
     /// Reads `~/.modal.toml` if Modal is configured and the file exists.
-    pub(crate) fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
+    pub fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
         if self.controller.modal.is_none() {
             return Ok(None);
         }

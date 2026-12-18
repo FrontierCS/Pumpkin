@@ -7,12 +7,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// A controller's name, as a client's `[controllers.<name>]` names it: the `name` of its settings'
-/// `[deployment]`, as `deploy/aws` was applied with it. It starts with a letter, so it is never a
-/// run's id, which starts with a digit.
+/// A controller's name, as a client's `[controllers.<name>]` names it.
+///
+/// It is the `name` of its settings' `[deployment]`, as `deploy/aws` was applied with it. It starts
+/// with a letter, so it is never a run's id, which starts with a digit.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
-pub(crate) struct Name(String);
+pub struct Name(String);
 
 impl TryFrom<String> for Name {
     type Error = String;
@@ -37,7 +38,7 @@ impl TryFrom<String> for Name {
 }
 
 impl Name {
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -64,7 +65,7 @@ impl fmt::Display for Name {
 /// name or its IP address, and a port.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
-pub(crate) struct Address {
+pub struct Address {
     /// A name of letters, digits, `.` and `-` that starts with a letter or a digit, or an IP
     /// address, without brackets, so never an option of `ssh`.
     host: String,
@@ -100,11 +101,11 @@ impl TryFrom<String> for Address {
 }
 
 impl Address {
-    pub(crate) fn host(&self) -> &str {
+    pub fn host(&self) -> &str {
         &self.host
     }
 
-    pub(crate) fn port(&self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.port
     }
 }

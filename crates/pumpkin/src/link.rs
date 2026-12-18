@@ -43,8 +43,8 @@ use view::{ContentType, Status, Viewed};
 pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
+use crate::manifest;
 use crate::reaping::{Reaping, RunReaped};
-use crate::{config, manifest};
 
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
@@ -140,7 +140,7 @@ pub(crate) struct ListRequest {
     pub(crate) prefixes: Vec<String>,
     /// Whether to list each run, not only those that are live or ended within the last day.
     pub(crate) all: bool,
-    pub(crate) controller: crate::config::controller::Name,
+    pub(crate) controller: config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -405,7 +405,7 @@ pub(crate) struct ViewRequest {
     pub(crate) target: String,
     pub(crate) deflate: bool,
     /// The client's name for the controller, which the reply's commands to run next name.
-    pub(crate) controller: crate::config::controller::Name,
+    pub(crate) controller: config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]

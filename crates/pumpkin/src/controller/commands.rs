@@ -16,9 +16,9 @@ use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
+use crate::cli;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::ReapedRuns;
-use crate::{cli, config};
 
 /// Fails, naming each flag given, as each names something of this machine's that a run on the
 /// controller can't use.

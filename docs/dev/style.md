@@ -6,7 +6,7 @@ This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writi
 
 Parse input into types that express what the rest of the program can rely on. See [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
 
-A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../crates/pumpkin/src/config.rs)
+A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../crates/config/src/lib.rs)
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
 

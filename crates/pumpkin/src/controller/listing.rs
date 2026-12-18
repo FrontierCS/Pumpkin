@@ -11,7 +11,6 @@ use voice::{Exit, next, say};
 
 use super::linking::Build;
 use super::{Name, Reached};
-use crate::config;
 use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
 
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a

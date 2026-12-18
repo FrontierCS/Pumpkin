@@ -23,6 +23,7 @@ use clap::error::ErrorKind;
 use clap::{
     Arg, ArgAction, ArgMatches, Args, CommandFactory as _, FromArgMatches, Parser, Subcommand,
 };
+use config::controller::Name as Controller;
 use members::Member;
 use progress::ending::Printed;
 use provider::RunTag;
@@ -30,7 +31,6 @@ use schema::ir::Sha256Digest;
 
 use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
 use crate::Reader;
-use crate::config::controller::Name as Controller;
 use crate::star::Entry;
 
 /// Run workflows of agents in sandboxes.
