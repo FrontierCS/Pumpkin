@@ -115,6 +115,86 @@ fn accept_h2(listener: &UnixListener) -> UnixStream {
 }
 
 #[test]
+fn a_full_accept_queue_fails_calls_at_once_until_it_drains() {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("server.sock");
+    let fd = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .unwrap();
+    rustix::net::bind(&fd, &SocketAddrUnix::new(&socket).unwrap()).unwrap();
+    rustix::net::listen(&fd, 1).unwrap();
+    let listener = UnixListener::from(fd);
+    let client = thread::scope(|scope| {
+        scope.spawn(|| serve_version_conn(&listener, "v2.0.0"));
+        Client::connect(&socket, "pumpkin").unwrap()
+    });
+
+    let mut queued = Vec::new();
+    let full = loop {
+        match stdx::net::connect_unix(&socket) {
+            Ok(stream) => queued.push(stream),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full.kind(), io::ErrorKind::WouldBlock);
+    for error in [
+        Client::connect(&socket, "pumpkin").unwrap_err(),
+        client.list_containers("").unwrap_err(),
+        client.remove_checked("box", |_| Ok(None)).unwrap_err(),
+    ] {
+        let why = format!("{full}: containerd's socket accepts no more connections right now");
+        assert!(error.contains(&why), "{error}");
+        assert!(
+            !error.contains("check that containerd is running"),
+            "{error}"
+        );
+    }
+
+    for _ in &queued {
+        listener.accept().unwrap();
+    }
+    thread::scope(|scope| {
+        scope.spawn(|| serve_version_conn(&listener, "v2.0.0"));
+        Client::connect(&socket, "pumpkin").unwrap()
+    });
+}
+
+#[test]
+fn only_an_unreachable_socket_gets_the_hint_to_check_containerd() {
+    use rustix::io::Errno;
+
+    let dir = TestDir::new();
+    let stale = dir.path().join("stale.sock");
+    drop(UnixListener::bind(&stale).unwrap());
+    for (socket, errno) in [
+        (dir.path().join("absent.sock"), Errno::NOENT),
+        (stale, Errno::CONNREFUSED),
+    ] {
+        let error = Client::connect(&socket, "pumpkin").unwrap_err();
+        let hint = format!(
+            "{}: check that containerd is running",
+            io::Error::from(errno)
+        );
+        assert!(error.contains(&hint), "{error}");
+    }
+    let too_long = Client::connect(&dir.path().join("s".repeat(200)), "pumpkin").unwrap_err();
+    assert!(
+        too_long.contains("connecting to containerd at"),
+        "{too_long}"
+    );
+    assert!(
+        !too_long.contains("check that containerd is running"),
+        "{too_long}"
+    );
+}
+
+#[test]
 fn cleanup_keeps_ownership_metadata_until_the_snapshot_and_log_are_gone() {
     use containerd::proto::{Container, GetContainerResponse, SnapshotKey};
 

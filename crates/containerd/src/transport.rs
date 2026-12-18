@@ -1,11 +1,11 @@
 //! Synchronous gRPC transport over [`crate::h2::H2Conn`].
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
+use std::{fmt, io};
 
 use prost::Message;
 use stdx::Deadline;
@@ -159,20 +159,44 @@ pub(crate) struct Session<'a, S = UnixStream> {
     lease: Option<String>,
 }
 
+enum DialError {
+    // containerd is listening, but its socket's accept queue is full.
+    Full(String),
+    Unreachable(String),
+    Failed(String),
+}
+
 impl<'a> Session<'a> {
-    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, String> {
+    fn dial(socket: &Path, namespace: &'a str, deadline: Deadline) -> Result<Self, DialError> {
         let by = deadline.earlier(Deadline::after(CONNECT_TIMEOUT));
-        let open = || {
-            let stream = UnixStream::connect(socket).map_err(H2Error::Io)?;
-            stream.set_nonblocking(true).map_err(H2Error::Io)?;
-            Self::open(stream, namespace, by)
-        };
-        open().map_err(|error| {
+        let failed = |error: &dyn fmt::Display| {
             format!(
                 "connecting to containerd at {} failed: {error}",
                 socket.display()
             )
-        })
+        };
+        let stream = match stdx::net::connect_unix(socket) {
+            Ok(stream) => stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Err(DialError::Full(format!(
+                    "{}: containerd's socket accepts no more connections right now, so try again \
+                     later",
+                    failed(&error)
+                )));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Err(DialError::Unreachable(failed(&error)));
+            }
+            Err(error) => return Err(DialError::Failed(failed(&error))),
+        };
+        Self::open(stream, namespace, by).map_err(|error| DialError::Failed(failed(&error)))
     }
 
     pub(crate) fn connect(
@@ -180,7 +204,11 @@ impl<'a> Session<'a> {
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, GrpcError> {
-        Self::dial(socket, namespace, deadline).map_err(GrpcError::Transport)
+        Self::dial(socket, namespace, deadline).map_err(|error| match error {
+            DialError::Full(message)
+            | DialError::Unreachable(message)
+            | DialError::Failed(message) => GrpcError::Transport(message),
+        })
     }
 
     pub(crate) fn connect_initial(
@@ -188,10 +216,12 @@ impl<'a> Session<'a> {
         namespace: &'a str,
         deadline: Deadline,
     ) -> Result<Self, String> {
-        Self::dial(socket, namespace, deadline).map_err(|error| {
-            format!(
-                "{error}: check that containerd is running and that this user can access its socket"
-            )
+        Self::dial(socket, namespace, deadline).map_err(|error| match error {
+            DialError::Full(message) | DialError::Failed(message) => message,
+            DialError::Unreachable(message) => format!(
+                "{message}: check that containerd is running and that this user can access its \
+                 socket"
+            ),
         })
     }
 }

@@ -193,3 +193,19 @@ pub fn connect(address: std::net::SocketAddr) -> io::Result<TcpStream> {
         Err(error) => Err(error.into()),
     }
 }
+
+/// Connects to the Unix socket at `path` without waiting for space on its accept queue: a full
+/// queue fails with [`io::ErrorKind::WouldBlock`]. The stream is nonblocking.
+pub fn connect_unix(path: &std::path::Path) -> io::Result<UnixStream> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+
+    let address = SocketAddrUnix::new(path)?;
+    let socket = net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    net::connect(&socket, &address)?;
+    Ok(UnixStream::from(socket))
+}
