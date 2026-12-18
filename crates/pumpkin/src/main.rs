@@ -199,7 +199,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         run,
         runs,
         controller,
-        printed,
+        printed: cli::Outcome(printed),
     } = flags;
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
