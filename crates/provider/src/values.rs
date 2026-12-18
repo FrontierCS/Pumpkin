@@ -100,6 +100,13 @@ pub struct Create {
 pub struct UnixTime(Duration);
 
 impl UnixTime {
+    pub const EPOCH: Self = Self(Duration::ZERO);
+
+    /// The machine's clock now, or the epoch if the clock reads before it.
+    pub fn now() -> Self {
+        Self::of(SystemTime::now()).unwrap_or(Self::EPOCH)
+    }
+
     /// `time`, a time by the machine's clock; fails if it is before the Unix epoch.
     pub fn of(time: SystemTime) -> Result<Self, String> {
         let since = time.duration_since(UNIX_EPOCH);

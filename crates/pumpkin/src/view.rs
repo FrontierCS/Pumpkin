@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use provider::RunTag;
+use provider::{RunTag, UnixTime};
 use runtime::{Ending, LogFold, ReadError, Readout, Record};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
@@ -666,7 +666,7 @@ impl View {
     /// another build made the record; else `error`.
     fn unread_row(&self, id: &str, error: ReadError) -> Result<JsonRow, String> {
         let listed = Listed::unread(&self.runs.join(id), error)?;
-        let row = progress::Row::of(id, &listed, crate::unix_now(), &self.at);
+        let row = progress::Row::of(id, &listed, UnixTime::now(), &self.at);
         Ok(listed_json(&self.membered(row)?, None).into())
     }
 
@@ -680,7 +680,7 @@ impl View {
             return Ok(None);
         }
         let listed = crate::serve::job_listed(id)?;
-        let row = progress::Row::of(id, &listed, crate::unix_now(), &self.at);
+        let row = progress::Row::of(id, &listed, UnixTime::now(), &self.at);
         Ok(Some(listed_json(&self.membered(row)?, None).into()))
     }
 
@@ -733,7 +733,7 @@ impl View {
 
     fn ended_row(&mut self, record: Record, ending: Ending) -> Result<JsonRow, ReadError> {
         let at = self.at.clone();
-        let now = crate::unix_now();
+        let now = UnixTime::now();
         let lost = ending == Ending::Lost;
         let used = record.used()?;
         // A lost run, or a reap's record of one, says what it used only in its log, which a row

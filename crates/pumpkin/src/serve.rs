@@ -308,7 +308,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         controller,
     } = request;
     let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
-    let now = crate::unix_now();
+    let now = UnixTime::now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = home.join(crate::job::runs());
     let (mut listing, mut unlisted) = crate::listed_in(&runs, false, prefixes, since, now, at)?;
@@ -418,7 +418,7 @@ fn logged_since(log: &Path, since: Option<UnixTime>) -> Result<bool, String> {
 
 fn modified(path: &Path) -> Result<Option<UnixTime>, String> {
     match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-        Ok(time) => Ok(Some(UnixTime::of(time).unwrap_or(crate::EPOCH))),
+        Ok(time) => Ok(Some(UnixTime::of(time).unwrap_or(UnixTime::EPOCH))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).context(path.display()),
     }

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 use std::time::Duration;
 
+use provider::UnixTime;
 use runtime::{
     CallerName, DriverUse, Ending, ModelUse, Progress, Readout, SandboxStart, StartPhase, Tokens,
 };
@@ -75,7 +76,7 @@ pub(super) fn live_row(held: &Held, at: &next::At) -> Row {
     let progress = held.readout.progress.clone();
     let listed = Listed::of(&held.record, held.task.clone(), None, progress, None);
     let id = held.record.id();
-    Row::of(id, &listed, crate::unix_now(), at)
+    Row::of(id, &listed, UnixTime::now(), at)
 }
 
 /// The row of the run list for `row`, as `ls --json` gives it. It adds `started_over`, what the
@@ -166,7 +167,7 @@ pub(super) fn run_json(held: &Held, at: &next::At, again: bool) -> Value {
     let readout = &held.readout;
     let summary = progress::summary_of(record, readout);
     let Readout { progress, unread } = readout;
-    let now = crate::unix_now();
+    let now = UnixTime::now();
     let listed = Listed::of(
         record,
         held.task.clone(),

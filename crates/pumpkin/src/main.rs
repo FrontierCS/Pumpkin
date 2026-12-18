@@ -8,7 +8,6 @@
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use std::{env, fmt, fs};
 
 use anstream::{AutoStream, ColorChoice};
@@ -255,7 +254,7 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
     let at = next::At::Runs(absolute);
-    let now = unix_now();
+    let now = UnixTime::now();
     let since = progress::listed_since(&prefixes, all, now);
     let (listing, unlisted) = listed_in(Path::new(&runs), given, &prefixes, since, now, &at)?;
     said_beside(&listing, &unlisted);
@@ -347,12 +346,6 @@ fn utc(since_epoch: std::time::Duration) -> jiff::Timestamp {
     at.unwrap_or(jiff::Timestamp::MAX)
 }
 
-const EPOCH: UnixTime = UnixTime::after_epoch(std::time::Duration::ZERO);
-
-fn unix_now() -> UnixTime {
-    UnixTime::of(SystemTime::now()).unwrap_or(EPOCH)
-}
-
 /// The runs of `runs` whose ids start with one of `prefixes`, or every run if there are none, and
 /// those that can't be listed. A run that ended before `since` is listed as older, and one that
 /// another build made and this can't read is an `unread` row. Each row is made at `now`, with its
@@ -426,7 +419,7 @@ fn ended(dir: &Path) -> Result<Option<UnixTime>, ReadError> {
     let outcome = dir.join("outcome.json");
     let modified = fs::metadata(&outcome).and_then(|metadata| metadata.modified());
     match modified {
-        Ok(modified) => Ok(Some(UnixTime::of(modified).unwrap_or(EPOCH))),
+        Ok(modified) => Ok(Some(UnixTime::of(modified).unwrap_or(UnixTime::EPOCH))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(ReadError::Failed(format!("{}: {error}", outcome.display()))),
     }
