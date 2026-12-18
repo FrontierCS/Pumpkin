@@ -55,7 +55,8 @@ fn check(
     write(dir, ".gitignore", "ignored/\n");
     let guide = (GUIDE, "# Architecture\n".to_owned(), Standing::Tracked);
     let given = files.iter().any(|(path, ..)| *path == GUIDE);
-    for (path, text, standing) in files.iter().chain([&guide].into_iter().filter(|_| !given)) {
+    let fallback = [&guide].into_iter().filter(|_| !given);
+    for (path, text, standing) in files.iter().chain(fallback) {
         write(dir, path, text);
         if matches!(standing, Standing::Tracked | Standing::Deleted) {
             repo.git(["add", "--", path]).unwrap();
@@ -341,6 +342,32 @@ fn inference() {
             lets.rs:8:5: a `let` holds what `.into()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
             lets.rs:14:5: a `let` holds what `.sum()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer
             lets.rs:16:9: a `let` holds what `.into()` returns, with no type: write the type on the `let`, and leave in a turbofish only what the compiler can't infer"#]],
+    );
+}
+
+#[test]
+fn loops() {
+    use Standing::Tracked;
+    let loops = "fn f() {\n    for x in v.iter().filter(|x| x.ok) {}\n    for x in v.iter().map(g) {}\n    \
+                 for x in v.iter().zip(w.iter().map(|w| w.0)) {}\n    \
+                 for e in [c.remove(\"box\", |_| None)] {}\n    \
+                 for x in cache.get_or_insert_with(k, || v) {}\n    \
+                 for x in &mut (v.iter_mut()).filter(|x| x.ok) {}\n    \
+                 let xs = v.iter().filter(|x| x.ok);\n    for x in xs {}\n    \
+                 for part in text.split(|c| c == ',') {\n        \
+                 for y in part.chars().take_while(|c| c.is_ascii()) {}\n    }\n    \
+                 for x in option.map(|o| o.0) {}\n    for x in thing.split().map(|p| p.0) {}\n    \
+                 for i in (0..n).filter(|i| i % 2 == 0) {}\n}\n"
+        .to_owned();
+    check(
+        &[("loops.rs", loops, Tracked)],
+        tidy,
+        &expect![[r#"
+            loops.rs:2:5: a `for` loop's header builds a chain with a closure: name the chain in a `let` before the loop, and loop over that
+            loops.rs:4:5: a `for` loop's header builds a chain with a closure: name the chain in a `let` before the loop, and loop over that
+            loops.rs:7:5: a `for` loop's header builds a chain with a closure: name the chain in a `let` before the loop, and loop over that
+            loops.rs:11:9: a `for` loop's header builds a chain with a closure: name the chain in a `let` before the loop, and loop over that
+            loops.rs:15:5: a `for` loop's header builds a chain with a closure: name the chain in a `let` before the loop, and loop over that"#]],
     );
 }
 

@@ -299,7 +299,8 @@ impl Trace {
     ) -> Value {
         let query = searchable(query);
         let (mut count, mut hits) = (0_usize, Vec::new());
-        for step in self.at.values().map(|&index| &self.steps[index]) {
+        let steps = self.at.values().map(|&index| &self.steps[index]);
+        for step in steps {
             if query.is_empty() || thread.is_some_and(|thread| step.thread != Some(thread)) {
                 continue;
             }

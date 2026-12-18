@@ -122,7 +122,8 @@ fn check(suites: &[(&str, &str)], expect: &Expect) {
             let mut count = BTreeMap::<Outcome, usize>::new();
             let below = crate::files_below(&format!("tests/conformance/{dir}"));
             let star = |path: &&String| Path::new(path).extension() == Some("star".as_ref());
-            for (path, text) in below.iter().filter(|(path, _)| star(path)) {
+            let suites = below.iter().filter(|(path, _)| star(path));
+            for (path, text) in suites {
                 for (first, chunk) in chunks(text) {
                     for run in runs(dir, chunk) {
                         let line = first + run.line;

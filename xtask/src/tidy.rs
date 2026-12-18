@@ -46,7 +46,8 @@ pub(crate) fn under_tests(file: &Path) -> bool {
 pub(crate) fn document_paths(repo: &Repo<'_>) -> Result<Vec<String>> {
     let tracked = repo.git(["ls-files", "-z", "--cached", "--deduplicate", "--", "*.md"])?;
     let mut documents = Vec::new();
-    for path in tracked.split('\0').filter(|path| !path.is_empty()) {
+    let paths = tracked.split('\0').filter(|path| !path.is_empty());
+    for path in paths {
         let file = Path::new(path);
         // Git still lists a tracked path when a symlink replaces its parent directory.
         let linked = file

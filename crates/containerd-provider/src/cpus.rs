@@ -53,7 +53,8 @@ impl CpuList {
     fn parse(text: &str) -> Result<Self, String> {
         let mut cpus = BTreeSet::new();
         let unread = |text: &str| format!("`{text}` is no CPU list: expected one such as `0-3,8`");
-        for part in text.trim().split(',').filter(|part| !part.is_empty()) {
+        let parts = text.trim().split(',').filter(|part| !part.is_empty());
+        for part in parts {
             let (first, last) = part.split_once('-').unwrap_or((part, part));
             let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
                 return Err(unread(text.trim()));

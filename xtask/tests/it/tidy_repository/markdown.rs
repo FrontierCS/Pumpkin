@@ -28,14 +28,16 @@ pub(super) fn links(text: &str) -> Vec<Link<'_>> {
         let hidden = comments(content, &spans, &mut comment);
         let outside = |at: usize| !spans.iter().chain(&hidden).any(|span| span.contains(&at));
         let mut found = Vec::new();
-        for (at, _) in content.match_indices("](").filter(|&(at, _)| outside(at)) {
+        let openers = content.match_indices("](").filter(|&(at, _)| outside(at));
+        for (at, _) in openers {
             let image =
                 opener(content, at, &spans).is_some_and(|open| content[..open].ends_with('!'));
             found.push((destination(&content[at + 2..]), image));
         }
         let defined = definition(content).filter(|target| outside(offset(content, target)));
         found.extend(defined.map(|target| (target, false)));
-        for (at, _) in content.match_indices('<').filter(|&(at, _)| outside(at)) {
+        let tags = content.match_indices('<').filter(|&(at, _)| outside(at));
+        for (at, _) in tags {
             let tag = &content[at + 1..];
             let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
             let (attributes, key) = if let Some(rest) = tag.strip_prefix("img") {
@@ -181,7 +183,8 @@ fn may_slug(heading: &[Slugged], anchor: &str) -> bool {
     reached[0] = true;
     for part in heading {
         let mut next = vec![false; anchor.len() + 1];
-        for (at, _) in reached.iter().enumerate().filter(|(_, reached)| **reached) {
+        let positions = reached.iter().enumerate().filter(|(_, reached)| **reached);
+        for (at, _) in positions {
             let (Slugged::Kept(c) | Slugged::Either(c)) = part;
             if anchor.get(at) == Some(c) {
                 next[at + 1] = true;

@@ -555,10 +555,10 @@ pub fn summary_of(record: &Record, readout: &Readout) -> Summary {
     summarize_roles(&mut summary, progress, prices);
     match record.ir() {
         Ok(ir) => {
-            for line in ir
+            let lines = ir
                 .iter()
-                .flat_map(|ir| cost::budgets(progress, ir, incomplete))
-            {
+                .flat_map(|ir| cost::budgets(progress, ir, incomplete));
+            for line in lines {
                 let _ = writeln!(summary, "  {line}");
             }
         }

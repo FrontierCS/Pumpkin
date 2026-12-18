@@ -82,11 +82,11 @@ fn check(edit: impl FnOnce(&mut Value), script: &str, expect: &Expect) {
     };
     let (mut core, actions) = Core::start(&placed);
     run.note("start", &actions, core.tick_due());
-    for line in script
+    let lines = script
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
+        .filter(|line| !line.is_empty());
+    for line in lines {
         let (at, event) = line.split_once(' ').unwrap();
         let at = Duration::from_millis(at.parse().unwrap());
         let (caller, event) = match event.strip_prefix('@') {

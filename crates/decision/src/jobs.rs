@@ -207,12 +207,8 @@ impl Jobs {
         owns: impl Fn(JobOf) -> bool,
     ) -> Vec<JobId> {
         let mut stopped = Vec::new();
-        for (index, job) in self
-            .0
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, job)| owns(job.call))
-        {
+        let owned = (self.0.iter_mut().enumerate()).filter(|(_, job)| owns(job.call));
+        for (index, job) in owned {
             match job.state {
                 State::Queued | State::Running { .. } => {
                     job.state.ended(now, End::Stopped);
@@ -238,7 +234,8 @@ impl Jobs {
 
     pub(super) fn usage(&self, call: JobOf) -> Usage {
         let mut usage = Usage::default();
-        for job in (self.0.iter()).filter(|job| job.call == call) {
+        let jobs = (self.0.iter()).filter(|job| job.call == call);
+        for job in jobs {
             let charged = !matches!(job.state, State::Ended { charged: false, .. });
             usage.calls += u64::from(charged);
             match job.state {

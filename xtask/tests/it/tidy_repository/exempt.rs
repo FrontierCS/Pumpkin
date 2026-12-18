@@ -25,6 +25,8 @@ pub(crate) enum Check {
     Constructors,
     /// A `let` without a type of what a method with a generic return type gives.
     Inference,
+    /// A `for` loop whose header builds a chain of iterator adapters with a closure.
+    Loops,
 }
 
 impl Check {
@@ -32,6 +34,7 @@ impl Check {
         match self {
             Self::Constructors => "`fn new` returning a `Result`",
             Self::Inference => "`let` without a type",
+            Self::Loops => "`for` header with a chain of closures",
         }
     }
 }
@@ -44,6 +47,7 @@ pub(super) const EXEMPT: List<'static> = &[
     ("crates/http-client/src/lib.rs", Check::Constructors, 1),
     ("crates/http-client/tests/it/main.rs", Check::Inference, 1),
     ("crates/pumpkin/src/config.rs", Check::Inference, 1),
+    ("crates/pumpkin/src/controller/linking.rs", Check::Loops, 1),
     (
         "crates/pumpkin/src/controller/location.rs",
         Check::Constructors,
@@ -54,14 +58,21 @@ pub(super) const EXEMPT: List<'static> = &[
         Check::Inference,
         1,
     ),
+    (
+        "crates/pumpkin/src/controller/send/upload.rs",
+        Check::Loops,
+        1,
+    ),
     ("crates/pumpkin/src/host/active.rs", Check::Inference, 1),
     ("crates/pumpkin/src/host/file.rs", Check::Constructors, 1),
     ("crates/pumpkin/src/job/settings.rs", Check::Inference, 1),
     ("crates/pumpkin/src/main.rs", Check::Inference, 1),
     ("crates/pumpkin/src/manifest.rs", Check::Inference, 2),
+    ("crates/pumpkin/src/manifest.rs", Check::Loops, 1),
     ("crates/pumpkin/src/star.rs", Check::Inference, 1),
     ("crates/pumpkin/tests/it/controller.rs", Check::Inference, 1),
     ("crates/pumpkin/tests/it/view.rs", Check::Inference, 2),
+    ("crates/pumpkin/tests/it/view.rs", Check::Loops, 1),
     ("crates/route/src/read/chat.rs", Check::Inference, 1),
     (
         "crates/route/src/read/generate_content.rs",
@@ -70,6 +81,7 @@ pub(super) const EXEMPT: List<'static> = &[
     ),
     ("crates/route/src/read/messages.rs", Check::Inference, 1),
     ("crates/route/tests/it/upstream.rs", Check::Inference, 1),
+    ("crates/runtime/src/sandbox.rs", Check::Loops, 1),
     ("crates/sandboxd/src/ctl/call.rs", Check::Inference, 1),
     ("crates/sandboxd/tests/session.rs", Check::Inference, 1),
     ("crates/tls/src/lib.rs", Check::Constructors, 1),

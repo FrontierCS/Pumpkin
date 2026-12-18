@@ -382,7 +382,8 @@ pub(super) fn read(stream: &TcpStream, due: Instant) -> io::Result<Result<Reques
 
 fn pairs(query: &str) -> Result<Vec<(String, String)>, Response> {
     let mut pairs = Vec::new();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+    let given = query.split('&').filter(|pair| !pair.is_empty());
+    for pair in given {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let Some(value) = decoded(value) else {
             return Err(Response::refused(

@@ -26,6 +26,7 @@ mod formatting;
 mod inference;
 pub(crate) mod limits;
 mod links;
+mod loops;
 mod markdown;
 mod page;
 mod retired_words;
@@ -84,6 +85,7 @@ pub(crate) fn check(
                 let checked = vec![
                     (exempt::Check::Constructors, constructors::check(&file)),
                     (exempt::Check::Inference, inference::check(&file)),
+                    (exempt::Check::Loops, loops::check(&file)),
                 ];
                 found.extend(exempt.kept(&path, checked));
             }

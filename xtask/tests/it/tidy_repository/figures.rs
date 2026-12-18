@@ -29,7 +29,8 @@ pub(super) fn check(
 ) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     let embedded = embeds(repo, files, &mut problems)?;
-    for path in files.iter().filter(|path| path.starts_with(FIGURES)) {
+    let figures = files.iter().filter(|path| path.starts_with(FIGURES));
+    for path in figures {
         if !svg(path) {
             problems.push(format!(
                 "{path}: a file in `{FIGURES}` that isn't an SVG: draw it as one, whose text \
@@ -111,17 +112,18 @@ fn figure(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<String> {
     }
     for (index, line) in text.lines().enumerate() {
         let line_number = index + 1;
-        for banned in NOT_IN_FIGURES
+        let held = NOT_IN_FIGURES
             .iter()
-            .filter(|banned| line.contains(*banned))
-        {
+            .filter(|banned| line.contains(*banned));
+        for banned in held {
             problems.push(format!(
                 "{path}:{line_number}: the figure holds `{banned}`: remove it, as a figure \
                      is text and shapes alone, in the system's fonts"
             ));
         }
         for code in coded(line) {
-            for word in code.split_whitespace().flat_map(|word| word.split("::")) {
+            let words = code.split_whitespace().flat_map(|word| word.split("::"));
+            for word in words {
                 if !names.contains(word) {
                     problems.push(format!(
                         "{path}:{line_number}: the figure sets `{word}` as code, but nothing \
@@ -202,10 +204,8 @@ fn coded(line: &str) -> Vec<&str> {
 /// The names of the packages and binaries that `files`' `Cargo.toml` manifests declare.
 pub(super) fn packages(repo: &Repo<'_>, files: &[String]) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for path in files
-        .iter()
-        .filter(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    {
+    let manifests = (files.iter()).filter(|path| path.rsplit('/').next() == Some("Cargo.toml"));
+    for path in manifests {
         let manifest: toml::Table = toml::from_str(&repo.read(path)?)
             .map_err(|error| format!("{path} isn't a manifest cargo reads: {error}"))?;
         let package = manifest

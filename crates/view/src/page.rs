@@ -164,7 +164,8 @@ impl Page {
     /// The page, each file deflated once, so at the level that makes it shortest.
     pub(super) fn new() -> Self {
         let mut digest = Sha256::new();
-        for (path, _, body) in FILES.iter().filter(|(path, ..)| *path != "/") {
+        let served = FILES.iter().filter(|(path, ..)| *path != "/");
+        for (path, _, body) in served {
             digest.update(format!("{path}\0{}\0", body.len()));
             digest.update(body);
         }
@@ -202,7 +203,8 @@ impl Page {
 fn entry(body: &[u8], dir: &str) -> Vec<u8> {
     let mut entry = String::from_utf8_lossy(body).into_owned();
     let mut preloads = String::new();
-    for (path, content_type, _) in FILES.iter().filter(|(path, ..)| *path != "/") {
+    let served = FILES.iter().filter(|(path, ..)| *path != "/");
+    for (path, content_type, _) in served {
         entry = entry.replace(&format!("\"{path}\""), &format!("\"{dir}{path}\""));
         if *content_type == ContentType::Javascript && *path != CLASSIC_SCRIPT {
             let _ = writeln!(

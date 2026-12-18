@@ -373,7 +373,8 @@ fn instruction(text: &str, named: &mut Named<'_>) -> Result<(), String> {
         }
         "COPY" => {
             let (flags, _) = flags(rest)?;
-            for image in flags.iter().filter_map(|flag| flag.strip_prefix("--from=")) {
+            let images = flags.iter().filter_map(|flag| flag.strip_prefix("--from="));
+            for image in images {
                 // Docker takes a number for a stage's index, unless it is too large for Docker's
                 // integers, and then for an image's name; and a name for a stage's in any case.
                 let stage = match image.parse::<usize>() {

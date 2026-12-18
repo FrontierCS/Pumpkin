@@ -429,7 +429,8 @@ fn a_file_cut_between_its_frames_is_sent_again_whole() {
         edges.push(full.len() - input.len());
     }
     assert!(edges.len() > 4, "{edges:?}");
-    for cut in edges.iter().flat_map(|edge| [edge - 1, *edge, edge + 1]) {
+    let cuts = edges.iter().flat_map(|edge| [edge - 1, *edge, edge + 1]);
+    for cut in cuts {
         let mut copy = Copy::default();
         let mut first = Some(full[..cut.min(full.len())].to_vec());
         let mut delays = Vec::new();
