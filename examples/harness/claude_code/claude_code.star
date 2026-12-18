@@ -1,17 +1,17 @@
 """Claude Code, Anthropic's coding agent, as an agent's harness: `claude_code` adds Claude Code
-2.1.296 to an agent's image and writes the runtime of one unattended `claude --print`, with the
+2.1.345 to an agent's image and writes the runtime of one unattended `claude --print`, with the
 route to its model.
 
 Claude Code works in its workspace, and keeps its home (`HOME`), its configuration and sessions
 (`CLAUDE_CONFIG_DIR`) and its temporary files (`TMPDIR`) in a directory of its own there. It
-writes its last message, or its error, to its standard output. It reaches the model only at the
-endpoint `sandboxd` serves, `MODEL_URL`, on the Messages API, with a stand-in key: the host holds
-the key, and the route passes no client's. It reads every setting from its command and its
+writes each turn's last message, or its error, to its standard output. It reaches the model only
+at the endpoint `sandboxd` serves, `MODEL_URL`, on the Messages API, with a stand-in key: the host
+holds the key, and the route passes no client's. It reads every setting from its command and its
 environment, none from a file.
 """
 
 # Where `layer/Dockerfile` installs Claude Code, with the loader and the libraries it runs on.
-_ROOT = "/harness/claude-code-2.1.296"
+_ROOT = "/harness/claude-code-2.1.345"
 
 # The values of Claude Code's `--effort`, how hard the model reasons, as its `--help` lists them.
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
@@ -91,6 +91,12 @@ def claude_code(
         # replaces with the deployment's.
         "ANTHROPIC_API_KEY=pumpkin",
     ] + [name + "=" + model for name in _MODEL_VARIABLES] + [
+        # A request that a safety classifier flags ends in a refusal, rather than going again to
+        # another model, which the route would refuse.
+        "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1",
+        # An error that Claude Code doesn't know, such as the route's refusal once a budget is
+        # spent, ends the request, rather than its being sent twice more.
+        "CLAUDE_CODE_DISABLE_REPLAYED_THINKING_PROBE=1",
         # Nothing reaches past the model route, the only way out of the sandbox: no update, no
         # telemetry, no error report, no other request that the work does not need.
         "DISABLE_AUTOUPDATER=1",
@@ -104,13 +110,14 @@ def claude_code(
         "runtime": {"agent": {
             "command": {
                 # `claude`, started directly, which `layer/Dockerfile` makes run on any base.
-                # `--print` runs one turn, unattended, on the prompt it reads on its standard
-                # input, which takes any text, and writes only its last message, or its error, to
-                # its standard output (`--output-format text`,
-                # https://code.claude.com/docs/en/cli-reference). It asks no one for permission, for
-                # the agent's sandbox confines it; offers no web search or fetch, which only the
-                # provider could run; starts no MCP server; and reads no settings file, the
-                # image's user's or the workspace's (`--setting-sources ''`).
+                # `--print` runs unattended, on the prompt it reads on its standard input, which
+                # takes any text, and writes only each turn's last message, or its error, to its
+                # standard output (`--output-format text`): the prompt's turn, and any turn that
+                # work it left in the background starts
+                # (https://code.claude.com/docs/en/headless#background-tasks-at-exit). It asks no
+                # one for permission, for the agent's sandbox confines it; offers no web search or
+                # fetch, which only the provider could run; starts no MCP server; and reads no
+                # settings file, the image's user's or the workspace's (`--setting-sources ''`).
                 "argv": [
                     _ROOT + "/claude",
                     "--print",
