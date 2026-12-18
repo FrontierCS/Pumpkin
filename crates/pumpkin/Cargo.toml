@@ -33,12 +33,12 @@ runtime = { path = "../runtime" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }
+view = { path = "../view" }
 voice = { path = "../voice" }
 workspace = { path = "../workspace" }
 clap.workspace = true
 jiff.workspace = true
 libc.workspace = true
-miniz_oxide.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
 serde_ignored.workspace = true
@@ -60,6 +60,7 @@ test-support = { path = "../test-support" }
 anstream.workspace = true
 anstyle-svg.workspace = true
 expect-test.workspace = true
+miniz_oxide.workspace = true
 
 [lints]
 workspace = true

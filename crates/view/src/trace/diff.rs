@@ -22,7 +22,7 @@ const DIFF_CONTEXT_LINES: usize = 3;
 
 /// The part of two requests that a diff compares.
 #[derive(Clone, Copy)]
-pub(in crate::view) enum Compared {
+pub(crate) enum Compared {
     /// The field that its API holds its system prompt in ([`read::system_field`]); a system
     /// message in its conversation is an item of the conversation like any other.
     System,

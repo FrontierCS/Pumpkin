@@ -13,6 +13,7 @@ use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
 use stdx::Context;
 use stdx::terminal::Text;
+use view::Remote as _;
 use voice::{Exit, next, print_painted, say, show};
 use workspace::Workspace;
 
@@ -34,13 +35,11 @@ mod sandboxd;
 mod serve;
 mod star;
 mod style;
-mod view;
 
 use progress::ending::{end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reaping::{cancel, reap};
 use run::{driver_run, run, start};
-use view::Remote as _;
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
 // own work, and mimalloc builds with a C compiler alone, where jemalloc needs `make`:

@@ -38,12 +38,12 @@ use schema::frame;
 use schema::ir::Sha256Digest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use view::{ContentType, Status, Viewed};
 
 pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
 use crate::reaping::{Reaping, RunReaped};
-use crate::view::{ContentType, Status, Viewed};
 use crate::{config, manifest};
 
 // Room for a job's keys and configuration.
@@ -398,7 +398,7 @@ impl ReapRequest {
 }
 
 /// A `GET` of `target`, a path with an optional query, of the view's data of the runs there
-/// ([`mod@crate::view`]), whose body may come deflated if `deflate`. What fails, such as a run that
+/// ([`view`]), whose body may come deflated if `deflate`. What fails, such as a run that
 /// isn't there, is answered with the view's status for it, never refused.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ViewRequest {

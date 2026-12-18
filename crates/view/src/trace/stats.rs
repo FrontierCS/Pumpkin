@@ -22,7 +22,7 @@ const TOKENS: [&str; 5] = ["input", "cached", "cache_write", "output", "reasonin
 
 /// What the rows of `stats_json` group the steps by.
 #[derive(Clone, Copy)]
-pub(in crate::view) enum By {
+pub(crate) enum By {
     Step,
     Turn,
     Thread,

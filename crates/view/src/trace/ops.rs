@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::nanos;
 
 #[derive(Default)]
-pub(in crate::view) struct Ops {
+pub(crate) struct Ops {
     ops: Vec<Op>,
     /// The op that started each piece of work, by the work.
     by_work: BTreeMap<Work, usize>,
@@ -52,7 +52,7 @@ enum Kind {
 }
 
 impl Ops {
-    pub(in crate::view) fn take(&mut self, record: &Value) {
+    pub(crate) fn take(&mut self, record: &Value) {
         let event = &record["event"];
         // As [`super::Exchanges::take`] times a line.
         let ns = nanos(&record["observed_ns"]).or_else(|| nanos(&record["at_ns"]));
@@ -181,7 +181,7 @@ impl Ops {
     }
 
     /// `caller`'s ops, as columns of equal length, in the order they arrived.
-    pub(in crate::view) fn json(&self, caller: CallerName) -> Value {
+    pub(crate) fn json(&self, caller: CallerName) -> Value {
         let ops: Vec<&Op> = self.ops.iter().filter(|op| op.caller == caller).collect();
         let time = |ns: Option<u64>| ns.map(|ns| ns.to_string());
         json!({

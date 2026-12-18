@@ -141,7 +141,7 @@ fn typescript(repo: &Repo<'_>) -> Result<Command> {
     let mut tsc = process::command(tools::fetched(tools::TSC)?, process::Environment::Inherited);
     tsc.current_dir(repo.root)
         .arg("--project")
-        .arg(repo.root.join("crates/pumpkin/src/view/page/tsconfig.json"));
+        .arg(repo.root.join("crates/view/src/page/tsconfig.json"));
     Ok(tsc)
 }
 
@@ -151,7 +151,7 @@ fn page_tests(repo: &Repo<'_>) -> Result<Command> {
     let node = tools::fetched(tools::NODE)?;
     let mut tests = process::command(node, process::Environment::Only(&[]));
     tests
-        .current_dir(repo.root.join("crates/pumpkin/src/view/page"))
+        .current_dir(repo.root.join("crates/view/src/page"))
         .arg("--test");
     Ok(tests)
 }

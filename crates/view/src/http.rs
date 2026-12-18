@@ -45,18 +45,18 @@ macro_rules! spelled {
     ($(#[$doc:meta])* $kind:ident { $($value:ident = $text:literal,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum $kind {
+        pub enum $kind {
             $($value,)*
         }
 
         impl $kind {
-            pub(crate) const fn text(self) -> &'static str {
+            pub const fn text(self) -> &'static str {
                 match self {
                     $(Self::$value => $text,)*
                 }
             }
 
-            pub(crate) fn parsed(text: &str) -> Option<Self> {
+            pub fn parsed(text: &str) -> Option<Self> {
                 match text {
                     $($text => Some(Self::$value),)*
                     _ => None,

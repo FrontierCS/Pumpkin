@@ -1,17 +1,17 @@
 //! `pumpkin view`: the runs' records served to a browser, from this machine or through the view on
 //! a controller.
 //!
-//! A [`View`] holds each run it has been asked about between requests, as a fold of its log that
-//! is read further on each request, so that a page that polls reads only what the log has grown
-//! by. Its replies are JSON, built here and in [`json`](mod@json), [`talk`] and [`trace`]. The view
-//! that asks over a link gets the same replies ([`Answering`]).
+//! A `View` holds each run it has been asked about between requests, as a fold of its log that is
+//! read further on each request, so that a page that polls reads only what the log has grown by.
+//! Its replies are JSON, built here and in `json`, `talk` and `trace`. The view that asks over a
+//! link gets the same replies ([`Answering`]).
 //!
 //! A run that has ended is listed from its record, read once, as an ended record doesn't change;
 //! one that is lost, whose driver ended without an outcome, is read again until a reap writes it.
 //! The view names a record only by its id as a [`RunTag`], below the runs directory, so that no
 //! path a request gives reaches the disk.
 //!
-//! A request is answered only if it names a loopback `Host` ([`http`]) and carries the token that
+//! A request is answered only if it names a loopback `Host` (`http`) and carries the token that
 //! `pumpkin view` printed, bar the page's own files; a run's cancel and the controller's start,
 //! the requests that change anything, are also refused unless they come from the page's own
 //! origin.
@@ -45,7 +45,7 @@ use voice::{next, say};
 
 use self::asked::{Asked, START, allowed, asked};
 use self::failure::Failures;
-pub(crate) use self::http::{ContentType, Status};
+pub use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
@@ -70,7 +70,7 @@ const HELD_ENDED_RUNS: usize = 8;
 
 /// Serves `runs`, which `serving` names, on 127.0.0.1 at `port`, or else at a free one, until the
 /// process is stopped.
-pub(crate) fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, String> {
+pub fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, String> {
     let Runs(source) = runs;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.unwrap_or(0)))
         .context("binding the view's port on 127.0.0.1 failed")?;
@@ -94,12 +94,12 @@ pub(crate) fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infal
 }
 
 /// The runs that the view serves.
-pub(crate) struct Runs(Source);
+pub struct Runs(Source);
 
 impl Runs {
     /// The runs in the directory `runs`, as `--runs` named it if `given`, or as found by default,
     /// which the commands to run next name as `absolute`.
-    pub(crate) fn here(runs: String, given: bool, absolute: String) -> Self {
+    pub fn here(runs: String, given: bool, absolute: String) -> Self {
         let view = Box::new(View::new(
             PathBuf::from(&runs),
             given,
@@ -112,21 +112,21 @@ impl Runs {
     }
 
     /// The runs of the controller that `remote` asks.
-    pub(crate) fn controller(remote: Box<dyn Remote>) -> Self {
+    pub fn controller(remote: Box<dyn Remote>) -> Self {
         Self(Source::Controller(remote))
     }
 }
 
 /// The view of the runs below a controller's home that `serve` keeps for a link's life, which
 /// holds what it has read of the runs that are live, and lists each run with its member.
-pub(crate) struct Answering {
+pub struct Answering {
     home: PathBuf,
     /// Made at the first request, which names the controller as the client does.
     view: Option<View>,
 }
 
 impl Answering {
-    pub(crate) fn new(home: &Path) -> Self {
+    pub fn new(home: &Path) -> Self {
         Self {
             home: home.to_owned(),
             view: None,
@@ -136,7 +136,7 @@ impl Answering {
     /// The answer to a `GET` of `target`, as the page's requests are answered, with its body
     /// deflated if `deflate` and that is shorter, and its commands to run next naming the
     /// controller as `controller`.
-    pub(crate) fn answer(&mut self, target: &str, deflate: bool, controller: String) -> Viewed {
+    pub fn answer(&mut self, target: &str, deflate: bool, controller: String) -> Viewed {
         let at = next::At::Controller(controller);
         let home = &self.home;
         // The command that runs a run again from here would name the controller's paths.
@@ -185,26 +185,27 @@ enum Source {
 }
 
 /// A controller whose view this one asks for its runs' data, and can start.
-pub(crate) trait Remote {
+pub trait Remote {
     fn name(&self) -> &str;
     fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed>;
     fn start(&mut self) -> Result<(), String>;
 }
 
 /// The view's reply, as its HTTP gives it.
-pub(crate) struct Viewed {
-    pub(crate) status: Status,
-    pub(crate) content_type: ContentType,
-    pub(crate) deflated: bool,
-    pub(crate) body: Vec<u8>,
+pub struct Viewed {
+    pub status: Status,
+    pub content_type: ContentType,
+    pub deflated: bool,
+    pub body: Vec<u8>,
 }
 
 /// Why the view on the controller gave no reply.
-pub(crate) enum Unviewed {
-    /// The controller is stopped, as EC2 says, so that a start would end that. Only an EC2
-    /// controller is.
+pub enum Unviewed {
+    /// The controller is stopped, so that [`Remote::start`] would end that. Only a controller
+    /// that can be started and stopped ever is.
     Stopped,
-    /// The controller can't answer now, as EC2 or a probe of its `sshd` says: why.
+    /// The controller can't answer now, as when it is on its way to running or to being stopped,
+    /// or its `sshd` doesn't answer: why.
     Down(String),
     /// Why, with what was being done.
     Failed(String),

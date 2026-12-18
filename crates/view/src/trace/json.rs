@@ -433,7 +433,7 @@ fn address_side(address: &str) -> &str {
 /// What an entry of a trace is: its item's kind, or `unread` for an item that can't be read.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(in crate::view) enum EntryKind {
+pub(crate) enum EntryKind {
     System,
     User,
     Assistant,

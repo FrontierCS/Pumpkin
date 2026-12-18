@@ -1,6 +1,6 @@
 //! The view's requests for the runs' data, asked of the controller's `serve` over a link
 //! ([`Viewing`]), which is opened when a request needs it and kept between requests. What it
-//! asks, and how it is answered, is the view's ([`mod@crate::view`]).
+//! asks, and how it is answered, is the view's ([`view`]).
 //!
 //! It never starts a stopped controller on its own, as the page asks every few seconds, which
 //! would otherwise start it again and again, and pay for it, with no one reading: once a link
@@ -16,6 +16,7 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use ::aws::Cli;
+use view::{Remote, Unviewed, Viewed};
 use voice::say;
 
 use super::aws::{self, answers, unanswered};
@@ -24,7 +25,6 @@ use super::{Address, CONNECT_TIMEOUT, Located, Reached};
 use crate::config;
 use crate::config::{Find, Interface};
 use crate::link::ViewRequest;
-use crate::view::{Remote, Unviewed, Viewed};
 
 /// What one request over one link came to.
 enum Over {
