@@ -18,7 +18,9 @@ use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
 use crate::cli;
-use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
+use crate::link::{
+    self, Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest,
+};
 
 /// Fails, naming each flag given, as each names something of this machine's that a run on the
 /// controller can't use.
@@ -156,7 +158,7 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
 /// instead.
 fn unnamed(name: &Name, ids: &[String], run: &str, error: String) -> String {
     // The controller removes a run's job directory with its record. Such a run has expired.
-    let old = retention::jobs::expired(crate::job::started(run), SystemTime::now());
+    let old = retention::jobs::expired(link::started(run), SystemTime::now());
     let none = (ids.iter()).all(|id| runtime::named(std::slice::from_ref(id), run, "").is_err());
     if !old || !none {
         return error;

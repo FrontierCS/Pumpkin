@@ -27,6 +27,7 @@ use std::ops::ControlFlow;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
+use std::time::SystemTime;
 
 use controller_link::follow::{Finished, Follower, Output};
 pub(crate) use controller_link::stream::refuse;
@@ -200,6 +201,11 @@ pub(crate) struct Jobs {
 pub(crate) struct Job {
     pub(crate) id: String,
     pub(crate) owner: Owner,
+}
+
+/// When job `id` started, which is when its id was minted, or `None` if it is no id.
+pub(crate) fn started(id: &str) -> Option<SystemTime> {
+    runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
 }
 
 /// The member that a job names.

@@ -25,7 +25,7 @@ use stdx::Context as _;
 use voice::{Exit, say};
 
 use crate::cli;
-use crate::link::HealthDrain;
+use crate::link::{self, HealthDrain};
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
 
 mod installs;
@@ -424,7 +424,7 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     for repo in fs::read_dir(home.join(TREES)).into_iter().flatten() {
         let repo = repo.context("listing the trees failed")?.path();
         for id in jobs::ids(&repo)? {
-            if retention::jobs::expired(started(&id), now) {
+            if retention::jobs::expired(link::started(&id), now) {
                 let tree = repo.join(id);
                 fs::remove_dir_all(&tree).context(tree.display())?;
             }
@@ -436,13 +436,13 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     store::collect(&home.join(STORE))?;
     let mut observed = Vec::new();
     // Only an expired job's directory may go, so only those are read.
-    let expired = |id: &String| retention::jobs::expired(started(id), now);
+    let expired = |id: &String| retention::jobs::expired(link::started(id), now);
     let ids = jobs::ids(&home.join(jobs::JOBS))?;
     for id in ids.into_iter().filter(expired) {
         let record = runs.join(&id);
         let recorded = record.try_exists().context(record.display())?;
         observed.push(retention::jobs::Job {
-            started: started(&id),
+            started: link::started(&id),
             id,
             recorded,
         });
@@ -462,10 +462,6 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     };
     let client = containerd::Client::connect(&containerd.socket, &containerd.namespace)?;
     collect(&volumes, &client, jobs)
-}
-
-pub(crate) fn started(id: &str) -> Option<SystemTime> {
-    runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
 }
 
 // Serializes prunes via `PRUNING`, locks `jobs`, re-checks disk pressure, and evicts unheld LRU
