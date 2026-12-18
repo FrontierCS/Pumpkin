@@ -15,6 +15,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use schema::sandbox::Attestation;
 
+mod delete;
 mod envelope;
 #[path = "../../src/identity.rs"]
 mod identity;
