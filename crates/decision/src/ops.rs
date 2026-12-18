@@ -82,6 +82,14 @@ pub(super) enum Held {
     Output(AgentId, OutputMode),
 }
 
+/// A lease that can take work now, with its runner's container that the work names, and when the
+/// lease ends.
+struct Idle {
+    id: LeaseId,
+    held: ContainerId,
+    end: Duration,
+}
+
 impl Core<'_> {
     pub(super) fn op(
         &mut self,
@@ -352,16 +360,15 @@ impl Core<'_> {
         Ok(self.lease_reply(lease))
     }
 
-    /// Checks that lease `number` of `session` can take work in `container` now, and returns it
-    /// with `container` as its runner holds it, and when its runner became ready: the caller holds
-    /// it, its runner holds `container`, is ready and runs nothing, and its session has commands
-    /// left. `act` ends the advice in a refusal.
+    /// Checks that lease `number` of `session` can take work in `container` now, and returns it:
+    /// the caller holds it, its runner holds `container`, is ready and runs nothing, and its
+    /// session has commands left. `act` ends the advice in a refusal.
     fn idle_lease(
         &self,
         (caller, session, number): (Caller, SessionId, u64),
         container: &Container,
         act: &str,
-    ) -> Result<(LeaseId, ContainerId, Duration), String> {
+    ) -> Result<Idle, String> {
         let id = self.own_lease((caller, session), number)?;
         let held = self.held_container((session, number), container)?;
         let name = &self.workflow.session(session).name;
@@ -385,7 +392,7 @@ impl Core<'_> {
             ));
         }
         let grant = self.workflow.session(lease.grant);
-        let usage = self.leases.usage(lease.grant, caller, self.now);
+        let usage = self.leases.usage(lease.grant, lease.holder, self.now);
         if let Some(commands) = grant.commands
             && usage.commands >= commands.get()
         {
@@ -395,7 +402,12 @@ impl Core<'_> {
                 grant.name
             ));
         }
-        Ok((id, held, since))
+        let budget = grant.cumulative().map(|total| (total, usage));
+        Ok(Idle {
+            id,
+            held,
+            end: lease.ready_end(since, self.now, budget),
+        })
     }
 
     // Kubernetes' API server refuses an exec in a container that its pod lacks, as this does:
@@ -446,7 +458,7 @@ impl Core<'_> {
             Direction::Put { .. } => "put a tree",
             Direction::Get { .. } => "get a tree",
         };
-        let (id, held, _) = self.idle_lease((caller, session, number), container, act)?;
+        let Idle { id, held, .. } = self.idle_lease((caller, session, number), container, act)?;
         let work = |number| Work::Transfer {
             number,
             ended: None,
@@ -473,11 +485,10 @@ impl Core<'_> {
         then: &mut Vec<Action>,
     ) -> Result<LeaseReply, String> {
         let act = "run a command";
-        let (id, held, since) = self.idle_lease((caller, session, number), container, act)?;
-        let lease = &self.leases[id];
+        let Idle { id, held, end } = self.idle_lease((caller, session, number), container, act)?;
         let timeout = timeout_seconds.map(|seconds| Duration::from_secs(seconds.get()));
         // The lease ends by its own time, and by its holder's work's end.
-        let end = self.ready_end(lease, since).min(work_end);
+        let end = end.min(work_end);
         let left = self.seconds_left(end);
         if let Some(timeout) = timeout_seconds
             && timeout.get() > left

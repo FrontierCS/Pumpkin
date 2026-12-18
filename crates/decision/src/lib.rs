@@ -445,7 +445,6 @@ impl<'w> Core<'w> {
     /// The time acts before the event: an `at` that reaches the hard end, an agent's work end,
     /// or a lease's end abandons the run, ends that agent's work or closes the lease first.
     /// A report that a job's body has ended, or that the job has, closes the leases it holds.
-    #[expect(clippy::too_many_lines, reason = "one arm per event")]
     pub fn handle(&mut self, at: Duration, event: Event) -> Vec<Action> {
         self.now = self.now.max(at);
         let mut actions = Vec::new();
@@ -454,103 +453,86 @@ impl<'w> Core<'w> {
         }
         self.end_due_work(&mut actions);
         self.expire_leases(&mut actions);
+        self.apply(at, event, &mut actions);
+        self.advance(&mut actions);
+        actions
+    }
+
+    fn apply(&mut self, at: Duration, event: Event, actions: &mut Vec<Action>) {
         match event {
-            Event::WorkStarted => {
-                if let Phase::Work { deadline } = &mut self.phase {
-                    *deadline =
-                        (*deadline).min(self.now.saturating_add(self.workflow.work_deadline()));
-                }
-            }
-            Event::SharedFailed { target, .. } => {
-                if let Some(state @ Availability::Available) = self.shared.get_mut(&target) {
-                    *state = Availability::Failed;
-                    if let Some(job) = self.jobs.active_on(self.workflow, target) {
-                        actions.push(Action::StopCall { job });
-                    }
-                }
-            }
+            Event::Tick => {}
+            Event::WorkStarted => self.start_work(),
+            Event::SharedFailed { target, .. } => self.fail_shared(target, actions),
             Event::SharedTornDown { target } => {
                 if self.shared.get(&target) == Some(&Availability::Stopping) {
                     self.shared.remove(&target);
                 }
             }
-            Event::AgentTornDown { agent } => {
-                if let Some(end) = self
-                    .agents
-                    .get_mut(&agent)
-                    .and_then(|work| work.ended.as_mut())
-                {
-                    end.torn_down = true;
-                }
-            }
-            // A tick only moves the clock, on which the checks above have acted.
-            Event::Tick => {}
+            Event::AgentTornDown { agent } => self.agent_torn_down(agent),
             Event::AgentExited { agent, status } => {
-                self.end_work(agent, WorkEnd::AgentExited(status), &mut actions);
+                self.end_work(agent, WorkEnd::AgentExited(status), actions);
             }
             Event::AgentFailed { agent, reason } => {
-                self.end_work(agent, WorkEnd::AgentFailed(reason), &mut actions);
+                self.end_work(agent, WorkEnd::AgentFailed(reason), actions);
             }
             Event::OpArrived {
                 op,
                 caller,
                 request,
-            } => self.op(op, caller, request, &mut actions),
-            Event::CallStarted { job } => {
-                self.on_job(job, |state| state.started(at), &mut actions);
-            }
+            } => self.op(op, caller, request, actions),
+            Event::CallStarted { job } => self.on_job(job, |state| state.started(at), actions),
             Event::CallTimedOut { job } => {
-                let ended = |state: &mut jobs::State| state.ended(at, jobs::End::TimedOut);
-                self.on_job(job, ended, &mut actions);
+                self.on_job(job, |state| state.ended(at, jobs::End::TimedOut), actions);
             }
             Event::CallFailed {
                 job,
                 reason,
-                model_requests_over_budget,
+                model_requests_over_budget: over,
             } => {
-                let outcome = Err(Failure::Error(reason));
-                let report = |state: &mut jobs::State| {
-                    state.report(at, outcome, model_requests_over_budget);
-                };
-                self.on_job(job, report, &mut actions);
+                let result = Err(Failure::Error(reason));
+                self.on_job(job, |state| state.report(at, result, over), actions);
             }
             Event::CallReturned {
                 job,
                 result,
-                model_requests_over_budget,
+                model_requests_over_budget: over,
             } => {
-                let report = |state: &mut jobs::State| {
-                    state.report(at, Ok(result), model_requests_over_budget);
-                };
-                self.on_job(job, report, &mut actions);
+                let result = Ok(result);
+                self.on_job(job, |state| state.report(at, result, over), actions);
             }
-            Event::CallTornDown { job } => self.on_job(job, jobs::State::torn_down, &mut actions),
-            Event::LeaseReady { lease } => self.on_lease(lease, |lease| lease.state.ready(at)),
+            Event::CallTornDown { job } => self.on_job(job, jobs::State::torn_down, actions),
+            Event::LeaseReady { lease } => self.on_lease(lease, |held| held.state.ready(at)),
             Event::CommandEnded {
                 lease,
                 command,
                 end,
                 stdout,
                 stderr,
-            } => self.on_lease(lease, |lease| {
-                lease.command_ended(command, (end, stdout, stderr), at);
+            } => self.on_lease(lease, |held| {
+                held.command_ended(command, (end, stdout, stderr), at);
             }),
             Event::TransferEnded {
                 lease,
                 transfer,
                 end,
-            } => self.on_lease(lease, |lease| lease.transfer_ended(transfer, end, at)),
+            } => self.on_lease(lease, |held| held.transfer_ended(transfer, end, at)),
             Event::LeaseEnded { lease } => {
-                self.on_lease(lease, |lease| lease.report(at, leases::End::Closed));
+                self.on_lease(lease, |held| held.report(at, leases::End::Closed));
             }
             Event::LeaseFailed { lease, reason } => {
-                self.on_lease(lease, |lease| {
-                    lease.report(at, leases::End::Failed(reason));
-                });
+                let end = leases::End::Failed(reason);
+                self.on_lease(lease, |held| held.report(at, end));
             }
         }
-        self.advance(&mut actions);
-        actions
+    }
+
+    fn fail_shared(&mut self, target: TargetId, actions: &mut Vec<Action>) {
+        if let Some(state @ Availability::Available) = self.shared.get_mut(&target) {
+            *state = Availability::Failed;
+            if let Some(job) = self.jobs.active_on(self.workflow, target) {
+                actions.push(Action::StopCall { job });
+            }
+        }
     }
 
     /// Latest end of work sandbox collection, measured from the start of the run.

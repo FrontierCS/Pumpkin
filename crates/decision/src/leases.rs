@@ -4,9 +4,10 @@
 //! whole. A lease's time counts from when its runner is ready, so the time a runner takes to
 //! start costs its holder nothing.
 //!
-//! What a holder has used of a grant is counted from its leases when asked and never kept apart
-//! ([`Leases::usage`]), so the two can't disagree.
+//! What a holder has used of a grant is counted from its leases when asked and never kept apart,
+//! so the two can't disagree.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -95,6 +96,25 @@ pub(super) struct Usage {
     pub(super) commands: u64,
 }
 
+impl Usage {
+    fn add(&mut self, lease: &Lease, now: Duration) {
+        match lease.state {
+            State::Starting => self.open += 1,
+            State::Closing { .. } => {
+                self.open += 1;
+                self.closing += 1;
+            }
+            State::Ready { .. } => {
+                self.open += 1;
+                self.ready += 1;
+            }
+            State::Ended { .. } => {}
+        }
+        self.used += lease.state.used(now);
+        self.commands += lease.commands;
+    }
+}
+
 impl State {
     pub(super) fn ready(&mut self, at: Duration) {
         if let Self::Starting = self {
@@ -155,6 +175,16 @@ impl Lease {
 
     /// Takes in the work that `work` builds from the lease's next number, and returns the number.
     pub(super) fn accept(&mut self, work: impl FnOnce(u64) -> Work, now: Duration) -> u64 {
+        assert!(
+            matches!(self.state, State::Ready { since } if since <= now),
+            "a lease took work before its runner was ready, though the core gives work only to a \
+             ready lease, and its clock doesn't go back"
+        );
+        assert!(
+            self.running().is_none() && self.working.is_none(),
+            "a lease took work while it ran some, though the core gives a lease one command or \
+             transfer at a time"
+        );
         let number = self.commands;
         self.commands += 1;
         self.last = Some(work(number));
@@ -225,16 +255,13 @@ impl Leases {
         life: Duration,
         now: Duration,
     ) -> LeaseId {
-        let taken = |instance: u32| {
-            (self.0.iter()).any(|lease| {
-                lease.grant == grant
-                    && lease.holder == holder
-                    && lease.instance == instance
-                    && !matches!(lease.state, State::Ended { .. })
-            })
-        };
+        let taken: BTreeSet<_> = self
+            .active()
+            .filter(|lease| lease.grant == grant && lease.holder == holder)
+            .map(|lease| lease.instance)
+            .collect();
         let mut instance = 0;
-        while taken(instance) {
+        while taken.contains(&instance) {
             instance += 1;
         }
         let lease = LeaseId(self.0.len() as u64);
@@ -289,24 +316,20 @@ impl Leases {
 
     pub(super) fn usage(&self, grant: SessionId, holder: Caller, now: Duration) -> Usage {
         let mut usage = Usage::default();
-        let held = |lease: &&Lease| lease.grant == grant && lease.holder == holder;
-        for lease in self.0.iter().filter(held) {
-            match lease.state {
-                State::Starting => usage.open += 1,
-                State::Closing { .. } => {
-                    usage.open += 1;
-                    usage.closing += 1;
-                }
-                State::Ready { .. } => {
-                    usage.open += 1;
-                    usage.ready += 1;
-                }
-                State::Ended { .. } => {}
+        for (key, lease) in self.keyed() {
+            if key == (holder, grant) {
+                usage.add(lease, now);
             }
-            usage.used += lease.state.used(now);
-            usage.commands += lease.commands;
         }
         usage
+    }
+
+    /// Each lease, with the holder and grant whose usage it counts toward. Closing and ended
+    /// leases count too, since the time and commands they spent stay spent.
+    fn keyed(&self) -> impl Iterator<Item = ((Caller, SessionId), &Lease)> {
+        self.0
+            .iter()
+            .map(|lease| ((lease.holder, lease.grant), lease))
     }
 }
 
@@ -324,23 +347,27 @@ impl IndexMut<LeaseId> for Leases {
     }
 }
 
-impl Core<'_> {
-    fn lease_end(&self, lease: &Lease) -> Option<Duration> {
-        match lease.state {
-            State::Ready { since } => Some(self.ready_end(lease, since)),
-            State::Starting | State::Closing { .. } | State::Ended { .. } => None,
-        }
-    }
-
-    /// When a ready lease ends, from when its runner was ready, `since`: its life from then, or
-    /// sooner if its grant's cumulative time runs out. What is left of that time is shared equally
-    /// among the holder's ready leases of the grant, so the end moves as leases come and go.
-    pub(super) fn ready_end(&self, lease: &Lease, since: Duration) -> Duration {
-        let own = since.saturating_add(lease.life);
-        let Some(total) = self.workflow.session(lease.grant).cumulative() else {
+impl Lease {
+    /// When the lease ends, ready since `since`: its life from then, or sooner if its grant's
+    /// cumulative time runs out. `budget` is that time, if the grant has one, and what the
+    /// lease's holder has used of the grant by `now`, which counts this lease among the ready ones.
+    /// What is left of that time is shared equally among the holder's ready leases of the grant,
+    /// so the end moves as leases come and go.
+    pub(super) fn ready_end(
+        &self,
+        since: Duration,
+        now: Duration,
+        budget: Option<(Duration, Usage)>,
+    ) -> Duration {
+        let own = since.saturating_add(self.life);
+        let Some((total, usage)) = budget else {
             return own;
         };
-        let usage = self.leases.usage(lease.grant, lease.holder, self.now);
+        assert!(
+            usage.ready > 0,
+            "a ready lease's end was asked with a usage that counts no ready lease, though each \
+             caller counts the leases of this one's holder and grant, this one among them"
+        );
         let left = total.saturating_sub(usage.used);
         let share = left / usage.ready;
         // Each ready lease spends the time left at once, so it lasts a share of it, rounded up, so
@@ -350,27 +377,58 @@ impl Core<'_> {
         } else {
             share
         };
-        own.min(self.now.saturating_add(share))
+        own.min(now.saturating_add(share))
+    }
+}
+
+impl Core<'_> {
+    fn lease_ends(&self) -> impl Iterator<Item = (LeaseId, Duration)> + '_ {
+        let ready = self
+            .leases
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, lease)| {
+                let State::Ready { since } = lease.state else {
+                    return None;
+                };
+                Some((LeaseId(index as u64), lease, since))
+            });
+        let mut budgets = BTreeMap::new();
+        for (_, lease, _) in ready.clone() {
+            if let Some(total) = self.workflow.session(lease.grant).cumulative() {
+                budgets
+                    .entry((lease.holder, lease.grant))
+                    .or_insert((total, Usage::default()));
+            }
+        }
+        if !budgets.is_empty() {
+            for (key, lease) in self.leases.keyed() {
+                if let Some((_, usage)) = budgets.get_mut(&key) {
+                    usage.add(lease, self.now);
+                }
+            }
+        }
+        ready.map(move |(id, lease, since)| {
+            let budget = budgets.get(&(lease.holder, lease.grant)).copied();
+            (id, lease.ready_end(since, self.now, budget))
+        })
     }
 
     pub(super) fn leases_due(&self) -> Option<Duration> {
-        (self.leases.0.iter())
-            .filter_map(|lease| self.lease_end(lease))
-            .min()
+        self.lease_ends().map(|(_, end)| end).min()
     }
 
     pub(super) fn expire_leases(&mut self, actions: &mut Vec<Action>) {
         // Every end is read before any lease closes: a close changes the others' shares, and leases
         // that fall due together must expire together.
-        let ends: Vec<Option<Duration>> = (self.leases.0.iter())
-            .map(|lease| self.lease_end(lease))
+        let due: Vec<_> = self
+            .lease_ends()
+            .filter_map(|(id, end)| (self.now >= end).then_some(id))
             .collect();
-        let (now, leases) = (self.now, self.leases.0.iter_mut());
-        for (index, (lease, end)) in leases.zip(ends).enumerate() {
-            if end.is_some_and(|end| now >= end) && lease.close(now, End::Expired) {
-                actions.push(Action::CloseLease {
-                    lease: LeaseId(index as u64),
-                });
+        for id in due {
+            if self.leases[id].close(self.now, End::Expired) {
+                actions.push(Action::CloseLease { lease: id });
             }
         }
     }
