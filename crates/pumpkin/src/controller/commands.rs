@@ -9,17 +9,17 @@ use std::time::SystemTime;
 use controller_link::stream::Unanswered;
 use retention::KEPT_DAYS;
 use stdx::Context as _;
+use voice::{Exit, next, say};
 
 use super::follow::{self, Finished};
 use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
-use crate::cli::Exit;
 use crate::ending::Printed;
 use crate::link::{Ask, CancelAnswer, CancelRequest, Job, Jobs, JobsRequest, Owner, ReapRequest};
 use crate::reaping::ReapedRuns;
 use crate::workspace::Workspace;
-use crate::{cli, config, next, say};
+use crate::{cli, config};
 
 /// Fails, naming each flag given, as each names something of this machine's that a run on the
 /// controller can't use.
@@ -80,9 +80,9 @@ pub(crate) fn run(client: &config::Client, flags: cli::Run) -> Result<Exit, Stri
         return follow(&mut reached, &build, id, config.as_deref(), printed);
     }
     let at = next::At::Controller(name.to_string());
-    crate::advise("follow it", &next::of_run("wait", &at, id));
-    crate::advise("stop it", &next::of_run("cancel", &at, id));
-    crate::print(format!("{id}\n").as_bytes())
+    voice::advise("follow it", &next::of_run("wait", &at, id));
+    voice::advise("stop it", &next::of_run("cancel", &at, id));
+    voice::print(format!("{id}\n").as_bytes())
         .context(format_args!("run {id} is sent, but printing its id failed"))?;
     Ok(Exit::Success)
 }
@@ -332,7 +332,7 @@ pub(crate) fn cancel(client: &config::Client, run: &str, any_member: bool) -> Re
     };
     said_here(&mut reached, &build, &id, None, None, Printed::Nothing)?;
     if !reached_all {
-        crate::advise(
+        voice::advise(
             "remove what it left once its provider can be reached",
             &next::reap(&at),
         );

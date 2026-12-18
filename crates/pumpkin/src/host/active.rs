@@ -9,11 +9,11 @@ use std::{fs, thread};
 
 use rustix::process::Signal;
 use stdx::Context as _;
+use voice::{Exit, say};
 
 use super::{UserPasswd, command, run};
-use crate::cli::Exit;
+use crate::counted;
 use crate::job::{DrainStatus, JOBS, UNIT_PREFIX};
-use crate::{counted, say};
 
 const POLL: Duration = Duration::from_secs(2);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -76,7 +76,7 @@ pub(crate) fn active(wait: bool) -> Result<Exit, String> {
     if !wait {
         let jobs = collect(&passwd)?;
         if !jobs.is_empty() {
-            crate::print(format_table(&jobs).as_bytes()).context("printing active jobs failed")?;
+            voice::print(format_table(&jobs).as_bytes()).context("printing active jobs failed")?;
         }
         return Ok(Exit::Success);
     }
@@ -133,7 +133,7 @@ fn wait_until_empty(passwd: &UserPasswd) -> Result<Exit, String> {
 fn report_changes(previous: Option<&[ActiveJob]>, current: &[ActiveJob]) -> Result<(), String> {
     match previous {
         None => {
-            crate::print(format_table(current).as_bytes())
+            voice::print(format_table(current).as_bytes())
                 .context("printing active jobs failed")?;
             say(format_args!(
                 "waiting for {} to finish (Ctrl-C detaches without stopping them)",

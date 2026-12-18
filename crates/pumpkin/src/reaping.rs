@@ -13,14 +13,11 @@ use rustix::process::{Pid, Signal};
 use schema::ir::Name;
 use serde::{Deserialize, Serialize};
 use stdx::Context;
+use voice::{Exit, advise, next, print, say};
 
-use crate::cli::Exit;
 use crate::ending::{Printed, end};
 use crate::workspace::Workspace;
-use crate::{
-    advise, cli, config, controller, counted, default_config, found, modal_helper, next, print,
-    runs_dir, say,
-};
+use crate::{cli, config, controller, counted, default_config, found, modal_helper, runs_dir};
 
 pub(crate) const STOPPING: &str = "it ends once its sandboxes are deleted";
 

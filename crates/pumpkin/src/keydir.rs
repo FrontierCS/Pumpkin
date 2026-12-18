@@ -10,8 +10,7 @@ use std::path::Path;
 
 use members::Members;
 use stdx::Context as _;
-
-use crate::cli::Exit;
+use voice::Exit;
 
 /// Checks the keys of the members' files in `dir`, as the controller parses them. Returns 0.
 pub(crate) fn check(dir: &Path) -> Result<Exit, String> {

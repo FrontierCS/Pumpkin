@@ -22,12 +22,13 @@ use provider::RunTag;
 use schema::workflow::Workflow;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use voice::say;
 
 use super::linking::Build;
 use super::{Name, Reached, SHORT_TIMEOUT};
 use crate::link::{JobStart, StartAnswer, StartRequest};
 use crate::manifest::store::Missing;
-use crate::{config, manifest, say};
+use crate::{config, manifest};
 
 // How often a send says how much it has sent: often enough that a person sees a send move, and
 // seldom enough that a log of a send of minutes keeps a few lines of it. BuildKit's plain progress

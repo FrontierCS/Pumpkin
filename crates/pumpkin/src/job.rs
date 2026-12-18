@@ -21,11 +21,11 @@ use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
+use voice::{Exit, say};
 
-use crate::cli::Exit;
 use crate::iam::JOB;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::{cli, config, say, workspace};
+use crate::{cli, config, workspace};
 
 mod installs;
 mod member;

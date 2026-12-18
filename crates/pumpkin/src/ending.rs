@@ -9,9 +9,9 @@ use runtime::{BUILD, Ending, Record};
 use schema::ir::Name;
 use serde_json::Value;
 use stdx::Context;
+use voice::{Exit, advise, next, print, say};
 
-use crate::cli::Exit;
-use crate::{advise, next, print, progress, say};
+use crate::progress;
 
 /// What a command that says how a run ended prints on the standard output.
 #[derive(Clone, Copy)]

@@ -15,11 +15,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use stdx::process::{self, Echo, Environment, Run};
 use stdx::{Context as _, Deadline};
+use voice::say;
 
 use super::{Located, Name, SHORT_TIMEOUT};
 use crate::config::Interface;
 use crate::iam::CLIENT;
-use crate::say;
 
 // The tag that `deploy/aws` puts on the controller's instance, valued with the controller's name.
 const TAG: &str = "pumpkin:controller";

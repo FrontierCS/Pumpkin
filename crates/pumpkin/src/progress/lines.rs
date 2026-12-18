@@ -12,13 +12,13 @@ use anstyle::Style;
 use serde::Serialize;
 use serde_json::Value;
 use stdx::terminal::Text;
+use voice::next;
+use voice::paint::{BAD, DIM, GOOD, HEAD, LIVE, Paint, WARN};
 
 use super::{
     Entry, Listing, RESULT_SHOWN_BYTES, Row, Spent, State, Step, Unlisted, column_span,
     number_shown, span, usd,
 };
-use crate::next;
-use crate::paint::{BAD, DIM, GOOD, HEAD, LIVE, Paint, WARN};
 
 /// How many of the runs that ended within the last day `ls` shows without `--all` or a prefix,
 /// the newest. With a live run's steps and the totals, they fit a terminal of 24 rows.

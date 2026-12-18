@@ -26,8 +26,8 @@ use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use schema::frame;
 use stdx::Context as _;
+use voice::{Exit, next, say};
 
-use crate::cli::Exit;
 use crate::job::JOBS;
 use crate::link::copy::CopiedRequest;
 use crate::link::{
@@ -37,7 +37,6 @@ use crate::link::{
 use crate::manifest::store::{Missing, PutAnswer};
 use crate::progress::{self, Entry, Listing, Row, Unlisted};
 use crate::view::Answering;
-use crate::{next, say};
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so
 /// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.

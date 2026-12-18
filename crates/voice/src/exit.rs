@@ -10,12 +10,12 @@ macro_rules! statuses {
     ($($status:ident = $code:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
-        pub(crate) enum Exit {
+        pub enum Exit {
             $($status = $code,)*
         }
 
         impl Exit {
-            pub(super) const ALL: &[Self] = &[$(Self::$status,)*];
+            pub const ALL: &[Self] = &[$(Self::$status,)*];
         }
     };
 }
@@ -28,7 +28,7 @@ statuses! {
 }
 
 impl Exit {
-    pub(super) const fn code(self) -> u8 {
+    pub const fn code(self) -> u8 {
         self as u8
     }
 }

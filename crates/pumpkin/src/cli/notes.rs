@@ -9,8 +9,9 @@ use std::iter;
 mod config;
 
 pub(super) use config::CONFIG;
+use voice::Exit;
 
-use super::{Exit, HEADER, LITERAL, Program};
+use super::{HEADER, LITERAL, Program};
 
 /// What ends the help of the command that `command` names, the words after the program's name,
 /// or of the program itself, if there are none.

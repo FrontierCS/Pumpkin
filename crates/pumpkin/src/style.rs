@@ -14,9 +14,9 @@ use std::{fs, io};
 use lang::Finding;
 use serde::Deserialize;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use voice::{Exit, next, say};
 
-use crate::cli::Exit;
-use crate::{absolute_utf8, cli, next, say};
+use crate::{absolute_utf8, cli};
 
 // No configuration file, so that every `.star` file is written alike, wherever it is; and each
 // text is read as a generic Starlark file, not one of Bazel's, whatever its name.

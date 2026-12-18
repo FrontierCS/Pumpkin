@@ -7,17 +7,17 @@ use anstyle::{AnsiColor, Style};
 use schema::workflow::{At, ParseError, Part};
 use stdx::terminal::Text;
 
-pub(crate) const HEAD: Style = Style::new().bold();
-pub(crate) const DIM: Style = Style::new().dimmed();
+pub const HEAD: Style = Style::new().bold();
+pub const DIM: Style = Style::new().dimmed();
 // Cargo's palette: green for what went well, yellow for a warning, red for an error.
 // https://github.com/rust-lang/cargo/blob/111443f3dc4d82a65e2306a93028f122406401c1/crates/cargo-util-terminal/src/style.rs#L4-L15
-pub(crate) const LIVE: Style = AnsiColor::Cyan.on_default();
-pub(crate) const GOOD: Style = AnsiColor::Green.on_default();
-pub(crate) const WARN: Style = AnsiColor::Yellow.on_default();
-pub(crate) const BAD: Style = AnsiColor::Red.on_default().bold();
+pub const LIVE: Style = AnsiColor::Cyan.on_default();
+pub const GOOD: Style = AnsiColor::Green.on_default();
+pub const WARN: Style = AnsiColor::Yellow.on_default();
+pub const BAD: Style = AnsiColor::Red.on_default().bold();
 
 /// Whether what goes to `stream` is styled, as anstream decides it for clap's help.
-pub(crate) fn styled(stream: &impl RawStream) -> bool {
+pub fn styled(stream: &impl RawStream) -> bool {
     match AutoStream::choice(stream) {
         ColorChoice::Never => false,
         ColorChoice::Auto | ColorChoice::AlwaysAnsi | ColorChoice::Always => true,
@@ -25,13 +25,13 @@ pub(crate) fn styled(stream: &impl RawStream) -> bool {
 }
 
 /// Styles text where the lines are styled, and leaves it plain where they aren't.
-pub(crate) struct Paint(pub(crate) bool);
+pub struct Paint(pub bool);
 
 impl Paint {
     /// `text` escaped, then styled where the lines are.
     // Styles come from code, never from the text styled, as in TigerBeetle's `echo`:
     // https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/src/stdx/shell.zig#L150-L183
-    pub(crate) fn on(&self, style: Style, text: &str) -> String {
+    pub fn on(&self, style: Style, text: &str) -> String {
         let text = Text::escaped(text);
         if self.0 && !text.as_str().is_empty() {
             format!("{style}{text}{style:#}")
@@ -41,7 +41,7 @@ impl Paint {
     }
 
     /// `error`'s lines, styled in the palette.
-    pub(crate) fn error(&self, error: &ParseError) -> String {
+    pub fn error(&self, error: &ParseError) -> String {
         let ParseError {
             at: At { ir, source },
             message,

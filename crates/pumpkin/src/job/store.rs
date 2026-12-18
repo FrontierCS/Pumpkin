@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use stdx::Context as _;
+use voice::say;
 
 use crate::manifest::{self, INCOMING, MANIFESTS};
-use crate::say;
 
 /// Removes the files of `store` that `retention::store` picks, under the store's lock. They are
 /// the manifests and the partial blobs in `incoming/` that expired, and the blobs that no tree

@@ -40,6 +40,7 @@ use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use stdx::Context;
+use voice::{Exit, next, say};
 
 use self::asked::{Asked, START, allowed, asked};
 use self::failure::Failures;
@@ -47,11 +48,10 @@ pub(crate) use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
-use crate::cli::Exit;
 use crate::controller::{Unviewed, Viewing};
 use crate::link::{ViewRequest, Viewed};
 use crate::progress::{self, Listed};
-use crate::{cli, config, next, say};
+use crate::{cli, config};
 
 /// The most runs in one reply of the run list; `next` says where the following reply begins.
 const LIST_PAGE_RUNS: usize = 100;

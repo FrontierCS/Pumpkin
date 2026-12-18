@@ -1,16 +1,9 @@
 //! The `pumpkin` command: `main` hands each parsed command to its module, and this file holds the
-//! small commands and what the modules share to speak to the person at the terminal.
-//!
-//! What a command says about itself goes to the standard error as lines that start `pumpkin: `
-//! ([`say`]). What it prints for a person to read, such as its help, goes to the standard output
-//! as text for a terminal ([`print_painted`]). What it prints for a program to read, such as a
-//! run's id or outcome, goes there as it is ([`print()`]).
+//! small commands. `voice` says how they speak to the person at the terminal.
 
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::{env, fmt, fs};
+use std::{env, fmt, fs, io};
 
-use anstream::{AutoStream, ColorChoice};
 use clap::builder::StyledStr;
 use engine::{BuildKit, BuildKitConfig};
 use provider::UnixTime;
@@ -19,10 +12,9 @@ use rustix::fs::Mode;
 use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
 use stdx::Context;
-use stdx::terminal::{self, Text};
+use stdx::terminal::Text;
+use voice::{Exit, advise, next, print, print_painted, say, show, terminal};
 use workspace::Workspace;
-
-use crate::cli::Exit;
 
 mod bodies;
 mod cli;
@@ -37,8 +29,6 @@ mod job;
 mod keydir;
 mod link;
 mod manifest;
-mod next;
-mod paint;
 mod progress;
 mod reaping;
 mod run;
@@ -111,9 +101,16 @@ fn main() -> Exit {
 }
 
 fn printed(text: &StyledStr) -> Result<Exit, String> {
+    // Styled where clap would style its own help, which it decides through anstream:
+    // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/output/fmt.rs#L36-L57
+    let text = if voice::paint::styled(&io::stdout()) {
+        text.ansi().to_string()
+    } else {
+        text.to_string()
+    };
     // clap's own printing writes the help in many pieces. `head` can close the pipe between two of
     // them, and the next write fails. `print` writes the help in one `write_all`.
-    print_painted(&styled(text)).context("printing to the standard output failed")?;
+    print_painted(&text).context("printing to the standard output failed")?;
     Ok(Exit::Success)
 }
 
@@ -300,24 +297,6 @@ fn printed_listing(
         styled,
     };
     print_painted(&progress::lines(listing, at, &layout)).context("printing the runs failed")
-}
-
-/// Whether what goes to the standard output is styled, as anstream decides it for clap's help. Then
-/// how many columns a line there may take: as many as `COLUMNS` says, else as many as its terminal
-/// has, else no bound.
-// `COLUMNS` comes first, as POSIX has it override the terminal's width, and as git reads it:
-// https://github.com/git/git/blob/73876f4861cd3d187a4682290ab75c9dccadbc56/pager.c#L158-L187
-fn terminal() -> (bool, Option<usize>) {
-    let stdout = io::stdout();
-    let styled = paint::styled(&stdout);
-    let columns = env::var("COLUMNS")
-        .ok()
-        .and_then(|columns| columns.parse().ok());
-    let width = columns.filter(|&columns: &usize| columns > 0).or_else(|| {
-        let size = rustix::termios::tcgetwinsize(&stdout).ok()?;
-        (size.ws_col > 0).then_some(usize::from(size.ws_col))
-    });
-    (styled, width)
 }
 
 /// Says what `ls` says before the table of `listing`, by id: each run that `unlisted` holds, and
@@ -611,48 +590,4 @@ pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result
         buildkit = buildkit.with_staging_dir(scratch);
     }
     Ok(buildkit)
-}
-
-fn print(bytes: &[u8]) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(bytes)?;
-    stdout.flush()
-}
-
-fn print_painted(painted: &str) -> io::Result<()> {
-    terminal::print(&Text::styled(painted))
-}
-
-/// `text`, without its ANSI styles where clap would print its own help without them.
-fn styled(text: &StyledStr) -> String {
-    // clap decides through anstream, as here.
-    // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/output/fmt.rs#L36-L57
-    match AutoStream::choice(&io::stdout()) {
-        ColorChoice::Never => text.to_string(),
-        ColorChoice::Auto | ColorChoice::AlwaysAnsi | ColorChoice::Always => {
-            text.ansi().to_string()
-        }
-    }
-}
-
-fn advise(to: &str, command: &str) {
-    say(format_args!("to {to}: {command}"));
-}
-
-fn say(message: impl fmt::Display) {
-    said(&Text::escaped(&message.to_string()));
-}
-
-fn say_painted(painted: &str) {
-    said(&Text::styled(painted));
-}
-
-fn said(message: &Text) {
-    // Writing to a terminal that has hung up fails, and `eprintln!` would panic; the exit
-    // status and the run's record still say how it ended.
-    let _ = terminal::say("pumpkin", message);
-}
-
-fn show(text: &Text) {
-    let _ = terminal::show(text);
 }

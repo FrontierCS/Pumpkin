@@ -15,9 +15,10 @@ use provider::RunTag;
 use retention::KEPT_DAYS;
 use runtime::Record;
 use stdx::Context as _;
+use voice::say;
 
 use super::{JOBS, ids};
-use crate::{counted, say, size};
+use crate::{counted, size};
 
 // Older builds write `copied`, which names no revision, and prune on its time. A name of its own
 // keeps each build's prune to the notes that it can check.

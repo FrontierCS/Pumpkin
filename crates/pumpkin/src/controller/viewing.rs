@@ -16,13 +16,14 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use ::aws::Cli;
+use voice::say;
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
 use super::{Address, CONNECT_TIMEOUT, Located, Name, Reached};
+use crate::config;
 use crate::config::{Find, Interface};
 use crate::link::{ViewRequest, Viewed};
-use crate::{config, say};
 
 /// Why the view on the controller gave no reply.
 pub(crate) enum Unviewed {

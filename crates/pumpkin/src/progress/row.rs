@@ -11,9 +11,9 @@ use runtime::{Ending, Progress, Stopped};
 use schema::ir::Name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use voice::next;
 
 use super::{Listed, Phase, Run, State, Unread, children, phase};
-use crate::next;
 
 /// A run in a listing, made at one time, with its commands naming where its runs are.
 #[derive(Serialize, Deserialize)]

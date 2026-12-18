@@ -1,0 +1,20 @@
+[package]
+name = "voice"
+version.workspace = true
+description = "How `pumpkin` speaks to the person at the terminal: its messages, styles, the commands it says to run next, and its exit statuses"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anstream.workspace = true
+anstyle.workspace = true
+rustix = { workspace = true, features = ["termios"] }
+schema = { path = "../schema" }
+stdx = { path = "../stdx" }
+
+[lints]
+workspace = true

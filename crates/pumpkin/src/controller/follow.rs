@@ -22,7 +22,7 @@ pub(super) fn job(reached: &mut Reached, build: &Build, id: &str) -> Result<Fini
                 Output::EndLine => {
                     let _ = relay.end_line();
                 }
-                Output::Said(message) => crate::say(message),
+                Output::Said(message) => voice::say(message),
             };
             let read = linked.stream(reached, |link| {
                 follower.request(|log_from_bytes, after_cut| {

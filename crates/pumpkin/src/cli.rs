@@ -10,7 +10,6 @@
 //! `pumpkin-admin`'s command line is [`admin`]'s. What a command does is left to its own module.
 
 pub(crate) mod admin;
-mod exit;
 mod notes;
 
 use std::ffi::OsString;
@@ -28,7 +27,6 @@ use members::Member;
 use provider::RunTag;
 use schema::ir::Sha256Digest;
 
-pub(crate) use self::exit::Exit;
 use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
 use crate::Reader;
 use crate::controller::Name as Controller;

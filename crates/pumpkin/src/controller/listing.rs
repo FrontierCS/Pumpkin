@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use provider::UnixTime;
 use tempfile::TempDir;
+use voice::{Exit, next, say};
 
 use super::linking::Build;
 use super::{Name, Reached};
-use crate::cli::Exit;
+use crate::config;
 use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
 use crate::progress::{Entry, Listing, Unlisted};
 use crate::workspace::Workspace;
-use crate::{config, next, say};
 
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a
 // listing as they are now.

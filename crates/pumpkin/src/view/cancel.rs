@@ -15,9 +15,10 @@ use serde_json::json;
 use stdx::Context as _;
 use stdx::process::Environment;
 use tempfile::TempDir;
+use voice::next;
 
 use super::http::{Response, Status};
-use crate::{next, workspace};
+use crate::workspace;
 
 /// The most bytes of a cancel's output that the page reads: a cancel says a few lines.
 const SAID_MAX_BYTES: u64 = 64 * 1024;

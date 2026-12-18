@@ -14,10 +14,11 @@ use schema::frame;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
+use voice::next;
 
 use crate::link::{self, CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use crate::reaping::Scope;
-use crate::{cli, job, next};
+use crate::{cli, job};
 
 /// Answers `request`, as [`cancelled`] does, or refuses it.
 pub(super) fn cancel(

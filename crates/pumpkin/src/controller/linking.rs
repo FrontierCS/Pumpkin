@@ -12,10 +12,11 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Failure, Run};
 use stdx::terminal::Text;
+use voice::say;
 
 use super::{Found, Located, OPENINGS, Reached, SHORT_TIMEOUT, when};
 use crate::link::{self, Link, Request, Said};
-use crate::{manifest, say, workspace};
+use crate::{manifest, workspace};
 
 /// This build's files, which the controller installs whole. The controller runs their `pumpkin`
 /// as `serve`. They are this build's executable, and whichever of an install's other files lie

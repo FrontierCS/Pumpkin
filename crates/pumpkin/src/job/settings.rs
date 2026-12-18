@@ -14,11 +14,12 @@ mod envelope;
 
 pub(crate) use envelope::{Drain, NEWEST, OLDEST, Taken, Version, drained, take};
 use serde::Deserialize;
+use voice::say;
 
 use super::Source;
+use crate::config;
 use crate::controller::Name;
 use crate::host::ReleasePin;
-use crate::{config, say};
 
 /// The `[deployment]` of a controller's settings, which the deployment wrote.
 #[derive(Deserialize)]
