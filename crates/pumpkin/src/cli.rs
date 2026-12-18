@@ -10,7 +10,6 @@
 //! `pumpkin-admin`'s command line is [`admin`]'s. What a command does is left to its own module.
 
 pub(crate) mod admin;
-mod exit;
 mod notes;
 
 use std::ffi::OsString;
@@ -25,14 +24,13 @@ use clap::{
     Arg, ArgAction, ArgMatches, Args, CommandFactory as _, FromArgMatches, Parser, Subcommand,
 };
 use members::Member;
+use progress::ending::Printed;
 use provider::RunTag;
 use schema::ir::Sha256Digest;
 
-pub(crate) use self::exit::Exit;
 use self::notes::{ADMIN, CONFIG, Layout, NOTES, Notes, section};
 use crate::Reader;
 use crate::controller::Name as Controller;
-use crate::ending::Printed;
 use crate::star::Entry;
 
 /// Run workflows of agents in sandboxes.
@@ -344,7 +342,10 @@ impl FromArgMatches for TaskArgs {
 
 const OUTCOME: &str = "outcome";
 
-impl Args for Printed {
+/// The `--outcome` flag: what a command that says how a run ended prints.
+pub(crate) struct Outcome(pub(crate) Printed);
+
+impl Args for Outcome {
     fn augment_args(command: clap::Command) -> clap::Command {
         let outcome = Arg::new(OUTCOME).long(OUTCOME).action(ArgAction::SetTrue);
         let help = "Print the run's outcome.json on the standard output once it ends, even if it \
@@ -357,13 +358,13 @@ impl Args for Printed {
     }
 }
 
-impl FromArgMatches for Printed {
+impl FromArgMatches for Outcome {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
-        Ok(if matches.get_flag(OUTCOME) {
-            Self::Outcome
+        Ok(Self(if matches.get_flag(OUTCOME) {
+            Printed::Outcome
         } else {
-            Self::Nothing
-        })
+            Printed::Nothing
+        }))
     }
 
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
@@ -381,7 +382,7 @@ impl Args for Waiting {
     fn augment_args(command: clap::Command) -> clap::Command {
         let wait = Arg::new(WAIT).long(WAIT).action(ArgAction::SetTrue);
         let wait = wait.help("Follow the run to its end and exit as `pumpkin wait` does");
-        let command = Printed::augment_args(command.arg(wait));
+        let command = Outcome::augment_args(command.arg(wait));
         command.mut_arg(OUTCOME, |outcome| outcome.requires(WAIT))
     }
 
@@ -392,7 +393,7 @@ impl Args for Waiting {
 
 impl FromArgMatches for Waiting {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
-        let printed = Printed::from_arg_matches(matches)?;
+        let Outcome(printed) = Outcome::from_arg_matches(matches)?;
         Ok(Self(matches.get_flag(WAIT).then_some(printed)))
     }
 
@@ -488,7 +489,7 @@ pub(crate) struct Wait {
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
     #[command(flatten)]
-    pub(crate) printed: Printed,
+    pub(crate) printed: Outcome,
 }
 
 #[derive(Args)]

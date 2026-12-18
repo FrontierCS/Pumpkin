@@ -21,14 +21,13 @@ use provider::RunTag;
 use runtime::Record;
 use schema::ir::{Image, Sha256Digest};
 use stdx::Context as _;
+use voice::{Exit, say};
 
-use crate::cli::Exit;
 use crate::iam::JOB;
 use crate::manifest::{Entry, INCOMING, Kind, MANIFESTS, Manifest};
-use crate::{cli, config, say, workspace};
+use crate::{cli, config};
 
 mod installs;
-mod member;
 mod records;
 mod release;
 mod settings;
@@ -37,7 +36,6 @@ mod start;
 mod store;
 mod volumes;
 
-pub(crate) use member::{member, run_member, write_member};
 pub(crate) use records::mark_copied;
 pub(crate) use settings::{
     Deployment, Drain, Taken, deployment, drained, tables as settings_tables, take,
@@ -46,15 +44,9 @@ pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
 pub(crate) use volumes::{EngineMount, Volumes};
 
-pub(crate) const JOBS: &str = "jobs";
-
 pub(crate) const TREES: &str = "trees";
 
 pub(crate) const STORE: &str = "store";
-
-pub(crate) fn runs() -> String {
-    format!("{}/{}", workspace::DIR, workspace::RUNS)
-}
 
 pub(crate) const UNIT_PREFIX: &str = "pumpkin-job-";
 
@@ -63,8 +55,6 @@ pub(crate) fn unit_name(id: &RunTag) -> String {
 }
 
 pub(crate) const OWN: &str = "pumpkin";
-
-const RUNTIME_SUBDIR: &str = "pumpkin";
 
 pub(crate) const SENT_CONFIG: &str = "config.toml";
 
@@ -103,9 +93,9 @@ pub(crate) fn job(job: cli::Job) -> Result<Exit, String> {
     let home = crate::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
     materialize(&home, &id, &tree, &working)?;
-    let jobs = jobs()?;
+    let jobs = jobs::tmpfs()?;
     let sent = jobs.join(id.as_str());
-    let dir = home.join(JOBS).join(id.as_str());
+    let dir = home.join(jobs::JOBS).join(id.as_str());
     fs::create_dir_all(&dir).context(dir.display())?;
     // Record that the unit ran even if its start receipt could not be written.
     point(&dir.join(OWN), &dir.join(format!(".{OWN}")))?;
@@ -209,35 +199,10 @@ fn executable(store: &Path, digest: &Sha256Digest) -> Result<PathBuf, String> {
     Ok(copy)
 }
 
-/// Per-job tmpfs root under `$XDG_RUNTIME_DIR/pumpkin/`.
-pub(crate) fn jobs() -> Result<PathBuf, String> {
-    Ok(runtime_dir()?.join(RUNTIME_SUBDIR))
-}
-
-pub(crate) fn runtime_dir_for(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/run/user/{uid}"))
-}
-
-pub(crate) fn runtime_jobs_for(uid: u32) -> PathBuf {
-    runtime_dir_for(uid).join(RUNTIME_SUBDIR)
-}
-
-pub(crate) fn runtime_dir() -> Result<PathBuf, String> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty());
-    let Some(runtime) = runtime else {
-        return Err(
-            "XDG_RUNTIME_DIR is unset or empty: run the job in a unit of the user's systemd, as \
-             the controller target starts it"
-                .to_owned(),
-        );
-    };
-    Ok(runtime.into())
-}
-
 // Collects digests and tags pinned by live jobs (tmpfs dir exists) and their started IRs.
 fn held(jobs: &Path, runs: &Path) -> Result<Held, String> {
     let mut held = Held::default();
-    for id in ids(jobs)? {
+    for id in jobs::ids(jobs)? {
         let job = jobs.join(&id);
         // Gone, if the job has ended since it was listed.
         let named = job.join(HELD);
@@ -443,35 +408,13 @@ pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
     (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
 }
 
-/// Sorted run IDs (digit-prefixed entries) under `dir`, or empty if absent.
-pub(crate) fn ids(dir: &Path) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: {error}", dir.display())),
-    };
-    let mut ids = Vec::new();
-    for entry in entries {
-        let name = entry.context(dir.display())?.file_name();
-        // A repository's directory of trees may hold other names beside its trees' ids.
-        if let Some(name) = name
-            .to_str()
-            .filter(|name| name.starts_with(|c: char| c.is_ascii_digit()))
-        {
-            ids.push(name.to_owned());
-        }
-    }
-    ids.sort();
-    Ok(ids)
-}
-
 /// Prunes expired trees, installs, store blobs, jobs, and (under disk pressure) local images.
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let runs = PathBuf::from(crate::default_runs()?);
     let now = SystemTime::now();
     for repo in fs::read_dir(home.join(TREES)).into_iter().flatten() {
         let repo = repo.context("listing the trees failed")?.path();
-        for id in ids(&repo)? {
+        for id in jobs::ids(&repo)? {
             if retention::jobs::expired(started(&id), now) {
                 let tree = repo.join(id);
                 fs::remove_dir_all(&tree).context(tree.display())?;
@@ -485,7 +428,8 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
     let mut observed = Vec::new();
     // Only an expired job's directory may go, so only those are read.
     let expired = |id: &String| retention::jobs::expired(started(id), now);
-    for id in ids(&home.join(JOBS))?.into_iter().filter(expired) {
+    let ids = jobs::ids(&home.join(jobs::JOBS))?;
+    for id in ids.into_iter().filter(expired) {
         let record = runs.join(&id);
         let recorded = record.try_exists().context(record.display())?;
         observed.push(retention::jobs::Job {
@@ -495,7 +439,7 @@ fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {
         });
     }
     for job in retention::jobs::removed(&observed, now) {
-        let dir = home.join(JOBS).join(&job.id);
+        let dir = home.join(jobs::JOBS).join(&job.id);
         fs::remove_dir_all(&dir).context(dir.display())?;
     }
     let volumes = Volumes::discover(home)?;
@@ -561,7 +505,7 @@ pub(crate) struct LocalHold {
 
 impl LocalHold {
     pub(crate) fn start(id: &RunTag) -> Result<Self, String> {
-        let jobs = jobs()?;
+        let jobs = jobs::tmpfs()?;
         let sent = jobs.join(id.as_str());
         Ok(Self {
             jobs,
@@ -612,7 +556,7 @@ impl engine::Hold for LocalHold {
 // Maps each image to the newest job ID whose `ir.json` references it.
 fn last_used(home: &Path, runs: &Path) -> Result<BTreeMap<Image, String>, String> {
     let mut last_used = BTreeMap::new();
-    for id in ids(&home.join(JOBS))? {
+    for id in jobs::ids(&home.join(jobs::JOBS))? {
         let ir = runs.join(&id).join("ir.json");
         for image in images(&ir)? {
             last_used.insert(image, id.clone());

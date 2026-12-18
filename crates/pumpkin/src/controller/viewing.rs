@@ -1,6 +1,6 @@
 //! The view's requests for the runs' data, asked of the controller's `serve` over a link
 //! ([`Viewing`]), which is opened when a request needs it and kept between requests. What it
-//! asks, and how it is answered, is the view's ([`crate::view`]).
+//! asks, and how it is answered, is the view's ([`view`]).
 //!
 //! It never starts a stopped controller on its own, as the page asks every few seconds, which
 //! would otherwise start it again and again, and pay for it, with no one reading: once a link
@@ -16,24 +16,15 @@ use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
 use ::aws::Cli;
+use view::{Remote, Unviewed, Viewed};
+use voice::say;
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
-use super::{Address, CONNECT_TIMEOUT, Located, Name, Reached};
+use super::{Address, CONNECT_TIMEOUT, Located, Reached};
+use crate::config;
 use crate::config::{Find, Interface};
-use crate::link::{ViewRequest, Viewed};
-use crate::{config, say};
-
-/// Why the view on the controller gave no reply.
-pub(crate) enum Unviewed {
-    /// The controller is stopped, as EC2 says, so that a start would end that. Only an EC2
-    /// controller is.
-    Stopped,
-    /// The controller can't answer now, as EC2 or a probe of its `sshd` says: why.
-    Down(String),
-    /// Why, with what was being done.
-    Failed(String),
-}
+use crate::link::ViewRequest;
 
 /// What one request over one link came to.
 enum Over {
@@ -74,9 +65,11 @@ impl Viewing {
             cli: None,
         })
     }
+}
 
-    pub(crate) fn name(&self) -> &Name {
-        &self.reached.name
+impl Remote for Viewing {
+    fn name(&self) -> &str {
+        self.reached.name.as_str()
     }
 
     /// The reply to a `GET` of `target`, deflated if `deflate` and that is shorter, over the link,
@@ -88,7 +81,7 @@ impl Viewing {
     /// [`Unviewed::Stopped`] or [`Unviewed::Down`] while the controller can't answer, as they
     /// say; else [`Unviewed::Failed`] if a link can't be opened, or the `serve` gives no reply but
     /// by the link's end, or the link opened anew ends too.
-    pub(crate) fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed> {
+    fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed> {
         if self.down {
             // An EC2 that can't be asked says nothing of the controller, which a link may reach.
             match self.answerable() {
@@ -127,7 +120,7 @@ impl Viewing {
     ///
     /// Fails if EC2 refuses, as when the instance is stopping, or the controller is at the
     /// address that the configuration names, which has no instance to start.
-    pub(crate) fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self) -> Result<(), String> {
         let Self { reached, cli, .. } = self;
         let Located::Ec2 { instance: id, .. } = &self.located else {
             return Err(format!(
@@ -143,7 +136,9 @@ impl Viewing {
         let (cli, _) = connected(cli, reached)?;
         aws::start(cli, id)
     }
+}
 
+impl Viewing {
     /// Whether the controller runs, as EC2 says, and its `sshd` answers at its address that
     /// the configuration names, which becomes where it is found.
     fn answerable(&mut self) -> Result<(), Unviewed> {

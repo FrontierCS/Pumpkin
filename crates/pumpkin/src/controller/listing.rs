@@ -4,25 +4,19 @@
 
 use std::time::Duration;
 
+use progress::listing::{listed_in, printed_listing, said_beside};
+use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
-use tempfile::TempDir;
+use voice::{Exit, next, say};
 
 use super::linking::Build;
 use super::{Name, Reached};
-use crate::cli::Exit;
+use crate::config;
 use crate::link::{Health, HealthDisks, HealthRequest, ListRequest, Listed};
-use crate::progress::{Entry, Listing, Unlisted};
-use crate::workspace::Workspace;
-use crate::{config, next, say};
 
 // How long a listing may take before `ls` says when it was made: a person reads the rows of a
 // listing as they are now.
 const STALE: Duration = Duration::from_secs(10);
-
-/// A directory in the workspace for what a command makes and throws away, removed when dropped.
-pub(crate) fn scratch() -> Result<TempDir, String> {
-    Workspace::find()?.scratch("pumpkin-")
-}
 
 /// Lists the runs of the controller whose ids start with one of `prefixes`, as `ls` lists those
 /// of this machine, and as JSON if `json`. With no prefix and not `all`, it leaves out those that
@@ -36,19 +30,19 @@ pub(crate) fn ls(
     json: bool,
 ) -> Result<Exit, String> {
     let mut reached = Reached::reach(&client.controller)?;
-    let now = crate::unix_now();
-    let since = crate::progress::listed_since(prefixes, all, now);
+    let now = progress::now();
+    let since = progress::listed_since(prefixes, all, now);
     let Answers {
         health,
         mut listing,
         mut unlisted,
         asked,
     } = answered(&mut reached, prefixes, all)?;
-    crate::said_beside(&listing, &unlisted);
-    let at = next::At::Controller(reached.name.clone());
+    said_beside(&listing, &unlisted);
+    let at = next::At::Controller(reached.name.to_string());
     let runs = super::copies(&reached.name)?;
-    let (here, unlisted_here) = crate::listed_in(&runs, false, prefixes, since, now, &at)?;
-    crate::said_beside(&here, &unlisted_here);
+    let (here, unlisted_here) = listed_in(&runs, false, prefixes, since, now, &at)?;
+    said_beside(&here, &unlisted_here);
     // The controller's word on a run wins over a copy's.
     for (id, entry) in here.runs {
         listing.runs.entry(id).or_insert(entry);
@@ -61,7 +55,7 @@ pub(crate) fn ls(
         |health| said(&reached.name, &health, jobs),
     ));
     unlisted.extend(unlisted_here);
-    crate::printed_listing(&listing, &unlisted, &at, since, json)?;
+    printed_listing(&listing, &unlisted, &at, since, json)?;
     said_when(asked);
     if !unlisted.is_empty() {
         let runs = crate::counted(unlisted.len(), "run");
@@ -76,7 +70,7 @@ fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Ans
     let (health, listed, asked) =
         reached.asked(&build, "listing the runs", |reached, linked| {
             let health = linked.ask(reached, HealthRequest {})?;
-            let asked = crate::unix_now();
+            let asked = progress::now();
             let prefixes = prefixes.to_vec();
             let controller = reached.name.clone();
             let listed = linked.ask(
@@ -146,13 +140,13 @@ fn said(name: &Name, health: &Health, jobs: usize) -> String {
     };
     format!(
         "controller `{name}`: up {}, {}, {disk}{drain}",
-        crate::progress::span(Duration::from_secs(*up_seconds)),
+        progress::span(Duration::from_secs(*up_seconds)),
         crate::counted(jobs, "job")
     )
 }
 
 fn said_when(began: UnixTime) {
-    let took = crate::unix_now().since(began);
+    let took = progress::now().since(began);
     if took < STALE {
         return;
     }
@@ -160,6 +154,6 @@ fn said_when(began: UnixTime) {
     say(format_args!(
         "the runs are listed as they were at {began_at} UTC, {} ago, as \
          the listing took that long to arrive",
-        crate::progress::span(took)
+        progress::span(took)
     ));
 }

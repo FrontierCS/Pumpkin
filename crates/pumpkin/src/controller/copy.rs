@@ -12,12 +12,12 @@ use provider::RunTag;
 use schema::ir::Mode;
 use stdx::Context as _;
 use tempfile::NamedTempFile;
+use voice::{next, say};
 
 use super::Reached;
 use super::linking::Build;
 use crate::link::MAX_REQUEST_BODY_BYTES;
 use crate::link::copy::{CopiedRequest, held, stamp_of};
-use crate::{next, say};
 
 // Match tempfile's default suffix so a copy recognizes scratch directories left by older copies.
 // https://github.com/Stebalien/tempfile/blob/5c8fa12eb584931b4f1bccfde87eb72fbfa7dc61/src/lib.rs#L195
@@ -55,7 +55,7 @@ impl Reached {
                 self.name,
                 next::of_run(
                     "wait",
-                    &next::At::Controller(self.name.clone()),
+                    &next::At::Controller(self.name.to_string()),
                     id.as_str()
                 ),
                 id = id.as_str()

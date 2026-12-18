@@ -6,13 +6,13 @@ use std::path::Path;
 use crate::Result;
 use crate::repo::Repo;
 
-const PAGE: &str = "crates/pumpkin/src/view/page/";
+const PAGE: &str = "crates/view/src/page/";
 
-const SETTER: &str = "crates/pumpkin/src/view/page/h.js";
+const SETTER: &str = "crates/view/src/page/h.js";
 
 /// The classic script, which runs before the page's modules, so it can't import [`SETTER`]. It
 /// sets only the page's own words.
-const CLASSIC: &str = "crates/pumpkin/src/view/page/scheme.js";
+const CLASSIC: &str = "crates/view/src/page/scheme.js";
 
 const ASSIGNED: [&str; 8] = [
     "textContent",

@@ -1,0 +1,17 @@
+[package]
+name = "jobs"
+version.workspace = true
+description = "Where a controller's jobs live, and what each job's directory holds"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+members = { path = "../members" }
+stdx = { path = "../stdx" }
+
+[lints]
+workspace = true

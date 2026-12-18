@@ -33,18 +33,18 @@ pub(crate) use controller_link::stream::refuse;
 use controller_link::stream::{self, Head, Part, Unanswered, write_parts};
 use controller_link::{cancel, record};
 use members::Member;
+use progress::{Listing, Unlisted};
 use schema::frame;
 use schema::ir::Sha256Digest;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use view::{ContentType, Status, Viewed};
 
 pub(crate) use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 use self::said::Saying;
 pub(crate) use self::said::{Said, ssh_failed};
-use crate::progress::{Listing, Unlisted};
 use crate::reaping::{Reaping, RunReaped};
-use crate::view::{ContentType, Status};
-use crate::{config, manifest, workspace};
+use crate::{config, manifest};
 
 // Room for a job's keys and configuration.
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
@@ -132,7 +132,7 @@ impl Ask {
 }
 
 /// The runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all with
-/// none, as `ls` lists them, with those that ended before [`crate::progress::listed_since`] by
+/// none, as `ls` lists them, with those that ended before [`progress::listed_since`] by
 /// `serve`'s clock named only as older. Their commands to run next name `controller`, the client's
 /// name for the controller.
 #[derive(Serialize, Deserialize)]
@@ -177,7 +177,7 @@ pub(crate) struct Listed {
     pub(crate) unlisted: Vec<Unlisted>,
 }
 
-/// The runs' jobs there, as `crate::job::ids` lists them, each with its member.
+/// The runs' jobs there, as `jobs::ids` lists them, each with its member.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct JobsRequest {}
 
@@ -398,7 +398,7 @@ impl ReapRequest {
 }
 
 /// A `GET` of `target`, a path with an optional query, of the view's data of the runs there
-/// ([`crate::view`]), whose body may come deflated if `deflate`. What fails, such as a run that
+/// ([`view`]), whose body may come deflated if `deflate`. What fails, such as a run that
 /// isn't there, is answered with the view's status for it, never refused.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ViewRequest {
@@ -475,14 +475,6 @@ impl Request for ViewRequest {
             body,
         })
     }
-}
-
-/// The view's reply, as its HTTP gives it.
-pub(crate) struct Viewed {
-    pub(crate) status: Status,
-    pub(crate) content_type: ContentType,
-    pub(crate) deflated: bool,
-    pub(crate) body: Vec<u8>,
 }
 
 /// Writes the answer to `request` that `answering` gives, or the refusal of the message it

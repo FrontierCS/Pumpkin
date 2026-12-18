@@ -20,19 +20,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub(crate) use commands::{cancel, here, reap, run, wait};
-pub(crate) use listing::{ls, scratch};
+pub(crate) use commands::{cancel, reap, run, wait};
+pub(crate) use listing::ls;
 use location::{Found, Located, Location};
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
 use stdx::process::Environment;
-pub(crate) use viewing::{Unviewed, Viewing};
+pub(crate) use viewing::Viewing;
+use voice::{next, say};
+use workspace::Workspace;
 
 use self::aws::{find, kept};
 pub(crate) use self::aws::{instances, live, tag, tagged};
 use crate::config::{self, Find, Interface};
-use crate::workspace::Workspace;
-use crate::{next, say};
 
 /// The controller's user, which runs every Pumpkin process there.
 pub(crate) const USER: &str = "pumpkin";
@@ -69,6 +69,12 @@ impl TryFrom<String> for Name {
             ));
         }
         Ok(Self(name))
+    }
+}
+
+impl Name {
+    fn as_str(&self) -> &str {
+        &self.0
     }
 }
 

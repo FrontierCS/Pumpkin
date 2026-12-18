@@ -9,7 +9,7 @@ The mark's proportions are shares of its own height, set by the constants below.
 `python3 docs/logo.py --wordmark <file>` writes the logo with the name beside it instead: the mark
 24 px high, a 9 px gap, then "Pumpkin" in Instrument Sans Medium at 23 px. The name is drawn as
 its outline, so the file needs no font; the page of `pumpkin view` holds the same shapes in its
-header (`crates/pumpkin/src/view/page/index.html`), coloured by its style.
+header (`crates/view/src/page/index.html`), coloured by its style.
 """
 
 import argparse

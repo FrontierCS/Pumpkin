@@ -13,10 +13,10 @@ use engine::{
 use lang::{Declared, ImageUse, Plan, Problems, ReadyBuild, Resolver, TargetedPlan};
 use rustix::process::Signal;
 use stdx::WaitError;
+use voice::say;
 
 use super::{Root, Tags, TaskImages};
 use crate::bodies::Sources;
-use crate::say;
 
 pub(crate) enum BuildMode<'a> {
     Local {

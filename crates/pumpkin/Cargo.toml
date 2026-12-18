@@ -19,10 +19,12 @@ controller-link = { path = "../controller-link" }
 ec2 = { path = "../ec2" }
 engine = { path = "../engine" }
 install = { path = "../install" }
+jobs = { path = "../jobs" }
 lang = { path = "../lang" }
 members = { path = "../members" }
 modal = { path = "../modal" }
 placement = { path = "../placement" }
+progress = { path = "../progress" }
 provider = { path = "../provider" }
 recipe = { path = "../recipe" }
 retention = { path = "../retention" }
@@ -31,13 +33,13 @@ runtime = { path = "../runtime" }
 schema = { path = "../schema" }
 stdx = { path = "../stdx" }
 tls = { path = "../tls" }
-anstream.workspace = true
-anstyle.workspace = true
+view = { path = "../view" }
+voice = { path = "../voice" }
+workspace = { path = "../workspace" }
 clap.workspace = true
 jiff.workspace = true
 libc.workspace = true
-miniz_oxide.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "termios", "thread", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
 serde.workspace = true
 serde_ignored.workspace = true
 serde_json.workspace = true
@@ -55,8 +57,10 @@ mimalloc = { workspace = true, features = ["no_thp"] }
 [dev-dependencies]
 guide = { path = "../guide" }
 test-support = { path = "../test-support" }
+anstream.workspace = true
 anstyle-svg.workspace = true
 expect-test.workspace = true
+miniz_oxide.workspace = true
 
 [lints]
 workspace = true

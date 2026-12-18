@@ -832,7 +832,7 @@ fn prose() {
 #[test]
 fn page_text() {
     use Standing::Tracked;
-    let page = "crates/pumpkin/src/view/page/";
+    let page = "crates/view/src/page/";
     let setter = "node.textContent = shown(text);\n".to_owned();
     let script = "node.textContent = said;\nnode.title += \"more\";\nnode.innerHTML=said;\n\
                   if (node.textContent === said) g.fillText(said, 0, 0);\n\
@@ -849,11 +849,11 @@ fn page_text() {
         ],
         tidy,
         &expect![[r#"
-            crates/pumpkin/src/view/page/list.js:1: `.textContent =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
-            crates/pumpkin/src/view/page/list.js:2: `.title =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
-            crates/pumpkin/src/view/page/list.js:3: `.innerHTML =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
-            crates/pumpkin/src/view/page/list.js:4: `fillText(` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
-            crates/pumpkin/src/view/page/list.js:8: `.ariaLabel =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
-            crates/pumpkin/src/view/page/list.js:9: `setAttribute("title"` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped"#]],
+            crates/view/src/page/list.js:1: `.textContent =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/view/src/page/list.js:2: `.title =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/view/src/page/list.js:3: `.innerHTML =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/view/src/page/list.js:4: `fillText(` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/view/src/page/list.js:8: `.ariaLabel =` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped
+            crates/view/src/page/list.js:9: `setAttribute("title"` sets text, which would show a record's control characters as they are: set it with `h.js`'s `h`, `fill`, `set`, `setText` or `label`, which show them escaped"#]],
     );
 }

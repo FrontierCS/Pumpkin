@@ -1,0 +1,17 @@
+[package]
+name = "workspace"
+version.workspace = true
+description = "Where `pumpkin`'s files are on this machine: its workspace's `.pumpkin` directory, its executable, and paths as its command lines name them"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+stdx = { path = "../stdx" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

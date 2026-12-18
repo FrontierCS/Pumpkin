@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use members::Members;
+use voice::Exit;
 
-use crate::cli::Exit;
 use crate::iam::HOST;
 use crate::job::{Deployment, Source};
 

@@ -15,13 +15,12 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 pub(crate) use pin::ReleasePin;
-use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
+use stdx::{Context as _, whole};
+use voice::{Exit, say};
 
 use super::Target;
-use crate::cli::Exit;
 use crate::iam::HOST;
-use crate::{say, whole};
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";
@@ -355,8 +354,8 @@ fn active_protected() -> BTreeSet<String> {
         protected.insert(tag);
     }
     if let Ok(Some(passwd)) = super::user_passwd() {
-        let jobs_dir = passwd.home.join(crate::job::JOBS);
-        let runtime_jobs = crate::job::runtime_jobs_for(passwd.uid);
+        let jobs_dir = passwd.home.join(jobs::JOBS);
+        let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
         protected.extend(layout::active_job_releases(
             &jobs_dir,
             &runtime_jobs,

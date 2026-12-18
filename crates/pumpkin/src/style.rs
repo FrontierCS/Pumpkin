@@ -14,9 +14,10 @@ use std::{fs, io};
 use lang::Finding;
 use serde::Deserialize;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use voice::{Exit, next, say};
+use workspace::absolute_utf8;
 
-use crate::cli::Exit;
-use crate::{absolute_utf8, cli, next, say};
+use crate::cli;
 
 // No configuration file, so that every `.star` file is written alike, wherever it is; and each
 // text is read as a generic Starlark file, not one of Bazel's, whatever its name.
@@ -162,7 +163,7 @@ pub(crate) struct Formatter(PathBuf);
 impl Formatter {
     /// The formatter installed beside this `pumpkin`.
     pub(crate) fn beside() -> Result<Self, String> {
-        let pumpkin = crate::workspace::exe("expected the formatter beside it")?;
+        let pumpkin = workspace::exe("expected the formatter beside it")?;
         let formatter = pumpkin.with_file_name(install::File::Buildifier.name());
         if !formatter.is_file() {
             return Err(format!(

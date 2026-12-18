@@ -6,6 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use controller_link::follow::{self, Message};
+use jobs::JOBS;
+use progress::ending::{Polls, milestones};
 use provider::RunTag;
 use runtime::{ReadError, Record, Writer};
 use rustix::event::PollFlags;
@@ -13,8 +15,6 @@ use schema::frame;
 use stdx::Context as _;
 
 use super::exists;
-use crate::ending::{Polls, milestones};
-use crate::job::{self, JOBS};
 use crate::link;
 
 pub(super) fn answer(
@@ -43,10 +43,10 @@ fn follow(
     if !exists(&dir)? {
         return Err(format!("there is no job {id} here"));
     }
-    let active = job::jobs()?.join(id);
+    let active = jobs::tmpfs()?.join(id);
     let log = dir.join("log");
     let out = dir.join("out");
-    let mut polls = Polls::new();
+    let mut polls = Polls::default();
     loop {
         // Check first, so the last read includes what the job wrote just before it ended.
         let ended = !exists(&active)?;
@@ -67,7 +67,7 @@ fn follow(
     }
     ran(
         output,
-        &home.join(job::runs()).join(id),
+        &workspace::runs_below(home).join(id),
         id,
         &active,
         after_cut,
@@ -106,7 +106,7 @@ fn ran(
             milestones(&record, |message| say(output, &message.to_string()), wait)?;
         }
     } else {
-        let mut polls = Polls::new();
+        let mut polls = Polls::default();
         while exists(active)? {
             wait(polls.pause())?;
         }
@@ -115,7 +115,7 @@ fn ran(
     // Wait for that lock before telling the client to copy, even for a record we can't read.
     let path = dir.join("driver.pid");
     if let Some(driver) = open(&path)? {
-        let mut polls = Polls::new();
+        let mut polls = Polls::default();
         loop {
             match driver.try_lock_shared() {
                 Ok(()) => break,

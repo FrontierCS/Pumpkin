@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use stdx::Context as _;
 use stdx::process::Failure;
+use voice::Exit;
 
 use super::{command, ran, run};
-use crate::cli::Exit;
 use crate::controller::USER;
 use crate::job::UNIT_PREFIX;
 

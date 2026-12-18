@@ -202,12 +202,12 @@ fn sendable(path: &str) -> Result<(), String> {
     }
     // A job's tree has `.pumpkin` as a link to the controller's one workspace, which a file of the
     // tree's would be written through.
-    if path.split('/').next() == Some(crate::workspace::DIR) {
+    if path.split('/').next() == Some(workspace::DIR) {
         return Err(format!(
             "`{}` can't be sent to the controller, where a job's `{}` is the controller's own \
              workspace: leave it out of the task",
             path.escape_debug(),
-            crate::workspace::DIR
+            workspace::DIR
         ));
     }
     Ok(())

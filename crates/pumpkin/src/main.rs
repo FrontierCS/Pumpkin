@@ -1,29 +1,20 @@
 //! The `pumpkin` command: `main` hands each parsed command to its module, and this file holds the
-//! small commands and what the modules share to speak to the person at the terminal.
-//!
-//! What a command says about itself goes to the standard error as lines that start `pumpkin: `
-//! ([`say`]). What it prints for a person to read, such as its help, goes to the standard output
-//! as text for a terminal ([`print_painted`]). What it prints for a program to read, such as a
-//! run's id or outcome, goes there as it is ([`print()`]).
+//! small commands. `voice` says how they speak to the person at the terminal.
 
-use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
-use std::{env, fmt, fs};
+use std::{env, fmt, io};
 
-use anstream::{AutoStream, ColorChoice};
 use clap::builder::StyledStr;
 use engine::{BuildKit, BuildKitConfig};
-use provider::UnixTime;
-use runtime::{ReadError, Record};
+use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
 pub(crate) use schema::words::{counted, size};
 use stdx::Context;
-use stdx::terminal::{self, Text};
+use stdx::terminal::Text;
+use view::Remote as _;
+use voice::{Exit, next, print_painted, say, show};
 use workspace::Workspace;
-
-use crate::cli::Exit;
 
 mod bodies;
 mod cli;
@@ -31,27 +22,21 @@ mod config;
 mod controller;
 mod deployment;
 mod driver;
-mod ending;
 mod host;
 mod iam;
 mod job;
 mod keydir;
 mod link;
 mod manifest;
-mod next;
-mod paint;
-mod progress;
 mod reaping;
 mod run;
 mod sandboxd;
 mod serve;
 mod star;
 mod style;
-mod view;
-mod whole;
-mod workspace;
 
-use ending::{end, follow};
+use progress::ending::{end, follow, here};
+use progress::listing::{listed_in, printed_listing, said_beside};
 use reaping::{cancel, reap};
 use run::{driver_run, run, start};
 
@@ -93,7 +78,7 @@ fn main() -> Exit {
         Ok(cli::Command::Reap(flags)) => reap(flags),
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => style::fmt(flags),
-        Ok(cli::Command::View(flags)) => view::view(flags),
+        Ok(cli::Command::View(flags)) => view(flags),
         Ok(cli::Command::Job(flags)) => job::job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
@@ -112,9 +97,16 @@ fn main() -> Exit {
 }
 
 fn printed(text: &StyledStr) -> Result<Exit, String> {
+    // Styled where clap would style its own help, which it decides through anstream:
+    // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/output/fmt.rs#L36-L57
+    let text = if voice::paint::styled(&io::stdout()) {
+        text.ansi().to_string()
+    } else {
+        text.to_string()
+    };
     // clap's own printing writes the help in many pieces. `head` can close the pipe between two of
     // them, and the next write fails. `print` writes the help in one `write_all`.
-    print_painted(&styled(text)).context("printing to the standard output failed")?;
+    print_painted(&text).context("printing to the standard output failed")?;
     Ok(Exit::Success)
 }
 
@@ -165,30 +157,12 @@ impl Reader {
 /// commands to run next name.
 fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
     if let Some(runs) = given {
-        let absolute = absolute_utf8(&runs, "the runs directory")?;
+        let absolute = workspace::absolute_utf8(&runs, "the runs directory")?;
         return Ok((runs, absolute));
     }
     // The workspace's path is absolute.
     let runs = default_runs()?;
     Ok((runs.clone(), runs))
-}
-
-fn absolute_utf8(path: &str, what: &str) -> Result<String, String> {
-    let absolute = std::path::absolute(path).map_err(|error| {
-        format!("{what} `{path}` can't be made absolute ({error}): name it by its absolute path")
-    })?;
-    absolute
-        .into_os_string()
-        .into_string()
-        .map_err(|absolute| not_utf8(what, path, Path::new(&absolute)))
-}
-
-fn not_utf8(what: &str, path: &str, absolute: &Path) -> String {
-    format!(
-        "{what} `{path}` made absolute is {}, which isn't UTF-8, as the current directory's \
-         path isn't: name it by its absolute path",
-        absolute.display()
-    )
 }
 
 /// The client of the controller that a command of `run` goes to, with the prefix of the run's id
@@ -221,7 +195,7 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         run,
         runs,
         controller,
-        printed,
+        printed: cli::Outcome(printed),
     } = flags;
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
@@ -229,8 +203,8 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
-            let args = controller::here(&record, None, Some(name))?;
-            let at = next::At::Controller(name.clone());
+            let args = here(&record, None, Some(&name.to_string()))?;
+            let at = next::At::Controller(name.to_string());
             return end(&record, &ending, printed, &at, &args);
         }
         return controller::wait(&client, prefix, printed);
@@ -255,7 +229,7 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
     let at = next::At::Runs(absolute);
-    let now = unix_now();
+    let now = progress::now();
     let since = progress::listed_since(&prefixes, all, now);
     let (listing, unlisted) = listed_in(Path::new(&runs), given, &prefixes, since, now, &at)?;
     said_beside(&listing, &unlisted);
@@ -267,176 +241,33 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Prints `listing` and `unlisted`, the runs it couldn't list, as `ls` does. Its runs that ended
-/// before `since` are older. It prints JSON if `json`, else lines laid out for the standard output.
-fn printed_listing(
-    listing: &progress::Listing,
-    unlisted: &[progress::Unlisted],
-    at: &next::At,
-    since: Option<UnixTime>,
-    json: bool,
-) -> Result<(), String> {
-    let lost = (listing.runs.values())
-        .filter_map(|entry| entry.row())
-        .any(|row| row.state == progress::State::Lost);
-    if lost {
-        // No reaper runs at a controller's boot, so what a lost run left stays until a reap.
-        advise("remove what lost runs left", &next::reap(at));
-    }
-    let (styled, width) = terminal();
-    if json {
-        // Indented where the output is styled, for a person, and compact for a program, as gh
-        // prints its own:
-        // https://github.com/cli/cli/blob/529111a21612ff1e29dc45e567a157df24e0e243/pkg/cmdutil/json_flags.go#L225-L257
-        let printed = progress::json(listing, unlisted, styled);
-        return print(printed.as_bytes()).context("printing the runs failed");
-    }
-    let scope = match since {
-        Some(_) => progress::Scope::Day,
-        None => progress::Scope::Every,
+/// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the
+/// configuration, a controller's runs, until the process is stopped.
+fn view(flags: cli::View) -> Result<Exit, String> {
+    let cli::View {
+        runs,
+        controller,
+        port,
+    } = flags;
+    let (runs, serving) = if runs.is_none()
+        && let Some(client) = config::client(None, controller.as_ref())?
+    {
+        let viewing = controller::Viewing::reach(&client)?;
+        let serving = format!("controller `{}`'s runs", viewing.name());
+        (view::Runs::controller(Box::new(viewing)), serving)
+    } else {
+        let given = runs.is_some();
+        let (runs, absolute) = runs_dir(runs)?;
+        let serving = format!("the runs in {runs}");
+        (view::Runs::here(runs, given, absolute), serving)
     };
-    let layout = progress::Layout {
-        scope,
-        width,
-        styled,
-    };
-    print_painted(&progress::lines(listing, at, &layout)).context("printing the runs failed")
-}
-
-/// Whether what goes to the standard output is styled, as anstream decides it for clap's help. Then
-/// how many columns a line there may take: as many as `COLUMNS` says, else as many as its terminal
-/// has, else no bound.
-// `COLUMNS` comes first, as POSIX has it override the terminal's width, and as git reads it:
-// https://github.com/git/git/blob/73876f4861cd3d187a4682290ab75c9dccadbc56/pager.c#L158-L187
-fn terminal() -> (bool, Option<usize>) {
-    let stdout = io::stdout();
-    let styled = paint::styled(&stdout);
-    let columns = env::var("COLUMNS")
-        .ok()
-        .and_then(|columns| columns.parse().ok());
-    let width = columns.filter(|&columns: &usize| columns > 0).or_else(|| {
-        let size = rustix::termios::tcgetwinsize(&stdout).ok()?;
-        (size.ws_col > 0).then_some(usize::from(size.ws_col))
-    });
-    (styled, width)
-}
-
-/// Says what `ls` says before the table of `listing`, by id: each run that `unlisted` holds, and
-/// what of each run's log this `pumpkin` can't read.
-fn said_beside(listing: &progress::Listing, unlisted: &[progress::Unlisted]) {
-    let unread = listing.runs.iter().filter_map(|(id, entry)| {
-        let unread = entry.row()?.unread.as_ref()?;
-        Some((id, format!("run {id}: {unread}")))
-    });
-    let unlisted = unlisted.iter().flat_map(|run| {
-        let unread =
-            (run.unread.as_ref()).map(|unread| (&run.id, format!("run {}: {unread}", run.id)));
-        unread.into_iter().chain([(&run.id, run.message.clone())])
-    });
-    // Stable, so that a run's note comes before why it can't be listed.
-    let mut said: Vec<(&String, String)> = unread.chain(unlisted).collect();
-    said.sort_by_key(|(id, _)| *id);
-    for (_, message) in said {
-        say(message);
-    }
+    match view::view(runs, &serving, port)? {}
 }
 
 /// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
 fn utc(since_epoch: std::time::Duration) -> jiff::Timestamp {
     let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
     at.unwrap_or(jiff::Timestamp::MAX)
-}
-
-const EPOCH: UnixTime = UnixTime::after_epoch(std::time::Duration::ZERO);
-
-fn unix_now() -> UnixTime {
-    UnixTime::of(SystemTime::now()).unwrap_or(EPOCH)
-}
-
-/// The runs of `runs` whose ids start with one of `prefixes`, or every run if there are none, and
-/// those that can't be listed. A run that ended before `since` is listed as older, and one that
-/// another build made and this can't read is an `unread` row. Each row is made at `now`, with its
-/// commands naming the runs where `at` says. A `runs` that is missing is an empty listing unless
-/// it was `given` by `--runs`.
-fn listed_in(
-    runs: &Path,
-    given: bool,
-    prefixes: &[String],
-    since: Option<UnixTime>,
-    now: UnixTime,
-    at: &next::At,
-) -> Result<(progress::Listing, Vec<progress::Unlisted>), String> {
-    let mut listing = progress::Listing::default();
-    let mut unlisted = Vec::new();
-    if !given && !runs.try_exists().context(runs.display())? {
-        return Ok((listing, unlisted));
-    }
-    for (id, record) in Record::all(runs)? {
-        if !picked(prefixes, &id) {
-            continue;
-        }
-        // What of its log this `pumpkin` can't read, said even of a run that then can't be listed.
-        let mut unread = None;
-        let listed = record
-            .and_then(|record| {
-                if let Some(since) = since
-                    && ended(record.dir())?.is_some_and(|ended| ended < since)
-                {
-                    return Ok(None);
-                }
-                let ending = record.ending()?;
-                let runtime::Readout {
-                    progress,
-                    unread: parts,
-                } = record.progress()?;
-                unread = progress::unread(&parts);
-                let used = record.used()?;
-                let listed = progress::Listed::of(&record, record.task()?, ending, progress, used);
-                Ok(Some(listed))
-            })
-            .or_else(|error| {
-                let dir = runs.join(&id);
-                if let Some(since) = since
-                    && ended(&dir)?.is_some_and(|ended| ended < since)
-                {
-                    return Ok(None);
-                }
-                progress::Listed::unread(&dir, error).map(Some)
-            });
-        match listed {
-            Ok(Some(listed)) => {
-                let mut row = progress::Row::of(&id, &listed, now, at);
-                row.unread = unread;
-                listing.runs.insert(id, progress::Entry::Row(Box::new(row)));
-            }
-            Ok(None) => {
-                listing.runs.insert(id, progress::Entry::Older);
-            }
-            Err(message) => unlisted.push(progress::Unlisted {
-                id,
-                unread,
-                message,
-            }),
-        }
-    }
-    Ok((listing, unlisted))
-}
-
-fn ended(dir: &Path) -> Result<Option<UnixTime>, ReadError> {
-    let outcome = dir.join("outcome.json");
-    let modified = fs::metadata(&outcome).and_then(|metadata| metadata.modified());
-    match modified {
-        Ok(modified) => Ok(Some(UnixTime::of(modified).unwrap_or(EPOCH))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(ReadError::Failed(format!("{}: {error}", outcome.display()))),
-    }
-}
-
-fn picked(prefixes: &[String], id: &str) -> bool {
-    prefixes.is_empty()
-        || prefixes
-            .iter()
-            .any(|prefix| id.starts_with(prefix.as_str()))
 }
 
 /// The record that `run` names, and the runs directory that the commands to run next name for it
@@ -458,7 +289,7 @@ fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), St
             let runs = runs.to_owned();
             Ok((record, runs))
         }
-        None => Err(not_utf8("the record", &path, record.dir())),
+        None => Err(workspace::not_utf8("the record", &path, record.dir())),
     }
 }
 
@@ -518,11 +349,11 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     if let Some(config) = &config {
         flags.extend([
             "--config".to_owned(),
-            absolute_utf8(config, "the configuration")?,
+            workspace::absolute_utf8(config, "the configuration")?,
         ]);
     }
     let entries: Result<Vec<String>, String> = (failed.iter())
-        .map(|entry| absolute_utf8(entry.path(), "the entry"))
+        .map(|entry| workspace::absolute_utf8(entry.path(), "the entry"))
         .collect();
     let again = next::again("check", &flags, &entries?);
     let them = if failed.len() == 1 { "it" } else { "them" };
@@ -618,48 +449,4 @@ pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result
         buildkit = buildkit.with_staging_dir(scratch);
     }
     Ok(buildkit)
-}
-
-fn print(bytes: &[u8]) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(bytes)?;
-    stdout.flush()
-}
-
-fn print_painted(painted: &str) -> io::Result<()> {
-    terminal::print(&Text::styled(painted))
-}
-
-/// `text`, without its ANSI styles where clap would print its own help without them.
-fn styled(text: &StyledStr) -> String {
-    // clap decides through anstream, as here.
-    // https://github.com/clap-rs/clap/blob/13f2db5072d600c11d8d6298e4e9ba53ffc6c1ab/clap_builder/src/output/fmt.rs#L36-L57
-    match AutoStream::choice(&io::stdout()) {
-        ColorChoice::Never => text.to_string(),
-        ColorChoice::Auto | ColorChoice::AlwaysAnsi | ColorChoice::Always => {
-            text.ansi().to_string()
-        }
-    }
-}
-
-fn advise(to: &str, command: &str) {
-    say(format_args!("to {to}: {command}"));
-}
-
-fn say(message: impl fmt::Display) {
-    said(&Text::escaped(&message.to_string()));
-}
-
-fn say_painted(painted: &str) {
-    said(&Text::styled(painted));
-}
-
-fn said(message: &Text) {
-    // Writing to a terminal that has hung up fails, and `eprintln!` would panic; the exit
-    // status and the run's record still say how it ended.
-    let _ = terminal::say("pumpkin", message);
-}
-
-fn show(text: &Text) {
-    let _ = terminal::show(text);
 }

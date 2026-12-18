@@ -20,24 +20,23 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use jobs::JOBS;
 use members::Member;
+use progress::{Entry, Listing, Row, Unlisted};
 use provider::{RunTag, UnixTime};
 use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use schema::frame;
 use stdx::Context as _;
+use view::Answering;
+use voice::{Exit, next, say};
 
-use crate::cli::Exit;
-use crate::job::JOBS;
 use crate::link::copy::CopiedRequest;
 use crate::link::{
     self, Ask, Health, HealthDrain, HealthRequest, Hello, Job, Jobs, JobsRequest, ListRequest,
-    Listed, Owner,
+    Listed, Owner, ViewRequest,
 };
 use crate::manifest::store::{Missing, PutAnswer};
-use crate::progress::{self, Entry, Listing, Row, Unlisted};
-use crate::view::Answering;
-use crate::{next, say};
 
 /// How long to wait for a request before ending: a page that is open polls every few seconds, so
 /// a minute with none is a closed page or a lost connection, and ending closes its SSH connection.
@@ -120,7 +119,14 @@ fn requests(
                 link::answer(output, request, |JobsRequest {}| jobs(home, member))
             }
             Ask::List(request) => link::answer(output, request, |request| listed(home, request)),
-            Ask::View(request) => link::answer(output, request, |request| Ok(view.answer(request))),
+            Ask::View(request) => link::answer(output, request, |request| {
+                let ViewRequest {
+                    target,
+                    deflate,
+                    controller,
+                } = request;
+                Ok(view.answer(&target, deflate, controller.into()))
+            }),
         };
         if !delivered(written)? {
             break;
@@ -132,9 +138,9 @@ fn requests(
 /// The runs' jobs in `home`, each with its member, for a link that acts for `member`.
 fn jobs(home: &Path, member: &Member) -> Result<Jobs, String> {
     let dir = home.join(JOBS);
-    let ids = crate::job::ids(&dir)?;
+    let ids = jobs::ids(&dir)?;
     let jobs = ids.into_iter().map(|id| {
-        let owner = Owner::from(crate::job::member(&dir.join(&id)));
+        let owner = Owner::from(jobs::member(&dir.join(&id)));
         Job { id, owner }
     });
     Ok(Jobs {
@@ -265,7 +271,7 @@ impl Marks {
 /// Marks this `serve`'s install as used now. The install is the directory above the `bin/` that
 /// holds the executable.
 fn mark_used() -> Result<(), String> {
-    let exe = crate::workspace::exe("expected it to mark its install as used")?;
+    let exe = workspace::exe("expected it to mark its install as used")?;
     let Some(install) = exe.parent().and_then(Path::parent) else {
         return Err(format!("{} is in no install's `bin/`", exe.display()));
     };
@@ -299,19 +305,21 @@ fn health(home: &Path) -> Result<Health, String> {
     })
 }
 
-/// The listing of the runs below `home` that `request` asks for, as [`crate::listed_in`] makes it,
-/// at this machine's time, with the jobs yet to start a run.
+/// The listing of the runs below `home` that `request` asks for, as
+/// [`progress::listing::listed_in`] makes it, at this machine's time, with the jobs yet to start a
+/// run.
 fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
     let ListRequest {
         prefixes,
         all,
         controller,
     } = request;
-    let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller));
-    let now = crate::unix_now();
+    let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
+    let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
-    let runs = home.join(crate::job::runs());
-    let (mut listing, mut unlisted) = crate::listed_in(&runs, false, prefixes, since, now, at)?;
+    let runs = workspace::runs_below(home);
+    let (mut listing, mut unlisted) =
+        progress::listing::listed_in(&runs, false, prefixes, since, now, at)?;
     unstarted(home, prefixes, since, now, at, &mut listing)?;
     let jobs = home.join(JOBS);
     // A run whose member can't be read is left out, as one whose record can't be read is.
@@ -319,7 +327,7 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         let Entry::Row(row) = entry else {
             return true;
         };
-        match crate::job::run_member(&jobs.join(id)) {
+        match jobs::run_member(&jobs.join(id)) {
             Ok(member) => {
                 row.member = member;
                 true
@@ -349,13 +357,13 @@ fn unstarted(
     listing: &mut Listing,
 ) -> Result<(), String> {
     let jobs = home.join(JOBS);
-    for id in job_ids(&jobs)? {
+    for id in jobs::ids(&jobs)? {
         // A run whose directory is made, or whose record is written, after `listed_in` read the
         // runs is not in `listing` yet, and its job is its row, so that no job drops out.
-        if !crate::picked(prefixes, &id) || listing.runs.contains_key(&id) {
+        if !progress::listing::picked(prefixes, &id) || listing.runs.contains_key(&id) {
             continue;
         }
-        let listed = job_listed(&id)?;
+        let listed = progress::listing::job_listed(jobs::running(&id)?);
         if matches!(listed, progress::Listed::Unstarted)
             && !logged_since(&jobs.join(&id).join("log"), since)?
         {
@@ -368,44 +376,8 @@ fn unstarted(
     Ok(())
 }
 
-/// The ids of the jobs in `jobs`, a home's `JOBS`, which may be missing.
-pub(crate) fn job_ids(jobs: &Path) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(jobs) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).context(jobs.display()),
-    };
-    let mut ids = Vec::new();
-    for entry in entries {
-        let name = entry.context(jobs.display())?.file_name();
-        // As `ls` lists them, which leaves out a name that starts with a dot.
-        if let Some(id) = name.to_str().filter(|id| !id.starts_with('.')) {
-            ids.push(id.to_owned());
-        }
-    }
-    Ok(ids)
-}
-
-/// Job `id`, whose run has no record, as `ls` lists it: `building`, or `unstarted` once its unit
-/// has ended.
-pub(crate) fn job_listed(id: &str) -> Result<progress::Listed, String> {
-    let tmpfs = crate::job::jobs()?.join(id);
-    if is_dir(&tmpfs)? {
-        return Ok(progress::Listed::Building);
-    }
-    Ok(progress::Listed::Unstarted)
-}
-
 fn exists(path: &Path) -> Result<bool, String> {
     path.try_exists().context(path.display())
-}
-
-fn is_dir(path: &Path) -> Result<bool, String> {
-    match fs::metadata(path) {
-        Ok(metadata) => Ok(metadata.is_dir()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).context(path.display()),
-    }
 }
 
 /// Whether `log`, a job's, was written since `since`, or is missing.
@@ -418,7 +390,7 @@ fn logged_since(log: &Path, since: Option<UnixTime>) -> Result<bool, String> {
 
 fn modified(path: &Path) -> Result<Option<UnixTime>, String> {
     match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-        Ok(time) => Ok(Some(UnixTime::of(time).unwrap_or(crate::EPOCH))),
+        Ok(time) => Ok(Some(UnixTime::of(time).unwrap_or(UnixTime::EPOCH))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).context(path.display()),
     }

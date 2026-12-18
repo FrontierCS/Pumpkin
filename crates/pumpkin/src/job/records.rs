@@ -10,14 +10,15 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use controller_link::record::Revision;
+use jobs::JOBS;
 use members::Member;
 use provider::RunTag;
 use retention::KEPT_DAYS;
 use runtime::Record;
 use stdx::Context as _;
+use voice::say;
 
-use super::{JOBS, ids};
-use crate::{counted, say, size};
+use crate::{counted, size};
 
 // Older builds write `copied`, which names no revision, and prune on its time. A name of its own
 // keeps each build's prune to the notes that it can check.
@@ -34,10 +35,10 @@ pub(crate) fn mark_copied(
     revision: &Revision,
 ) -> Result<(), String> {
     let job = home.join(JOBS).join(id.as_str());
-    if super::run_member(&job)?.as_ref() != Some(member) {
+    if jobs::run_member(&job)?.as_ref() != Some(member) {
         return Ok(());
     }
-    let dir = home.join(super::runs()).join(id.as_str());
+    let dir = workspace::runs_below(home).join(id.as_str());
     Record::released(&dir, || {
         if !current(&dir, revision)? {
             return Err(format!(
@@ -48,7 +49,7 @@ pub(crate) fn mark_copied(
         let Ok(bytes) = serde_json::to_vec(revision) else {
             unreachable!("a revision of digests is always JSON")
         };
-        crate::whole::replace(&job.join(COPIED), &bytes, 0o644)
+        stdx::whole::replace(&job.join(COPIED), &bytes, 0o644)
     })?
     .ok_or_else(|| format!("{} is still being written", dir.display()))?
 }
@@ -111,7 +112,7 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     let mut removed = Vec::new();
     let mut removed_bytes = 0;
     let now = SystemTime::now();
-    for id in ids(&home.join(JOBS))? {
+    for id in jobs::ids(&home.join(JOBS))? {
         let marker = home.join(JOBS).join(&id).join(COPIED);
         match remove(&runs.join(&id), &jobs.join(&id), &marker, now) {
             Ok(Some(size_bytes)) => {

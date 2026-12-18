@@ -14,10 +14,11 @@ use schema::frame;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Run};
 use tempfile::NamedTempFile;
+use voice::next;
 
 use crate::link::{self, CancelAnswer, CancelRequest, ReapHead, ReapRequest};
 use crate::reaping::Scope;
-use crate::{cli, job, next};
+use crate::{cli, job};
 
 /// Answers `request`, as [`cancelled`] does, or refuses it.
 pub(super) fn cancel(
@@ -42,21 +43,21 @@ fn cancelled(
 ) -> Result<CancelAnswer, String> {
     let tag = RunTag::try_from(request.id)?;
     let id = tag.as_str();
-    let jobs = job::jobs()?;
+    let jobs = jobs::tmpfs()?;
     // A listing can see the durable job directory while Start is still submitting its unit.
     match File::open(&jobs) {
         Ok(jobs) => jobs.lock_shared().context("waiting for the job to start")?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context(jobs.display()),
     }
-    let dir = home.join(job::JOBS).join(id);
+    let dir = home.join(jobs::JOBS).join(id);
     if !super::exists(&dir)? {
         return Err(format!("there is no job {id} here"));
     }
     if !request.any_member {
         let any = next::again("cancel", &["--any-member".to_owned()], &[id.to_owned()]);
         // A job whose member can't be read may be another's, so it is refused as theirs is.
-        match job::member(&dir) {
+        match jobs::member(&dir) {
             Ok(owner) if owner == *member => {}
             Ok(owner) => return Err(format!("run {id} is {owner}'s: to stop it: {any}")),
             Err(error) => {
@@ -67,7 +68,7 @@ fn cancelled(
         }
     }
     let held = jobs.join(id);
-    let record = home.join(job::runs()).join(id);
+    let record = workspace::runs_below(home).join(id);
     if !super::exists(&record)? {
         stop(&tag, &held)?;
         // The driver can publish its record between the first check and the stop.
@@ -133,7 +134,7 @@ fn stop(id: &RunTag, held: &Path) -> Result<(), String> {
 /// A Modal configuration kept in tmpfs for the duration of this request.
 fn modal(body: Option<&[u8]>) -> Result<Option<NamedTempFile>, String> {
     let Some(body) = body else { return Ok(None) };
-    let runtime = job::runtime_dir()?;
+    let runtime = jobs::runtime_dir()?;
     let mut file = tempfile::Builder::new()
         .prefix("pumpkin-modal.")
         .tempfile_in(&runtime)
@@ -152,7 +153,7 @@ pub(super) fn reap(
 ) -> io::Result<()> {
     let swept = modal(request.modal_bytes.map(|_| body)).and_then(|modal| {
         let scope = Scope::Controller(modal.as_ref().map(NamedTempFile::path));
-        let runs = home.join(job::runs());
+        let runs = workspace::runs_below(home);
         scope.sweep(&runs, |reaping| {
             ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
         })

@@ -607,6 +607,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobs"
+version = "0.0.0"
+dependencies = [
+ "members",
+ "stdx",
+]
+
+[[package]]
 name = "lang"
 version = "0.0.0"
 dependencies = [
@@ -815,6 +823,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "progress"
+version = "0.0.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "members",
+ "provider",
+ "runtime",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "voice",
+ "workspace",
+]
+
+[[package]]
 name = "prost"
 version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -853,7 +878,6 @@ name = "pumpkin"
 version = "0.0.0"
 dependencies = [
  "anstream",
- "anstyle",
  "anstyle-svg",
  "aws",
  "carrier",
@@ -867,6 +891,7 @@ dependencies = [
  "guide",
  "install",
  "jiff",
+ "jobs",
  "lang",
  "libc",
  "members",
@@ -874,6 +899,7 @@ dependencies = [
  "miniz_oxide",
  "modal",
  "placement",
+ "progress",
  "provider",
  "recipe",
  "retention",
@@ -890,7 +916,10 @@ dependencies = [
  "test-support",
  "tls",
  "toml",
+ "view",
+ "voice",
  "webpki-roots",
+ "workspace",
 ]
 
 [[package]]
@@ -1407,6 +1436,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
+name = "view"
+version = "0.0.0"
+dependencies = [
+ "jobs",
+ "miniz_oxide",
+ "progress",
+ "provider",
+ "route",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stdx",
+ "tempfile",
+ "voice",
+ "workspace",
+]
+
+[[package]]
+name = "voice"
+version = "0.0.0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "rustix",
+ "schema",
+ "stdx",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1514,6 +1575,14 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[package]]
+name = "workspace"
+version = "0.0.0"
+dependencies = [
+ "stdx",
+ "tempfile",
+]
 
 [[package]]
 name = "x509-parser"

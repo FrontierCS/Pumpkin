@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{fs, io};
 
+use jobs::JOBS;
 use retention::KEPT_DAYS;
 use retention::installs::{Install, Installs};
 use stdx::Context as _;
+use voice::say;
+use workspace::{self, Workspace};
 
-use super::{JOBS, OWN};
-use crate::workspace::{self, Workspace};
-use crate::{manifest, say};
+use super::OWN;
+use crate::manifest;
 
 // The prefix of the directory below the workspace's `tmp/` that an install is moved into to be
 // removed.
@@ -122,7 +124,7 @@ fn cleared(tmp: &Path) {
 /// that runs has its directory in `jobs`. A job with no link yet adds none.
 fn links(home: &Path, jobs: &Path) -> Result<Vec<PathBuf>, String> {
     let mut links = Vec::new();
-    for id in super::ids(&home.join(JOBS))? {
+    for id in jobs::ids(&home.join(JOBS))? {
         let running = jobs.join(&id);
         if !running.try_exists().context(running.display())? {
             continue;

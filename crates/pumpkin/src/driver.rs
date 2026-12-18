@@ -218,5 +218,5 @@ pub(crate) fn announce(record: &Path) -> Result<(), String> {
 
 /// Sends `line` and its newline to `run`, in one `write`.
 fn send(line: &str) -> io::Result<()> {
-    crate::print(format!("{line}\n").as_bytes())
+    voice::print(format!("{line}\n").as_bytes())
 }

@@ -31,7 +31,7 @@ impl Sandboxd {
             })?;
             return Ok(Self(absolute));
         }
-        let pumpkin = crate::workspace::exe("name a static sandboxd with `--sandboxd`")?;
+        let pumpkin = workspace::exe("name a static sandboxd with `--sandboxd`")?;
         let path = pumpkin.with_file_name(install::File::Sandboxd.name());
         let replace = "`cargo xtask build` puts `pumpkin` beside a static one, or name \
                        one with `--sandboxd`";

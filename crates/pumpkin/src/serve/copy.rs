@@ -34,7 +34,7 @@ fn send(
     body: &[u8],
 ) -> Result<(), String> {
     let id = RunTag::try_from(request.id)?;
-    let root = home.join(crate::job::runs()).join(id.as_str());
+    let root = workspace::runs_below(home).join(id.as_str());
     let Some(sent) = Record::released(&root, || record::send(output, &Disk(&root), body))? else {
         return Err(format!(
             "run {} is still writing its record: wait until it ends and copy it again",

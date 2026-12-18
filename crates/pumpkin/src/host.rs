@@ -22,12 +22,11 @@ use gateway_ports::GATEWAY_PORTS;
 pub(crate) use idle::idle;
 pub(crate) use members::members;
 pub(crate) use release::{ReleasePin, release};
-use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use stdx::{Context as _, whole};
+use voice::{Exit, say};
 
-use crate::cli::Exit;
 use crate::controller::USER;
-use crate::{say, whole};
 
 const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
@@ -100,7 +99,7 @@ pub(crate) fn install(target: &Target) -> Result<Exit, String> {
     members::copy(&target.settings())?;
     file::write(target)?;
     user()?;
-    let exe = crate::workspace::exe("expected the `pumpkin-admin` to install")?;
+    let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
     if !release::try_install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;
