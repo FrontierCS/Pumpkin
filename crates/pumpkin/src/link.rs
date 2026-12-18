@@ -398,7 +398,7 @@ impl ReapRequest {
 }
 
 /// A `GET` of `target`, a path with an optional query, of the view's data of the runs there
-/// ([`crate::view`]), whose body may come deflated if `deflate`. What fails, such as a run that
+/// ([`mod@crate::view`]), whose body may come deflated if `deflate`. What fails, such as a run that
 /// isn't there, is answered with the view's status for it, never refused.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ViewRequest {

@@ -1,6 +1,6 @@
 //! The view's requests for the runs' data, asked of the controller's `serve` over a link
 //! ([`Viewing`]), which is opened when a request needs it and kept between requests. What it
-//! asks, and how it is answered, is the view's ([`crate::view`]).
+//! asks, and how it is answered, is the view's ([`mod@crate::view`]).
 //!
 //! It never starts a stopped controller on its own, as the page asks every few seconds, which
 //! would otherwise start it again and again, and pay for it, with no one reading: once a link

@@ -40,6 +40,7 @@ use progress::ending::{end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
 use reaping::{cancel, reap};
 use run::{driver_run, run, start};
+use view::Remote as _;
 
 // musl's allocator is much slower than glibc's at reading a run's records, as ripgrep found of its
 // own work, and mimalloc builds with a C compiler alone, where jemalloc needs `make`:
@@ -79,7 +80,7 @@ fn main() -> Exit {
         Ok(cli::Command::Reap(flags)) => reap(flags),
         Ok(cli::Command::Check(flags)) => check(flags),
         Ok(cli::Command::Fmt(flags)) => style::fmt(flags),
-        Ok(cli::Command::View(flags)) => view::view(flags),
+        Ok(cli::Command::View(flags)) => view(flags),
         Ok(cli::Command::Job(flags)) => job::job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
@@ -240,6 +241,29 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
         return Err(format!("{runs} can't be listed, as said above"));
     }
     Ok(Exit::Success)
+}
+
+/// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the
+/// configuration, a controller's runs, until the process is stopped.
+fn view(flags: cli::View) -> Result<Exit, String> {
+    let cli::View {
+        runs,
+        controller,
+        port,
+    } = flags;
+    let (runs, serving) = if runs.is_none()
+        && let Some(client) = config::client(None, controller.as_ref())?
+    {
+        let viewing = controller::Viewing::reach(&client)?;
+        let serving = format!("controller `{}`'s runs", viewing.name());
+        (view::Runs::controller(Box::new(viewing)), serving)
+    } else {
+        let given = runs.is_some();
+        let (runs, absolute) = runs_dir(runs)?;
+        let serving = format!("the runs in {runs}");
+        (view::Runs::here(runs, given, absolute), serving)
+    };
+    match view::view(runs, &serving, port)? {}
 }
 
 /// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.

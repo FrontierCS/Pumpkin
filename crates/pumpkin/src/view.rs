@@ -41,7 +41,7 @@ use rustix::event::{self, PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use stdx::Context;
-use voice::{Exit, next, say};
+use voice::{next, say};
 
 use self::asked::{Asked, START, allowed, asked};
 use self::failure::Failures;
@@ -49,8 +49,6 @@ pub(crate) use self::http::{ContentType, Status};
 use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
-use crate::controller::Viewing;
-use crate::{cli, config};
 
 /// The most runs in one reply of the run list; `next` says where the following reply begins.
 const LIST_PAGE_RUNS: usize = 100;
@@ -70,32 +68,10 @@ const RECENT_LINES: usize = 100;
 /// page is read again and again while it is open, and a person opens a few at a time.
 const HELD_ENDED_RUNS: usize = 8;
 
-/// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the
-/// configuration, a controller's runs, until the process is stopped.
-pub(crate) fn view(flags: cli::View) -> Result<Exit, String> {
-    let cli::View {
-        runs,
-        controller,
-        port,
-    } = flags;
-    let (source, serving) = if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
-    {
-        let viewing = Viewing::reach(&client)?;
-        let serving = format!("controller `{}`'s runs", viewing.name());
-        (Source::Controller(Box::new(viewing)), serving)
-    } else {
-        let given = runs.is_some();
-        let (runs, absolute) = crate::runs_dir(runs)?;
-        let serving = format!("the runs in {runs}");
-        let view = Box::new(View::new(
-            PathBuf::from(&runs),
-            given,
-            next::At::Runs(absolute),
-        ));
-        let runs_given = runs;
-        (Source::Here { view, runs_given }, serving)
-    };
+/// Serves `runs`, which `serving` names, on 127.0.0.1 at `port`, or else at a free one, until the
+/// process is stopped.
+pub(crate) fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, String> {
+    let Runs(source) = runs;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.unwrap_or(0)))
         .context("binding the view's port on 127.0.0.1 failed")?;
     let port = listener.local_addr().context("the view's port")?.port();
@@ -114,7 +90,31 @@ pub(crate) fn view(flags: cli::View) -> Result<Exit, String> {
         cancels: cancel::Cancels::default(),
         page: page::Page::new(),
     };
-    match serve(&listener, &mut local)? {}
+    serve(&listener, &mut local)
+}
+
+/// The runs that the view serves.
+pub(crate) struct Runs(Source);
+
+impl Runs {
+    /// The runs in the directory `runs`, as `--runs` named it if `given`, or as found by default,
+    /// which the commands to run next name as `absolute`.
+    pub(crate) fn here(runs: String, given: bool, absolute: String) -> Self {
+        let view = Box::new(View::new(
+            PathBuf::from(&runs),
+            given,
+            next::At::Runs(absolute),
+        ));
+        Self(Source::Here {
+            view,
+            runs_given: runs,
+        })
+    }
+
+    /// The runs of the controller that `remote` asks.
+    pub(crate) fn controller(remote: Box<dyn Remote>) -> Self {
+        Self(Source::Controller(remote))
+    }
 }
 
 /// The view of the runs below a controller's home that `serve` keeps for a link's life, which
