@@ -8,4 +8,5 @@
 
 mod controller_instance;
 mod gateway_ports;
+mod targets;
 mod upgrades;
