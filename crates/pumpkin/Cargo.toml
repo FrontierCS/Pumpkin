@@ -17,13 +17,11 @@ config = { path = "../config" }
 containerd = { path = "../containerd" }
 containerd-provider = { path = "../containerd-provider" }
 controller = { path = "../controller" }
-controller-link = { path = "../controller-link" }
-controller-protocol = { path = "../controller-protocol" }
+controller-host = { path = "../controller-host" }
 ec2 = { path = "../ec2" }
 engine = { path = "../engine" }
 iam = { path = "../iam" }
 install = { path = "../install" }
-jobs = { path = "../jobs" }
 lang = { path = "../lang" }
 members = { path = "../members" }
 modal = { path = "../modal" }
@@ -31,7 +29,6 @@ placement = { path = "../placement" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }
 reap = { path = "../reap" }
-retention = { path = "../retention" }
 route = { path = "../route" }
 runtime = { path = "../runtime" }
 schema = { path = "../schema" }
@@ -44,10 +41,6 @@ workspace = { path = "../workspace" }
 clap.workspace = true
 libc.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "param", "process", "stdio", "thread", "time"] }
-serde.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-toml = { workspace = true, features = ["display"] }
 webpki-roots.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
@@ -64,7 +57,10 @@ anstyle-svg.workspace = true
 expect-test.workspace = true
 jiff.workspace = true
 miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

@@ -9,11 +9,11 @@ use std::{fs, thread};
 
 use jobs::JOBS;
 use rustix::process::Signal;
+use schema::words::counted;
 use stdx::Context as _;
 use voice::{Exit, say};
 
 use super::{UserPasswd, command, run};
-use crate::counted;
 use crate::job::{DrainStatus, UNIT_PREFIX};
 
 const POLL: Duration = Duration::from_secs(2);
@@ -64,7 +64,7 @@ struct ActiveJob {
     envelope: Option<String>,
 }
 
-pub(crate) fn active(wait: bool) -> Result<Exit, String> {
+pub fn active(wait: bool) -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
             "this `pumpkin-admin active` doesn't run as root: run it as root, as with sudo"

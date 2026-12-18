@@ -23,7 +23,7 @@ const DIR: &str = "/var/lib/pumpkin";
 const BUSY: &str = "/var/lib/pumpkin/busy";
 
 /// Checks whether the controller is idle, and powers it off if so, as the module says.
-pub(crate) fn idle() -> Result<Exit, String> {
+pub fn idle() -> Result<Exit, String> {
     if jobs()? || ssh()? {
         fs::create_dir_all(DIR).context(DIR)?;
         let touched = File::options().create(true).append(true).open(BUSY);

@@ -18,7 +18,7 @@ pub(super) const MEMBERS: &str = "/etc/ssh/pumpkin/members";
 
 /// Copies the members' keys, as the module says, for the controller whose settings the host file
 /// names. Returns 0.
-pub(crate) fn members() -> Result<Exit, String> {
+pub fn members() -> Result<Exit, String> {
     copy(&super::target()?.settings())?;
     Ok(Exit::Success)
 }

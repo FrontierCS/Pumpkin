@@ -2,7 +2,7 @@
 //! ([`controller_protocol::link`]), on its standard input and output, which answers from the runs,
 //! the jobs and the machine there.
 //!
-//! It answers each request until its input ends or brings no request for [`IDLE`]. As it starts,
+//! It answers each request until its input ends or brings no request for `IDLE`. As it starts,
 //! and at each request, it marks its install as used, and the prune of installs reads that mark.
 //! So a `serve` that an open page keeps for days keeps its install. It refuses input
 //! that breaks the protocol, and exits 1.
@@ -46,7 +46,7 @@ pub(crate) const IDLE: Duration = Duration::from_mins(1);
 const UPTIME: &str = "/proc/uptime";
 
 /// Answers a client's link on the standard input and output, as the module says, for `member`.
-pub(crate) fn serve(member: &Member) -> Result<Exit, String> {
+pub fn serve(member: &Member) -> Result<Exit, String> {
     let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
     let mut marks = Marks::default();
     marks.mark();

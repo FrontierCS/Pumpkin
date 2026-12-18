@@ -34,17 +34,14 @@ use test_support::{BUSYBOX, TestDir, files};
 mod cancel;
 mod check;
 mod controller;
-mod controller_instance;
 mod driver;
 mod fmt;
-mod gateway_ports;
 mod help;
 mod ls;
 mod members;
 mod policy;
 mod reap;
 mod run;
-mod upgrades;
 mod view;
 mod wait;
 

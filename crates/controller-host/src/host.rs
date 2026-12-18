@@ -1,6 +1,6 @@
 //! Controller host installation (`pumpkin-admin install`).
 //!
-//! Converges the controller user, host binaries, host file ([`mod@file`]), systemd units, and
+//! Converges the controller user, host binaries, host file (`file`), systemd units, and
 //! `sshd` drop-ins as root, writing files only when changed and reloading only affected units.
 
 mod active;
@@ -16,13 +16,15 @@ use std::process::Command;
 use std::time::Duration;
 use std::{fs, io};
 
-pub(crate) use active::active;
+pub use active::active;
 use controller_protocol::link::USER;
-pub(crate) use file::{Kind, Target, target, target_if_present};
+pub use file::{Kind, Target};
+pub(crate) use file::{target, target_if_present};
 use gateway_ports::GATEWAY_PORTS;
-pub(crate) use idle::idle;
-pub(crate) use members::members;
-pub(crate) use release::{ReleasePin, release};
+pub use idle::idle;
+pub use members::members;
+pub(crate) use release::ReleasePin;
+pub use release::release;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
@@ -85,7 +87,7 @@ const SYSTEM_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// Converges host software for `target` as root; copies member keys first so invalid settings
 /// change nothing.
-pub(crate) fn install(target: &Target) -> Result<Exit, String> {
+pub fn install(target: &Target) -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
             "this `pumpkin-admin install` doesn't run as root: run it as root, as with sudo"

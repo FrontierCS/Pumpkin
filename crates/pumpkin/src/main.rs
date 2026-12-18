@@ -1,16 +1,18 @@
-//! The `pumpkin` command: `main` hands each parsed command to its module, and this file holds the
-//! small commands. `voice` says how they speak to the person at the terminal.
+//! The `pumpkin` command: `main` hands each parsed command to the crate or module that runs it,
+//! and this file holds the small commands. `voice` says how they speak to the person at the
+//! terminal.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
+use controller_host::{deployment, host, job, serve};
 use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
 use rustix::fs::Mode;
 use rustix::process::umask;
-pub(crate) use schema::words::{counted, size};
+use schema::words::counted;
 use stdx::Context;
 use stdx::terminal::Text;
 use view::Remote as _;
@@ -18,14 +20,10 @@ use voice::{Exit, advise, next, print_painted, say, show};
 use workspace::Workspace;
 
 mod cli;
-mod deployment;
 mod driver;
-mod host;
-mod job;
 mod keydir;
 mod run;
 mod sandboxd;
-mod serve;
 
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
@@ -538,9 +536,7 @@ pub(crate) fn buildkit_builder(config: BuildKitConfig, reader: Reader) -> Result
     let workspace = Workspace::find()?;
     let mut buildkit = BuildKit::connect(config, &workspace.buildkit())?;
     if reader == Reader::Follower
-        && let Some(scratch) = job::Volumes::discover(workspace.repository())?
-            .staging_dir()
-            .map(Path::to_owned)
+        && let Some(scratch) = job::staging_dir(workspace.repository())?
     {
         buildkit = buildkit.with_staging_dir(scratch);
     }

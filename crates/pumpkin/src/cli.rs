@@ -194,7 +194,7 @@ pub(crate) enum Command {
     View(View),
     Job(Job),
     Driver(Driver),
-    Install(crate::host::Target),
+    Install(controller_host::host::Target),
     CheckDeployment(aws::ParameterArn),
     Idle,
     Members,

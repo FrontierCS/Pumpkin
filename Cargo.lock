@@ -337,6 +337,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "controller-host"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "config",
+ "containerd",
+ "controller-link",
+ "controller-protocol",
+ "ec2",
+ "engine",
+ "expect-test",
+ "iam",
+ "install",
+ "jobs",
+ "members",
+ "progress",
+ "provider",
+ "reap",
+ "retention",
+ "runtime",
+ "rustix",
+ "schema",
+ "serde",
+ "serde_json",
+ "stdx",
+ "tempfile",
+ "test-support",
+ "toml",
+ "view",
+ "voice",
+ "workspace",
+]
+
+[[package]]
 name = "controller-link"
 version = "0.0.0"
 dependencies = [
@@ -966,8 +1000,7 @@ dependencies = [
  "containerd",
  "containerd-provider",
  "controller",
- "controller-link",
- "controller-protocol",
+ "controller-host",
  "ec2",
  "engine",
  "expect-test",
@@ -975,7 +1008,6 @@ dependencies = [
  "iam",
  "install",
  "jiff",
- "jobs",
  "lang",
  "libc",
  "members",
@@ -986,7 +1018,6 @@ dependencies = [
  "progress",
  "provider",
  "reap",
- "retention",
  "route",
  "runtime",
  "rustix",
@@ -996,7 +1027,6 @@ dependencies = [
  "sha2",
  "stdx",
  "task",
- "tempfile",
  "test-support",
  "tls",
  "toml",

@@ -25,6 +25,7 @@ use engine::prune::{HIGH_PERCENT, Held};
 use iam::JOB;
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};
+use schema::words::counted;
 use stdx::Context as _;
 use voice::say;
 use workspace::Workspace;
@@ -54,7 +55,7 @@ pub(crate) const STORE: &str = "store";
 
 pub(crate) const UNIT_PREFIX: &str = "pumpkin-job-";
 
-pub(crate) fn unit_name(id: &RunTag) -> String {
+pub fn unit_name(id: &RunTag) -> String {
     format!("{UNIT_PREFIX}{}", id.as_str())
 }
 
@@ -99,18 +100,25 @@ pub(crate) fn drain_status(call: &'static aws::iam::Call) -> Option<DrainStatus>
     })
 }
 
+/// The directory below the engine's volume where BuildKit stages a job's build contexts, if the
+/// controller whose user's home is `home` keeps its engine's data on a volume of its own that has
+/// one.
+pub fn staging_dir(home: &Path) -> Result<Option<PathBuf>, String> {
+    Ok(Volumes::discover(home)?.staging_dir().map(Path::to_owned))
+}
+
 /// What [`prepare`] readies for a job's run.
-pub(crate) struct Prepared {
+pub struct Prepared {
     /// The path of the job's configuration.
-    pub(crate) config: String,
+    pub config: String,
     /// The client's name for the controller, which the run's commands to run next name.
-    pub(crate) controller: config::controller::Name,
+    pub controller: config::controller::Name,
 }
 
 /// Prepares job `id` to run in the working directory, its tree.
 ///
 /// The tree is that of the manifest whose SHA-256 is `tree`.
-pub(crate) fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
+pub fn prepare(id: &RunTag, tree: &Sha256Digest) -> Result<Prepared, String> {
     let home = workspace::home("run the job as the controller's user")?;
     let working = std::env::current_dir().context("finding the job's working directory failed")?;
     materialize(&home, id, tree, &working)?;
@@ -487,7 +495,7 @@ fn collect(volumes: &Volumes, client: &containerd::Client, jobs: &Path) -> Resul
             say(format_args!(
                 "the volume is more than {HIGH_PERCENT}% used: the prune removed {}, least \
                  recently used first",
-                crate::counted(removed, "image")
+                counted(removed, "image")
             ));
         }
     }
@@ -499,14 +507,14 @@ fn jobs_named(jobs: &Path) -> String {
 }
 
 /// Holds a local controller job's tags and built image digests so local image pruning spares them.
-pub(crate) struct LocalHold {
+pub struct LocalHold {
     jobs: PathBuf,
     sent: PathBuf,
     seen_tags: BTreeSet<String>,
 }
 
 impl LocalHold {
-    pub(crate) fn start(id: &RunTag) -> Result<Self, String> {
+    pub fn start(id: &RunTag) -> Result<Self, String> {
         let jobs = jobs::tmpfs()?;
         let sent = jobs.join(id.as_str());
         Ok(Self {
@@ -516,10 +524,7 @@ impl LocalHold {
         })
     }
 
-    pub(crate) fn hold_images<'a>(
-        &self,
-        images: impl Iterator<Item = &'a Image>,
-    ) -> Result<(), String> {
+    pub fn hold_images<'a>(&self, images: impl Iterator<Item = &'a Image>) -> Result<(), String> {
         self.held(images.map(Image::as_str))
     }
 

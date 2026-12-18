@@ -23,7 +23,7 @@ const DIR: &str = "/etc/pumpkin";
 const FILE: &str = "/etc/pumpkin/controller.toml";
 
 /// What the controller runs on, and where its settings are.
-pub(crate) enum Target {
+pub enum Target {
     /// An EC2 instance that `deploy/aws` made, whose settings are an SSM parameter. It stops once
     /// idle.
     Ec2 { settings: ParameterArn },
@@ -35,7 +35,7 @@ pub(crate) enum Target {
 impl Target {
     /// The target on `kind`, with its settings at `settings`: an SSM parameter's ARN on EC2, an
     /// absolute path on containerd. Fails if `settings` is not one.
-    pub(crate) fn new(kind: Kind, settings: String) -> Result<Self, String> {
+    pub fn new(kind: Kind, settings: String) -> Result<Self, String> {
         match kind {
             Kind::Ec2 => ParameterArn::try_from(settings).map(|settings| Self::Ec2 { settings }),
             Kind::Containerd if settings.starts_with('/') => Ok(Self::Containerd {
@@ -122,17 +122,17 @@ fn no_imds(what: &str) -> String {
 /// What a controller runs on, as `pumpkin-admin install` and the host file name it.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+pub enum Kind {
     Ec2,
     Containerd,
 }
 
 impl Kind {
     /// Each, in the order that `pumpkin-admin install --help` lists them.
-    pub(crate) const ALL: &[Self] = &[Self::Ec2, Self::Containerd];
+    pub const ALL: &[Self] = &[Self::Ec2, Self::Containerd];
 
     /// Its name, as `pumpkin-admin install` and the host file name it.
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Ec2 => "ec2",
             Self::Containerd => "containerd",
@@ -140,7 +140,7 @@ impl Kind {
     }
 
     /// What it is, as `pumpkin-admin install --help` says.
-    pub(crate) fn about(self) -> &'static str {
+    pub fn about(self) -> &'static str {
         match self {
             Self::Ec2 => {
                 "An EC2 instance that deploy/aws made. It stops once idle, and a client starts it \

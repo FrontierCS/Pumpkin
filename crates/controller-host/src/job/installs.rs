@@ -12,6 +12,7 @@ use jobs::JOBS;
 use retention::KEPT_DAYS;
 use retention::installs::{Install, Installs};
 use schema::ir::Sha256Digest;
+use schema::words::counted;
 use stdx::Context as _;
 use voice::say;
 use workspace::{self, Workspace};
@@ -74,7 +75,7 @@ pub(super) fn collect(home: &Path, jobs: &Path) -> Result<(), String> {
     if !removed.is_empty() {
         say(format_args!(
             "the prune removed the installs of {} that none used for {KEPT_DAYS} days: {}",
-            crate::counted(removed.len(), "build"),
+            counted(removed.len(), "build"),
             removed.join(", ")
         ));
     }

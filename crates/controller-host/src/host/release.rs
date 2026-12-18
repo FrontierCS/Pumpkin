@@ -97,7 +97,7 @@ pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn release() -> Result<Exit, String> {
+pub fn release() -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
             "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"

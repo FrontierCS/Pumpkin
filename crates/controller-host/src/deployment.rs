@@ -52,7 +52,7 @@ mod simulation;
 
 /// Checks the deployment whose settings are SSM parameter `settings`, says each problem, and
 /// returns [`Exit::Failure`] if there is any, [`Exit::Success`] otherwise.
-pub(crate) fn check(settings: &ParameterArn) -> Result<Exit, String> {
+pub fn check(settings: &ParameterArn) -> Result<Exit, String> {
     let cli = Cli::connect(settings.region().clone())?;
     let mut found = Found::default();
     let partition = settings.partition();

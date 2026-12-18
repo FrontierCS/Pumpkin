@@ -12,6 +12,7 @@ use std::sync::Arc;
 use carrier::attested::{GatewayAddress, Listener};
 use carrier::tunnel::Dialer;
 use containerd_provider::{AssetCache, Containerd};
+use controller_host::job;
 use ec2::Ec2;
 use engine::{BuildKit, Registry, RegistryTarget};
 use lang::SourceMap;
@@ -32,7 +33,7 @@ use workspace::{Workspace, absolute_utf8};
 
 use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
-use crate::{Reader, cli, closing_problems, config_path, driver, job, runs_dir};
+use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
 
 /// Starts run `id` in a driver of its own, and returns once the run has started, or with
 /// `flags.wait` once it has ended. It says nothing of how to follow the run to a follower

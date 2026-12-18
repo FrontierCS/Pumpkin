@@ -54,7 +54,7 @@ Give an error its own type when the caller needs to distinguish outcomes. Report
 
 Describe what went wrong and what input would work. For example, `the program is empty: name one`. When reporting a failure from another operation, add context such as the affected path. Callers branch on typed errors, never on Pumpkin's wording.
 
-On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any reply, so the controller drains the group before it refuses one. Otherwise each side could block writing to the other. [Upload handler](../../crates/pumpkin/src/serve.rs) · [Controller protocol tests](../../crates/pumpkin/tests/it/controller.rs)
+On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any reply, so the controller drains the group before it refuses one. Otherwise each side could block writing to the other. [Upload handler](../../crates/controller-host/src/serve.rs) · [Controller protocol tests](../../crates/pumpkin/tests/it/controller.rs)
 
 ## Code boundaries
 
