@@ -1,6 +1,3 @@
-//! Finding a controller's EC2 instances by the tag that `deploy/aws` puts on them, valued with the
-//! controller's name.
-
 use aws::iam::Call;
 use aws::{Bound, Cli};
 use serde::Deserialize;
@@ -22,24 +19,19 @@ struct Reservation<T> {
 
 /// The filter of `aws ec2 describe-instances` that matches the instances of controller `name` by
 /// their tag. It matches terminated instances too.
-pub fn tagged(name: &str) -> String {
+pub(crate) fn tagged(name: &str) -> String {
     format!("Name=tag:{TAG},Values={name}")
 }
 
-/// The tag of controller `name`'s instance, as `key=value`.
-pub fn tag(name: &str) -> String {
+pub(crate) fn tag(name: &str) -> String {
     format!("{TAG}={name}")
 }
 
-/// Whether an instance in `state`, as EC2 names it, is live. An instance is live unless it is
-/// `shutting-down` or `terminated`.
-pub fn live(state: &str) -> bool {
+pub(crate) fn live(state: &str) -> bool {
     !matches!(state, "shutting-down" | "terminated")
 }
 
-/// The instances that `filter` matches, each as `T` reads what `aws ec2 describe-instances` prints
-/// of it, by `call`.
-pub fn instances<T: DeserializeOwned>(
+pub(crate) fn instances<T: DeserializeOwned>(
     cli: &Cli,
     call: &'static Call,
     filter: &str,

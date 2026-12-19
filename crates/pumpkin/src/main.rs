@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use std::{env, fmt, io};
 
 use clap::builder::StyledStr;
-use controller_host::{deployment, host, job, serve};
+use controller_host::{host, job, serve};
 use engine::{BuildKit, BuildKitConfig};
 use runtime::Record;
 use rustix::fs::Mode;
@@ -62,12 +62,12 @@ fn main() -> Exit {
         Ok(cli::Command::Job(flags)) => job(flags),
         Ok(cli::Command::Driver(driver)) => driver_run(driver),
         Ok(cli::Command::Install(target)) => host::install(&target),
-        Ok(cli::Command::CheckDeployment(settings)) => deployment::check(&settings),
+        Ok(cli::Command::CheckDeployment(settings)) => aws_host::deployment::check(&settings),
         Ok(cli::Command::Members) => host::members(),
         Ok(cli::Command::Release) => host::release(),
         Ok(cli::Command::Active { wait }) => host::active(wait),
         Ok(cli::Command::CheckMembers(dir)) => keydir::check(&dir),
-        Ok(cli::Command::Idle) => host::idle(),
+        Ok(cli::Command::Idle) => aws_host::idle(),
         Ok(cli::Command::Serve(member)) => serve::serve(&member),
         Ok(cli::Command::Help(help)) => printed(&help.render()),
         Ok(cli::Command::Print(text)) => printed(&text),

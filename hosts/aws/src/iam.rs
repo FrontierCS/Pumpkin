@@ -1,26 +1,15 @@
-//! The calls that `pumpkin`'s own code makes on AWS, and each principal's policy ([`policy`]).
-//!
-//! A principal's policy is what IAM must allow of each call that it makes. The controller's role
-//! makes its jobs' calls: they run the providers and read their settings. The providers'
-//! other principals make their own calls. A client's calls reach its controller.
-
-pub mod controller_instances;
-
 use aws::iam::{self, Allow, Call, Ecr, Fill, Placeholder, Resource};
 
 // Declares `Principal` and `ALL`, its principals in the order listed, as `voice`'s `statuses!`
 // declares `Exit`, so a principal added to the list is in both.
 macro_rules! principals {
     ($($principal:ident,)*) => {
-        /// A principal of a deployment of the controller, or a part of one, whose policy
-        /// `pumpkin-admin policy` prints.
         #[derive(Clone, Copy)]
         pub enum Principal {
             $($principal,)*
         }
 
         impl Principal {
-            /// Each, in the order that `pumpkin-admin policy --help` lists them.
             pub const ALL: &[Self] = &[$(Self::$principal,)*];
         }
     };
@@ -72,7 +61,6 @@ const MODAL_ECR: Ecr = Ecr::push_pull(MODAL_REPOSITORIES);
 const MODAL_PULL: Ecr = Ecr::pull(MODAL_REPOSITORIES);
 
 impl Principal {
-    /// Its name, as `pumpkin-admin policy` takes it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Controller => "controller",
@@ -84,7 +72,6 @@ impl Principal {
         }
     }
 
-    /// What it is, as `pumpkin-admin policy --help` says.
     pub fn about(self) -> &'static str {
         match self {
             Self::Controller => "The controller's role: its jobs' providers and their settings",
@@ -97,7 +84,6 @@ impl Principal {
     }
 }
 
-/// The calls of a job of its own.
 pub struct Job {
     pub settings: Call,
 }
@@ -108,11 +94,8 @@ pub const JOB: Job = Job {
     settings: Call::new(["ssm", "get-parameter"], READ_SETTINGS),
 };
 
-/// The calls of the controller's host.
 pub struct Host {
-    /// Reads the settings, whose `[deployment]` names the members' keys.
     pub settings: Call,
-    /// Reads the members' keys.
     pub members: Call,
 }
 
@@ -123,7 +106,6 @@ pub const HOST: Host = Host {
 
 const READ_MEMBERS: Allow = Allow::new(&["ssm:GetParameter"], &[Resource::Arn(&MEMBERS)]);
 
-/// The calls of a client on its controller's instance.
 pub struct Client {
     pub describe: Call,
     pub start: Call,
@@ -140,15 +122,11 @@ pub const CLIENT: Client = Client {
     ),
 };
 
-/// The calls that `pumpkin-admin check` makes of its own. Each is a read.
 pub struct Check {
     pub settings: Call,
     pub members: Call,
-    /// Finds the controller's instance by its tag.
     pub instances: Call,
-    /// Reads the controller's instance profile, for its role.
     pub profile: Call,
-    /// Simulates a principal's policy.
     pub simulate: Call,
 }
 
@@ -188,7 +166,6 @@ const CONTROLLER_PROFILE: Placeholder = Placeholder::new(
 const CONTROLLER_ROLE: Placeholder =
     Placeholder::new("controller_role_arn", "the ARN of the controller's role");
 
-/// What IAM must allow `principal`.
 pub fn allows(principal: Principal) -> Vec<&'static Allow> {
     principal_allows(principal)
 }
@@ -225,8 +202,6 @@ fn principal_allows(principal: Principal) -> Vec<&'static Allow> {
     }
 }
 
-/// What IAM must allow the controller's role, whose jobs publish to Modal's ECR repository if
-/// `runs_modal` and to an ECR build cache repository if `uses_cache`.
 pub fn controller(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> {
     controller_allows(runs_modal, uses_cache)
 }
@@ -248,14 +223,10 @@ fn controller_allows(runs_modal: bool, uses_cache: bool) -> Vec<&'static Allow> 
         .collect()
 }
 
-/// `principal`'s policy, as IAM's JSON, with each value that only a deployment knows as
-/// Terraform's `templatefile` takes it.
 pub fn policy(principal: Principal) -> String {
     iam::policy(&principal_allows(principal))
 }
 
-/// The help of `pumpkin-admin policy`'s placeholders. It says what each stands for, and which
-/// each principal's policy holds.
 pub fn placeholders() -> String {
     let principals = Principal::ALL.iter();
     let all: Vec<&Allow> = principals
@@ -289,8 +260,6 @@ pub fn placeholders() -> String {
     lines.join("\n")
 }
 
-/// `words` after `head`, a space between each two, in lines of 80 columns at most. A longer word
-/// takes a line of its own. Each line after the first is indented by 4.
 fn wrapped<'a>(head: &str, words: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut lines = vec![head.to_owned()];
     for word in words {

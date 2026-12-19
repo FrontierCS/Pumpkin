@@ -11,12 +11,14 @@ use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
 use config::{ClientParts, Config, Execution, RemoteKind};
-use host::settings::{self, Deployment, EC2, Taken};
+use host::settings::{self, Deployment, Taken};
 use host::{Source, parameter_value};
-use iam::{CHECK, Principal, controller_instances};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 use voice::{Exit, say};
+
+use crate::iam::{self, CHECK, Principal};
+use crate::{ENVELOPES, controller_instances};
 
 const NAMED: &str = "they";
 
@@ -179,7 +181,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
     else {
         return Read::default();
     };
-    let envelopes = EC2;
+    let envelopes = ENVELOPES;
     let deployment = settings::deployment(&mut tables.clone(), NAMED, envelopes);
     let deployment = deployment.map(|(_, deployment)| deployment);
     let taken = deployment

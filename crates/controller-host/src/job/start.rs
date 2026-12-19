@@ -35,7 +35,7 @@ pub(crate) fn start(
     if preflight::check(&dir, &start.repo, keys_match)? == preflight::Decision::AlreadyStarted {
         return Ok(StartAnswer::AlreadyStarted);
     }
-    let envelopes = match super::drain_status(&iam::JOB.settings) {
+    let envelopes = match super::drain_status(&aws_host::iam::JOB.settings) {
         None => None,
         Some(DrainStatus {
             drain: Ok(None),

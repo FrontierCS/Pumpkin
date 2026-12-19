@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
+use aws_host::iam::JOB;
 use config::ClientPartKind;
 use controller_protocol::link;
 use controller_protocol::manifest::{Entry, Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
 use host::settings::{self, Drain, Envelopes, Taken, drained};
-use iam::JOB;
 use jobs::{OWN, UNIT_PREFIX};
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};

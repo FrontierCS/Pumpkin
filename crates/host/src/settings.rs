@@ -7,8 +7,7 @@ use std::path::PathBuf;
 use config::controller::Name;
 use config::{ClientPartKind, ClientParts};
 pub use envelope::{
-    CONTAINERD, Drain, DrainReason, EC2, Envelope, Envelopes, Taken, Version, deployment, drained,
-    take,
+    Drain, DrainReason, Envelope, Envelopes, Taken, Version, deployment, drained, take,
 };
 use serde::Deserialize;
 use voice::say;

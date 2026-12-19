@@ -10,9 +10,10 @@ use std::{fs, io};
 
 use aws::ParameterArn;
 use host::Source;
-use host::settings::{CONTAINERD, EC2, Envelopes};
+use host::settings::Envelopes;
 use serde::{Deserialize, Serialize};
 use stdx::Context as _;
+use voice::Exit;
 
 const DIR: &str = "/etc/pumpkin";
 
@@ -27,20 +28,16 @@ impl Target {
     pub fn new(kind: Kind, settings: String) -> Result<Self, String> {
         match kind {
             Kind::Ec2 => ParameterArn::try_from(settings).map(|settings| Self::Ec2 { settings }),
-            Kind::Containerd if settings.starts_with('/') => Ok(Self::Containerd {
-                settings: settings.into(),
-            }),
-            Kind::Containerd => Err(format!(
-                "`{}` is no absolute path: name the file of the controller's settings by one",
-                settings.escape_debug()
-            )),
+            Kind::Containerd => {
+                containerd_host::settings(settings).map(|settings| Self::Containerd { settings })
+            }
         }
     }
 
     pub(crate) const fn envelopes(&self) -> Envelopes {
         match self {
-            Self::Ec2 { .. } => EC2,
-            Self::Containerd { .. } => CONTAINERD,
+            Self::Ec2 { .. } => aws_host::ENVELOPES,
+            Self::Containerd { .. } => containerd_host::ENVELOPES,
         }
     }
 
@@ -51,14 +48,52 @@ impl Target {
         }
     }
 
-    pub(super) const fn syncs_release(&self) -> bool {
+    pub(super) fn check_ports(&self) -> Result<(), String> {
         match self {
-            Self::Ec2 { .. } => true,
-            Self::Containerd { .. } => false,
+            Self::Ec2 { .. } => aws_host::check_ports(),
+            Self::Containerd { .. } => Ok(()),
         }
     }
 
-    pub(super) fn install_args(&self) -> [OsString; 4] {
+    pub(super) fn install_links(&self, exe: &Path) -> Result<bool, String> {
+        match self {
+            Self::Ec2 { .. } => aws_host::install_links(exe),
+            Self::Containerd { .. } => Ok(false),
+        }
+    }
+
+    pub(super) fn mark_converged(&self, exe: &Path) -> Result<(), String> {
+        match self {
+            Self::Ec2 { .. } => aws_host::mark_converged(exe),
+            Self::Containerd { .. } => Ok(()),
+        }
+    }
+
+    pub(super) const fn units(&self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Ec2 { .. } => &aws_host::UNITS,
+            Self::Containerd { .. } => &[],
+        }
+    }
+
+    pub(super) const fn timers(&self) -> &'static [&'static str] {
+        match self {
+            Self::Ec2 { .. } => &aws_host::TIMERS,
+            Self::Containerd { .. } => &[],
+        }
+    }
+
+    pub(super) fn release(&self) -> Result<Exit, String> {
+        match self {
+            Self::Ec2 { settings } => aws_host::release(settings, &self.install_args()),
+            Self::Containerd { .. } => Err(
+                "`pumpkin-admin release` syncs releases only on an EC2 controller, not containerd"
+                    .to_owned(),
+            ),
+        }
+    }
+
+    fn install_args(&self) -> [OsString; 4] {
         let (kind, settings) = match self {
             Self::Ec2 { settings } => ("ec2", OsString::from(settings.as_str())),
             Self::Containerd { settings } => ("containerd", settings.as_os_str().to_owned()),
@@ -71,33 +106,17 @@ impl Target {
         ]
     }
 
-    pub(super) const fn idles(&self) -> bool {
-        match self {
-            Self::Ec2 { .. } => true,
-            Self::Containerd { .. } => false,
-        }
-    }
-
-    pub(super) const fn checks_gateway_ports(&self) -> bool {
-        match self {
-            Self::Ec2 { .. } => true,
-            Self::Containerd { .. } => false,
-        }
-    }
-
     pub(crate) fn private_ipv4(&self) -> Result<Option<Ipv4Addr>, String> {
         match self {
-            Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4().map(Some),
+            Self::Ec2 { .. } => aws_host::private_ipv4().map(Some),
             Self::Containerd { .. } => Ok(None),
         }
     }
 
     pub(crate) fn public_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
-            Self::Ec2 { .. } => aws::imds::Imds::ec2().public_ipv4(),
-            Self::Containerd { .. } => {
-                Err("a containerd controller can't look up its public IPv4 address".to_owned())
-            }
+            Self::Ec2 { .. } => aws_host::public_ipv4(),
+            Self::Containerd { .. } => containerd_host::public_ipv4(),
         }
     }
 }

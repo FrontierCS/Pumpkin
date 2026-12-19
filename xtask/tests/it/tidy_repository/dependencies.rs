@@ -1,7 +1,3 @@
-//! The checks of which crates of the workspace each crate depends on, as its `Cargo.toml` says.
-//! A dependency is a crate of the workspace when its path, its own or the one it inherits from
-//! `[workspace.dependencies]`, is where a listed manifest declares a package.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::repo::Repo;
@@ -9,27 +5,30 @@ use crate::{Result, markdown};
 
 const RULES_PATH: &str = "xtask/tests/it/tidy_repository/dependencies.rs";
 
-/// Where each provider's crates are.
 const PROVIDERS: &str = "providers/";
 
-const PROVIDER_USERS: [&str; 5] = ["config", "controller-host", "iam", "pumpkin", "reap"];
+const HOSTS: &str = "hosts/";
 
-/// The crates of each provider that has more than one, which may depend on each other.
+const PROVIDER_USERS: [&str; 4] = ["config", "controller-host", "pumpkin", "reap"];
+
 const PROVIDER_CRATES: [&[&str]; 1] = [&["ec2", "ec2-boot"]];
+
+const DEPLOYED: [(&str, &[&str]); 2] = [
+    ("aws-host", &["ec2", "modal"]),
+    ("containerd-host", &["containerd-provider"]),
+];
+
+const HOST_USERS: [&str; 3] = ["controller", "controller-host", "pumpkin"];
 
 const BASE: [&str; 4] = ["aws", "http-client", "stdx", "tls"];
 
 const SECTIONS: [&str; 3] = ["dependencies", "build-dependencies", "dev-dependencies"];
 
-/// A crate of the workspace that a manifest's package depends on.
 struct Dependency<'a> {
     manifest: &'a str,
     package: &'a str,
     on: &'a str,
-    /// The directory of `on`.
     at: &'a str,
-    /// Whether it is a dev-dependency, which only the package's tests, examples and benchmarks
-    /// use.
     dev: bool,
 }
 
@@ -40,10 +39,9 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
             .map_err(|error| format!("{path} isn't a manifest cargo reads: {error}"))?;
         manifests.push((path.as_str(), table));
     }
-    let [others @ .., last] = PROVIDER_USERS;
-    let users = format!("`{}` and `{last}`", others.join("`, `"));
-    let [others @ .., last] = BASE;
-    let base = format!("`{}` and `{last}`", others.join("`, `"));
+    let users = listed(&PROVIDER_USERS);
+    let host_users = listed(&HOST_USERS);
+    let base = listed(&BASE);
     let mut problems = BTreeSet::new();
     for Dependency {
         manifest,
@@ -55,14 +53,24 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     {
         let own = (PROVIDER_CRATES.iter())
             .any(|crates| crates.contains(&package) && crates.contains(&on));
-        if at.starts_with(PROVIDERS) && !PROVIDER_USERS.contains(&package) && !own {
+        let deploys =
+            (DEPLOYED.iter()).any(|(host, providers)| *host == package && providers.contains(&on));
+        if at.starts_with(PROVIDERS) && !PROVIDER_USERS.contains(&package) && !own && !deploys {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a provider's crate under \
-                 `{PROVIDERS}`, but only that provider's own crates and {users} may depend on it, \
-                 so that the rest of the workspace knows providers only through \
-                 `provider::Provider`: move the code that needs `{on}` into one of those, or what \
-                 it needs into a crate under `crates/`, or, if both are one provider's crates, \
-                 list them together in {RULES_PATH}"
+                 `{PROVIDERS}`, but only that provider's own crates, the hosts that deploy it and \
+                 {users} may depend on it, so that the rest of the workspace knows providers only \
+                 through `provider::Provider`: move the code that needs `{on}` into one of those, \
+                 or what it needs into a crate under `crates/`, or, if both are one provider's \
+                 crates or a host deploys that provider, list them together in {RULES_PATH}"
+            ));
+        }
+        if at.starts_with(HOSTS) && !HOST_USERS.contains(&package) {
+            problems.insert(format!(
+                "{manifest}: `{package}` depends on `{on}`, a host's crate under `{HOSTS}`, but \
+                 only {host_users} may depend on it, so that each host's code stays in its own \
+                 crate: move the code that needs `{on}` into one of those, or what it needs into \
+                 a crate under `crates/`"
             ));
         }
         if BASE.contains(&package) && !BASE.contains(&on) && !dev {
@@ -77,14 +85,18 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     Ok(problems.into_iter().collect())
 }
 
-/// The directory of the manifest at `path`, the empty path for the root's.
+fn listed(names: &[&str]) -> String {
+    let [others @ .., last] = names else {
+        return String::new();
+    };
+    format!("`{}` and `{last}`", others.join("`, `"))
+}
+
 fn manifest_dir(path: &str) -> Option<&str> {
     let dir = path.strip_suffix("Cargo.toml")?;
     (dir.is_empty() || dir.ends_with('/')).then(|| dir.trim_end_matches('/'))
 }
 
-/// Each dependency of a package of `manifests`, each a path and its table, on a crate of the
-/// workspace, in each section that names dependencies, for every platform.
 fn dependencies<'a>(manifests: &'a [(&'a str, toml::Table)]) -> Vec<Dependency<'a>> {
     let name = |table: &'a toml::Table| table.get("package")?.get("name")?.as_str();
     let packages: BTreeMap<&str, &str> = (manifests.iter())
@@ -123,8 +135,6 @@ fn dependencies<'a>(manifests: &'a [(&'a str, toml::Table)]) -> Vec<Dependency<'
     found
 }
 
-/// The directory of the dependency `key` of the manifest at `manifest`: its `entry`'s path, or the
-/// one it inherits from `inherited`, the root's `[workspace.dependencies]`.
 fn path(
     manifest: &str,
     key: &str,

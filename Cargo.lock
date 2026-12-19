@@ -143,6 +143,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-host"
+version = "0.0.0"
+dependencies = [
+ "aws",
+ "config",
+ "controller-protocol",
+ "ec2",
+ "expect-test",
+ "host",
+ "install",
+ "jiff",
+ "jobs",
+ "members",
+ "serde",
+ "serde_json",
+ "stdx",
+ "tempfile",
+ "test-support",
+ "toml",
+ "voice",
+]
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -289,6 +312,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "containerd-host"
+version = "0.0.0"
+dependencies = [
+ "host",
+]
+
+[[package]]
 name = "containerd-provider"
 version = "0.0.0"
 dependencies = [
@@ -316,10 +346,10 @@ name = "controller"
 version = "0.0.0"
 dependencies = [
  "aws",
+ "aws-host",
  "config",
  "controller-link",
  "controller-protocol",
- "iam",
  "install",
  "jiff",
  "libc",
@@ -345,16 +375,15 @@ name = "controller-host"
 version = "0.0.0"
 dependencies = [
  "aws",
+ "aws-host",
  "config",
  "containerd",
+ "containerd-host",
  "controller-link",
  "controller-protocol",
- "ec2",
  "embedded",
  "engine",
- "expect-test",
  "host",
- "iam",
  "install",
  "jobs",
  "libc",
@@ -678,15 +707,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
  "typenum",
-]
-
-[[package]]
-name = "iam"
-version = "0.0.0"
-dependencies = [
- "aws",
- "ec2",
- "serde",
 ]
 
 [[package]]
@@ -1026,6 +1046,7 @@ dependencies = [
  "anstream",
  "anstyle-svg",
  "aws",
+ "aws-host",
  "carrier",
  "clap",
  "config",
@@ -1038,7 +1059,6 @@ dependencies = [
  "engine",
  "expect-test",
  "guide",
- "iam",
  "install",
  "jiff",
  "lang",

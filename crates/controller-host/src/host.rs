@@ -1,9 +1,6 @@
 mod active;
 mod file;
-mod gateway_ports;
-mod idle;
 mod members;
-mod release;
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
 use std::path::Path;
@@ -13,11 +10,8 @@ pub use active::active;
 use controller_protocol::link::USER;
 pub use file::{Kind, Target};
 pub(crate) use file::{target, target_if_present};
-use gateway_ports::GATEWAY_PORTS;
 use host::{ADMIN, UserPasswd, command, ran, run, user_passwd};
-pub use idle::idle;
 pub use members::members;
-pub use release::release;
 use stdx::process::Failure;
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
@@ -28,11 +22,7 @@ const UID: u32 = 1001;
 
 const UNITS_DIR: &str = "/etc/systemd/system";
 
-const IDLE_TIMER: &str = "pumpkin-idle.timer";
-
 const MEMBERS_TIMER: &str = "pumpkin-members.timer";
-
-const RELEASE_TIMER: &str = "pumpkin-release.timer";
 
 const UNITS: [(&str, &str); 2] = [
     (
@@ -40,22 +30,6 @@ const UNITS: [(&str, &str); 2] = [
         include_str!("host/pumpkin-members.service"),
     ),
     (MEMBERS_TIMER, include_str!("host/pumpkin-members.timer")),
-];
-
-const IDLE_UNITS: [(&str, &str); 2] = [
-    (
-        "pumpkin-idle.service",
-        include_str!("host/pumpkin-idle.service"),
-    ),
-    (IDLE_TIMER, include_str!("host/pumpkin-idle.timer")),
-];
-
-const RELEASE_UNITS: [(&str, &str); 2] = [
-    (
-        "pumpkin-release.service",
-        include_str!("host/pumpkin-release.service"),
-    ),
-    (RELEASE_TIMER, include_str!("host/pumpkin-release.timer")),
 ];
 
 const SSHD_DIR: &str = "/etc/ssh/sshd_config.d";
@@ -78,34 +52,36 @@ pub fn install(target: &Target) -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    if target.checks_gateway_ports() {
-        ports()?;
-    }
+    target.check_ports()?;
     members::copy(target)?;
     file::write(target)?;
     user()?;
     let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
-    if !release::try_install_links(&exe)? {
+    if !target.install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;
     }
     install_units(target)?;
     install_sshd()?;
-    release::mark_converged(&exe)?;
+    target.mark_converged(&exe)?;
     Ok(Exit::Success)
+}
+
+pub fn release() -> Result<Exit, String> {
+    if !rustix::process::geteuid().is_root() {
+        return Err(
+            "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"
+                .to_owned(),
+        );
+    }
+    target()?.release()
 }
 
 fn install_units(target: &Target) -> Result<(), String> {
     let mut units = UNITS.to_vec();
+    units.extend_from_slice(target.units());
     let mut timers = vec![MEMBERS_TIMER];
-    if target.idles() {
-        units.extend_from_slice(&IDLE_UNITS);
-        timers.push(IDLE_TIMER);
-    }
-    if target.syncs_release() {
-        units.extend_from_slice(&RELEASE_UNITS);
-        timers.push(RELEASE_TIMER);
-    }
+    timers.extend_from_slice(target.timers());
     let unit = "pumpkin-boot.service";
     let path = Path::new(UNITS_DIR).join(unit);
     let mut changed = path.try_exists().context(path.display())?;
@@ -150,30 +126,6 @@ fn install_sshd() -> Result<(), String> {
         return Err(format!(
             "{error}: `sshd` runs without the drop-ins that the install wrote, and the install \
              put back the ones it replaced"
-        ));
-    }
-    Ok(())
-}
-
-const PORT_RANGE: &str = "/proc/sys/net/ipv4/ip_local_port_range";
-
-fn ports() -> Result<(), String> {
-    let text = fs::read_to_string(PORT_RANGE).context(PORT_RANGE)?;
-    let mut bounds = text.split_whitespace().map(str::parse::<u16>);
-    let within = match (bounds.next(), bounds.next(), bounds.next()) {
-        (Some(Ok(first)), Some(Ok(last)), None) => {
-            GATEWAY_PORTS.contains(&first) && GATEWAY_PORTS.contains(&last)
-        }
-        _ => false,
-    };
-    if !within {
-        return Err(format!(
-            "the host's ephemeral ports, `{}` in {PORT_RANGE}, aren't within {}-{}, which the \
-             deployment admits to the gateway from the sandboxes: set them within it, as \
-             Linux's default is",
-            text.trim(),
-            GATEWAY_PORTS.start(),
-            GATEWAY_PORTS.end()
         ));
     }
     Ok(())

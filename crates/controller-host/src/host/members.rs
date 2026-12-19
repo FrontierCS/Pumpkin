@@ -1,7 +1,7 @@
 use std::path::Path;
 
+use aws_host::iam::HOST;
 use host::settings::{self, Deployment};
-use iam::HOST;
 use members::Members;
 use voice::Exit;
 

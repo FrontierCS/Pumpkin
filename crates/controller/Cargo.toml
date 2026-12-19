@@ -11,10 +11,10 @@ doctest = false
 
 [dependencies]
 aws = { path = "../aws" }
+aws-host = { path = "../../hosts/aws" }
 config = { path = "../config" }
 controller-link = { path = "../controller-link" }
 controller-protocol = { path = "../controller-protocol" }
-iam = { path = "../iam" }
 install = { path = "../install" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }

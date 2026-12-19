@@ -257,7 +257,7 @@ fn mark_used() -> Result<(), String> {
 fn health(home: &Path) -> Result<Health, String> {
     let up_seconds = host::up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
-    let drain = crate::job::drain_status(&iam::JOB.settings)
+    let drain = crate::job::drain_status(&aws_host::iam::JOB.settings)
         .and_then(|status| status.drain.ok().flatten())
         .map(HealthDrain::from);
     Ok(Health {

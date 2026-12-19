@@ -37,23 +37,6 @@ impl Envelopes {
     }
 }
 
-pub const EC2: Envelopes = Envelopes {
-    deployment: "deploy/aws",
-    oldest: Version { major: 2, minor: 0 },
-    newest: Version { major: 2, minor: 0 },
-    update: "the controller's admin applies this release's deploy/aws, which writes them",
-};
-
-pub const CONTAINERD: Envelopes = Envelopes {
-    deployment: "deploy/containerd",
-    oldest: Version { major: 3, minor: 0 },
-    newest: Version { major: 3, minor: 0 },
-    update: "the controller's admin upgrades the controller to this release, settings and all, as \
-             deploy/containerd's README says",
-};
-
-const _: () = assert!(EC2.one_major() && CONTAINERD.one_major());
-
 const DEPLOYMENT: &str = "deployment";
 
 const MAX_DRAIN_REASON_CHARS: usize = 256;

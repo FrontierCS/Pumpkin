@@ -20,6 +20,7 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 
 - `crates/` holds the CLI, runtime, and shared libraries.
 - `providers/` holds one crate for each sandbox provider: `containerd-provider`, `ec2` with its instances' `ec2-boot`, and `modal`.
+- `hosts/` holds one crate for each kind of host that a controller runs on: `aws-host` and `containerd-host`.
 - `xtask/` holds contributor commands.
 - `docs/glossary.md` defines project terms.
 

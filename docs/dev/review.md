@@ -22,7 +22,7 @@ Say why the change is needed and how it meets that need, as the [writing guide](
 
 ## Reviewing a PR
 
-Give each change to code under `crates/` or `providers/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before blaming it on the base.
+Give each change to code under `crates/`, `providers/` or `hosts/` an independent review and a round of fixes. The reviewer reads only the code, not the author's account of it. Fix the findings a caller can reach, and list the rest in the PR description for the maintainer. Investigate a failing check before blaming it on the base.
 
 Keep a PR in draft while it is not ready to merge, for example while it waits on another PR or conflicts with its base. Append commits for review fixes. If the base moves, rebase each PR branch with `git rebase --onto <new base> <old base>`, a stack's parents first. Then push with `--force-with-lease`. Run tests after the rebase, not through `git rebase --exec` or a Git hook, which export `GIT_DIR`.
 

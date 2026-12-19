@@ -1,20 +1,22 @@
 mod layout;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use host::{ADMIN, ReleasePin, searchable, settings};
-use iam::HOST;
+use aws::ParameterArn;
+use host::{ADMIN, ReleasePin, Source, searchable, settings};
 use jobs::OWN;
 use stdx::process::{Bound, Echo, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
-use super::Target;
+use crate::ENVELOPES;
+use crate::iam::HOST;
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";
@@ -31,7 +33,7 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_mins(2);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(2);
 
-pub(super) fn try_install_links(exe: &Path) -> Result<bool, String> {
+pub fn install_links(exe: &Path) -> Result<bool, String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
         return Ok(false);
@@ -66,7 +68,7 @@ fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
+pub fn mark_converged(exe: &Path) -> Result<(), String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
         return Ok(());
@@ -87,26 +89,13 @@ pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn release() -> Result<Exit, String> {
-    if !rustix::process::geteuid().is_root() {
-        return Err(
-            "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"
-                .to_owned(),
-        );
-    }
+pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, String> {
     let _lock = acquire_lock()?;
-    let target = super::target()?;
-    if !target.syncs_release() {
-        return Err(
-            "`pumpkin-admin release` syncs releases only on an EC2 controller, not containerd"
-                .to_owned(),
-        );
-    }
-    let source = target.settings();
+    let source = Source::Parameter(settings.clone());
     let value = source.read(&HOST.settings)?;
     let named = format!("the controller's settings, {source},");
     let mut tables = settings::tables(&value, &named)?;
-    let (_, deployment) = settings::deployment(&mut tables, &named, target.envelopes())?;
+    let (_, deployment) = settings::deployment(&mut tables, &named, ENVELOPES)?;
     let Some(pin) = deployment.release else {
         return Ok(Exit::Success);
     };
@@ -118,7 +107,7 @@ pub fn release() -> Result<Exit, String> {
     searchable(Path::new(RELEASES_DIR))?;
     let release_dir = Path::new(RELEASES_DIR).join(pin.tag());
     ensure_release(&release_dir, &pin)?;
-    handoff_install(&release_dir, &target)?;
+    handoff_install(&release_dir, install)?;
     prune_releases();
     Ok(Exit::Success)
 }
@@ -312,12 +301,12 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
     Ok(())
 }
 
-fn handoff_install(release_dir: &Path, target: &Target) -> Result<(), String> {
+fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> {
     let admin = release_dir
         .join("bin")
         .join(install::File::PumpkinAdmin.name());
     let mut install = stdx::process::command(&admin, Environment::Only(&["PATH"]));
-    install.args(target.install_args());
+    install.args(args);
     let output = stdx::process::run(
         &mut install,
         Run::new(Bound::Within(INSTALL_TIMEOUT), Echo::Silent),

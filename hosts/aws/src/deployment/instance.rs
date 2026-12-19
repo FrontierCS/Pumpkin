@@ -1,20 +1,13 @@
-//! What the check of the controller read of its instance ([`Described`]), and what is wrong with
-//! that, decided of those values alone.
-
 use std::net::Ipv4Addr;
 
 use aws::{InstanceProfile, Problem};
 use serde::Deserialize;
 
-/// What the check of the controller read of its instance, each part as AWS describes it, or why
-/// reading it failed.
 pub(crate) struct Described {
     pub(crate) instance: Instance,
-    /// The instance profile that it names, if it names one.
     pub(crate) profile: Option<Result<InstanceProfile, String>>,
 }
 
-/// What `aws ec2 describe-instances` prints of an instance, as the check reads it.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct Instance {
@@ -38,8 +31,6 @@ pub(crate) struct ProfileNamed {
 }
 
 impl Described {
-    /// What is wrong with the instance, each problem of `resource`, which names it: its instance
-    /// profile, whose role the check simulates, and, while it runs, its public address.
     pub(crate) fn problems(&self, resource: &str) -> Vec<Problem> {
         let mut problems = Vec::new();
         match &self.profile {
@@ -78,9 +69,6 @@ impl Described {
         problems
     }
 
-    /// What of the instance goes unchecked while it doesn't run, as a problem of `resource`,
-    /// which names it, that fails nothing. It says to start it by `pumpkin ls` of controller
-    /// `name`.
     pub(crate) fn unchecked(&self, resource: &str, name: &str) -> Option<Problem> {
         let wrong = match self.instance.state.name.as_str() {
             "running" => return None,
@@ -96,7 +84,6 @@ impl Described {
         Some(Problem::new(resource, wrong))
     }
 
-    /// The ARN of the role of its instance profile, if IAM describes one.
     pub(crate) fn role(&self) -> Option<&str> {
         let Some(Ok(profile)) = &self.profile else {
             return None;
