@@ -12,11 +12,16 @@ use crate::{Result, ran, release_binary, step, tools};
 #[path = "../../crates/embedded/build/files.rs"]
 mod files;
 
-use files::{FILES, Source};
+use files::{FILES, File, Source};
 
 const DIR: &str = env!("PUMPKIN_EMBEDDED");
 
 const PT_INTERP: u32 = 3;
+
+pub(crate) fn executables() -> impl Iterator<Item = &'static str> {
+    let executable = |file: &&File| !matches!(file.source, Source::ModalHelper);
+    FILES.iter().filter(executable).map(|file| file.name)
+}
 
 pub(crate) fn build() -> Result<&'static Path> {
     let dir = Path::new(DIR);

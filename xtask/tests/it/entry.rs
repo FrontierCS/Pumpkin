@@ -1,5 +1,3 @@
-//! The release launcher against pinned archives read through curl, and the static install.
-
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -155,7 +153,6 @@ impl<'a> Fixture<'a> {
         thread::scope(|scope| {
             let first = scope.spawn(|| self.run("first", pin));
             let second = scope.spawn(|| self.run("repo", pin));
-            // Neither launcher ends while the gate is held, unless it fails first.
             let attempts = self.scratch.join("flock");
             let both_cold = loop {
                 if fs::read_to_string(&attempts).is_ok_and(|text| text.lines().count() == 2) {
@@ -439,11 +436,6 @@ fn build_root() {
     expect![[r#"
         <root>/bin/pumpkin
         <root>/bin/pumpkin-admin
-        <root>/bin/buildifier
-        <root>/bin/ec2-boot
-        <root>/bin/sandboxd
-        <root>/bin/pumpkin-modal.py
-        <root>/bin/pumpkin-modal.py.lock
         "#]]
     .assert_eq(&printed);
     fs::write(

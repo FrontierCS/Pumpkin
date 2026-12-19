@@ -253,24 +253,14 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
     let bin = root.join("bin");
     let bin = std::path::absolute(&bin)
         .map_err(|error| format!("making {} absolute failed: {error}", bin.display()))?;
-    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../providers/modal/helper");
-    let embedded = embedded::build()?;
+    embedded::build()?;
     let pumpkin = release_binary("pumpkin", target)?;
     fs::create_dir_all(&bin)
         .map_err(|error| format!("making {} failed: {error}", bin.display()))?;
     for file in install::File::ALL {
-        let from = match file {
-            install::File::Pumpkin => Some(pumpkin.clone()),
-            install::File::PumpkinAdmin => None,
-            install::File::Buildifier | install::File::Ec2Boot | install::File::Sandboxd => {
-                Some(embedded.join(file.name()))
-            }
-            install::File::ModalHelper | install::File::ModalLock => Some(helper.join(file.name())),
-        };
-        let mode = if file.is_executable() { 0o755 } else { 0o644 };
-        let placed = match &from {
-            Some(from) => Placed::Copy(from, mode),
-            None => Placed::HardLink(install::File::Pumpkin.name()),
+        let placed = match file {
+            install::File::Pumpkin => Placed::Copy(&pumpkin),
+            install::File::PumpkinAdmin => Placed::HardLink(install::File::Pumpkin.name()),
         };
         let to = install_file(&bin, file.name(), placed)?;
         println!("{}", to.display());
@@ -287,7 +277,7 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
 
 #[derive(Clone, Copy)]
 enum Placed<'a> {
-    Copy(&'a Path, u32),
+    Copy(&'a Path),
     HardLink(&'a str),
 }
 
@@ -295,8 +285,8 @@ fn install_file(bin: &Path, name: &str, placed: Placed<'_>) -> Result<PathBuf> {
     let to = bin.join(name);
     let staged = bin.join(format!(".{name}.xtask-build.{}", std::process::id()));
     let installed = match placed {
-        Placed::Copy(from, mode) => fs::copy(from, &staged)
-            .and_then(|_| fs::set_permissions(&staged, Permissions::from_mode(mode))),
+        Placed::Copy(from) => fs::copy(from, &staged)
+            .and_then(|_| fs::set_permissions(&staged, Permissions::from_mode(0o755))),
         Placed::HardLink(target) => fs::hard_link(bin.join(target), &staged),
     };
     if let Err(error) = installed.and_then(|()| fs::rename(&staged, &to)) {

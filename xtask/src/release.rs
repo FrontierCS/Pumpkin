@@ -8,7 +8,7 @@ use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
 use crate::repo::{Repo, STEP_TIMEOUT};
-use crate::{Result, build, ran, read, root, step, tools};
+use crate::{Result, build, embedded, ran, read, root, step, tools};
 
 struct Release<'a> {
     tag: &'a str,
@@ -191,7 +191,7 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
     let pumpkin = install::File::Pumpkin.name();
     for file in install::File::ALL {
         let name = file.name();
-        if file.is_link() {
+        if file == install::File::PumpkinAdmin {
             let inode = |name: &str| {
                 let path = dir.join("bin").join(name);
                 fs::metadata(&path)
@@ -203,30 +203,25 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             }
             continue;
         }
-        if !file.is_executable() {
-            let path = dir.join("bin").join(name);
-            if fs::metadata(&path).context(path.display())?.len() == 0 {
-                return Err(format!("archived bin/{name} is empty").into());
-            }
-            continue;
-        }
-        let mut described = program("file", dir);
-        described
-            .args(["--brief", &format!("bin/{name}")])
-            .env("LC_ALL", "C");
-        let elf = read(&mut described, STEP_TIMEOUT)?;
-        if !(elf.starts_with("ELF 64-bit")
-            && elf.contains("x86-64")
-            && ["statically linked", "static-pie linked", "static linked"]
-                .iter()
-                .any(|kind| elf.contains(kind)))
-        {
-            return Err(format!("bin/{name} is {elf}: expected a static x86-64 ELF").into());
-        }
+        static_elf(&Path::new("bin").join(name), dir)?;
     }
     let bin = dir.join("bin");
-    let mut buildifier = program(bin.join(install::File::Buildifier.name()), dir);
-    ran(buildifier.arg("--version"), step(STEP_TIMEOUT))?;
+    let cache = dir.join("cache");
+    write(&dir.join("formatted.star"), "X = 1\n")?;
+    let mut formatted = program(bin.join(pumpkin), dir);
+    formatted
+        .args(["fmt", "--check", "formatted.star"])
+        .env("XDG_CACHE_HOME", &cache);
+    ran(&mut formatted, step(STEP_TIMEOUT))?;
+    let extracting = cache.join("pumpkin/install");
+    let entries = fs::read_dir(&extracting).context(extracting.display())?;
+    let mut dirs = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    let Some(extracted) = dirs.find(|path| path.is_dir()) else {
+        return Err(format!("archived bin/{pumpkin} extracted nothing").into());
+    };
+    for name in embedded::executables() {
+        static_elf(&extracted.join(name), dir)?;
+    }
     let mut archived = program(bin.join(pumpkin), dir);
     let version = read(archived.arg("--version"), STEP_TIMEOUT)?;
     let admin = install::File::PumpkinAdmin.name();
@@ -243,6 +238,21 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
         );
     }
     println!("{version}");
+    Ok(())
+}
+
+fn static_elf(path: &Path, dir: &Path) -> Result<()> {
+    let mut described = program("file", dir);
+    described.arg("--brief").arg(path).env("LC_ALL", "C");
+    let elf = read(&mut described, STEP_TIMEOUT)?;
+    if !(elf.starts_with("ELF 64-bit")
+        && elf.contains("x86-64")
+        && ["statically linked", "static-pie linked", "static linked"]
+            .iter()
+            .any(|kind| elf.contains(kind)))
+    {
+        return Err(format!("{} is {elf}: expected a static x86-64 ELF", path.display()).into());
+    }
     Ok(())
 }
 
