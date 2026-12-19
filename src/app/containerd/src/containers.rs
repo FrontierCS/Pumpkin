@@ -592,7 +592,7 @@ fn remove_on(
     if let Some(log) = log {
         match fs::remove_file(log) {
             Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-            result => result.context(log.display())?,
+            result => result.context(format_args!("removing {} failed", log.display()))?,
         }
     }
     delete_container(session, id, deadline)

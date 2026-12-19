@@ -424,17 +424,15 @@ fn delete(client: &Client, run: &RunTag, ids: &[SandboxId]) -> Result<(), Undele
         let removed = client.remove_checked(id, |labels| {
             if labels.get(RUN_LABEL).map(String::as_str) != Some(run.as_str()) {
                 return Err(format!(
-                    "container {id} is another run's sandbox, not run {}'s, so it was left: name \
-                     only the run's own, which its list finds",
+                    "it is another run's sandbox, not run {}'s: name only the run's own, which \
+                     its list finds",
                     run.as_str()
                 ));
             }
             Ok(labels.get(LOG_LABEL).map(PathBuf::from))
         });
         removed
-            .context(format_args!(
-                "container {id} is left, as removing it failed"
-            ))
+            .context(format_args!("container {id} is left"))
             .err()
             .map(|why| (sandbox.clone(), why))
     });
