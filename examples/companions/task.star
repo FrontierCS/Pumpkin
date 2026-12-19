@@ -20,8 +20,7 @@ USER = {"uid": 1000, "gid": 1000}
 DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 INDICES = [100 * hundreds + 10 * tens + units for hundreds in DIGITS for tens in DIGITS for units in DIGITS]
 
-# Each companion, in order, with a user of its own, and the name of the one before it. A list
-# keeps its order in the final call's keywords, where a dict's keys are sorted.
+# A list keeps its order in the final call's keywords, where a dict's keys are sorted.
 DECLARED = [
     {"name": "c{}".format(index), "user": {"uid": 2000 + index, "gid": 2000 + index}} | ({"before": "c{}".format(index - 1)} if index > 0 else {})
     for index in INDICES

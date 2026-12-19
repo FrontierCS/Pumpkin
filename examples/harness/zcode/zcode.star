@@ -17,7 +17,6 @@ _ROOT = "/harness/zcode-0.18.0"
 # The reasoning levels the provider file offers, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "high", "max"]
 
-# The one provider the provider file names.
 _PROVIDER = "pumpkin"
 
 def zcode(

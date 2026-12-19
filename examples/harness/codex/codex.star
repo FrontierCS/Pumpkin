@@ -12,7 +12,6 @@ host holds the key.
 # Where `layer/Dockerfile` installs Codex.
 _ROOT = "/harness/codex-0.179.0"
 
-# The values of Codex's `model_reasoning_effort`, how hard the model reasons.
 _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
 # The ways Codex can send the model its tools, which the model's upstream must forward.
@@ -25,7 +24,6 @@ _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # the model runs through the shell instead.
 _TOOLS = ["native", "functions"]
 
-# What `functions` sets in the model's catalog entry.
 _FUNCTIONS = {
     # An `additional_tools` input item lists the tools in place of `tools`.
     "use_responses_lite": False,

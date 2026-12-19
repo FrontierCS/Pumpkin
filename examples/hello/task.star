@@ -6,8 +6,7 @@ load("//hello/final.star", "final_call")
 
 IMAGE = image("Dockerfile")
 
-# Calls `count`, waits for the job and prints its final status, and submits the greeting. The wait
-# matches the grant's `call_timeout_seconds`.
+# The wait matches the grant's `call_timeout_seconds`.
 AGENT = """
 echo hello > greeting
 sandboxctl call count greeting --wait 60

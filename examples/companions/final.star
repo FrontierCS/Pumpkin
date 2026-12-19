@@ -1,11 +1,7 @@
 """The companions example's final call: it leases the runner, and probes each of its containers."""
 
-# Prints what each argument, a container's name, serves at `/who`, or `unreached`.
 FETCH = 'for peer in "$@"; do wget -q -O - -T 5 "http://$peer:8000/who" || echo unreached; done'
 
-# Serves the first argument, the container's own name, at `/who` on port 8000, and echoes each
-# line on port 9000, at each of the container's addresses. Prints the user that it runs as, then
-# fetches from the other arguments.
 SERVE = """
 mkdir /tmp/www && echo "$1" > /tmp/www/who && httpd -p 8000 -h /tmp/www || exit 1
 nc -lk -p 9000 -e cat </dev/null >/dev/null 2>&1 &
@@ -13,9 +9,7 @@ echo "$(id -u):$(id -g)"
 shift
 """ + FETCH
 
-# For each argument, sends one line to its port 9000 for 2 s over one connection, each once the
-# last came back. Prints the median and the slowest of those exchanges in milliseconds, and their
-# count. `ts -i` stamps each line with the time since the last, and the first with the connect's.
+# `ts -i` stamps each line with the time since the last, and the first with the connect's.
 ROUND_TRIPS = """
 for peer in "$@"; do
   rm -f /tmp/loop && mkfifo /tmp/loop || exit 1
@@ -25,7 +19,6 @@ for peer in "$@"; do
 done
 """
 
-# Prints whether a public name resolves, then what a TCP connection to a public address says.
 EGRESS = """
 nslookup example.com >/dev/null 2>&1 && echo "DNS answers" || echo "DNS fails"
 nc -vv -w 5 1.1.1.1 443 </dev/null 2>&1 && echo connected
@@ -44,7 +37,6 @@ def _probe(runner, names, before):
     }
     return {where: output["stdout_tail"] for where, output in said.items()}
 
-# What companion `name` fetches from: `main`, and the companion declared before it, if any.
 def _peers(name, before):
     return ["main"] + ([before[name]] if name in before else [])
 

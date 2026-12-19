@@ -18,7 +18,6 @@ _ROOT = "/harness/pi-1.10.0"
 # The thinking levels the model file offers, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "medium", "high"]
 
-# The one provider the model file names.
 _PROVIDER = "pumpkin"
 
 def pi(
