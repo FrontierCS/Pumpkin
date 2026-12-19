@@ -170,18 +170,18 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
     let mut reached = Reached::reach(client)?;
     let among = if any_member { Among::Every } else { Among::Own };
     let (build, id) = job_id(&mut reached, run, among)?;
-    let modal = client.modal_file()?;
+    let mut body = Vec::new();
     let request = CancelRequest {
         id: id.clone(),
         any_member,
-        modal_bytes: modal.as_ref().map(Vec::len),
+        credential_bytes: link::append_credentials(client.credentials()?, &mut body),
     };
     let name = &client.controller.name;
     let at = reached.at();
     let ask = Ask::Cancel(request);
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&ask, modal.as_deref().unwrap_or_default())?;
+            link.send(&ask, &body)?;
             link.read_cancel(|| {
                 say(format_args!("stopping run {id}: {}", reap::STOPPING));
             })
@@ -234,13 +234,13 @@ pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let mut reached = Reached::reach(client)?;
     let at = reached.at();
     let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;
-    let modal = client.modal_file()?;
+    let mut body = Vec::new();
     let request = Ask::Reap(ReapRequest {
-        modal_bytes: modal.as_ref().map(Vec::len),
+        credential_bytes: link::append_credentials(client.credentials()?, &mut body),
     });
     let reaped = reached.asked(&build, "reaping the runs", |reached, linked| {
         linked.stream(reached, |link| {
-            link.send(&request, modal.as_deref().unwrap_or_default())?;
+            link.send(&request, &body)?;
             let mut reaped = ReapedRuns::default();
             let read = link.read_reap(|reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {

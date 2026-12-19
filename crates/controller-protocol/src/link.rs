@@ -1,28 +1,12 @@
-//! The link between a client and its controller: `pumpkin controller serve`, of the client's own
-//! build, on the standard input and output of one `ssh`, in [`schema::frame`]'s frames.
-//!
-//! `serve` speaks first, a [`Hello`], whose form never changes. Then the client asks one
-//! [`Request`] at a time, and each gets its own [`Request::Answer`], whose body, if it has one,
-//! follows in frames of its own, or a refusal. A group of uploads gets its answers in order. A
-//! follow, a cancel and a reap get theirs streamed, item by item, as each happens, and a refusal
-//! may end the stream at any item.
-//! A start names the job it starts, so a client whose link ends before an answer is whole may
-//! ask again over another.
-//!
-//! The `ssh` runs [`command`], which runs the `serve` installed below the controller user's home
-//! by the SHA-256 of the manifest of the client's executable and the files beside it, so that
-//! both ends are always one build, as Bazel keys its install by a digest of what it ships
-//! (<https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/cpp/startup_options.cc#L754-L762>).
-//! With none there, the command says [`Hello::Absent`], and the client uploads its build
-//! into [`install`] and links again.
-
 pub mod copy;
 mod health;
 pub mod store;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
+use config::ClientPartKind;
 use controller_link::cancel;
 use controller_link::stream::{self, Head, Unanswered, write_parts};
 use members::Member;
@@ -36,42 +20,30 @@ use view::{ContentType, Status, Viewed};
 
 pub use self::health::{Health, HealthDisks, HealthDrain, HealthRequest};
 
-/// The controller's user, which runs every Pumpkin process there.
 pub const USER: &str = "pumpkin";
 
-// Room for a job's keys and configuration.
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 << 20;
 
 pub type CancelAnswer = cancel::Answer<RunReaped>;
 
-/// What `serve` says first, in a frame with no body.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Hello {
-    /// It answers what follows.
     Serving,
-    /// The controller has no `serve` of the client's build, so [`command`] printed this.
     Absent,
 }
 
-/// A request, which `serve` answers with its [`Request::Answer`], or refuses.
 pub trait Request {
     type Answer;
-    /// The answer's head: an enum tagged by `type`, as [`Head`] is, by tags of its own, so that no
-    /// other request's answer reads as one.
     type Head: Serialize + DeserializeOwned;
 
-    /// The request as it crosses.
     fn ask(self) -> Ask;
 
-    /// The head of `answer`, and its body, of the length that the head gives.
     fn sent(answer: Self::Answer) -> io::Result<(Self::Head, Vec<u8>)>;
 
-    /// The answer that `head` begins, with its body, if it has one, read from `input`.
     fn received(head: Self::Head, input: &mut impl Read) -> Result<Self::Answer, Unanswered>;
 }
 
-/// A request's head, followed by its body in frames of their own.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Ask {
@@ -97,14 +69,15 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// The length of the body that follows the request in frames of its own, read whole before the
-    /// request takes effect; refused over [`MAX_REQUEST_BODY_BYTES`].
     pub fn buffered_bytes(&self) -> io::Result<usize> {
         let bytes = match self {
             Self::Copy(copy) => copy.held_bytes,
             Self::Start(start) => start.body_bytes,
-            Self::Cancel(request) => request.modal_bytes.unwrap_or(0),
-            Self::Reap(request) => request.modal_bytes.unwrap_or(0),
+            Self::Cancel(CancelRequest {
+                credential_bytes, ..
+            })
+            | Self::Reap(ReapRequest { credential_bytes }) => (credential_bytes.values())
+                .fold(0, |total: usize, bytes| total.saturating_add(*bytes)),
             Self::Lacks(request) => request.body_bytes,
             _ => 0,
         };
@@ -118,15 +91,9 @@ impl Ask {
     }
 }
 
-/// A listing of the runs there, as `ls` lists them.
-///
-/// It lists the runs, and the jobs yet to start one, whose ids start with one of `prefixes`, or all
-/// with none, with those that ended before [`progress::listed_since`] by `serve`'s clock named only
-/// as older. Their commands to run next name `controller`, the client's name for the controller.
 #[derive(Serialize, Deserialize)]
 pub struct ListRequest {
     pub prefixes: Vec<String>,
-    /// Whether to list each run, not only those that are live or ended within the last day.
     pub all: bool,
     pub controller: config::controller::Name,
 }
@@ -134,7 +101,6 @@ pub struct ListRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ListedHead {
-    /// The [`Listed`]'s JSON, in a body of `body_bytes`.
     Listed { body_bytes: u64 },
 }
 
@@ -158,54 +124,42 @@ impl Request for ListRequest {
     }
 }
 
-/// The runs that `serve` listed, and those that it couldn't list.
 #[derive(Serialize, Deserialize)]
 pub struct Listed {
     pub listing: Listing,
     pub unlisted: Vec<Unlisted>,
 }
 
-/// The runs' jobs there, as `jobs::ids` lists them, each with its member.
 #[derive(Serialize, Deserialize)]
 pub struct JobsRequest {}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum JobsHead {
-    /// The [`Jobs`]' JSON, in a body of `body_bytes`, as it may outgrow a frame's message.
     Jobs { body_bytes: u64 },
 }
 
-/// The jobs there, and the member that `serve` acts for.
 #[derive(Serialize, Deserialize)]
 pub struct Jobs {
     pub member: Member,
     pub jobs: Vec<Job>,
 }
 
-/// A run's job, and whom it names as the member who started it.
 #[derive(Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub owner: Owner,
 }
 
-/// When job `id` started, which is when its id was minted, or `None` if it is no id.
 pub fn started(id: &str) -> Option<SystemTime> {
     runtime::minted(id).and_then(|since| SystemTime::UNIX_EPOCH.checked_add(since))
 }
 
-/// The member that a job names.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Owner {
-    Member {
-        member: Member,
-    },
-    /// What names it can't be read, for the reason that `error` gives.
-    Unread {
-        error: String,
-    },
+    Member { member: Member },
+    Unread { error: String },
 }
 
 impl From<Result<Member, String>> for Owner {
@@ -238,12 +192,15 @@ impl Request for JobsRequest {
     }
 }
 
-/// The body holds one key per upstream, in name order, the optional Modal file, then the job's
-/// JSON. A repeat of the same id leaves the first job alone.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct StartRequest {
     body_bytes: usize,
-    credential_bytes: usize,
+    secret_bytes: usize,
+}
+
+pub struct Secrets<'b> {
+    pub keys: Vec<&'b [u8]>,
+    pub credentials: BTreeMap<ClientPartKind, &'b [u8]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -255,37 +212,84 @@ pub struct JobStart {
     pub words: Vec<String>,
     pub sent: config::Sent,
     pub key_bytes: Vec<usize>,
-    pub modal_bytes: Option<usize>,
+    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
 }
 
 impl StartRequest {
     pub fn encode(start: &JobStart, body: &mut Vec<u8>) -> Result<Self, String> {
-        let credential_bytes = body.len();
+        let secret_bytes = body.len();
         serde_json::to_writer(&mut *body, start)
             .map_err(|error| format!("writing the job's start: {error}"))?;
         Ok(Self {
             body_bytes: body.len(),
-            credential_bytes,
+            secret_bytes,
         })
     }
 
-    pub fn decode(self, body: &[u8]) -> Result<(JobStart, &[u8]), String> {
-        let (credentials, job) = body
-            .split_at_checked(self.credential_bytes)
-            .ok_or("the job's credentials exceed its request body")?;
+    pub fn decode(self, body: &[u8]) -> Result<(JobStart, Secrets<'_>), String> {
+        let (secrets, job) = body
+            .split_at_checked(self.secret_bytes)
+            .ok_or("the job's keys and credentials exceed its request body")?;
         let start: JobStart = serde_json::from_slice(job)
             .map_err(|error| format!("reading the job's start: {error}"))?;
-        let bytes = start
-            .key_bytes
-            .iter()
-            .try_fold(start.modal_bytes.unwrap_or(0), |sum, key| {
-                sum.checked_add(*key)
-            });
-        if bytes != Some(credentials.len()) {
-            return Err("the job gives a different length for its credentials".to_owned());
+        let lengths = (start.key_bytes.iter()).chain(start.credential_bytes.values());
+        let Some((mut keys, [])) = split(lengths.copied(), secrets) else {
+            return Err("the job gives a different length for its keys and credentials".to_owned());
+        };
+        let brought: BTreeSet<ClientPartKind> = start.sent.parts.kinds().collect();
+        let unbrought = (start.credential_bytes.keys()).find(|kind| !brought.contains(kind));
+        if let Some(kind) = unbrought {
+            return Err(format!(
+                "the job sends credentials of `{}`, a kind of part of a provider's settings that it \
+                 doesn't bring",
+                kind.name()
+            ));
         }
-        Ok((start, credentials))
+        let credentials = by_kind(
+            &start.credential_bytes,
+            keys.split_off(start.key_bytes.len()),
+        );
+        let secrets = Secrets { keys, credentials };
+        Ok((start, secrets))
     }
+}
+
+pub fn append_credentials(
+    credentials: BTreeMap<ClientPartKind, Vec<u8>>,
+    body: &mut Vec<u8>,
+) -> BTreeMap<ClientPartKind, usize> {
+    let bytes = (credentials.iter())
+        .map(|(kind, read)| (*kind, read.len()))
+        .collect();
+    body.extend(credentials.into_values().flatten());
+    bytes
+}
+
+fn whole_credentials<'b>(
+    credential_bytes: &BTreeMap<ClientPartKind, usize>,
+    body: &'b [u8],
+) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
+    match split(credential_bytes.values().copied(), body) {
+        Some((credentials, [])) => Ok(by_kind(credential_bytes, credentials)),
+        _ => Err("the request gives a different length for its credentials".to_owned()),
+    }
+}
+
+fn by_kind<'b>(
+    credential_bytes: &BTreeMap<ClientPartKind, usize>,
+    credentials: Vec<&'b [u8]>,
+) -> BTreeMap<ClientPartKind, &'b [u8]> {
+    credential_bytes.keys().copied().zip(credentials).collect()
+}
+
+fn split(lengths: impl IntoIterator<Item = usize>, mut body: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
+    let mut parts = Vec::new();
+    for bytes in lengths {
+        let (part, rest) = body.split_at_checked(bytes)?;
+        parts.push(part);
+        body = rest;
+    }
+    Some((parts, body))
 }
 
 pub enum StartAnswer {
@@ -297,15 +301,9 @@ pub enum StartAnswer {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StartHead {
-    /// The job started, though the controller couldn't record that it did, for the reason that
-    /// `unrecorded` gives, if any.
-    Started {
-        unrecorded: Option<String>,
-    },
+    Started { unrecorded: Option<String> },
     AlreadyStarted,
-    Unconfirmed {
-        message: String,
-    },
+    Unconfirmed { message: String },
 }
 
 impl Request for StartRequest {
@@ -335,41 +333,46 @@ impl Request for StartRequest {
     }
 }
 
-/// Stops a job, with the optional Modal credentials needed to reap its run. Unless
-/// `any_member`, a job of another member than the one `serve` acts for is refused.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CancelRequest {
     pub id: String,
     pub any_member: bool,
-    pub modal_bytes: Option<usize>,
+    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
 }
 
-/// Reaps the ended or lost runs that this build wrote there, with the optional Modal credentials
-/// needed to reach their providers.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+impl CancelRequest {
+    pub fn credentials<'b>(
+        &self,
+        body: &'b [u8],
+    ) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
+        whole_credentials(&self.credential_bytes, body)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ReapRequest {
-    pub modal_bytes: Option<usize>,
+    pub credential_bytes: BTreeMap<ClientPartKind, usize>,
 }
 
-/// What `serve` streams in answer to a [`ReapRequest`]: a [`Self::Run`] for each run, as it is
-/// reaped, then [`Self::Reaped`].
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ReapHead {
-    /// What came of a run, a [`Reaping`]'s JSON, in a body of `body_bytes`.
     Run { body_bytes: u64 },
-    /// The reap is whole.
     Reaped,
 }
 
 impl ReapRequest {
-    /// Writes what came of a run, as the answer's next [`ReapHead::Run`].
+    pub fn credentials<'b>(
+        &self,
+        body: &'b [u8],
+    ) -> Result<BTreeMap<ClientPartKind, &'b [u8]>, String> {
+        whole_credentials(&self.credential_bytes, body)
+    }
+
     pub fn write_run(output: &mut impl Write, reaping: &Reaping) -> io::Result<()> {
         stream::json::write(output, |body_bytes| ReapHead::Run { body_bytes }, reaping)
     }
 
-    /// Reads the answer to a reap, once sent, giving `reported` what came of each run as it
-    /// arrives; or the message of its refusal, or `reported`'s error.
     pub fn read(
         input: &mut impl Read,
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
@@ -389,22 +392,16 @@ impl ReapRequest {
     }
 }
 
-/// A `GET` of the view's data of the runs there ([`view`]).
-///
-/// `target` is a path with an optional query, and the body may come deflated if `deflate`. What
-/// fails, such as a run that isn't there, is answered with the view's status for it, never refused.
 #[derive(Serialize, Deserialize)]
 pub struct ViewRequest {
     pub target: String,
     pub deflate: bool,
-    /// The client's name for the controller, which the reply's commands to run next name.
     pub controller: config::controller::Name,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ViewedHead {
-    /// The view's reply, whose body is of `body_bytes`.
     Viewed {
         status: String,
         content_type: String,
@@ -445,8 +442,6 @@ impl Request for ViewRequest {
             deflated,
             body_bytes,
         } = head;
-        // The client's view writes both into the head of its own response, so text that no view
-        // sends, such as a line break that starts another header, is refused.
         let unsent = |what: &str, text: &str, like: &str| {
             Unanswered::Failed(format!(
                 "its view answered with the {what} `{}`, which no view of this build sends: \
@@ -470,8 +465,6 @@ impl Request for ViewRequest {
     }
 }
 
-/// Writes the answer to `request` that `answering` gives, or the refusal of the message it
-/// returns.
 pub fn answer<R: Request>(
     output: &mut impl Write,
     request: R,
@@ -488,11 +481,6 @@ pub fn answer<R: Request>(
     write_parts(output, &body)
 }
 
-/// The install of the build whose manifest has the SHA-256 `digest`, relative to the controller
-/// user's home.
-///
-/// Its `bin/` holds the build's files whole. Its `pumpkin` is the build's `serve`, and each job of
-/// the build runs it.
 pub fn install(digest: &Sha256Digest) -> String {
     install_of(digest)
 }
@@ -501,18 +489,14 @@ fn install_of(digest: &Sha256Digest) -> String {
     format!("{}/{}", workspace::DIR, digest.hex())
 }
 
-/// The command that a link's `ssh` runs on the controller.
-///
-/// It runs the `serve` installed there for the build whose manifest has the SHA-256 `digest`, or
-/// prints the frame of [`Hello::Absent`] if it is missing. `serve` takes the shell's positional
-/// parameters, which the controller's forced command gives
-/// ([`members::Members::authorized_keys`]), as `--member <name>`.
+// Each `serve` is installed by the digest of its build, so both ends of a link are one build, as
+// Bazel keys its install by a digest of what it ships:
+// https://github.com/bazelbuild/bazel/blob/a765dc177f48efb4c9e1b980609b838c9ba27f42/src/main/cpp/startup_options.cc#L754-L762
 pub fn command(digest: &Sha256Digest) -> String {
     let mut absent = Vec::new();
     if let Err(error) = frame::write(&mut absent, &Hello::Absent, &[]) {
         unreachable!("a `Vec` takes every byte of a frame with no body: {error}");
     }
-    // Each byte as the octal escape that `printf` reads in its format, so that none is the shell's.
     let escaped: Vec<String> = absent.iter().map(|byte| format!("\\{byte:03o}")).collect();
     format!(
         "serve={}/bin/pumpkin\ncd && [ -x \"$serve\" ] && exec \"$serve\" controller serve \"$@\"\nprintf '{}'\n",

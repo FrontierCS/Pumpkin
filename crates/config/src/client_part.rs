@@ -47,6 +47,22 @@ impl ClientParts {
         }
     }
 
+    pub fn credentials(
+        &self,
+        controller: &controller::Name,
+    ) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
+        let mut credentials = BTreeMap::new();
+        for part in self.parts() {
+            let kind = part.kind();
+            let instead = format!("remove `[controllers.{controller}.{}]`", kind.name());
+            let read = match part {
+                Part::Modal(_) => modal::ClientPart::credentials(&instead)?,
+            };
+            credentials.extend(read.map(|read| (kind, read)));
+        }
+        Ok(credentials)
+    }
+
     pub fn kinds(&self) -> impl Iterator<Item = ClientPartKind> {
         self.parts().into_iter().map(|part| part.kind())
     }

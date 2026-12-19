@@ -833,12 +833,8 @@ impl Client {
         (sent, keys)
     }
 
-    pub fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
-        if self.controller.parts.modal.is_none() {
-            return Ok(None);
-        }
-        let name = &self.controller.name;
-        modal::ClientPart::credentials(&format!("remove `[controllers.{name}.modal]`"))
+    pub fn credentials(&self) -> Result<BTreeMap<ClientPartKind, Vec<u8>>, String> {
+        self.controller.parts.credentials(&self.controller.name)
     }
 }
 

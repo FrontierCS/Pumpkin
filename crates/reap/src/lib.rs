@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use config::ClientPartKind;
 use containerd_provider::Containerd;
 use ec2::Ec2;
 use modal::Modal;
@@ -36,10 +37,9 @@ pub fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-#[derive(Clone, Copy)]
 pub enum Scope<'a> {
     Local,
-    Controller(Option<&'a Path>),
+    Controller(BTreeMap<ClientPartKind, &'a Path>),
 }
 
 impl Scope<'_> {
@@ -286,7 +286,7 @@ fn printed_id(id: &str) -> Result<(), String> {
 struct Reaching<'a> {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, Unusable>>,
     configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
-    modal_config: Option<&'a Path>,
+    credentials: BTreeMap<ClientPartKind, &'a Path>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -322,7 +322,7 @@ impl Remote {
         path: &Path,
         name: &Name,
         provider: &config::RemoteKind,
-        modal_config: Option<&Path>,
+        credentials: &BTreeMap<ClientPartKind, &Path>,
     ) -> Result<Box<dyn Sweep>, Unusable> {
         let recorded = self.kind();
         match (self, provider) {
@@ -332,7 +332,8 @@ impl Remote {
             }
             (Self::Modal(report), config::RemoteKind::Modal { settings, .. }) => {
                 let workspace = Workspace::find().map_err(Unusable::Refused)?;
-                let reached = Modal::reach(settings, modal_config, &workspace, &report)?;
+                let config = credentials.get(&ClientPartKind::Modal).copied();
+                let reached = Modal::reach(settings, config, &workspace, &report)?;
                 Ok(Box::new(reached))
             }
             (Self::Modal(_), config::RemoteKind::Ec2 { .. }) => {
@@ -359,9 +360,9 @@ impl<'a> Reaching<'a> {
         Self {
             reached: BTreeMap::new(),
             configurations: BTreeMap::new(),
-            modal_config: match scope {
-                Scope::Local => None,
-                Scope::Controller(file) => file,
+            credentials: match scope {
+                Scope::Local => BTreeMap::new(),
+                Scope::Controller(credentials) => credentials,
             },
         }
     }
@@ -434,7 +435,7 @@ impl<'a> Reaching<'a> {
             config::Execution::Local { .. } => return Err(Unusable::Refused(missing())),
             config::Execution::Remote { providers, .. } => match providers.get(name) {
                 None => return Err(Unusable::Refused(missing())),
-                Some(provider) => remote.connect(&path, name, provider, self.modal_config),
+                Some(provider) => remote.connect(&path, name, provider, &self.credentials),
             },
         };
         self.reached.insert(reachable.clone(), reached);

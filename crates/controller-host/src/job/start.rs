@@ -4,8 +4,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use config::ClientPartKind;
-use controller_protocol::link::{self, JobStart, StartAnswer};
+use controller_protocol::link::{self, JobStart, Secrets, StartAnswer};
 use jobs::JOBS;
 use members::Member;
 use provider::RunTag;
@@ -25,7 +24,7 @@ const START_TIMEOUT: Duration = Duration::from_mins(10);
 pub(crate) fn start(
     home: &Path,
     start: JobStart,
-    body: &[u8],
+    secrets: &Secrets<'_>,
     member: &Member,
 ) -> Result<StartAnswer, String> {
     let id = RunTag::try_from(start.id.clone())?;
@@ -77,7 +76,7 @@ pub(crate) fn start(
     let tree = new_job_dir(&home.join(TREES).join(&start.repo), id, 0o755)?;
     let workspace = home.join(workspace::DIR);
     symlink(&workspace, tree.path().join(workspace::DIR)).context(tree.path().display())?;
-    write_sent(&start, sent.path(), body)?;
+    write_sent(&start, sent.path(), secrets)?;
     let mut answer = launch(&pumpkin, &name, start, tree.path(), sent.path(), job.path())?;
     let job = job.keep();
     drop((sent.keep(), tree.keep()));
@@ -246,7 +245,7 @@ fn unconfirmed(name: &str, sent: &Path, problem: &str) -> StartAnswer {
     }
 }
 
-fn write_sent(start: &JobStart, sent: &Path, body: &[u8]) -> Result<(), String> {
+fn write_sent(start: &JobStart, sent: &Path, secrets: &Secrets<'_>) -> Result<(), String> {
     let config = toml::to_string(&start.sent)
         .map_err(|error| format!("writing the job's configuration: {error}"))?;
     let write = |name: &str, bytes: &[u8]| {
@@ -260,14 +259,12 @@ fn write_sent(start: &JobStart, sent: &Path, body: &[u8]) -> Result<(), String> 
             .context(path.display())
     };
     write(SENT_CONFIG, config.as_bytes())?;
-    let mut rest = body;
-    for (name, len) in start.sent.upstreams.key_files().zip(&start.key_bytes) {
-        let (key, left) = rest.split_at(*len);
+    let Secrets { keys, credentials } = secrets;
+    for (name, key) in start.sent.upstreams.key_files().zip(keys) {
         write(&name, key)?;
-        rest = left;
     }
-    if start.modal_bytes.is_some() {
-        write(&credentials_file(ClientPartKind::Modal), rest)?;
+    for (kind, credential) in credentials {
+        write(&credentials_file(*kind), credential)?;
     }
     Ok(())
 }
