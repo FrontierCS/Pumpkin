@@ -1,6 +1,3 @@
-//! Each file arrives in a scratch directory beside the copy and moves into it by rename, so a
-//! reader of the copy never sees part of a file.
-
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
@@ -36,7 +33,6 @@ impl Reached {
             copy.display()
         ));
         let received = self.placed(build, &id, &runs, &copy)?;
-        // Only once the copy is whole. The controller then removes its record in time.
         let what = format!("noting the copy of run {}'s record", id.as_str());
         let noted = self.asked(build, &what, |reached, linked| {
             let id = id.as_str().to_owned();
@@ -53,18 +49,13 @@ impl Reached {
                 "controller `{}` didn't note the copy, so it keeps run {id}'s record until it \
                  notes one: {error}; to copy it again: {}",
                 self.name,
-                next::of_run(
-                    "wait",
-                    &next::At::Controller(self.name.to_string()),
-                    id.as_str()
-                ),
+                next::of_run("wait", &self.at(), id.as_str()),
                 id = id.as_str()
             ));
         }
         Ok(received.writer)
     }
 
-    /// Places run `id`'s record from the controller in `copy`, below `runs`.
     fn placed(
         &mut self,
         build: &Build,
@@ -72,7 +63,6 @@ impl Reached {
         runs: &Path,
         copy: &Path,
     ) -> Result<Received, String> {
-        // A slower client must not overwrite another client's acknowledged refresh.
         let placing = File::open(copy).context(copy.display())?;
         let _placing = super::held(
             placing,
@@ -83,8 +73,6 @@ impl Reached {
                 copy.display()
             ),
         )?;
-        // Under the lock on `runs`, which other builds also take, no copy clears another's
-        // scratch before it holds its own.
         let runs_lock = File::open(runs).context(runs.display())?;
         runs_lock.lock().context(runs.display())?;
         cleared(runs, id)?;
@@ -172,7 +160,6 @@ impl Destination for Disk<'_> {
     }
 }
 
-/// Creates the directories below `root`, refusing a link in their place.
 fn directory(root: &Path, below: &Path) -> Result<PathBuf, String> {
     let mut path = root.to_owned();
     for part in below {
@@ -196,8 +183,6 @@ fn directory(root: &Path, below: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Removes the scratch directories that earlier copies of run `id` left in `runs`, but not one
-/// that a copy running now holds.
 fn cleared(runs: &Path, id: &RunTag) -> Result<(), String> {
     let prefix = format!(".{}.", id.as_str());
     for entry in fs::read_dir(runs).context(runs.display())? {
@@ -222,7 +207,6 @@ fn cleared(runs: &Path, id: &RunTag) -> Result<(), String> {
     Ok(())
 }
 
-/// A JSON stream of the names and stamps found in the copy. A file left out is sent again.
 fn held(root: &Path, limit: usize) -> Vec<u8> {
     let mut body = Vec::new();
     let mut left = RECORD_ENTRIES;

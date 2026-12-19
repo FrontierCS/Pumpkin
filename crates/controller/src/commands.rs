@@ -1,9 +1,3 @@
-//! The commands that a machine makes of its controller when its runs go there: `run`, `wait`,
-//! `cancel` and `reap`.
-//!
-//! A run follows its job over a link. The client copies an ended run's record into this machine's
-//! runs directory, and says its ending there.
-
 use std::time::SystemTime;
 
 use controller_link::stream::Unanswered;
@@ -21,39 +15,30 @@ use super::linking::Build;
 use super::send::{send, tree};
 use super::{Name, Reached};
 
-/// Sends the task of `entry`, given `args`, to the controller as a job that builds and runs it
-/// there.
-///
-/// Without `wait` it prints the run's id and the commands that follow and stop it; with, it follows
-/// the run as [`wait`] does, and prints what `wait` asks for. The command that runs it again from
-/// here names `config`, if given.
 pub fn run(
     client: &config::Client,
     entry: &task::Entry,
     args: &task::Args,
-    config: Option<&str>,
     wait: Option<Printed>,
 ) -> Result<Exit, String> {
     let id = runtime::new_id(SystemTime::now())?;
     let name = &client.controller.name;
     let tree = tree(entry, args)?;
-    // The job refuses a model that the upstreams sent with it don't serve, or a budget that their
-    // prices can't count: refused here, before anything is sent.
     (client.upstreams.models(&tree.workflow)).context(client.path.display())?;
     say(format_args!(
         "run {} goes to controller `{name}`",
         id.as_str()
     ));
-    let mut reached = Reached::reach(&client.controller)?;
+    let mut reached = Reached::reach(client)?;
     let build = send(&mut reached, client, &id, &tree, args)?;
     let id = id.as_str();
     say(format_args!(
         "run {id} is a job on controller `{name}`, which builds it, then runs it"
     ));
     if let Some(printed) = wait {
-        return follow(&mut reached, &build, id, config, printed);
+        return follow(&mut reached, &build, id, printed);
     }
-    let at = next::At::Controller(name.to_string());
+    let at = reached.at();
     voice::advise("follow it", &next::of_run("wait", &at, id));
     voice::advise("stop it", &next::of_run("cancel", &at, id));
     voice::print(format!("{id}\n").as_bytes())
@@ -61,29 +46,18 @@ pub fn run(
     Ok(Exit::Success)
 }
 
-/// Follows the run that `run` names on the controller to its end, copies its record here, and
-/// ends as the run ended.
-///
-/// Before it says how the run ended, it prints what `printed` asks for. A connection that ends
-/// meanwhile is opened again, and the log goes on where it stopped.
 pub fn wait(client: &config::Client, run: &str, printed: Printed) -> Result<Exit, String> {
-    let mut reached = Reached::reach(&client.controller)?;
+    let mut reached = Reached::reach(client)?;
     let (build, id) = job_id(&mut reached, run, Among::Every)?;
-    follow(&mut reached, &build, &id, None, printed)
+    follow(&mut reached, &build, &id, printed)
 }
 
-/// Whose jobs on the controller a run is named among.
 #[derive(Clone, Copy)]
 enum Among {
-    /// Every member's.
     Every,
-    /// Those of the member that the link acts for.
     Own,
 }
 
-/// The id of the job on the controller that `run` names, which may be a prefix of it, among the
-/// jobs that `among` says. Fails, naming its owner and how to name it among every member's, if
-/// only another member's job matches.
 fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, String), String> {
     let build = Build::of_this("expected to send it to the controller, to find the run there")?;
     let jobs = reached.asked(&build, "finding the run", |reached, linked| {
@@ -93,7 +67,6 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
     let Jobs { member, jobs } =
         jobs.map_err(|message| format!("controller `{name}` refused: {message}"))?;
     let on = format!("on controller `{name}`");
-    // Why a job is another member's: it names another, or one that can't be read, which may be.
     let whose = |job: &Job| match &job.owner {
         Owner::Member { member: owner } => (*owner != member).then(|| format!("is {owner}'s")),
         Owner::Unread { error } => Some(format!("names a member that can't be read: {error}")),
@@ -106,7 +79,6 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
     let id = match (runtime::named(&every, run, &on), among) {
         (Ok(id), _) => id,
         (Err(error), Among::Every) => return Err(unnamed(name, &every, run, error)),
-        // A prefix that matches several runs, of which one is the member's own, names that one.
         (Err(error), Among::Own) => {
             let own = ids(true);
             let id =
@@ -117,22 +89,15 @@ fn job_id(reached: &mut Reached, run: &str, among: Among) -> Result<(Build, Stri
     if let Among::Own = among
         && let Some(whose) = jobs.iter().find(|job| job.id == id).and_then(whose)
     {
-        let flags = [
-            "--controller".to_owned(),
-            name.to_string(),
-            "--any-member".to_owned(),
-        ];
+        let mut flags = reached.at().flags();
+        flags.push("--any-member".to_owned());
         let any = next::again("cancel", &flags, &[id.to_owned()]);
         return Err(format!("run {id} {on} {whose}: to stop it: {any}"));
     }
     Ok((build, id.to_owned()))
 }
 
-/// `error`, which says that `run` names none of the jobs `ids` on controller `name` or several. If
-/// `run` names a run whose record the controller may have removed, it adds where the record may be
-/// instead.
 fn unnamed(name: &Name, ids: &[String], run: &str, error: String) -> String {
-    // The controller removes a run's job directory with its record. Such a run has expired.
     let old = retention::jobs::expired(link::started(run), SystemTime::now());
     let none = (ids.iter()).all(|id| runtime::named(std::slice::from_ref(id), run, "").is_err());
     if !old || !none {
@@ -156,36 +121,31 @@ fn follow(
     reached: &mut Reached,
     build: &Build,
     id: &str,
-    config: Option<&str>,
     printed: Printed,
 ) -> Result<Exit, String> {
     let finished = follow::job(reached, build, id)?;
     let name = &reached.name;
     match finished {
-        Finished::Ran { writer } => said_here(reached, build, id, writer, config, printed),
+        Finished::Ran { writer } => said_here(reached, build, id, writer, printed),
         Finished::Unstarted => Err(format!(
             "run {id}'s job on controller `{name}` ended before the run started, as its log \
              says above: once that is fixed, run the task again as it was sent; to see that log \
              again: {}",
-            next::of_run("wait", &next::At::Controller(name.to_string()), id)
+            next::of_run("wait", &reached.at(), id)
         )),
     }
 }
 
-/// Copies the record of run `id`, which has ended, and says its ending from the copy, as `wait`
-/// does, after printing what `printed` asks for, ending with the command that runs it again from
-/// here.
 fn said_here(
     reached: &mut Reached,
     build: &Build,
     id: &str,
     writer: Option<String>,
-    config: Option<&str>,
     printed: Printed,
 ) -> Result<Exit, String> {
     let writer = reached.copy(build, id)?.or(writer);
     let name = &reached.name;
-    let at = next::At::Controller(name.to_string());
+    let at = reached.at();
     let dir = super::copies(name)?.join(id);
     if let Some(writer) = writer {
         return Err(format!(
@@ -202,14 +162,12 @@ fn said_here(
             next::of_run("wait", &at, id)
         ));
     };
-    let args = here(&record, config, Some(&name.to_string()))?;
+    let args = here(&record, reached.config.as_deref(), Some(&name.to_string()))?;
     progress::ending::end(&record, &ending, printed, &at, &args)
 }
 
-/// Stops the run that `run` names on the controller and copies its record once it has ended.
-/// Unless `any_member`, `run` is named among the member's own runs, as `Among::Own` says.
 pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Exit, String> {
-    let mut reached = Reached::reach(&client.controller)?;
+    let mut reached = Reached::reach(client)?;
     let among = if any_member { Among::Every } else { Among::Own };
     let (build, id) = job_id(&mut reached, run, among)?;
     let modal = client.modal_file()?;
@@ -219,7 +177,7 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
         modal_bytes: modal.as_ref().map(Vec::len),
     };
     let name = &client.controller.name;
-    let at = next::At::Controller(name.to_string());
+    let at = reached.at();
     let ask = Ask::Cancel(request);
     let answer = reached.asked(&build, "cancelling the run", |reached, linked| {
         linked.stream(reached, |link| {
@@ -261,7 +219,7 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
             return Err(message);
         }
     };
-    said_here(&mut reached, &build, &id, None, None, Printed::Nothing)?;
+    said_here(&mut reached, &build, &id, None, Printed::Nothing)?;
     if !reached_all {
         voice::advise(
             "remove what it left once its provider can be reached",
@@ -272,10 +230,9 @@ pub fn cancel(client: &config::Client, run: &str, any_member: bool) -> Result<Ex
     Ok(Exit::Success)
 }
 
-/// Removes on the controller what runs left, as `pumpkin reap` does there.
 pub fn reap(client: &config::Client) -> Result<Exit, String> {
-    let mut reached = Reached::reach(&client.controller)?;
-    let at = next::At::Controller(client.controller.name.to_string());
+    let mut reached = Reached::reach(client)?;
+    let at = reached.at();
     let build = Build::of_this("expected to send it to the controller, to reap the runs there")?;
     let modal = client.modal_file()?;
     let request = Ask::Reap(ReapRequest {
@@ -284,8 +241,6 @@ pub fn reap(client: &config::Client) -> Result<Exit, String> {
     let reaped = reached.asked(&build, "reaping the runs", |reached, linked| {
         linked.stream(reached, |link| {
             link.send(&request, modal.as_deref().unwrap_or_default())?;
-            // A reap asked again after a cut says again each run that it leaves a problem of, so
-            // the last attempt's runs alone are counted.
             let mut reaped = ReapedRuns::default();
             let read = link.read_reap(|reaping| reaped.said(reaping, &at));
             let read = read.inspect_err(|error| {

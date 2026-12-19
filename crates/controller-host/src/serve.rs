@@ -287,7 +287,11 @@ fn listed(home: &Path, request: ListRequest) -> Result<Listed, String> {
         all,
         controller,
     } = request;
-    let (prefixes, at) = (&prefixes[..], &next::At::Controller(controller.to_string()));
+    let at = &next::At::Controller {
+        config: None,
+        name: controller.into(),
+    };
+    let prefixes = &prefixes[..];
     let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
     let runs = workspace::runs_below(home);

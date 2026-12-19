@@ -1,10 +1,3 @@
-//! A client's end of its link to a controller: it reaches the controller over SSH, sends it a task
-//! as a job, and follows, cancels, reaps, lists and views the runs there.
-//!
-//! Each connection is direct. A workspace keeps the controller's last known address. A command
-//! tries the actual request there first and repairs a failed opening under the workspace's lock.
-//! Each link owns its SSH process. Dropping it frees the connection.
-
 mod archive;
 mod aws;
 mod commands;
@@ -56,7 +49,17 @@ pub fn copies(name: &Name) -> Result<PathBuf, String> {
     Ok(PathBuf::from(Workspace::find()?.runs_utf8()?).join(name))
 }
 
-/// When a pause of `pause` ends, as a message says it: `now`, or `in <seconds> s`.
+pub fn at(client: &config::Client) -> next::At {
+    named(&client.controller.name, client.config.as_deref())
+}
+
+fn named(name: &Name, config: Option<&str>) -> next::At {
+    next::At::Controller {
+        config: config.map(str::to_owned),
+        name: name.to_string(),
+    }
+}
+
 fn when(pause: Duration) -> String {
     match pause.as_secs() {
         0 => "now".to_owned(),
@@ -64,14 +67,10 @@ fn when(pause: Duration) -> String {
     }
 }
 
-/// The file at `path`, made 0600 if it isn't there, once this process holds a lock of it; while
-/// another holds it, says `waiting` first.
 fn locked(path: &Path, waiting: fmt::Arguments<'_>) -> Result<File, String> {
     held(private(path)?, path, waiting)
 }
 
-/// `file`, opened at `path`, once this process holds a lock of it; while another holds it, says
-/// `waiting` first.
 fn held(file: File, path: &Path, waiting: fmt::Arguments<'_>) -> Result<File, String> {
     match file.try_lock() {
         Ok(()) => return Ok(file),
@@ -97,6 +96,7 @@ fn private(path: &Path) -> Result<File, String> {
 pub(crate) struct Reached {
     find: Find,
     name: Name,
+    config: Option<String>,
     alias: String,
     kept: PathBuf,
     location: Location,
@@ -104,17 +104,13 @@ pub(crate) struct Reached {
 }
 
 impl Reached {
-    pub(crate) fn reach(settings: &config::Controller) -> Result<Self, String> {
+    pub(crate) fn reach(client: &config::Client) -> Result<Self, String> {
         let config::Controller {
             name,
             find,
             modal: _,
-        } = settings;
+        } = &client.controller;
         let alias = match find {
-            // By the controller's name, rather than the instance that the tag finds, so that the
-            // tag that names the controller can't lead this machine's key to another instance.
-            // One for each of its addresses, so that a host that answered at the other, as one in
-            // this machine's VPC may at a private address, pins no key and keeps no `found` here.
             Find::Ec2 {
                 region,
                 interface: Interface::PrivateIp,
@@ -123,7 +119,6 @@ impl Reached {
                 region,
                 interface: Interface::PublicIp,
             } => format!("{name}.{}.public_ip", region.as_str()),
-            // As `ssh` names a host at a port other than 22 in `known_hosts`.
             Find::Address(address) => format!("[{}]:{}", address.host(), address.port()),
         };
         let location = Location::new(Workspace::find()?.controller().join(&alias))?;
@@ -131,11 +126,16 @@ impl Reached {
         Ok(Self {
             find: find.clone(),
             name: name.clone(),
+            config: client.config.clone(),
             alias,
             kept,
             location,
             linked: None,
         })
+    }
+
+    fn at(&self) -> next::At {
+        named(&self.name, self.config.as_deref())
     }
 
     fn found(&self) -> Result<Found, String> {
@@ -146,8 +146,6 @@ impl Reached {
         }
     }
 
-    /// Where the controller is: the instance that EC2 finds by its tag, which this starts if it is
-    /// stopped, or the address that the configuration names.
     fn locate(&self) -> Result<Located, String> {
         match &self.find {
             Find::Ec2 { region, interface } => find(region, &self.name, *interface),
@@ -165,7 +163,6 @@ impl Reached {
         )
     }
 
-    /// Why the controller refused this machine's key, and the line its admin adds to admit it.
     fn key_refused(&self) -> Result<String, String> {
         let public = self.kept.join("key.pub");
         let line = fs::read_to_string(&public).context(public.display())?;
@@ -227,8 +224,6 @@ impl Reached {
             "StrictHostKeyChecking=accept-new",
             "LogLevel=ERROR",
             "Compression=no",
-            // So that a connection whose other end is gone, as when this machine slept, ends within
-            // minutes, rather than when TCP gives up.
             "ServerAliveInterval=30",
         ];
         for option in options {

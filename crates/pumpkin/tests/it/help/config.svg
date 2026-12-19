@@ -18,9 +18,9 @@
   <rect width="100%" height="100%" y="0" rx="4.5" class="bg" />
 
   <text xml:space="preserve" class="container fg">
-    <tspan x="10px" y="28px"><tspan>The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Use</tspan>
+    <tspan x="10px" y="28px"><tspan>The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Each</tspan>
 </tspan>
-    <tspan x="10px" y="46px"><tspan>--config to select another file for `pumpkin check` or `pumpkin run`. The tables</tspan>
+    <tspan x="10px" y="46px"><tspan>command that reads it takes --config, which selects another file. The tables</tspan>
 </tspan>
     <tspan x="10px" y="64px"><tspan>below list the accepted keys. For local containerd runs, use [buildkit] with one</tspan>
 </tspan>

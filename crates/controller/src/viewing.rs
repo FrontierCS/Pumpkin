@@ -1,17 +1,3 @@
-//! The view's requests for the runs' data, asked of the controller's `serve` over a link
-//! ([`Viewing`]), which is opened when a request needs it and kept between requests. What it
-//! asks, and how it is answered, is the view's ([`view`]).
-//!
-//! It never starts a stopped controller on its own, as the page asks every few seconds, which
-//! would otherwise start it again and again, and pay for it, with no one reading: once a link
-//! can't be opened, it asks EC2 whether the controller runs, and while it is stopped or on its
-//! way to running or to being stopped, or its `sshd` doesn't answer, each request asks EC2 and
-//! that `sshd` again in place of opening a link; the controller starts only when
-//! [`Viewing::start`] is called. A controller at the address that the configuration names is
-//! never stopped, and only its `sshd` is asked. A request opens a link with one attempt, as the
-//! page asks again after a pause of its own, and the view answers no other request while one
-//! waits.
-
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
@@ -19,40 +5,32 @@ use ::aws::Cli;
 use config::{Find, Interface};
 use controller_protocol::link::ViewRequest;
 use view::{Remote, Unviewed, Viewed};
-use voice::say;
+use voice::{next, say};
 
 use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
 use super::{Address, CONNECT_TIMEOUT, Located, Reached};
 
-/// What one request over one link came to.
 enum Over {
     Viewed(Viewed),
-    /// The link gave no reply.
     Unanswered(Unlinked),
-    /// No link could be opened.
     Unopened(Unlinked),
 }
 
-/// The channel to the view on a controller, opened when a request needs it.
 pub struct Viewing {
     reached: Reached,
     build: Build,
     located: Located,
     linked: Option<Linked>,
-    /// Whether the controller couldn't answer at the last request, so that the next asks EC2 and
-    /// its `sshd` first rather than wait out a connection to an instance that doesn't run.
     down: bool,
-    /// Connected at the first call to EC2.
     cli: Option<Cli>,
 }
 
 impl Viewing {
-    /// Reaches the controller that `client` names, which starts it if it is stopped.
     pub fn reach(client: &config::Client) -> Result<Self, String> {
         let expected = "expected to send it to the controller, to read the runs there";
         let build = Build::of_this(expected)?;
-        let reached = Reached::reach(&client.controller)?;
+        let reached = Reached::reach(client)?;
         let (linked, found) = reached.opening(&build)?;
         Ok(Self {
             reached,
@@ -70,24 +48,17 @@ impl Remote for Viewing {
         self.reached.name.as_str()
     }
 
-    /// The reply to a `GET` of `target`, deflated if `deflate` and that is shorter, over the link,
-    /// which is opened if need be, and once more over another if the link ended before the reply
-    /// was whole, as an idle one does.
-    ///
-    /// # Errors
-    ///
-    /// [`Unviewed::Stopped`] or [`Unviewed::Down`] while the controller can't answer, as they
-    /// say; else [`Unviewed::Failed`] if a link can't be opened, or the `serve` gives no reply but
-    /// by the link's end, or the link opened anew ends too.
+    fn at(&self) -> next::At {
+        self.reached.at()
+    }
+
     fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed> {
         if self.down {
-            // An EC2 that can't be asked says nothing of the controller, which a link may reach.
             match self.answerable() {
                 Err(down @ (Unviewed::Stopped | Unviewed::Down(_))) => return Err(down),
                 Ok(()) | Err(Unviewed::Failed(_)) => self.down = false,
             }
         }
-        // What it asks for only reads, so it is safe to ask again.
         let over = match self.once(target, deflate) {
             Over::Unanswered(Unlinked::Cut { .. }) => self.once(target, deflate),
             over @ (Over::Viewed(_)
@@ -111,13 +82,6 @@ impl Remote for Viewing {
         })
     }
 
-    /// Starts the controller's instance, as `start-instances` does, and says so; a request then
-    /// finds when it answers.
-    ///
-    /// # Errors
-    ///
-    /// Fails if EC2 refuses, as when the instance is stopping, or the controller is at the
-    /// address that the configuration names, which has no instance to start.
     fn start(&mut self) -> Result<(), String> {
         let Self { reached, cli, .. } = self;
         let Located::Ec2 { instance: id, .. } = &self.located else {
@@ -137,8 +101,6 @@ impl Remote for Viewing {
 }
 
 impl Viewing {
-    /// Whether the controller runs, as EC2 says, and its `sshd` answers at its address that
-    /// the configuration names, which becomes where it is found.
     fn answerable(&mut self) -> Result<(), Unviewed> {
         let Self {
             reached,
@@ -165,7 +127,6 @@ impl Viewing {
         let down = match (state.as_str(), address) {
             ("running", None) => aws::unaddressed(name, instance, interface),
             ("running", Some(address)) => {
-                // A public address changes at each start, so one started since is elsewhere.
                 if address != *found {
                     *found = address;
                     *linked = None;
@@ -184,7 +145,6 @@ impl Viewing {
             ("stopping", _) => {
                 format!("controller `{name}` is stopping: start it once it has stopped")
             }
-            // As when it was terminated, and another made in its place, which `reach` finds.
             (state, _) => {
                 return Err(Unviewed::Failed(format!(
                     "controller `{name}`, {instance}, is {state}: stop this view and start it \
@@ -195,18 +155,14 @@ impl Viewing {
         Err(Unviewed::Down(down))
     }
 
-    /// The reply over the link, opened if need be, but never again over another.
     fn once(&mut self, target: &str, deflate: bool) -> Over {
         let mut linked = match self.linked.take() {
             Some(linked) => linked,
-            // Once, as the page asks again after a pause, which lets the view answer others.
             None => match Linked::open(&self.reached, &self.build, &self.located) {
                 Ok(linked) => linked,
                 Err(unlinked) => return Over::Unopened(unlinked),
             },
         };
-        // What is left of the exchange would be read as the next one's, so a link that fails is
-        // dropped, which ends its `ssh`.
         let request = ViewRequest {
             target: target.to_owned(),
             deflate,
@@ -232,8 +188,6 @@ impl Viewing {
     }
 }
 
-/// The connection to EC2 in the controller's region, made at its first use, and the controller's
-/// address that the configuration names.
 fn connected<'a>(
     cli: &'a mut Option<Cli>,
     reached: &Reached,
@@ -253,8 +207,6 @@ fn connected<'a>(
     Ok((made, *interface))
 }
 
-/// Whether a connection to `address` opens within `CONNECT_TIMEOUT`, as `ssh` waits for one, to
-/// the first of its host's addresses that takes one, or why not.
 fn probed(address: &Address) -> io::Result<()> {
     let mut last = None;
     for socket in (address.host(), address.port()).to_socket_addrs()? {

@@ -1,7 +1,3 @@
-//! Starting a run, and the driver that drives it: `pumpkin run`'s part, which starts the driver
-//! and says that the run has started, and the driver's, which places the roles, connects the
-//! providers that they are placed on, builds the task and executes the run.
-
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -35,14 +31,7 @@ use crate::driver::{Driver, Handoff};
 use crate::sandboxd::Sandboxd;
 use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
 
-/// Starts run `id` in a driver of its own, and returns once the run has started, or with
-/// `flags.wait` once it has ended. It says nothing of how to follow the run to a follower
-/// ([`Reader`]). The commands it says to run next name `flags.controller`, if given, as a
-/// controller's job is given its client's name for the controller.
 pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
-    // Absolute, so that the record's path, which the driver says and `run` opens, names it from
-    // any directory. A runs directory not given is left for the driver to find as `run` does,
-    // so that the driver's flags are those that the operator gave.
     let (_, runs) = runs_dir(flags.runs.clone())?;
     let cli::Waiting(wait) = flags.wait;
     let flags = cli::Run {
@@ -50,11 +39,12 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
         ..flags
     };
     let named = &match &flags.controller {
-        Some(controller) => next::At::Controller(controller.to_string()),
+        Some(controller) => next::At::Controller {
+            config: None,
+            name: controller.to_string(),
+        },
         None => next::At::Runs(runs.clone()),
     };
-    // The driver parses these as `run`'s own, and finds everything else wrong with them. The
-    // entry comes last, after `--`, so that a path that starts with `-` is not taken for a flag.
     let mut args: Vec<OsString> = vec!["run".into()];
     for (flag, value) in flags.given() {
         args.extend([flag.into(), value.into()]);
@@ -69,8 +59,6 @@ pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit
             let id = record.id();
             say(format_args!("run {id} started"));
             if let Some(printed) = wait {
-                // Whether the run is still live by now depends on how fast it went, which tells
-                // the operator nothing: `run` follows the run it started however soon it ends.
                 following(&record, "run");
                 let ending = followed(&record)?;
                 return end(&record, &ending, printed, named, record.args());
@@ -116,8 +104,6 @@ fn unstarted(
     }
 }
 
-/// The arguments of `run` as its record keeps them, paths made absolute, so that every ending can
-/// say how to run it again: its flags, then its entry.
 fn recorded_args(run: &cli::Run) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
     for (flag, path) in run.given() {
@@ -129,22 +115,15 @@ fn recorded_args(run: &cli::Run) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// The driver of the run that `driver` names, until the run ends; `driver` is the command line
-/// that [`Driver::spawn`] gives it. A run that stops short of its outcome is a failure.
 pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let (id, reader, run) = driver_started(driver)?;
     let words = recorded_args(&run)?;
-    // A controller's client says how to run it again from its own workspace: from its copy of
-    // the record, or, of a job that made none, from the job's log.
     let again = (reader == Reader::Operator).then(|| next::run_again(&words));
     let (runs, _) = runs_dir(run.runs.clone())?;
     let sandboxd = Sandboxd::find(run.sandboxd.as_deref().map(PathBuf::from))?;
     let config = config_path(run.config.clone())?;
-    // Before building or starting the record, so a signal cancels in-flight build process groups
-    // cleanly and stops a begun run without losing its record.
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
     caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
-    // Connected providers borrow the BuildKit daemon for the rest of the run.
     let mut buildkit = None;
     let prepared = build_local(&id, &run, &config, &mut buildkit, reader);
     let Prepared {
@@ -163,7 +142,6 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let pushed = placed_on.iter().filter(|(_, connected)| connected.pushes());
     let names: Vec<String> = pushed.map(|(name, _)| format!("`{name}`")).collect();
     let on = placed_on.as_ref().map(Connected::provider);
-    // A follower follows a controller's job, whose driver runs in the job's unit.
     let unit = (reader == Reader::Follower).then(|| format!("{}.service", job::unit_name(&id)));
     let kept = Recorded {
         args: &words,
@@ -178,9 +156,6 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let (id, dir) = (prepared.id().to_owned(), prepared.dir().to_owned());
     begun(&id, &dir, &names, reader);
     driver::locked(&id)?;
-    // `execute` records why the run stopped in its `outcome.json`; these lines, the driver's last,
-    // then close that ending, which a controller's client says from its copy instead.
-    // Binds nothing, so every run has one, whether or not a role's sandboxes listen.
     let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
     let bodies = Bodies::new(&sources, &run.args.0);
     let executed = prepared.execute(
@@ -201,11 +176,6 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Says to `reader` that run `id` is begun: to the operator, where it is recorded, `dir`, before
-/// `run` hears of it, so that whatever ends both later, the record is named; and that its images
-/// are published on the providers `pushing` names, if any, as verifying manifests or importing
-/// them from the registry may take minutes before the run starts. A follower is sent the record
-/// as the run ends, which names it there.
 fn begun(id: &str, dir: &Path, pushing: &[String], reader: Reader) {
     if reader == Reader::Operator {
         say(format_args!("run {id} records into {}", dir.display()));
@@ -232,8 +202,6 @@ fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), Str
         run,
     } = driver;
     driver::die_with_run(run_pid)?;
-    // `ps` and `pgrep` show the driver by this name, rather than as `exe`, the base name of the
-    // path that `run` executes.
     rustix::thread::set_name(driver::NAME).context("naming the driver failed")?;
     // Each of the driver's sessions holds descriptors open while its sandbox lasts. The driver
     // never calls `select`, so it takes its hard limit, as systemd's `LimitNOFILE=` doc advises:
@@ -245,7 +213,6 @@ fn driver_started(driver: cli::Driver) -> Result<(RunTag, Reader, cli::Run), Str
     limit.current = limit.maximum;
     let raised = rustix::process::setrlimit(Resource::Nofile, limit);
     raised.context("raising the driver's soft limit on open files to its hard limit failed")?;
-    // `run` passes on its own command line, which it has parsed, but anyone can start the driver.
     let Some(run) = cli::parse(run).ok().and_then(cli::Command::into_run) else {
         let refused = "the driver was asked for something other than `pumpkin run` asks of it: \
                        start a run with `pumpkin run`";
@@ -439,7 +406,6 @@ fn prepare_remote<'e>(
     Ok((placed_on, private, built))
 }
 
-/// Reject tasks that cannot fit before connecting a builder or building images.
 fn build<'e>(
     id: &RunTag,
     task: task::Task<'_>,
@@ -603,8 +569,6 @@ impl Connected<'_> {
         }
     }
 
-    /// Whether publishing its sandboxes' images verifies exported manifests (EC2) or imports them
-    /// from the registry (Modal), rather than running local containerd images directly.
     fn pushes(&self) -> bool {
         match self {
             Self::Containerd(_) => false,
@@ -613,7 +577,6 @@ impl Connected<'_> {
     }
 }
 
-/// Placement errors name the operator's configuration or the controller as the client knows it.
 enum Offered<'a> {
     Here { entry: &'a Path, config: &'a Path },
     Controller { name: &'a config::controller::Name },
@@ -669,9 +632,6 @@ fn say_each(errors: ParseErrors, source_map: &SourceMap) {
     }
 }
 
-/// What the driver fails with, refused `error` before the record is begun: once it has said
-/// `error`, the command that runs it again, `again`; or `error` alone without one, as a
-/// controller's client says what to do next ([`driver_run`]).
 fn refused(error: String, again: Option<&str>) -> String {
     let Some(again) = again else {
         return error;

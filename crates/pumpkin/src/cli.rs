@@ -1,14 +1,3 @@
-//! `pumpkin`'s command line: [`parse`] reads it with clap into a [`Command`], each command a
-//! struct of its operands and flags.
-//!
-//! The doc comments of the commands and their arguments are the help texts, as clap reads them:
-//! the first line is the summary. They say what each command and option means, and the guides in
-//! `docs/` say how the commands fit together. `-h` or `--help` before `--` prints the help of the
-//! command that the line names, as `pumpkin help` does, which also prints the topics, such as
-//! [`CONFIG`]. The commands that [`RARE`] names are hidden from clap's list and listed apart. The
-//! driver's command, which `pumpkin run` starts, is hidden and has no help.
-//! `pumpkin-admin`'s command line is [`admin`]'s. What a command does is left to its own module.
-
 pub(crate) mod admin;
 mod notes;
 
@@ -144,7 +133,6 @@ enum Parsed {
     Driver(Driver),
 }
 
-// Hidden from clap's list of commands, so `command` lists them apart.
 const RARE: [&str; 2] = ["reap", "controller"];
 
 /// The actions of `pumpkin controller`.
@@ -167,8 +155,6 @@ enum Action {
         #[arg(last = true, required = true, value_name = "command")]
         command: Vec<OsString>,
     },
-    // A host that has `pumpkin-boot.service` runs `boot` with every installed build and fails if
-    // any refuses.
     #[command(hide = true)]
     Boot,
     /// Answer a client on the standard input and output.
@@ -324,7 +310,6 @@ impl FromArgMatches for TaskArgs {
     fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
         let given = matches.get_many::<String>(ARG).into_iter().flatten();
         let args = lang::Args::parse(given.map(String::as_str)).map_err(|problems| {
-            // clap says the first problem of a line alone.
             let Some(first) = problems.into_iter().next() else {
                 unreachable!(
                     "`lang::Args::parse` failed with no problem, though it fails with each"
@@ -486,6 +471,9 @@ pub(crate) struct Wait {
     pub(crate) run: RunName,
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
+    #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) config: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
@@ -499,6 +487,9 @@ pub(crate) struct View {
     /// the configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
+    #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) config: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
@@ -513,6 +504,9 @@ pub(crate) struct Ls {
     /// configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
+    #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) config: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
@@ -535,6 +529,9 @@ pub(crate) struct Cancel {
     pub(crate) run: RunName,
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT), help = RUNS_HELP)]
     pub(crate) runs: Option<String>,
+    #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) config: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
@@ -549,6 +546,9 @@ pub(crate) struct Reap {
     /// configuration names no controller).
     #[arg(long, value_name = "dir", value_parser = utf8(RUNS_NAMED_NEXT))]
     pub(crate) runs: Option<String>,
+    #[arg(long, value_name = "file", value_parser = utf8(NAMED_NEXT), help = CONFIG_HELP)]
+    #[arg(conflicts_with = "runs")]
+    pub(crate) config: Option<String>,
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
@@ -688,7 +688,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     let line = iter::once(OsString::from("pumpkin")).chain(args.iter().cloned());
     let matches = cli.try_get_matches_from_mut(line).map_err(refusal)?;
     let parsed = Parsed::from_arg_matches(&matches).map_err(|error| {
-        // Only `--arg`'s check fails here, in a command that the line names, whose usage it shows.
         match named
             .as_deref()
             .and_then(|name| cli.find_subcommand_mut(name))
@@ -702,9 +701,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
 
 /// The first word of `args` that isn't a flag, and the name of `cli`'s listed command that it
 /// names, if any. `args` are a command line of `cli` without the program's name.
-// clap's error doesn't name the command it was found in; the first word does, as only `-h`,
-// `--help`, `-V` and `--version` may come before it. A command that no list shows has no help to
-// print or to point to.
 fn first_word(cli: &clap::Command, args: &[OsString]) -> (Option<usize>, Option<String>) {
     let first = args
         .iter()
@@ -771,7 +767,6 @@ fn command_of(cli: &mut clap::Command, parsed: Parsed) -> Result<Command, clap::
 }
 
 fn job_run(cli: &mut clap::Command, command: Vec<OsString>) -> Result<Run, clap::Error> {
-    // The job's command is a whole command line of its own, so it is parsed as one.
     let parsed = parse(command).map_err(|refusal| refusal.error)?;
     parsed.into_run().ok_or_else(|| {
         let problem = "the job's command isn't `run`: give one";
@@ -809,7 +804,6 @@ fn help_of(cli: &mut clap::Command, topic: Option<&str>) -> Result<Command, clap
         "there is no help for `{topic}`: expected a command ({}) or a topic (`config`)",
         names.join(", ")
     );
-    // Found in `help`, so the error shows that command's usage.
     Err(match cli.find_subcommand_mut("help") {
         Some(command) => command.error(ErrorKind::InvalidValue, problem),
         None => cli.error(ErrorKind::InvalidValue, problem),
@@ -836,8 +830,6 @@ const STYLES: Styles = Styles::styled()
 
 /// Styles `cli` in cargo's palette. Gives it the flags that `parse` answers, `-h`, `--help`, `-V`
 /// and `--version`, in place of clap's own.
-// No command has a help flag of clap's, so a usage error ends without clap's pointer to it, and
-// the command that prints its help is said instead.
 fn flagged(cli: clap::Command) -> clap::Command {
     let help = Arg::new("help").short('h').long("help").global(true);
     let help = help.action(ArgAction::SetTrue).help("Print help");
@@ -881,7 +873,6 @@ fn noted(mut cli: clap::Command, notes: &[Notes]) -> clap::Command {
 fn ended(command: &mut clap::Command, path: &[&str], text: &str) {
     match path {
         [] => {
-            // The styles of what already ends the help stay as they are.
             let above = command.get_after_help();
             let above = above.map_or_else(String::new, |above| format!("{}\n\n", above.ansi()));
             *command = mem::take(command).after_help(format!("{above}{text}"));

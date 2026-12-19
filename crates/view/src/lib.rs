@@ -1,21 +1,3 @@
-//! `pumpkin view`: the runs' records served to a browser, from this machine or through the view on
-//! a controller.
-//!
-//! A `View` holds each run it has been asked about between requests, as a fold of its log that is
-//! read further on each request, so that a page that polls reads only what the log has grown by.
-//! Its replies are JSON, built here and in `json`, `talk` and `trace`. The view that asks over a
-//! link gets the same replies ([`Answering`]).
-//!
-//! A run that has ended is listed from its record, read once, as an ended record doesn't change;
-//! one that is lost, whose driver ended without an outcome, is read again until a reap writes it.
-//! The view names a record only by its id as a [`RunTag`], below the runs directory, so that no
-//! path a request gives reaches the disk.
-//!
-//! A request is answered only if it names a loopback `Host` (`http`) and carries the token that
-//! `pumpkin view` printed, bar the page's own files; a run's cancel and the controller's start,
-//! the requests that change anything, are also refused unless they come from the page's own
-//! origin.
-
 mod asked;
 mod cancel;
 mod failure;
@@ -50,26 +32,14 @@ use self::http::{Method, Request, Response, Sent};
 use self::json::{listed_json, live_row, record_json, run_json};
 use self::talk::Talk;
 
-/// The most runs in one reply of the run list; `next` says where the following reply begins.
 const LIST_PAGE_RUNS: usize = 100;
 
-/// The most bytes of log in one window of a run's log, but for a single line longer than that.
-///
-/// A page reads a log one window at a time, each a round trip, so the window is large enough to
-/// read a log in few trips over a slow link, and small enough that the JSON of one answer stays a
-/// few MiB.
 const LOG_WINDOW_BYTES: u64 = 1024 * 1024;
 
-/// How many of a run's latest log lines are kept in memory, to answer a poll without reading the
-/// file: a live run's log gains a few between two polls.
 const RECENT_LINES: usize = 100;
 
-/// How many runs that have ended `View` keeps held; the one read longest ago goes first. A run's
-/// page is read again and again while it is open, and a person opens a few at a time.
 const HELD_ENDED_RUNS: usize = 8;
 
-/// Serves `runs`, which `serving` names, on 127.0.0.1 at `port`, or else at a free one, until the
-/// process is stopped.
 pub fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, String> {
     let Runs(source) = runs;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port.unwrap_or(0)))
@@ -93,12 +63,9 @@ pub fn view(runs: Runs, serving: &str, port: Option<u16>) -> Result<Infallible, 
     serve(&listener, &mut local)
 }
 
-/// The runs that the view serves.
 pub struct Runs(Source);
 
 impl Runs {
-    /// The runs in the directory `runs`, as `--runs` named it if `given`, or as found by default,
-    /// which the commands to run next name as `absolute`.
     pub fn here(runs: String, given: bool, absolute: String) -> Self {
         let view = Box::new(View::new(
             PathBuf::from(&runs),
@@ -111,17 +78,13 @@ impl Runs {
         })
     }
 
-    /// The runs of the controller that `remote` asks.
     pub fn controller(remote: Box<dyn Remote>) -> Self {
         Self(Source::Controller(remote))
     }
 }
 
-/// The view of the runs below a controller's home that `serve` keeps for a link's life, which
-/// holds what it has read of the runs that are live, and lists each run with its member.
 pub struct Answering {
     home: PathBuf,
-    /// Made at the first request, which names the controller as the client does.
     view: Option<View>,
 }
 
@@ -133,13 +96,12 @@ impl Answering {
         }
     }
 
-    /// The answer to a `GET` of `target`, as the page's requests are answered, with its body
-    /// deflated if `deflate` and that is shorter, and its commands to run next naming the
-    /// controller as `controller`.
     pub fn answer(&mut self, target: &str, deflate: bool, controller: String) -> Viewed {
-        let at = next::At::Controller(controller);
+        let at = next::At::Controller {
+            config: None,
+            name: controller,
+        };
         let home = &self.home;
-        // The command that runs a run again from here would name the controller's paths.
         let view = self.view.get_or_insert_with(|| View {
             again: false,
             jobs: Some(home.join(jobs::JOBS)),
@@ -150,7 +112,6 @@ impl Answering {
             Ok(request) => api(&request, view),
             Err(refused) => refused,
         };
-        // A page's file, the one answer a browser may keep, is never asked for here.
         let Sent {
             status,
             content_type,
@@ -170,28 +131,23 @@ impl Answering {
 struct Local {
     source: Source,
     token: String,
-    /// The port the view is served at, which its page's `Origin` names.
     port: u16,
     cancels: cancel::Cancels,
     page: page::Page,
 }
 
 enum Source {
-    /// The runs in a directory here, which a refusal names as `runs_given`, as it was given, or
-    /// found by default.
     Here { view: Box<View>, runs_given: String },
-    /// The controller's runs, which its `serve` answers requests for.
     Controller(Box<dyn Remote>),
 }
 
-/// A controller whose view this one asks for its runs' data, and can start.
 pub trait Remote {
     fn name(&self) -> &str;
+    fn at(&self) -> next::At;
     fn ask(&mut self, target: &str, deflate: bool) -> Result<Viewed, Unviewed>;
     fn start(&mut self) -> Result<(), String>;
 }
 
-/// The view's reply, as its HTTP gives it.
 pub struct Viewed {
     pub status: Status,
     pub content_type: ContentType,
@@ -199,52 +155,32 @@ pub struct Viewed {
     pub body: Vec<u8>,
 }
 
-/// Why the view on the controller gave no reply.
 pub enum Unviewed {
-    /// The controller is stopped, so that [`Remote::start`] would end that. Only a controller
-    /// that can be started and stopped ever is.
     Stopped,
-    /// The controller can't answer now, as when it is on its way to running or to being stopped,
-    /// or its `sshd` doesn't answer: why.
     Down(String),
-    /// Why, with what was being done.
     Failed(String),
 }
 
-/// The runs of one directory, as the view reads them.
 struct View {
     runs: PathBuf,
-    /// Whether `--runs` named `runs`, which the list then needs to exist.
     given: bool,
-    /// Where the commands to run next find the runs.
     at: next::At,
-    /// Whether a run's reply carries the command that runs it again.
     again: bool,
-    /// The directory of the runs' jobs, on a controller. A job names its run's member, and is
-    /// listed as `ls` lists it while its run has no record.
     jobs: Option<PathBuf>,
-    /// The list row of each run that has ended, or is lost.
     ended: BTreeMap<String, Row>,
-    /// Each run held as a fold of its log.
     held: BTreeMap<String, Held>,
-    /// Each run's log epoch, kept after its `Held` is dropped.
     log_epochs: BTreeMap<String, u64>,
-    /// How many runs have been read, in order.
     reads: u64,
-    /// How many `Held`s have been made.
     made: u64,
-    /// The traces of runs' callers, the last read last, as [`trace::TRACE_PASSES`] bounds them.
     trace: Vec<trace::Trace>,
 }
 
 struct Row {
     record: Record,
-    /// Whether the run ended as lost, which a record that later ends otherwise supersedes.
     lost: bool,
     json: JsonRow,
 }
 
-/// A complete JSON value shared by the cache and the list page being assembled.
 #[derive(Clone)]
 struct JsonRow(Rc<str>);
 
@@ -254,30 +190,21 @@ impl From<Value> for JsonRow {
     }
 }
 
-/// A run read so far: its record and the fold of its log, with what the replies are made from.
 struct Held {
     record: Record,
     fold: LogFold,
-    /// What the lines taken say of the run, read again only once a take gains a line or the
-    /// run's ending changes, and shared by every answer until then.
     readout: Readout,
     talk: Option<Talk>,
     failures: Failures,
     task: Option<String>,
-    /// The byte at which each line of the log starts.
     lines: Vec<u64>,
-    /// The last [`RECENT_LINES`] lines, each with its byte.
     recent: VecDeque<(u64, Vec<u8>)>,
     ending: Option<Ending>,
-    /// How many times the log has started over: a byte of an earlier epoch means nothing now.
     log_epoch: u64,
-    /// What the view found of the log when it last started over, which the run's row says.
     started_over: Option<String>,
-    /// The value of `View::reads` when it was last read.
     read: u64,
     exchanges: trace::Exchanges,
     ops: trace::Ops,
-    /// The value of `View::made` when it was made, which a trace compares.
     made: u64,
 }
 
@@ -305,7 +232,6 @@ impl Held {
 
     fn look(&mut self) -> Result<(), ReadError> {
         let (ended, log_epoch) = (self.ending.is_some(), self.log_epoch);
-        // How it ended first, so that the log taken after holds every record before the end.
         let ending = self.record.ending()?;
         let changed = ending != self.ending;
         self.ending = ending;
@@ -321,7 +247,6 @@ impl Held {
 
     fn take(&mut self) -> Result<(), ReadError> {
         if self.talk.is_none() {
-            // A run writes both before it creates its log, so a log without them has no line.
             let (Some(ir), Some(places)) = (self.record.ir()?, self.record.places()?) else {
                 return Ok(());
             };
@@ -356,7 +281,6 @@ impl Held {
         })?;
         if let Some(started_over) = started_over {
             let said = format!("run {}: {started_over}", self.record.id());
-            // What was derived of the log before is not of this one.
             let record = Record::open(self.record.dir())?;
             let ending = self.ending.take();
             *self = Self::new(record, self.log_epoch + 1, self.made)?;
@@ -376,8 +300,6 @@ fn token() -> Result<String, String> {
     Ok(format!("{:032x}", u128::from_be_bytes(random)))
 }
 
-/// An accepted connection that has sent nothing yet, as a browser opens one to use later, or
-/// never.
 struct Silent {
     stream: TcpStream,
     accepted: Instant,
@@ -386,11 +308,7 @@ struct Silent {
 fn serve(listener: &TcpListener, local: &mut Local) -> Result<Infallible, String> {
     let mut silent: Vec<Silent> = Vec::new();
     loop {
-        // A connection waits here until it sends a byte, so that one that never does holds up no
-        // other, and is dropped after `http::IDLE`.
         let (incoming, sent) = wait(listener, &silent)?;
-        // All that had sent when the wait ended are answered, first accepted first, before the
-        // next wait, so none waits on a connection accepted after it.
         let mut still = Vec::with_capacity(silent.len());
         for (connection, sent) in silent.into_iter().zip(sent) {
             if sent {
@@ -419,7 +337,6 @@ fn wait(listener: &TcpListener, silent: &[Silent]) -> Result<(bool, Vec<bool>), 
             .iter()
             .map(|connection| PollFd::new(&connection.stream, PollFlags::IN)),
     );
-    // `silent` is in the order accepted, so its first is the first to reach `IDLE`.
     let timeout = silent.first().map(|first| {
         let left = (first.accepted + http::IDLE).saturating_duration_since(Instant::now());
         let Ok(left) = Timespec::try_from(left) else {
@@ -428,7 +345,6 @@ fn wait(listener: &TcpListener, silent: &[Silent]) -> Result<(bool, Vec<bool>), 
         left
     });
     match event::poll(&mut polled, timeout.as_ref()) {
-        // A signal ends the wait early, with nothing ready.
         Ok(_) | Err(Errno::INTR) => {}
         Err(error) => return Err(format!("waiting on the view's connections failed: {error}")),
     }
@@ -437,8 +353,6 @@ fn wait(listener: &TcpListener, silent: &[Silent]) -> Result<(bool, Vec<bool>), 
 }
 
 fn answer_sent(stream: TcpStream, local: &mut Local) {
-    // One that ends, or fails, before its first byte asked nothing: a browser closes its spare
-    // connections so.
     if !stream.peek(&mut [0]).is_ok_and(|bytes| bytes > 0) {
         return;
     }
@@ -448,14 +362,7 @@ fn answer_sent(stream: TcpStream, local: &mut Local) {
 }
 
 fn answer(stream: TcpStream, local: &mut Local) -> std::io::Result<()> {
-    // A request sent in part holds back every other connection until `STALL` after its first
-    // byte; a browser sends each request whole.
     let read = http::read(&stream, Instant::now() + http::STALL)?;
-    // No deadline for making the answer: it is made of this machine's records, which
-    // no client can slow, or relayed from the view on the controller, over an `ssh` whose
-    // `ServerAliveInterval` ends a dead connection; and one cut off would be thrown away once its
-    // cost was paid. The other connections wait while it is made, as the view answers one at a
-    // time.
     let (response, deflate) = match read {
         Ok(request) => (route(&request, local), request.deflate),
         Err(refused) => (refused, false),
@@ -463,7 +370,6 @@ fn answer(stream: TcpStream, local: &mut Local) -> std::io::Result<()> {
     http::write(stream, response, deflate)
 }
 
-/// Why a reply is not a `200`.
 enum Failed {
     NotFound(String),
     Unreadable(String),
@@ -493,7 +399,6 @@ impl Failed {
 }
 
 fn route(request: &Request, local: &mut Local) -> Response {
-    // The browser's own requests for the page's files can't carry the token header.
     if request.method == Method::Get
         && let Some(file) = local.page.file(&request.path)
     {
@@ -520,7 +425,7 @@ fn route(request: &Request, local: &mut Local) -> Response {
     };
     let at = match &local.source {
         Source::Here { view, .. } => view.at.clone(),
-        Source::Controller(remote) => next::At::Controller(remote.name().to_owned()),
+        Source::Controller(remote) => remote.at(),
     };
     if let Err(refused) = allowed(&asked, request, local.port, &at) {
         return refused;
@@ -547,7 +452,6 @@ fn route(request: &Request, local: &mut Local) -> Response {
     }
 }
 
-/// The view on the controller's reply to `request`, a `GET` of the runs' data.
 fn asked_there(remote: &mut dyn Remote, request: &Request) -> Response {
     match remote.ask(&request.target, request.deflate) {
         Ok(viewed) => {
@@ -564,7 +468,7 @@ fn asked_there(remote: &mut dyn Remote, request: &Request) -> Response {
                 "controller `{}` is stopped: start it by `POST {START}`, as the page's \
                  \"Start it\" does, or run a command that reaches it, which starts it: {}",
                 remote.name(),
-                next::of_runs("ls", &next::At::Controller(remote.name().to_owned()))
+                next::of_runs("ls", &remote.at())
             );
             let stopped = json!({ "error": stopped, "start": START });
             Response::json(&stopped).with_status(Status::ServiceUnavailable)
@@ -574,7 +478,6 @@ fn asked_there(remote: &mut dyn Remote, request: &Request) -> Response {
     }
 }
 
-/// The answer to `request`, a `GET` of the runs' data, with none of `route`'s checks.
 fn api(request: &Request, view: &mut View) -> Response {
     match asked(request) {
         Ok(asked) => answered(asked, view),
@@ -592,7 +495,6 @@ fn answered(asked: Asked, view: &mut View) -> Response {
         Asked::Run { id } => view.run_json(&id),
         Asked::Since { id, log, log_epoch } => view.since_json(&id, log, log_epoch),
         Asked::Log { id, at, log_epoch } => view.log_json(&id, at, log_epoch),
-        // Never asked of a view on a controller, as the view that asks answers these itself.
         Asked::Start => {
             return Response::refused(
                 Status::NotFound,
@@ -682,15 +584,12 @@ impl View {
         Ok(Response::json_text(body))
     }
 
-    /// The row of run `id`, whose record failed to read with `error`, as `ls` lists it when
-    /// another build made the record; else `error`.
     fn unread_row(&self, id: &str, error: ReadError) -> Result<JsonRow, String> {
         let listed = Listed::unread(&self.runs.join(id), error)?;
         let row = progress::Row::of(id, &listed, progress::now(), &self.at);
         Ok(listed_json(&self.membered(row)?, None).into())
     }
 
-    /// The row of job `id`, whose run has no record, as `ls` lists it, or `None` if no job is `id`.
     fn job_row(&self, id: &str) -> Result<Option<JsonRow>, String> {
         let Some(jobs) = &self.jobs else {
             return Ok(None);
@@ -704,7 +603,6 @@ impl View {
         Ok(Some(listed_json(&self.membered(row)?, None).into()))
     }
 
-    /// `row` with its run's member, if a job started the run.
     fn membered(&self, mut row: progress::Row) -> Result<progress::Row, String> {
         if let Some(jobs) = &self.jobs {
             row.member = jobs::run_member(&jobs.join(&row.id))?;
@@ -756,8 +654,6 @@ impl View {
         let now = progress::now();
         let lost = ending == Ending::Lost;
         let used = record.used()?;
-        // A lost run, or a reap's record of one, says what it used only in its log, which a row
-        // reads only then.
         let progress = match used {
             Some(_) => None,
             None => record.progress()?.progress,
@@ -794,12 +690,10 @@ impl View {
         let dir = self.runs.join(id);
         let path = dir.join("record.json");
         let has = match path.try_exists() {
-            // A file is no run, as the list shows directories alone.
             Err(error) if error.kind() == io::ErrorKind::NotADirectory => Ok(false),
             has => has,
         };
         if !has.context(path.display())? {
-            // Said without the runs directory, which is the server's, not the page's.
             return Err(Failed::NotFound(format!(
                 "no run that this view serves matches `{id}`: name the id of one that its list \
                  shows"
@@ -811,8 +705,6 @@ impl View {
         })
     }
 
-    /// Run `id`, held, or else of `record`, looked at again. Its fold is dropped if the look
-    /// fails, as what a take that failed part-way leaves can't be trusted.
     fn looked(&mut self, id: &str, record: Option<Record>) -> Result<&mut Held, ReadError> {
         let log_epoch = self.log_epochs.get(id).copied().unwrap_or(0);
         let made = self.made + 1;
@@ -835,9 +727,6 @@ impl View {
         Ok(run_json(held, &at, again))
     }
 
-    /// What run `id`'s log gained past byte `log`, a byte that a reply of `log_epoch` gave: `end`
-    /// and `live`, with the run if it is live or the log gained, and, if it gained, the records
-    /// from `log` on in a window, and `next`, the byte to ask from next.
     fn since_json(
         &mut self,
         id: &RunTag,
@@ -853,7 +742,6 @@ impl View {
             return Ok(json!({ "end": end, "live": live }));
         }
         let mut reply = if log == end {
-            // A live run's clock goes on while its log is quiet, as on a long call.
             json!({ "end": end })
         } else {
             window_json(held, from)?
@@ -869,7 +757,6 @@ impl View {
         Ok(window_json(held, at)?)
     }
 
-    /// Drops the folds of the runs that have ended, but the [`HELD_ENDED_RUNS`] read last.
     fn drop_ended(&mut self) {
         let mut ended: Vec<(u64, String)> = (self.held.iter())
             .filter(|(_, held)| held.ending.is_some())
@@ -892,16 +779,11 @@ impl Local {
                 }
                 self.cancels.start(id, &view.at)
             }
-            Source::Controller(remote) => {
-                let at = next::At::Controller(remote.name().to_owned());
-                self.cancels.start(id, &at)
-            }
+            Source::Controller(remote) => self.cancels.start(id, &remote.at()),
         }
     }
 }
 
-/// The index of the line that starts at `byte`, refused if `log_epoch` is not the log's, or if
-/// `byte` starts no line and is not the log's end.
 fn line_at(held: &Held, byte: u64, log_epoch: Option<u64>) -> Result<usize, Failed> {
     if log_epoch.is_some_and(|log_epoch| log_epoch != held.log_epoch) {
         let error = format!(
@@ -957,7 +839,6 @@ fn lines(held: &Held, read: std::ops::Range<usize>) -> Result<Vec<Value>, String
     let Some(&start) = starts.first() else {
         return Ok(Vec::new());
     };
-    // The lines held in memory answer it if they hold all of it; else the log is read.
     let held_from = held.recent.front().map(|(byte, _)| *byte);
     if held_from.is_some_and(|held_from| held_from <= start) {
         let recent = held.recent.iter().skip_while(|(byte, _)| *byte < start);
@@ -970,8 +851,6 @@ fn lines(held: &Held, read: std::ops::Range<usize>) -> Result<Vec<Value>, String
     Ok(records.collect())
 }
 
-/// When `record`, a record of a run's log, happened, in seconds since the run started: when the
-/// runtime observed it, if it says, else when the log wrote it.
 fn when(record: &Value) -> Option<f64> {
     let nanos = |name: &str| record[name].as_str()?.parse::<u64>().ok();
     let nanos = nanos("observed_ns").or_else(|| nanos("at_ns"))?;

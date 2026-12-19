@@ -40,6 +40,7 @@ pub struct Client {
     pub controller: Controller,
     pub upstreams: Upstreams,
     pub path: PathBuf,
+    pub config: Option<String>,
 }
 
 enum Target {
@@ -613,9 +614,16 @@ pub fn client(
         (Err(error), None) => return Err(Unreached::Broken(unread(&path, &error))),
     };
     match (target(&path, &text).map_err(Unreached::Broken)?, controller) {
-        (Target::Controllers(controllers), named) => chosen(controllers, named)
-            .map(Some)
-            .map_err(Unreached::Unnamed),
+        (Target::Controllers(controllers), named) => {
+            let absolute = |config| workspace::absolute_utf8(config, "the configuration");
+            let config = config
+                .map(absolute)
+                .transpose()
+                .map_err(Unreached::Broken)?;
+            chosen(controllers, named, config)
+                .map(Some)
+                .map_err(Unreached::Unnamed)
+        }
         (Target::Machine(_), None) => Ok(None),
         (Target::Machine(_), Some(name)) => Err(Unreached::Unnamed(format!(
             "{}: it names no `[controllers]`, so no controller `{name}`, as its runs go to its own \
@@ -625,7 +633,11 @@ pub fn client(
     }
 }
 
-fn chosen(controllers: Controllers, name: Option<&controller::Name>) -> Result<Client, String> {
+fn chosen(
+    controllers: Controllers,
+    name: Option<&controller::Name>,
+    config: Option<String>,
+) -> Result<Client, String> {
     let Controllers {
         mut by_name,
         upstreams,
@@ -655,6 +667,7 @@ fn chosen(controllers: Controllers, name: Option<&controller::Name>) -> Result<C
         controller,
         upstreams,
         path,
+        config,
     })
 }
 

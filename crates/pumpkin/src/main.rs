@@ -139,29 +139,35 @@ fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
 fn client_of<'r>(
     run: &'r cli::RunName,
     runs: Option<&String>,
+    config: Option<&str>,
     controller: Option<config::controller::Name>,
 ) -> Result<Option<(config::Client, &'r str)>, String> {
     if runs.is_some() {
         return Ok(None);
     }
-    match (run, controller) {
-        (cli::RunName::Record(path), Some(name)) => Err(format!(
+    match (run, config, controller) {
+        (cli::RunName::Record(path), _, Some(name)) => Err(format!(
             "`{path}` is a record's path, and `--controller` names controller `{name}`, where a \
              run is named by its id: give the run's id, or leave out `--controller`"
         )),
-        (cli::RunName::Record(_), None) => Ok(None),
-        (cli::RunName::Prefix(prefix), name) => {
-            let client = client_of_runs(name.as_ref())?;
+        (cli::RunName::Record(path), Some(config), None) => Err(format!(
+            "`{path}` is a record's path, and `--config` names configuration `{config}`, which \
+             finds a run by its id: give the run's id, or leave out `--config`"
+        )),
+        (cli::RunName::Record(_), None, None) => Ok(None),
+        (cli::RunName::Prefix(prefix), config, name) => {
+            let client = client_of_runs(config, name.as_ref())?;
             Ok(client.map(|client| (client, prefix.as_str())))
         }
     }
 }
 
 fn client_of_runs(
+    config: Option<&str>,
     controller: Option<&config::controller::Name>,
 ) -> Result<Option<config::Client>, String> {
-    config::client(None, controller).map_err(|unreached| match unreached {
-        config::Unreached::Broken(error) if controller.is_none() => {
+    config::client(config, controller).map_err(|unreached| match unreached {
+        config::Unreached::Broken(error) if config.is_none() && controller.is_none() => {
             say(error);
             "to act on this machine's runs instead, name their directory with `--runs`".to_owned()
         }
@@ -175,7 +181,7 @@ fn run(flags: cli::Run) -> Result<Exit, String> {
             entry,
             args: cli::TaskArgs(args),
             runs,
-            config,
+            config: _,
             controller: _,
             sandboxd,
             wait: cli::Waiting(wait),
@@ -187,7 +193,7 @@ fn run(flags: cli::Run) -> Result<Exit, String> {
                 ("`--sandboxd`", sandboxd.is_some()),
             ],
         )?;
-        return controller::run(&client, &entry, &args, config.as_deref(), wait);
+        return controller::run(&client, &entry, &args, wait);
     }
     start(
         &runtime::new_id(SystemTime::now())?,
@@ -217,17 +223,17 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     let cli::Wait {
         run,
         runs,
+        config,
         controller,
         printed: cli::Outcome(printed),
     } = flags;
-    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
+    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), config.as_deref(), controller)? {
         let name = &client.controller.name;
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
-            let args = here(&record, None, Some(&name.to_string()))?;
-            let at = next::At::Controller(name.to_string());
-            return end(&record, &ending, printed, &at, &args);
+            let args = here(&record, client.config.as_deref(), Some(&name.to_string()))?;
+            return end(&record, &ending, printed, &controller::at(&client), &args);
         }
         return controller::wait(&client, prefix, printed);
     }
@@ -239,10 +245,11 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     let cli::Cancel {
         run,
         runs,
+        config,
         controller,
         any_member,
     } = flags;
-    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
+    if let Some((client, prefix)) = client_of(&run, runs.as_ref(), config.as_deref(), controller)? {
         return controller::cancel(&client, prefix, any_member);
     }
     let (record, runs) = found(run, runs)?;
@@ -268,9 +275,13 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
 }
 
 fn reap(flags: cli::Reap) -> Result<Exit, String> {
-    let cli::Reap { runs, controller } = flags;
+    let cli::Reap {
+        runs,
+        config,
+        controller,
+    } = flags;
     if runs.is_none()
-        && let Some(client) = client_of_runs(controller.as_ref())?
+        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
     {
         return controller::reap(&client);
     }
@@ -284,13 +295,14 @@ fn reap(flags: cli::Reap) -> Result<Exit, String> {
 fn ls(flags: cli::Ls) -> Result<Exit, String> {
     let cli::Ls {
         runs,
+        config,
         controller,
         all,
         json,
         prefixes,
     } = flags;
     if runs.is_none()
-        && let Some(client) = client_of_runs(controller.as_ref())?
+        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
     {
         return controller::ls(&client, &prefixes, all, json);
     }
@@ -331,11 +343,12 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
 fn view(flags: cli::View) -> Result<Exit, String> {
     let cli::View {
         runs,
+        config,
         controller,
         port,
     } = flags;
     let (runs, serving) = if runs.is_none()
-        && let Some(client) = client_of_runs(controller.as_ref())?
+        && let Some(client) = client_of_runs(config.as_deref(), controller.as_ref())?
     {
         let viewing = controller::Viewing::reach(&client)?;
         let serving = format!("controller `{}`'s runs", viewing.name());

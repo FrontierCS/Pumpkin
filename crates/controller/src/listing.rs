@@ -1,7 +1,3 @@
-//! `ls` of a machine whose runs go to a controller: the controller's `serve` answers with its
-//! health and the rows of its runs and of its jobs yet to start one, made where the records are,
-//! and `ls` adds the rows of the copies of its runs here that it lacks.
-
 use std::time::Duration;
 
 use controller_protocol::link::{
@@ -11,29 +7,20 @@ use progress::listing::{listed_in, printed_listing, said_beside};
 use progress::{Entry, Listing, Unlisted};
 use provider::UnixTime;
 use schema::words::counted;
-use voice::{Exit, next, say};
+use voice::{Exit, say};
 
 use super::linking::Build;
 use super::{Name, Reached};
 
-// How long a listing may take before `ls` says when it was made: a person reads the rows of a
-// listing as they are now.
 const STALE: Duration = Duration::from_secs(10);
 
-/// Lists the runs of the controller whose ids start with one of `prefixes`, as `ls` lists those
-/// of this machine, and as JSON if `json`.
-///
-/// With no prefix and not `all`, it leaves out those that ended over a day ago
-/// (`progress::listed_since`). It lists the jobs yet to start a run, as `building`, or `unstarted`
-/// once they have ended. It adds the copies here of the runs that the controller lacks. Fails,
-/// after listing the rest, if a run can't be listed.
 pub fn ls(
     client: &config::Client,
     prefixes: &[String],
     all: bool,
     json: bool,
 ) -> Result<Exit, String> {
-    let mut reached = Reached::reach(&client.controller)?;
+    let mut reached = Reached::reach(client)?;
     let now = progress::now();
     let since = progress::listed_since(prefixes, all, now);
     let Answers {
@@ -43,17 +30,15 @@ pub fn ls(
         asked,
     } = answered(&mut reached, prefixes, all)?;
     said_beside(&listing, &unlisted);
-    let at = next::At::Controller(reached.name.to_string());
+    let at = reached.at();
     let runs = super::copies(&reached.name)?;
     let (here, unlisted_here) = listed_in(&runs, false, prefixes, since, now, &at)?;
     said_beside(&here, &unlisted_here);
-    // The controller's word on a run wins over a copy's.
     for (id, entry) in here.runs {
         listing.runs.entry(id).or_insert(entry);
     }
     let rows = listing.runs.values().filter_map(Entry::row);
     let jobs = rows.filter(|row| row.live()).count();
-    // What it says of itself is no reason to fail the listing.
     say(health.map_or_else(
         |refused| refused,
         |health| said(&reached.name, &health, jobs),
@@ -68,7 +53,6 @@ pub fn ls(
     Ok(Exit::Success)
 }
 
-/// What the controller's `serve` answers, as [`Reached::asked`] asks it.
 fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Answers, String> {
     let build = Build::of_this("expected to send it to the controller, to list the runs there")?;
     let (health, listed, asked) =
@@ -90,13 +74,10 @@ fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Ans
     answers(&reached.name, health, listed, asked)
 }
 
-/// What `serve` answered to `Health` and to `List`.
 struct Answers {
-    /// The controller's health, or why there is none.
     health: Result<Health, String>,
     listing: Listing,
     unlisted: Vec<Unlisted>,
-    /// When the listing was asked for, as `serve` makes its rows then.
     asked: UnixTime,
 }
 
@@ -118,7 +99,6 @@ fn answers(
     })
 }
 
-/// What `ls` says of the controller, whose `health` that is, with `jobs` live.
 fn said(name: &Name, health: &Health, jobs: usize) -> String {
     let Health {
         up_seconds,
@@ -162,13 +142,11 @@ fn said_when(began: UnixTime) {
     ));
 }
 
-/// The time `since_epoch` after the Unix epoch, or the latest time jiff holds if that is past it.
 fn utc(since_epoch: Duration) -> jiff::Timestamp {
     let at = jiff::Timestamp::UNIX_EPOCH.saturating_add(since_epoch);
     at.unwrap_or(jiff::Timestamp::MAX)
 }
 
-/// Sanitizes an untrusted wire reason into a single non-empty line for terminal output.
 fn single_line_reason(drain: &HealthDrain) -> Option<String> {
     let cleaned: String = drain
         .reason

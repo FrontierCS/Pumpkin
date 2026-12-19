@@ -3,8 +3,8 @@ use super::{Part, Row};
 pub(in crate::cli) const CONFIG: &[Part] = &[
     Part {
         text: "\
-The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Use
---config to select another file for `pumpkin check` or `pumpkin run`.
+The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Each
+command that reads it takes --config, which selects another file.
 The tables below list the accepted keys. For local containerd runs, use
 [buildkit] with one provider of kind containerd, alone. For remote providers
 (ec2, modal), use [buildkit] with [registries.<name>],
