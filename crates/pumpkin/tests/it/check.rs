@@ -849,9 +849,14 @@ fn library_labels_never_read_task_files() {
 /// The `--arg`s that [`examples`] checks an example with, by its entry file below `examples/`.
 /// An entry file not listed here needs no argument.
 const EXAMPLE_ARGS: &[(&str, &[&str])] = &[
+    ("agy/task.star", &["--arg", "model=gemini-4-hydrogen"]),
+    ("claude_code/task.star", &["--arg", "model=model-a"]),
     ("codex/task.star", &["--arg", "model=model-a"]),
     ("hypergraph/task.star", &["--arg", "model=model-a"]),
+    ("pi/task.star", &["--arg", "model=model-a"]),
+    ("qwen_code/task.star", &["--arg", "model=model-a"]),
     ("team/codex.star", &["--arg", "model=model-a"]),
+    ("zcode/task.star", &["--arg", "model=model-a"]),
     // So that the GPU runner, which the smoke adds only for a GPU's model, is checked too.
     ("smoke/task.star", &["--arg", "gpu_model=gpu-a"]),
 ];
@@ -901,7 +906,11 @@ fn examples() {
         false,
         &[],
         &expect![[r#"
+            $ pumpkin check agy/task.star --arg model=gemini-4-hydrogen
+            exit status: Some(0)
             $ pumpkin check assets/task.star
+            exit status: Some(0)
+            $ pumpkin check claude_code/task.star --arg model=model-a
             exit status: Some(0)
             $ pumpkin check codex/task.star --arg model=model-a
             exit status: Some(0)
@@ -911,11 +920,17 @@ fn examples() {
             exit status: Some(0)
             $ pumpkin check hypergraph/task.star --arg model=model-a
             exit status: Some(0)
+            $ pumpkin check pi/task.star --arg model=model-a
+            exit status: Some(0)
+            $ pumpkin check qwen_code/task.star --arg model=model-a
+            exit status: Some(0)
             $ pumpkin check smoke/task.star --arg gpu_model=gpu-a
             exit status: Some(0)
             $ pumpkin check team/codex.star --arg model=model-a
             exit status: Some(0)
             $ pumpkin check team/task.star
+            exit status: Some(0)
+            $ pumpkin check zcode/task.star --arg model=model-a
             exit status: Some(0)"#]],
     );
 }
