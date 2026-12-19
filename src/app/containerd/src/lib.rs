@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fmt, fs};
 
-use proto::{Empty, VersionResponse};
+use proto::{Empty, ServerResponse, VersionResponse};
 use stdx::Deadline;
 pub use transport::CALL_TIMEOUT;
 use transport::{Session, format_status, parse_namespace};
@@ -38,6 +38,7 @@ pub fn validate_namespace(namespace: &str) -> Result<(), String> {
 }
 
 const PATH_VERSION: &str = "/containerd.services.version.v1.Version/Version";
+const PATH_SERVER: &str = "/containerd.services.introspection.v1.Introspection/Server";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const SELF_CGROUP_PATH: &str = "/proc/self/cgroup";
 const SELF_STATUS_PATH: &str = "/proc/self/status";
@@ -127,6 +128,17 @@ impl Client {
 
     pub fn version(&self) -> &Version {
         &self.version
+    }
+
+    pub fn server_uuid(&self) -> Result<String, String> {
+        let deadline = Deadline::after(CALL_TIMEOUT);
+        let asked = "querying containerd's server UUID";
+        let mut session = Session::connect(&self.socket, &self.namespace, deadline)
+            .map_err(|status| format_status(asked, &status))?;
+        let response: ServerResponse = session
+            .unary(PATH_SERVER, &Empty {}, deadline)
+            .map_err(|status| format_status(asked, &status))?;
+        Ok(response.uuid)
     }
 
     /// Reads an image's manifest and config, returning `None` if absent and rejecting index

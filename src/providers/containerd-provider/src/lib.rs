@@ -73,7 +73,7 @@ impl Containerd {
         check_seccomp()?;
         let version = client.version();
         let memory_bytes = host_memory_bytes()?;
-        let id = ledger_id(client.socket(), client.namespace());
+        let id = ledger_id(&client.server_uuid()?);
         let cpus = Cpus::of_machine(&id)?;
         let offers = HOST.offers(cpus.cpu_millis(), memory_bytes, cpus::flags()?);
         let ready = ready(client.socket(), client.namespace(), version, offers);
@@ -458,13 +458,9 @@ fn host_memory_bytes() -> Result<NonZeroU64, String> {
     Err("`/proc/meminfo` has no `MemTotal:` entry".to_owned())
 }
 
-fn ledger_id(socket: &Path, namespace: &str) -> String {
+fn ledger_id(server_uuid: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut hasher = Sha256::new();
-    hasher.update(socket.as_os_str().as_encoded_bytes());
-    hasher.update(b"\0");
-    hasher.update(namespace.as_bytes());
-    let digest = hasher.finalize();
+    let digest = Sha256::digest(server_uuid.as_bytes());
     let mut hex = String::with_capacity(16);
     for &byte in &digest[..8] {
         hex.push(char::from(DIGITS[usize::from(byte >> 4)]));

@@ -603,14 +603,22 @@ fn cpus() {
             let held = sets.iter().flatten().map(|&cpu| siblings(cpu));
             let held = held.collect::<BTreeSet<_>>().len() as u64;
             let wide = RunTag::try_from(format!("{}-wide", fixture.run.as_str())).unwrap();
-            let left = threads * (cores as u64 - held + 1);
-            let left = provider().reserve(&wide, &[vec![sized("wide", left)]]);
+            let past = [vec![sized("wide", threads * (cores as u64 - held + 1))]];
+            let left = provider().reserve(&wide, &past);
             let refused = left.unwrap_err();
             let named = [first, &fixture.run]
                 .iter()
                 .all(|run| refused.contains(run.as_str()));
             lines.push(format!(
                 "one that needs more than are left: refused, naming them: {named}"
+            ));
+            let socket = test_support::containerd_socket();
+            let elsewhere = Client::connect(&socket, "pumpkin-elsewhere").unwrap();
+            let elsewhere = Containerd::connect(Arc::new(elsewhere), &workspace()).unwrap();
+            let elsewhere = elsewhere.reserve(&wide, &past);
+            lines.push(format!(
+                "the same in another namespace: refused: {}",
+                elsewhere.is_err()
             ));
             let more = provider().reserve(&wide, &[vec![sized("wide", count + 1)]]);
             let more = more.unwrap_err();
@@ -629,6 +637,7 @@ fn cpus() {
             another run's role: on whole cores: true, as it sees them: true
             each apart from the others: true
             one that needs more than are left: refused, naming them: true
+            the same in another namespace: refused: true
             one that needs more than the machine has: the roles that run at once need more whole cores than the <cores> that sandboxes get, <cpus> CPUs in all, as each sandbox holds whole cores for its CPUs (`wide` <cpus + 1>): change their needs, or run it where sandboxes are larger"#]],
     );
 }
