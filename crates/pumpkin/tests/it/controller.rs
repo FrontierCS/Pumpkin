@@ -1,5 +1,4 @@
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
 use std::io::{self, BufRead as _, BufReader, Read};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -1941,27 +1940,9 @@ fn client_bin(scratch: &Scratch) -> PathBuf {
     scratch.0.join(format!("repo/.pumpkin/{PINNED}/bin"))
 }
 
-fn built() -> &'static [(&'static str, String, u64); 1] {
-    static BUILT_SHA256: LazyLock<[(&str, String, u64); 1]> = LazyLock::new(|| {
-        let hashed = |name, path: &Path| {
-            let (hex, size_bytes) = file_sha256(path);
-            (name, hex, size_bytes)
-        };
-        [hashed("pumpkin", Path::new(PUMPKIN))]
-    });
-    &BUILT_SHA256
-}
-
-fn install_manifest() -> String {
-    let mut text = "pumpkin-tree/1\n".to_owned();
-    for (name, hex, size_bytes) in built() {
-        let _ = writeln!(text, "x {hex} {size_bytes} {name}");
-    }
-    text
-}
-
 fn key() -> String {
-    sha256(install_manifest().as_bytes())
+    static KEY: LazyLock<String> = LazyLock::new(|| file_sha256(Path::new(PUMPKIN)).0);
+    KEY.clone()
 }
 
 fn files_of(scratch: &Scratch, bin: &Path) -> String {

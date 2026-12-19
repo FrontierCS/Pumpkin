@@ -1,6 +1,3 @@
-//! A tree or a build hashed into the manifest that the client sends, with where the bytes of each
-//! of its blobs are.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -15,11 +12,8 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Where a blob's bytes are.
 pub(crate) enum Source {
-    /// A file of the tree.
     File(PathBuf),
-    /// A symbolic link's target, its text.
     Text(Vec<u8>),
 }
 
@@ -48,30 +42,20 @@ impl Source {
     }
 }
 
-/// A manifest, and where the bytes of each blob that it names are.
 pub(crate) struct Hashed {
     pub(crate) manifest: Manifest,
     pub(crate) sources: BTreeMap<Sha256Digest, Source>,
 }
 
 impl Hashed {
-    /// How a message names the blob with `digest`.
     pub(crate) fn shown(&self, digest: &Sha256Digest) -> String {
         (self.sources.get(digest)).map_or_else(|| format!("the blob {}", digest.hex()), shown)
     }
 }
 
-/// The manifest of a tree, and where its blobs are: each file below `top` whose path is in
-/// `files`, which lists NUL-ended paths as `git ls-files -z` does.
-///
-/// A path listed twice is taken once; one that is gone, or is a directory, as a submodule's is, is
-/// left out. It fails on a path that a manifest
-/// can't hold, a file that is neither a regular file nor a symbolic link, or one over
-/// `BLOB_BYTES`.
 pub(crate) fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
     let mut entries = Vec::new();
     let mut sources = BTreeMap::new();
-    // A path listed twice, as git lists one in a merge's conflict once for each of its stages.
     let mut seen = BTreeSet::new();
     for listed in files
         .split(|byte| *byte == 0)
@@ -88,7 +72,6 @@ pub(crate) fn hash(top: &Path, files: &[u8]) -> Result<Hashed, String> {
         let file = top.join(std::ffi::OsStr::from_bytes(listed));
         let metadata = match fs::symlink_metadata(&file) {
             Ok(metadata) => metadata,
-            // Listed by git, but removed since.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error).context(file.display()),
         };

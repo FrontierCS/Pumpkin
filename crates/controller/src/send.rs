@@ -151,7 +151,7 @@ pub(super) fn send(
         id: id.as_str().to_owned(),
         repo: tree.repo.clone(),
         tree: tree.hashed.manifest.name(),
-        install: build.hashed.manifest.name(),
+        install: build.digest.clone(),
         words: task::arg_flags(args)
             .chain(["--".to_owned(), tree.entry.clone()])
             .collect(),
