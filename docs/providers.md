@@ -2,7 +2,7 @@
 
 A provider creates the sandboxes that run a workflow's roles. Pumpkin's providers are containerd, EC2, and Modal. A [controller](glossary.md#controller) is a team's shared machine that runs its members' runs. This page is for the operator choosing providers or sending runs to a controller. It says what each provider isolates, how long a sandbox can last, and what a controller receives.
 
-The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into `[containerd]`, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Both `buildctl` and its daemon must be BuildKit 0.11 or newer, the first release with the source policies that each build passes. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
+The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]`) builds images for every provider: local runs export and unpack into the containerd provider's daemon, while remote providers (`ec2`, `modal`) export directly to the configured OCI registry. Both `buildctl` and its daemon must be BuildKit 0.11 or newer, the first release with the source policies that each build passes. Each sandbox carries its run's tag, so cleanup finds a run's sandboxes even when runs share a provider.
 
 | Provider   | A sandbox is                    | Its network reaches                 | GPUs | Assets | Companions | If the driver dies, it ends |
 | ---------- | ------------------------------- | ----------------------------------- | ---- | ------ | ---------- | --------------------------- |
@@ -25,9 +25,9 @@ If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting i
 
 ## The containerd provider
 
-The containerd provider runs confined containers on local `containerd` (`[containerd]`) with loopback-only networking. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/assets/`.
+The containerd provider runs confined containers on local `containerd` with loopback-only networking. Its table, `[providers.<name>.containerd]`, may name the daemon's `socket` and `namespace`. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/assets/`.
 
-It must be the only provider in the configuration, paired with `[buildkit]` and `[containerd]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
+It must be the only provider in the configuration, paired with `[buildkit]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
 
 Each run reserves whole cores until it ends; if too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
 

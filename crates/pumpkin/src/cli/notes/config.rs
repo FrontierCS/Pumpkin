@@ -6,7 +6,7 @@ pub(in crate::cli) const CONFIG: &[Part] = &[
 The default configuration file is $HOME/.config/pumpkin/pumpkin.toml. Use
 --config to select another file for `pumpkin check` or `pumpkin run`.
 The tables below list the accepted keys. For local containerd runs, use
-[buildkit] and [containerd] with one containerd provider. For remote providers
+[buildkit] with one provider of kind containerd, alone. For remote providers
 (ec2, modal), use [buildkit] with [registries.<name>],
 [providers.<name>.<kind>], and [gateway] when needed. For controller runs, use
 [controllers.<name>]. All forms accept [upstreams.<name>].
@@ -95,24 +95,6 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
         }],
     },
     Part {
-        text: "[containerd] is the machine's containerd daemon, used for local `containerd` \
-               sandboxes alone:",
-        rows: &[
-            Row {
-                literal: "socket",
-                about: "Optional absolute path to the containerd Unix socket. Defaults to \
-                        `/run/containerd/containerd.sock`.",
-                keys: &[],
-            },
-            Row {
-                literal: "namespace",
-                about: "Optional containerd namespace shared with BuildKit's containerd worker. \
-                        Defaults to `pumpkin`.",
-                keys: &[],
-            },
-        ],
-    },
-    Part {
         text: "[registries.<name>] is an OCI registry used with [buildkit] for remote providers:",
         rows: &[
             Row {
@@ -141,12 +123,23 @@ required for both local containerd and remote (`ec2`, `modal`) providers:",
         rows: &[
             Row {
                 literal: "containerd",
-                about: "Sandboxes on the daemon of [containerd]. This kind takes no settings, \
-                        requires [buildkit] and [containerd] (refuses [registries]), and must be \
-                        the only provider. Its one class, `container`, offers the machine's \
-                        online CPUs and its memory, the CPU flags that /proc/cpuinfo lists for \
-                        every CPU, no CPU model, and no GPU.",
-                keys: &[],
+                about: "Sandboxes on the machine's containerd daemon. Requires [buildkit], \
+                        refuses [registries], and must be the only provider. Its one class, \
+                        `container`, offers the machine's online CPUs and its memory, the CPU \
+                        flags that /proc/cpuinfo lists for every CPU, no CPU model, and no GPU. \
+                        Its settings, each optional:",
+                keys: &[
+                    (
+                        "socket",
+                        "The absolute path of the daemon's Unix socket. Defaults to \
+                         `/run/containerd/containerd.sock`.",
+                    ),
+                    (
+                        "namespace",
+                        "The containerd namespace, which BuildKit's containerd worker shares. \
+                         Defaults to `pumpkin`.",
+                    ),
+                ],
             },
             Row {
                 literal: "ec2",

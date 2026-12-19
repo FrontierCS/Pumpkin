@@ -7,8 +7,6 @@ members = "/etc/pumpkin/conf/members"
 [buildkit]
 host = "unix:///run/buildkit/buildkitd.sock"
 
-[containerd]
+[providers.local.containerd]
 socket = "/run/containerd/containerd.sock"
 namespace = "pumpkin"
-
-[providers.local.containerd]

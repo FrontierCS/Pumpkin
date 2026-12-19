@@ -1,6 +1,3 @@
-//! The `pumpkin` command, run as an operator runs it. The live containerd tests are ignored:
-//! `cargo xtask live containerd` runs them.
-
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -49,18 +46,11 @@ const PUMPKIN: &str = env!("CARGO_BIN_EXE_pumpkin");
 
 const AWS_GUARD: &str = "no-aws";
 
-// What the machine's environment would change in what `pumpkin` prints or where it writes:
-// clap wraps help at `COLUMNS` when no terminal is attached, the colour follows `CLICOLOR_FORCE`
-// and `NO_COLOR`, and `PUMPKIN_WORKSPACE` names the workspace in place of the executable's.
 const UNSET: [&str; 4] = ["CLICOLOR_FORCE", "COLUMNS", "NO_COLOR", "PUMPKIN_WORKSPACE"];
 
-// The command of the final call of each task that a test writes: it scores the payload by its
-// size.
 const SCORE: &str =
     r#"printf '{"raw_score": %s}' $(wc -c < /pumpkin/in/payload/raw) > /pumpkin/out/result.json"#;
 
-/// A task's `final.star`, whose final call puts the payload at `/pumpkin/in/payload/raw`, runs
-/// `command` with `sh -c`, and shows as `score` the `raw_score` of the result that `command` wrote.
 fn final_running(command: &str) -> String {
     let run = starlark(&json!(["sh", "-c", command]));
     format!(
@@ -99,15 +89,11 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A test's own directory, with `pumpkin` and the formatter linked in `.pumpkin/bin`.
-///
-/// Field `0` is its canonical path.
 struct Scratch(
     PathBuf,
     #[expect(dead_code, reason = "the directory is held for its drop")] TestDir,
 );
 
-/// What [`Scratch::write_task_in`] writes in place of the final call's body, then replaces.
 const FINAL_BODY: &str = "<the body of final.star>";
 
 impl Scratch {
@@ -115,8 +101,6 @@ impl Scratch {
         let dir = TestDir::new();
         let repo = dir.path().join("repo");
         fs::create_dir(&repo).unwrap();
-        // `run` refuses a runs directory below one that its group may write, which the umask, or a
-        // setgid temporary directory, could make this one.
         fs::set_permissions(&repo, Permissions::from_mode(0o755)).unwrap();
         let scratch = Self(fs::canonicalize(repo).unwrap(), dir);
         install(&scratch, ".pumpkin/bin");
@@ -167,8 +151,6 @@ impl Scratch {
             .unwrap();
         }
         let roles = starlark(&ir["roles"]);
-        // The final call's body is `final_call` of `final_running(SCORE)`, which a test may write
-        // over.
         let mut final_call = ir["final"].clone();
         final_call["body"] = json!(FINAL_BODY);
         self.write(&at("final.star"), &final_running(SCORE));
@@ -190,8 +172,6 @@ impl Scratch {
         fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Writes an executable of only the header that `pumpkin run` checks of a `sandboxd`: it
-    /// can't run.
     fn write_sandboxd(&self, name: &str) {
         let mut header = [0; 64];
         header[..5].copy_from_slice(b"\x7fELF\x02");
@@ -202,8 +182,6 @@ impl Scratch {
         self.program(self.0.join(".pumpkin/bin/pumpkin"), args)
     }
 
-    /// A `pumpkin-admin` command with `args`. It runs a link to `pumpkin` by that name, outside
-    /// every install, as the host's units run it.
     fn admin(&self, args: &[&str]) -> Command {
         let admin = self.0.with_file_name("sbin/pumpkin-admin");
         if !admin.exists() {
@@ -216,15 +194,12 @@ impl Scratch {
     fn program(&self, program: impl AsRef<Path>, args: &[&str]) -> Command {
         let mut command = stdx::process::command(program.as_ref(), Environment::Inherited);
         command.args(args).current_dir(&self.0);
-        // A home of the test's own, so that no test reads or writes below the machine's.
         let home = self.0.join("home");
         fs::create_dir_all(&home).unwrap();
         command.env("HOME", home);
         for name in UNSET {
             command.env_remove(name);
         }
-        // So that no test reaches AWS with the machine's credentials: one that runs `aws` puts its
-        // own first on the `PATH` it gives.
         let path = std::env::var_os("PATH").unwrap_or_default();
         let poisoned =
             iter::once(self.0.with_file_name(AWS_GUARD)).chain(std::env::split_paths(&path));
@@ -233,7 +208,6 @@ impl Scratch {
     }
 }
 
-/// The file and the `def` of each job function's body that the agent of `ir` holds.
 fn bodies(ir: &Value) -> Vec<(String, String)> {
     let grants = ir["roles"][0]["runtime"]["agent"]["grants"].as_array();
     (grants.into_iter().flatten())
@@ -245,8 +219,6 @@ fn bodies(ir: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The body that [`Scratch::write_task`] writes for each `def` that a job function names, `DEF`
-/// in its text: it returns the payload's size in bytes, after 300 s for the payload `slow`.
 const BODY: &str = r#""""A job function's body, which the test writes."""
 
 def DEF(target: Target, payload: Payload):
@@ -311,11 +283,6 @@ impl From<Command> for Step {
     }
 }
 
-/// Runs each step, replaces the scratch directory's path and each of `shown`'s values by its
-/// name, and compares what the steps print with `expect`.
-///
-/// A line about the engine's warning that it runs as root appears only where the warning's
-/// presence differs from `rootful`.
 fn check(
     scratch: &Scratch,
     steps: impl IntoIterator<Item = impl Into<Step>>,
@@ -341,10 +308,6 @@ fn check(
     expect.assert_eq(&text);
 }
 
-/// Compares `styled`, drawn as an SVG, with the file at `path` in this directory, such as
-/// `help/run.svg`, and rewrites the file instead with `UPDATE_EXPECT` set. A difference fails with
-/// the file and the command that updates it, where expect-test's own failure prints both
-/// drawings, hundreds of lines that bury the command.
 #[track_caller]
 fn assert_svg(path: &str, styled: &str) {
     let svg = anstyle_svg::Term::new().render_svg(styled);
@@ -364,11 +327,7 @@ fn assert_svg(path: &str, styled: &str) {
     );
 }
 
-/// Runs `command` again for up to four minutes while it fails only because other runs hold the
-/// machine's CPUs. Gives its output without the lines that say an image's build started or ended.
 fn with_room(command: &mut Command) -> Output {
-    // Below the 300 s at which nextest's `live` profile kills a test, so that a machine too
-    // crowded shows as the reservation's refusal, not as a kill that says nothing.
     let room = Instant::now() + Duration::from_mins(4);
     loop {
         let output = command.output().unwrap();
@@ -377,8 +336,6 @@ fn with_room(command: &mut Command) -> Output {
             && stderr.contains("pumpkin: reserving on provider")
             && stderr.contains("run it once");
         if !crowded || Instant::now() >= room {
-            // A run builds an image only if the engine lacks it under its tag. An earlier try, or
-            // another test's run of the same recipe, may have left it.
             let building = [
                 "pumpkin: building an image in ",
                 "pumpkin: built an image in ",
@@ -396,8 +353,6 @@ fn with_room(command: &mut Command) -> Output {
     }
 }
 
-/// Runs `command` and describes what it did as `check` shows a step, finding its run record
-/// under `dir`.
 fn ran(mut command: Command, dir: &Path, rootful: bool) -> String {
     let invoked = invocation(&command);
     let output = command.output().unwrap();
@@ -405,9 +360,6 @@ fn ran(mut command: Command, dir: &Path, rootful: bool) -> String {
 }
 
 fn invocation(command: &Command) -> String {
-    // The home and the `PATH` that `Scratch::program` gives each command, `<scratch>/home` and
-    // one that starts with its AWS guard, and the variables it unsets, are the rule: they are not
-    // shown.
     let set = command.get_envs().filter_map(|(name, value)| match value {
         None if UNSET.iter().any(|unset| name == *unset) => None,
         Some(value) if name == "HOME" && Path::new(value).ends_with("home") => None,
@@ -457,7 +409,6 @@ fn report(invoked: String, output: &Output, dir: &Path, rootful: bool) -> String
     lines.extend(steady(&said));
     let stdout = String::from_utf8(output.stdout.clone()).unwrap();
     let Some((id, record)) = record(&stderr) else {
-        // `wait --outcome` prints an `outcome.json` without having started its run.
         if let Ok(outcome) = serde_json::from_str::<Value>(&stdout) {
             lines.push(format!("printed outcome.json: {}", steady_outcome(outcome)));
         } else if !stdout.is_empty() {
@@ -482,9 +433,6 @@ fn report(invoked: String, output: &Output, dir: &Path, rootful: bool) -> String
     lines.join("\n").replace(id, "<id>")
 }
 
-/// The lines of `said` with each duration and clock time in a run's summary and its milestones
-/// replaced by `<t>`. The summary's line of what the driver used, whose figures differ between
-/// runs, is checked as read on this machine, then left out.
 fn steady(said: &[&str]) -> Vec<String> {
     let timed = |word: &str| {
         let word = word.trim_end_matches([',', ';', ':']);
@@ -509,7 +457,6 @@ fn steady(said: &[&str]) -> Vec<String> {
             assert!(read, "the driver's figures are unread, or a job's: {line}");
             return None;
         }
-        // A milestone, which `wait` says as it follows a run, starts with its time.
         let milestone = (line.strip_prefix("pumpkin:"))
             .and_then(|rest| rest.split_whitespace().next())
             .is_some_and(|word| timed(word) && word.contains(':'));
@@ -529,8 +476,6 @@ fn steady(said: &[&str]) -> Vec<String> {
     lines.collect()
 }
 
-/// `outcome` with the durations and prices of its usage, which differ between runs, replaced. Its
-/// driver's figures, which differ too, are checked as read on this machine, then left out.
 fn steady_outcome(mut outcome: Value) -> Value {
     if let Some(driver) = outcome
         .as_object_mut()
@@ -551,7 +496,6 @@ fn steady_outcome(mut outcome: Value) -> Value {
         usage["ran_ns"] = "<ns>".into();
         for sandboxes in usage["sandboxes"].as_array_mut().unwrap() {
             sandboxes["lasted_ns"] = "<ns>".into();
-            // Of leases' sandboxes alone.
             for time in ["busy_ns", "charged_ns"] {
                 if let Some(ns) = sandboxes.get_mut(time) {
                     *ns = "<ns>".into();
@@ -581,7 +525,6 @@ fn record(stderr: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// The line that shows the `outcome.json` of `record`, made steady.
 fn outcome_line(record: &Path) -> String {
     let outcome = fs::read_to_string(record.join("outcome.json")).unwrap();
     let compact = serde_json::from_str::<Value>(&outcome).unwrap();
@@ -591,14 +534,12 @@ fn outcome_line(record: &Path) -> String {
 fn recorded(record: &Path, stdout: &str) -> Vec<String> {
     let mut lines = vec![format!("record: {}", files(record).join(", "))];
     lines.extend(sandboxes(record));
-    // A run that didn't start has no `provider.json`.
     if let Ok(provided) = fs::read_to_string(record.join("provider.json")) {
         let routes = &serde_json::from_str::<Value>(&provided).unwrap()["routes"];
         if routes.as_object().is_some_and(|routes| !routes.is_empty()) {
             lines.push(format!("provider.json routes: {routes}"));
         }
     }
-    // A run that didn't start has no run log.
     let log = fs::read_to_string(record.join("log.jsonl")).unwrap_or_default();
     for line in log.lines() {
         let logged: Value = serde_json::from_str(line).unwrap();
@@ -648,7 +589,6 @@ fn sandboxes(record: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Calls `look` every 100 ms until it returns a value, and panics if none comes in a minute.
 fn poll<T>(mut look: impl FnMut() -> Option<T>) -> T {
     for _ in 0..600 {
         if let Some(found) = look() {
@@ -659,10 +599,6 @@ fn poll<T>(mut look: impl FnMut() -> Option<T>) -> T {
     panic!("nothing came in a minute");
 }
 
-/// Waits for `child` to exit and collects its output, with what it said to `stderr` after
-/// `said`.
-///
-/// The caller has already taken `child`'s standard error and left its standard output piped.
 fn ended(mut child: Child, mut stderr: impl Read, mut said: String) -> Output {
     let status = poll(|| child.try_wait().unwrap());
     stderr.read_to_string(&mut said).unwrap();
@@ -675,14 +611,10 @@ fn ended(mut child: Child, mut stderr: impl Read, mut said: String) -> Output {
     }
 }
 
-/// Whether process `pid` runs: a zombie has ended.
 fn alive(pid: i64) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
 }
 
-/// The listing `ran` with each time that moves between runs replaced by `<t>`. Those are the time
-/// of each live run's phase and of each of its steps. Then how long ago a model request was
-/// answered, and how long one has been in flight.
 fn masked(ran: &str) -> String {
     let span = |word: &str| {
         let digits = word.trim_end_matches(|c: char| c.is_ascii_digit() || "hms".contains(c));
@@ -697,8 +629,6 @@ fn masked(ran: &str) -> String {
             "live" => in_live = true,
             ended if ended.is_empty() || ended.starts_with("ended") => in_live = false,
             _ if in_live => {
-                // The time column, 6 wide and right-aligned, is the first span that isn't a
-                // bound.
                 let words = line
                     .match_indices(|c: char| !c.is_whitespace())
                     .map(|(at, _)| at);
@@ -710,8 +640,6 @@ fn masked(ran: &str) -> String {
                     let after_of = index > 0 && line[starts[index - 1]..].starts_with("of ");
                     (span(word) && !after_of).then_some((at, at + word.len()))
                 });
-                // A time longer than its column pushes the rest of its line on, as a fixture's id
-                // from long ago does. So it is masked as one that fits.
                 if let Some((start, end)) = time {
                     line.replace_range(start.min(end.saturating_sub(6))..end, "   <t>");
                 }
@@ -735,7 +663,6 @@ fn masked(ran: &str) -> String {
     lines.collect::<Vec<String>>().join("\n")
 }
 
-/// A workflow whose agent holds leases and a job function, matching `whole_log`.
 fn lease_task() -> Value {
     let gpu = json!({ "count": 1, "model": "NVIDIA A100-SXM4-80GB" });
     let lease = |name: &str, seconds: u64| {
@@ -797,7 +724,6 @@ enum Prices {
     Nothing,
 }
 
-/// Where `lease_task`'s roles run, with the prices that `prices` names.
 fn lease_places(prices: Prices) -> Value {
     let (sandboxes, tokens) = match prices {
         Prices::Both => (true, true),
@@ -815,7 +741,6 @@ fn lease_places(prices: Prices) -> Value {
     };
     let mut model_a = json!({ "upstream_name": "vendor/model-a" });
     if tokens {
-        // High enough that the fixture's few tokens cost cents.
         model_a["usd_per_mtok"] =
             json!({ "input": 300.0, "cached": 30.0, "cache_write": 375.0, "output": 1500.0 });
     }
@@ -858,8 +783,6 @@ fn started_work(seconds: u64) -> [Value; 2] {
     ]
 }
 
-/// The `model_answered` event of the agent's request, forwarded from an upstream that answered
-/// `status`, with each field of the object `more` set over it.
 fn agent_answer(status: u64, more: Value) -> Value {
     let mut answer = json!({
         "kind": "model_answered", "caller": "agent-0",
@@ -872,8 +795,6 @@ fn agent_answer(status: u64, more: Value) -> Value {
     answer
 }
 
-/// The log of an agent that starts at 5 s, then has each of `answers`, events of
-/// [`agent_answer`], as the answers to its requests 0, 1 and on, 10 s apart from 10 s.
 fn answered_log(answers: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut log = Vec::from(started_work(5));
     for (request, (seconds, mut answer)) in (0_u64..).zip((10..).step_by(10).zip(answers)) {
@@ -920,7 +841,6 @@ fn unsubmitted() -> Value {
     )
 }
 
-/// A finished run's `outcome.json` as a build whose verdicts this one doesn't read wrote it.
 fn older_finished() -> Value {
     json!({ "state": "finished", "verdict": { "kind": "graded" } })
 }
@@ -929,14 +849,11 @@ fn agent_output() -> Value {
     json!({ "payload": payload(), "finalized": true })
 }
 
-/// A payload of 3 bytes, as the log and `outcome.json` name one.
 fn payload() -> Value {
     let digest = "sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674";
     json!({ "size": 3, "digest": digest })
 }
 
-/// The log of a run of `lease_task`, with every kind of lease, call and model request that `ls`
-/// and `wait` show.
 #[expect(clippy::too_many_lines, reason = "one line for each record")]
 fn whole_log() -> Vec<Value> {
     let none = || json!([]);
@@ -1039,7 +956,6 @@ fn whole_log() -> Vec<Value> {
         "first_token_ns": "1013000000000",
         "kept": { "request": { "dropped_headers": ["x-stainless-lang", "x-title"] } },
     });
-    // As the Messages API reports a cache's writes.
     let mut written = tokens(2000, 200, 1800);
     written["cache_write_tokens"] = json!(150);
     let [work, agent] = started_work(5);
@@ -1135,7 +1051,6 @@ fn whole_log() -> Vec<Value> {
     ]
 }
 
-/// `log`, [`whole_log`], with lease 0's put and lease 3's command in the companion `scheduler`.
 fn in_companion(mut log: Vec<Value>) -> Vec<Value> {
     for line in &mut log {
         let request = &mut line["event"]["request"];
@@ -1147,7 +1062,6 @@ fn in_companion(mut log: Vec<Value>) -> Vec<Value> {
     log
 }
 
-/// The records of `log` written within `seconds` of the run's start.
 fn cut(log: &[Value], seconds: u64) -> Vec<Value> {
     let written = |record: &&Value| {
         let at: u64 = record["at_ns"].as_str().unwrap().parse().unwrap();
@@ -1156,11 +1070,6 @@ fn cut(log: &[Value], seconds: u64) -> Vec<Value> {
     log.iter().filter(written).cloned().collect()
 }
 
-/// Writes the record of run `id`, started at `started` since the Unix epoch, with `log` after
-/// its `run_started`, and returns the run's directory.
-///
-/// The run has a `driver.pid` that no process locks, and an `outcome.json` only if `outcome` is
-/// given.
 fn write_run(
     scratch: &Scratch,
     id: &str,
@@ -1199,7 +1108,6 @@ fn write_run(
     dir
 }
 
-/// The time `seconds` after the one that `id` names, as a Unix time.
 fn asked(id: &str, seconds: u64) -> Duration {
     runtime::minted(id).unwrap() + Duration::from_secs(seconds)
 }
@@ -1222,8 +1130,6 @@ fn write_record(scratch: &Scratch, id: &str, pid: bool, outcome: Option<Value>) 
     }
 }
 
-/// Opens the `driver.pid` of the run recorded in `dir` and locks it, as the run's driver does
-/// until the returned file is dropped.
 fn lock_driver(dir: &Path) -> fs::File {
     let driver = fs::File::open(dir.join("driver.pid")).unwrap();
     driver.lock().unwrap();
@@ -1235,7 +1141,6 @@ fn days_ago(path: &Path, days: u64) {
     fs::File::open(path).unwrap().set_modified(at).unwrap();
 }
 
-/// What a record made by this build names as its `pumpkin`.
 fn this_build() -> Value {
     let build = runtime::BUILD;
     let commit = build.commit_hash().map(|hash| {
@@ -1261,9 +1166,6 @@ fn write_containerd_record(
     scratch.write(&format!("runs/{id}/provider.json"), &provided);
 }
 
-/// `report` as a reap reads it from `provider.json`: through `T`, the part of a provider's written
-/// report that its reap checks, both ways, tagged with the provider's `runtime`. A fixture that `T`
-/// no longer holds fails here.
 fn written<T: Serialize + DeserializeOwned>(runtime: &str, report: Value) -> Value {
     let report: T = serde_json::from_value(report).unwrap();
     let mut report = serde_json::to_value(report).unwrap();
@@ -1271,7 +1173,6 @@ fn written<T: Serialize + DeserializeOwned>(runtime: &str, report: Value) -> Val
     report
 }
 
-/// What the containerd at `socket` reports for a run in `namespace`.
 fn containerd_report(socket: &Path, namespace: &str) -> Value {
     written::<containerd_provider::Recorded>(
         "containerd",
@@ -1285,8 +1186,6 @@ fn containerd_report(socket: &Path, namespace: &str) -> Value {
     )
 }
 
-/// What EC2 reports for a run in `region` of `account`, whose instances scheduler group `group`
-/// ends.
 fn ec2_report(region: &str, account: &str, group: &str) -> Value {
     let registry = format!("{account}.dkr.ecr.{region}.amazonaws.com");
     written::<ec2::Recorded>(
@@ -1305,7 +1204,6 @@ fn ec2_report(region: &str, account: &str, group: &str) -> Value {
     )
 }
 
-/// What Modal reports for a run in `workspace`, in the environment of `name` and `id`.
 fn modal_report(workspace: &str, name: &str, id: &str) -> Value {
     written::<modal::Recorded>(
         "modal",
@@ -1320,8 +1218,6 @@ fn modal_report(workspace: &str, name: &str, id: &str) -> Value {
     )
 }
 
-/// The fixture's workflow with `argv` as the agent's command and no model route, every role
-/// running `image` with a small share of a machine.
 fn workflow(image: &str, argv: &[&str]) -> Value {
     let mut ir = test_support::unrouted();
     ir["roles"][0]["runtime"]["agent"]["command"]["argv"] = json!(argv);
@@ -1329,14 +1225,10 @@ fn workflow(image: &str, argv: &[&str]) -> Value {
         role["image"] = json!(image);
         role["needs"] = json!({ "cpu_millis": 500, "memory_bytes": 256 << 20 });
     }
-    // Far later than the agent's end, so that a slow engine makes a run wait longer, never end
-    // differently.
     ir["deadline_seconds"] = json!(300);
     ir
 }
 
-/// Sends the signal `name` to `target`, a process ID or a process group's negated, and returns
-/// whether it was delivered.
 fn signal(name: &str, target: i64) -> bool {
     let kill = stdx::process::command("kill", Environment::Inherited)
         .args(["--signal", name, "--", &target.to_string()])
@@ -1346,7 +1238,7 @@ fn signal(name: &str, target: i64) -> bool {
 
 fn containerd_table(socket: &Path, namespace: &str) -> String {
     format!(
-        "[containerd]\nsocket = \"{}\"\nnamespace = \"{namespace}\"\n",
+        "[providers.local.containerd]\nsocket = \"{}\"\nnamespace = \"{namespace}\"\n",
         socket.display()
     )
 }
@@ -1369,15 +1261,11 @@ timer = { group = "pumpkin", role_arn = "arn:aws:iam::123456789012:role/pumpkin-
 fn install(scratch: &Scratch, dir: &str) -> PathBuf {
     let dir = scratch.0.join(dir);
     fs::create_dir_all(&dir).unwrap();
-    // A link, which writes nothing where a copy would write the whole executable; `pumpkin` finds
-    // its workspace by the path it runs from, this one.
     fs::hard_link(PUMPKIN, dir.join("pumpkin")).unwrap();
     fs::hard_link(buildifier(), dir.join("buildifier")).unwrap();
     dir.join("pumpkin")
 }
 
-// The pinned formatter, which `pumpkin fmt` and `pumpkin check` run from beside the `pumpkin` that
-// runs, by the link that `.cargo/config.toml` names.
 fn buildifier() -> PathBuf {
     let link = env!("PUMPKIN_BUILDIFIER");
     fs::canonicalize(link).unwrap_or_else(|error| {
@@ -1395,7 +1283,7 @@ fn containers(socket: &Path, namespace: &str) -> Reached {
 
 fn machine(buildkit_host: &str, socket: &Path, namespace: &str) -> String {
     format!(
-        "[buildkit]\nhost = \"{buildkit_host}\"\n\n{}\n{LOCAL}",
+        "[buildkit]\nhost = \"{buildkit_host}\"\n\n{}",
         containerd_table(socket, namespace)
     )
 }
@@ -1408,7 +1296,6 @@ fn local_machine() -> String {
     )
 }
 
-/// `command` run by a shell after `setup`, in a process group of its own.
 fn through_shell(command: &Command, setup: &str) -> Command {
     let mut shell = stdx::process::command("/bin/sh", Environment::Inherited);
     shell.args(["-c", &format!("{setup} && exec \"$@\""), "sh"]);

@@ -1,6 +1,3 @@
-//! Tests for envelope 2.0 settings, `drain`, `ReleasePin` parsing, atomic symlink swap, and
-//! keep-3 release pruning.
-
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -25,6 +22,23 @@ mod preflight;
 
 const VALID_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn settings_name_the_containerd_daemon_in_its_provider() {
+    let mut settings: toml::Table = toml::from_str(
+        "[buildkit]\nhost = \"unix:///run/buildkit/buildkitd.sock\"\n\n\
+         [containerd]\nsocket = \"/run/containerd/containerd.sock\"\n\n\
+         [providers.local.containerd]\n",
+    )
+    .unwrap();
+    let refused = config::remove_unknown(&mut settings).unwrap_err();
+    assert_eq!(
+        refused,
+        "the containerd daemon's `socket` and `namespace` belong in \
+         `[providers.local.containerd]`, not `[containerd]`: move them there, and remove \
+         `[containerd]`"
+    );
+}
 
 #[test]
 fn settings_envelope_and_drain() {
@@ -72,7 +86,6 @@ fn settings_envelope_and_drain() {
         Some("planned maintenance")
     );
 
-    // Reject invalid envelopes, non-table `drain`, unknown keys inside `drain`, and bad reasons.
     let too_long = "x".repeat(257);
     for bad in [
         "envelope = \"1.0\"\n[deployment]\n",
@@ -111,7 +124,6 @@ fn release_pin_parsing() {
         pin
     );
 
-    // Serde deserialization (as used in `[deployment].release`).
     let table: toml::Table = toml::from_str(&format!("release = \"{line}\"\n")).unwrap();
     let deserialized: pin::ReleasePin = table["release"].clone().try_into().unwrap();
     assert_eq!(deserialized, pin);
@@ -141,7 +153,6 @@ fn atomic_symlink_converge_and_regular_file_transition() {
     let target_a = dir.path().join("releases/v1/bin/pumpkin-admin");
     let target_b = dir.path().join("releases/v2/bin/pumpkin-admin");
 
-    // An install whose `pumpkin-admin` is a regular file converges to the symlink.
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     fs::write(&link, b"a regular file").unwrap();
     assert!(layout::converge_symlink(&link, &target_a).unwrap());
@@ -153,20 +164,16 @@ fn atomic_symlink_converge_and_regular_file_transition() {
     );
     assert_eq!(fs::read_link(&link).unwrap(), target_a);
 
-    // Idempotent when already pointing to the same target.
     assert!(!layout::converge_symlink(&link, &target_a).unwrap());
 
-    // Atomic swap to a new target.
     assert!(layout::converge_symlink(&link, &target_b).unwrap());
     assert_eq!(fs::read_link(&link).unwrap(), target_b);
 
-    // Replace a dangling symlink cleanly.
     let dangling = dir.path().join("sbin/dangling");
     symlink(dir.path().join("does-not-exist"), &dangling).unwrap();
     assert!(layout::converge_symlink(&dangling, &target_a).unwrap());
     assert_eq!(fs::read_link(&dangling).unwrap(), target_a);
 
-    // Refuse to replace a directory.
     let existing_dir = dir.path().join("sbin/a-dir");
     fs::create_dir(&existing_dir).unwrap();
     assert!(layout::converge_symlink(&existing_dir, &target_a).is_err());
@@ -228,19 +235,16 @@ fn start_preflight_checks_retries_and_shape() {
     let jobs_root = dir.path().join("home/jobs");
     let job_dir = jobs_root.join("20261207-000001-abcd1234");
 
-    // Fresh job with valid shape proceeds without creating directories.
     assert_eq!(
         preflight::check(&job_dir, "repo", true).unwrap(),
         preflight::Decision::Proceed
     );
     assert!(!jobs_root.exists());
 
-    // Invalid request shape is refused without creating directories.
     assert!(preflight::check(&job_dir, "a/b", true).is_err());
     assert!(preflight::check(&job_dir, "repo", false).is_err());
     assert!(!jobs_root.exists());
 
-    // Retrying an already-started job (via `started` receipt or `pumpkin` symlink) short-circuits.
     fs::create_dir_all(&job_dir).unwrap();
     File::create(job_dir.join(preflight::STARTED)).unwrap();
     assert_eq!(
@@ -281,7 +285,6 @@ fn keep_three_pruning_protects_active_and_current_releases() {
     let releases = dir.path().join("releases");
     fs::create_dir_all(&releases).unwrap();
 
-    // Create 6 releases with distinct mtimes (r1 oldest .. r6 newest).
     let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     for idx in 1..=6_u64 {
         let tag = format!("v0.{idx}.0");
@@ -292,13 +295,11 @@ fn keep_three_pruning_protects_active_and_current_releases() {
             .set_modified(base + Duration::from_secs(idx * 60))
             .unwrap();
     }
-    // Leftover temp dirs to be swept.
     let stage_leftover = releases.join(format!("{}ab12cd", layout::STAGE_PREFIX));
     let removing_leftover = releases.join(format!("{}ef34gh", layout::REMOVING_PREFIX));
     fs::create_dir_all(&stage_leftover).unwrap();
     fs::create_dir_all(removing_leftover.join("release")).unwrap();
 
-    // Protect r1 via current symlink, r2 via fake /proc/<pid>/exe, r3 via active job symlink.
     let current = dir.path().join("current");
     symlink("releases/v0.1.0", &current).unwrap();
     let proc_dir = dir.path().join("proc");
@@ -337,7 +338,6 @@ fn keep_three_pruning_protects_active_and_current_releases() {
     );
 
     assert_eq!(layout::KEEP_RELEASES, 3);
-    // With keep = 2, newest 2 (v0.6.0, v0.5.0) + protected (v0.1.0..v0.3.0) stay; v0.4.0 goes.
     let (removed, warnings) = layout::prune_releases_in(&releases, &protected, 2);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(removed, vec!["v0.4.0".to_owned()]);
