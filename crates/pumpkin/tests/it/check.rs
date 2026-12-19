@@ -878,7 +878,9 @@ fn examples() {
             fs::copy(entry.path(), dest).unwrap();
         }
     }
-    names.push("team/codex.star".into());
+    let smoke = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/live/smoke");
+    copy_tree(&smoke, &root.join("smoke"));
+    names.extend(["smoke/task.star".into(), "team/codex.star".into()]);
     names.sort();
     for (example, _) in EXAMPLE_ARGS {
         assert!(

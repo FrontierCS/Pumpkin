@@ -34,7 +34,7 @@ GPU_RUNNER = {
 
 workflow(
     deadline_seconds = DEADLINE,
-    name = "examples/smoke",
+    name = "smoke",
     roles = [
         {
             "name": "agent",
