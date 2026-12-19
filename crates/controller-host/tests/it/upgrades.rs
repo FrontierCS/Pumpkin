@@ -141,9 +141,9 @@ fn atomic_symlink_converge_and_regular_file_transition() {
     let target_a = dir.path().join("releases/v1/bin/pumpkin-admin");
     let target_b = dir.path().join("releases/v2/bin/pumpkin-admin");
 
-    // Transition from an existing regular file (legacy install) to a symlink.
+    // An install whose `pumpkin-admin` is a regular file converges to the symlink.
     fs::create_dir_all(link.parent().unwrap()).unwrap();
-    fs::write(&link, b"legacy binary").unwrap();
+    fs::write(&link, b"a regular file").unwrap();
     assert!(layout::converge_symlink(&link, &target_a).unwrap());
     assert!(
         fs::symlink_metadata(&link)

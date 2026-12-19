@@ -22,6 +22,8 @@ Give readers a working example or a configuration file they can use directly. Wh
 
 Name code, tests and comments after what they do. Leave out labels from the work that produced them, such as review rounds, finding numbers or PR numbers, which mean nothing to a later reader.
 
+Describe what is, not how it came to be. Words such as "now", "no longer" and "used to" that mean "since a change" mean nothing once it has landed, and the commit or pull request already says what changed. Time as a program runs is another matter: "a job that no longer runs" says what a reader may meet. Code that handles what another release left behind says what it handles, as in "A host may have this unit enabled, whose `pumpkin-admin boot-all` this build lacks."
+
 Use the names in the [glossary](../glossary.md), and define there each new term that users or the docs need. Put measurements in the issue or pull request that uses them to justify a change.
 
 ## Commit messages and PR descriptions

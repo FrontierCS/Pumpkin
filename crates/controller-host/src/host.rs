@@ -122,12 +122,12 @@ fn install_units(target: &Target) -> Result<(), String> {
         units.extend_from_slice(&RELEASE_UNITS);
         timers.push(RELEASE_TIMER);
     }
-    // Earlier releases enabled this unit, whose `pumpkin-admin boot-all` no longer exists.
-    let old = "pumpkin-boot.service";
-    let path = Path::new(UNITS_DIR).join(old);
+    // A host may have this unit enabled, whose `pumpkin-admin boot-all` this build lacks.
+    let unit = "pumpkin-boot.service";
+    let path = Path::new(UNITS_DIR).join(unit);
     let mut changed = path.try_exists().context(path.display())?;
     if changed {
-        systemctl(&["disable", "--no-reload", old])?;
+        systemctl(&["disable", "--no-reload", unit])?;
         fs::remove_file(&path).context(path.display())?;
     }
     for &(file, text) in &units {

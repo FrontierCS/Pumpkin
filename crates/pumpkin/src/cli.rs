@@ -167,7 +167,8 @@ enum Action {
         #[arg(last = true, required = true, value_name = "command")]
         command: Vec<OsString>,
     },
-    // Older controller hosts call every installed build at boot and fail if any refuses.
+    // A host that has `pumpkin-boot.service` runs `boot` with every installed build and fails if
+    // any refuses.
     #[command(hide = true)]
     Boot,
     /// Answer a client on the standard input and output.

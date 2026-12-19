@@ -76,7 +76,8 @@ resource "aws_iam_role_policy" "modal_pull" {
   })
 }
 
-# State from before `count` was added.
+# A deployment whose state holds the role and its policy without a `count` index moves them to
+# index 0.
 moved {
   from = aws_iam_role.modal_pull
   to   = aws_iam_role.modal_pull[0]

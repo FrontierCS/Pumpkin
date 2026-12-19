@@ -98,6 +98,6 @@ Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `-
 
 A run that is live when the controller restarts is lost, and `ls` lists it as `lost` and gives the command that reaps it. Its sandboxes stay until a reap, or on EC2 and Modal until the run's [hard end](#how-long-a-sandbox-can-last): run `pumpkin reap` from a client with the build and provider configuration that started the run. The reap lists runs that need another build. If a provider can't confirm a deletion, remove what is left as [Stopping runs and cleaning up](running.md#stopping-runs-and-cleaning-up) says.
 
-Older releases reaped lost runs at boot through a `pumpkin-boot.service` unit, which installing a newer release removes. Until a newer build runs a job on the upgraded controller, older builds' jobs there skip record and installation pruning.
+A job of release 2026-12-12 or earlier prunes only once `pumpkin-boot.service` has ended, so on a host without that unit it prunes no records or installations; a job of a later build prunes them.
 
-The prune keeps a record that its member copied with an older release until they copy it again, with `pumpkin wait <id>`, because the older release's note of the copy doesn't say which outcome and reap receipts it held.
+The prune keeps a record whose copy a build of release 2026-12-12 or earlier noted until its member copies it again, with `pumpkin wait <id>`, because that note doesn't say which outcome and reap receipts the copy held.

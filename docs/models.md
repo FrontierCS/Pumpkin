@@ -6,7 +6,7 @@ This page is for task authors whose roles use models, and for operators who conf
 
 ## Harnesses
 
-The task repository owns its harness adapters and version pins. To migrate a task that loads `@pumpkin//harness/…`, copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory. Pi, Qwen Code and ZCode also need `harness/node/`. Change loads and image contexts to start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
+The task repository owns its harness adapters and version pins. Copy the adapters you use from `examples/harness/` into `harness/` beside your `PUMPKIN.star`, including each adapter's `layer/` directory. Pi, Qwen Code and ZCode also need `harness/node/`. Loads and image contexts then start with `//harness/`. For example, the [Codex task](../examples/codex/task.star) uses `load("//harness/codex/codex.star", "codex")`.
 
 ## A route
 
