@@ -11,12 +11,14 @@ use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
 use config::{ClientParts, Config, Execution, RemoteKind};
-use iam::{CHECK, Principal, controller_instances};
+use host::settings::{self, Deployment, Host, Sent, Settings, Taken};
+use host::{Source, parameter_value};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
 use voice::{Exit, say};
 
-use crate::job::{self, Deployment, Source, Taken};
+use crate::iam::{self, CHECK, Principal};
+use crate::{ENVELOPES, controller_instances};
 
 const NAMED: &str = "they";
 
@@ -167,7 +169,7 @@ struct Read {
 fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read {
     let resource = format!("settings {settings}");
     let mut problem = |wrong: String| problems.push(Problem::new(&resource, wrong));
-    let value = job::parameter_value(cli, &CHECK.settings, settings.as_str()).map_err(|error| {
+    let value = parameter_value(cli, &CHECK.settings, settings.as_str()).map_err(|error| {
         problem(format!(
             "reading them failed: {error}: name the parameter that deploy/aws outputs as \
              `settings_parameter_arn`, and check with credentials that `pumpkin-admin policy \
@@ -175,15 +177,15 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         ));
     });
     let Ok(mut tables) =
-        value.and_then(|value| job::settings_tables(&value, NAMED).map_err(&mut problem))
+        value.and_then(|value| settings::tables(&value, NAMED).map_err(&mut problem))
     else {
         return Read::default();
     };
-    let envelopes = job::EC2;
-    let deployment = job::deployment(&mut tables.clone(), NAMED, envelopes);
+    let envelopes = ENVELOPES;
+    let deployment = settings::deployment(&mut tables.clone(), NAMED, envelopes);
     let deployment = deployment.map(|(_, deployment)| deployment);
     let taken = deployment
-        .and_then(|deployment| Ok((deployment, job::take(&mut tables, NAMED, envelopes)?)));
+        .and_then(|deployment| Ok((deployment, settings::take(&mut tables, NAMED, envelopes)?)));
     let (deployment, Taken { envelope, drain: _ }) = match taken {
         Ok(taken) => taken,
         Err(error) => {
@@ -192,16 +194,21 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
         }
     };
     let parts = ClientParts::stand_ins(&tables);
-    let upstreams = toml::Value::Table(toml::Table::new());
-    let configured = job::configuration(
-        tables,
-        NAMED,
-        envelope,
-        Some(STAND_IN),
-        &parts,
-        &BTreeMap::new(),
-        &Ok(STAND_IN),
-        upstreams,
+    let configured = settings::configuration(
+        Settings {
+            tables,
+            named: NAMED,
+            envelope,
+        },
+        Host {
+            private: Some(STAND_IN),
+            public_ipv4: Ok(STAND_IN),
+        },
+        Sent {
+            parts,
+            credentials: BTreeMap::new(),
+            upstreams: toml::Value::Table(toml::Table::new()),
+        },
     );
     let config = match configured {
         Ok(text) => config::parse(Path::new(settings.as_str()), &text)
@@ -221,7 +228,7 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
 fn members(members: &ParameterArn, name: &Name, problems: &mut Vec<Problem>) {
     let resource = format!("members {members}");
     let list = Cli::connect(members.region().clone())
-        .and_then(|cli| job::parameter_value(&cli, &CHECK.members, members.as_str()));
+        .and_then(|cli| parameter_value(&cli, &CHECK.members, members.as_str()));
     let list = match list {
         Ok(list) => list,
         Err(error) => {

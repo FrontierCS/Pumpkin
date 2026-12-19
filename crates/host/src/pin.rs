@@ -1,5 +1,3 @@
-//! Release pin parsing (`<tag> <commit> <sha256>`).
-
 use std::fmt;
 
 use schema::ir::Sha256Digest;
@@ -11,26 +9,26 @@ const MAX_TAG_BYTES: usize = 128;
 /// `deploy/aws`'s `pumpkin_release`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) struct ReleasePin {
+pub struct ReleasePin {
     tag: String,
     commit: String,
     sha256: Sha256Digest,
 }
 
 impl ReleasePin {
-    pub(crate) fn tag(&self) -> &str {
+    pub fn tag(&self) -> &str {
         &self.tag
     }
 
-    pub(crate) fn commit(&self) -> &str {
+    pub fn commit(&self) -> &str {
         &self.commit
     }
 
-    pub(crate) fn sha256(&self) -> &Sha256Digest {
+    pub fn sha256(&self) -> &Sha256Digest {
         &self.sha256
     }
 
-    pub(crate) fn parse(line: &str) -> Result<Self, String> {
+    fn parse(line: &str) -> Result<Self, String> {
         let mut parts = line.split(' ');
         let (Some(tag), Some(commit), Some(sha256), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -66,8 +64,7 @@ impl ReleasePin {
         })
     }
 
-    /// Parses a `.pin` file's contents, trimming a single trailing line ending.
-    pub(crate) fn parse_file(text: &str) -> Result<Self, String> {
+    pub fn parse_file(text: &str) -> Result<Self, String> {
         let trimmed = text.trim_suffix('\n');
         let trimmed = trimmed.trim_suffix('\r');
         Self::parse(trimmed)
@@ -88,7 +85,7 @@ impl fmt::Display for ReleasePin {
     }
 }
 
-pub(crate) fn valid_tag(tag: &str) -> bool {
+pub fn valid_tag(tag: &str) -> bool {
     let bytes = tag.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= MAX_TAG_BYTES

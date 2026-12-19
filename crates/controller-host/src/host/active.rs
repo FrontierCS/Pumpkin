@@ -5,14 +5,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use jobs::JOBS;
+use host::{UserPasswd, command, run};
+use jobs::{JOBS, UNIT_PREFIX};
 use rustix::process::Signal;
 use schema::words::counted;
 use stdx::Context as _;
 use voice::{Exit, say};
 
-use super::{UserPasswd, command, run};
-use crate::job::{DrainStatus, UNIT_PREFIX};
+use crate::job::DrainStatus;
 
 const POLL: Duration = Duration::from_secs(2);
 const SLEEP_SLICE: Duration = Duration::from_millis(100);
@@ -69,7 +69,7 @@ pub fn active(wait: bool) -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    let Some(passwd) = super::user_passwd()? else {
+    let Some(passwd) = host::user_passwd()? else {
         return Ok(Exit::Success);
     };
     if !wait {
@@ -107,7 +107,7 @@ fn wait_until_empty(passwd: &UserPasswd) -> Result<Exit, String> {
         }
         if previous.is_none()
             && matches!(
-                crate::job::drain_status(&iam::HOST.settings),
+                crate::job::drain_status(&aws_host::iam::HOST.settings),
                 Some(DrainStatus {
                     drain: Ok(None),
                     ..

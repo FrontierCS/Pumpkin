@@ -12,6 +12,7 @@ test = false
 
 [dependencies]
 aws = { path = "../aws" }
+aws-host = { path = "../../hosts/aws" }
 carrier = { path = "../carrier" }
 config = { path = "../config" }
 containerd = { path = "../containerd" }
@@ -21,7 +22,6 @@ controller-host = { path = "../controller-host" }
 ec2 = { path = "../../providers/ec2" }
 embedded = { path = "../embedded" }
 engine = { path = "../engine" }
-iam = { path = "../iam" }
 install = { path = "../install" }
 lang = { path = "../lang" }
 members = { path = "../members" }

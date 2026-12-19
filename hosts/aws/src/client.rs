@@ -1,24 +1,17 @@
-//! Finding a controller's EC2 instance by its tag, starting it, and waiting until its `sshd`
-//! answers at the address that the configuration's `ssh_interface` names.
-
-use std::fs::{self, DirBuilder};
 use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use std::{env, io, thread};
+use std::{io, thread};
 
 use aws::{Bound, Cli, Region};
 use config::Interface;
-use iam::CLIENT;
-use iam::controller_instances::{instances, live, tag, tagged};
+use config::controller::Name;
 use jiff::Timestamp;
 use serde::Deserialize;
-use stdx::process::{self, Echo, Environment, Run};
-use stdx::{Context as _, Deadline};
+use stdx::Deadline;
 use voice::say;
 
-use super::{Located, Name, SHORT_TIMEOUT};
+use crate::controller_instances::{instances, live, tag, tagged};
+use crate::iam::CLIENT;
 
 // How long a controller has, from its launch, to run and have its `sshd` answer. An instance that
 // EC2 starts does both within a few minutes; past this, something else is wrong.
@@ -38,7 +31,6 @@ struct Instance {
     #[serde(rename = "InstanceId")]
     id: String,
     state: State,
-    /// When it last started, as RFC 3339.
     launch_time: String,
     private_ip_address: Option<IpAddr>,
     public_ip_address: Option<IpAddr>,
@@ -50,50 +42,12 @@ struct State {
     name: String,
 }
 
-/// The directory that holds this machine's `ssh` key to its controllers, `key` and `key.pub`,
-/// which this makes if there is none, and `known_hosts`, which pins the host key that each
-/// controller showed first, by its [`Reached::alias`](super::Reached::alias). Processes may call
-/// it at once.
-// A credential, so beside the configuration, outside every workspace; one for the machine, so
-// that a controller's admin lists it once, whatever workspace reaches it.
-pub(super) fn kept() -> Result<PathBuf, String> {
-    let home = env::var_os("HOME").filter(|home| !home.is_empty()).ok_or(
-        "HOME is unset or empty: set it, as this machine's key to its controllers is below it",
-    )?;
-    let config = Path::new(&home).join(".config/pumpkin");
-    let kept = config.join("ssh");
-    if kept.join("key.pub").exists() {
-        return Ok(kept);
-    }
-    let made = DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(&config);
-    made.context(config.display())?;
-    // Made apart and moved in whole, so that of the commands that start at once on a new machine,
-    // the first to move its key in is the one all of them use; the others' go.
-    let mut made = tempfile::Builder::new();
-    let made = made
-        .prefix(".ssh-")
-        .permissions(fs::Permissions::from_mode(0o700));
-    let made = made.tempdir_in(&config);
-    let made = made.context(config.display())?;
-    let mut keygen = process::command("ssh-keygen", Environment::Only(&["PATH"]));
-    keygen.args(["-q", "-t", "ed25519", "-N", "", "-C", "pumpkin", "-f"]);
-    keygen.arg(made.path().join("key"));
-    let how = Run::new(process::Bound::Within(SHORT_TIMEOUT), Echo::Silent);
-    process::run(&mut keygen, how).map_err(|failure| failure.to_string())?;
-    if let Err(error) = fs::rename(made.path(), &kept)
-        && !kept.join("key.pub").exists()
-    {
-        return Err(error).context(kept.display());
-    }
-    Ok(kept)
+pub struct Found {
+    pub instance: String,
+    pub address: IpAddr,
 }
 
-/// Finds controller `name` in `region` by its tag, starts it if it is stopped, and waits until its
-/// `sshd` answers at its address that `interface` names, and returns where it is.
-pub(super) fn find(region: &Region, name: &Name, interface: Interface) -> Result<Located, String> {
+pub fn find(region: &Region, name: &Name, interface: Interface) -> Result<Found, String> {
     let cli = Cli::connect(region.clone())?;
     let live = |instance: &Instance| live(&instance.state.name);
     let found: Vec<Instance> = instances(&cli, &CLIENT.describe, &tagged(name.as_str()))?;
@@ -109,7 +63,7 @@ pub(super) fn find(region: &Region, name: &Name, interface: Interface) -> Result
     ready(&cli, name, &instance.id, interface)
 }
 
-fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Located, String> {
+fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Found, String> {
     let by = Deadline::after(START_TIMEOUT);
     let mut started = None;
     loop {
@@ -143,9 +97,7 @@ fn ready(cli: &Cli, name: &Name, id: &str, interface: Interface) -> Result<Locat
     }
 }
 
-/// The state that EC2 gives instance `id` of controller `name`, as it names it, such as `running`
-/// or `stopped`, and the instance's address that `interface` names, if it has one now.
-pub(super) fn state(
+pub fn state(
     cli: &Cli,
     name: &Name,
     id: &str,
@@ -156,14 +108,12 @@ pub(super) fn state(
     Ok((instance.state.name, address))
 }
 
-/// Starts instance `id`, as `start-instances` does: one that runs or is starting is left so.
-pub(super) fn start(cli: &Cli, id: &str) -> Result<(), String> {
+pub fn start(cli: &Cli, id: &str) -> Result<(), String> {
     let start = ["--instance-ids", id];
     cli.run(&CLIENT.start, &start, Bound::Call).map(drop)
 }
 
 impl Instance {
-    /// Its address that `interface` names, if it has one now.
     fn address(&self, interface: Interface) -> Option<IpAddr> {
         match interface {
             Interface::PrivateIp => self.private_ip_address,
@@ -180,15 +130,12 @@ fn instance(cli: &Cli, name: &Name, id: &str) -> Result<Instance, String> {
     })
 }
 
-/// Waits until the `sshd` of `instance`, which runs, answers at its address that `interface`
-/// names, until `START_TIMEOUT` after its launch, and says how long that took if this command
-/// `started` it.
 fn answering(
     name: &Name,
     instance: Instance,
     interface: Interface,
     started: Option<Instant>,
-) -> Result<Located, String> {
+) -> Result<Found, String> {
     let address = instance.address(interface);
     let Instance {
         id,
@@ -217,7 +164,7 @@ fn answering(
                     started.elapsed().as_secs()
                 ));
             }
-            return Ok(Located::Ec2 {
+            return Ok(Found {
                 instance: id,
                 address,
             });
@@ -235,9 +182,7 @@ fn answering(
     }
 }
 
-/// Why controller `name`, instance `id`, which runs with no address that `interface` names, can't
-/// be reached, and what was expected.
-pub(super) fn unaddressed(name: &Name, id: &str, interface: Interface) -> String {
+pub fn unaddressed(name: &Name, id: &str, interface: Interface) -> String {
     let expected = match interface {
         Interface::PrivateIp => "the one of its subnet that `deploy/aws` gives it",
         Interface::PublicIp => "the one that EC2 gives it at each start, as `deploy/aws` asks",
@@ -248,9 +193,7 @@ pub(super) fn unaddressed(name: &Name, id: &str, interface: Interface) -> String
     )
 }
 
-/// Why `sshd` of a controller that runs didn't answer a probe ([`answers`]) at its address that
-/// `interface` names, which failed with `error`, and what to do.
-pub(super) fn unanswered(error: &io::Error, interface: Interface) -> &'static str {
+pub fn unanswered(error: &io::Error, interface: Interface) -> &'static str {
     match (error.kind(), interface) {
         // A security group drops what it doesn't admit, so a refusal is the instance's.
         (io::ErrorKind::ConnectionRefused, _) => {
@@ -281,13 +224,12 @@ pub(super) fn unanswered(error: &io::Error, interface: Interface) -> &'static st
     }
 }
 
-/// Whether a connection to `sshd`'s port at `address` opens within `PROBE_TIMEOUT`, or why not.
 // A connection alone: a booting controller's `sshd` takes one before it admits logins, and one
 // past `MaxStartups` sends no banner, "Not allowed at this time" in its place, so a login still has
 // to be tried, as SkyPilot tries one after its probe:
 // https://github.com/skypilot-org/skypilot/blob/052914aaccb29a9a2364dd73654f2e61f0af42a0/sky/provision/provisioner.py#L478-L515
 // https://github.com/openssh/openssh-portable/blob/5dba72adacbd39736960543373737bc01e35f778/sshd.c#L589-L639
-pub(super) fn answers(address: IpAddr) -> io::Result<()> {
+pub fn answers(address: IpAddr) -> io::Result<()> {
     // The port of `sshd`, which `deploy/aws` admits.
     TcpStream::connect_timeout(&SocketAddr::new(address, 22), PROBE_TIMEOUT).map(drop)
 }

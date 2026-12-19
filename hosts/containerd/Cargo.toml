@@ -1,0 +1,16 @@
+[package]
+name = "containerd-host"
+version.workspace = true
+description = "A controller in the privileged container that deploy/containerd makes: its settings' envelope and file"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+host = { path = "../../crates/host" }
+
+[lints]
+workspace = true

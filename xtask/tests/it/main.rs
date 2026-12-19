@@ -1,6 +1,3 @@
-//! Tests of xtask's modules, on scratch Git repositories where they use Git, and of the consumer
-//! entry `dist/pumpkin`. xtask is a binary, so its test binary compiles their modules itself.
-
 #![expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
@@ -34,18 +31,12 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Standing {
-    /// In the repository's one commit.
     Tracked,
     Untracked,
-    /// In a directory the repository ignores.
     Ignored,
-    /// Tracked, then deleted from the working tree.
     Deleted,
 }
 
-/// Writes `files`, each a path, its text and how it stands, into a new Git repository, and runs
-/// `run` there; the repository's path shows as `<repo>`. The repository has a tracked
-/// [`GUIDE`] unless `files` gives one.
 fn check(
     files: &[(&str, String, Standing)],
     run: impl FnOnce(&Repo<'_>) -> String,
@@ -84,10 +75,8 @@ fn check(
     expect.assert_eq(&reported.replace(dir.to_str().unwrap(), "<repo>"));
 }
 
-/// The architecture guide, which the repository lint requires.
 const GUIDE: &str = "docs/dev/architecture.md";
 
-/// Writes `text` at `path` below `dir`, making its directory if need be.
 fn write(dir: &Path, path: &str, text: &str) {
     let path = dir.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -299,7 +288,6 @@ fn comments() {
                 // A clause;\n    // a `v[0]` and its end;\n    Some(v[0])\n}\n\
                 // At the end, with no newline: f(v);"
         .to_owned();
-    // `columns` columns: `start`, then words.
     let wide = |start: &str, columns: usize| {
         let words = "ab ".repeat(columns);
         format!("{start}{}x\n", &words[..columns - start.len() - 1])
@@ -784,7 +772,7 @@ fn base_dependencies() {
 }
 
 #[test]
-fn provider_dependencies() {
+fn provider_and_host_dependencies() {
     use Standing::Tracked;
     let file = |path, text: &str| (path, text.to_owned(), Tracked);
     let package = |name: &str, sections: &str| format!("[package]\nname = \"{name}\"\n{sections}");
@@ -816,11 +804,37 @@ fn provider_dependencies() {
                     "[dev-dependencies]\nmodal = { path = \"../../providers/modal\" }\n",
                 ),
             ),
+            file(
+                "hosts/aws/Cargo.toml",
+                &package(
+                    "aws-host",
+                    "[dependencies]\nec2 = { path = \"../../providers/ec2\" }\n",
+                ),
+            ),
+            file(
+                "hosts/containerd/Cargo.toml",
+                &package(
+                    "containerd-host",
+                    "[dependencies]\naws-host = { path = \"../aws\" }\n\
+                     ec2 = { path = \"../../providers/ec2\" }\n",
+                ),
+            ),
+            file(
+                "crates/controller/Cargo.toml",
+                &package(
+                    "controller",
+                    "[dependencies]\naws-host = { path = \"../../hosts/aws\" }\n\
+                     modal = { path = \"../../providers/modal\" }\n",
+                ),
+            ),
         ],
         tidy,
         &expect![[r#"
-            crates/runtime/Cargo.toml: `runtime` depends on `modal`, a provider's crate under `providers/`, but only that provider's own crates and `config`, `controller-host`, `iam`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates, list them together in xtask/tests/it/tidy_repository/dependencies.rs
-            providers/modal/Cargo.toml: `modal` depends on `ec2`, a provider's crate under `providers/`, but only that provider's own crates and `config`, `controller-host`, `iam`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates, list them together in xtask/tests/it/tidy_repository/dependencies.rs"#]],
+            crates/controller/Cargo.toml: `controller` depends on `modal`, a provider's crate under `providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates or a host deploys that provider, list them together in xtask/tests/it/tidy_repository/dependencies.rs
+            crates/runtime/Cargo.toml: `runtime` depends on `modal`, a provider's crate under `providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates or a host deploys that provider, list them together in xtask/tests/it/tidy_repository/dependencies.rs
+            hosts/containerd/Cargo.toml: `containerd-host` depends on `aws-host`, a host's crate under `hosts/`, but only `controller`, `controller-host` and `pumpkin` may depend on it, so that each host's code stays in its own crate: move the code that needs `aws-host` into one of those, or what it needs into a crate under `crates/`
+            hosts/containerd/Cargo.toml: `containerd-host` depends on `ec2`, a provider's crate under `providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates or a host deploys that provider, list them together in xtask/tests/it/tidy_repository/dependencies.rs
+            providers/modal/Cargo.toml: `modal` depends on `ec2`, a provider's crate under `providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates or a host deploys that provider, list them together in xtask/tests/it/tidy_repository/dependencies.rs"#]],
     );
 }
 

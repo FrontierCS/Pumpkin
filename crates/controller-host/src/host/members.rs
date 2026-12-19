@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use iam::HOST;
+use aws_host::iam::HOST;
+use host::settings::{self, Deployment};
 use members::Members;
 use voice::Exit;
 
 use super::Target;
-use crate::job::Deployment;
 
 const DIR: &str = "/etc/ssh/pumpkin";
 
@@ -30,7 +30,7 @@ pub(super) fn copy(target: &Target) -> Result<(), String> {
              its keys is copied"
         )
     })?;
-    super::searchable(Path::new(DIR))?;
+    host::searchable(Path::new(DIR))?;
     super::wrote(Path::new(MEMBERS), keys.authorized_keys().as_bytes(), 0o644)?;
     Ok(())
 }
@@ -39,11 +39,11 @@ fn deployment(target: &Target) -> Result<Deployment, String> {
     let settings = target.settings();
     let value = settings.read(&HOST.settings)?;
     let named = format!("the controller's settings, {settings},");
-    let tables = crate::job::settings_tables(&value, &named);
+    let tables = settings::tables(&value, &named);
     let tables = tables.map_err(|error| format!("{error}: correct them"));
     let envelopes = target.envelopes();
     let deployment =
-        tables.and_then(|mut tables| crate::job::deployment(&mut tables, &named, envelopes));
+        tables.and_then(|mut tables| settings::deployment(&mut tables, &named, envelopes));
     let (_, deployment) = deployment
         .map_err(|error| format!("{error}; until then, the members' keys stay as last copied"))?;
     Ok(deployment)

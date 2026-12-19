@@ -1,7 +1,3 @@
-//! The ports that a job's gateway listens on ([`GATEWAY_PORTS`]). deploy/aws admits them from
-//! the sandboxes, as `deploy/aws/gateway_ports.json` holds them, which this crate's tests keep
-//! equal to these.
-
 use std::ops::RangeInclusive;
 
 /// The ports that a job's gateway listens on, on port 0. They are Linux's default range of

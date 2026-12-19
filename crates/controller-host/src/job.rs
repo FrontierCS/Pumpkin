@@ -2,18 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::net::Ipv4Addr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
-use config::{ClientPartKind, ClientParts};
-use controller_protocol::link::{self, HealthDrain};
+use aws_host::iam::JOB;
+use config::ClientPartKind;
+use controller_protocol::link;
 use controller_protocol::manifest::{Entry, Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
-use iam::JOB;
+use host::settings::{self, Drain, Envelopes, Host, Sent, Settings, Taken, drained};
+use jobs::{OWN, UNIT_PREFIX};
 use provider::RunTag;
 use schema::ir::{Image, Sha256Digest};
 use schema::words::counted;
@@ -26,18 +27,11 @@ use self::store::{INCOMING, MANIFESTS};
 mod installs;
 mod records;
 mod release;
-mod settings;
-mod source;
 mod start;
 pub(crate) mod store;
 mod volumes;
 
 pub(crate) use records::mark_copied;
-pub(crate) use settings::{
-    CONTAINERD, Deployment, Drain, EC2, Envelopes, Taken, deployment, drained,
-    tables as settings_tables, take,
-};
-pub(crate) use source::{Source, parameter_value};
 pub(crate) use start::start;
 pub(crate) use volumes::{EngineMount, Volumes};
 
@@ -45,13 +39,9 @@ pub(crate) const TREES: &str = "trees";
 
 pub(crate) const STORE: &str = "store";
 
-pub(crate) const UNIT_PREFIX: &str = "pumpkin-job-";
-
 pub fn unit_name(id: &RunTag) -> String {
     format!("{UNIT_PREFIX}{}", id.as_str())
 }
-
-pub(crate) const OWN: &str = "pumpkin";
 
 pub(crate) const SENT_CONFIG: &str = "config.toml";
 
@@ -65,14 +55,6 @@ pub(crate) struct DrainStatus {
     pub(crate) named: String,
     pub(crate) envelopes: Envelopes,
     pub(crate) drain: Result<Option<Drain>, String>,
-}
-
-impl From<Drain> for HealthDrain {
-    fn from(drain: Drain) -> Self {
-        Self {
-            reason: drain.reason.map(|reason| reason.as_str().to_owned()),
-        }
-    }
 }
 
 const DRAIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -245,7 +227,7 @@ fn assemble(
     let mut tables = settings::tables(&value, &named)?;
     let Taken { envelope, drain } = settings::take(&mut tables, &named, target.envelopes())?;
     if let Some(drain) = drain {
-        return Err(settings::drained(&named, &drain));
+        return Err(drained(&named, &drain));
     }
     let private = target.private_ipv4()?;
     let config = sent.join(SENT_CONFIG);
@@ -269,54 +251,24 @@ fn assemble(
         .map(|kind| (kind, sent.join(credentials_file(kind))))
         .collect();
     upstreams.keys_in(sent);
-    let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
-    let assembled = configuration(
-        tables,
-        &named,
-        envelope,
-        private,
-        &parts,
-        &credentials,
-        &target.public_ipv4(),
-        upstreams,
+    let upstreams = toml::Value::try_from(upstreams).map_err(|error| settings::written(&error))?;
+    let assembled = settings::configuration(
+        Settings {
+            tables,
+            named: &named,
+            envelope,
+        },
+        Host {
+            private,
+            public_ipv4: target.public_ipv4(),
+        },
+        Sent {
+            parts,
+            credentials,
+            upstreams,
+        },
     )?;
     Ok((assembled, controller))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a job's configuration is made of each, which its two callers give apart"
-)]
-pub(crate) fn configuration(
-    mut tables: toml::Table,
-    named: &str,
-    envelope: settings::Envelope,
-    private: Option<Ipv4Addr>,
-    parts: &ClientParts,
-    credentials: &BTreeMap<ClientPartKind, PathBuf>,
-    public_ipv4: &Result<Ipv4Addr, String>,
-    upstreams: toml::Value,
-) -> Result<String, String> {
-    for key in ["gateway", "upstreams"] {
-        if tables.contains_key(key) {
-            return Err(format!(
-                "{named} hold `[{key}]`, which each job sets: remove it from them"
-            ));
-        }
-    }
-    if let Some(private) = private {
-        let gateway =
-            toml::Table::from_iter([("private".to_owned(), format!("{private}:0").into())]);
-        tables.insert("gateway".to_owned(), gateway.into());
-    }
-    parts.complete(&mut tables, credentials, public_ipv4, named)?;
-    tables.insert("upstreams".to_owned(), upstreams);
-    settings::remove_unknown(&mut tables, named, envelope)?;
-    toml::to_string(&tables).map_err(|error| written(&error))
-}
-
-fn written(error: &toml::ser::Error) -> String {
-    format!("writing the job's configuration: {error}")
 }
 
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {

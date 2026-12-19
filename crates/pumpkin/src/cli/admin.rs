@@ -1,6 +1,3 @@
-//! `pumpkin-admin`'s command line. Its commands are the controller admin's, and those that the
-//! units written by the admin's install run. `pumpkin` parses this command line when it runs by
-//! the name [`NAME`].
 // Each audience has a command of its own, so a member's `pumpkin --help` lists none of the admin's
 // commands. Teleport splits its users' `tsh` from its admins' `tctl`, and Kubernetes its `kubectl`
 // from the `kubeadm` that sets up a cluster's machines:
@@ -14,16 +11,14 @@ use std::iter;
 use std::path::PathBuf;
 
 use aws::ParameterArn;
+use aws_host::iam::{self, Principal};
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Arg, CommandFactory as _, FromArgMatches as _, Parser};
 use controller_host::host::{Kind, Target};
-use iam::Principal;
 
 use super::notes::ADMIN;
 use super::{Command, Program, Refusal, first_word, flagged, noted, printed};
 
-/// The name that makes `pumpkin` run as `pumpkin-admin`. An install holds a link to `pumpkin` by
-/// that name.
 pub(crate) const NAME: &str = install::File::PumpkinAdmin.name();
 
 /// Administer a Pumpkin controller.
@@ -111,8 +106,6 @@ enum Parsed {
     },
 }
 
-/// The parser of a value among `all`, such as `policy`'s principal, by its name, whose help lists
-/// each value with what it is.
 #[derive(Clone)]
 struct Named<T: 'static> {
     all: &'static [T],
@@ -156,13 +149,10 @@ impl<T: Copy + Send + Sync + 'static> TypedValueParser for Named<T> {
     }
 }
 
-/// The admin's command line, with the examples and statuses that end each help.
 pub(super) fn command() -> clap::Command {
     noted(flagged(Parsed::command()), ADMIN)
 }
 
-/// Reads `args` into the admin's command that they ask for, as [`super::parse`] does for
-/// `pumpkin`. `args` leave out the program's name.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Refusal> {
     let args: Vec<OsString> = args.into_iter().collect();
     let mut cli = command();

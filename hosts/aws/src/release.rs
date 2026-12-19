@@ -1,20 +1,22 @@
 mod layout;
-mod pin;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use iam::HOST;
-pub(crate) use pin::ReleasePin;
+use aws::ParameterArn;
+use host::{ADMIN, ReleasePin, Source, searchable, settings};
+use jobs::OWN;
 use stdx::process::{Bound, Echo, Environment, Run};
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
 
-use super::Target;
+use crate::ENVELOPES;
+use crate::iam::HOST;
 
 const OPT_DIR: &str = "/opt/pumpkin";
 const RELEASES_DIR: &str = "/opt/pumpkin/releases";
@@ -31,13 +33,13 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_mins(2);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(2);
 
-pub(super) fn try_install_links(exe: &Path) -> Result<bool, String> {
+pub fn install_links(exe: &Path) -> Result<bool, String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
         return Ok(false);
     };
-    super::searchable(Path::new(OPT_DIR))?;
-    super::searchable(root)?;
+    searchable(Path::new(OPT_DIR))?;
+    searchable(root)?;
     let dir = root.join(&tag);
     File::open(&dir)
         .and_then(|dir| dir.set_modified(SystemTime::now()))
@@ -45,7 +47,7 @@ pub(super) fn try_install_links(exe: &Path) -> Result<bool, String> {
     let current = Path::new(CURRENT_LINK);
     converge_link(current, &Path::new("releases").join(&tag))?;
     converge_link(
-        Path::new(super::ADMIN),
+        Path::new(ADMIN),
         &current.join("bin").join(install::File::PumpkinAdmin.name()),
     )?;
     converge_link(
@@ -66,7 +68,7 @@ fn converge_link(link: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
+pub fn mark_converged(exe: &Path) -> Result<(), String> {
     let root = Path::new(RELEASES_DIR);
     let Some(tag) = layout::release_tag_of(exe, root) else {
         return Ok(());
@@ -87,26 +89,13 @@ pub(super) fn mark_converged(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn release() -> Result<Exit, String> {
-    if !rustix::process::geteuid().is_root() {
-        return Err(
-            "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"
-                .to_owned(),
-        );
-    }
+pub fn release(settings: &ParameterArn, install: &[OsString]) -> Result<Exit, String> {
     let _lock = acquire_lock()?;
-    let target = super::target()?;
-    if !target.syncs_release() {
-        return Err(
-            "`pumpkin-admin release` syncs releases only on an EC2 controller, not containerd"
-                .to_owned(),
-        );
-    }
-    let source = target.settings();
+    let source = Source::Parameter(settings.clone());
     let value = source.read(&HOST.settings)?;
     let named = format!("the controller's settings, {source},");
-    let mut tables = crate::job::settings_tables(&value, &named)?;
-    let (_, deployment) = crate::job::deployment(&mut tables, &named, target.envelopes())?;
+    let mut tables = settings::tables(&value, &named)?;
+    let (_, deployment) = settings::deployment(&mut tables, &named, ENVELOPES)?;
     let Some(pin) = deployment.release else {
         return Ok(Exit::Success);
     };
@@ -114,11 +103,11 @@ pub fn release() -> Result<Exit, String> {
         prune_releases();
         return Ok(Exit::Success);
     }
-    super::searchable(Path::new(OPT_DIR))?;
-    super::searchable(Path::new(RELEASES_DIR))?;
+    searchable(Path::new(OPT_DIR))?;
+    searchable(Path::new(RELEASES_DIR))?;
     let release_dir = Path::new(RELEASES_DIR).join(pin.tag());
     ensure_release(&release_dir, &pin)?;
-    handoff_install(&release_dir, &target)?;
+    handoff_install(&release_dir, install)?;
     prune_releases();
     Ok(Exit::Success)
 }
@@ -146,7 +135,7 @@ fn is_converged(pin: &ReleasePin) -> bool {
         && matches_pin_file(Path::new(CONVERGED_PIN_FILE), pin)
         && layout::is_executable_file(&admin_target)
         && layout::is_executable_file(&pumpkin_target)
-        && symlink_points_to(Path::new(super::ADMIN), &admin_target)
+        && symlink_points_to(Path::new(ADMIN), &admin_target)
         && symlink_points_to(Path::new(PUMPKIN_BIN), &pumpkin_target)
 }
 
@@ -312,12 +301,12 @@ fn verify_unpacked(unpacked: &Path, pin: &ReleasePin) -> Result<(), String> {
     Ok(())
 }
 
-fn handoff_install(release_dir: &Path, target: &Target) -> Result<(), String> {
+fn handoff_install(release_dir: &Path, args: &[OsString]) -> Result<(), String> {
     let admin = release_dir
         .join("bin")
         .join(install::File::PumpkinAdmin.name());
     let mut install = stdx::process::command(&admin, Environment::Only(&["PATH"]));
-    install.args(target.install_args());
+    install.args(args);
     let output = stdx::process::run(
         &mut install,
         Run::new(Bound::Within(INSTALL_TIMEOUT), Echo::Silent),
@@ -343,13 +332,13 @@ fn active_protected() -> BTreeSet<String> {
     {
         protected.insert(tag);
     }
-    if let Ok(Some(passwd)) = super::user_passwd() {
+    if let Ok(Some(passwd)) = host::user_passwd() {
         let jobs_dir = passwd.home.join(jobs::JOBS);
         let runtime_jobs = jobs::runtime_jobs_for(passwd.uid);
         protected.extend(layout::active_job_releases(
             &jobs_dir,
             &runtime_jobs,
-            crate::job::OWN,
+            OWN,
             releases_dir,
         ));
     }

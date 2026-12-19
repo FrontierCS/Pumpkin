@@ -1,13 +1,13 @@
 use std::io;
 use std::net::{TcpStream, ToSocketAddrs as _};
 
-use ::aws::Cli;
+use aws::Cli;
+use aws_host::client::{self, answers, unanswered};
 use config::{Find, Interface};
 use controller_protocol::link::ViewRequest;
 use view::{Remote, Unviewed, Viewed};
 use voice::{next, say};
 
-use super::aws::{self, answers, unanswered};
 use super::linking::{Build, Linked, Unlinked};
 use super::{Address, CONNECT_TIMEOUT, Located, Reached};
 
@@ -96,7 +96,7 @@ impl Remote for Viewing {
             reached.name
         ));
         let (cli, _) = connected(cli, reached)?;
-        aws::start(cli, id)
+        client::start(cli, id)
     }
 }
 
@@ -123,9 +123,9 @@ impl Viewing {
         };
         let (cli, interface) = connected(cli, reached).map_err(Unviewed::Failed)?;
         let (state, address) =
-            aws::state(cli, name, instance, interface).map_err(Unviewed::Failed)?;
+            client::state(cli, name, instance, interface).map_err(Unviewed::Failed)?;
         let down = match (state.as_str(), address) {
-            ("running", None) => aws::unaddressed(name, instance, interface),
+            ("running", None) => client::unaddressed(name, instance, interface),
             ("running", Some(address)) => {
                 if address != *found {
                     *found = address;

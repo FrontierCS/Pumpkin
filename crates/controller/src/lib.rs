@@ -1,4 +1,3 @@
-mod aws;
 mod commands;
 mod copy;
 mod follow;
@@ -11,13 +10,14 @@ mod said;
 mod send;
 mod viewing;
 
-use std::fmt;
-use std::fs::{self, File, TryLockError};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::fs::{self, DirBuilder, File, TryLockError};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+use std::{env, fmt};
 
+use aws_host::client;
 pub use commands::{cancel, reap, run, wait};
 use config::controller::{Address, Name};
 use config::{Find, Interface};
@@ -25,12 +25,10 @@ use controller_protocol::link::USER;
 pub use listing::ls;
 use location::{Found, Located, Location};
 use stdx::Context as _;
-use stdx::process::Environment;
+use stdx::process::{self, Echo, Environment, Run};
 pub use viewing::Viewing;
 use voice::{next, say};
 use workspace::Workspace;
-
-use self::aws::{find, kept};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SHORT_TIMEOUT: Duration = Duration::from_mins(10);
@@ -90,6 +88,43 @@ fn private(path: &Path) -> Result<File, String> {
     file.context(path.display())
 }
 
+// A credential, so beside the configuration, outside every workspace; one for the machine, so
+// that a controller's admin lists it once, whatever workspace reaches it.
+fn kept() -> Result<PathBuf, String> {
+    let home = env::var_os("HOME").filter(|home| !home.is_empty()).ok_or(
+        "HOME is unset or empty: set it, as this machine's key to its controllers is below it",
+    )?;
+    let config = Path::new(&home).join(".config/pumpkin");
+    let kept = config.join("ssh");
+    if kept.join("key.pub").exists() {
+        return Ok(kept);
+    }
+    let made = DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&config);
+    made.context(config.display())?;
+    // Made apart and moved in whole, so that of the commands that start at once on a new machine,
+    // the first to move its key in is the one all of them use; the others' go.
+    let mut made = tempfile::Builder::new();
+    let made = made
+        .prefix(".ssh-")
+        .permissions(fs::Permissions::from_mode(0o700));
+    let made = made.tempdir_in(&config);
+    let made = made.context(config.display())?;
+    let mut keygen = process::command("ssh-keygen", Environment::Only(&["PATH"]));
+    keygen.args(["-q", "-t", "ed25519", "-N", "", "-C", "pumpkin", "-f"]);
+    keygen.arg(made.path().join("key"));
+    let how = Run::new(process::Bound::Within(SHORT_TIMEOUT), Echo::Silent);
+    process::run(&mut keygen, how).map_err(|failure| failure.to_string())?;
+    if let Err(error) = fs::rename(made.path(), &kept)
+        && !kept.join("key.pub").exists()
+    {
+        return Err(error).context(kept.display());
+    }
+    Ok(kept)
+}
+
 pub(crate) struct Reached {
     find: Find,
     name: Name,
@@ -145,7 +180,8 @@ impl Reached {
 
     fn locate(&self) -> Result<Located, String> {
         match &self.find {
-            Find::Ec2 { region, interface } => find(region, &self.name, *interface),
+            Find::Ec2 { region, interface } => client::find(region, &self.name, *interface)
+                .map(|client::Found { instance, address }| Located::Ec2 { instance, address }),
             Find::Address(address) => Ok(Located::Address(address.clone())),
         }
     }
@@ -179,10 +215,10 @@ impl Reached {
     fn repair(&self, previous: &Found, said: &str) -> Result<Found, String> {
         self.location.repair(&self.name, Some(previous), || match (&self.find, &previous.at) {
             (Find::Ec2 { interface, .. }, Located::Ec2 { address, .. }) => {
-                let probe = aws::answers(*address);
+                let probe = client::answers(*address);
                 self.locate().map_err(|error| match probe {
                     Ok(()) => format!("{said}; finding the controller again: {error}"),
-                    Err(probe) => format!("{said}; SSH at its last {}: {probe}: {}; finding the controller again: {error}", interface.address(), aws::unanswered(&probe, *interface)),
+                    Err(probe) => format!("{said}; SSH at its last {}: {probe}: {}; finding the controller again: {error}", interface.address(), client::unanswered(&probe, *interface)),
                 })
             }
             (Find::Address(_), _) | (Find::Ec2 { .. }, Located::Address(_)) => self.locate(),

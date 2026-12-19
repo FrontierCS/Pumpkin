@@ -1,8 +1,3 @@
-//! What `pumpkin-admin check` decides of the controller's instance from what EC2 and IAM describe
-//! of it (`instance`, which this binary compiles itself, as the crate keeps it private): each
-//! case breaks one part of the description of the instance as deploy/aws makes it, and the
-//! snapshot shows each problem, and what goes unchecked.
-
 use expect_test::{Expect, expect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -13,9 +8,6 @@ mod instance;
 
 use instance::Described;
 
-/// What EC2 and IAM describe of the controller's instance as deploy/aws makes it, running: the
-/// instance, and its instance profile, read as a `Result` in serde's form, or `null` for none
-/// read.
 fn healthy() -> Value {
     let profile = "arn:aws:iam::123456789012:instance-profile/pumpkin-controller";
     json!({
@@ -38,11 +30,8 @@ fn part<T: DeserializeOwned>(value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap()
 }
 
-/// A case: what it stands for, and its edit of the healthy description.
 type Case = (&'static str, fn(&mut Value));
 
-/// Checks each case, the healthy description with an edit, against `expect`: the problems that
-/// the check reports of the instance, then what it leaves unchecked.
 fn check(cases: &[Case], expect: &Expect) {
     let lines = cases.iter().map(|(case, edit)| {
         let mut description = healthy();

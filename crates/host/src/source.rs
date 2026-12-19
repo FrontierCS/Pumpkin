@@ -1,6 +1,3 @@
-//! Where the controller's settings and its members' list are read: an SSM parameter, or a file of
-//! the host's ([`Source`]).
-
 use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
@@ -17,10 +14,9 @@ use stdx::Deadline;
 // https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html
 const FILE_BYTES: u64 = 8 * 1024;
 
-/// A document that the controller reads, each time anew.
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
-pub(crate) enum Source {
+pub enum Source {
     Parameter(ParameterArn),
     /// An absolute path.
     File(PathBuf),
@@ -54,17 +50,11 @@ impl fmt::Display for Source {
 }
 
 impl Source {
-    /// The document's text. A parameter is read as `call` declares.
-    pub(crate) fn read(&self, call: &'static Call) -> Result<String, String> {
+    pub fn read(&self, call: &'static Call) -> Result<String, String> {
         self.read_bounded(call, Bound::Call)
     }
 
-    /// The document's text, bounding any SSM calls to `timeout`.
-    pub(crate) fn read_within(
-        &self,
-        call: &'static Call,
-        timeout: Duration,
-    ) -> Result<String, String> {
+    pub fn read_within(&self, call: &'static Call, timeout: Duration) -> Result<String, String> {
         self.read_bounded(call, Bound::By(Deadline::after(timeout)))
     }
 
@@ -106,12 +96,7 @@ struct Parameter {
     value: String,
 }
 
-/// The value of SSM parameter `name`. `cli` reads it as `call` declares.
-pub(crate) fn parameter_value(
-    cli: &Cli,
-    call: &'static Call,
-    name: &str,
-) -> Result<String, String> {
+pub fn parameter_value(cli: &Cli, call: &'static Call, name: &str) -> Result<String, String> {
     parameter_value_bounded(cli, call, name, Bound::Call)
 }
 

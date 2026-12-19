@@ -1,30 +1,20 @@
 mod active;
 mod file;
-mod gateway_ports;
-mod idle;
 mod members;
-mod release;
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::path::Path;
 use std::{fs, io};
 
 pub use active::active;
 use controller_protocol::link::USER;
 pub use file::{Kind, Target};
 pub(crate) use file::{target, target_if_present};
-use gateway_ports::GATEWAY_PORTS;
-pub use idle::idle;
+use host::{ADMIN, UserPasswd, command, ran, run, user_passwd};
 pub use members::members;
-pub(crate) use release::ReleasePin;
-pub use release::release;
-use stdx::process::{Bound, Echo, Environment, Failure, Run};
+use stdx::process::Failure;
 use stdx::{Context as _, whole};
 use voice::{Exit, say};
-
-const ADMIN: &str = "/usr/local/sbin/pumpkin-admin";
 
 const SHELL: &str = "/bin/sh";
 
@@ -32,11 +22,7 @@ const UID: u32 = 1001;
 
 const UNITS_DIR: &str = "/etc/systemd/system";
 
-const IDLE_TIMER: &str = "pumpkin-idle.timer";
-
 const MEMBERS_TIMER: &str = "pumpkin-members.timer";
-
-const RELEASE_TIMER: &str = "pumpkin-release.timer";
 
 const UNITS: [(&str, &str); 2] = [
     (
@@ -44,22 +30,6 @@ const UNITS: [(&str, &str); 2] = [
         include_str!("host/pumpkin-members.service"),
     ),
     (MEMBERS_TIMER, include_str!("host/pumpkin-members.timer")),
-];
-
-const IDLE_UNITS: [(&str, &str); 2] = [
-    (
-        "pumpkin-idle.service",
-        include_str!("host/pumpkin-idle.service"),
-    ),
-    (IDLE_TIMER, include_str!("host/pumpkin-idle.timer")),
-];
-
-const RELEASE_UNITS: [(&str, &str); 2] = [
-    (
-        "pumpkin-release.service",
-        include_str!("host/pumpkin-release.service"),
-    ),
-    (RELEASE_TIMER, include_str!("host/pumpkin-release.timer")),
 ];
 
 const SSHD_DIR: &str = "/etc/ssh/sshd_config.d";
@@ -75,8 +45,6 @@ const SSHD: [(&str, &str); 2] = [
     ),
 ];
 
-const SYSTEM_TIMEOUT: Duration = Duration::from_mins(2);
-
 pub fn install(target: &Target) -> Result<Exit, String> {
     if !rustix::process::geteuid().is_root() {
         return Err(
@@ -84,34 +52,36 @@ pub fn install(target: &Target) -> Result<Exit, String> {
                 .to_owned(),
         );
     }
-    if target.checks_gateway_ports() {
-        ports()?;
-    }
+    target.check_ports()?;
     members::copy(target)?;
     file::write(target)?;
     user()?;
     let exe = workspace::exe("expected the `pumpkin-admin` to install")?;
-    if !release::try_install_links(&exe)? {
+    if !target.install_links(&exe)? {
         let bytes = fs::read(&exe).context(exe.display())?;
         wrote(Path::new(ADMIN), &bytes, 0o755)?;
     }
     install_units(target)?;
     install_sshd()?;
-    release::mark_converged(&exe)?;
+    target.mark_converged(&exe)?;
     Ok(Exit::Success)
+}
+
+pub fn release() -> Result<Exit, String> {
+    if !rustix::process::geteuid().is_root() {
+        return Err(
+            "this `pumpkin-admin release` doesn't run as root: run it as root, as with sudo"
+                .to_owned(),
+        );
+    }
+    target()?.release()
 }
 
 fn install_units(target: &Target) -> Result<(), String> {
     let mut units = UNITS.to_vec();
+    units.extend_from_slice(target.units());
     let mut timers = vec![MEMBERS_TIMER];
-    if target.idles() {
-        units.extend_from_slice(&IDLE_UNITS);
-        timers.push(IDLE_TIMER);
-    }
-    if target.syncs_release() {
-        units.extend_from_slice(&RELEASE_UNITS);
-        timers.push(RELEASE_TIMER);
-    }
+    timers.extend_from_slice(target.timers());
     let unit = "pumpkin-boot.service";
     let path = Path::new(UNITS_DIR).join(unit);
     let mut changed = path.try_exists().context(path.display())?;
@@ -161,30 +131,6 @@ fn install_sshd() -> Result<(), String> {
     Ok(())
 }
 
-const PORT_RANGE: &str = "/proc/sys/net/ipv4/ip_local_port_range";
-
-fn ports() -> Result<(), String> {
-    let text = fs::read_to_string(PORT_RANGE).context(PORT_RANGE)?;
-    let mut bounds = text.split_whitespace().map(str::parse::<u16>);
-    let within = match (bounds.next(), bounds.next(), bounds.next()) {
-        (Some(Ok(first)), Some(Ok(last)), None) => {
-            GATEWAY_PORTS.contains(&first) && GATEWAY_PORTS.contains(&last)
-        }
-        _ => false,
-    };
-    if !within {
-        return Err(format!(
-            "the host's ephemeral ports, `{}` in {PORT_RANGE}, aren't within {}-{}, which the \
-             deployment admits to the gateway from the sandboxes: set them within it, as \
-             Linux's default is",
-            text.trim(),
-            GATEWAY_PORTS.start(),
-            GATEWAY_PORTS.end()
-        ));
-    }
-    Ok(())
-}
-
 fn fill(text: &str) -> String {
     (text.replace("@ADMIN@", ADMIN).replace("@USER@", USER)).replace("@MEMBERS@", members::MEMBERS)
 }
@@ -197,58 +143,12 @@ fn wrote(path: &Path, bytes: &[u8], mode: u32) -> Result<bool, String> {
     Ok(wrote)
 }
 
-fn searchable(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).context(dir.display())?;
-    let mode = fs::metadata(dir)
-        .context(dir.display())?
-        .permissions()
-        .mode();
-    if mode & 0o7777 != 0o755 {
-        let set = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
-        set.context(dir.display())?;
-        say(format_args!("made {} 0755", dir.display()));
-    }
-    Ok(())
-}
-
-pub(super) struct UserPasswd {
-    pub(super) uid: u32,
-    pub(super) gid: u32,
-    pub(super) home: PathBuf,
-    pub(super) shell: String,
-}
-
-pub(super) fn user_passwd() -> Result<Option<UserPasswd>, String> {
-    let Some(entry) = getent("passwd", USER)? else {
-        return Ok(None);
-    };
-    let fields: Vec<&str> = entry.trim_end().split(':').collect();
-    let parsed = match fields[..] {
-        [_, _, uid, gid, _, home, shell] => (uid.parse::<u32>().ok())
-            .zip(gid.parse::<u32>().ok())
-            .map(|(uid, gid)| UserPasswd {
-                uid,
-                gid,
-                home: PathBuf::from(home),
-                shell: shell.to_owned(),
-            }),
-        _ => None,
-    };
-    let Some(passwd) = parsed else {
-        return Err(format!(
-            "`getent passwd {USER}` gives `{}`: expected an entry of passwd(5), 7 fields with a \
-             numeric UID and GID",
-            entry.trim_end().escape_debug()
-        ));
-    };
-    Ok(Some(passwd))
-}
 fn user() -> Result<(), String> {
     let added = user_passwd()?.is_none();
     if added {
         let uid = format!("--uid={UID}");
         let shell = format!("--shell={SHELL}");
-        let group_arg = if getent("group", USER)?.is_some() {
+        let group_arg = if host::user_group_exists()? {
             format!("--gid={USER}")
         } else {
             "--user-group".to_owned()
@@ -304,14 +204,6 @@ fn ensure_engine_scratch(uid: u32, gid: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn getent(database: &str, key: &str) -> Result<Option<String>, String> {
-    match run(command("getent", &[database, key])) {
-        Ok(output) => stdx::process::printed(output).map(Some),
-        Err(Failure::Exited { output, .. }) if output.status.code() == Some(2) => Ok(None),
-        Err(failure) => Err(failure.to_string()),
-    }
-}
-
 fn units(units: &[&str], changed: bool, timers: &[&str]) -> Result<(), String> {
     if changed || unloaded(units)? {
         systemctl(&["daemon-reload"])?;
@@ -341,23 +233,4 @@ fn unloaded(units: &[&str]) -> Result<bool, String> {
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
     ran("systemctl", args)
-}
-
-fn ran(program: &str, args: &[&str]) -> Result<(), String> {
-    run(command(program, args))
-        .map(drop)
-        .map_err(|failure| failure.to_string())
-}
-
-fn command(program: &str, args: &[&str]) -> Command {
-    let mut command = stdx::process::command(program, Environment::Only(&["PATH"]));
-    command.args(args);
-    command
-}
-
-fn run(mut command: Command) -> Result<std::process::Output, Failure> {
-    stdx::process::run(
-        &mut command,
-        Run::new(Bound::Within(SYSTEM_TIMEOUT), Echo::Silent),
-    )
 }

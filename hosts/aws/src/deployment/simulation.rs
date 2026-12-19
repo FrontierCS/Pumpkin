@@ -1,17 +1,12 @@
-//! The simulation of each principal's policy, as `pumpkin-admin policy` prints it, with the
-//! deployment's values in place of its placeholders, each statement of which IAM must allow
-//! ([`allowed`]).
 // `iam:SimulatePrincipalPolicy` is a read, of the principal's policies:
 // https://github.com/salesforce/policy_sentry/blob/2575f2b873e1c1f0fb604a448dee392f39ad74ad/policy_sentry/shared/data/iam-definition.json#L406017
 
 use aws::iam::{Allow, Filling, Simulation, Unallowed, simulate};
 use aws::{Cli, Problem};
-use iam::{CHECK, Principal};
 
 use super::Found;
+use crate::iam::{CHECK, Principal};
 
-/// Checks that IAM allows each of `principals`, each with its ARN, each of its statements, filled
-/// by `filling`. A statement whose placeholder has no value goes unchecked.
 pub(super) fn allowed(
     cli: &Cli,
     filling: &Filling,

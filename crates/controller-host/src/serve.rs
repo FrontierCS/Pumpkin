@@ -31,8 +31,6 @@ pub(crate) use self::copy::open_file;
 
 pub(crate) const IDLE: Duration = Duration::from_mins(1);
 
-const UPTIME: &str = "/proc/uptime";
-
 pub fn serve(member: &Member) -> Result<Exit, String> {
     let home = workspace::home("run `serve` as the controller's user, whose home holds the runs")?;
     let mut marks = Marks::default();
@@ -256,22 +254,10 @@ fn mark_used() -> Result<(), String> {
     marked.context(install.display())
 }
 
-pub(crate) fn up_seconds() -> Result<u64, String> {
-    let uptime = fs::read_to_string(UPTIME).context(UPTIME)?;
-    let seconds = uptime.split(['.', ' ']).next().unwrap_or_default();
-    seconds.parse().map_err(|_| {
-        format!(
-            "{UPTIME} holds `{}`: expected the seconds since the machine booted, first, as \
-             Linux writes them",
-            uptime.trim().escape_debug()
-        )
-    })
-}
-
 fn health(home: &Path) -> Result<Health, String> {
-    let up_seconds = up_seconds()?;
+    let up_seconds = host::up_seconds()?;
     let disks = crate::job::Volumes::discover(home)?.health_disks()?;
-    let drain = crate::job::drain_status(&iam::JOB.settings)
+    let drain = crate::job::drain_status(&aws_host::iam::JOB.settings)
         .and_then(|status| status.drain.ok().flatten())
         .map(HealthDrain::from);
     Ok(Health {

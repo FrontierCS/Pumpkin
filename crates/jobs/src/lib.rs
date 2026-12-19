@@ -1,9 +1,3 @@
-//! Where a controller's jobs live, and what each job's directory holds.
-//!
-//! A job's directory is `jobs/<id>` below the controller's home, and its tmpfs, while it runs, is
-//! below the runtime directory of the controller's user. `ls`, the view and `serve` list a job
-//! whose run has no record yet from these.
-
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -15,14 +9,16 @@ pub use member::{member, run_member, write_member};
 
 pub const JOBS: &str = "jobs";
 
+pub const OWN: &str = "pumpkin";
+
+pub const UNIT_PREFIX: &str = "pumpkin-job-";
+
 const RUNTIME_SUBDIR: &str = "pumpkin";
 
-/// Per-job tmpfs root under `$XDG_RUNTIME_DIR/pumpkin/`.
 pub fn tmpfs() -> Result<PathBuf, String> {
     tmpfs_root()
 }
 
-/// Whether job `id`'s tmpfs directory is there, as it is while the job's unit runs.
 pub fn running(id: &str) -> Result<bool, String> {
     is_dir(&tmpfs_root()?.join(id))
 }
