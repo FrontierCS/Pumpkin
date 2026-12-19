@@ -77,7 +77,7 @@ At the top level, use `load`, assignment, expression statements, and `pass`. Loa
 | Positional, keyword, and unpacked keyword arguments | `"{0}{b}{c}".format("a", b = "b", **{"c": "c"})`    | `"abc"`            |
 | Conditions and comparisons                          | `"yes" if 3 > 2 and 1 in [1] or not True else "no"` | `"yes"`            |
 | Membership                                          | `2 not in [1]`                                      | `True`             |
-| Arithmetic                                          | `(-2 + 6 * 3 - 2) / 2 + 7 // 3 + 5 % 3`             | `11.0`             |
+| Arithmetic                                          | `(-2 + 6 * 3 - 2) / 2.0 + 7 // 3 + 5 % 3`           | `11.0`             |
 
 Comparisons don't chain. Call a method where you name it: `f = s.join` is refused.
 
@@ -220,6 +220,7 @@ Once a task passes its other checks, `pumpkin check` lints the files it read. Th
 - Unreachable statements
 - Functions that return a value on only some paths
 - Unsupported uses of values, such as iterating over a string
+- Divisions of an int by an int with `/`, which give a float
 - Files without a docstring
 - Docstrings whose `Args:` doesn't name exactly the function's parameters
 

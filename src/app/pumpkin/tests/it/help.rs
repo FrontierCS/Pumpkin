@@ -50,7 +50,7 @@ fn pumpkin_help() {
 }
 
 #[test]
-fn pumpkin_help_names_a_releases_docs() {
+fn pumpkin_help_names_the_docs_that_ship() {
     let scratch = Scratch::new();
     let release = scratch.0.join("a release");
     fs::create_dir_all(release.join("bin")).unwrap();
@@ -70,6 +70,19 @@ fn pumpkin_help_names_a_releases_docs() {
         .unwrap();
     let refused = String::from_utf8(output.stderr).unwrap();
     let page = format!("docs at {}\n", docs.join("configuration.md").display());
+    assert!(refused.contains(&page), "{refused}");
+    let checkout = scratch.0.join("checkout");
+    fs::create_dir_all(checkout.join(".pumpkin/bin")).unwrap();
+    fs::create_dir(checkout.join("docs")).unwrap();
+    fs::hard_link(PUMPKIN, checkout.join(".pumpkin/bin/pumpkin")).unwrap();
+    let output = (scratch.program(checkout.join(".pumpkin/bin/pumpkin"), &["help", "config"]))
+        .output()
+        .unwrap();
+    let refused = String::from_utf8(output.stderr).unwrap();
+    let page = format!(
+        "docs at {}\n",
+        checkout.join("docs/configuration.md").display()
+    );
     assert!(refused.contains(&page), "{refused}");
 }
 

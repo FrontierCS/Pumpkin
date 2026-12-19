@@ -15,7 +15,7 @@ const ALWAYS: [&str; 2] = ["--config=off", "--type=default"];
 // https://github.com/tigerbeetle/tigerbeetle/blob/3cd7cf4799f65c81ffbc36eda788b8b26fd7da72/src/shell.zig#L462-L469
 const FORMAT_TIMEOUT: Duration = Duration::from_mins(10);
 
-const LINTS: [(&str, &str); 19] = [
+const LINTS: [(&str, &str); 20] = [
     (
         "load",
         "this name is loaded, but never used: drop it from the `load`",
@@ -94,6 +94,11 @@ const LINTS: [(&str, &str); 19] = [
         "dict-method-named-arg",
         "this passes `default` to a dict's method by name, which it takes by position alone: pass \
          it by position",
+    ),
+    (
+        "integer-division",
+        "this divides an int by an int with `/`, which gives a float: use `//` for an int, or \
+         divide by a float",
     ),
     (
         "keyword-positional-params",

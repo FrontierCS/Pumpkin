@@ -178,7 +178,7 @@ impl Help {
             && let Some(docs) = workspace::shipped_docs()
         {
             text.push_str(&format!(
-                "\nThis release's docs are in this directory:\n  {}\n",
+                "\nThe docs are in this directory:\n  {}\n",
                 docs.display()
             ));
         }

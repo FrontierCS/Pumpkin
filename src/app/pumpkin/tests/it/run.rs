@@ -142,7 +142,7 @@ fn usage() {
               controller  Run the controller's own commands
 
             Docs:
-              https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md
+              docs/running.md
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin bogus
             exit status: Some(2)
@@ -240,7 +240,7 @@ fn usage() {
             pumpkin: to read how to use it: pumpkin help run
             $ pumpkin help bogus
             exit status: Some(2)
-            error: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`), or read the docs at https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md
+            error: there is no help for `bogus`: name a command (`check`, `fmt`, `run`, `wait`, `ls`, `cancel`, `view`, `help`, `reap`, `controller`), or read the docs at docs/running.md
 
             Usage: pumpkin help [command]
             pumpkin: to read how to use it: pumpkin help help
@@ -272,7 +272,7 @@ fn usage() {
                 -h, --help            Print help
 
               Docs:
-                https://github.com/FrontierCS/Pumpkin/blob/main/docs/controller.md#checking-a-deployment
+                docs/controller.md (#checking-a-deployment)
             $ pumpkin-admin run a.star
             exit status: Some(2)
             error: unrecognized subcommand 'run'
@@ -575,17 +575,17 @@ fn configurations() {
         &expect![[r#"
             $ pumpkin run workflow/task.star --runs runs
             exit status: Some(1)
-            pumpkin: the configuration <scratch>/home/.config/pumpkin/pumpkin.toml can't be read (No such file or directory (os error 2)): write one there, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says, or name another file with `--config`
+            pumpkin: the configuration <scratch>/home/.config/pumpkin/pumpkin.toml can't be read (No such file or directory (os error 2)): write one there, as docs/configuration.md says, or name another file with `--config`
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/workflow/task.star
             $ env --unset=HOME pumpkin run workflow/task.star --runs runs
             exit status: Some(1)
             pumpkin: HOME is unset or empty: set it, or name the configuration with `--config`
             $ pumpkin run workflow/task.star --runs runs --config missing.toml
             exit status: Some(1)
-            pumpkin: the configuration missing.toml can't be read (No such file or directory (os error 2)): write one there, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says, or name another file with `--config`
+            pumpkin: the configuration missing.toml can't be read (No such file or directory (os error 2)): write one there, as docs/configuration.md says, or name another file with `--config`
             $ pumpkin run workflow/task.star --runs runs --config undocked.toml
             exit status: Some(1)
-            pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says
+            pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
             $ pumpkin run workflow/task.star --runs runs --config nameless.toml
             exit status: Some(1)
             pumpkin: nameless.toml: `[providers.local.containerd] namespace`: the containerd namespace is empty: name a non-empty namespace
@@ -675,7 +675,7 @@ fn configurations() {
             pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unserved.toml <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --runs runs --config placed.toml
             exit status: Some(1)
-            pumpkin: placed.toml: no table of a configuration takes `placement`: remove it, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says what each table takes
+            pumpkin: placed.toml: no table of a configuration takes `placement`: remove it, as docs/configuration.md says what each table takes
             $ pumpkin run workflow/task.star --runs runs --config podman.toml
             exit status: Some(1)
             pumpkin: podman.toml: TOML parse error at line 9, column 18
@@ -685,7 +685,7 @@ fn configurations() {
               unknown variant `podman`, expected one of `containerd`, `ec2`, `modal`
             $ pumpkin run workflow/task.star --runs runs --config context.toml
             exit status: Some(1)
-            pumpkin: context.toml: no table of a configuration takes `providers.local.containerd.context`: remove it, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says what each table takes
+            pumpkin: context.toml: no table of a configuration takes `providers.local.containerd.context`: remove it, as docs/configuration.md says what each table takes
             $ pumpkin run workflow/task.star --runs runs --config valued.toml
             exit status: Some(1)
             pumpkin: valued.toml: TOML parse error at line 10, column 14
@@ -701,7 +701,7 @@ fn configurations() {
             pumpkin: mixed.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
             $ pumpkin run workflow/task.star --runs runs --config bundled.toml
             exit status: Some(1)
-            pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says what each table takes
+            pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as docs/configuration.md says what each table takes
             $ pumpkin run workflow/task.star --runs runs --config regional.toml
             exit status: Some(1)
             pumpkin: regional.toml: TOML parse error at line 9, column 10
@@ -1944,10 +1944,10 @@ private = "172.31.0.10:7433"
         &expect![[r#"
             $ pumpkin check task/task.star --config cd-no-bk.toml
             exit status: Some(1)
-            pumpkin: cd-no-bk.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says
+            pumpkin: cd-no-bk.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
             $ pumpkin check task/task.star --config neither.toml
             exit status: Some(1)
-            pumpkin: neither.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as https://github.com/FrontierCS/Pumpkin/blob/main/docs/configuration.md says
+            pumpkin: neither.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as docs/configuration.md says
             $ pumpkin check task/task.star --config cd-ec2.toml
             exit status: Some(1)
             pumpkin: cd-ec2.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it

@@ -32,7 +32,7 @@ The route refuses requests that use provider-side state, run provider-side tools
 
 Each API passes its own headers. Use `request_headers` to forward additional headers upstream and `response_headers` to pass others back to the code in the sandbox. `pumpkin check` refuses names that it knows carry a credential, select an account, or sign a request, such as `authorization`. It cannot know every such header, so keep any it misses off the lists.
 
-Inside the sandbox, a harness sends requests without a key to `MODEL_URL`, the endpoint that `sandboxd` serves.
+Inside the sandbox, a harness sends requests to `MODEL_URL`, the endpoint that `sandboxd` serves, with no key or a stand-in that the route drops.
 
 ## A budget
 

@@ -935,6 +935,47 @@ fn examples() {
     );
 }
 
+#[test]
+fn guides_expressions_pass_check() {
+    let scratch = Scratch::new();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples");
+    fs::copy(
+        examples.join("PUMPKIN.star"),
+        scratch.0.join("PUMPKIN.star"),
+    )
+    .unwrap();
+    copy_tree(&examples.join("hello"), &scratch.0.join("hello"));
+    let guide = fs::read_to_string(examples.join("../language.md")).unwrap();
+    let rows = (guide.lines())
+        .skip_while(|line| !line.starts_with("| Expressions"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'));
+    let examples: Vec<String> = rows
+        .map(|row| row.split('`').nth(1).unwrap().replace(r"\|", "|"))
+        .collect();
+    assert_ne!(examples.len(), 0, "the guide gives no expressions");
+    let count = fs::read_to_string(scratch.0.join("hello/count.star")).unwrap();
+    let listed = examples.join(",\n        ");
+    scratch.write(
+        "hello/count.star",
+        &format!(
+            "{count}\ndef guide_expressions():\n    \"\"\"The language guide's examples.\n\n    \
+             Returns:\n      Each example's value.\n    \"\"\"\n    return [\n        {listed},\n    \
+             ]\n"
+        ),
+    );
+    let steps = [scratch.pumpkin(&["check", "hello/task.star"])];
+    check(
+        &scratch,
+        steps,
+        false,
+        &[],
+        &expect![[r#"
+        $ pumpkin check hello/task.star
+        exit status: Some(0)"#]],
+    );
+}
+
 // The task and configuration that the README's Start runs, from the repository's root as the
 // reader runs them.
 #[test]

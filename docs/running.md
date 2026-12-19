@@ -24,9 +24,9 @@ To install or upgrade Pumpkin in a task repository, choose a tag from the [publi
 )
 ```
 
-Commit `pumpkin` and `.pumpkinversion` together, along with any task changes that `pumpkin check` then asks for. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`. The install also holds the release's `README.md` and `docs/` without the contributors' `docs/dev/`. `pumpkin help` names the install's docs directory.
+Commit `pumpkin` and `.pumpkinversion` together, along with any task changes that `pumpkin check` then asks for. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `pumpkin/` in the user's cache directory, `$XDG_CACHE_HOME` if it is an absolute path, or else `~/.cache`. The install also holds the release's `README.md` and `docs/` without the contributors' `docs/dev/`. `pumpkin help` names the install's docs directory.
 
-At first use, `pumpkin` extracts the programs it runs into `~/.cache/pumpkin/install/`, and removes those of a build that no `pumpkin` has used for 14 days.
+At first use, `pumpkin` extracts the programs it runs into `pumpkin/install/` in the same cache directory, and removes those of a build that no `pumpkin` has used for 14 days.
 
 Each repository has a `.pumpkin/` directory, which Git ignores. It holds build and provider state, and [the records](record.md) of its runs. The release cache, container images, and any `--runs` directory live elsewhere. The SSH client keys for controllers, and the controllers' pinned host keys, live in `~/.config/pumpkin/ssh/`.
 
@@ -71,7 +71,7 @@ pumpkin reap --runs .pumpkin/runs
 
 SIGTERM, SIGINT and SIGHUP stop the driver cleanly: it deletes the run's sandboxes and records the run as `interrupted`. A driver that ends without handling a signal, as on SIGKILL or a crash, leaves the run lost and its sandboxes behind. After that, a pending create request can still make a sandbox. A reap deletes them. Without one, each sandbox ends as [How long a sandbox can last](providers.md#how-long-a-sandbox-can-last) says.
 
-A reap reads the providers from the `--config` path in `record.json`, or from the default configuration. It can't reach a provider whose containerd daemon is down, or that the configuration no longer names, and then exits 3 if nothing else failed. It deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It logs each deletion in `reaps.jsonl`. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, look for the run's tag:
+A reap reaches a containerd provider as `provider.json` records it, and EC2 and Modal through the configuration at the `--config` path in `record.json`, or the default one. It can't reach a provider whose containerd daemon is down, or that the configuration no longer names, and then exits 3 if nothing else failed. It deletes the sandboxes that carry the run's tag on its providers, plus those the record still marks as undeleted. It logs each deletion in `reaps.jsonl`. A reap finds runs only through the records in its runs directory. So to remove an old record, delete its directory once the run has ended, but reap a lost run first. To find leftovers by hand, look for the run's tag:
 
 <!-- snapshot: run-tags -->
 

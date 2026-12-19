@@ -1,6 +1,6 @@
 # Pumpkin examples
 
-These tasks show Pumpkin's features. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. Each row names a task's entry file and what it needs beyond BuildKit to build its images.
+These tasks show Pumpkin's features. Start with Hello, which the README's [Start](../../README.md#start) runs on local containerd and BuildKit. Each row names a task's entry file and what it needs beyond BuildKit to run.
 
 | Entry file                                     | Workflow                                                                                                                                           | Needs                                                     |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |

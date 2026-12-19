@@ -34,7 +34,7 @@ pumpkin: run <id> finished with a result (bytes=6 lines=1); its record is <path>
 
 <!-- endsnapshot -->
 
-To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, [pin a release](docs/running.md#installing) the same way in a repository of their own.
+To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prints. For your own tasks, [pin a release](docs/running.md#installing) in a repository of their own.
 
 ## Documentation
 
