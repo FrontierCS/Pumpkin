@@ -20,7 +20,7 @@ use crate::proto::{
 };
 use crate::spec::{ContainerSpec, build_oci_spec_json};
 use crate::transport::{CALL_TIMEOUT, GrpcCode, GrpcError, Session, format_status};
-use crate::{Mount, RUNTIME, SNAPSHOTTER};
+use crate::{RUNTIME, SNAPSHOTTER};
 
 const KILL_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const LEASE_DELETE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -180,7 +180,7 @@ fn prepare_snapshot(
     key: &str,
     parent_chain_id: &str,
     deadline: Deadline,
-) -> Result<Vec<Mount>, String> {
+) -> Result<Vec<proto::Mount>, String> {
     let response: PrepareSnapshotResponse = session
         .unary(
             PATH_SNAPSHOTS_PREPARE,
@@ -193,17 +193,7 @@ fn prepare_snapshot(
             deadline,
         )
         .map_err(|status| format_status(&format!("preparing snapshot `{key}`"), &status))?;
-
-    Ok(response
-        .mounts
-        .into_iter()
-        .map(|mount| Mount {
-            kind: mount.r#type,
-            source: mount.source,
-            target: mount.target,
-            options: mount.options,
-        })
-        .collect())
+    Ok(response.mounts)
 }
 
 fn remove_snapshot(
@@ -337,19 +327,10 @@ fn create_container(
 fn create_task(
     session: &mut Session<'_>,
     id: &str,
-    mounts: Vec<Mount>,
+    rootfs: Vec<proto::Mount>,
     log_uri: &str,
     deadline: Deadline,
 ) -> Result<(), String> {
-    let rootfs = mounts
-        .into_iter()
-        .map(|mount| proto::Mount {
-            r#type: mount.kind,
-            source: mount.source,
-            target: mount.target,
-            options: mount.options,
-        })
-        .collect();
     let _: CreateTaskResponse = session
         .unary(
             PATH_TASKS_CREATE,

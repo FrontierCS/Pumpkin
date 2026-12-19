@@ -77,14 +77,6 @@ impl fmt::Display for Platform {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Mount {
-    pub(crate) kind: String,
-    pub(crate) source: String,
-    pub(crate) target: String,
-    pub(crate) options: Vec<String>,
-}
-
 /// Synchronous containerd gRPC client bound to one Unix socket and namespace.
 #[derive(Debug)]
 pub struct Client {

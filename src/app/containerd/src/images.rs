@@ -51,10 +51,8 @@ static AUTH_STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub struct ImageInfo {
     pub name: String,
     pub digest: String,
-    pub media_type: String,
     pub platform: Platform,
-    pub diff_ids: Vec<String>,
-    /// OCI `ChainID` derived from `diff_ids`, used as the `overlayfs` parent snapshot key.
+    /// OCI `ChainID`, used as the `overlayfs` parent snapshot key.
     pub chain_id: String,
     pub env: Vec<String>,
     pub working_dir: AbsolutePath,
@@ -222,13 +220,11 @@ fn image_info(
     Ok(ImageInfo {
         name,
         digest: target.digest,
-        media_type: target.media_type,
         platform: Platform {
             os: config.os,
             architecture: config.architecture,
             variant: config.variant.filter(|v| !v.is_empty()),
         },
-        diff_ids: config.rootfs.diff_ids,
         chain_id: chain,
         env: config.config.env.unwrap_or_default(),
         working_dir,

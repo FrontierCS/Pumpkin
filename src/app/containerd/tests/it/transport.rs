@@ -1307,7 +1307,6 @@ fn run_pull_test_in_dir(base_dir: &Path) {
         )
         .unwrap();
     assert_eq!(info.name, "registry-1.docker.io/org/app:v1");
-    assert_eq!(info.diff_ids, vec!["sha256:diff1"]);
     let captured_host = fs::read_to_string(base_dir.join("captured-host.txt")).unwrap();
     assert_eq!(captured_host.trim(), "https://index.docker.io/v1/");
 
