@@ -122,6 +122,21 @@ pub(crate) enum Request<'a> {
     },
 }
 
+impl Request<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Import { .. } => "import",
+            Self::Create(_) => "create",
+            Self::Fill(_) => "fill",
+            Self::Held { .. } => "held",
+            Self::List { .. } => "list",
+            Self::Delete { .. } => "delete",
+            Self::Console { .. } => "console",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Environment {
@@ -202,7 +217,6 @@ impl Script {
         let Ok(input) = serde_json::to_value(request) else {
             unreachable!("a request holds nothing that serde_json fails to write")
         };
-        let name = input["call"].as_str().unwrap_or_default().to_owned();
         let temp = self.dir.join("tmp");
         fs::create_dir_all(&temp).context(temp.display())?;
         let mut uv = stdx::process::command("uv", CALL_ENVIRONMENT);
@@ -220,7 +234,7 @@ impl Script {
         uv.args(["run", "--frozen", "--quiet", "--no-config", "--script"]);
         uv.arg(&self.path);
         Ok(Call {
-            name,
+            name: request.name(),
             uv,
             input: input.to_string(),
         })
@@ -254,7 +268,7 @@ impl Helper {
 }
 
 struct Call {
-    name: String,
+    name: &'static str,
     uv: Command,
     input: String,
 }
@@ -262,7 +276,7 @@ struct Call {
 impl Call {
     fn run<T: DeserializeOwned>(mut self, by: Deadline, expected: &str) -> Result<T, String> {
         let how = Run::new(Bound::By(by), Echo::Silent).input(self.input.as_bytes());
-        answer(&self.name, stdx::process::run(&mut self.uv, how), expected)
+        answer(self.name, stdx::process::run(&mut self.uv, how), expected)
     }
 }
 
