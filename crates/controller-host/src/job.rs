@@ -244,9 +244,7 @@ fn assemble(
     if let Some(drain) = drain {
         return Err(settings::drained(&named, &drain));
     }
-    let private = names_kind(&tables, "ec2")
-        .then(|| target.local_ipv4())
-        .transpose()?;
+    let private = target.private_ipv4()?;
     let config = sent.join(SENT_CONFIG);
     let text = match fs::read_to_string(&config) {
         Ok(text) => text,

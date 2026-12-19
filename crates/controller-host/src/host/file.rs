@@ -1,7 +1,3 @@
-//! The host file, [`FILE`], says what the controller's host knows of its deployment.
-//! `pumpkin-admin install` writes it, and the host's units and its jobs read it. It holds the
-//! controller's target ([`Target`]) and where its settings are. It holds no secret, so any user may
-//! read it.
 // Installers keep their units' inputs in a file at a fixed path. k3s keeps its environment file,
 // and kubeadm the kubelet's configuration:
 // https://github.com/k3s-io/k3s/blob/647ad6706757349803c34d1e33bc3e7384c68544/install.sh#L1027-L1033
@@ -89,26 +85,21 @@ impl Target {
         }
     }
 
-    pub(crate) fn local_ipv4(&self) -> Result<Ipv4Addr, String> {
+    pub(crate) fn private_ipv4(&self) -> Result<Option<Ipv4Addr>, String> {
         match self {
-            Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4(),
-            Self::Containerd { .. } => Err(no_imds("private IPv4 address")),
+            Self::Ec2 { .. } => aws::imds::Imds::ec2().local_ipv4().map(Some),
+            Self::Containerd { .. } => Ok(None),
         }
     }
 
     pub(crate) fn public_ipv4(&self) -> Result<Ipv4Addr, String> {
         match self {
             Self::Ec2 { .. } => aws::imds::Imds::ec2().public_ipv4(),
-            Self::Containerd { .. } => Err(no_imds("public IPv4 address")),
+            Self::Containerd { .. } => {
+                Err("a containerd controller can't look up its public IPv4 address".to_owned())
+            }
         }
     }
-}
-
-fn no_imds(what: &str) -> String {
-    format!(
-        "a containerd controller has no EC2 instance metadata service for its {what}: run jobs \
-         that need one on an EC2 controller"
-    )
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
