@@ -158,6 +158,7 @@ fn required<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Err
 enum Answer<T> {
     Ok(T),
     Error(String),
+    Refused(String),
 }
 
 #[derive(Debug)]
@@ -288,9 +289,11 @@ fn answer<T: DeserializeOwned>(
             "Modal refused the helper's `{call}`: {}: fix what Modal reports",
             reported.trim_end_matches('.')
         )),
+        Ok(Answer::Refused(why)) => Err(format!("the Modal helper's `{call}`: {why}")),
         Err(error) => Err(format!(
             "the Modal helper's `{call}` printed what isn't its answer: {error}: expected \
-             `{{\"ok\": …}}`, of the form the call returns, or `{{\"error\": \"…\"}}`"
+             `{{\"ok\": …}}`, of the form the call returns, `{{\"error\": \"…\"}}` or \
+             `{{\"refused\": \"…\"}}`"
         )),
     }
 }

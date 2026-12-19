@@ -40,6 +40,10 @@ class Refused(Exception):
     pass
 
 
+class ModalFailed(Exception):
+    pass
+
+
 def main() -> None:
     request = json.load(sys.stdin)
     import modal
@@ -58,8 +62,10 @@ def main() -> None:
         answer = {"ok": calls[request["call"]](modal, request)}
     except modal.exception.Error as error:
         answer = {"error": f"{type(error).__name__}: {error}"}
-    except Refused as error:
+    except ModalFailed as error:
         answer = {"error": str(error)}
+    except Refused as error:
+        answer = {"refused": str(error)}
     json.dump(answer, sys.stdout)
 
 
@@ -123,7 +129,7 @@ def imported(modal, request: dict) -> list[str]:
         try:
             image.build(app)
         except modal.exception.Error as error:
-            raise Refused(f"image {reference}: {type(error).__name__}: {error}") from error
+            raise ModalFailed(f"image {reference}: {type(error).__name__}: {error}") from error
         return image.object_id
 
     with ThreadPoolExecutor(AT_ONCE) as pool:
@@ -243,7 +249,7 @@ def mount(modal, sandbox, assets: list[dict]) -> None:
         end(modal, sandbox)
     except modal.exception.Error as error:
         was = f"wasn't ended ({type(error).__name__}: {error}), so the run's list finds it"
-    raise Refused(
+    raise ModalFailed(
         f"the asset at {asset['path']} wasn't mounted in sandbox {sandbox.object_id}: {why}; the "
         f"sandbox {was}"
     )
@@ -281,7 +287,7 @@ def accompany(modal, sandbox, sidecars: list[dict]) -> None:
         end(modal, sandbox)
     except modal.exception.Error as error:
         was = f"wasn't ended ({type(error).__name__}: {error}), so the run's list finds it"
-    raise Refused(
+    raise ModalFailed(
         f"sidecar `{name}` of sandbox {sandbox.object_id} wasn't created: {why}; the sandbox {was}"
     )
 
@@ -338,9 +344,9 @@ def delete(modal, request: dict) -> dict:
             if sandbox is not None:
                 end(modal, sandbox)
         except modal.exception.Error as error:
-            failed[id] = f"{type(error).__name__}: {error}"
+            failed[id] = {"error": f"{type(error).__name__}: {error}"}
         except Refused as error:
-            failed[id] = str(error)
+            failed[id] = {"refused": str(error)}
     return {"failed": failed}
 
 
