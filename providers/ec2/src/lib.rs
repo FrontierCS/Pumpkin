@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use aws::{Bound, Cli, Region, RoleArn};
 use ec2_boot::{BOOT_IN_IMAGE, SANDBOXD_IN_IMAGE};
+use embedded::Embedded;
 use engine::{BuildKit, Platform, Registry, RegistryTarget, RepositoryName};
 use identity::Documents;
 use provider::{
@@ -368,7 +369,11 @@ impl Provider for Ec2<'_> {
         path: &Path,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<SandboxdRef, PublishError> {
-        let boot = path.with_file_name("ec2-boot");
+        let boot = embedded::path(Embedded::Ec2Boot).map_err(|error| {
+            PublishError::Failed(format!(
+                "each instance boots with the `ec2-boot` that `pumpkin` embeds: {error}"
+            ))
+        })?;
         let binaries = [(SANDBOXD_IN_IMAGE, path), (BOOT_IN_IMAGE, &*boot)];
         let target = RegistryTarget {
             registry: self.registry.clone(),

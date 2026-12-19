@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::Permissions;
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt as _;
@@ -16,7 +15,7 @@ use schema::sandbox::{MODEL_PORT, SANDBOXCTL_PATH};
 use serde_json::{Value, json};
 use test_support::http::{read_request, write_chunk};
 use test_support::{
-    BUSYBOX, containerd_namespace, containerd_socket, ctr, files, sandboxd, standard_outputs,
+    BUSYBOX, containerd_namespace, containerd_socket, ctr, files, standard_outputs,
 };
 
 use super::{
@@ -317,45 +316,26 @@ fn unrunnable() {
     let scratch = Scratch::new();
     scratch.write_task("workflow", &test_support::workflow());
     scratch.write("empty/task.star", "");
-    scratch.write_sandboxd("sandboxd");
-    scratch.write_sandboxd("private");
-    fs::set_permissions(scratch.0.join("private"), Permissions::from_mode(0o750)).unwrap();
-    scratch.write_executable("script", b"#!/bin/sh\n");
-    let (alone, checkout) = (scratch.0.join("alone"), scratch.0.join("checkout"));
+    let alone = scratch.0.join("alone");
     let unnamed = scratch.0.join(OsStr::from_bytes(b"\xff/.pumpkin/pinned"));
-    for dir in [&alone, &checkout, &unnamed] {
+    for dir in [&alone, &unnamed] {
         fs::create_dir_all(dir).unwrap();
         fs::hard_link(PUMPKIN, dir.join("pumpkin")).unwrap();
     }
-    fs::hard_link(PUMPKIN, checkout.join("sandboxd")).unwrap();
     let runs = ["--runs", "runs"];
-    let run = |entry, rest: &[&str]| scratch.pumpkin(&[&["run", entry], &runs[..], rest].concat());
-    let dashed = [
-        &["run"],
-        &runs[..],
-        &["--sandboxd", "sandboxd", "--", "-missing.star"],
-    ];
-    let dashed = scratch.pumpkin(&dashed.concat());
-    let beside = |dir: &PathBuf| {
-        let args = [&["run", "workflow/task.star"], &runs[..]].concat();
-        scratch.program(dir.join("pumpkin"), &args)
-    };
+    let run = |entry| scratch.pumpkin(&[&["run", entry], &runs[..]].concat());
+    let dashed = scratch.pumpkin(&[&["run"], &runs[..], &["--", "-missing.star"]].concat());
     let outside = |args: &[&str]| scratch.program(alone.join("pumpkin"), args);
     let not_utf8 = |args: &[&str]| scratch.program(unnamed.join("pumpkin"), args);
-    let mut unset = scratch.pumpkin(&["run", "workflow/task.star", "--sandboxd", "sandboxd"]);
+    let mut unset = scratch.pumpkin(&["run", "workflow/task.star"]);
     unset.env_remove("HOME");
     let commands = [
-        run("missing/task.star", &["--sandboxd", "sandboxd"]),
+        run("missing/task.star"),
         dashed,
-        run("empty/task.star", &["--sandboxd", "sandboxd"]),
-        run("workflow/task.star", &["--sandboxd", "missing"]),
-        run("workflow/task.star", &["--sandboxd", "private"]),
-        run("workflow/task.star", &["--sandboxd", "script"]),
-        beside(&alone),
-        beside(&checkout),
-        outside(&["run", "workflow/task.star", "--sandboxd", "sandboxd"]),
+        run("empty/task.star"),
+        outside(&["run", "workflow/task.star"]),
         outside(&["wait", "6a"]),
-        not_utf8(&["run", "workflow/task.star", "--sandboxd", "sandboxd"]),
+        not_utf8(&["run", "workflow/task.star"]),
         not_utf8(&["wait", "6a"]),
         not_utf8(&["cancel", "6a"]),
         not_utf8(&["reap"]),
@@ -367,42 +347,27 @@ fn unrunnable() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin run missing/task.star --runs runs --sandboxd sandboxd
+            $ pumpkin run missing/task.star --runs runs
             exit status: Some(1)
             pumpkin: the entry's directory missing can't be found (No such file or directory (os error 2)): name the entry by a path that exists
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --sandboxd <scratch>/sandboxd <scratch>/missing/task.star
-            $ pumpkin run --runs runs --sandboxd sandboxd -- -missing.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/missing/task.star
+            $ pumpkin run --runs runs -- -missing.star
             exit status: Some(1)
             -missing.star: `-missing.star` doesn't exist: name a regular file below the root that does
             pumpkin: -missing.star: the task has 1 problem
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --sandboxd <scratch>/sandboxd <scratch>/-missing.star
-            $ pumpkin run empty/task.star --runs runs --sandboxd sandboxd
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/-missing.star
+            $ pumpkin run empty/task.star --runs runs
             exit status: Some(1)
             empty/task.star: this file calls no `workflow()`: call it once, with the workflow
             pumpkin: empty/task.star: the task has 1 problem
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --sandboxd <scratch>/sandboxd <scratch>/empty/task.star
-            $ pumpkin run workflow/task.star --runs runs --sandboxd missing
-            exit status: Some(1)
-            pumpkin: the sandboxd missing can't be read (No such file or directory (os error 2)): name a static one, which `cargo xtask sandboxd` builds
-            $ pumpkin run workflow/task.star --runs runs --sandboxd private
-            exit status: Some(1)
-            pumpkin: the sandboxd private can't be executed by every user, as its mode is 0750: make it executable by every user (`chmod a+x`)
-            $ pumpkin run workflow/task.star --runs runs --sandboxd script
-            exit status: Some(1)
-            pumpkin: the sandboxd script isn't a 64-bit ELF executable: name a static one, which `cargo xtask sandboxd` builds
-            $ <scratch>/alone/pumpkin run workflow/task.star --runs runs
-            exit status: Some(1)
-            pumpkin: the sandboxd beside `pumpkin`, <scratch>/alone/sandboxd, can't be read (No such file or directory (os error 2)): `cargo xtask build` puts `pumpkin` beside a static one, or name one with `--sandboxd`
-            $ <scratch>/checkout/pumpkin run workflow/task.star --runs runs
-            exit status: Some(1)
-            pumpkin: the sandboxd beside `pumpkin`, <scratch>/checkout/sandboxd, is linked dynamically, and a sandbox runs only a static one: `cargo xtask build` puts `pumpkin` beside a static one, or name one with `--sandboxd`
-            $ <scratch>/alone/pumpkin run workflow/task.star --sandboxd sandboxd
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/empty/task.star
+            $ <scratch>/alone/pumpkin run workflow/task.star
             exit status: Some(1)
             pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that a repository's `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
             $ <scratch>/alone/pumpkin wait 6a
             exit status: Some(1)
             pumpkin: this `pumpkin`, <scratch>/alone/pumpkin, is in no directory named `.pumpkin`, which would hold all it writes: run the one that a repository's `./pumpkin` launches, or that `cargo xtask build` puts in a checkout's `.pumpkin/bin`
-            $ <scratch>/�/.pumpkin/pinned/pumpkin run workflow/task.star --sandboxd sandboxd
+            $ <scratch>/�/.pumpkin/pinned/pumpkin run workflow/task.star
             exit status: Some(1)
             pumpkin: the workspace's runs directory <scratch>/�/.pumpkin/runs isn't UTF-8, as the commands that `pumpkin` says to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 directory with `--runs`
             $ <scratch>/�/.pumpkin/pinned/pumpkin wait 6a
@@ -414,7 +379,7 @@ fn unrunnable() {
             $ <scratch>/�/.pumpkin/pinned/pumpkin reap
             exit status: Some(1)
             pumpkin: the workspace's runs directory <scratch>/�/.pumpkin/runs isn't UTF-8, as the commands that `pumpkin` says to run next name it: move the workspace to a UTF-8 path, or name a UTF-8 directory with `--runs`
-            $ env --unset=HOME pumpkin run workflow/task.star --sandboxd sandboxd
+            $ env --unset=HOME pumpkin run workflow/task.star
             exit status: Some(1)
             pumpkin: HOME is unset or empty: set it, or name the configuration with `--config`"#]],
     );
@@ -468,13 +433,13 @@ fn refusals() {
     scratch.write("home/.config/pumpkin/pumpkin.toml", &uncosted);
     scratch.write("home/.config/pumpkin/key", "sk-test\n");
     let run = |entry, config: &str| {
-        let mut command = scratch.pumpkin(&["run", entry, "--sandboxd", "sandboxd"]);
+        let mut command = scratch.pumpkin(&["run", entry]);
         command.args(["--runs", "runs", "--config", config]);
         command
     };
     let served = fs::read_to_string(scratch.0.join("conf/served.toml")).unwrap();
     scratch.write("my served.toml", &served);
-    let mut quoted = scratch.pumpkin(&["run", "a~b/tasks/task.star", "--sandboxd", "sandboxd"]);
+    let mut quoted = scratch.pumpkin(&["run", "a~b/tasks/task.star"]);
     quoted.args(["--runs", "two\nlines", "--config", "my served.toml"]);
     let steps = [
         Step::from(run("it's broken/tasks/task.star", "conf/served.toml")),
@@ -498,7 +463,7 @@ fn refusals() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin run it's broken/tasks/task.star --sandboxd sandboxd --runs runs --config conf/served.toml
+            $ pumpkin run it's broken/tasks/task.star --runs runs --config conf/served.toml
             exit status: Some(1)
             tasks/task.star:8:860: `agent` also names /roles/0: give each a unique name
                 8 |     roles = [{"image": IMAGE, "name": "agent", "needs": {"cpu_millis": 8000, "memory_bytes": 34359738368}, "runtime": {"agent": {"command": {"argv": ["/usr/local/bin/pumpkin-fake-agent"], "cwd": "/workspace"}, "dirs": [{"mode": "0700", "path": "/workspace/.codex"}, {"mode": "0700", "path": "/workspace/.tmp"}], "egress": {"model": [{"api": "responses", "models": ["gpt-6-astra"]}]}, "files": [{"content": "model = \"gpt-6-astra\"\n", "mode": "0600", "path": "/workspace/.codex/config.toml"}], "finalize_grace_seconds": 60, "grants": [{"job": {"body": train, "call_timeout_seconds": 12000, "calls": 100, "cumulative_seconds": 12000, "payload_max_bytes": 4194304, "target": "trainer"}, "name": "train"}, {"name": "submit", "output": "submit"}], "stdin": "Solve the task in /task/README.md.\n"}}, "user": {"gid": 10001, "uid": 10001}}, {"image": IMAGE, "name": "agent", "needs": {"cpu_millis": 8000, "memory_bytes": 2147483648}, "runtime": {"target": {"cwd": "/workspace", "env": ["MODE=train", "DATASET=/data/train.json"]}}, "user": {"gid": 65532, "uid": 65532}}, {"image": IMAGE, "name": "final_judge", "needs": {"cpu_millis": 8000, "memory_bytes": 2147483648}, "runtime": {"target": {"cwd": "/pumpkin/home", "env": ["MODE=eval", "DATASET=/data/eval.json"]}}, "user": {"gid": 65532, "uid": 65532}}],
@@ -513,8 +478,8 @@ fn refusals() {
                   |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                 the IR's /roles/1
             pumpkin: it's broken/tasks/task.star: the task has 3 problems
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/served.toml --sandboxd <scratch>/sandboxd '<scratch>/it'\''s broken/tasks/task.star'
-            $ pumpkin run a~b/tasks/task.star --sandboxd sandboxd --runs two
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/served.toml '<scratch>/it'\''s broken/tasks/task.star'
+            $ pumpkin run a~b/tasks/task.star --runs two
             lines --config my served.toml
             exit status: Some(1)
             tasks/task.star:8:860: `agent` also names /roles/0: give each a unique name
@@ -531,23 +496,23 @@ fn refusals() {
                 the IR's /roles/1
             pumpkin: a~b/tasks/task.star: the task has 3 problems
             pumpkin: to run it again: pumpkin run --runs '<scratch>/two
-              lines' --config '<scratch>/my served.toml' --sandboxd <scratch>/sandboxd '<scratch>/a~b/tasks/task.star'
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unserved.toml
+              lines' --config '<scratch>/my served.toml' '<scratch>/a~b/tasks/task.star'
+            $ pumpkin run workflow/task.star --runs runs --config unserved.toml
             exit status: Some(1)
             pumpkin: unserved.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: list them all under one
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unserved.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ pumpkin run budgeted/task.star --sandboxd sandboxd --runs runs --config conf/uncached.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unserved.toml <scratch>/workflow/task.star
+            $ pumpkin run budgeted/task.star --runs runs --config conf/uncached.toml
             exit status: Some(1)
             pumpkin: conf/uncached.toml: `agent` has a model budget, but `gpt-6-astra` has no price for `cached` tokens: price them in its `usd_per_mtok` in the configuration, or remove the budget
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/uncached.toml --sandboxd <scratch>/sandboxd <scratch>/budgeted/task.star
-            $ pumpkin run budgeted/task.star --sandboxd sandboxd --runs runs --config conf/unwritten.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/uncached.toml <scratch>/budgeted/task.star
+            $ pumpkin run budgeted/task.star --runs runs --config conf/unwritten.toml
             exit status: Some(1)
             pumpkin: conf/unwritten.toml: `agent` has a model budget, but `gpt-6-astra` has no price for `cache_write` tokens: price them in its `usd_per_mtok` in the configuration, or remove the budget
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/unwritten.toml --sandboxd <scratch>/sandboxd <scratch>/budgeted/task.star
-            $ pumpkin run budgeted/task.star --sandboxd sandboxd --runs runs --config conf/uncosted.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/unwritten.toml <scratch>/budgeted/task.star
+            $ pumpkin run budgeted/task.star --runs runs --config conf/uncosted.toml
             exit status: Some(1)
             pumpkin: conf/uncosted.toml: `agent` has a model budget, but `gpt-6-astra` has no price for `cached` or `cache_write` tokens: price them in its `usd_per_mtok` in the configuration, or remove the budget
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/uncosted.toml --sandboxd <scratch>/sandboxd <scratch>/budgeted/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/uncosted.toml <scratch>/budgeted/task.star
             $ pumpkin check budgeted/task.star --config unserved.toml
             exit status: Some(1)
             budgeted/task.star:1:1: the file has no docstring: begin it with a string that says what it holds
@@ -587,7 +552,7 @@ fn configurations() {
     scratch.write_task("unrouted", &test_support::unrouted());
     write_configurations(&scratch);
     let run = |entry, config: &[&str]| {
-        let mut command = scratch.pumpkin(&["run", entry, "--sandboxd", "sandboxd"]);
+        let mut command = scratch.pumpkin(&["run", entry]);
         command.args(["--runs", "runs"]).args(config);
         command
     };
@@ -641,210 +606,210 @@ fn configurations() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs
+            $ pumpkin run workflow/task.star --runs runs
             exit status: Some(1)
             pumpkin: the configuration <scratch>/home/.config/pumpkin/pumpkin.toml can't be read (No such file or directory (os error 2)): write one there, as `pumpkin help config` says, or name another file with `--config`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ env --unset=HOME pumpkin run workflow/task.star --sandboxd sandboxd --runs runs
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs <scratch>/workflow/task.star
+            $ env --unset=HOME pumpkin run workflow/task.star --runs runs
             exit status: Some(1)
             pumpkin: HOME is unset or empty: set it, or name the configuration with `--config`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config missing.toml
+            $ pumpkin run workflow/task.star --runs runs --config missing.toml
             exit status: Some(1)
             pumpkin: the configuration missing.toml can't be read (No such file or directory (os error 2)): write one there, as `pumpkin help config` says, or name another file with `--config`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config undocked.toml
+            $ pumpkin run workflow/task.star --runs runs --config undocked.toml
             exit status: Some(1)
             pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as `pumpkin help config` says
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config nameless.toml
+            $ pumpkin run workflow/task.star --runs runs --config nameless.toml
             exit status: Some(1)
             pumpkin: nameless.toml: `[providers.local.containerd] namespace`: the containerd namespace is empty: name a non-empty namespace
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config broken.toml
+            $ pumpkin run workflow/task.star --runs runs --config broken.toml
             exit status: Some(1)
             pumpkin: broken.toml: TOML parse error at line 4, column 19
                 |
               4 | [upstreams.gateway
                 |                   ^
               unclosed table, expected `]`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config inline.toml
+            $ pumpkin run workflow/task.star --runs runs --config inline.toml
             exit status: Some(1)
             pumpkin: inline.toml: TOML parse error at line 6, column 1
                 |
               6 | key = "sk-1"
                 | ^^^
               unknown field `key`, expected one of `url`, `key_file`, `idle_read_timeout_seconds`, `models`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config priced.toml
+            $ pumpkin run workflow/task.star --runs runs --config priced.toml
             exit status: Some(1)
             pumpkin: priced.toml: TOML parse error at line 7, column 73
                 |
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", price = 1 }]
                 |                                                                         ^^^^^
               unknown field `price`, expected one of `name`, `upstream_name`, `usd_per_mtok`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config keyless.toml
+            $ pumpkin run workflow/task.star --runs runs --config keyless.toml
             exit status: Some(1)
             pumpkin: keyless.toml: TOML parse error at line 4, column 1
                 |
               4 | [upstreams.gateway]
                 | ^^^^^^^^^^^^^^^^^^^
               missing field `key_file`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config invalid.toml
+            $ pumpkin run workflow/task.star --runs runs --config invalid.toml
             exit status: Some(1)
             pumpkin: invalid.toml: TOML parse error at line 4, column 12
                 |
               4 | [upstreams.Gateway]
                 |            ^^^^^^^
               `Gateway` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config negative.toml
+            $ pumpkin run workflow/task.star --runs runs --config negative.toml
             exit status: Some(1)
             pumpkin: negative.toml: TOML parse error at line 7, column 88
                 |
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = -1, output = 10 } }]
                 |                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
               `input` is -1, not a price in US dollars a million tokens: give one from 0 to 1000000, such as 1.25
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config outputless.toml
+            $ pumpkin run workflow/task.star --runs runs --config outputless.toml
             exit status: Some(1)
             pumpkin: outputless.toml: TOML parse error at line 7, column 88
                 |
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25 } }]
                 |                                                                                        ^^^^^^^^^^^^^^^^
               missing field `output`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config reasoned.toml
+            $ pumpkin run workflow/task.star --runs runs --config reasoned.toml
             exit status: Some(1)
             pumpkin: reasoned.toml: TOML parse error at line 7, column 117
                 |
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25, output = 10, reasoning = 10 } }]
                 |                                                                                                                     ^^^^^^^^^
               unknown field `reasoning`, expected one of `input`, `cached`, `cache_write`, `output`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config twice.toml
+            $ pumpkin run workflow/task.star --runs runs --config twice.toml
             exit status: Some(1)
             pumpkin: twice.toml: TOML parse error at line 9, column 12
                 |
               9 | [upstreams.gateway]
                 |            ^^^^^^^
               duplicate key
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config again.toml
+            $ pumpkin run workflow/task.star --runs runs --config again.toml
             exit status: Some(1)
             pumpkin: again.toml: `gpt-6-astra` is listed more than once: list each model once, under the upstream that serves it
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config query.toml
+            $ pumpkin run workflow/task.star --runs runs --config query.toml
             exit status: Some(1)
             pumpkin: query.toml: TOML parse error at line 5, column 7
                 |
               5 | url = "https://models.example.com/v1?project=1"
                 |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
               the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config fragment.toml
+            $ pumpkin run workflow/task.star --runs runs --config fragment.toml
             exit status: Some(1)
             pumpkin: fragment.toml: TOML parse error at line 5, column 7
                 |
               5 | url = "https://models.example.com/v1#v2"
                 |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
               the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unserved.toml
+            $ pumpkin run workflow/task.star --runs runs --config unserved.toml
             exit status: Some(1)
             pumpkin: unserved.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: list them all under one
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unserved.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config placed.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unserved.toml <scratch>/workflow/task.star
+            $ pumpkin run workflow/task.star --runs runs --config placed.toml
             exit status: Some(1)
             pumpkin: placed.toml: no table of a configuration takes `placement`: remove it, as `pumpkin help config` says what each table takes
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config podman.toml
+            $ pumpkin run workflow/task.star --runs runs --config podman.toml
             exit status: Some(1)
             pumpkin: podman.toml: TOML parse error at line 9, column 18
                 |
               9 | [providers.local.podman]
                 |                  ^^^^^^
               unknown variant `podman`, expected one of `containerd`, `ec2`, `modal`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config context.toml
+            $ pumpkin run workflow/task.star --runs runs --config context.toml
             exit status: Some(1)
             pumpkin: context.toml: no table of a configuration takes `providers.local.containerd.context`: remove it, as `pumpkin help config` says what each table takes
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config valued.toml
+            $ pumpkin run workflow/task.star --runs runs --config valued.toml
             exit status: Some(1)
             pumpkin: valued.toml: TOML parse error at line 10, column 14
                  |
               10 | containerd = true
                  |              ^^^^
               invalid type: boolean `true`, expected a table of the provider's settings, which may be empty
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config second.toml
+            $ pumpkin run workflow/task.star --runs runs --config second.toml
             exit status: Some(1)
             pumpkin: second.toml: providers `local` and `remote` are each of kind `containerd`, so each would offer this machine's CPUs and memory: keep one of them
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config mixed.toml
+            $ pumpkin run workflow/task.star --runs runs --config mixed.toml
             exit status: Some(1)
             pumpkin: mixed.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config bundled.toml
+            $ pumpkin run workflow/task.star --runs runs --config bundled.toml
             exit status: Some(1)
             pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as `pumpkin help config` says what each table takes
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config regional.toml
+            $ pumpkin run workflow/task.star --runs runs --config regional.toml
             exit status: Some(1)
             pumpkin: regional.toml: TOML parse error at line 9, column 10
                 |
               9 | region = "us_west_1"
                 |          ^^^^^^^^^^^
               `us_west_1` is not an AWS region: use one such as `us-west-1`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config template-named.toml
+            $ pumpkin run workflow/task.star --runs runs --config template-named.toml
             exit status: Some(1)
             pumpkin: template-named.toml: TOML parse error at line 10, column 34
                  |
               10 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
                  |                                  ^^^^^^^^^^^^^^^
               `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config group-slashed.toml
+            $ pumpkin run workflow/task.star --runs runs --config group-slashed.toml
             exit status: Some(1)
             pumpkin: group-slashed.toml: TOML parse error at line 12, column 19
                  |
               12 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
                  |                   ^^^^^^^^^^^^^^^
               `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config repository-cased.toml
+            $ pumpkin run workflow/task.star --runs runs --config repository-cased.toml
             exit status: Some(1)
             pumpkin: repository-cased.toml: TOML parse error at line 11, column 38
                  |
               11 | images = { registry = "aws", roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
                  |                                      ^^^^^^^^^^^^^^^
               `pumpkin/Roles` is not an OCI repository name: use lowercase letters and digits split by `/`, `.`, `_`, `__`, or `-`, such as `pumpkin/roles`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unused-registry.toml
+            $ pumpkin run workflow/task.star --runs runs --config unused-registry.toml
             exit status: Some(1)
             pumpkin: unused-registry.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers (`ec2` and `modal`)
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unimaged.toml
+            $ pumpkin run workflow/task.star --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
                 |
               4 | [providers.gpus.modal]
                 | ^^^^^^^^^^^^^^^^^^^^^^
               missing field `images`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unspecified.toml
+            $ pumpkin run workflow/task.star --runs runs --config unspecified.toml
             exit status: Some(1)
             pumpkin: unspecified.toml: TOML parse error at line 5, column 11
                 |
               5 | private = "0.0.0.0:7433"
                 |           ^^^^^^^^^^^^^^
               the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config portless.toml
+            $ pumpkin run workflow/task.star --runs runs --config portless.toml
             exit status: Some(1)
             pumpkin: portless.toml: TOML parse error at line 5, column 11
                 |
               5 | private = "172.31.0.10"
                 |           ^^^^^^^^^^^^^
               `172.31.0.10` is not an IP address and a port: name one such as `172.31.0.10:7433`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config public.toml
+            $ pumpkin run workflow/task.star --runs runs --config public.toml
             exit status: Some(1)
             pumpkin: public.toml: TOML parse error at line 5, column 1
                 |
               5 | public = "203.0.113.1:7433"
                 | ^^^^^^
               unknown field `public`, expected `private`
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config docked.toml
+            $ pumpkin run workflow/task.star --runs runs --config docked.toml
             exit status: Some(1)
             pumpkin: docked.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: add an `[upstreams.<name>]` that lists them
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/docked.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config conf/unkeyed.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/docked.toml <scratch>/workflow/task.star
+            $ pumpkin run workflow/task.star --runs runs --config conf/unkeyed.toml
             exit status: Some(1)
             pumpkin: conf/unkeyed.toml: the key file conf/missing can't be read (No such file or directory (os error 2)): name a file that holds the model provider's key
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/unkeyed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ PATH=<scratch>/nowhere pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config conf/served.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/unkeyed.toml <scratch>/workflow/task.star
+            $ PATH=<scratch>/nowhere pumpkin run workflow/task.star --runs runs --config conf/served.toml
             exit status: Some(1)
             pumpkin: reaching BuildKit daemon at `unix:///run/buildkit/buildkitd.sock` failed: `buildctl debug workers` didn't start: No such file or directory (os error 2): install `buildctl` on `PATH`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/served.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
-            $ PATH=<scratch>/nowhere pumpkin run unrouted/task.star --sandboxd sandboxd --runs runs --config docked.toml
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/served.toml <scratch>/workflow/task.star
+            $ PATH=<scratch>/nowhere pumpkin run unrouted/task.star --runs runs --config docked.toml
             exit status: Some(1)
             pumpkin: reaching BuildKit daemon at `unix:///run/buildkit/buildkitd.sock` failed: `buildctl debug workers` didn't start: No such file or directory (os error 2): install `buildctl` on `PATH`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/docked.toml --sandboxd <scratch>/sandboxd <scratch>/unrouted/task.star"#]],
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/docked.toml <scratch>/unrouted/task.star"#]],
     );
 }
 
@@ -857,7 +822,7 @@ fn open_files_raised() {
                   [ \"$a $b $c $soft\" = \"Max open files $hard\" ] && : > \"$0.raised\"\n\
                   done < /proc/$PPID/limits\nexit 1\n";
     scratch.write_executable("bin/buildctl", buildctl.as_bytes());
-    let script = "ulimit -S -n 1024 && exec \"$0\" run workflow/task.star --sandboxd sandboxd \
+    let script = "ulimit -S -n 1024 && exec \"$0\" run workflow/task.star \
                   --runs runs --config conf/served.toml";
     let pumpkin = scratch.0.join(".pumpkin/bin/pumpkin");
     let mut run = scratch.program("/bin/sh", &["-c", script, pumpkin.to_str().unwrap()]);
@@ -892,7 +857,6 @@ models = [{{ name = "{model}", upstream_name = "vendor/{model}" }}]
     let direct = table("direct", "flash");
     let priced =
         |prices: &str| gateway.replace(" }", &format!(", usd_per_mtok = {{ {prices} }} }}"));
-    scratch.write_sandboxd("sandboxd");
     scratch.write("conf/key", "sk-test\n");
     let configs = [
         (
@@ -1088,7 +1052,6 @@ impl Upstream {
 )]
 fn runs_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().into_os_string().into_string().unwrap();
     let upstream = Upstream::start();
     write_asks(&scratch, &upstream.address);
     scratch.write("home/.config/pumpkin/pumpkin.toml", &local_machine());
@@ -1099,7 +1062,7 @@ fn runs_on_containerd() {
     scratch.write_task("fails", &workflow("", &["sh", "-c", &submit]));
     scratch.write("fails/final.star", &final_running("exit 1"));
     let run = |entry, rest: &[&str]| {
-        let mut command = scratch.pumpkin(&["run", entry, "--sandboxd", &sandboxd, "--wait"]);
+        let mut command = scratch.pumpkin(&["run", entry, "--wait"]);
         command.args(rest);
         command
     };
@@ -1111,17 +1074,14 @@ fn runs_on_containerd() {
         run("submits/task.star", &config),
         run("fails/task.star", &config),
     ];
-    let shown = [
-        (&sandboxd[..], "<sandboxd>"),
-        (&upstream.address[..], "<stand-in>"),
-    ];
+    let shown = [(&upstream.address[..], "<stand-in>")];
     check(
         &scratch,
         commands.map(Step::OnEngine),
         false,
         &shown,
         &expect![[r#"
-            $ pumpkin run asks/task.star --sandboxd <sandboxd> --wait --runs runs --config conf/pumpkin.toml
+            $ pumpkin run asks/task.star --wait --runs runs --config conf/pumpkin.toml
             exit status: Some(0)
             pumpkin: run <id> records into <scratch>/runs/<id>
             pumpkin: run <id> started
@@ -1139,7 +1099,7 @@ fn runs_on_containerd() {
                 model: 2 requests, all answered 200; dropped request headers: user-agent; no response reported its tokens; of 2 good answers, by the median, <t> to the end
                 sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=1); its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/asks/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml <scratch>/asks/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/answer, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/result.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/answer, jobs/0/out/result.json, jobs/0/sandbox.json, log.jsonl, model/0.request, model/0.response, model/1.request, model/1.response, model/items/06651be039f9e5a47490f8ea118fd0931e7824702c693557a77a7df2d5114aa4, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/asks/final.star, sources/task/asks/task.star, sources/task/lib/train.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
@@ -1149,7 +1109,7 @@ fn runs_on_containerd() {
             the agent's answer: data: POST /v1/responses HTTP/1.1 Some("Bearer sk-test") {"input":"hi","model":"vendor/gpt-6-astra","store":false}\n\n
             the final call's answer: data: POST /v1/chat/completions HTTP/1.1 Some("Bearer sk-test") {"messages":[{"content":"grade","role":"user"}],"model":"vendor/gpt-6-astra"}\n\n
             outcome.json: {"agents":[{"output":{"finalized":true,"payload":{"digest":"sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674","size":3}},"role":"agent","work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"calls":[{"grant":null,"job":0,"model_requests":1,"tokens":{"input":0,"output":0,"responses":0}}],"model_requests":2,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":2,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":1}]}}}
-            $ pumpkin run exits/task.star --sandboxd <sandboxd> --wait
+            $ pumpkin run exits/task.star --wait
             exit status: Some(0)
             pumpkin: run <id> records into <scratch>/.pumpkin/runs/<id>
             pumpkin: run <id> started
@@ -1164,12 +1124,12 @@ fn runs_on_containerd() {
                    <t> final call job 0 on local/container, started after <t>, ran <t>: score=0
                 sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=0); its record is <scratch>/.pumpkin/runs/<id>
-            pumpkin: to run it again: pumpkin run --sandboxd <sandboxd> <scratch>/exits/task.star
+            pumpkin: to run it again: pumpkin run <scratch>/exits/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/out/, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/, provider.json, record.json, sources/task/exits/final.star, sources/task/exits/task.star, sources/task/lib/train.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             outcome.json: {"agents":[{"output":null,"role":"agent","work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":2,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":0}]}}}
-            $ pumpkin run submits/task.star --sandboxd <sandboxd> --wait --runs runs --config conf/pumpkin.toml
+            $ pumpkin run submits/task.star --wait --runs runs --config conf/pumpkin.toml
             exit status: Some(0)
             pumpkin: run <id> records into <scratch>/runs/<id>
             pumpkin: run <id> started
@@ -1184,12 +1144,12 @@ fn runs_on_containerd() {
                    <t> final call job 0 on local/container, started after <t>, ran <t>: score=3
                 sandboxes: 2 on local/container, <t> in all, 2 created, all deleted
             pumpkin: run <id> finished with a result (score=3); its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/submits/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml <scratch>/submits/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/result.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/result.json, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/lib/train.star, sources/task/submits/final.star, sources/task/submits/task.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             outcome.json: {"agents":[{"output":{"finalized":true,"payload":{"digest":"sha256:44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674","size":3}},"role":"agent","work_end":{"kind":"agent_exited","status":{"code":0}}}],"state":"finished","usage":{"model_requests":0,"ran_ns":"<ns>","sandboxes":[{"class":"container","count":2,"lasted_ns":"<ns>","provider":"local"}],"tokens":{"input":0,"output":0,"responses":0}},"verdict":{"kind":"returned","result":{"values":[{"name":"score","value":3}]}}}
-            $ pumpkin run fails/task.star --sandboxd <sandboxd> --wait --runs runs --config conf/pumpkin.toml
+            $ pumpkin run fails/task.star --wait --runs runs --config conf/pumpkin.toml
             exit status: Some(3)
             pumpkin: run <id> records into <scratch>/runs/<id>
             pumpkin: run <id> started
@@ -1207,7 +1167,7 @@ fn runs_on_containerd() {
                   18 |     return {"score": json.decode(target.get("/pumpkin/out/result.json"))["raw_score"]}
                      |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
                   in `final_call()`, called at fails/final.star:3:5); its commands' logs are in <scratch>/runs/<id>/jobs/0/log; its record is <scratch>/runs/<id>
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml --sandboxd <sandboxd> <scratch>/fails/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/conf/pumpkin.toml <scratch>/fails/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/got/1/, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, log.jsonl, outcome.json, payloads/44778d82365e4af681c40d5f0eef5cf6f5899d3f0ac335050a7ed6779cf3f674, provider.json, record.json, sources/task/fails/final.star, sources/task/fails/task.star, sources/task/lib/train.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
@@ -1227,7 +1187,6 @@ fn writes_only_in_its_workspace() {
     let label = format!("pumpkin.test=workspace-{}", std::process::id());
     let _images = Labelled(label.clone());
     write_hello(&scratch, &label);
-    fs::hard_link(sandboxd(), scratch.0.join(".pumpkin/bin/sandboxd")).unwrap();
     scratch.write("examples/containerd.toml", &local_machine());
     let home = scratch.0.join("home");
     let temp = scratch.0.join("tmp");
@@ -1283,7 +1242,7 @@ fn writes_only_in_its_workspace() {
     guide::assert_containerd_snapshot("README.md", "hello-summary", &format!("{result} <path>\n"));
     let shown = shown.replacen(summary, "<Hello summary>", 1);
     expect![[r#"
-        $ env --unset=DOCKER_CONFIG TMPDIR=<scratch>/tmp env --unset=XDG_CACHE_HOME env --unset=XDG_CONFIG_HOME env --unset=XDG_DATA_HOME pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
+        $ env --unset=DOCKER_CONFIG TMPDIR=<scratch>/tmp env --unset=XDG_CONFIG_HOME env --unset=XDG_DATA_HOME pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
         exit status: Some(0)
         pumpkin: run <id> records into <scratch>/.pumpkin/runs/<id>
         pumpkin: run <id> started
@@ -1323,7 +1282,6 @@ fn writes_only_in_its_workspace() {
 #[expect(clippy::too_many_lines, reason = "most of it is the snapshot")]
 fn unbuilt_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().into_os_string().into_string().unwrap();
     let label = format!("pumpkin.test=unbuilt-{}", std::process::id());
     let _images = Labelled(label.clone());
     let mut ir = workflow("", &["true"]);
@@ -1335,7 +1293,7 @@ fn unbuilt_on_containerd() {
         scratch.write(recipe, &failing);
     }
     scratch.write("pumpkin.toml", &local_machine());
-    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star", "--sandboxd", &sandboxd]);
+    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star"]);
     run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
     let invoked = invocation(&run);
     let output = run.output().unwrap();
@@ -1375,9 +1333,9 @@ fn unbuilt_on_containerd() {
         &scratch,
         lines.map(Step::Ran),
         false,
-        &[(&sandboxd[..], "<sandboxd>")],
+        &[],
         &expect![[r#"
-            $ pumpkin run unbuilt/task.star --sandboxd <sandboxd> --runs runs --config pumpkin.toml
+            $ pumpkin run unbuilt/task.star --runs runs --config pumpkin.toml
             exit status: Some(1)
             unbuilt/task.star:4:9: building the image failed: `buildctl build` of `Dockerfile` failed with exit status: 1: its output above says why: fix what buildctl build reports
                 4 | IMAGE = image("Dockerfile")
@@ -1386,7 +1344,7 @@ fn unbuilt_on_containerd() {
                 5 | RUNNER = image("runner/Dockerfile")
                   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
             pumpkin: unbuilt/task.star: the task has 2 problems
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/unbuilt/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml <scratch>/unbuilt/task.star
             the builds said: [
                 "pumpkin: building an image in pumpkin/unbuilt",
                 "pumpkin: building an image in pumpkin/unbuilt/runner",
@@ -1401,7 +1359,6 @@ fn unbuilt_on_containerd() {
 #[test]
 fn unplaced_provider_unreached() {
     let scratch = Scratch::new();
-    scratch.write_sandboxd("sandboxd");
     scratch.write_task("unbuilt", &workflow("", &["true"]));
     let failing = format!("FROM {BUSYBOX}\nRUN false\n");
     scratch.write("unbuilt/Dockerfile", &failing);
@@ -1415,7 +1372,7 @@ exit 1
     scratch.write_executable("bin/buildctl", buildctl.as_bytes());
     let config = format!("{BUILDKIT}\n{EC2}\n{A100}\n[gateway]\nprivate = \"172.31.0.10:7433\"");
     scratch.write("pumpkin.toml", &config);
-    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star", "--sandboxd", "sandboxd"]);
+    let mut run = scratch.pumpkin(&["run", "unbuilt/task.star"]);
     run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
     let path = env::join_paths([
         scratch.0.with_file_name(super::AWS_GUARD),
@@ -1435,10 +1392,10 @@ exit 1
         false,
         &[],
         &expect![[r#"
-            $ pumpkin run unbuilt/task.star --sandboxd sandboxd --runs runs --config pumpkin.toml
+            $ pumpkin run unbuilt/task.star --runs runs --config pumpkin.toml
             exit status: Some(1)
             pumpkin: reaching provider `aws` failed: `aws --version` failed with exit status: 1 and wrote nothing to standard error: expected it to exit with 0
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml --sandboxd <scratch>/sandboxd <scratch>/unbuilt/task.star
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/pumpkin.toml <scratch>/unbuilt/task.star
             a record was made: false"#]],
     );
 }
@@ -1446,7 +1403,6 @@ exit 1
 #[test]
 fn misplaced_without_containerd() {
     let scratch = Scratch::new();
-    scratch.write_sandboxd("sandboxd");
     let mut ir = workflow("", &["true"]);
     let h100 = json!({ "count": 1, "model": "NVIDIA H100 80GB HBM3" });
     ir["roles"][0]["needs"] =
@@ -1455,7 +1411,7 @@ fn misplaced_without_containerd() {
     scratch.write_task("misfit", &ir);
     scratch.write("pumpkin.toml", &format!("{BUILDKIT}\n{EC2}\n{A100}"));
     let run = || {
-        let mut run = scratch.pumpkin(&["run", "misfit/task.star", "--sandboxd", "sandboxd"]);
+        let mut run = scratch.pumpkin(&["run", "misfit/task.star"]);
         run.args(["--runs", "runs", "--config", "pumpkin.toml"]);
         run
     };
@@ -1488,7 +1444,6 @@ fn holds_assets_read_only() {
     let _images = Labelled(label.clone());
     let files = ["task.star", "final.star", "Dockerfile"];
     write_example(&scratch, "assets", &files, &label);
-    fs::hard_link(sandboxd(), scratch.0.join(".pumpkin/bin/sandboxd")).unwrap();
     scratch.write("pumpkin.toml", &local_machine());
     let args = [
         "run",
@@ -1563,12 +1518,7 @@ const HELLO: &str = "examples/hello/task.star";
 fn at_home(scratch: &Scratch, home: &Path, temp: &Path, args: &[&str]) -> Command {
     let mut run = scratch.pumpkin(args);
     run.env("HOME", home).env("TMPDIR", temp);
-    for name in [
-        "DOCKER_CONFIG",
-        "XDG_CACHE_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-    ] {
+    for name in ["DOCKER_CONFIG", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
         run.env_remove(name);
     }
     run
@@ -1658,7 +1608,6 @@ const LEASING_AGENT: &str = r#"#!/bin/sh
 #[expect(clippy::too_many_lines, reason = "most of it is the run's snapshot")]
 fn leases_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().to_str().unwrap().to_owned();
     let socket = containerd_socket();
     let namespace = containerd_namespace();
     let script = LEASING_AGENT.replace("SANDBOXCTL", SANDBOXCTL_PATH);
@@ -1681,7 +1630,7 @@ fn leases_on_containerd() {
         .insert(1, grant);
     scratch.write_task("leases", &ir);
     scratch.write("pumpkin.toml", &local_machine());
-    let mut run = scratch.pumpkin(&["run", "leases/task.star", "--sandboxd", &sandboxd, "--wait"]);
+    let mut run = scratch.pumpkin(&["run", "leases/task.star", "--wait"]);
     run.args(["--config", "pumpkin.toml"]);
     let output = with_room(&mut run);
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
@@ -1704,12 +1653,11 @@ fn leases_on_containerd() {
             .into_iter()
             .take_while(|line| !line.starts_with("job ")),
     );
-    let shown = [(&sandboxd[..], "<sandboxd>")];
     check(
         &scratch,
         [Step::Ran(lines.join("\n"))],
         false,
-        &shown,
+        &[],
         &expect![[r#"
             exit status: Some(0)
             listed once it ended: []
@@ -1757,7 +1705,6 @@ const LEASING_FINAL: &str = r#"
 #[ignore = "needs containerd and BuildKit: run cargo xtask live containerd"]
 fn final_call_leases_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().to_str().unwrap().to_owned();
     let socket = containerd_socket();
     let namespace = containerd_namespace();
     let agent = format!(
@@ -1783,7 +1730,7 @@ fn final_call_leases_on_containerd() {
         format!("FROM {BUSYBOX}\nRUN mkdir --mode=1777 /workspace && echo 42 > /answers\n");
     scratch.write("isolation/Dockerfile", &recipe);
     scratch.write("pumpkin.toml", &local_machine());
-    let mut run = scratch.pumpkin(&["run", "isolation/task.star", "--sandboxd", &sandboxd]);
+    let mut run = scratch.pumpkin(&["run", "isolation/task.star"]);
     run.args(["--wait", "--config", "pumpkin.toml"]);
     let output = with_room(&mut run);
     let stderr = String::from_utf8(output.stderr.clone()).unwrap();
@@ -1804,12 +1751,11 @@ fn final_call_leases_on_containerd() {
         lines.push(format!("the program's {stream}: {text:?}"));
     }
     lines.extend(standard_outputs(&record).into_iter().map(remaining));
-    let shown = [(&sandboxd[..], "<sandboxd>")];
     check(
         &scratch,
         [Step::Ran(lines.join("\n"))],
         false,
-        &shown,
+        &[],
         &expect![[r#"
             exit status: Some(0)
             listed once it ended: []
@@ -1829,14 +1775,13 @@ fn final_call_leases_on_containerd() {
 #[expect(clippy::too_many_lines, reason = "most of it is the run's snapshot")]
 fn ops_on_containerd() {
     let scratch = Scratch::new();
-    let sandboxd = sandboxd().to_str().unwrap().to_owned();
     let socket = containerd_socket();
     let namespace = containerd_namespace();
     scratch.write_task("ops", &ops_workflow());
     scratch.write("ops/final.star", &final_running(OPS_FINAL));
     scratch.write("pumpkin.toml", &local_machine());
     let runs = format!("runs/{},\"quoted\"", "long".repeat(30));
-    let mut run = scratch.pumpkin(&["run", "ops/task.star", "--sandboxd", &sandboxd, "--wait"]);
+    let mut run = scratch.pumpkin(&["run", "ops/task.star", "--wait"]);
     run.args(["--runs", &runs, "--config", "pumpkin.toml"]);
     let invoked = under_umask(&mut run, 0o002);
     let output = with_room(&mut run);
@@ -1854,14 +1799,14 @@ fn ops_on_containerd() {
     let below = modes_below(&scratch.0.join(dir));
     lines.push(format!("modes in the record: {below}"));
     lines.extend(standard_outputs(&scratch.0.join(dir)));
-    let shown = [(&sandboxd[..], "<sandboxd>"), (&runs[..], "<runs>")];
+    let shown = [(&runs[..], "<runs>")];
     check(
         &scratch,
         [Step::Ran(lines.join("\n"))],
         false,
         &shown,
         &expect![[r#"
-            $ umask 002 && pumpkin run ops/task.star --sandboxd <sandboxd> --wait --runs <runs> --config pumpkin.toml
+            $ umask 002 && pumpkin run ops/task.star --wait --runs <runs> --config pumpkin.toml
             exit status: Some(0)
             pumpkin: run <id> records into <scratch>/<runs>/<id>
             pumpkin: run <id> started
@@ -1884,7 +1829,7 @@ fn ops_on_containerd() {
                    <t> final call job 2 on local/container, started after <t>, ran <t>: score=6
                 sandboxes: 4 on local/container, <t> in all, 4 created, all deleted
             pumpkin: run <id> finished with a result (score=6); its record is <scratch>/<runs>/<id>
-            pumpkin: to run it again: pumpkin run --runs '<scratch>/<runs>' --config <scratch>/pumpkin.toml --sandboxd <sandboxd> <scratch>/ops/task.star
+            pumpkin: to run it again: pumpkin run --runs '<scratch>/<runs>' --config <scratch>/pumpkin.toml <scratch>/ops/task.star
             record: agents/agent/log/command.stderr, agents/agent/log/command.stdout, agents/agent/out/, agents/agent/sandbox.json, driver.log, driver.pid, ir.json, jobs/0/log/0/command.stderr, jobs/0/log/0/command.stdout, jobs/0/out/, jobs/0/sandbox.json, jobs/1/got/1/result.json, jobs/1/log/0/command.stderr, jobs/1/log/0/command.stdout, jobs/1/out/, jobs/1/sandbox.json, jobs/2/got/1/result.json, jobs/2/log/0/command.stderr, jobs/2/log/0/command.stdout, jobs/2/out/evidence.txt, jobs/2/out/result.json, jobs/2/sandbox.json, log.jsonl, outcome.json, payloads/5e0cf7bd1dfa3831788b0cf6dedcdd228fba6f34dc238d371e746567e80bc7b6, payloads/b7fb217694ae2d305e766608d250f797daa984e4ac4b5fa638a729be352f2fcd, provider.json, record.json, sources/task/lib/train.star, sources/task/ops/final.star, sources/task/ops/task.star
             agent `agent`'s sandbox, agents/agent/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
             job 0's sandbox, jobs/0/sandbox.json: {"delete":{"state":"deleted"},"id":"<container>","provider":"local"}
@@ -1943,7 +1888,6 @@ fn ops_on_containerd() {
 fn buildkit_configuration() {
     let scratch = Scratch::new();
     scratch.write_task("task", &workflow("", &["true"]));
-    scratch.write_sandboxd("sandboxd");
     let ec2 = r#"
 [registries.aws]
 address = "123456789012.dkr.ecr.us-west-1.amazonaws.com"
@@ -2004,8 +1948,6 @@ private = "172.31.0.10:7433"
     let mut run_valid = scratch.pumpkin(&[
         "run",
         "task/task.star",
-        "--sandboxd",
-        "sandboxd",
         "--runs",
         "runs",
         "--config",
@@ -2071,10 +2013,10 @@ private = "172.31.0.10:7433"
             $ pumpkin check task/task.star --config bk-unused-registry.toml
             exit status: Some(1)
             pumpkin: bk-unused-registry.toml: `[registries.extra]` is unused: reference it from a provider's `images.registry` or remove it
-            $ PATH=<scratch>/nowhere pumpkin run task/task.star --sandboxd sandboxd --runs runs --config bk-valid.toml
+            $ PATH=<scratch>/nowhere pumpkin run task/task.star --runs runs --config bk-valid.toml
             exit status: Some(1)
             pumpkin: reaching BuildKit daemon at `unix:///run/buildkit/buildkitd.sock` failed: `buildctl debug workers` didn't start: No such file or directory (os error 2): install `buildctl` on `PATH`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/bk-valid.toml --sandboxd <scratch>/sandboxd <scratch>/task/task.star"#]],
+            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/bk-valid.toml <scratch>/task/task.star"#]],
     );
 }
 

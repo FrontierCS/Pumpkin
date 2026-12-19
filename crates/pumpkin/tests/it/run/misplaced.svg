@@ -1,4 +1,4 @@
-<svg width="1264px" height="326px" xmlns="http://www.w3.org/2000/svg">
+<svg width="1037px" height="326px" xmlns="http://www.w3.org/2000/svg">
   <style>
     .fg { fill: #AAAAAA }
     .bg { fill: #000000 }
@@ -50,7 +50,7 @@
 </tspan>
     <tspan x="10px" y="280px"><tspan>pumpkin: misfit/task.star: placing the workflow's roles in the classes that pumpkin.toml's providers offer has 2 problems</tspan>
 </tspan>
-    <tspan x="10px" y="298px"><tspan>pumpkin: to run it again: pumpkin run --runs &lt;scratch&gt;/runs --config &lt;scratch&gt;/pumpkin.toml --sandboxd &lt;scratch&gt;/sandboxd &lt;scratch&gt;/misfit/task.star</tspan>
+    <tspan x="10px" y="298px"><tspan>pumpkin: to run it again: pumpkin run --runs &lt;scratch&gt;/runs --config &lt;scratch&gt;/pumpkin.toml &lt;scratch&gt;/misfit/task.star</tspan>
 </tspan>
     <tspan x="10px" y="316px">
 </tspan>

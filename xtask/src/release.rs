@@ -1,6 +1,3 @@
-//! A release ships a launcher, its one-line pin and the static archive named by the pin.
-//! Publication checks all three against the tag before attaching them to a draft.
-
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
@@ -65,7 +62,6 @@ pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
     }
 
     fs::create_dir_all(&output).context(format_args!("making {} failed", output.display()))?;
-    // Stage on the output filesystem so each checked artifact can replace its predecessor.
     let staging = tempfile::Builder::new()
         .prefix(".build.")
         .tempdir_in(&output);
@@ -122,18 +118,6 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let license = root().join("dist/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))
         .context(format_args!("copying {} failed", license.display()))?;
-    // Strip the Go debug sections shipped in Buildifier's upstream release.
-    let buildifier = format!("dist/bin/{}", install::File::Buildifier.name());
-    let libdir = tools::rustc(&["--print", "target-libdir"])?;
-    let tools_dir = Path::new(&libdir)
-        .parent()
-        .ok_or("rustc reported no tool directory")?;
-    let mut strip = program(tools_dir.join("bin/rust-objcopy"), dir);
-    ran(
-        strip.args(["--strip-debug", &buildifier]),
-        step(STEP_TIMEOUT),
-    )?;
-
     create_archive(&dist, &dir.join(archive))?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
@@ -170,7 +154,6 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
 }
 
 fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
-    // build() sets the installed files' modes. Give the other members fixed modes as well.
     for (name, mode) in [
         ("bin", 0o755),
         ("buildifier-LICENSE", 0o644),
@@ -192,7 +175,6 @@ fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
             "--gname=",
         ])
         .args(["--xz", "--options=xz:threads=1", "--no-recursion", "bin"]);
-    // Name order keeps the archive compact and puts pumpkin before its admin hard link.
     let mut files = install::File::ALL;
     files.sort_unstable_by_key(|file| file.name());
     for file in files {
@@ -247,7 +229,6 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
     ran(buildifier.arg("--version"), step(STEP_TIMEOUT))?;
     let mut archived = program(bin.join(pumpkin), dir);
     let version = read(archived.arg("--version"), STEP_TIMEOUT)?;
-    // The admin hard link must dispatch by its invocation name.
     let admin = install::File::PumpkinAdmin.name();
     let admin_version = read(program(bin.join(admin), dir).arg("--version"), STEP_TIMEOUT)?;
     if admin_version.strip_prefix(admin) != version.strip_prefix(pumpkin) {

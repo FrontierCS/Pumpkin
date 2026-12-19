@@ -59,7 +59,7 @@ enum Parsed {
     /// `run` prints the run ID after startup and exits. The driver continues in the background.
     ///
     /// With a controller, `run` prints the ID as soon as the job is submitted. Use `pumpkin wait`
-    /// to follow the build and the run. Controller runs refuse `--runs` and `--sandboxd`.
+    /// to follow the build and the run. Controller runs refuse `--runs`.
     Run(Run),
     /// Wait for a run to end and say how it ended.
     ///
@@ -428,10 +428,6 @@ pub(crate) struct Run {
     #[arg(long, value_name = "name", value_parser = controller(), help = CONTROLLER_HELP)]
     #[arg(conflicts_with = "runs")]
     pub(crate) controller: Option<Controller>,
-    /// The static sandboxd that every sandbox runs, with the static ec2-boot beside it (default:
-    /// the one beside `pumpkin`, where `cargo xtask build` puts both).
-    #[arg(long, value_name = "path", value_parser = utf8(RECORDED))]
-    pub(crate) sandboxd: Option<String>,
     #[command(flatten)]
     pub(crate) wait: Waiting,
 }
@@ -445,14 +441,9 @@ impl Run {
             runs,
             config,
             controller: _,
-            sandboxd,
             wait: _,
         } = self;
-        let flags = [
-            ("--runs", runs),
-            ("--config", config),
-            ("--sandboxd", sandboxd),
-        ];
+        let flags = [("--runs", runs), ("--config", config)];
         (flags.into_iter()).filter_map(|(flag, value)| Some((flag, value.as_deref()?)))
     }
 }

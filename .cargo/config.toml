@@ -6,11 +6,7 @@ xtask = "run --package xtask --bin xtask --locked --"
 # this is set, and for a checkout nested in another that is the other one.
 # https://github.com/rust-lang/cargo/issues/3946
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
-# Where pumpkin's tests find buildifier, the formatter of `.star` files.
-# xtask fetches the pinned build into the shared tool cache and links it here.
-PUMPKIN_BUILDIFIER = { value = "bin/buildifier", relative = true }
+PUMPKIN_EMBEDDED = { value = "bin/embedded", relative = true }
 
-# Resolve only crate versions published at least a week ago, so a release compromised and yanked
-# within days never enters Cargo.lock. Versions already in the lockfile stay usable.
 [registry]
 global-min-publish-age = "7 days"

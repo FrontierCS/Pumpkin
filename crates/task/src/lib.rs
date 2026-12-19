@@ -1,13 +1,3 @@
-//! A task as `pumpkin` reads it: evaluated, its images built, its bodies called, and its files
-//! formatted.
-//!
-//! A task's files are below its root, the nearest directory that holds [`MARKER`]. Its paths
-//! resolve there without following symbolic links, and [`reached`] keeps those that a controller
-//! needs to reproduce the task. Only the standard library catalog can supply a `@pumpkin//`
-//! source. [`checked`] evaluates a task with `lang` and checks it, and its [`TaskImages`] build its
-//! images. [`bodies`] gives the runtime the workflow's bodies, and [`style`] formats and lints
-//! `.star` files with the formatter beside `pumpkin`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
@@ -27,18 +17,14 @@ mod build;
 pub mod style;
 
 pub use build::BuildMode;
-/// A task's args, which its evaluation and its bodies take, so that a crate that sends a task
-/// needs no `lang` of its own.
 pub use lang::Args;
 
 use crate::bodies::{Keeping, Sources};
 use crate::style::Formatter;
 
-/// The file at a task's root, where its `//` labels start.
 pub const MARKER: &str = "PUMPKIN.star";
 
 #[derive(Clone)]
-/// A task's entry file, as the operator named it: a path whose name ends in `.star`.
 pub struct Entry(String);
 
 impl Entry {
@@ -108,8 +94,6 @@ impl Root {
         let mut at = dir.as_path();
         loop {
             let marker = at.join(MARKER);
-            // A directory of the marker's name marks nothing; anything else marks the root, and is
-            // refused there unless it is the file.
             match fs::symlink_metadata(&marker) {
                 Ok(metadata) => {
                     if !metadata.is_dir() {
@@ -136,7 +120,6 @@ impl Root {
             dir: at.to_owned(),
             reached: BTreeSet::new(),
         };
-        // A component that isn't UTF-8 is no label's, as the label's parse then says.
         let below: Vec<_> = below
             .iter()
             .rev()
@@ -223,7 +206,6 @@ impl Root {
                 Err(problem) => problems.push(problem),
             }
         }
-        // A recipe in a directory that wasn't found has that problem already.
         if found {
             let given = Given {
                 target: target.clone(),
@@ -306,7 +288,6 @@ pub struct Reach {
     pub workflow: Workflow,
 }
 
-/// Collects the paths a controller needs to reproduce the task's workspace.
 pub fn reached(entry: &Entry, args: &Args) -> Result<Result<Reach, Problems>, String> {
     evaluated(
         entry,
@@ -331,8 +312,6 @@ pub struct Checked {
     pub source_map: SourceMap,
 }
 
-/// Returns the workflow even when lint finds problems so the caller can also report
-/// configuration errors.
 pub fn check(
     entry: &Entry,
     args: &Args,
@@ -359,7 +338,6 @@ pub fn check(
     )
 }
 
-/// An engine tag for each image the task built or found in the cache.
 pub(crate) type Tags = BTreeMap<Image, String>;
 
 pub struct Task<'r> {
@@ -374,10 +352,6 @@ pub struct TaskImages<'r> {
     sources: Sources,
 }
 
-/// Evaluates and checks the task of `entry` with `args`, then gives it to `then`.
-///
-/// The outer error is a failure outside the task, such as a file that can't be read; the inner is
-/// the task's own problems, which `then` never sees.
 pub fn checked<T: Send>(
     entry: &Entry,
     args: &Args,
@@ -392,8 +366,6 @@ fn evaluated<T: Send>(
     then: impl FnOnce(Task<'_>) -> Result<Result<T, Problems>, String> + Send,
 ) -> Result<Result<T, Problems>, String> {
     let (mut root, label) = Root::find(entry)?;
-    // The plan stays on the thread it was evaluated on, as what it holds can't be sent to
-    // another, so `then` runs there too.
     evaluating(|| {
         let mut keeping = Keeping::new(&mut root);
         let plan = match lang::evaluate(&label, &mut keeping, args, lang::Bounds::WORKFLOW) {
@@ -422,8 +394,6 @@ fn evaluated<T: Send>(
 }
 
 fn evaluating<T: Send>(evaluate: impl FnOnce() -> T + Send) -> Result<T, String> {
-    // A thread of its own for its stack alone: the main thread's is as large as the process's
-    // limit makes it, which may be less.
     stdx::on_stack("evaluation", lang::STACK_BYTES, evaluate)
         .map_err(|error| format!("a thread to evaluate the task on can't be started: {error}"))
 }
@@ -435,10 +405,7 @@ pub fn arg_flags(args: &Args) -> impl Iterator<Item = String> {
     flags.flatten()
 }
 
-/// Says `problems`, those of the task at `entry`, and gives the line that closes them.
 pub fn problems(entry: &Entry, problems: &Problems) -> String {
-    // Each problem reads as its first line names its place and those after show it, so only the
-    // line that closes them is said as `pumpkin`'s.
     show(&Text::escaped(&format!("{problems}\n")));
     let count = counted(problems.count(), "problem");
     format!("{entry}: the task has {count}")

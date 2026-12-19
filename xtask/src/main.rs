@@ -1,11 +1,10 @@
-//! Contributor tasks behind the `cargo xtask` alias.
-
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
     reason = "a command line reports on its standard output and error"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::error::Error;
 use std::fs::{self, Permissions};
@@ -22,6 +21,7 @@ use stdx::process::{self, Bound, Echo, Environment, Run, Stream, printed};
 mod aws_certificates;
 mod ci;
 mod doc_examples;
+mod embedded;
 mod flags;
 mod fmt;
 mod live;
@@ -70,8 +70,8 @@ fn try_main() -> Result<()> {
             LiveCmd::Containerd(_) => live::containerd(),
             LiveCmd::Controller(_) => live::controller(args.lost),
         },
-        XtaskCmd::Sandboxd(_) => {
-            println!("{}", sandboxd()?.display());
+        XtaskCmd::Embed(_) => {
+            println!("{}", embedded::build()?.display());
             Ok(())
         }
         XtaskCmd::Build(args) => build(
@@ -79,10 +79,7 @@ fn try_main() -> Result<()> {
             args.target.as_deref().unwrap_or(install::TARGET_TRIPLE),
         ),
         XtaskCmd::Release(args) => release::run(&args.tag, args.publish, args.reproduce),
-        XtaskCmd::InstallTools(_) => {
-            tools::install()?;
-            star::link().map(drop)
-        }
+        XtaskCmd::InstallTools(_) => tools::install(),
     }
 }
 
@@ -142,10 +139,10 @@ fn target_dir() -> Result<PathBuf> {
 }
 
 fn test(package: Option<&str>, filter: Option<&str>) -> Result<()> {
-    star::link()?;
+    if embeds(package)? {
+        embedded::build()?;
+    }
     let mut test = subcommand(tools::NEXTEST, &["nextest", "run", "--locked"])?;
-    // A workspace build relinks every dependent's tests after an edit to a shared crate. Built
-    // alone, a package gets the features its own dependencies select, apart from CI's artifacts.
     match package {
         Some(package) => test.args(["--package", package]),
         None => test.arg("--workspace"),
@@ -154,17 +151,42 @@ fn test(package: Option<&str>, filter: Option<&str>) -> Result<()> {
     ran(&mut test, step(BUILD_TIMEOUT).named("cargo nextest run")).map(drop)
 }
 
+fn embeds(package: Option<&str>) -> Result<bool> {
+    let Some(package) = package else {
+        return Ok(true);
+    };
+    let metadata: serde_json::Value = serde_json::from_str(&metadata()?)?;
+    let packages = metadata["packages"].as_array().into_iter().flatten();
+    let dependencies: BTreeMap<&str, Vec<&str>> = packages
+        .filter_map(|package| {
+            let depends = package["dependencies"].as_array().into_iter().flatten();
+            let names = depends.filter_map(|dependency| dependency["name"].as_str());
+            Some((package["name"].as_str()?, names.collect()))
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut next = vec![package];
+    while let Some(name) = next.pop() {
+        if name == "embedded" {
+            return Ok(true);
+        }
+        if seen.insert(name) {
+            next.extend(dependencies.get(name).into_iter().flatten());
+        }
+    }
+    Ok(false)
+}
+
 fn snapshots(package: &str, filter: Option<&str>, containerd: bool) -> Result<()> {
     let mut test = if containerd {
         live::containerd_tests()?
     } else {
-        star::link()?;
+        embedded::build()?;
         subcommand(
             tools::NEXTEST,
             &["nextest", "run", "--workspace", "--locked"],
         )?
     };
-    // Select tests after building so Cargo reuses CI's workspace-wide feature set.
     let selected = format!("package(={package})");
     test.args(["--filterset", &selected])
         .args(filter)
@@ -187,11 +209,6 @@ fn tests_pumpkin(output: Output) -> Result<PathBuf> {
         Some(pumpkin) => Ok(pumpkin.into()),
         None => Err("cargo reported no pumpkin executable for the tests: expected one".into()),
     }
-}
-
-fn sandboxd() -> Result<PathBuf> {
-    release_binary("ec2-boot", install::TARGET_TRIPLE)?;
-    release_binary("sandboxd", install::TARGET_TRIPLE)
 }
 
 fn release_binary(package: &str, target: &str) -> Result<PathBuf> {
@@ -237,24 +254,22 @@ fn build(root: Option<PathBuf>, target: &str) -> Result<()> {
     let bin = std::path::absolute(&bin)
         .map_err(|error| format!("making {} absolute failed: {error}", bin.display()))?;
     let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../providers/modal/helper");
+    let embedded = embedded::build()?;
     let pumpkin = release_binary("pumpkin", target)?;
-    let buildifier = star::buildifier()?;
-    let sandboxd = sandboxd()?;
     fs::create_dir_all(&bin)
         .map_err(|error| format!("making {} failed: {error}", bin.display()))?;
     for file in install::File::ALL {
         let from = match file {
             install::File::Pumpkin => Some(pumpkin.clone()),
             install::File::PumpkinAdmin => None,
-            install::File::Buildifier => Some(buildifier.clone()),
-            install::File::Ec2Boot => Some(sandboxd.with_file_name(file.name())),
-            install::File::Sandboxd => Some(sandboxd.clone()),
+            install::File::Buildifier | install::File::Ec2Boot | install::File::Sandboxd => {
+                Some(embedded.join(file.name()))
+            }
             install::File::ModalHelper | install::File::ModalLock => Some(helper.join(file.name())),
         };
         let mode = if file.is_executable() { 0o755 } else { 0o644 };
         let placed = match &from {
             Some(from) => Placed::Copy(from, mode),
-            // The table lists `pumpkin` first, so the link has its target.
             None => Placed::HardLink(install::File::Pumpkin.name()),
         };
         let to = install_file(&bin, file.name(), placed)?;
@@ -278,7 +293,6 @@ enum Placed<'a> {
 
 fn install_file(bin: &Path, name: &str, placed: Placed<'_>) -> Result<PathBuf> {
     let to = bin.join(name);
-    // Linux refuses a write to a running executable. Rename the finished file into place.
     let staged = bin.join(format!(".{name}.xtask-build.{}", std::process::id()));
     let installed = match placed {
         Placed::Copy(from, mode) => fs::copy(from, &staged)

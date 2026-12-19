@@ -19,7 +19,6 @@ mod cli;
 mod driver;
 mod keydir;
 mod run;
-mod sandboxd;
 
 use progress::ending::{Printed, end, follow, here};
 use progress::listing::{listed_in, printed_listing, said_beside};
@@ -183,16 +182,9 @@ fn run(flags: cli::Run) -> Result<Exit, String> {
             runs,
             config: _,
             controller: _,
-            sandboxd,
             wait: cli::Waiting(wait),
         } = flags;
-        unsendable(
-            &client,
-            &[
-                ("`--runs`", runs.is_some()),
-                ("`--sandboxd`", sandboxd.is_some()),
-            ],
-        )?;
+        unsendable(&client, &[("`--runs`", runs.is_some())])?;
         return controller::run(&client, &entry, &args, wait);
     }
     start(
@@ -386,7 +378,9 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
         args: cli::TaskArgs(args),
         config,
     } = flags;
-    let formatter = task::style::Formatter::beside()?;
+    let formatter = task::style::Formatter::embedded().map_err(|error| {
+        format!("`check` lints a task's files with the formatter that `pumpkin` embeds: {error}")
+    })?;
     let settings = check_config(config.as_deref())?;
     let mut failed = Vec::new();
     for entry in &entries {
@@ -461,7 +455,9 @@ fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForChec
 
 fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     let cli::Fmt { paths, check } = flags;
-    let formatter = task::style::Formatter::beside()?;
+    let formatter = task::style::Formatter::embedded().map_err(|error| {
+        format!("`fmt` formats with the formatter that `pumpkin` embeds: {error}")
+    })?;
     let mut files = Vec::new();
     if paths.is_empty() {
         task::style::star_files(Path::new("."), &mut files)?;

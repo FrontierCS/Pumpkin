@@ -1935,22 +1935,19 @@ fn served(scratch: &Scratch) -> String {
     key
 }
 
-const BUILT: [&str; 2] = ["pumpkin", "buildifier"];
+const BUILT: [&str; 1] = ["pumpkin"];
 
 fn client_bin(scratch: &Scratch) -> PathBuf {
     scratch.0.join(format!("repo/.pumpkin/{PINNED}/bin"))
 }
 
-fn built() -> &'static [(&'static str, String, u64); 2] {
-    static BUILT_SHA256: LazyLock<[(&str, String, u64); 2]> = LazyLock::new(|| {
+fn built() -> &'static [(&'static str, String, u64); 1] {
+    static BUILT_SHA256: LazyLock<[(&str, String, u64); 1]> = LazyLock::new(|| {
         let hashed = |name, path: &Path| {
             let (hex, size_bytes) = file_sha256(path);
             (name, hex, size_bytes)
         };
-        [
-            hashed("buildifier", &super::buildifier()),
-            hashed("pumpkin", Path::new(PUMPKIN)),
-        ]
+        [hashed("pumpkin", Path::new(PUMPKIN))]
     });
     &BUILT_SHA256
 }
@@ -2108,7 +2105,6 @@ fn ls_installs_its_serve_there() {
     let renamed = bin.with_file_name("renamed");
     fs::rename(bin.join("pumpkin"), &renamed).unwrap();
     symlink(&renamed, bin.join("pumpkin")).unwrap();
-    fs::hard_link(bin.join("buildifier"), renamed.with_file_name("buildifier")).unwrap();
     connect(&scratch, &client);
     write_record(
         &scratch,
@@ -2155,10 +2151,9 @@ fn ls_installs_its_serve_there() {
             the calls: serve=.pumpkin/<this build>/bin/pumpkin
             the second serve marked the install as used: true
             the install: bin 700
-            its bin: buildifier 555, pumpkin 555
+            its bin: pumpkin 555
             its files:
-              pumpkin: the client's pumpkin
-              buildifier: the client's buildifier"#]],
+              pumpkin: the client's pumpkin"#]],
     );
 }
 

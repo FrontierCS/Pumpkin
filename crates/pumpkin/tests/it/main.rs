@@ -172,12 +172,6 @@ impl Scratch {
         fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn write_sandboxd(&self, name: &str) {
-        let mut header = [0; 64];
-        header[..5].copy_from_slice(b"\x7fELF\x02");
-        self.write_executable(name, &header);
-    }
-
     fn pumpkin(&self, args: &[&str]) -> Command {
         self.program(self.0.join(".pumpkin/bin/pumpkin"), args)
     }
@@ -196,7 +190,7 @@ impl Scratch {
         command.args(args).current_dir(&self.0);
         let home = self.0.join("home");
         fs::create_dir_all(&home).unwrap();
-        command.env("HOME", home);
+        command.env("HOME", home).env("XDG_CACHE_HOME", cache());
         for name in UNSET {
             command.env_remove(name);
         }
@@ -363,6 +357,7 @@ fn invocation(command: &Command) -> String {
     let set = command.get_envs().filter_map(|(name, value)| match value {
         None if UNSET.iter().any(|unset| name == *unset) => None,
         Some(value) if name == "HOME" && Path::new(value).ends_with("home") => None,
+        Some(value) if name == "XDG_CACHE_HOME" && Path::new(value) == cache() => None,
         Some(value)
             if name == "PATH"
                 && std::env::split_paths(value)
@@ -1262,18 +1257,11 @@ fn install(scratch: &Scratch, dir: &str) -> PathBuf {
     let dir = scratch.0.join(dir);
     fs::create_dir_all(&dir).unwrap();
     fs::hard_link(PUMPKIN, dir.join("pumpkin")).unwrap();
-    fs::hard_link(buildifier(), dir.join("buildifier")).unwrap();
     dir.join("pumpkin")
 }
 
-fn buildifier() -> PathBuf {
-    let link = env!("PUMPKIN_BUILDIFIER");
-    fs::canonicalize(link).unwrap_or_else(|error| {
-        panic!(
-            "{link} doesn't lead to the pinned formatter ({error}): link it with `cargo xtask \
-             install-tools`"
-        )
-    })
+fn cache() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache")
 }
 
 fn containers(socket: &Path, namespace: &str) -> Reached {

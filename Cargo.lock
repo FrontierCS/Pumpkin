@@ -350,6 +350,7 @@ dependencies = [
  "controller-link",
  "controller-protocol",
  "ec2",
+ "embedded",
  "engine",
  "expect-test",
  "iam",
@@ -495,6 +496,7 @@ dependencies = [
  "aws",
  "base64",
  "ec2-boot",
+ "embedded",
  "engine",
  "expect-test",
  "jiff",
@@ -527,6 +529,16 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "embedded"
+version = "0.0.0"
+dependencies = [
+ "retention",
+ "sha2",
+ "tempfile",
+ "voice",
+]
 
 [[package]]
 name = "engine"
@@ -817,9 +829,9 @@ dependencies = [
 name = "modal"
 version = "0.0.0"
 dependencies = [
+ "embedded",
  "engine",
  "expect-test",
- "install",
  "placement",
  "provider",
  "schema",
@@ -1007,6 +1019,7 @@ dependencies = [
  "controller",
  "controller-host",
  "ec2",
+ "embedded",
  "engine",
  "expect-test",
  "guide",
@@ -1375,8 +1388,8 @@ name = "task"
 version = "0.0.0"
 dependencies = [
  "containerd",
+ "embedded",
  "engine",
- "install",
  "lang",
  "placement",
  "recipe",
@@ -1387,7 +1400,6 @@ dependencies = [
  "serde_json",
  "stdx",
  "voice",
- "workspace",
 ]
 
 [[package]]

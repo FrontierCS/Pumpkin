@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitStatus;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use carrier::tunnel::Dialer;
 use containerd_provider::Containerd;
 use controller_host::job;
 use ec2::Ec2;
+use embedded::Embedded;
 use engine::{BuildKit, Registry, RegistryTarget};
 use lang::SourceMap;
 use modal::Modal;
@@ -28,7 +29,6 @@ use voice::{Exit, advise, next, print, say, say_painted};
 use workspace::{Workspace, absolute_utf8};
 
 use crate::driver::{Driver, Handoff};
-use crate::sandboxd::Sandboxd;
 use crate::{Reader, cli, closing_problems, config_path, driver, runs_dir};
 
 pub(crate) fn start(id: &RunTag, flags: cli::Run, reader: Reader) -> Result<Exit, String> {
@@ -120,8 +120,10 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let words = recorded_args(&run)?;
     let again = (reader == Reader::Operator).then(|| next::run_again(&words));
     let (runs, _) = runs_dir(run.runs.clone())?;
-    let sandboxd = Sandboxd::find(run.sandboxd.as_deref().map(PathBuf::from))?;
     let config = config_path(run.config.clone())?;
+    let sandboxd = embedded::path(Embedded::Sandboxd).map_err(|error| {
+        format!("a run's sandboxes run the `sandboxd` that `pumpkin` embeds: {error}")
+    })?;
     let caught = stdx::signal::catch(&[Signal::INT, Signal::TERM, Signal::HUP]);
     caught.context("setting the handlers of SIGINT, SIGTERM and SIGHUP failed")?;
     let mut buildkit = None;
@@ -159,7 +161,7 @@ pub(crate) fn driver_run(driver: cli::Driver) -> Result<Exit, String> {
     let dialer = Dialer::new(tls::Client::trusting_roots(webpki_roots::TLS_SERVER_ROOTS));
     let bodies = Bodies::new(&sources, &run.args.0);
     let executed = prepared.execute(
-        sandboxd.path(),
+        &sandboxd,
         private.as_ref(),
         &dialer,
         &bodies,
