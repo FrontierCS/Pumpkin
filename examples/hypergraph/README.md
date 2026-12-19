@@ -4,23 +4,15 @@ One Codex agent computes a core number for every vertex in [graph.json](graph.js
 
 ## Run Codex
 
-You need:
-
-- `pumpkin`, built from the checkout root with `cargo xtask build`;
-- an [upstream configuration](../../docs/models.md#upstreams-and-prices) that serves a Responses API model supporting Codex's native tools;
-- `MODEL` set to that model's name.
-
-Run these commands from the checkout root:
+Give a Responses API model that supports Codex's native tools, from a configuration with its upstream, as [the examples' guide](../README.md) says:
 
 ```sh
-task=examples/hypergraph/task.star
-.pumpkin/bin/pumpkin check "$task" --arg "model=${MODEL:?set MODEL to the configured model name}" &&
-.pumpkin/bin/pumpkin run "$task" --arg "model=$MODEL" --wait
+./pumpkin run examples/hypergraph/task.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait
 ```
 
 The run ends with `score=1` only for the exact vector.
 
-To set a $0.50 model budget, configure model prices and add `--arg budget_microusd=500000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
+To set a $0.50 model budget, configure model prices and add `--arg budget_microusd=500000`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 
 ## How it works
 

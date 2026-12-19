@@ -81,7 +81,7 @@ fn containerd_host() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("hello/task.star:52:22: roles[1].needs"),
+        stderr.contains("hello/task.star:48:22: roles[1].needs"),
         "{stderr}"
     );
 }

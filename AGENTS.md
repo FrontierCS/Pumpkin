@@ -12,7 +12,7 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 - Format Rust and Markdown with `cargo xtask fmt`. It formats only the Markdown that Git tracks, so `git add` a new Markdown file first.
 - Format Starlark with `.pumpkin/bin/pumpkin fmt <file>...` on the files you changed. Name them, because without paths it also rewrites the language test fixtures, which pin source locations.
 - Run `cargo xtask ci` on the finished change, because it runs the checks every PR must pass.
-- When you run a development build, pass `--config` to `check` and `run`, and `--config` or `--runs .pumpkin/runs` to `wait`, `ls`, `view`, `cancel`, and `reap`. Otherwise `pumpkin` reads `~/.config/pumpkin/pumpkin.toml`, which may send commands to a live controller. The example READMEs omit `--config`, so add it.
+- When you run a development build, pass `--config` to `check` and `run`, and `--config` or `--runs .pumpkin/runs` to `wait`, `ls`, `view`, `cancel`, and `reap`. Otherwise `pumpkin` reads `~/.config/pumpkin/pumpkin.toml`, which may send commands to a live controller.
 
 ## Directory structure
 

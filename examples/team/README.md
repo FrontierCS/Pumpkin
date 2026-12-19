@@ -24,7 +24,7 @@ Each agent selects its source with `submit`. The final call stages each source f
 
 ## Run two Codex agents
 
-Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to a Responses API model in your [upstream configuration](../../docs/models.md#upstreams-and-prices) that supports Codex's native tools. The workflow sets these resources and call limits:
+Give a Responses API model that supports Codex's native tools, from a configuration with its upstream, as [the examples' guide](../README.md) says. The workflow sets these resources and call limits:
 
 | Workflow setting                            | Value                                   |
 | ------------------------------------------- | --------------------------------------- |
@@ -36,15 +36,12 @@ Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to 
 | `send` per agent                            | 50 calls, up to 10 s and 2 KiB per call |
 | `eval` per agent                            | 2 calls, up to 90 s and 64 KiB per call |
 
-For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
+For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 
 The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 
 ```sh
-task=examples/team/codex.star
-.pumpkin/bin/pumpkin check "$task" --arg "model=${MODEL:?set MODEL}" &&
-team=$(.pumpkin/bin/pumpkin run "$task" --arg "model=$MODEL") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" |
+./pumpkin run examples/team/codex.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait --outcome |
 python3 examples/team/verify.py
 ```
 
@@ -55,10 +52,7 @@ The checker prints each role's status and score, and the best score. Find each s
 This version uses the same board and final call without a model. Run it with:
 
 ```sh
-task=examples/team/task.star
-.pumpkin/bin/pumpkin check "$task" &&
-team=$(.pumpkin/bin/pumpkin run "$task") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" |
+./pumpkin run examples/team/task.star --config examples/containerd.toml --wait --outcome |
 python3 examples/team/verify.py
 ```
 
