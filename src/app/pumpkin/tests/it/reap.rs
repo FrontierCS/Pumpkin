@@ -105,6 +105,7 @@ fn reaps() {
     fs::remove_dir_all(scratch.0.join(format!("runs/{UNREACHED}"))).unwrap();
     steps.push(reap("runs"));
     steps.push(reap("nowhere"));
+    steps.push(ran(scratch.pumpkin(&["reap"]), &scratch.0, false));
     drop(live);
     check(
         &scratch,
@@ -150,7 +151,9 @@ fn reaps() {
             exit status: Some(0)
             $ PATH= pumpkin reap --runs nowhere
             exit status: Some(1)
-            pumpkin: nowhere: No such file or directory (os error 2): expected the directory that runs are recorded in, as `--runs` names it"#]],
+            pumpkin: nowhere: No such file or directory (os error 2): expected the directory that runs are recorded in, as `--runs` names it
+            $ pumpkin reap
+            exit status: Some(0)"#]],
     );
 }
 

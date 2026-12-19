@@ -54,9 +54,6 @@ impl Scope<'_> {
         mut reported: impl FnMut(Reaping) -> Result<(), String>,
     ) -> Result<(), String> {
         let controller = matches!(self, Self::Controller(_));
-        if controller && !runs.try_exists().context(runs.display())? {
-            return Ok(());
-        }
         let mut reaching = Reaching::new(self);
         for id in Record::names(runs)? {
             let dir = runs.join(&id);

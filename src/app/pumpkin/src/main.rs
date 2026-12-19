@@ -277,10 +277,14 @@ fn reap(flags: cli::Reap) -> Result<Exit, String> {
     {
         return controller::reap(&client);
     }
+    let given = runs.is_some();
     let (runs, absolute) = runs_dir(runs)?;
+    let runs = Path::new(&runs);
     let named = &next::At::Runs(absolute);
     let mut swept = ReapedRuns::default();
-    Scope::Local.sweep(Path::new(&runs), |reaping| swept.said(reaping, named))?;
+    if given || runs.try_exists().context(runs.display())? {
+        Scope::Local.sweep(runs, |reaping| swept.said(reaping, named))?;
+    }
     Ok(swept.report(named))
 }
 

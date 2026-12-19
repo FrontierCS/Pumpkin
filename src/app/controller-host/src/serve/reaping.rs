@@ -160,6 +160,9 @@ pub(super) fn reap(
         .and_then(|credentials| {
             let scope = Scope::Controller(paths(&credentials));
             let runs = workspace::runs_below(home);
+            if !super::exists(&runs)? {
+                return Ok(());
+            }
             scope.sweep(&runs, |reaping| {
                 ReapRequest::write_run(output, &reaping).context("writing a run's reap failed")
             })
