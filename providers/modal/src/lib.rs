@@ -24,10 +24,13 @@ use crate::helper::{
 use crate::images::Batch;
 
 mod assets;
+mod client_part;
 mod create;
 mod helper;
 mod images;
 mod sandboxes;
+
+pub use client_part::ClientPart;
 
 #[derive(Debug, Deserialize)]
 pub struct Settings {

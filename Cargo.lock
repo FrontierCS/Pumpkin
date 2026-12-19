@@ -356,6 +356,7 @@ dependencies = [
  "jobs",
  "libc",
  "members",
+ "modal",
  "progress",
  "provider",
  "reap",
@@ -826,6 +827,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "toml",
  "workspace",
 ]
 

@@ -262,34 +262,37 @@ fn assemble(
             error.trim_end()
         )
     })?;
-    let mut modal = modal
-        .map(toml::Table::try_from)
-        .transpose()
-        .map_err(|error| written(&error))?;
-    let modal_config = sent.join(SENT_MODAL);
-    let modal_config = modal_config
-        .try_exists()
-        .context(modal_config.display())?
-        .then(|| modal_config.to_string_lossy().into_owned());
-    if let Some(modal) = &mut modal {
-        let public = target.public_ipv4()?;
-        modal.insert("dials_from".to_owned(), public.to_string().into());
-        if let Some(config) = modal_config {
-            modal.insert("config".to_owned(), config.into());
-        }
-    }
+    let credentials = sent.join(SENT_MODAL);
+    let credentials = (credentials.try_exists())
+        .context(credentials.display())?
+        .then_some(credentials);
     upstreams.keys_in(sent);
     let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
-    let assembled = configuration(tables, &named, envelope, private, modal.as_ref(), upstreams)?;
+    let assembled = configuration(
+        tables,
+        &named,
+        envelope,
+        private,
+        modal.as_ref(),
+        credentials.as_deref(),
+        &target.public_ipv4(),
+        upstreams,
+    )?;
     Ok((assembled, controller))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a job's configuration is made of each, which its two callers give apart"
+)]
 pub(crate) fn configuration(
     mut tables: toml::Table,
     named: &str,
     envelope: settings::Envelope,
     private: Option<Ipv4Addr>,
-    modal: Option<&toml::Table>,
+    modal: Option<&modal::ClientPart>,
+    credentials: Option<&Path>,
+    public_ipv4: &Result<Ipv4Addr, String>,
     upstreams: toml::Value,
 ) -> Result<String, String> {
     for key in ["gateway", "upstreams"] {
@@ -304,7 +307,7 @@ pub(crate) fn configuration(
             toml::Table::from_iter([("private".to_owned(), format!("{private}:0").into())]);
         tables.insert("gateway".to_owned(), gateway.into());
     }
-    take_modal(&mut tables, modal, named)?;
+    take_modal(&mut tables, modal, credentials, public_ipv4, named)?;
     tables.insert("upstreams".to_owned(), upstreams);
     settings::remove_unknown(&mut tables, named, envelope)?;
     toml::to_string(&tables).map_err(|error| written(&error))
@@ -316,7 +319,9 @@ fn written(error: &toml::ser::Error) -> String {
 
 fn take_modal(
     tables: &mut toml::Table,
-    sent: Option<&toml::Table>,
+    sent: Option<&modal::ClientPart>,
+    credentials: Option<&Path>,
+    public_ipv4: &Result<Ipv4Addr, String>,
     named: &str,
 ) -> Result<(), String> {
     let providers = tables
@@ -358,24 +363,11 @@ fn take_modal(
         }
         return Ok(());
     };
-    let modal: Vec<&mut toml::Table> = (providers.into_iter())
-        .flat_map(|providers| providers.iter_mut().map(|(_, kinds)| kinds))
-        .filter_map(|kinds| kinds.get_mut("modal")?.as_table_mut())
+    let modal: Vec<(&str, &mut toml::Table)> = (providers.into_iter())
+        .flat_map(|providers| providers.iter_mut())
+        .filter_map(|(name, kinds)| Some((name.as_str(), kinds.get_mut("modal")?.as_table_mut()?)))
         .collect();
-    if modal.is_empty() {
-        return Err(format!(
-            "{named} name no Modal provider, whose `images` the client's controller's `modal` \
-             needs: list the profile's workspace in deploy/aws's `modal_workspaces`, and apply it"
-        ));
-    }
-    for settings in modal {
-        let images = settings.remove("images");
-        *settings = sent.clone();
-        if let Some(images) = images {
-            settings.insert("images".to_owned(), images);
-        }
-    }
-    Ok(())
+    sent.complete(modal, credentials, public_ipv4, named)
 }
 
 pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {

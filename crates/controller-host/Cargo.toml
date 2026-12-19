@@ -21,6 +21,7 @@ iam = { path = "../iam" }
 install = { path = "../install" }
 jobs = { path = "../jobs" }
 members = { path = "../members" }
+modal = { path = "../../providers/modal" }
 progress = { path = "../progress" }
 provider = { path = "../provider" }
 reap = { path = "../reap" }

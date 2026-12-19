@@ -68,7 +68,7 @@ struct Tables {
 pub struct Controller {
     pub name: controller::Name,
     pub find: Find,
-    pub modal: Option<ClientModal>,
+    pub modal: Option<modal::ClientPart>,
 }
 
 #[derive(Clone)]
@@ -103,7 +103,7 @@ struct ControllerTable {
     region: Option<aws::Region>,
     address: Option<controller::Address>,
     ssh_interface: Option<Interface>,
-    modal: Option<ClientModal>,
+    modal: Option<modal::ClientPart>,
 }
 
 impl Controller {
@@ -136,20 +136,10 @@ impl Controller {
             }
         };
         if let (Find::Address(_), Some(_)) = (&find, &modal) {
-            return Err(format!(
-                "`[controllers.{name}]` names `modal` beside `address`, but a Modal provider needs \
-                 a controller that deploy/aws made: remove `[controllers.{name}.modal]`"
-            ));
+            modal::ClientPart::beside_address(&name)?;
         }
         Ok(Self { name, find, modal })
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClientModal {
-    profile: String,
-    classes: BTreeMap<Name, modal::SandboxClass>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,14 +148,7 @@ pub struct Sent {
     pub controller: controller::Name,
     #[serde(default)]
     pub upstreams: Upstreams,
-    pub modal: Option<SentModal>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SentModal {
-    profile: String,
-    classes: BTreeMap<Name, modal::SandboxClass>,
+    pub modal: Option<modal::ClientPart>,
 }
 
 #[derive(Deserialize)]
@@ -795,18 +778,11 @@ impl Client {
                 key_file(name).into(),
             ));
         }
-        let modal = (self.controller.modal.as_ref()).map(|modal| {
-            let ClientModal { profile, classes } = modal;
-            SentModal {
-                profile: profile.clone(),
-                classes: classes.clone(),
-            }
-        });
         let controller = self.controller.name.clone();
         let sent = Sent {
             controller,
             upstreams,
-            modal,
+            modal: self.controller.modal.clone(),
         };
         (sent, keys)
     }
@@ -816,18 +792,7 @@ impl Client {
             return Ok(None);
         }
         let name = &self.controller.name;
-        let path =
-            workspace::home(&format!("remove `[controllers.{name}.modal]`"))?.join(".modal.toml");
-        if !path.try_exists().context(path.display())? {
-            return Ok(None);
-        }
-        let read = fs::read(&path).map_err(|error| {
-            format!(
-                "Modal's configuration file {} can't be read ({error}): let this user read it",
-                path.display()
-            )
-        })?;
-        Ok(Some(read))
+        modal::ClientPart::credentials(&format!("remove `[controllers.{name}.modal]`"))
     }
 }
 
