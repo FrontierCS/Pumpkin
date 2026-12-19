@@ -42,7 +42,7 @@ For a Rust API, use a rustdoc example with an assertion. CI runs `cargo test --d
 
 ## CI and release checks
 
-CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR. The repository's only workflow, `.github/workflows/release.yml`, runs on tags. `src/tools/xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
+CI is `cargo xtask ci`, which the author runs on the finished change. GitHub runs nothing for a PR. The repository's only workflow, `.github/workflows/release.yml`, runs on tags. `src/tools/xtask/src/ci.rs` orders the checks. The repository lint is the test `tidy_repository::repository_tidy`, in `src/tools/xtask/tests/it/tidy_repository.rs` and its modules. Add a rule there, and test it in `src/tools/xtask/tests/it/main.rs`. API bans are in `.clippy.toml`, and test timeouts in `.config/nextest.toml`. The lint's messages state each rule and its fix, so no guide lists them.
 
 CI retries a failed test twice. A test that then passes is reported as flaky, with the output of the try that failed, and does not fail the run. The last run's report stays in `target/nextest/default/junit.xml`.
 

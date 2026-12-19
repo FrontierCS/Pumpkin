@@ -18,11 +18,11 @@ pub enum Environment {
 }
 
 /// A [`Command`] that runs `program` with what `environment` says of this process's
-/// environment: the one way to make a [`Command`] that `clippy.toml` allows.
+/// environment: the one way to make a [`Command`] that `.clippy.toml` allows.
 pub fn command(program: impl AsRef<OsStr>, environment: Environment) -> Command {
     #[expect(
         clippy::disallowed_methods,
-        reason = "the constructor that `clippy.toml` names, which makes its caller state the \
+        reason = "the constructor that `.clippy.toml` names, which makes its caller state the \
                   child's environment"
     )]
     let mut command = Command::new(program);

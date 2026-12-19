@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use stdx::process::{self, Environment};
 use test_support::TestDir;
 
-const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../dist/pumpkin");
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/release/pumpkin");
 const COMMIT: &str = "1234567890123456789012345678901234567890";
 const WRONG_COMMIT: &str = "1234567890123456789012345678901234567891";
 const WRONG_SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";

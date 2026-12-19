@@ -17,6 +17,8 @@ const SHIPPED: [&str; 2] = ["README.md", "docs"];
 
 const UNSHIPPED: [&str; 1] = ["docs/dev"];
 
+const LAUNCHER: &str = "src/tools/xtask/src/release/pumpkin";
+
 enum Shipped {
     Directory,
     File { blob: String, mode: u32 },
@@ -59,7 +61,7 @@ pub(super) fn run(tag: &str, publish: bool, reproduce: bool) -> Result<()> {
         "HEAD".to_owned()
     };
     let commit = repo.git(["rev-parse", "--verify", &revision])?;
-    let mut show = repo.command(["show", &format!("{commit}:dist/pumpkin")]);
+    let mut show = repo.command(["show", &format!("{commit}:{LAUNCHER}")]);
     let launcher = captured(&mut show)?;
     let release = Release {
         tag,
@@ -127,7 +129,7 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let dist = dir.join("dist");
     build(Some(dist.clone()), install::TARGET_TRIPLE)?;
     write(&dist.join("commit"), format!("{commit}\n"))?;
-    let license = root().join("dist/buildifier-LICENSE");
+    let license = root().join("src/tools/xtask/src/release/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))
         .context(format_args!("copying {} failed", license.display()))?;
     let authored = for_authors(&dist, release)?;
@@ -407,7 +409,7 @@ fn publish_assets(dir: &Path, release: &Release<'_>) -> Result<()> {
         launcher,
     } = release;
     if read_file(&dir.join("pumpkin"))? != *launcher {
-        return Err(format!("pumpkin differs from dist/pumpkin at tag {tag}").into());
+        return Err(format!("pumpkin differs from {LAUNCHER} at tag {tag}").into());
     }
     if read_text(&dir.join("pumpkinversion"))? != release.pin(dir)? {
         return Err(
