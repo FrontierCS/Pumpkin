@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -515,13 +516,15 @@ pub fn read(path: &Path) -> Result<Config, String> {
 }
 
 fn text(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|error| {
-        format!(
-            "the configuration {} can't be read ({error}): write one there, as \
-             `pumpkin help config` says, or name another file with `--config`",
-            path.display()
-        )
-    })
+    fs::read_to_string(path).map_err(|error| unread(path, &error))
+}
+
+fn unread(path: &Path, error: &io::Error) -> String {
+    format!(
+        "the configuration {} can't be read ({error}): write one there, as `pumpkin help config` \
+         says, or name another file with `--config`",
+        path.display()
+    )
 }
 
 pub struct ForCheck {
@@ -570,13 +573,26 @@ fn below_home() -> Result<PathBuf, String> {
         .join(".config/pumpkin/pumpkin.toml"))
 }
 
+pub enum Unreached {
+    Broken(String),
+    Unnamed(String),
+}
+
+impl From<Unreached> for String {
+    fn from(unreached: Unreached) -> Self {
+        match unreached {
+            Unreached::Broken(why) | Unreached::Unnamed(why) => why,
+        }
+    }
+}
+
 pub fn client(
     config: Option<&str>,
     controller: Option<&controller::Name>,
-) -> Result<Option<Client>, String> {
+) -> Result<Option<Client>, Unreached> {
     let path = match (config, controller) {
         (Some(config), _) => PathBuf::from(config),
-        (None, Some(_)) => below_home()?,
+        (None, Some(_)) => below_home().map_err(Unreached::Broken)?,
         (None, None) => match below_home() {
             Ok(path) => path,
             Err(_) => return Ok(None),
@@ -585,37 +601,27 @@ pub fn client(
     let text = match (fs::read_to_string(&path), controller) {
         (Ok(text), _) => text,
         (Err(error), Some(name)) => {
-            return Err(format!(
+            return Err(Unreached::Broken(format!(
                 "the configuration {} can't be read ({error}): write one there that names \
                  `[controllers.{name}]`, as `pumpkin help config` says",
                 path.display()
-            ));
+            )));
         }
-        (Err(_), None) => return Ok(None),
-    };
-    let target = match target(&path, &text) {
-        Ok(target) => target,
-        Err(error) => {
-            let raw = toml::from_str::<toml::Table>(&text);
-            let named = |raw: &toml::Table| {
-                ["controllers", "controller"]
-                    .iter()
-                    .any(|key| raw.contains_key(*key))
-            };
-            if controller.is_some() || raw.is_ok_and(|raw| named(&raw)) {
-                return Err(error);
-            }
+        (Err(error), None) if error.kind() == ErrorKind::NotFound && config.is_none() => {
             return Ok(None);
         }
+        (Err(error), None) => return Err(Unreached::Broken(unread(&path, &error))),
     };
-    match (target, controller) {
-        (Target::Controllers(controllers), named) => chosen(controllers, named).map(Some),
+    match (target(&path, &text).map_err(Unreached::Broken)?, controller) {
+        (Target::Controllers(controllers), named) => chosen(controllers, named)
+            .map(Some)
+            .map_err(Unreached::Unnamed),
         (Target::Machine(_), None) => Ok(None),
-        (Target::Machine(_), Some(name)) => Err(format!(
+        (Target::Machine(_), Some(name)) => Err(Unreached::Unnamed(format!(
             "{}: it names no `[controllers]`, so no controller `{name}`, as its runs go to its own \
              providers: leave out `--controller`, or name `[controllers.{name}]` there",
             path.display()
-        )),
+        ))),
     }
 }
 

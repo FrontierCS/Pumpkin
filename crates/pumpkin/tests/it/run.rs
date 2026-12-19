@@ -472,6 +472,8 @@ fn refusals() {
         command.args(["--runs", "runs", "--config", config]);
         command
     };
+    let served = fs::read_to_string(scratch.0.join("conf/served.toml")).unwrap();
+    scratch.write("my served.toml", &served);
     let mut quoted = scratch.pumpkin(&["run", "a~b/tasks/task.star", "--sandboxd", "sandboxd"]);
     quoted.args(["--runs", "two\nlines", "--config", "my served.toml"]);
     let steps = [
@@ -649,15 +651,12 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config missing.toml
             exit status: Some(1)
             pumpkin: the configuration missing.toml can't be read (No such file or directory (os error 2)): write one there, as `pumpkin help config` says, or name another file with `--config`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/missing.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config undocked.toml
             exit status: Some(1)
             pumpkin: undocked.toml: `[buildkit]` is missing: name `[buildkit]` or `[controllers.<name>]`, as `pumpkin help config` says
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/undocked.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config nameless.toml
             exit status: Some(1)
             pumpkin: nameless.toml: `[providers.local.containerd] namespace`: the containerd namespace is empty: name a non-empty namespace
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/nameless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config broken.toml
             exit status: Some(1)
             pumpkin: broken.toml: TOML parse error at line 4, column 19
@@ -665,7 +664,6 @@ fn configurations() {
               4 | [upstreams.gateway
                 |                   ^
               unclosed table, expected `]`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/broken.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config inline.toml
             exit status: Some(1)
             pumpkin: inline.toml: TOML parse error at line 6, column 1
@@ -673,7 +671,6 @@ fn configurations() {
               6 | key = "sk-1"
                 | ^^^
               unknown field `key`, expected one of `url`, `key_file`, `idle_read_timeout_seconds`, `models`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/inline.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config priced.toml
             exit status: Some(1)
             pumpkin: priced.toml: TOML parse error at line 7, column 73
@@ -681,7 +678,6 @@ fn configurations() {
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", price = 1 }]
                 |                                                                         ^^^^^
               unknown field `price`, expected one of `name`, `upstream_name`, `usd_per_mtok`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/priced.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config keyless.toml
             exit status: Some(1)
             pumpkin: keyless.toml: TOML parse error at line 4, column 1
@@ -689,7 +685,6 @@ fn configurations() {
               4 | [upstreams.gateway]
                 | ^^^^^^^^^^^^^^^^^^^
               missing field `key_file`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/keyless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config invalid.toml
             exit status: Some(1)
             pumpkin: invalid.toml: TOML parse error at line 4, column 12
@@ -697,7 +692,6 @@ fn configurations() {
               4 | [upstreams.Gateway]
                 |            ^^^^^^^
               `Gateway` is not a valid name: use 1 to 64 characters from a-z, 0-9, `_` and `-`, starting with a letter
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/invalid.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config negative.toml
             exit status: Some(1)
             pumpkin: negative.toml: TOML parse error at line 7, column 88
@@ -705,7 +699,6 @@ fn configurations() {
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = -1, output = 10 } }]
                 |                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
               `input` is -1, not a price in US dollars a million tokens: give one from 0 to 1000000, such as 1.25
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/negative.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config outputless.toml
             exit status: Some(1)
             pumpkin: outputless.toml: TOML parse error at line 7, column 88
@@ -713,7 +706,6 @@ fn configurations() {
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25 } }]
                 |                                                                                        ^^^^^^^^^^^^^^^^
               missing field `output`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/outputless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config reasoned.toml
             exit status: Some(1)
             pumpkin: reasoned.toml: TOML parse error at line 7, column 117
@@ -721,7 +713,6 @@ fn configurations() {
               7 | models = [{ name = "gpt-6-astra", upstream_name = "vendor/gpt-6-astra", usd_per_mtok = { input = 1.25, output = 10, reasoning = 10 } }]
                 |                                                                                                                     ^^^^^^^^^
               unknown field `reasoning`, expected one of `input`, `cached`, `cache_write`, `output`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/reasoned.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config twice.toml
             exit status: Some(1)
             pumpkin: twice.toml: TOML parse error at line 9, column 12
@@ -729,11 +720,9 @@ fn configurations() {
               9 | [upstreams.gateway]
                 |            ^^^^^^^
               duplicate key
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/twice.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config again.toml
             exit status: Some(1)
             pumpkin: again.toml: `gpt-6-astra` is listed more than once: list each model once, under the upstream that serves it
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/again.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config query.toml
             exit status: Some(1)
             pumpkin: query.toml: TOML parse error at line 5, column 7
@@ -741,7 +730,6 @@ fn configurations() {
               5 | url = "https://models.example.com/v1?project=1"
                 |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
               the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/query.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config fragment.toml
             exit status: Some(1)
             pumpkin: fragment.toml: TOML parse error at line 5, column 7
@@ -749,7 +737,6 @@ fn configurations() {
               5 | url = "https://models.example.com/v1#v2"
                 |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
               the upstream's URL has a query or a fragment: name the API's base URL alone, below which the route reaches each API's endpoint
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/fragment.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unserved.toml
             exit status: Some(1)
             pumpkin: unserved.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: list them all under one
@@ -757,7 +744,6 @@ fn configurations() {
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config placed.toml
             exit status: Some(1)
             pumpkin: placed.toml: no table of a configuration takes `placement`: remove it, as `pumpkin help config` says what each table takes
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/placed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config podman.toml
             exit status: Some(1)
             pumpkin: podman.toml: TOML parse error at line 9, column 18
@@ -765,11 +751,9 @@ fn configurations() {
               9 | [providers.local.podman]
                 |                  ^^^^^^
               unknown variant `podman`, expected one of `containerd`, `ec2`, `modal`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/podman.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config context.toml
             exit status: Some(1)
             pumpkin: context.toml: no table of a configuration takes `providers.local.containerd.context`: remove it, as `pumpkin help config` says what each table takes
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/context.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config valued.toml
             exit status: Some(1)
             pumpkin: valued.toml: TOML parse error at line 10, column 14
@@ -777,19 +761,15 @@ fn configurations() {
               10 | containerd = true
                  |              ^^^^
               invalid type: boolean `true`, expected a table of the provider's settings, which may be empty
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/valued.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config second.toml
             exit status: Some(1)
             pumpkin: second.toml: providers `local` and `remote` are each of kind `containerd`, so each would offer this machine's CPUs and memory: keep one of them
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/second.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config mixed.toml
             exit status: Some(1)
             pumpkin: mixed.toml: provider `local` is of kind `containerd`, beside `aws`: a machine runs its roles either locally on one `containerd` provider or on remote providers (`ec2` and `modal`), so keep `local` alone, or remove it
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/mixed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config bundled.toml
             exit status: Some(1)
             pumpkin: bundled.toml: no table of a configuration takes `providers.aws.ec2.images.bundles`: remove it, as `pumpkin help config` says what each table takes
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/bundled.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config regional.toml
             exit status: Some(1)
             pumpkin: regional.toml: TOML parse error at line 9, column 10
@@ -797,7 +777,6 @@ fn configurations() {
               9 | region = "us_west_1"
                 |          ^^^^^^^^^^^
               `us_west_1` is not an AWS region: use one such as `us-west-1`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/regional.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config template-named.toml
             exit status: Some(1)
             pumpkin: template-named.toml: TOML parse error at line 10, column 34
@@ -805,7 +784,6 @@ fn configurations() {
               10 | classes = { agent = { template = "pumpkin-agent", version = 7, vcpus = 32, memory_mib = 262144 }, judge = { template = "lt-0bbbbbbbbbbbbbbbb", version = 2, vcpus = 8, memory_mib = 16384 } }
                  |                                  ^^^^^^^^^^^^^^^
               `pumpkin-agent` is not a launch template's ID: use one such as `lt-0123456789abcdef0`, as `aws ec2 describe-launch-templates` lists it
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/template-named.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config group-slashed.toml
             exit status: Some(1)
             pumpkin: group-slashed.toml: TOML parse error at line 12, column 19
@@ -813,7 +791,6 @@ fn configurations() {
               12 | timer = { group = "pumpkin/timer", role_arn = "arn:aws:iam::123456789012:role/pumpkin-timer" }
                  |                   ^^^^^^^^^^^^^^^
               `pumpkin/timer` is not a schedule group's name: use one such as `pumpkin`, of 1 to 64 ASCII letters, digits, `-`, `_` and `.`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/group-slashed.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config repository-cased.toml
             exit status: Some(1)
             pumpkin: repository-cased.toml: TOML parse error at line 11, column 38
@@ -821,11 +798,9 @@ fn configurations() {
               11 | images = { registry = "aws", roles = "pumpkin/Roles", sandboxd = "pumpkin/sandboxd" }
                  |                                      ^^^^^^^^^^^^^^^
               `pumpkin/Roles` is not an OCI repository name: use lowercase letters and digits split by `/`, `.`, `_`, `__`, or `-`, such as `pumpkin/roles`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/repository-cased.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unused-registry.toml
             exit status: Some(1)
             pumpkin: unused-registry.toml: `[registries]` can't be used with provider `local`, of kind `containerd`, whose images stay on this machine: remove `[registries]`, or replace `local` with remote providers (`ec2` and `modal`)
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unused-registry.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unimaged.toml
             exit status: Some(1)
             pumpkin: unimaged.toml: TOML parse error at line 4, column 1
@@ -833,7 +808,6 @@ fn configurations() {
               4 | [providers.gpus.modal]
                 | ^^^^^^^^^^^^^^^^^^^^^^
               missing field `images`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unimaged.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config unspecified.toml
             exit status: Some(1)
             pumpkin: unspecified.toml: TOML parse error at line 5, column 11
@@ -841,7 +815,6 @@ fn configurations() {
               5 | private = "0.0.0.0:7433"
                 |           ^^^^^^^^^^^^^^
               the gateway's address 0.0.0.0:7433 is unspecified, which no sandbox can dial: name the address its sandboxes dial
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/unspecified.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config portless.toml
             exit status: Some(1)
             pumpkin: portless.toml: TOML parse error at line 5, column 11
@@ -849,7 +822,6 @@ fn configurations() {
               5 | private = "172.31.0.10"
                 |           ^^^^^^^^^^^^^
               `172.31.0.10` is not an IP address and a port: name one such as `172.31.0.10:7433`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/portless.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config public.toml
             exit status: Some(1)
             pumpkin: public.toml: TOML parse error at line 5, column 1
@@ -857,7 +829,6 @@ fn configurations() {
               5 | public = "203.0.113.1:7433"
                 | ^^^^^^
               unknown field `public`, expected `private`
-            pumpkin: to run it again: pumpkin run --runs <scratch>/runs --config <scratch>/public.toml --sandboxd <scratch>/sandboxd <scratch>/workflow/task.star
             $ pumpkin run workflow/task.star --sandboxd sandboxd --runs runs --config docked.toml
             exit status: Some(1)
             pumpkin: docked.toml: no upstream serves every model that the workflow's route allows, `gpt-6-astra`: add an `[upstreams.<name>]` that lists them

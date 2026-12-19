@@ -1,7 +1,3 @@
-//! The `pumpkin` command: `main` hands each parsed command to the crate or module that runs it,
-//! and this file holds the small commands. `voice` says how they speak to the person at the
-//! terminal.
-
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use std::{env, fmt, io};
@@ -39,11 +35,6 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> Exit {
     stdx::abort_on_panic();
-    // A run reads back what its record holds, such as a payload or a call's result, and the
-    // operator trusts the outcome there; a umask such as 002 would leave all of it writable by a
-    // group that may have other members. So every `pumpkin` process, and each program it starts,
-    // makes nothing that another user may write, as a service does under systemd's default
-    // `UMask=0022`.
     let shared_write = Mode::from_raw_mode(0o022);
     let started = umask(shared_write);
     umask(started | shared_write);
@@ -94,14 +85,10 @@ fn printed(text: &StyledStr) -> Result<Exit, String> {
     } else {
         text.to_string()
     };
-    // clap's own printing writes the help in many pieces. `head` can close the pipe between two of
-    // them, and the next write fails. `print` writes the help in one `write_all`.
     print_painted(&text).context("printing to the standard output failed")?;
     Ok(Exit::Success)
 }
 
-/// Says `refusal` as clap words it, then the command that prints the help it breaks, and returns
-/// [`Exit::Usage`], whose code is clap's for a usage error.
 fn usage_error(refusal: cli::Refusal) -> Exit {
     let cli::Refusal { error, help } = refusal;
     show(&Text::escaped(&error.render().to_string()));
@@ -119,9 +106,6 @@ fn finish(done: Result<Exit, String>) -> Exit {
     }
 }
 
-/// Who reads what a command says of a run. The operator reads it at this machine. A follower of
-/// a controller's job reads it at a client: they follow the run already, and can neither open
-/// this machine's paths nor change its setup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reader {
     Operator,
@@ -143,22 +127,15 @@ impl Reader {
     }
 }
 
-/// The runs directory as a string, `given` or the default, and the same made absolute, which the
-/// commands to run next name.
 fn runs_dir(given: Option<String>) -> Result<(String, String), String> {
     if let Some(runs) = given {
         let absolute = workspace::absolute_utf8(&runs, "the runs directory")?;
         return Ok((runs, absolute));
     }
-    // The workspace's path is absolute.
     let runs = Workspace::find()?.runs_utf8()?;
     Ok((runs.clone(), runs))
 }
 
-/// The client of the controller that a command of `run` goes to, with the prefix of the run's id
-/// there, given `runs` and `controller`, its flags; `None` for a run of this machine's, which
-/// `--runs` or a record's path names, or with no controller in the configuration. Fails if
-/// `controller` names a controller and `run` names a record's path.
 fn client_of<'r>(
     run: &'r cli::RunName,
     runs: Option<&String>,
@@ -174,13 +151,24 @@ fn client_of<'r>(
         )),
         (cli::RunName::Record(_), None) => Ok(None),
         (cli::RunName::Prefix(prefix), name) => {
-            let client = config::client(None, name.as_ref())?;
+            let client = client_of_runs(name.as_ref())?;
             Ok(client.map(|client| (client, prefix.as_str())))
         }
     }
 }
 
-/// Starts a run here, or sends it to the controller that the configuration names.
+fn client_of_runs(
+    controller: Option<&config::controller::Name>,
+) -> Result<Option<config::Client>, String> {
+    config::client(None, controller).map_err(|unreached| match unreached {
+        config::Unreached::Broken(error) if controller.is_none() => {
+            say(error);
+            "to act on this machine's runs instead, name their directory with `--runs`".to_owned()
+        }
+        unreached => unreached.into(),
+    })
+}
+
 fn run(flags: cli::Run) -> Result<Exit, String> {
     if let Some(client) = config::client(flags.config.as_deref(), flags.controller.as_ref())? {
         let cli::Run {
@@ -208,8 +196,6 @@ fn run(flags: cli::Run) -> Result<Exit, String> {
     )
 }
 
-/// Fails, naming each flag given, as each names something of this machine's that a run on the
-/// controller can't use.
 fn unsendable(client: &config::Client, flags: &[(&str, bool)]) -> Result<(), String> {
     let given: Vec<&str> = flags
         .iter()
@@ -236,7 +222,6 @@ fn wait(flags: cli::Wait) -> Result<Exit, String> {
     } = flags;
     if let Some((client, prefix)) = client_of(&run, runs.as_ref(), controller)? {
         let name = &client.controller.name;
-        // A run that has ended is copied here, and is read here; any other is waited for there.
         if let Ok(record) = Record::find(&controller::copies(name)?, prefix)
             && let Some(ending) = record.ending()?
         {
@@ -270,7 +255,6 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
         ));
     }
     let reached = Scope::Local.ended(&record)??.said(named)?;
-    // Exit status reflects whether the run ended and every provider was reached.
     let ending = record.wait(|| {})?;
     end(&record, &ending, Printed::Nothing, named, record.args())?;
     if !reached {
@@ -283,11 +267,10 @@ fn cancel(flags: cli::Cancel) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Reaps ended or lost runs, leaving live runs to their drivers.
 fn reap(flags: cli::Reap) -> Result<Exit, String> {
     let cli::Reap { runs, controller } = flags;
     if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
+        && let Some(client) = client_of_runs(controller.as_ref())?
     {
         return controller::reap(&client);
     }
@@ -307,7 +290,7 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
         prefixes,
     } = flags;
     if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
+        && let Some(client) = client_of_runs(controller.as_ref())?
     {
         return controller::ls(&client, &prefixes, all, json);
     }
@@ -326,7 +309,6 @@ fn ls(flags: cli::Ls) -> Result<Exit, String> {
     Ok(Exit::Success)
 }
 
-/// Runs a controller job in its tree and keeps its unit alive until the run ends.
 fn job(flags: cli::Job) -> Result<Exit, String> {
     let cli::Job { id, tree, run } = flags;
     let job::Prepared { config, controller } = job::prepare(&id, &tree)?;
@@ -337,9 +319,7 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
         wait: cli::Waiting(None),
         ..run
     };
-    // Only one who follows the run reads the job's log.
     let exit = start(&id, run, Reader::Follower)?;
-    // Keep the systemd unit alive until the run finishes.
     if exit == Exit::Success {
         let runs = Workspace::find()?.runs_utf8()?;
         let record = Record::open(&Path::new(&runs).join(id.as_str()))?;
@@ -348,8 +328,6 @@ fn job(flags: cli::Job) -> Result<Exit, String> {
     Ok(exit)
 }
 
-/// Serves the runs in the directory `flags` name, or else, with `[controllers.<name>]` in the
-/// configuration, a controller's runs, until the process is stopped.
 fn view(flags: cli::View) -> Result<Exit, String> {
     let cli::View {
         runs,
@@ -357,7 +335,7 @@ fn view(flags: cli::View) -> Result<Exit, String> {
         port,
     } = flags;
     let (runs, serving) = if runs.is_none()
-        && let Some(client) = config::client(None, controller.as_ref())?
+        && let Some(client) = client_of_runs(controller.as_ref())?
     {
         let viewing = controller::Viewing::reach(&client)?;
         let serving = format!("controller `{}`'s runs", viewing.name());
@@ -371,8 +349,6 @@ fn view(flags: cli::View) -> Result<Exit, String> {
     match view::view(runs, &serving, port)? {}
 }
 
-/// The record that `run` names, and the runs directory that the commands to run next name for it
-/// ([`runs_dir`]'s second).
 fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), String> {
     let path = match run {
         cli::RunName::Record(path) => path,
@@ -381,10 +357,7 @@ fn found(run: cli::RunName, runs: Option<String>) -> Result<(Record, String), St
             return Ok((Record::find(Path::new(&dir), &prefix)?, absolute));
         }
     };
-    // A path needs no runs directory, and so no `HOME`.
     let record = Record::open(Path::new(&path))?;
-    // A record's directory is absolute, and named by its id, so it has a parent; a UTF-8 one is
-    // what the commands that follow rely on.
     match record.dir().parent().and_then(Path::to_str) {
         Some(runs) => {
             let runs = runs.to_owned();
@@ -461,12 +434,10 @@ fn check(flags: cli::Check) -> Result<Exit, String> {
     Err(format!("to check {them} again: {again}"))
 }
 
-/// A missing default configuration is fine. A missing file named with `--config` is an error.
 fn check_config(config: Option<&str>) -> Result<Option<(PathBuf, config::ForCheck)>, String> {
     let path = match config {
         Some(config) => PathBuf::from(config),
         None => match config::default_path() {
-            // If the lookup fails, try reading the file so the operator sees the error.
             Ok(path) if path.try_exists().unwrap_or(true) => path,
             Ok(_) | Err(_) => return Ok(None),
         },
@@ -481,7 +452,6 @@ fn fmt(flags: cli::Fmt) -> Result<Exit, String> {
     let mut files = Vec::new();
     if paths.is_empty() {
         task::style::star_files(Path::new("."), &mut files)?;
-        // Said by their paths below the working directory, as `.` adds nothing to them.
         for file in &mut files {
             if let Ok(below) = file.strip_prefix(".") {
                 *file = below.to_owned();
