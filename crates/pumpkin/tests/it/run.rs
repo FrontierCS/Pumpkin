@@ -95,11 +95,12 @@ fn usage() {
         admin(&["run", "a.star"]),
     ];
     let this = format!("pumpkin {}\n", runtime::BUILD);
+    let blob = format!("/blob/{}/", runtime::BUILD.commit_hash().unwrap_or("main"));
     check(
         &scratch,
         steps,
         false,
-        &[(&this, "pumpkin <this>\n")],
+        &[(&this, "pumpkin <this>\n"), (&blob, "/blob/<commit>/")],
         &expect![[r#"
             $ pumpkin --version
             exit status: Some(0)
@@ -151,8 +152,10 @@ fn usage() {
               3  An outcome short of success, which the command's help says.
 
             `pumpkin help <command>` prints a command's help, and `pumpkin help <topic>`
-            prints a topic. The guide to running workflows is docs/running.md:
-            https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md
+            prints a topic.
+
+            The guide to running workflows:
+            https://github.com/FrontierCS/Pumpkin/blob/<commit>/docs/running.md
             pumpkin: to read how to use it: pumpkin help
             $ pumpkin bogus
             exit status: Some(2)

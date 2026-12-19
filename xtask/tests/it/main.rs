@@ -19,6 +19,8 @@ mod aws_certificates;
 mod doc_examples;
 mod entry;
 mod live;
+#[path = "../../src/markdown.rs"]
+mod markdown;
 #[path = "../../src/repo.rs"]
 mod repo;
 #[path = "../../src/tidy.rs"]

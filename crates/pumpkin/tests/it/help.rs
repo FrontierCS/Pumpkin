@@ -2,9 +2,10 @@
 //! forced is drawn as an SVG and compared with a file in `help/`.
 //! Run `cargo xtask update snapshots --package pumpkin help::` to rewrite these files.
 
+use std::fs;
 use std::process::Command;
 
-use super::{Scratch, assert_svg};
+use super::{PUMPKIN, Scratch, assert_svg};
 
 // Each command and each topic has a file of its own, as in cargo and rustup. A test asserts what
 // both assert: a success, and an empty standard error.
@@ -37,8 +38,8 @@ fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &st
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
         String::from_utf8(output.stdout).unwrap()
     };
-    let styled = print(Some("1"));
-    let plain = print(None);
+    let styled = commitless(&print(Some("1")));
+    let plain = commitless(&print(None));
     assert_eq!(plain, anstream::adapter::strip_str(&styled).to_string());
     assert_svg(expected, &styled);
 }
@@ -46,6 +47,24 @@ fn drawn(program: fn(&Scratch, &[&str]) -> Command, args: &[&str], expected: &st
 #[test]
 fn pumpkin_help() {
     check(&["--help"], "help/pumpkin.svg");
+}
+
+#[test]
+fn pumpkin_help_names_a_releases_docs() {
+    let scratch = Scratch::new();
+    let release = scratch.0.join("a release");
+    fs::create_dir_all(release.join("bin")).unwrap();
+    fs::hard_link(PUMPKIN, release.join("bin/pumpkin")).unwrap();
+    fs::write(release.join("commit"), "").unwrap();
+    let docs = release.join("docs");
+    fs::create_dir(&docs).unwrap();
+    let output = (scratch
+        .program(release.join("bin/pumpkin"), &["help"])
+        .output())
+    .unwrap();
+    let help = String::from_utf8(output.stdout).unwrap();
+    let named = format!("in this directory:\n  {}\n", docs.display());
+    assert!(help.ends_with(&named), "{help}");
 }
 
 #[test]
@@ -131,4 +150,9 @@ fn admin_active_help() {
 #[test]
 fn config_topic() {
     check(&["help", "config"], "help/config.svg");
+}
+
+fn commitless(help: &str) -> String {
+    let revision = runtime::BUILD.commit_hash().unwrap_or("main");
+    help.replace(&format!("/blob/{revision}/"), "/blob/<commit>/")
 }

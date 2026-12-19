@@ -24,7 +24,7 @@ To install or upgrade Pumpkin in a task repository, choose a tag from the [publi
 )
 ```
 
-Commit `pumpkin` and `.pumpkinversion` together, along with any task changes the release requires. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`.
+Commit `pumpkin` and `.pumpkinversion` together, along with any task changes the release requires. On first use, the launcher downloads and verifies the pinned archive. If the download needs a tool the machine lacks, the launcher names it. Task repositories with the same pin share the install in `~/.cache/pumpkin/`. The install also holds the release's `README.md`, `examples/`, and `docs/` without the contributors' `docs/dev/`. `pumpkin help` names the install's docs directory.
 
 At first use, `pumpkin` extracts the programs it runs into `~/.cache/pumpkin/install/`, and removes those of a build that no `pumpkin` has used for 14 days.
 

@@ -4,9 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::links;
-use crate::Result;
 use crate::repo::Repo;
+use crate::{Result, markdown};
 
 const RULES_PATH: &str = "xtask/tests/it/tidy_repository/dependencies.rs";
 
@@ -133,11 +132,11 @@ fn path(
     inherited: Option<&toml::Table>,
 ) -> Option<String> {
     if let Some(path) = entry.get("path") {
-        return links::resolved(manifest, path.as_str()?);
+        return markdown::resolved(manifest, path.as_str()?);
     }
     if entry.get("workspace")?.as_bool()? {
         let path = inherited?.get(key)?.get("path")?;
-        return links::resolved("Cargo.toml", path.as_str()?);
+        return markdown::resolved("Cargo.toml", path.as_str()?);
     }
     None
 }

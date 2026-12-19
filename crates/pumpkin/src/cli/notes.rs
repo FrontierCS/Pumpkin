@@ -13,6 +13,12 @@ pub(super) struct Notes {
     examples: &'static [Example],
     statuses: &'static [Status],
     more: &'static str,
+    guide: Option<Guide>,
+}
+
+struct Guide {
+    about: &'static str,
+    page: &'static str,
 }
 
 pub(super) struct Example {
@@ -67,8 +73,11 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         more: "`pumpkin help <command>` prints a command's help, and `pumpkin help <topic>` \
-               prints a topic. The guide to running workflows is docs/running.md: \
-               https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md",
+               prints a topic.",
+        guide: Some(Guide {
+            about: "The guide to running workflows",
+            page: "running.md",
+        }),
     },
     Notes {
         command: &["check"],
@@ -85,8 +94,11 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         statuses: &[],
-        more: "The lint's rules: \
-               https://github.com/FrontierCS/Pumpkin/blob/main/docs/language.md#formatting-and-the-lint",
+        more: "",
+        guide: Some(Guide {
+            about: "The lint's rules",
+            page: "language.md#formatting-and-the-lint",
+        }),
     },
     Notes {
         command: &["fmt"],
@@ -104,6 +116,7 @@ pub(super) const NOTES: &[Notes] = &[
         ],
         statuses: &[],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["run"],
@@ -121,8 +134,11 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         statuses: &[],
-        more: "How a run is placed and how it outlives a logout: \
-               https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md#running",
+        more: "",
+        guide: Some(Guide {
+            about: "How a run is placed and how it outlives a logout",
+            page: "running.md#running",
+        }),
     },
     Notes {
         command: &["wait"],
@@ -164,6 +180,7 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["ls"],
@@ -196,8 +213,11 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         statuses: &[],
-        more: "The phases and states: \
-               https://github.com/FrontierCS/Pumpkin/blob/main/docs/running.md#following-and-listing-runs",
+        more: "",
+        guide: Some(Guide {
+            about: "The phases and states",
+            page: "running.md#following-and-listing-runs",
+        }),
     },
     Notes {
         command: &["cancel"],
@@ -218,6 +238,7 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["view"],
@@ -235,9 +256,11 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         statuses: &[],
-        more: "`view` serves until a signal stops it, so it never exits 0.\n\n\
-               What the page shows: \
-               https://github.com/FrontierCS/Pumpkin/blob/main/docs/record.md#the-page",
+        more: "`view` serves until a signal stops it, so it never exits 0.",
+        guide: Some(Guide {
+            about: "What the page shows",
+            page: "record.md#the-page",
+        }),
     },
     Notes {
         command: &["help"],
@@ -255,6 +278,7 @@ pub(super) const NOTES: &[Notes] = &[
         ],
         statuses: &[],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["reap"],
@@ -284,6 +308,7 @@ pub(super) const NOTES: &[Notes] = &[
             },
         ],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["controller"],
@@ -297,6 +322,7 @@ pub(super) const NOTES: &[Notes] = &[
         }],
         statuses: &[],
         more: "",
+        guide: None,
     },
 ];
 
@@ -334,6 +360,7 @@ pub(super) const ADMIN: &[Notes] = &[
         ],
         statuses: &[SUCCESS, FAILURE, USAGE],
         more: "`pumpkin-admin <command> --help` prints a command's help.",
+        guide: None,
     },
     Notes {
         command: &["install"],
@@ -345,6 +372,7 @@ pub(super) const ADMIN: &[Notes] = &[
                and starts with a letter. The key is the line of the member's \
                ~/.config/pumpkin/ssh/key.pub. A list with any other line, or a key twice, is \
                refused whole.",
+        guide: None,
     },
     Notes {
         command: &["check"],
@@ -360,6 +388,7 @@ pub(super) const ADMIN: &[Notes] = &[
             },
         ],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["active"],
@@ -379,6 +408,7 @@ pub(super) const ADMIN: &[Notes] = &[
         ],
         statuses: &[],
         more: "",
+        guide: None,
     },
     Notes {
         command: &["check-members"],
@@ -389,6 +419,7 @@ pub(super) const ADMIN: &[Notes] = &[
         }],
         statuses: &[],
         more: "",
+        guide: None,
     },
 ];
 
@@ -399,6 +430,7 @@ impl Notes {
             examples,
             statuses,
             more,
+            guide,
         } = self;
         let typed: Vec<String> = (examples.iter())
             .map(|example| {
@@ -418,12 +450,29 @@ impl Notes {
             section("Examples", &examples, Layout::NextLine),
             statuses_section(statuses),
             paragraphs(more),
+            guide.as_ref().map_or_else(String::new, Guide::paragraph),
         ];
         let sections: Vec<String> = (sections.into_iter())
             .filter(|section| !section.is_empty())
             .collect();
         sections.join("\n\n")
     }
+}
+
+impl Guide {
+    fn paragraph(&self) -> String {
+        let Self { about, page } = self;
+        let revision = runtime::BUILD.commit_hash().unwrap_or("main");
+        let repository = install::REPOSITORY_URL;
+        paragraphs(&format!(
+            "{about}: {repository}/blob/{revision}/docs/{page}"
+        ))
+    }
+}
+
+pub(super) fn docs(docs: &str) -> String {
+    let lead = paragraphs("This release's docs are also in this directory:");
+    format!("\n{lead}\n{TAB}{docs}\n")
 }
 
 fn statuses_section(statuses: &[Status]) -> String {

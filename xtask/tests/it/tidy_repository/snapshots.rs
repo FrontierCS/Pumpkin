@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use proc_macro2::{TokenStream, TokenTree};
 
-use super::markdown;
+use crate::markdown;
 
 /// Adds to `literals` the text of each string literal in `tokens` and the groups in them.
 pub(super) fn literals(tokens: TokenStream, literals: &mut BTreeSet<String>) {

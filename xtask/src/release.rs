@@ -1,4 +1,6 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
@@ -7,8 +9,18 @@ use std::process::Command;
 use stdx::Context as _;
 use stdx::process::{self, Bound, Echo, Environment, Run};
 
+use crate::markdown::{self, Link};
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::{Result, build, embedded, ran, read, root, step, tools};
+
+const SHIPPED: [&str; 3] = ["README.md", "docs", "examples"];
+
+const UNSHIPPED: [&str; 1] = ["docs/dev"];
+
+enum Shipped {
+    Directory,
+    File { blob: String, mode: u32 },
+}
 
 struct Release<'a> {
     tag: &'a str,
@@ -118,7 +130,8 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     let license = root().join("dist/buildifier-LICENSE");
     fs::copy(&license, dist.join("buildifier-LICENSE"))
         .context(format_args!("copying {} failed", license.display()))?;
-    create_archive(&dist, &dir.join(archive))?;
+    let authored = for_authors(&dist, release)?;
+    create_archive(&dist, &dir.join(archive), &authored)?;
     let unpacked = dir.join("unpacked");
     fs::create_dir(&unpacked).context(format_args!("making {} failed", unpacked.display()))?;
     let mut tar = tools::bsdtar()?;
@@ -153,7 +166,109 @@ fn package(dir: &Path, output: &Path, release: &Release<'_>) -> Result<()> {
     Ok(())
 }
 
-fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
+fn for_authors(dist: &Path, release: &Release<'_>) -> Result<Vec<String>> {
+    let repo = Repo { root: root() };
+    let mut tree = repo.command(["ls-tree", "-r", "-t", "-z", &release.commit, "--"]);
+    let listed = String::from_utf8(captured(tree.args(SHIPPED))?)
+        .map_err(|_| "git ls-tree printed a path that isn't UTF-8")?;
+    let mut entries = Vec::new();
+    for record in listed.split_terminator('\0') {
+        let Some((about, path)) = record.split_once('\t') else {
+            return Err(format!("git ls-tree printed {record:?}, which names no path").into());
+        };
+        let under = |unshipped: &str| {
+            path.strip_prefix(unshipped)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if UNSHIPPED.into_iter().any(under) {
+            continue;
+        }
+        let shipped = match about.split(' ').collect::<Vec<_>>()[..] {
+            ["040000", "tree", _] => Shipped::Directory,
+            [mode @ ("100644" | "100755"), "blob", blob] => Shipped::File {
+                blob: blob.to_owned(),
+                mode: if mode == "100755" { 0o755 } else { 0o644 },
+            },
+            _ => {
+                return Err(format!(
+                    "{path} is `{about}` in Git: ship only directories and regular files"
+                )
+                .into());
+            }
+        };
+        entries.push((path, shipped));
+    }
+    let paths: BTreeSet<&str> = entries.iter().map(|(path, _)| *path).collect();
+    let mut names = Vec::new();
+    for (path, shipped) in &entries {
+        let to = dist.join(path);
+        let mode = match shipped {
+            Shipped::Directory => {
+                fs::create_dir(&to).context(format_args!("making {} failed", to.display()))?;
+                0o755
+            }
+            Shipped::File { blob, mode } => {
+                let contents = captured(&mut repo.command(["cat-file", "blob", blob]))?;
+                if Path::new(path).extension() == Some("md".as_ref()) {
+                    write(&to, linked_out(path, contents, &paths, release.tag)?)?;
+                } else {
+                    write(&to, contents)?;
+                }
+                *mode
+            }
+        };
+        fs::set_permissions(&to, Permissions::from_mode(mode)).context(to.display())?;
+        names.push((*path).to_owned());
+    }
+    Ok(names)
+}
+
+fn linked_out(
+    document: &str,
+    text: Vec<u8>,
+    shipped: &BTreeSet<&str>,
+    tag: &str,
+) -> Result<String> {
+    let text = String::from_utf8(text).map_err(|_| format!("{document} isn't UTF-8"))?;
+    let mut linked = String::new();
+    let mut copied = 0;
+    for Link {
+        line,
+        column,
+        target,
+        image,
+    } in markdown::links(&text)
+    {
+        let path = &target[..target.find(['?', '#']).unwrap_or(target.len())];
+        if path.is_empty() || markdown::external(target) {
+            continue;
+        }
+        let resolved = markdown::resolved(document, path);
+        let file = markdown::resolved(document, &markdown::decoded(path));
+        let (Some(resolved), Some(file)) = (resolved, file) else {
+            return Err(format!(
+                "{document}:{line}:{column}: a link to `{target}`, which leaves the repository"
+            )
+            .into());
+        };
+        if shipped.contains(file.as_str()) {
+            continue;
+        }
+        let at = markdown::offset(&text, path);
+        let kind = if image { "raw" } else { "blob" };
+        linked.push_str(&text[copied..at]);
+        write!(
+            linked,
+            "{}/{kind}/{tag}/{resolved}",
+            install::REPOSITORY_URL
+        )?;
+        copied = at + path.len();
+    }
+    linked.push_str(&text[copied..]);
+    Ok(linked)
+}
+
+fn create_archive(dist: &Path, archive: &Path, authored: &[String]) -> Result<()> {
     for (name, mode) in [
         ("bin", 0o755),
         ("buildifier-LICENSE", 0o644),
@@ -180,7 +295,7 @@ fn create_archive(dist: &Path, archive: &Path) -> Result<()> {
     for file in files {
         tar.arg(Path::new("bin").join(file.name()));
     }
-    tar.args(["buildifier-LICENSE", "commit"]);
+    tar.args(["buildifier-LICENSE", "commit"]).args(authored);
     ran(&mut tar, step(STEP_TIMEOUT)).map(drop)
 }
 
@@ -237,6 +352,7 @@ fn check(dir: &Path, commit: &str) -> Result<()> {
             format!("archived pumpkin reports {version:?}: expected commit {commit}").into(),
         );
     }
+    shipped_for_authors(dir, &bin.join(pumpkin))?;
     println!("{version}");
     Ok(())
 }
@@ -252,6 +368,33 @@ fn static_elf(path: &Path, dir: &Path) -> Result<()> {
             .any(|kind| elf.contains(kind)))
     {
         return Err(format!("{} is {elf}: expected a static x86-64 ELF", path.display()).into());
+    }
+    Ok(())
+}
+
+fn shipped_for_authors(dir: &Path, pumpkin: &Path) -> Result<()> {
+    for path in SHIPPED {
+        if fs::symlink_metadata(dir.join(path)).is_err() {
+            return Err(format!("the archive lacks {path}, which authors read").into());
+        }
+    }
+    for path in UNSHIPPED {
+        if fs::symlink_metadata(dir.join(path)).is_ok() {
+            return Err(format!("the archive holds {path}, which only contributors read").into());
+        }
+    }
+    let docs = dir.join("docs");
+    let docs = fs::canonicalize(&docs).context(docs.display())?;
+    let help = read(program(pumpkin, dir).arg("help"), STEP_TIMEOUT)?;
+    if !help
+        .lines()
+        .any(|line| Path::new(line.trim_start()) == docs)
+    {
+        return Err(format!(
+            "archived pumpkin's help doesn't name its docs, {}",
+            docs.display()
+        )
+        .into());
     }
     Ok(())
 }

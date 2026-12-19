@@ -25,6 +25,7 @@ mod embedded;
 mod flags;
 mod fmt;
 mod live;
+mod markdown;
 mod release;
 mod repo;
 mod star;
