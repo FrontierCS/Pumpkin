@@ -26,7 +26,7 @@ Start at `src/app/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver
 
 ### `src/libs/stdx`
 
-`stdx` extends the standard library and depends on no other Pumpkin crate, so any crate can use it. `tls`, `http-client` and `aws` depend only on `stdx` and on each other, for the same reason, and the repository lint checks all four. A child process gets only the environment its caller states, and `process::run` ends it at its caller's bound. Clippy bans the alternatives, so no child inherits a secret or outlives its wait by accident.
+`stdx` extends the standard library and depends on no other Pumpkin crate, so any crate can use it. The other crates under `src/libs/` depend only on `stdx` and on each other, for the same reason, and the repository lint checks this. A child process gets only the environment its caller states, and `process::run` ends it at its caller's bound. Clippy bans the alternatives, so no child inherits a secret or outlives its wait by accident.
 
 ### `src/app/schema`
 

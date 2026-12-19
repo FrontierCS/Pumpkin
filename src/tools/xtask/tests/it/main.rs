@@ -730,28 +730,33 @@ fn test_binaries() {
 }
 
 #[test]
-fn base_dependencies() {
+fn libs_dependencies() {
     use Standing::Tracked;
     let file = |path, text: &str| (path, text.to_owned(), Tracked);
-    let package = |name: &str, sections: &str| format!("[package]\nname = \"{name}\"\n{sections}");
-    let workspace = "[workspace.dependencies]\nschema = { path = \"src/app/schema\" }\n";
-    let lang = file("src/app/lang/Cargo.toml", &package("lang", ""));
+    let package = |name: &str, sections: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\ndescription = \"A crate.\"\n\
+             edition.workspace = true\n[lints]\nworkspace = true\n{sections}"
+        )
+    };
+    let workspace = "[workspace.dependencies]\n\
+                     ir = { package = \"schema\", path = \"src/app/schema\" }\n\
+                     lang = { path = \"src/app/lang\" }\n\
+                     schema = { path = \"src/app/schema\" }\n\
+                     stdx = { path = \"src/libs/stdx/\" }\n";
     check(
         &[
             file("Cargo.toml", workspace),
+            file("src/app/lang/Cargo.toml", &package("lang", "")),
             file("src/app/schema/Cargo.toml", &package("schema", "")),
-            lang,
-            file(
-                "src/libs/stdx/Cargo.toml",
-                &package("stdx", "[dependencies]\nschema = \"1\"\n"),
-            ),
+            file("src/libs/stdx/Cargo.toml", &package("stdx", "")),
             file(
                 "src/libs/tls/Cargo.toml",
                 &package(
                     "tls",
-                    "[dependencies]\nstdx = { path = \"../stdx/\" }\n\
-                     [dev-dependencies]\nschema = { path = \"../../app/schema\" }\n\
-                     [target.'cfg(unix)'.dev-dependencies]\nlang = { path = \"../../app/lang\" }\n",
+                    "[dependencies]\nstdx.workspace = true\n\
+                     [dev-dependencies]\nschema.workspace = true\n\
+                     [target.'cfg(unix)'.dev-dependencies]\nlang.workspace = true\n",
                 ),
             ),
             file(
@@ -762,17 +767,17 @@ fn base_dependencies() {
                 "src/libs/aws/Cargo.toml",
                 &package(
                     "aws",
-                    "[build-dependencies]\nlang = { path = \"../../app/lang\" }\n\
+                    "[build-dependencies]\nlang.workspace = true\n\
                      [target.'cfg(unix)'.dependencies]\n\
-                     ir = { package = \"schema\", path = \"../../app/schema\" }\n",
+                     ir = { workspace = true, features = [\"a\"] }\n",
                 ),
             ),
         ],
         tidy,
         &expect![[r#"
-            src/libs/aws/Cargo.toml: `aws` depends on `lang`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `lang` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
-            src/libs/aws/Cargo.toml: `aws` depends on `schema`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `schema` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
-            src/libs/http-client/Cargo.toml: `http-client` depends on `schema`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `schema` out of `http-client`, or, if only its tests need it, list it under `[dev-dependencies]`"#]],
+            src/libs/aws/Cargo.toml: `aws` depends on `lang`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `lang` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            src/libs/aws/Cargo.toml: `aws` depends on `schema`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `schema` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            src/libs/http-client/Cargo.toml: `http-client` depends on `schema`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `schema` out of `http-client`, or, if only its tests need it, list it under `[dev-dependencies]`"#]],
     );
 }
 
@@ -780,69 +785,140 @@ fn base_dependencies() {
 fn provider_and_host_dependencies() {
     use Standing::Tracked;
     let file = |path, text: &str| (path, text.to_owned(), Tracked);
-    let package = |name: &str, sections: &str| format!("[package]\nname = \"{name}\"\n{sections}");
+    let package = |name: &str, sections: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\ndescription = \"A crate.\"\n\
+             edition.workspace = true\n[lints]\nworkspace = true\n{sections}"
+        )
+    };
+    let workspace = "[workspace.dependencies]\n\
+                     aws-host = { path = \"src/hosts/aws\" }\n\
+                     ec2 = { path = \"src/providers/ec2\" }\n\
+                     ec2-boot = { path = \"src/providers/ec2-boot\" }\n\
+                     modal = { path = \"src/providers/modal\" }\n";
     check(
         &[
+            file("Cargo.toml", workspace),
             file(
                 "src/providers/ec2-boot/Cargo.toml",
                 &package("ec2-boot", ""),
             ),
             file(
                 "src/providers/ec2/Cargo.toml",
-                &package(
-                    "ec2",
-                    "[dependencies]\nec2-boot = { path = \"../ec2-boot\" }\n",
-                ),
+                &package("ec2", "[dependencies]\nec2-boot.workspace = true\n"),
             ),
             file(
                 "src/providers/modal/Cargo.toml",
-                &package("modal", "[dependencies]\nec2 = { path = \"../ec2\" }\n"),
+                &package("modal", "[dependencies]\nec2.workspace = true\n"),
             ),
             file(
                 "src/app/reap/Cargo.toml",
-                &package(
-                    "reap",
-                    "[dependencies]\nmodal = { path = \"../../providers/modal\" }\n",
-                ),
+                &package("reap", "[dependencies]\nmodal.workspace = true\n"),
             ),
             file(
                 "src/app/runtime/Cargo.toml",
-                &package(
-                    "runtime",
-                    "[dev-dependencies]\nmodal = { path = \"../../providers/modal\" }\n",
-                ),
+                &package("runtime", "[dev-dependencies]\nmodal.workspace = true\n"),
             ),
             file(
                 "src/hosts/aws/Cargo.toml",
-                &package(
-                    "aws-host",
-                    "[dependencies]\nec2 = { path = \"../../providers/ec2\" }\n",
-                ),
+                &package("aws-host", "[dependencies]\nec2.workspace = true\n"),
             ),
             file(
                 "src/hosts/containerd/Cargo.toml",
                 &package(
                     "containerd-host",
-                    "[dependencies]\naws-host = { path = \"../aws\" }\n\
-                     ec2 = { path = \"../../providers/ec2\" }\n",
+                    "[dependencies]\naws-host.workspace = true\nec2.workspace = true\n",
                 ),
             ),
             file(
                 "src/app/controller/Cargo.toml",
                 &package(
                     "controller",
-                    "[dependencies]\naws-host = { path = \"../../hosts/aws\" }\n\
-                     modal = { path = \"../../providers/modal\" }\n",
+                    "[dependencies]\naws-host.workspace = true\nmodal.workspace = true\n",
                 ),
             ),
         ],
         tidy,
         &expect![[r#"
-            src/app/controller/Cargo.toml: `controller` depends on `modal`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/dependencies.rs
-            src/app/runtime/Cargo.toml: `runtime` depends on `modal`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/dependencies.rs
+            src/app/controller/Cargo.toml: `controller` depends on `modal`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/manifests.rs
+            src/app/runtime/Cargo.toml: `runtime` depends on `modal`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/manifests.rs
             src/hosts/containerd/Cargo.toml: `containerd-host` depends on `aws-host`, a host's crate under `src/hosts/`, but only `controller`, `controller-host` and `pumpkin` may depend on it, so that each host's code stays in its own crate: move the code that needs `aws-host` into one of those, or what it needs into a crate under `src/app/`
-            src/hosts/containerd/Cargo.toml: `containerd-host` depends on `ec2`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/dependencies.rs
-            src/providers/modal/Cargo.toml: `modal` depends on `ec2`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/dependencies.rs"#]],
+            src/hosts/containerd/Cargo.toml: `containerd-host` depends on `ec2`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/manifests.rs
+            src/providers/modal/Cargo.toml: `modal` depends on `ec2`, a provider's crate under `src/providers/`, but only that provider's own crates, the hosts that deploy it and `config`, `controller-host`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `src/app/`, or, if both are one provider's crates or a host deploys that provider, list them together in src/tools/xtask/tests/it/tidy_repository/manifests.rs"#]],
+    );
+}
+
+#[test]
+fn manifest_shape() {
+    use Standing::Tracked;
+    let file = |path, text: &str| (path, text.to_owned(), Tracked);
+    let workspace = "[workspace.package]\nedition = \"2024\"\nversion = \"0.0.0\"\n\
+                     [workspace.dependencies]\nschema = { path = \"src/app/schema\" }\n\
+                     stdx = { path = \"src/libs/stdx\", version = \"0.0.0\" }\n\
+                     serde = \"1\"\n";
+    let kept = "[package]\nname = \"kept\"\ndescription = \"Keeps the shape.\"\n\
+                edition.workspace = true\nbuild = \"build/main.rs\"\n\
+                [lib]\ntest = false\ndoctest = false\n\
+                [[bin]]\nname = \"kept\"\ntest = false\n\
+                [dependencies]\nschema.workspace = true\n\
+                [target.'cfg(unix)'.dev-dependencies]\n\
+                schema = { workspace = true, features = [\"a\"] }\n\
+                [lints]\nworkspace = true\n";
+    let published = "[package]\nname = \"published\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                     publish = false\n\
+                     # Its own tests.\n\
+                     [lib]\ntest = true\n\
+                     [[bin]]\nname = \"published\"\npath = \"src/main.rs\"\n\
+                     [dependencies]\nschema = { path = \"../schema\" }\nserde = \"1\"\n\
+                     stdx = { workspace = true, features = [\n    \"a\",\n] }\n\
+                     [features]\ndefault = []\n\
+                     [lints.clippy]\npedantic = \"warn\"\n";
+    let bare = "[package]\nname = \"bare\"\ndescription = \"\"\n\
+                [package.metadata]\n\
+                [features]\n\
+                [dependencies.schema]\nworkspace = true\n\
+                [dev-dependencies]\nschema.workspace = true # For its tests.\n";
+    check(
+        &[
+            file("Cargo.toml", workspace),
+            file("src/app/schema/Cargo.toml", &kept.replace("kept", "schema")),
+            file("src/app/kept/Cargo.toml", kept),
+            file("src/app/published/Cargo.toml", published),
+            file("src/app/bare/Cargo.toml", bare),
+            file(
+                "src/app/wordy/Cargo.toml",
+                "[package]\nname = \"wordy\"\ndescription = \"Reads.\\nWrites.\"\n\
+                 edition.workspace = true\n[lints]\nworkspace = true\n",
+            ),
+        ],
+        tidy,
+        &expect![[r#"
+            Cargo.toml: the root manifest differs at `workspace.package.version` and `workspace.dependencies.stdx.version`: its `[workspace.package]` holds only `edition`, and its `[workspace.dependencies]` give each crate of the workspace a path and no version, as nothing is published: remove them
+            src/app/bare/Cargo.toml: the manifest differs at `features`, `package.description`, `package.metadata`, `package.edition.workspace`, `lints.workspace`, line 4, line 5, line 6 and line 9 from a crate's, which holds only its `name`, a one-line `description` of its purpose, `edition.workspace = true` and `build` script, `test = false` and `doctest = false` for its targets, its dependencies as `x.workspace = true`, one line each, and `[lints] workspace = true`, as nothing is published and the root's `[workspace.dependencies]` declares each dependency: write the manifest in that shape
+            src/app/published/Cargo.toml: the manifest differs at `bin.path`, `dependencies.schema.path`, `dependencies.serde`, `features.default`, `lib.test`, `lints.clippy.pedantic`, `package.edition`, `package.publish`, `package.version`, `package.description`, `package.edition.workspace`, `lints.workspace`, line 6, line 16, line 17, line 18 and line 20 from a crate's, which holds only its `name`, a one-line `description` of its purpose, `edition.workspace = true` and `build` script, `test = false` and `doctest = false` for its targets, its dependencies as `x.workspace = true`, one line each, and `[lints] workspace = true`, as nothing is published and the root's `[workspace.dependencies]` declares each dependency: write the manifest in that shape
+            src/app/wordy/Cargo.toml: the manifest differs at `package.description` from a crate's, which holds only its `name`, a one-line `description` of its purpose, `edition.workspace = true` and `build` script, `test = false` and `doctest = false` for its targets, its dependencies as `x.workspace = true`, one line each, and `[lints] workspace = true`, as nothing is published and the root's `[workspace.dependencies]` declares each dependency: write the manifest in that shape"#]],
+    );
+}
+
+#[test]
+fn root_entries() {
+    use Standing::{Ignored, Tracked, Untracked};
+    let file = |path, standing| (path, String::new(), standing);
+    check(
+        &[
+            file("Cargo.toml", Tracked),
+            file(".rustfmt.toml", Tracked),
+            file("src/app/a/src/lib.rs", Tracked),
+            file("clippy.toml", Tracked),
+            file("crates/a/src/lib.rs", Tracked),
+            file("notes.md", Untracked),
+            file(".vscode/settings.json", Untracked),
+            file("ignored/notes.md", Ignored),
+        ],
+        |repo| tidy_repository::root::check(repo).unwrap().join("\n"),
+        &expect![[r#"
+            clippy.toml: a new entry at the root, which holds only the files that Cargo, rustup and other tools look for there, `AGENTS.md`, `README.md`, `deploy/`, `docs/` and `src/`, so that each part of the repository has one place: move it into one of those, or, if a tool reads it only at the root, list it in src/tools/xtask/tests/it/tidy_repository/root.rs
+            crates: a new entry at the root, which holds only the files that Cargo, rustup and other tools look for there, `AGENTS.md`, `README.md`, `deploy/`, `docs/` and `src/`, so that each part of the repository has one place: move it into one of those, or, if a tool reads it only at the root, list it in src/tools/xtask/tests/it/tidy_repository/root.rs"#]],
     );
 }
 

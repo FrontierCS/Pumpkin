@@ -18,12 +18,13 @@ use crate::{Result, markdown};
 mod anchors;
 mod audience;
 mod ceilings;
-mod dependencies;
 mod figures;
 pub(crate) mod limits;
 mod links;
+mod manifests;
 mod page;
 mod retired_words;
+pub(crate) mod root;
 mod snapshots;
 
 // The 95th percentiles of module docs' and item docs' lengths in comparable Rust applications.
@@ -49,9 +50,11 @@ fn repository_tidy() {
             .nth(3)
             .unwrap(),
     };
+    let mut problems = root::check(&repo).unwrap();
     if let Err(error) = check(&repo, ceilings::CEILINGS, retired::RULES) {
-        panic!("{error}");
+        problems.push(error.to_string());
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 pub(crate) fn check(
@@ -85,7 +88,7 @@ pub(crate) fn check(
     let listed = listed(repo)?;
     problems.extend(test_data(&listed));
     problems.extend(test_binaries(&listed));
-    problems.extend(dependencies::check(repo, &listed)?);
+    problems.extend(manifests::check(repo, &listed)?);
     let documents = documents(repo)?;
     problems.extend(architecture(&documents));
     problems.extend(snapshots::unclaimed(&documents, &literals));
