@@ -16,7 +16,7 @@ A [role](#role) that runs a [harness](#harness) in its own [sandbox](#sandbox) t
 
 ### Asset
 
-Read-only files, such as model weights, mounted in each [sandbox](#sandbox) of a [role](#role).
+Read-only files, such as model weights, mounted in the [`main`](#main) container of each [sandbox](#sandbox) of a [role](#role).
 
 ### Body
 

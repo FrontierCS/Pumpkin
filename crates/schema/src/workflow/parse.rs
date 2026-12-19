@@ -630,7 +630,7 @@ impl<'ir> Parser<'ir> {
         if self.targets[&id.0].lifetime == ir::TargetLifetime::WorkPhase {
             return Err(self.errors.report(
                 at,
-                format!("`{target}` is a shared work sandbox: give the final call a fresh target"),
+                format!("`{target}` is a work target: give the final call a fresh target"),
             ));
         }
         // So that the final call, like a job, has its target to itself.

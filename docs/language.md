@@ -212,11 +212,13 @@ Pumpkin reports the expression that exceeded a limit.
 
 Once a task passes its other checks, `pumpkin check` lints the files it read. The lint can catch mistakes on paths the supplied arguments never exercised.
 
-- Unused imports, local variables, and private functions or globals
+- Unused imports, parameters, local variables, and private functions or globals. Start a parameter's name with `_` to keep it unused.
 - Expressions whose values go unused
 - Names that some paths use before binding
 - Unreachable statements
 - Functions that return a value on only some paths
 - Unsupported uses of values, such as iterating over a string
+- Files without a docstring
+- Docstrings whose `Args:` doesn't name exactly the function's parameters
 
-Give each file and public function a docstring. Document a function's parameters under `Args:` and its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.
+Give each public function a docstring, with its return value under `Returns:`. Use `lower_snake_case` names and `UPPER_SNAKE_CASE` constants. Avoid the names `l`, `I`, and `O`.
