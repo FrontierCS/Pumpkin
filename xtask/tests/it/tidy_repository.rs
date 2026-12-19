@@ -1,5 +1,5 @@
-//! Repository checks for Rust comments, documentation, figures, integration test layout and the
-//! view's page.
+//! Repository checks for Rust comments, documentation, figures, integration test layout, crates'
+//! dependencies and the view's page.
 //!
 //! Rust tokens distinguish comments from string literals. A doc comment is a token.
 //! Other comments occupy the gaps between tokens.
@@ -16,6 +16,7 @@ use crate::repo::Repo;
 use crate::tidy::{document_paths, files, listed, retired, split, stem, under_tests};
 
 mod ceilings;
+mod dependencies;
 mod figures;
 pub(crate) mod limits;
 mod links;
@@ -80,6 +81,7 @@ pub(crate) fn check(
     let listed = listed(repo)?;
     problems.extend(test_data(&listed));
     problems.extend(test_binaries(&listed));
+    problems.extend(dependencies::check(repo, &listed)?);
     let documents = documents(repo)?;
     problems.extend(architecture(&documents));
     problems.extend(snapshots::unclaimed(&documents, &literals));

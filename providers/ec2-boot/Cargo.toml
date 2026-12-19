@@ -15,14 +15,14 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-containerd = { path = "../containerd" }
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
+containerd = { path = "../../crates/containerd" }
+schema = { path = "../../crates/schema" }
+stdx = { path = "../../crates/stdx" }
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-test-support = { path = "../test-support" }
+test-support = { path = "../../crates/test-support" }
 expect-test.workspace = true
 
 [lints]

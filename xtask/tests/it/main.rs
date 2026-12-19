@@ -699,6 +699,94 @@ fn test_binaries() {
 }
 
 #[test]
+fn base_dependencies() {
+    use Standing::Tracked;
+    let file = |path, text: &str| (path, text.to_owned(), Tracked);
+    let package = |name: &str, sections: &str| format!("[package]\nname = \"{name}\"\n{sections}");
+    let workspace = "[workspace.dependencies]\nschema = { path = \"crates/schema\" }\n";
+    let lang = file("crates/lang/Cargo.toml", &package("lang", ""));
+    check(
+        &[
+            file("Cargo.toml", workspace),
+            file("crates/schema/Cargo.toml", &package("schema", "")),
+            lang,
+            file(
+                "crates/stdx/Cargo.toml",
+                &package("stdx", "[dependencies]\nschema = \"1\"\n"),
+            ),
+            file(
+                "crates/tls/Cargo.toml",
+                &package(
+                    "tls",
+                    "[dependencies]\nstdx = { path = \"../stdx/\" }\n\
+                     [dev-dependencies]\nschema = { path = \"../schema\" }\n\
+                     [target.'cfg(unix)'.dev-dependencies]\nlang = { path = \"../lang\" }\n",
+                ),
+            ),
+            file(
+                "crates/http-client/Cargo.toml",
+                &package("http-client", "[dependencies]\nschema.workspace = true\n"),
+            ),
+            file(
+                "crates/aws/Cargo.toml",
+                &package(
+                    "aws",
+                    "[build-dependencies]\nlang = { path = \"../lang\" }\n\
+                     [target.'cfg(unix)'.dependencies]\n\
+                     ir = { package = \"schema\", path = \"../schema\" }\n",
+                ),
+            ),
+        ],
+        tidy,
+        &expect![[r#"
+            crates/aws/Cargo.toml: `aws` depends on `lang`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `lang` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            crates/aws/Cargo.toml: `aws` depends on `schema`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `schema` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            crates/http-client/Cargo.toml: `http-client` depends on `schema`, but `aws`, `http-client`, `stdx` and `tls` depend only on each other within the workspace, so that any crate of the workspace can use them: move the code that needs `schema` out of `http-client`, or, if only its tests need it, list it under `[dev-dependencies]`"#]],
+    );
+}
+
+#[test]
+fn provider_dependencies() {
+    use Standing::Tracked;
+    let file = |path, text: &str| (path, text.to_owned(), Tracked);
+    let package = |name: &str, sections: &str| format!("[package]\nname = \"{name}\"\n{sections}");
+    check(
+        &[
+            file("providers/ec2-boot/Cargo.toml", &package("ec2-boot", "")),
+            file(
+                "providers/ec2/Cargo.toml",
+                &package(
+                    "ec2",
+                    "[dependencies]\nec2-boot = { path = \"../ec2-boot\" }\n",
+                ),
+            ),
+            file(
+                "providers/modal/Cargo.toml",
+                &package("modal", "[dependencies]\nec2 = { path = \"../ec2\" }\n"),
+            ),
+            file(
+                "crates/reap/Cargo.toml",
+                &package(
+                    "reap",
+                    "[dependencies]\nmodal = { path = \"../../providers/modal\" }\n",
+                ),
+            ),
+            file(
+                "crates/runtime/Cargo.toml",
+                &package(
+                    "runtime",
+                    "[dev-dependencies]\nmodal = { path = \"../../providers/modal\" }\n",
+                ),
+            ),
+        ],
+        tidy,
+        &expect![[r#"
+            crates/runtime/Cargo.toml: `runtime` depends on `modal`, a provider's crate under `providers/`, but only that provider's own crates and `config`, `controller-host`, `iam`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `modal` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates, list them together in xtask/tests/it/tidy_repository/dependencies.rs
+            providers/modal/Cargo.toml: `modal` depends on `ec2`, a provider's crate under `providers/`, but only that provider's own crates and `config`, `controller-host`, `iam`, `pumpkin` and `reap` may depend on it, so that the rest of the workspace knows providers only through `provider::Provider`: move the code that needs `ec2` into one of those, or what it needs into a crate under `crates/`, or, if both are one provider's crates, list them together in xtask/tests/it/tidy_repository/dependencies.rs"#]],
+    );
+}
+
+#[test]
 fn test_data() {
     use Standing::{Deleted, Ignored, Tracked, Untracked};
     let file = |path| (path, "data\n".to_owned(), Tracked);

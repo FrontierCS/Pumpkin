@@ -26,7 +26,7 @@ Start at `crates/pumpkin/src/main.rs`. Locally, `pumpkin run` starts the driver.
 
 ### `crates/stdx`
 
-`stdx` extends the standard library and depends on no other Pumpkin crate, so any crate can use it. A child process gets only the environment its caller states, and `process::run` ends it at its caller's bound. Clippy bans the alternatives, so no child inherits a secret or outlives its wait by accident.
+`stdx` extends the standard library and depends on no other Pumpkin crate, so any crate can use it. `tls`, `http-client` and `aws` depend only on `stdx` and on each other, for the same reason, and the repository lint checks all four. A child process gets only the environment its caller states, and `process::run` ends it at its caller's bound. Clippy bans the alternatives, so no child inherits a secret or outlives its wait by accident.
 
 ### `crates/schema`
 
@@ -62,9 +62,9 @@ A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sw
 
 No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
 
-### `crates/containerd-provider`, `crates/ec2`, `crates/modal`
+### `providers/containerd-provider`, `providers/ec2`, `providers/modal`
 
-Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`.
+Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`. Besides a provider's own crates, as `ec2` uses `ec2-boot`, only `config`, `controller-host`, `iam`, `pumpkin` and `reap` depend on a crate under `providers/`, so the rest of the workspace knows providers only through `Provider`, and the repository lint checks this.
 
 ### `crates/runtime`
 

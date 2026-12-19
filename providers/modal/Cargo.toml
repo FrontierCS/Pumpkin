@@ -10,12 +10,12 @@ test = false
 doctest = false
 
 [dependencies]
-engine = { path = "../engine" }
-install = { path = "../install" }
-placement = { path = "../placement" }
-provider = { path = "../provider" }
-schema = { path = "../schema" }
-stdx = { path = "../stdx" }
+engine = { path = "../../crates/engine" }
+install = { path = "../../crates/install" }
+placement = { path = "../../crates/placement" }
+provider = { path = "../../crates/provider" }
+schema = { path = "../../crates/schema" }
+stdx = { path = "../../crates/stdx" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
