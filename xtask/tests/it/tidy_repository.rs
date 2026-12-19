@@ -11,16 +11,16 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, LineColumn, Spacing, TokenStream, TokenTree};
 
-use crate::Result;
 use crate::repo::Repo;
 use crate::tidy::{document_paths, files, listed, retired, split, stem, under_tests};
+use crate::{Result, markdown};
 
+mod anchors;
 mod ceilings;
 mod dependencies;
 mod figures;
 pub(crate) mod limits;
 mod links;
-mod markdown;
 mod page;
 mod retired_words;
 mod snapshots;
@@ -255,7 +255,7 @@ fn architecture(documents: &[(String, String)]) -> Vec<String> {
         let path = &target[..target.find(['#', '?']).unwrap_or(target.len())];
         let document = Path::new(path).extension() == Some("md".as_ref());
         // An image is the document's own content, which `figures` checks.
-        if !image && !path.is_empty() && !document && !links::external(target) {
+        if !image && !path.is_empty() && !document && !markdown::external(target) {
             problems.push(format!(
                 "{PATH}:{line}:{column}: a link to `{target}`, code in the repository: name it \
                  instead, in backticks"

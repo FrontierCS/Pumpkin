@@ -1,36 +1,16 @@
 //! The checks that the documents' relative links resolve and that citations of code on GitHub
 //! name a commit.
 
-use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::SOURCES;
-use super::markdown::{Anchors, Link, anchors, links};
+use super::anchors::{Anchors, anchors};
 use crate::Result;
+use crate::markdown::{Link, decoded, external, links, resolved};
 use crate::repo::Repo;
 use crate::tidy::links::in_text;
-
-/// The path from the repository's root of `target`, which `document` names relative to its own
-/// directory, if it stays below the root.
-pub(super) fn resolved(document: &str, target: &str) -> Option<String> {
-    if target.starts_with('/') {
-        return None;
-    }
-    let mut parts: Vec<&str> = document.split('/').collect();
-    parts.pop();
-    for part in target.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
-}
 
 /// The problems of the links in `files`, the repository's but for the vendored suites, to code on
 /// GitHub at a revision that moves, a branch, a tag or a short SHA, where a citation must show the
@@ -48,44 +28,6 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
         problems.extend(in_text(path, &repo.read(path)?));
     }
     Ok(problems)
-}
-
-/// Whether `target` is a URL with a scheme, such as `https:` or `mailto:`, which the checks don't
-/// fetch, so that CI doesn't depend on the network.
-pub(super) fn external(target: &str) -> bool {
-    let scheme = target.split_once(':').map(|(scheme, _)| scheme);
-    target.starts_with("//")
-        || scheme.is_some_and(|scheme| {
-            scheme.len() > 1
-                && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-        })
-}
-
-/// `text` with each `%` and two hex digits replaced by the byte they encode, as a browser reads a
-/// link's path and fragment, or `text` itself if they don't encode UTF-8.
-fn decoded(text: &str) -> Cow<'_, str> {
-    if !text.contains('%') {
-        return Cow::Borrowed(text);
-    }
-    let mut bytes = Vec::new();
-    let mut rest = text.as_bytes();
-    while let Some((&byte, after)) = rest.split_first() {
-        let hex = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
-        match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-            Some(encoded) if byte == b'%' => {
-                bytes.push(encoded);
-                rest = &after[2..];
-            }
-            _ => {
-                bytes.push(byte);
-                rest = after;
-            }
-        }
-    }
-    String::from_utf8(bytes).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// The problems of the relative links of `documents`, each a path and its text, as GitHub

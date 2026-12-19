@@ -6,8 +6,9 @@ use std::path::Path;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
-use super::{links, split, word};
+use super::{split, word};
 use crate::Result;
+use crate::markdown::{attribute, resolved};
 use crate::repo::Repo;
 
 /// Where the figures that documents embed are, from the repository's root.
@@ -68,7 +69,7 @@ fn embeds(
         for (index, line) in text.lines().enumerate() {
             for (column, alt, target) in images(line) {
                 let at = format!("{document}:{}:{column}: an image of `{target}`", index + 1);
-                let figure = links::resolved(document, target);
+                let figure = resolved(document, target);
                 let is_figure = figure.as_deref().is_some_and(|figure| {
                     let name = figure.strip_prefix(FIGURES).unwrap_or_default();
                     !name.is_empty() && !name.contains('/') && svg(figure)
@@ -165,19 +166,6 @@ fn images(line: &str) -> Vec<(usize, &str, &str)> {
     }
     images.sort_by_key(|(column, _, _)| *column);
     images
-}
-
-/// The value of the attribute `name` that `tag`, the inside of an HTML tag after its name, gives
-/// in double quotes.
-pub(super) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let opening = format!("{name}=\"");
-    tag.match_indices(&opening).find_map(|(at, _)| {
-        if !tag[..at].ends_with(char::is_whitespace) {
-            return None;
-        }
-        let value = &tag[at + opening.len()..];
-        value.find('"').map(|end| &value[..end])
-    })
 }
 
 /// The text of each element that `line` of a figure opens with the class `code`, up to the next
