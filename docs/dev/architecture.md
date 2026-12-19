@@ -2,11 +2,11 @@
 
 This guide maps Pumpkin's code for contributors: what each part is for and the boundaries between parts. Read the bird's-eye view, then your part of the code map.
 
-Sentences that give a reason state their section's boundaries. Keep them true, or change them here with the code ([style guide](dev/style.md#code-boundaries)).
+Sentences that give a reason state their section's boundaries. Keep them true, or change them here with the code ([style guide](style.md#code-boundaries)).
 
 ## Bird's-eye view
 
-Pumpkin runs agents on a [task](glossary.md#task), each in its own sandbox. A final call receives their [outputs](glossary.md#output) and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
+Pumpkin runs agents on a [task](../glossary.md#task), each in its own sandbox. A final call receives their [outputs](../glossary.md#output) and returns the run's result. Agents' code is untrusted, so each part of a run gets only what the workflow grants, and no sandbox can alter the record.
 
 A run takes five steps.
 
@@ -44,7 +44,7 @@ Only the core authorizes ops. It applies output grants in the same turn that che
 
 ### `crates/lang`, `crates/recipe`
 
-`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `task` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` and `task` depend on `lang`, so the runtime, core, and providers never see the language. Its loader resolves `//` labels from the task root and `@pumpkin//` labels from a separate, currently empty catalog. `recipe` checks Dockerfiles for unpinned fetches.
+`evaluate` returns a `Plan` of the workflow and its images, or `Problems`. It reads source only through its `Loader` and stops within its `Bounds`, so evaluation is hermetic. At run time, `task` evaluates each body for the runtime, which calls it through the `runtime::Bodies` trait. A body reaches its sandbox only through the handle it is given. Only `pumpkin` and `task` depend on `lang`, so the runtime, core, and providers never see the language. Its loader resolves `//` labels from the task root and `@pumpkin//` labels from a separate catalog. `recipe` checks Dockerfiles for unpinned fetches.
 
 ### `crates/gateway`, `crates/carrier`, `crates/tls`, `crates/sandboxd`
 
@@ -64,7 +64,7 @@ No provider depends on another's crate or on `gateway` outside tests, so shared 
 
 ### `providers/containerd-provider`, `providers/ec2`, `providers/modal`
 
-Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`. Besides a provider's own crates, as `ec2` uses `ec2-boot`, only `config`, `controller-host`, `iam`, `pumpkin` and `reap` depend on a crate under `providers/`, so the rest of the workspace knows providers only through `Provider`, and the repository lint checks this.
+Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](../glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`. Besides a provider's own crates, as `ec2` uses `ec2-boot`, only `config`, `controller-host`, `iam`, `pumpkin` and `reap` depend on a crate under `providers/`, so the rest of the workspace knows providers only through `Provider`, and the repository lint checks this.
 
 ### `crates/runtime`
 
@@ -88,15 +88,13 @@ Containerd pins each local container to whole cores reserved among Pumpkin runs 
 
 `guide` keeps the guides' marked regions (source excerpts and test snapshots) in step with their sources. `xtask` and the tests of `lang` and `pumpkin` use it. Only tests depend on `test-support`, which holds shared test code such as the `Provider` conformance suite. `xtask` holds contributor commands, `dist` the task repository's launcher, and `examples` runnable tasks.
 
-The [AWS](../deploy/aws/README.md) and [containerd](../deploy/containerd/README.md) deployments make a controller on EC2 or in a privileged container. An AWS controller builds directly to ECR with BuildKit; a containerd controller builds and runs on its inner BuildKit and containerd daemons.
+The [AWS](../../deploy/aws/README.md) and [containerd](../../deploy/containerd/README.md) deployments make a controller on EC2 or in a privileged container. An AWS controller builds directly to ECR with BuildKit; a containerd controller builds and runs on its inner BuildKit and containerd daemons.
 
 ## Cross-cutting concerns
 
 ### Security model
 
-Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other, and a [Modal companion](providers.md#the-modal-provider) resolves public names. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
-
-`sandboxd` is not a boundary inside its container, because it runs as the role's user.
+Whatever a sandbox runs is untrusted. A sandbox reaches the host only through its sessions, so the session is the boundary. Containerd sandboxes have only loopback, and EC2 sandboxes reach only the gateway's address and port. Modal containers reach each other, and a [Modal companion](../providers.md#the-modal-provider) resolves public names. Ops go to the core and model requests to the closed route. Agents never reach the final call's target.
 
 A sandbox is known by how it meets the gateway. It dials a private socket, presents an `Attestation` its provider checks, or listens where its creation said and admits the gateway by its grant.
 
@@ -118,11 +116,11 @@ Clippy bans hash maps with seeded order, so iteration order never changes a reco
 
 ### Interfaces
 
-Task authors rely on the workflow language, sandbox paths and limits, and `sandboxctl`'s JSON. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
+Task authors rely on what [the workflow guide](../workflows.md) names. `Record::open` refuses another `record_version`. A controller job accepts settings whose `envelope` has the job's major version of its controller's deployment and at least the oldest minor it supports. A task repository runs the release its `.pumpkinversion` pins.
 
 ### Errors
 
-Errors follow the [error conventions](dev/style.md#errors-and-assertions). Input checks locate problems in source, and `voice::next` suggests the commands to run next.
+Errors follow the [error conventions](style.md#errors-and-assertions). Input checks locate problems in source, and `voice::next` suggests the commands to run next.
 
 ### Testing
 

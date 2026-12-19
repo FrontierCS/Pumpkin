@@ -39,12 +39,5 @@ To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prin
 
 - **Write a task.** Adapt one of the [examples](examples/README.md). Define [roles and grants](docs/workflows.md) in [Starlark](docs/language.md). Give a role access to models through a [route](docs/models.md#a-route).
 - **Run and inspect a task.** Configure [sandbox providers](docs/providers.md) and [model upstreams and prices](docs/models.md#upstreams-and-prices). [Start and follow a run](docs/running.md), then inspect its [record](docs/record.md).
-- **Develop Pumpkin.** Start with the [architecture](docs/architecture.md) to find the code behind a run, and [AGENTS.md](AGENTS.md) for the commands a change needs. See [coding style](docs/dev/style.md), [testing](docs/dev/testing.md), [writing](docs/dev/writing.md), and [preparing a change for review](docs/dev/review.md).
 
 The [glossary](docs/glossary.md) defines Pumpkin's terms.
-
-## Contributing
-
-Write an issue so that someone can start the work from it. Keep each PR focused on one change. Title and describe it as the [review guide](docs/dev/review.md) says.
-
-Disclose AI assistance with the `AI-assisted:` trailer that [AGENTS.md](AGENTS.md) describes. An agent may draft an issue or a PR, but you open it yourself, after reading and editing the draft. Be prepared to explain any code you submit.

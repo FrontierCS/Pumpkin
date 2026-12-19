@@ -70,7 +70,7 @@ Prefer a clean break to a bridge that keeps an old interface working. Interfaces
 
 Delete the code, docs and tests that a change makes obsolete, in that same change.
 
-Place new code according to [the architecture guide](../architecture.md). Update the guide when you add, remove, or rename a crate or change a documented boundary. Prefer an interface that expresses the choices its callers need. If two consumers must agree on a rule, give the rule one owner. Keep provider-specific behavior inside the provider.
+Place new code according to [the architecture guide](architecture.md). Update the guide when you add, remove, or rename a crate or change a documented boundary. Prefer an interface that expresses the choices its callers need. If two consumers must agree on a rule, give the rule one owner. Keep provider-specific behavior inside the provider.
 
 At OS and kernel boundaries, rely on documented contracts and non-mutating operations rather than mutating shared descriptor state or coding around kernel-specific quirks.
 

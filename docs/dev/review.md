@@ -1,6 +1,6 @@
 # Preparing a change for review
 
-This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews and merges each PR. Keep each PR to one change.
+This guide is for anyone who prepares or reviews a Pumpkin PR. A [maintainer](../glossary.md#maintainer) reviews and merges each PR. Keep each PR to one change. Write an issue so that someone can start the work from it.
 
 For a new command, public API, or feature, name its consumer in this change or a linked one. Discuss a proposal with no caller before you implement it. Explain why a new crate, dependency, or public item belongs in Pumpkin. For a breaking change, show what task authors gain and how they migrate.
 
@@ -18,7 +18,7 @@ Pumpkin squash-merges each PR, so the PR's title becomes the subject of its comm
 
 ## PR descriptions
 
-Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says. Link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text outside the checkout, where neither Git nor the repository lint picks it up. Check it with `cargo xtask prose <file>`, which flags retired words and links to code at a moving revision.
+Say why the change is needed and how it meets that need, as the [writing guide](writing.md) says. Link the issue when it gives the reviewer context. Name the checks you ran, and list the review findings you left for the maintainer. Draft the text outside the checkout, where neither Git nor the repository lint picks it up. Check it with `cargo xtask prose <file>`, which flags retired words and links to code at a moving revision. Disclose AI assistance with the `AI-assisted:` trailer that [AGENTS.md](../../AGENTS.md) describes. An agent may draft an issue or a PR, but you open it yourself, after reading and editing the draft. Be prepared to explain any code you submit.
 
 ## Reviewing a PR
 

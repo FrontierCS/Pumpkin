@@ -238,6 +238,10 @@ A [role](#role)'s `runtime` key, which gives its kind and settings. Also the `ru
 
 The isolated environment a [provider](#provider) creates for one instance of a [role](#role): its [`main`](#main) [container](#container) and any [companions](#companion).
 
+### `sandboxd`
+
+The program in each [container](#container) that holds its [session](#session) with the [gateway](#gateway), runs the commands it is sent, and carries `sandboxctl`'s [ops](#op) and the requests to `MODEL_URL`. It runs as its container's user.
+
 ### Session
 
 In a workflow, a [grant](#grant) that lets its holder open [leases](#lease) and use their [runners](#runner). In the [gateway](#gateway), the connection to one [container](#container)'s `sandboxd`, so a sandbox has one session per container.

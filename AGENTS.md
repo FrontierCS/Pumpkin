@@ -16,7 +16,7 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 
 ## Directory structure
 
-[`docs/architecture.md`](docs/architecture.md) explains how Pumpkin runs a workflow and where each part's code lives.
+[`docs/dev/architecture.md`](docs/dev/architecture.md) explains how Pumpkin runs a workflow and where each part's code lives.
 
 - `crates/` holds the CLI, runtime, and shared libraries.
 - `providers/` holds one crate for each sandbox provider: `containerd-provider`, `ec2` with its instances' `ec2-boot`, and `modal`.

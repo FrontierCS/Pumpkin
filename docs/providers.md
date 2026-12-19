@@ -10,6 +10,8 @@ The driver runs on the operator's machine or a controller. BuildKit (`[buildkit]
 | EC2        | a container on its own instance | the gateway only                    | no   | no     | no         | by the hard end             |
 | Modal      | a Modal sandbox                 | its containers; DNS from companions | yes  | yes    | yes        | by the hard end             |
 
+Containerd and EC2 containers run on their host's kernel, and Modal sandboxes under gVisor. [`sandboxd`](glossary.md#sandboxd) is not a boundary inside its container, because it runs as the container's user.
+
 ## Placing a run
 
 Pumpkin chooses the smallest fitting class for each role. It compares offered memory first, then CPU. Provider name and class name break ties in lexical order.
