@@ -1,5 +1,3 @@
-//! Stopping runs, and removing what a run that ended or was lost left on its providers.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +22,6 @@ pub fn signalled(record: &Record) -> Result<bool, String> {
     let Some(pid) = record.driver()? else {
         return Ok(false);
     };
-    // Reject PIDs <= 1 so kill never targets a process group, all processes, or init.
     let driver = i32::try_from(pid).ok().filter(|pid| *pid > 1);
     let Some(driver) = driver.and_then(Pid::from_raw) else {
         return Err(format!(
@@ -39,8 +36,6 @@ pub fn signalled(record: &Record) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whose runs a reap serves: this machine's, or a client's on the controller, with the Modal
-/// configuration file that the client sent, if any.
 #[derive(Clone, Copy)]
 pub enum Scope<'a> {
     Local,
@@ -87,7 +82,6 @@ impl Scope<'_> {
                 if record.driver()?.is_some() {
                     return Ok(None);
                 }
-                // A run that left nothing, on providers all reached, has nothing to say.
                 let run = reaped(&record, &mut reaching)?;
                 let said =
                     run.left() || !run.reached() || !run.refused.is_empty() || run.failed.is_some();
@@ -289,7 +283,6 @@ fn printed_id(id: &str) -> Result<(), String> {
     print(format!("{id}\n").as_bytes()).context("printing a reaped run's id failed")
 }
 
-// Caches provider connections and parsed configs across runs during a sweep.
 struct Reaching<'a> {
     reached: BTreeMap<Reachable, Result<Box<dyn Sweep>, Unusable>>,
     configurations: BTreeMap<PathBuf, Result<config::Execution, String>>,
@@ -302,7 +295,6 @@ enum Reachable {
     Configured(PathBuf, Name, Remote),
 }
 
-/// What a provider recorded of itself, in the provider's own type, by the `runtime` that it names.
 #[derive(Deserialize)]
 #[serde(tag = "runtime", rename_all = "lowercase")]
 enum Report {
@@ -311,7 +303,6 @@ enum Report {
     Modal(modal::Recorded),
 }
 
-/// The report of a provider that a reap reaches through the configuration that ran the run.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Remote {
     Ec2(ec2::Recorded),
@@ -326,8 +317,6 @@ impl Remote {
         }
     }
 
-    /// Reaches the provider that this report recorded as `provider`, which the configuration at
-    /// `path` names `name`.
     fn connect(
         self,
         path: &Path,
@@ -345,8 +334,8 @@ impl Remote {
                 let pumpkin = workspace::exe("expected Modal's helper beside it");
                 let script = pumpkin.and_then(|pumpkin| modal::helper_beside(&pumpkin));
                 let script = script.map_err(Unusable::Refused)?;
-                let dir = Workspace::find().map_err(Unusable::Refused)?.modal();
-                let reached = Modal::reach(settings, modal_config, &script, &dir, &report)?;
+                let workspace = Workspace::find().map_err(Unusable::Refused)?;
+                let reached = Modal::reach(settings, modal_config, &script, &workspace, &report)?;
                 Ok(Box::new(reached))
             }
             (Self::Modal(_), config::RemoteKind::Ec2 { .. }) => {
@@ -386,8 +375,6 @@ impl<'a> Reaching<'a> {
         Reachable::Containerd(report)
     }
 
-    // Connects to the containerd that the report names, else to the provider of `name` in the
-    // run's `--config`.
     fn reach(
         &mut self,
         record: &Record,
@@ -416,7 +403,6 @@ impl<'a> Reaching<'a> {
             Report::Modal(report) => Remote::Modal(report),
         };
         let path = run_config(record).map_err(Unusable::Refused)?;
-        // Two runs with the same config path and provider name can require different accounts.
         let reachable = Reachable::Configured(path.clone(), name.clone(), remote.clone());
         if self.reached.contains_key(&reachable) {
             return Ok(reachable);
@@ -464,7 +450,6 @@ fn run_config(record: &Record) -> Result<PathBuf, String> {
     let at = flags.iter().position(|flag| flag == "--config");
     match at.and_then(|at| flags.get(at + 1)) {
         Some(config) => Ok(PathBuf::from(config)),
-        // `default_path` only fails when `HOME` is unset or empty.
         None => config::default_path().map_err(|_| {
             "its record names no `--config`, so it ran on the default configuration, which HOME \
              places, but HOME is unset or empty: set it as it was when the run ran"
@@ -489,7 +474,6 @@ fn reaped(record: &Record, reaching: &mut Reaching<'_>) -> Result<RunReaped, Str
             Ok(sweep) => Ok(sweep.as_ref()),
             Err(error) => Err(error.clone()),
         });
-        // Note each provider that can't be used without aborting the sweep of other runs.
         match reached {
             Ok(sweep) => providers.push((name, sweep)),
             Err(Unusable::Unreached(error)) => unreached.push((name.clone(), error)),

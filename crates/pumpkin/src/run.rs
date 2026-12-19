@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use carrier::attested::{GatewayAddress, Listener};
 use carrier::tunnel::Dialer;
-use containerd_provider::{AssetCache, Containerd};
+use containerd_provider::Containerd;
 use controller_host::job;
 use ec2::Ec2;
 use engine::{BuildKit, Registry, RegistryTarget};
@@ -263,7 +263,7 @@ fn connect_remote<'e>(
                 registry: registry.clone(),
                 repository: settings.images().roles.clone(),
             };
-            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace.ec2())?;
+            let ec2 = Ec2::connect(settings, registry, buildkit, &workspace)?;
             Ok((Connected::Ec2(ec2), target))
         }
         config::RemoteKind::Modal { settings, registry } => {
@@ -274,7 +274,7 @@ fn connect_remote<'e>(
                 registry: registry.clone(),
                 repository: settings.images().repository.clone(),
             };
-            let modal = Modal::connect(settings, registry, &helper, &Workspace::find()?.modal())?;
+            let modal = Modal::connect(settings, registry, &helper, &Workspace::find()?)?;
             Ok((Connected::Modal(modal), target))
         }
     }
@@ -357,8 +357,7 @@ fn prepare_local<'e>(
             .context(format_args!("reaching provider `{provider}` failed"))?,
     );
     let workspace = Workspace::find()?;
-    let assets = AssetCache::new(&workspace.assets());
-    let local = Containerd::connect(Arc::clone(&client), assets, workspace.containerd_logs())
+    let local = Containerd::connect(Arc::clone(&client), &workspace)
         .context(format_args!("reaching provider `{provider}` failed"))?;
     let (placed, placed_on) = placement::place(
         task.workflow,

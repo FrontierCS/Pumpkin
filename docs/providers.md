@@ -25,7 +25,7 @@ If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting i
 
 ## The containerd provider
 
-The containerd provider runs confined containers on local `containerd` with loopback-only networking. Its table, `[providers.<name>.containerd]`, may name the daemon's `socket` and `namespace`. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/assets/`.
+The containerd provider runs confined containers on local `containerd` with loopback-only networking. Its table, `[providers.<name>.containerd]`, may name the daemon's `socket` and `namespace`. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/containerd/assets/`.
 
 It must be the only provider in the configuration, paired with `[buildkit]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
 

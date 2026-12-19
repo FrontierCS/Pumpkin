@@ -307,6 +307,7 @@ dependencies = [
  "stdx",
  "test-support",
  "tls",
+ "workspace",
 ]
 
 [[package]]
@@ -504,6 +505,7 @@ dependencies = [
  "serde_json",
  "stdx",
  "test-support",
+ "workspace",
 ]
 
 [[package]]
@@ -824,6 +826,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stdx",
+ "workspace",
 ]
 
 [[package]]
