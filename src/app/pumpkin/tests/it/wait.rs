@@ -990,6 +990,37 @@ fn follows_an_agent_that_asks_at_startup() {
     );
 }
 
+#[test]
+fn follows_a_work_target() {
+    let scratch = Scratch::new();
+    let id = "20261110-100000-0000000a";
+    let mut ir = lease_task();
+    ir["roles"][1]["runtime"]["target"]["lifetime"] = json!("work_phase");
+    let mut log = Vec::from(started_work(2));
+    for (seconds, kind) in [(2, "shared_started"), (5, "shared_torn_down")] {
+        log.push(logged(
+            seconds,
+            json!({ "kind": kind, "shared": 1 }),
+            json!([]),
+        ));
+    }
+    let places = lease_places(Prices::Nothing);
+    write_run(&scratch, id, asked(id, 30), &log, None, &places);
+    scratch.write(&format!("runs/{id}/ir.json"), &ir);
+    let step = followed(&scratch, id, "`work_phase` target trainer ended");
+    check(
+        &scratch,
+        [step],
+        false,
+        &[],
+        &expect![[r#"
+        $ pumpkin wait 20261110-100000-0000000a --runs runs
+        pumpkin:    0:02 solver started on aws/judge
+        pumpkin:    0:02 `work_phase` target trainer started on modal/a100_80
+        pumpkin:    0:05 `work_phase` target trainer ended"#]],
+    );
+}
+
 // `wait` of a live run says each milestone its log records, and once the part that doesn't read;
 // the test ends the run once it has said the last, so `wait` reads the log again a poll later.
 #[test]

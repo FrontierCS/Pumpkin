@@ -26,8 +26,8 @@ pub struct Row {
     pub state: State,
     /// What a live run, or a job yet to start one, is doing.
     pub phase: Option<Step>,
-    /// Under a live run's phase, each of its agents, calls and leases that hasn't ended, in the
-    /// order they began.
+    /// Under a live run's phase, each of its agents, work targets, calls and leases that hasn't
+    /// ended, in the order they began.
     pub(crate) steps: Vec<Step>,
     /// How long an ended run ran, if its record says.
     pub(crate) ran_seconds: Option<u64>,
@@ -47,7 +47,7 @@ pub struct Row {
     pub unread: Option<String>,
 }
 
-/// A step of a live run: its phase, or one of its agents, calls and leases.
+/// A step of a live run: its phase, or one of its agents, work targets, calls and leases.
 #[derive(Serialize, Deserialize)]
 pub struct Step {
     /// The phase's name, such as `work`, or the step's, such as `job 0`.
