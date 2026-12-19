@@ -3612,7 +3612,6 @@ fn plans() {
                 "target": "final_judge",
                 "timeout_seconds": 120
               },
-              "ir_version": "pumpkin.ir/v1",
               "name": "neutral/images",
               "roles": [
                 {
@@ -4841,7 +4840,6 @@ NAME = "one"
                 "target": "final_judge",
                 "timeout_seconds": 120
               },
-              "ir_version": "pumpkin.ir/v1",
               "name": "neutral/library",
               "roles": [
                 {

@@ -1,5 +1,4 @@
 {
-  "ir_version": "pumpkin.ir/v1",
   "name": "example/task",
   "deadline_seconds": 18000,
   "roles": [

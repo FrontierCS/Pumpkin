@@ -25,7 +25,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
-use core::num::NonZeroU64;
 
 use schema::ir::{self, JsonPointer};
 use schema::workflow::{At, ParseError};
@@ -50,16 +49,6 @@ pub(crate) fn workflow(
     images: &[Option<ir::Image>],
     sources: &Sources,
 ) -> Result<(ir::Workflow, SourceMap, ImageRefs), Fault> {
-    // The fields of `ir::Workflow` that a workflow's writer gives.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fields {
-        name: ir::WorkflowName,
-        deadline_seconds: NonZeroU64,
-        roles: Vec<ir::Role>,
-        #[serde(rename = "final")]
-        final_call: ir::Final,
-    }
     let mut spans = BTreeMap::new();
     let mut image_refs = Vec::new();
     let de = De {
@@ -70,12 +59,7 @@ pub(crate) fn workflow(
         spans: &mut spans,
         image_refs: &mut image_refs,
     };
-    let Fields {
-        name,
-        deadline_seconds,
-        roles,
-        final_call,
-    } = Fields::deserialize(de).map_err(|error| {
+    let workflow = ir::Workflow::deserialize(de).map_err(|error| {
         let Error {
             message,
             at,
@@ -89,13 +73,6 @@ pub(crate) fn workflow(
         let message = message.read(&tokens);
         Fault::new(at.unwrap_or(fields.span), message).note(place(&pointer), None)
     })?;
-    let workflow = ir::Workflow {
-        ir_version: ir::IrVersion::V1,
-        name,
-        deadline_seconds,
-        roles,
-        final_call,
-    };
     let map = SourceMap {
         sources: sources.clone(),
         whole: fields.span,
