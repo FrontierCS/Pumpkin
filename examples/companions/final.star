@@ -31,7 +31,7 @@ nslookup example.com >/dev/null 2>&1 && echo "DNS answers" || echo "DNS fails"
 nc -vv -w 5 1.1.1.1 443 </dev/null 2>&1 && echo connected
 """
 
-def _probe(runner, names, before, hold_seconds):
+def _probe(runner, names, before):
     said = {"main": runner.run(["sh", "-c", SERVE, "sh", "main"], timeout_seconds = 30)}
     for_each = {
         name: runner.run(["sh", "-c", SERVE, "sh", name] + _peers(name, before), timeout_seconds = 30, container = name)
@@ -42,12 +42,6 @@ def _probe(runner, names, before, hold_seconds):
         "round trips": runner.run(["sh", "-c", ROUND_TRIPS, "sh", names[0], "127.0.0.1"], timeout_seconds = 30),
         "egress": runner.run(["sh", "-c", EGRESS], timeout_seconds = 30, container = names[0]),
     }
-    if hold_seconds > 0:
-        runner.run(["sleep", str(hold_seconds)], timeout_seconds = hold_seconds + 30)
-
-        # A session that the hold ended fails the lease, which names its container.
-        held = [runner.run(["true"], timeout_seconds = 30, container = name) for name in names]
-        said = said | {"after the hold": {"stdout_tail": "".join([output["stdout_tail"] for output in held])}}
     return {where: output["stdout_tail"] for where, output in said.items()}
 
 # What companion `name` fetches from: `main`, and the companion declared before it, if any.
@@ -66,7 +60,7 @@ def _round_trip(line):
         return {"said": line}
     return {"median": float(parts[0]), "slowest": float(parts[1]), "exchanges": int(parts[2])}
 
-def final_call(target: Target, _outputs, *, user, companions, hold_seconds):
+def final_call(target: Target, _outputs, *, user, companions):
     """Checks what holds of the runner's containers, and times the round trips between them.
 
     Args:
@@ -75,8 +69,6 @@ def final_call(target: Target, _outputs, *, user, companions, hold_seconds):
       user: `main`'s user.
       companions: each companion in the order declared: its `name`, its `user`, and `before`,
         the name of the one declared before it, if any.
-      hold_seconds: how long the lease is held, idle, once its probes are done, before a command
-        in each companion.
 
     Returns:
       The count of the facts that hold, `held`, of `of`, then each fact. `users`: each
@@ -90,7 +82,7 @@ def final_call(target: Target, _outputs, *, user, companions, hold_seconds):
     names = [companion["name"] for companion in companions]
     users = {"main": user} | {companion["name"]: companion["user"] for companion in companions}
     before = {companion["name"]: companion["before"] for companion in companions if "before" in companion}
-    said = target.with_runner("sandbox", _probe, names, before, hold_seconds)
+    said = target.with_runner("sandbox", _probe, names, before)
     first = {where: said[where].split("\n")[0] for where in users.keys()}
     ran_as = {where: first[where] == "{}:{}".format(users[where]["uid"], users[where]["gid"]) for where in users.keys()}
     reached = {name: said[name] == first[name] + "\n" + _text(_peers(name, before)) for name in names}

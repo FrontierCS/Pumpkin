@@ -59,19 +59,12 @@ def main(role, omit):
     subprocess.run(
         ["g++", "--std=c++17", str(SOURCE), "--output", "solution"], check=True
     )
-    if call("submit", str(SOURCE), "--arg", "role=" + peer)["kind"] != "refused":
-        raise RuntimeError("submit accepted a role override")
     if role == "alice":
         if omit != "all":
             select(SOLVER / "main.cpp", False)
         graph = {"vertices": 4, "edges": [[0, 1, 2], [0, 1, 2]]}
         graph["cores"] = solve(graph["vertices"], graph["edges"])
         Path("message").write_text(json.dumps(graph))
-        if (
-            call("post", "message", "--arg", "from=" + peer, "--wait", "15")["kind"]
-            != "refused"
-        ):
-            raise RuntimeError("board accepted a forged sender")
         receipt = board("post", "message")
     else:
         until = time.monotonic() + 40

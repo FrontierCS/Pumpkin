@@ -13,9 +13,6 @@ COMPANIONS = arg("companions", int, default = 8)
 CPU_MILLIS = arg("cpu_millis", int, default = 2000)
 MEMORY_MIB = arg("memory_mib", int, default = 2048)
 
-# To measure what an idle sandbox of companions costs the driver (`final_call`'s `hold_seconds`).
-HOLD_SECONDS = arg("hold_seconds", int, default = 0)
-
 IMAGE = image("Dockerfile")
 USER = {"uid": 1000, "gid": 1000}
 
@@ -66,17 +63,15 @@ workflow(
             "needs": {"cpu_millis": 250, "memory_bytes": 256 * MiB},
             "runtime": {"target": {"cwd": "/pumpkin/home", "sessions": [{
                 "name": "sandbox",
-                # A command in each container, three probes, the hold, then a command in each
-                # companion.
-                "session": {"runner": "runner", "instances": 1, "instance_seconds": 600 + HOLD_SECONDS, "commands": 2 * COMPANIONS + 5, "transfer_bytes": 1 * KiB},
+                "session": {"runner": "runner", "instances": 1, "instance_seconds": 600, "commands": COMPANIONS + 4, "transfer_bytes": 1 * KiB},
             }]}},
         },
     ],
     final = {
         "target": "checker",
         "body": final_call,
-        "keywords": {"user": USER, "companions": DECLARED, "hold_seconds": HOLD_SECONDS},
+        "keywords": {"user": USER, "companions": DECLARED},
         "payload_max_bytes": 1 * KiB,
-        "timeout_seconds": 900 + HOLD_SECONDS,
+        "timeout_seconds": 900,
     },
 )

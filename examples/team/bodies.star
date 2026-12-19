@@ -1,7 +1,7 @@
 """Calls that drive the board and judge."""
 
 JUDGE = "/opt/team/judge.py"
-COMPILE = "sha256sum src/solution.cpp && exec g++ --std=c++17 src/solution.cpp --output solution"
+COMPILE = ["g++", "--std=c++17", "src/solution.cpp", "--output", "solution"]
 
 # The extra byte lets the judge reject an oversized answer, within the runner's stdout tail.
 SOLVE = 'ulimit -f 1; printf "%s" "$1" | ./solution > answer && head --bytes=1025 answer'
@@ -14,7 +14,7 @@ def _case(target, runner, inputs, name):
 
 def _run_source(runner, target, directory, inputs):
     runner.put(directory, "/pumpkin/home/src")
-    built = runner.run(["sh", "-c", COMPILE], timeout_seconds = 20)
+    built = runner.run(COMPILE, timeout_seconds = 20)
     if built["end"] != {"exited": {"code": 0}}:
         return None
     repeated = _case(target, runner, inputs, "repeated_edge")

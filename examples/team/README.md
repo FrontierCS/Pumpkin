@@ -40,17 +40,15 @@ For a $0.25 budget per agent, configure model prices and add `--arg budget_micro
 
 The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 
-The commands below follow a local run. For a run on a controller, leave `--runs .pumpkin/runs` out of `wait`, and first set the shell variable `records` to `.pumpkin/runs/<controller-name>`, where `pumpkin` keeps copies of that controller's records:
-
 ```sh
 task=examples/team/codex.star
 .pumpkin/bin/pumpkin check "$task" --arg "model=${MODEL:?set MODEL}" &&
 team=$(.pumpkin/bin/pumpkin run "$task" --arg "model=$MODEL") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
+.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" |
+python3 examples/team/verify.py
 ```
 
-The checker prints the core vector Alice posted and the one Bob observed, each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
+The checker prints each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
 
 ## Run the scripted reference
 
@@ -60,18 +58,10 @@ This version uses the same board and final call without a model. Run it with:
 task=examples/team/task.star
 .pumpkin/bin/pumpkin check "$task" &&
 team=$(.pumpkin/bin/pumpkin run "$task") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
+.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" |
+python3 examples/team/verify.py
 ```
 
-The checker prints `alice: wrong, score 1` and `bob: scored, score 2`, and ends with `<id>: best 2, <n> sandboxes deleted`. Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
+The checker prints `alice: wrong, score 1` and `bob: scored, score 2`, and ends with `best 2`. Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
 
-To test Bob leaving without selecting a source file, use the same case for the run and its checker.
-
-```sh
-missing=$(.pumpkin/bin/pumpkin run examples/team/task.star --arg omit=bob) &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$missing" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$missing" --omit bob
-```
-
-Use `--arg omit=all` and `--omit all` to have both agents leave without selecting a source file. An agent that selects no file has a null score, and the team score is null if neither selects a file. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.
+To test Bob leaving without selecting a source file, add `--arg omit=bob` to `run`. The checker then prints `bob: missing, score None`. Use `--arg omit=all` to have both agents leave without selecting a source file. An agent that selects no file has a null score, and the team score is null if neither selects a file. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.
