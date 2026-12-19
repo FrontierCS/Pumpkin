@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
+use config::{ClientPartKind, ClientParts};
 use controller_protocol::link::{self, HealthDrain};
 use controller_protocol::manifest::{Entry, Kind, Manifest};
 use engine::prune::{HIGH_PERCENT, Held};
@@ -54,7 +55,9 @@ pub(crate) const OWN: &str = "pumpkin";
 
 pub(crate) const SENT_CONFIG: &str = "config.toml";
 
-pub(crate) const SENT_MODAL: &str = "modal.toml";
+pub(crate) fn credentials_file(kind: ClientPartKind) -> String {
+    format!("{}.credentials", kind.name())
+}
 
 const HELD: &str = "held";
 
@@ -254,7 +257,7 @@ fn assemble(
     let config::Sent {
         controller,
         mut upstreams,
-        modal,
+        parts,
     } = toml::from_str(&text).map_err(|error| {
         let error = error.to_string();
         format!(
@@ -262,10 +265,13 @@ fn assemble(
             error.trim_end()
         )
     })?;
-    let credentials = sent.join(SENT_MODAL);
-    let credentials = (credentials.try_exists())
-        .context(credentials.display())?
-        .then_some(credentials);
+    let mut credentials = BTreeMap::new();
+    for kind in parts.kinds() {
+        let path = sent.join(credentials_file(kind));
+        if path.try_exists().context(path.display())? {
+            credentials.insert(kind, path);
+        }
+    }
     upstreams.keys_in(sent);
     let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
     let assembled = configuration(
@@ -273,8 +279,8 @@ fn assemble(
         &named,
         envelope,
         private,
-        modal.as_ref(),
-        credentials.as_deref(),
+        &parts,
+        &credentials,
         &target.public_ipv4(),
         upstreams,
     )?;
@@ -290,8 +296,8 @@ pub(crate) fn configuration(
     named: &str,
     envelope: settings::Envelope,
     private: Option<Ipv4Addr>,
-    modal: Option<&modal::ClientPart>,
-    credentials: Option<&Path>,
+    parts: &ClientParts,
+    credentials: &BTreeMap<ClientPartKind, PathBuf>,
     public_ipv4: &Result<Ipv4Addr, String>,
     upstreams: toml::Value,
 ) -> Result<String, String> {
@@ -307,7 +313,7 @@ pub(crate) fn configuration(
             toml::Table::from_iter([("private".to_owned(), format!("{private}:0").into())]);
         tables.insert("gateway".to_owned(), gateway.into());
     }
-    take_modal(&mut tables, modal, credentials, public_ipv4, named)?;
+    parts.complete(&mut tables, credentials, public_ipv4, named)?;
     tables.insert("upstreams".to_owned(), upstreams);
     settings::remove_unknown(&mut tables, named, envelope)?;
     toml::to_string(&tables).map_err(|error| written(&error))
@@ -315,64 +321,6 @@ pub(crate) fn configuration(
 
 fn written(error: &toml::ser::Error) -> String {
     format!("writing the job's configuration: {error}")
-}
-
-fn take_modal(
-    tables: &mut toml::Table,
-    sent: Option<&modal::ClientPart>,
-    credentials: Option<&Path>,
-    public_ipv4: &Result<Ipv4Addr, String>,
-    named: &str,
-) -> Result<(), String> {
-    let providers = tables
-        .get_mut("providers")
-        .and_then(toml::Value::as_table_mut);
-    let Some(sent) = sent else {
-        let mut removed_registries = BTreeSet::new();
-        let mut kept_registries = BTreeSet::new();
-        if let Some(providers) = providers {
-            providers.retain(|_, kinds| {
-                let is_modal = kinds.get("modal").and_then(toml::Value::as_table).is_some();
-                if let Some(table) = kinds.as_table() {
-                    for provider in table.values() {
-                        if let Some(reg) = provider
-                            .get("images")
-                            .and_then(|images| images.get("registry"))
-                            .and_then(toml::Value::as_str)
-                        {
-                            if is_modal {
-                                removed_registries.insert(reg.to_owned());
-                            } else {
-                                kept_registries.insert(reg.to_owned());
-                            }
-                        }
-                    }
-                }
-                !is_modal
-            });
-        }
-        if let Some(registries) = tables
-            .get_mut("registries")
-            .and_then(toml::Value::as_table_mut)
-        {
-            for reg in removed_registries {
-                if !kept_registries.contains(&reg) {
-                    registries.remove(&reg);
-                }
-            }
-        }
-        return Ok(());
-    };
-    let modal: Vec<(&str, &mut toml::Table)> = (providers.into_iter())
-        .flat_map(|providers| providers.iter_mut())
-        .filter_map(|(name, kinds)| Some((name.as_str(), kinds.get_mut("modal")?.as_table_mut()?)))
-        .collect();
-    sent.complete(modal, credentials, public_ipv4, named)
-}
-
-pub(crate) fn names_kind(tables: &toml::Table, kind: &str) -> bool {
-    let providers = tables.get("providers").and_then(toml::Value::as_table);
-    (providers.into_iter().flatten()).any(|(_, kinds)| kinds.get(kind).is_some())
 }
 
 fn prune(home: &Path, config: &Path, jobs: &Path) -> Result<(), String> {

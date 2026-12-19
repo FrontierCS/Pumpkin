@@ -4,10 +4,12 @@ use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+mod client_part;
 pub mod controller;
 mod unknown;
 
 use carrier::attested::GatewayAddress;
+pub use client_part::{ClientPartKind, ClientParts};
 use engine::{BuildKitConfig, RegistryConfig};
 use route::{Headers, Key, Serving, UpstreamUrl};
 use runtime::{Budgets, TokenPrices};
@@ -68,7 +70,7 @@ struct Tables {
 pub struct Controller {
     pub name: controller::Name,
     pub find: Find,
-    pub modal: Option<modal::ClientPart>,
+    pub parts: ClientParts,
 }
 
 #[derive(Clone)]
@@ -135,10 +137,13 @@ impl Controller {
                 ));
             }
         };
-        if let (Find::Address(_), Some(_)) = (&find, &modal) {
-            modal::ClientPart::beside_address(&name)?;
+        let parts = ClientParts { modal };
+        if let Find::Address(_) = &find {
+            for kind in parts.kinds() {
+                kind.beside_address(&name)?;
+            }
         }
-        Ok(Self { name, find, modal })
+        Ok(Self { name, find, parts })
     }
 }
 
@@ -148,7 +153,8 @@ pub struct Sent {
     pub controller: controller::Name,
     #[serde(default)]
     pub upstreams: Upstreams,
-    pub modal: Option<modal::ClientPart>,
+    #[serde(default)]
+    pub parts: ClientParts,
 }
 
 #[derive(Deserialize)]
@@ -326,6 +332,46 @@ impl Execution {
             providers: Providers(remote_providers),
         })
     }
+}
+
+fn remove_providers(tables: &mut toml::Table, kind: ClientPartKind) {
+    let providers = tables
+        .get_mut("providers")
+        .and_then(toml::Value::as_table_mut);
+    let Some(providers) = providers else {
+        return;
+    };
+    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(providers)
+        .into_iter()
+        .partition(|(_, kinds)| kinds.get(kind.name()).is_some_and(toml::Value::is_table));
+    let kept_registries: BTreeSet<String> = kept.iter().filter_map(registry_of).collect();
+    let unused: BTreeSet<String> = (removed.iter())
+        .filter_map(registry_of)
+        .filter(|registry| !kept_registries.contains(registry))
+        .collect();
+    providers.extend(kept);
+    let registries = tables
+        .get_mut("registries")
+        .and_then(toml::Value::as_table_mut);
+    if let Some(registries) = registries {
+        registries.retain(|name, _| !unused.contains(name));
+    }
+}
+
+fn registry_of((_, kinds): &(String, toml::Value)) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Imaged {
+        images: Images,
+    }
+    #[derive(Deserialize)]
+    struct Images {
+        registry: String,
+    }
+    let kinds = kinds.as_table()?;
+    (kinds.values()).find_map(|settings| {
+        let Imaged { images } = settings.clone().try_into().ok()?;
+        Some(images.registry)
+    })
 }
 
 fn check_unused_registries(
@@ -782,13 +828,13 @@ impl Client {
         let sent = Sent {
             controller,
             upstreams,
-            modal: self.controller.modal.clone(),
+            parts: self.controller.parts.clone(),
         };
         (sent, keys)
     }
 
     pub fn modal_file(&self) -> Result<Option<Vec<u8>>, String> {
-        if self.controller.modal.is_none() {
+        if self.controller.parts.modal.is_none() {
             return Ok(None);
         }
         let name = &self.controller.name;

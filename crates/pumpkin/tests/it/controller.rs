@@ -641,7 +641,7 @@ fn retry_start() {
     let modal = vec![b'm'; schema::frame::MAX_BODY_BYTES + 1];
     assert_eq!(ask(&modal)["type"], "started");
     assert_eq!(ask(b"repeated")["type"], "already_started");
-    assert_eq!(fs::read(tmpfs.join("modal.toml")).unwrap(), modal);
+    assert_eq!(fs::read(tmpfs.join("modal.credentials")).unwrap(), modal);
     let argv = fs::read_to_string(scratch.0.join("bin/argv")).unwrap();
     assert_eq!(
         argv.lines()

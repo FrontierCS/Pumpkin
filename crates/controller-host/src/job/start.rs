@@ -4,6 +4,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use config::ClientPartKind;
 use controller_protocol::link::{self, JobStart, StartAnswer};
 use jobs::JOBS;
 use members::Member;
@@ -13,7 +14,7 @@ use schema::ir::Sha256Digest;
 use stdx::Context as _;
 use stdx::process::{Bound, Echo, Environment, Failure, Run};
 
-use super::{DrainStatus, Envelopes, OWN, SENT_CONFIG, SENT_MODAL, TREES};
+use super::{DrainStatus, Envelopes, OWN, SENT_CONFIG, TREES, credentials_file};
 
 mod preflight;
 
@@ -266,7 +267,7 @@ fn write_sent(start: &JobStart, sent: &Path, body: &[u8]) -> Result<(), String> 
         rest = left;
     }
     if start.modal_bytes.is_some() {
-        write(SENT_MODAL, rest)?;
+        write(&credentials_file(ClientPartKind::Modal), rest)?;
     }
     Ok(())
 }

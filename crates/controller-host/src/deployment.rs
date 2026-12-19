@@ -3,13 +3,14 @@
 // https://github.com/kubernetes/kubernetes/blob/8db047b9682a763d9110f321919afdd6e522fe72/cmd/kubeadm/app/preflight/checks.go#L71-L74
 // https://github.com/Homebrew/brew/blob/3e47189a707c739ee1278a28a3b845f5834574e6/Library/Homebrew/cmd/doctor.rb#L58-L102
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
 use aws::iam::{Allow, Filling};
 use aws::{Cli, EcrHost, ParameterArn, Problem, Region};
 use config::controller::Name;
-use config::{Config, Execution, RemoteKind};
+use config::{ClientParts, Config, Execution, RemoteKind};
 use iam::{CHECK, Principal, controller_instances};
 use instance::{Described, Instance, ProfileNamed};
 use members::Members;
@@ -190,15 +191,15 @@ fn read(cli: &Cli, settings: &ParameterArn, problems: &mut Vec<Problem>) -> Read
             return Read::default();
         }
     };
-    let modal = job::names_kind(&tables, "modal").then(modal::ClientPart::stand_in);
+    let parts = ClientParts::stand_ins(&tables);
     let upstreams = toml::Value::Table(toml::Table::new());
     let configured = job::configuration(
         tables,
         NAMED,
         envelope,
         Some(STAND_IN),
-        modal.as_ref(),
-        None,
+        &parts,
+        &BTreeMap::new(),
         &Ok(STAND_IN),
         upstreams,
     );
