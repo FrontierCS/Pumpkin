@@ -13,7 +13,7 @@ use crate::markdown::{self, Link};
 use crate::repo::{Repo, STEP_TIMEOUT};
 use crate::{Result, build, embedded, ran, read, root, step, tools};
 
-const SHIPPED: [&str; 3] = ["README.md", "docs", "examples"];
+const SHIPPED: [&str; 2] = ["README.md", "docs"];
 
 const UNSHIPPED: [&str; 1] = ["docs/dev"];
 

@@ -160,7 +160,7 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
         };
         removed.map_err(|error| format!("removing {} failed: {error}", path.display()))?;
     }
-    copy_tree(&root().join("examples"), &repo)?;
+    copy_tree(&root().join("docs/examples"), &repo)?;
     copy_tree(
         &root().join("src/tools/xtask/src/live/smoke"),
         &repo.join("smoke"),

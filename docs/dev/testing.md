@@ -12,7 +12,7 @@ Make a snapshot show the behavior the test pins, so a diff shows the change it c
 - CLI help snapshots are SVG files in `src/app/pumpkin/tests/it/help/`, which `cargo xtask update snapshots --package pumpkin help::` rewrites. When one differs, the test fails with that file and the command that updates it.
 - A `snapshot` block holds a test's expected output directly in a guide. To find the test, search for the block's name, as in `git grep --line-number '"hello-summary"'`. When the output differs, the failing test prints the command that updates the block. For example, `cargo xtask update snapshots --package lang language_reference` updates the tables in the language guide.
 
-The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:
+The Hello summary in the README, its verdict in the record guide, and the inline expectation of `run::writes_only_in_its_workspace` come from a test that needs containerd and BuildKit. CI uses neither, so it cannot tell when a change to `docs/examples/hello/` leaves them stale. After such a change, refresh them on a local containerd and BuildKit setup:
 
 ```sh
 cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_its_workspace
@@ -22,10 +22,10 @@ cargo xtask update snapshots --containerd --package pumpkin run::writes_only_in_
 
 ## Examples in documentation
 
-In [examples/hello/count.star](../../examples/hello/count.star), `# section:count` and `# endsection:count` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
+In [docs/examples/hello/count.star](../examples/hello/count.star), `# section:count` and `# endsection:count` mark the lines shown in the [language guide](../language.md). To include that section in another guide, copy the following Markdown:
 
 ````markdown
-<!-- include: examples/hello/count.star#count -->
+<!-- include: docs/examples/hello/count.star#count -->
 
 ```python
 

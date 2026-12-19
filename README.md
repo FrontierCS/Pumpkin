@@ -10,7 +10,7 @@ Pumpkin provides abstraction and orchestration for workflows of agents: one or m
 
 ## Start
 
-Run the [Hello workflow](examples/hello/task.star) on Linux x86-64 with local containerd and BuildKit:
+Run the [Hello workflow](docs/examples/hello/task.star) on Linux x86-64 with local containerd and BuildKit:
 
 ```console
 $ git clone https://github.com/FrontierCS/Pumpkin && cd Pumpkin
@@ -18,10 +18,10 @@ $ curl --fail --location --output .pumpkinversion https://github.com/FrontierCS/
 $ read -r tag _ < .pumpkinversion && git checkout --quiet "$tag"
 $ curl --fail --location --remote-name "https://github.com/FrontierCS/Pumpkin/releases/download/$tag/pumpkin"
 $ chmod +x pumpkin
-$ ./pumpkin run examples/hello/task.star --config examples/containerd.toml --wait
+$ ./pumpkin run docs/examples/hello/task.star --config docs/examples/containerd.toml --wait
 ```
 
-It needs two free cores, a containerd daemon, and BuildKit 0.11 or newer: `buildctl` on `PATH` and a daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `examples/containerd.toml` if your daemons listen elsewhere.
+It needs two free cores, a containerd daemon, and BuildKit 0.11 or newer: `buildctl` on `PATH` and a daemon configured with `[worker.containerd]` sharing the same namespace (`pumpkin` by default). Adjust `host`, `socket`, or `namespace` in `docs/examples/containerd.toml` if your daemons listen elsewhere.
 
 An agent submits a greeting, and the final call returns its byte and line counts. The run's summary includes this line, where the ID and record path vary:
 
@@ -38,7 +38,7 @@ To inspect the run, open the URL that `./pumpkin view --runs .pumpkin/runs` prin
 
 ## Documentation
 
-- **Write a task.** Adapt one of the [examples](examples/README.md). Define [roles and grants](docs/workflows.md) in [Starlark](docs/language.md). Give a role access to models through a [route](docs/models.md#a-route).
+- **Write a task.** Adapt one of the [examples](docs/examples/README.md). Define [roles and grants](docs/workflows.md) in [Starlark](docs/language.md). Give a role access to models through a [route](docs/models.md#a-route).
 - **Run and inspect a task.** Configure [sandbox providers](docs/providers.md) and [model upstreams and prices](docs/models.md#upstreams-and-prices). [Start and follow a run](docs/running.md), then inspect its [record](docs/record.md).
 
 The [glossary](docs/glossary.md) defines Pumpkin's terms.

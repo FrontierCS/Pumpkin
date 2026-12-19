@@ -7,6 +7,7 @@ const CONTRIBUTORS: &str = "docs/dev";
 pub(super) fn check(documents: &[(String, String)]) -> Vec<String> {
     let users = documents.iter().filter(|(path, _)| {
         path == "README.md"
+            || path.starts_with("docs/examples/")
             || path
                 .strip_prefix("docs/")
                 .is_some_and(|name| !name.contains('/'))

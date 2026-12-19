@@ -185,7 +185,7 @@ fn write_repository(scratch: &Scratch, dir: &str) {
     );
     write("lib/bench.star", LIBRARY);
     copy_tree(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/harness/codex"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples/harness/codex"),
         &scratch.0.join(dir).join("harness/codex"),
     );
     write("shared/README", "What every image of the tasks copies.\n");
@@ -846,7 +846,7 @@ fn library_labels_never_read_task_files() {
     );
 }
 
-/// The `--arg`s that [`examples`] checks an example with, by its entry file below `examples/`.
+/// The `--arg`s that [`examples`] checks an example with, by its entry file below `docs/examples/`.
 /// An entry file not listed here needs no argument.
 const EXAMPLE_ARGS: &[(&str, &[&str])] = &[
     ("agy/task.star", &["--arg", "model=gemini-4-hydrogen"]),
@@ -864,7 +864,7 @@ const EXAMPLE_ARGS: &[(&str, &[&str])] = &[
 #[test]
 fn examples() {
     let scratch = Scratch::new();
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples");
     let mut names = Vec::new();
     let root = scratch.0.join("examples");
     fs::create_dir(&root).unwrap();
@@ -943,9 +943,9 @@ fn readme_start() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut command = scratch.pumpkin(&[
         "check",
-        "examples/hello/task.star",
+        "docs/examples/hello/task.star",
         "--config",
-        "examples/containerd.toml",
+        "docs/examples/containerd.toml",
     ]);
     command.current_dir(root);
     check(
@@ -954,7 +954,7 @@ fn readme_start() {
         false,
         &[],
         &expect![[r#"
-            $ pumpkin check examples/hello/task.star --config examples/containerd.toml
+            $ pumpkin check docs/examples/hello/task.star --config docs/examples/containerd.toml
             exit status: Some(0)"#]],
     );
 }

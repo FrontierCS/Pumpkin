@@ -578,7 +578,7 @@ fn audience() {
             .to_owned();
     let style = "# Style\n\n## Errors\n\n[Running](../running.md)\n".to_owned();
     let figure = "<svg><title>The driver</title><desc>The driver.</desc></svg>\n".to_owned();
-    let example = "[Style](../docs/dev/style.md)\n".to_owned();
+    let example = "[Style](../dev/style.md)\n".to_owned();
     check(
         &[
             ("README.md", readme, Tracked),
@@ -586,12 +586,13 @@ fn audience() {
             ("docs/running.md", page, Tracked),
             ("docs/dev/style.md", style, Tracked),
             ("docs/dev/figures/driver.svg", figure, Tracked),
-            ("examples/README.md", example, Tracked),
+            ("docs/examples/README.md", example, Tracked),
         ],
         tidy,
         &expect![[r#"
             README.md:1:30: a link to `docs/dev/style.md#errors`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
             README.md:2:16: an image of `docs/dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
+            docs/examples/README.md:1:9: a link to `../dev/style.md`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
             docs/running.md:1:9: a link to `dev/style.md`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
             docs/running.md:1:29: a link to `../docs/dev/`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
             docs/running.md:2:33: an image of `dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it"#]],

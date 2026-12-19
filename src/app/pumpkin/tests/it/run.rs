@@ -1505,7 +1505,7 @@ fn write_hello(scratch: &Scratch, label: &str) {
 }
 
 fn write_example(scratch: &Scratch, example: &str, files: &[&str], label: &str) {
-    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/examples");
     let own = files.iter().map(|file| format!("{example}/{file}"));
     for file in std::iter::once("PUMPKIN.star".to_owned()).chain(own) {
         let text = fs::read_to_string(examples.join(&file)).unwrap();
