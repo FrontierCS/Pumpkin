@@ -7,9 +7,7 @@ use std::{fmt, thread};
 use carrier::Carried;
 use schema::frame;
 use schema::ir::GpuModel;
-use schema::sandbox::{
-    FromSandbox, Hello, HelloReply, MAX_HELLO_BYTES, ToSandbox, read_hello_reply,
-};
+use schema::sandbox::{FromSandbox, Hello, MAX_HELLO_BYTES, ToSandbox};
 use stdx::process::{self, Bound, Echo, Environment, Run, printed};
 use stdx::{Context, unpoisoned};
 
@@ -56,8 +54,6 @@ pub(crate) fn serve(
     served.context("the session with the gateway failed")
 }
 
-/// The sandbox's GPUs, each by its model, as `nvidia-smi` names them within `GPUS_TIMEOUT`;
-/// none where it isn't on `PATH`, fails, or names none.
 pub(crate) fn gpus() -> Option<Vec<GpuModel>> {
     let mut nvidia_smi = process::command("nvidia-smi", Environment::Inherited);
     nvidia_smi.args(["--query-gpu=name", "--format=csv,noheader"]);
@@ -81,22 +77,8 @@ fn hello(gpus: Option<Vec<GpuModel>>) -> Hello {
     Hello { gpus: None }
 }
 
-// No read timeout: on local sockets the gateway only accepts after create returns, and closes the
-// connection at its startup deadline.
 fn open(mut carried: &Carried, hello: &Hello) -> Result<(), String> {
-    frame::write(&mut carried, hello, &[]).context("sending the hello failed")?;
-    // Unbuffered, as a frame is read to its end and no further, so that the session's reads,
-    // through a buffer of their own, start at the gateway's first request.
-    let answer = read_hello_reply(&mut carried).context("reading its answer failed")?;
-    match answer {
-        Some(HelloReply::Accepted) => Ok(()),
-        Some(HelloReply::Refused { message }) => Err(format!("it refused the session: {message}")),
-        None => Err(
-            "it closed the connection before it answered the hello: expected it to \
-                     accept or refuse the session"
-                .to_owned(),
-        ),
-    }
+    frame::write(&mut carried, hello, &[]).context("sending the hello failed")
 }
 
 #[derive(Clone)]
@@ -167,8 +149,6 @@ impl Session {
         }
     }
 
-    /// Serves a request with `serve`, which replies to it, on a thread named `name`, or on this
-    /// thread if that one can't start.
     fn aside(
         &self,
         name: &str,

@@ -18,8 +18,8 @@ use schema::ir::{AbsolutePath, GpuModel};
 use schema::sandbox::op::OpReply;
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Hello, HelloReply, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
-    OpPayloadLimit, PROTOCOL_VERSION, RelativePath, ToSandbox, file_mode,
+    Hello, MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUESTS_IN_FLIGHT, MAX_OP_PAYLOAD_BYTES,
+    OpPayloadLimit, RelativePath, ToSandbox, file_mode,
 };
 use serde_json::{Value, json};
 use stdx::time::{Clock, Machine};
@@ -42,8 +42,6 @@ fn open_pair(
         || false,
     )
     .unwrap();
-    let (reply, _) = frame::read::<HelloReply>(&mut peer).unwrap().unwrap();
-    assert_eq!(reply, HelloReply::Accepted);
     (session, rx, peer)
 }
 
@@ -74,7 +72,7 @@ fn open_raw(
 #[test]
 fn hellos() {
     let gpu = GpuModel::try_from("NVIDIA H100".to_owned()).unwrap();
-    let (res, mut peer) = open_raw(hung(), false, |p| {
+    let (res, _peer) = open_raw(hung(), false, |p| {
         let hello = Hello {
             gpus: Some(vec![gpu.clone()]),
         };
@@ -82,20 +80,12 @@ fn hellos() {
     });
     let session = res.unwrap();
     assert_eq!(session.gpus(), Some(&[gpu][..]));
-    assert_eq!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Accepted
-    );
     drop(session);
 
-    let (res, mut peer) = open_raw(hung(), false, |p| {
-        frame::write(p, &json!({ "version": PROTOCOL_VERSION + 1 }), &[]).unwrap();
+    let (res, _peer) = open_raw(hung(), false, |p| {
+        frame::write(p, &json!({ "gpus": "none" }), &[]).unwrap();
     });
     assert_eq!(res.unwrap_err().kind(), ErrorKind::InvalidData);
-    assert!(matches!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Refused { .. }
-    ));
 
     let (carried, peer) = carried_pair();
     drop(peer);
@@ -118,16 +108,10 @@ fn hellos() {
     let (res, _peer) = open_raw(Machine.now(), false, |_| {});
     assert_eq!(res.unwrap_err().kind(), ErrorKind::TimedOut);
 
-    // Stopped cancels even when a valid hello is already buffered, writing no reply.
-    let (res, mut peer) = open_raw(hung(), true, |p| {
+    let (res, _peer) = open_raw(hung(), true, |p| {
         frame::write(p, &Hello { gpus: None }, &[]).unwrap();
     });
     assert_eq!(res.unwrap_err().kind(), ErrorKind::Other);
-    peer.set_read_timeout(Some(HUNG)).unwrap();
-    assert!(matches!(
-        frame::read::<HelloReply>(&mut peer),
-        Ok(None) | Err(_)
-    ));
 }
 
 type RawFrame = (Value, Vec<u8>);
@@ -184,7 +168,6 @@ fn trees_and_protocol() {
     let data_f = |b: &[u8]| (json!({ "type": "data" }), b.to_vec());
     let end_f = || (json!({ "type": "end" }), vec![]);
 
-    // Happy-path tree collect.
     let (res, files) = collect_case(
         vec![dir_e("a"), file_e("a/b", 2), data_f(b"hi"), end_f()],
         limits,
@@ -192,7 +175,6 @@ fn trees_and_protocol() {
     assert!(res.is_ok());
     assert_eq!(files, vec!["a/b"]);
 
-    // Security & malformed-tree rejections abort the session.
     let bad_trees = vec![
         vec![file_e("../escape", 1), data_f(b"x"), end_f()],
         vec![file_e("/etc/x", 0)],
@@ -217,13 +199,11 @@ fn trees_and_protocol() {
         assert_eq!(res.unwrap_err().kind(), ErrorKind::ConnectionAborted);
     }
 
-    // Byte & entry limits return FileTooLarge without killing the session.
     let (res, _) = collect_case(vec![file_e("big", 9)], limits);
     assert_eq!(res.unwrap_err().kind(), ErrorKind::FileTooLarge);
     let (res, _) = collect_case(vec![dir_e("a"), dir_e("b"), dir_e("c"), dir_e("d")], limits);
     assert_eq!(res.unwrap_err().kind(), ErrorKind::FileTooLarge);
 
-    // Out-of-turn frame and unknown stream ID abort the session.
     for bad in [
         json!({ "type": "end", "stream": 1 }),
         json!({ "type": "done", "stream": 99 }),
@@ -249,7 +229,6 @@ fn ops() {
     let limit = OpPayloadLimit::try_from(4).unwrap();
     let call = |op: u32, size: u64| json!({ "type": "op", "op": op, "call": { "kind": "call", "grant": "train", "arguments": {} }, "size": size });
 
-    // Over-limit payload is refused after draining, then a valid op and a too-long reply recover.
     let (mut session, rx, mut peer) = open_pair(Some(limit), false);
     frame::write(&mut peer, &call(1, 5), &[]).unwrap();
     frame::write(&mut peer, &json!({ "type": "op_data", "op": 1 }), b"abcde").unwrap();
@@ -274,7 +253,6 @@ fn ops() {
             .kind(),
         ErrorKind::InvalidInput
     );
-    // Gateway automatically sent a short refusal and kept the session alive.
     let (ToSandbox::OpReply { op: 2, .. }, _) = frame::read(&mut peer).unwrap().unwrap() else {
         panic!("expected op 2 refusal");
     };
@@ -282,7 +260,6 @@ fn ops() {
     let _ = wait_ended(&rx);
     drop(session);
 
-    // Protocol-breaking op sequences abort the session (including passive ops=None).
     let bad_ops: Vec<(Option<OpPayloadLimit>, Vec<RawFrame>)> = vec![
         (None, vec![(call(1, 0), vec![])]),
         (
@@ -332,7 +309,6 @@ fn assert_protocol_abort(ops: Option<OpPayloadLimit>, models: bool, frames: Vec<
 fn model_requests() {
     let req = |id: u32, size: u64| json!({ "type": "model_request", "request": id, "method": "POST", "path": "/", "headers": [["content-type", "application/json"]], "size": size });
 
-    // Full flight of 7 released allows an 8th request.
     let (session, rx, mut peer) = open_pair(None, true);
     for id in 0..u32::try_from(MAX_MODEL_REQUESTS_IN_FLIGHT).unwrap() {
         frame::write(&mut peer, &req(id, 2), &[]).unwrap();
@@ -486,16 +462,11 @@ fn open_with_clock(
         || false,
     )
     .unwrap();
-    assert_eq!(
-        frame::read::<HelloReply>(&mut peer).unwrap().unwrap().0,
-        HelloReply::Accepted
-    );
     (session, rx, peer)
 }
 
 #[test]
 fn hello_and_write_deadlines() {
-    // `read_hello` bounds each poll by `left`, not `look.min(POLL)`, when `left` is shorter.
     let (carried, _peer) = carried_pair();
     let (tx, _rx) = mpsc::channel();
     let stepping = FakeClock::stepping(Duration::from_micros(10), Some(HUNG));
@@ -513,7 +484,6 @@ fn hello_and_write_deadlines() {
     assert_eq!(err.kind(), ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_millis(100));
 
-    // Stalled large `put` times out in non-mutating `Until::write` and ends the session.
     let (mut session, rx, _peer) = open_pair(None, false);
     let payload = vec![b'x'; 4 << 20];
     let dir = AbsolutePath::try_from("/in".to_owned()).unwrap();
@@ -537,7 +507,6 @@ fn hello_and_write_deadlines() {
 
 #[test]
 fn deadlines() {
-    // `freeze` expires promptly once `FakeClock` advances to its deadline.
     let clock = FakeClock::new(Some(Duration::from_millis(5)));
     let (mut session, rx, mut peer) = open_with_clock(&clock, None);
     let peer_clock = clock.clone();
@@ -559,7 +528,6 @@ fn deadlines() {
     drop(session);
     responder.join().unwrap();
 
-    // Op reply past its `FakeClock` deadline fails without sending a frame.
     let clock = FakeClock::new(Some(Duration::from_millis(5)));
     let (mut session, rx, mut peer) = open_with_clock(&clock, Some(OpPayloadLimit::NONE));
     frame::write(

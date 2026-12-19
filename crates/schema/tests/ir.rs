@@ -1,9 +1,3 @@
-//! The workflow IR and its parsing, tested through the crate's public API against a complete
-//! workflow, [`workflow`], beside the crate's other schemas.
-//!
-//! The workflow stays whole, as the IR's golden fixture: every IR case is a change to it
-//! (`workflow`, `fixture_with`).
-
 #![expect(
     clippy::unwrap_used,
     reason = "a test helper fails the test that calls it"
@@ -18,11 +12,11 @@ use schema::sandbox::op::{
     TransferEnd, TransferStatus,
 };
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, ExitStatus, HelloReply, MAX_ATTESTATION_BYTES,
-    MAX_HELLO_BYTES, MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit,
-    Presented, RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env,
-    command_stderr, command_stdin, command_stdout, hello_decoder, pumpkin_dir, pumpkin_subdirs,
-    read_attestation, read_grant, read_hello, read_route, route, write_presentation,
+    Admission, Attestation, Endpoint, ExitStatus, MAX_ATTESTATION_BYTES, MAX_HELLO_BYTES,
+    MAX_OP_PAYLOAD_BYTES, MAX_ROUTE_BYTES, MAX_TRANSFER_BYTES, OpPayloadLimit, Presented,
+    RegistrationGrant, RelativePath, TlsIdentity, ToSandbox, command_env, command_stderr,
+    command_stdin, command_stdout, pumpkin_dir, pumpkin_subdirs, read_attestation, read_grant,
+    read_hello, read_route, route, write_presentation,
 };
 use schema::workflow::{MAX_RUN_SECONDS, StartupSeconds, UsdPerHour, Workflow};
 use schema::{frame, ir};
@@ -32,7 +26,6 @@ use test_support::workflows::{accompanied, asset_file, companion, fixture_with, 
 
 const HEX: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// Checks what becomes of each case against `expect`, a line each.
 fn check<C: Case>(cases: impl IntoIterator<Item = C>, expect: &Expect) {
     let actual: Vec<String> = cases.into_iter().map(Case::outcome).collect();
     expect.assert_eq(&actual.join("\n"));
@@ -42,15 +35,12 @@ trait Case {
     fn outcome(self) -> String;
 }
 
-/// An IR, which parses, or fails to deserialize, or breaks rules, each at a place that resolves
-/// in the IR's JSON.
 impl Case for Value {
     fn outcome(self) -> String {
         serde_json::from_value::<ir::Workflow>(self).outcome()
     }
 }
 
-/// An IR as read, from a `Value` or from text.
 impl Case for Result<ir::Workflow, serde_json::Error> {
     fn outcome(self) -> String {
         match self {
@@ -72,8 +62,6 @@ impl Case for Result<ir::Workflow, serde_json::Error> {
     }
 }
 
-/// An op's reply as JSON, which reads as the reply shown and writes back as itself, or fails to
-/// read.
 struct Reply(&'static str);
 
 impl Case for Reply {
@@ -104,8 +92,6 @@ fn valid<T: TryFrom<String, Error = String>>(value: &str) -> T {
     T::try_from(value.to_owned()).unwrap()
 }
 
-/// A relative path below an absolute one, as a role's commands find a path of the in-sandbox
-/// contract below `pumpkin_dir()`.
 struct Joined(ir::AbsolutePath, RelativePath);
 
 impl Case for Joined {
@@ -114,7 +100,6 @@ impl Case for Joined {
     }
 }
 
-/// A command's environment as its IR gives it, and as the command runs with it.
 struct CommandEnv(Value);
 
 impl Case for CommandEnv {
@@ -125,8 +110,6 @@ impl Case for CommandEnv {
     }
 }
 
-/// Where the gateway dials a sandbox that listens: a DNS name and a port, which parse, or are
-/// refused.
 struct At<'a>(&'a str, u16);
 
 impl Case for At<'_> {
@@ -168,7 +151,6 @@ fn endpoints() {
     );
 }
 
-/// A class's price as JSON, and how it writes back, or why it is refused.
 struct Price(Value);
 
 impl Case for Price {
@@ -258,7 +240,6 @@ fn op_replies() {
     );
 }
 
-/// An op's call as JSON, which reads as the call shown and writes back as itself, or fails to read.
 struct Call(String);
 
 impl Case for Call {
@@ -273,7 +254,6 @@ impl Case for Call {
     }
 }
 
-// An op on `main` is written without its container.
 #[test]
 fn lease_op_containers() {
     let op = |op: &str| {
@@ -299,8 +279,6 @@ fn lease_op_containers() {
     );
 }
 
-/// An output's end, as a lease's status gives it ([`op::output_tail`]): how many characters it
-/// keeps, and how many bytes they take as JSON writes them.
 struct Tail(&'static str, Vec<u8>);
 
 impl Case for Tail {
@@ -315,8 +293,6 @@ impl Case for Tail {
     }
 }
 
-/// A lease's status with every field at its largest, `last` as given, in a reply's frame: how
-/// many bytes the frame's message takes, or why it can't be written.
 struct Largest(op::Last);
 
 impl Case for Largest {
@@ -442,7 +418,7 @@ fn a_partial_attestation_resumes_before_the_hello() {
         }
     }
 
-    let header = json!({"version": schema::sandbox::PROTOCOL_VERSION}).to_string();
+    let header = json!({}).to_string();
     let mut wire = framed(&header, 3);
     let end = wire.len();
     let hello = framed(&header, 0);
@@ -518,15 +494,11 @@ fn presentations_and_admissions() {
     write_presentation(&mut grant_wire, Presented::Grant(&grant)).unwrap();
     assert_eq!(read_grant(&mut &*grant_wire).unwrap(), Some(grant.clone()));
 
-    assert!(
-        read_grant(&mut &*framed(r#"{"version":6}"#, 16))
-            .unwrap()
-            .is_some()
-    );
+    assert!(read_grant(&mut &*framed(r#"{}"#, 16)).unwrap().is_some());
     for bad in [
-        framed(r#"{"version":6}"#, 0),
-        framed(r#"{"version":6}"#, 17),
-        framed(r#"{"version":6,"gpus":[]}"#, 16),
+        framed(r#"{}"#, 0),
+        framed(r#"{}"#, 17),
+        framed(r#"{"gpus":[]}"#, 16),
         framed(r#"{"type":"admitted"}"#, 16),
     ] {
         assert_eq!(
@@ -536,7 +508,7 @@ fn presentations_and_admissions() {
     }
 
     assert_eq!(
-        read_attestation(&mut &*framed(r#"{"version":6}"#, MAX_ATTESTATION_BYTES))
+        read_attestation(&mut &*framed(r#"{}"#, MAX_ATTESTATION_BYTES))
             .unwrap()
             .unwrap()
             .bytes()
@@ -544,28 +516,23 @@ fn presentations_and_admissions() {
         MAX_ATTESTATION_BYTES
     );
     for bad in [
-        framed(r#"{"version":6}"#, 0),
-        framed(r#"{"version":6}"#, MAX_ATTESTATION_BYTES + 1),
+        framed(r#"{}"#, 0),
+        framed(r#"{}"#, MAX_ATTESTATION_BYTES + 1),
     ] {
         assert_eq!(
             read_attestation(&mut &*bad).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
     }
-    let v4_err =
-        read_attestation(&mut &*framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1)).unwrap_err();
-    assert_eq!(v4_err.kind(), ErrorKind::InvalidData);
-    assert!(v4_err.to_string().contains("protocol 4"));
 
     assert_eq!(
         serde_json::from_str::<Admission>(r#"{"type":"admitted"}"#).unwrap(),
         Admission::Admitted
     );
-    assert!(matches!(
+    assert!(
         serde_json::from_str::<Admission>(r#"{"type":"refused","message":"no","extra":1}"#)
-            .unwrap(),
-        Admission::Refused { .. }
-    ));
+            .is_err()
+    );
     assert!(serde_json::from_str::<Admission>(r#"{"type":"accepted"}"#).is_err());
 
     let diff_first =
@@ -578,52 +545,24 @@ fn presentations_and_admissions() {
 }
 
 #[test]
-fn stale_sandboxd_is_refused_before_any_ops() {
-    let stale = |bytes| framed(r#"{"version":5}"#, bytes);
-    for error in [
-        read_grant(&mut &*stale(16)).unwrap_err(),
-        read_attestation(&mut &*stale(1)).unwrap_err(),
-        read_hello(&mut &*stale(0)).unwrap_err(),
-    ] {
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(
-            error.to_string().contains("protocol 5: expected 6"),
-            "{error}"
-        );
-    }
-}
-
-#[test]
 fn hellos_and_bounds() {
-    assert_eq!(
-        serde_json::from_str::<HelloReply>(r#"{"type":"accepted","future":true}"#).unwrap(),
-        HelloReply::Accepted
-    );
-    assert!(matches!(
-        serde_json::from_str::<HelloReply>(r#"{"type":"refused","message":"no"}"#).unwrap(),
-        HelloReply::Refused { .. }
-    ));
-
     assert!(
-        read_hello(&mut &*framed(r#"{"version":6}"#, 0))
+        read_hello(&mut &*framed(r#"{}"#, 0))
             .unwrap()
             .unwrap()
             .gpus
             .is_none()
     );
-    let gpus = read_hello(&mut &*framed(r#"{"version":6,"gpus":["NVIDIA H100"]}"#, 0))
+    let gpus = read_hello(&mut &*framed(r#"{"gpus":["NVIDIA H100"]}"#, 0))
         .unwrap()
         .unwrap()
         .gpus
         .unwrap();
     assert_eq!(gpus.len(), 1);
     for bad in [
-        framed(r#"{"version":6,"gpus":["bad\u0000"]}"#, 0),
-        framed(
-            r#"{"version":6,"grant":"00112233445566778899aabbccddeeff"}"#,
-            0,
-        ),
-        framed(r#"{"version":6}"#, 1),
+        framed(r#"{"gpus":["bad\u0000"]}"#, 0),
+        framed(r#"{"grant":"00112233445566778899aabbccddeeff"}"#, 0),
+        framed(r#"{}"#, 1),
         framed("not json", 0),
         framed(&"a".repeat(MAX_HELLO_BYTES + 1), 0),
     ] {
@@ -632,12 +571,6 @@ fn hellos_and_bounds() {
             ErrorKind::InvalidData
         );
     }
-    let wire = framed(r#"{"version":4}"#, MAX_ATTESTATION_BYTES + 1);
-    let mut bytes = wire.as_slice();
-    let hello_v4 = hello_decoder().push(&mut bytes).unwrap_err();
-    assert_eq!(hello_v4.kind(), ErrorKind::InvalidData);
-    assert_eq!(bytes.len(), 4);
-    assert!(hello_v4.to_string().contains("protocol 4"));
 
     assert!(frame::read::<Value>(&mut &b""[..]).unwrap().is_none());
     assert_eq!(
@@ -651,7 +584,6 @@ fn hellos_and_bounds() {
     assert!(OpPayloadLimit::try_from(MAX_OP_PAYLOAD_BYTES + 1).is_err());
 }
 
-/// What a peer sent a relay first, and what reading its route gives and leaves unread.
 struct Routed(Vec<u8>);
 
 impl Case for Routed {
@@ -693,7 +625,6 @@ fn routes() {
     );
 }
 
-/// A TLS identity's digits, as its two variables hold them, and what reading them gives.
 struct Identity(&'static str, &'static str);
 
 impl Case for Identity {
@@ -764,7 +695,6 @@ fn in_sandbox_contract() {
     );
 }
 
-/// The work deadline, each agent's local functions and route, and the final call's input.
 struct Parsed(Value);
 
 impl Case for Parsed {
@@ -905,8 +835,6 @@ fn grant_help() {
     );
 }
 
-/// A workflow whose agent leases the runner `gpu`. It shows the session's entry in the agent's ops
-/// reply, then the lines of its guide about the session.
 struct Leasing(Value);
 
 impl Case for Leasing {
@@ -930,8 +858,6 @@ impl Case for Leasing {
     }
 }
 
-// An agent learns its runner's companions from its ops reply and its guide, which name none for a
-// runner without companions.
 #[test]
 fn session_containers() {
     let two = json!([companion("scheduler", '4'), companion("swe-000", '5')]);
@@ -1292,7 +1218,6 @@ fn needs_values() {
     );
 }
 
-/// A name for a runner's companion, which it is, or why it isn't.
 struct CompanionNamed(String);
 
 impl Case for CompanionNamed {
@@ -1690,8 +1615,6 @@ fn companions() {
     );
 }
 
-/// [`leasing`]'s workflow, with a target, `verifier`, of an image of its own, of the agent's job
-/// function `check`.
 fn calling() -> Value {
     let mut ir = leasing();
     let mut verifier = ir["roles"][3].clone();
@@ -1711,8 +1634,6 @@ fn calling() -> Value {
     ir
 }
 
-/// [`calling`]'s workflow, whose target holds the agent's model route and a session, `box`, of a
-/// runner of an image of its own.
 fn target_holding() -> Value {
     let mut ir = calling();
     let mut boxed = ir["roles"][3].clone();
@@ -1813,8 +1734,6 @@ fn job_functions() {
     );
 }
 
-/// [`leasing`]'s workflow, with a runner, `checker`, of the image of the final call's target,
-/// which the target leases under its grant `box`.
 fn target_leasing() -> Value {
     let mut ir = leasing();
     let mut checker = ir["roles"][3].clone();
@@ -1888,8 +1807,6 @@ fn broken_roles() {
     );
 }
 
-/// The texts that a caller of `submit` gives its arguments, each `(name, text)`, and what
-/// reading them against `submit`'s parameters gives.
 struct Given(&'static [(&'static str, &'static str)]);
 
 impl Case for Given {

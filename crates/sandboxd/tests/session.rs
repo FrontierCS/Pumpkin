@@ -1,12 +1,3 @@
-//! `sandboxd` and the gateway's end of its session, together, meeting at a socket of the
-//! sandbox's own, at a TCP address on the loopback, or where `sandboxd` listens on the loopback,
-//! behind the stand-in TLS edge. A companion's listens under TLS of its own, behind a stand-in
-//! relay too. `sandboxd` runs here as an ordinary process, not as a
-//! sandbox's first process, and a temporary directory stands in for the sandbox. So `sandboxd`
-//! serves no ops, which it serves only at the sandbox's own `/pumpkin`, nor the model endpoint,
-//! at a port of the sandbox's own loopback. A fake gateway sends what the gateway's end never
-//! would, or holds up what only a slow link would, having read the hello.
-
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -39,11 +30,10 @@ use schema::frame::MAX_BODY_BYTES;
 use schema::ir::{AbsolutePath, Argv, CompanionName, Env, EnvVar, Mode, Name};
 use schema::sandbox::tree::Limits;
 use schema::sandbox::{
-    Admission, Endpoint, Entry, ExitStatus, FromSandbox, HelloReply, LISTEN_PORT, Launch,
-    Listening, PROTOCOL_VERSION, Presented, PrivateDial, RelativePath, Relayed, Root,
-    SANDBOXD_ATTESTATION, SANDBOXD_GIVEN, SANDBOXD_GRANT, SANDBOXD_TLS_CERTIFICATE,
-    SANDBOXD_TLS_KEY, SOCKET_NAME, SocketDial, ToSandbox, dir_mode, file_mode, read_admission,
-    write_presentation,
+    Admission, Endpoint, Entry, ExitStatus, FromSandbox, LISTEN_PORT, Launch, Listening, Presented,
+    PrivateDial, RelativePath, Relayed, Root, SANDBOXD_ATTESTATION, SANDBOXD_GIVEN, SANDBOXD_GRANT,
+    SANDBOXD_TLS_CERTIFICATE, SANDBOXD_TLS_KEY, SOCKET_NAME, SocketDial, ToSandbox, dir_mode,
+    file_mode, read_admission, read_hello, write_presentation,
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
@@ -55,30 +45,23 @@ type Session = gateway::Session<Machine>;
 
 const PATH_ONLY: Environment = Environment::Only(&["PATH"]);
 
-// The programs that `sandboxd` and the tests' commands run, on a `PATH` of their own. Its
-// `nvidia-smi` names no GPU, so the hello names none and no start waits on a probe for them.
+// The `PATH`'s `nvidia-smi` names no GPU, so the hello names none and no start waits on a probe
+// for them.
 const TOOLS: [&str; 8] = ["sh", "env", "sleep", "stat", "chmod", "mkdir", "wc", "cp"];
 
-// An `nvidia-smi` that records the environment it is run with, beside itself, and fails.
 const PROBE: &str = "#!/bin/sh\nenv > \"$0.env\"\nexit 1\n";
 
-// A registration grant that no gateway of the tests issues.
 const GRANT: &str = "00112233445566778899aabbccddeeff";
 
-// The companion whose `sandboxd` listens under TLS.
 const COMPANION: &str = "companion";
 
-// The attestation of the sandbox that dials over TCP, which its registration's check admits.
 const ATTESTATION: &str = "the sandbox's attestation";
 
 #[derive(Clone, Copy)]
 enum Meeting {
-    // `sandboxd` gets each of `SANDBOXD_GIVEN` in its environment all the same, which a command
-    // and the probe for GPUs show they don't get.
     Socket,
     Tcp,
     Listen,
-    // As the companion `COMPANION`, under TLS, behind a stand-in for its sandbox's relay.
     Relayed,
 }
 
@@ -180,8 +163,6 @@ impl Sandbox {
         if let Gateway::Listen(address) = gateway {
             listened(address);
             if matches!(meeting, Meeting::Relayed) {
-                // A peer that speaks no TLS comes first, and presents the grant in the clear. The
-                // gateway's meeting comes after it, so the listen went on.
                 let hello = heard_hello(address.into(), &in_the_clear);
                 assert!(!hello, "a peer that speaks no TLS was to hear no hello");
             }
@@ -296,7 +277,6 @@ fn companion() -> CompanionName {
     CompanionName::try_from(COMPANION.to_owned()).unwrap()
 }
 
-/// What `relayed` gives its companion's `sandboxd`, each in the variable that holds it.
 fn given(relayed: &Relayed) -> [(&'static str, String); 3] {
     let Relayed { grant, identity } = relayed;
     [
@@ -314,7 +294,6 @@ fn relative(path: &str) -> RelativePath {
     RelativePath::try_from(path.to_owned()).unwrap()
 }
 
-/// A `PATH` of one directory below `dir`, which holds links to [`TOOLS`], and [`PROBE`].
 fn tools(dir: &Path) -> OsString {
     let path = env::var_os("PATH").unwrap();
     let bin = dir.join("bin");
@@ -345,9 +324,8 @@ fn unlistened() -> SocketAddrV4 {
     address
 }
 
-/// Returns once a socket listens at `address`, as `/proc/net/tcp` lists it.
-// Its local address is the IP address's bytes as a native integer, then the port, in hexadecimal,
-// and `0A` is the state LISTEN (`proc_net_tcp(5)`).
+// In `/proc/net/tcp`, a socket's local address is the IP address's bytes as a native integer, then
+// the port, in hexadecimal, and `0A` is the state LISTEN (`proc_net_tcp(5)`).
 fn listened(address: SocketAddrV4) {
     let ip = u32::from_ne_bytes(address.ip().octets());
     let local = format!("{ip:08X}:{:04X}", address.port());
@@ -407,17 +385,7 @@ fn check(meeting: Meeting, scenario: impl FnOnce(&mut Sandbox) -> Vec<String>, e
     let mut sandbox = Sandbox::start(meeting);
     let mut lines = scenario(&mut sandbox);
     lines.extend(sandbox.end());
-    // The protocol's version, which a change to the protocol moves, as a hello shows it.
-    let text = (lines.join("\n"))
-        .replace(
-            &format!("\"version\":{PROTOCOL_VERSION}"),
-            "\"version\":<version>",
-        )
-        .replace(
-            &format!("\"version\": Number({PROTOCOL_VERSION})"),
-            "\"version\": Number(<version>)",
-        );
-    expect.assert_eq(&text);
+    expect.assert_eq(&lines.join("\n"));
 }
 
 impl Sandbox {
@@ -434,7 +402,6 @@ impl Sandbox {
             dir,
         } = self;
         drop(session);
-        // The meeting ends with the session it opened.
         drop(gateway);
         lines.extend(
             arrivals
@@ -481,7 +448,6 @@ fn puts_runs_and_collects() {
 
 fn put_run_collect(sandbox: &mut Sandbox) -> Vec<String> {
     let (dir, payload) = (relative("in/payload"), relative("in/payload/raw"));
-    // Over two frames, and kept as evidence, so that it is put and collected in several.
     let raw = pattern(2 * MAX_BODY_BYTES + 12345);
     let root = absolute(&sandbox.root);
     let put = [
@@ -937,40 +903,27 @@ fn listening() {
                 io::ErrorKind::ConnectionRefused
             );
 
-            // Wrong grant is turned away without admission; right grant is admitted and served.
             let apart = unlistened();
             let apart_text = apart.to_string();
             let by = unix_seconds(3600);
             let listen = ["--listen", &apart_text, "--by", &by].map(OsStr::new);
             let child = sandbox.sandboxd(&listen, &grant());
             let mut wrong_peer = dialed(apart.into());
-            frame::write(
-                &mut wrong_peer,
-                &json!({ "version": PROTOCOL_VERSION }),
-                &[0xaa; 16],
-            )
-            .unwrap();
+            frame::write(&mut wrong_peer, &json!({}), &[0xaa; 16]).unwrap();
             assert!(matches!(read_admission(&mut wrong_peer), Ok(None) | Err(_)));
 
             let ours: Vec<u8> =
                 std::array::from_fn::<u8, 16, _>(|n| u8::try_from(n * 0x11).unwrap()).into();
             let mut right_peer = dialed(apart.into());
-            frame::write(
-                &mut right_peer,
-                &json!({ "version": PROTOCOL_VERSION }),
-                &ours,
-            )
-            .unwrap();
+            frame::write(&mut right_peer, &json!({}), &ours).unwrap();
             assert_eq!(
                 read_admission(&mut right_peer).unwrap(),
                 Some(Admission::Admitted)
             );
             assert!(frame::read::<Value>(&mut right_peer).unwrap().is_some());
-            frame::write(&mut right_peer, &HelloReply::Accepted, &[]).unwrap();
             drop(right_peer);
             assert!(ended(child).contains("turned away the peer"));
 
-            // Expired `--by` exits 1 when unclaimed.
             let expired_addr = unlistened().to_string();
             let past = unix_seconds(-60);
             let expired = [&expired_addr, "--listen", "--by", &past].map(OsStr::new);
@@ -1019,7 +972,9 @@ fn heard_hello(address: SocketAddr, said: &[u8]) -> bool {
         Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
         Err(error) => panic!("{error}"),
     }
-    answer.windows(9).any(|bytes| bytes == b"\"version\"")
+    let mut answer = answer.as_slice();
+    matches!(read_admission(&mut answer), Ok(Some(Admission::Admitted)))
+        && matches!(read_hello(&mut answer), Ok(Some(_)))
 }
 
 fn unix_seconds(offset: i64) -> String {
@@ -1054,7 +1009,7 @@ fn reading_while_collecting() {
         |sandbox| {
             let tree = pattern(4 * MAX_BODY_BYTES);
             fs::write(sandbox.root.join("out/tree"), &tree).unwrap();
-            let (mut gateway, sandboxd) = accepting_gateway(sandbox, "fake.sock");
+            let (mut gateway, sandboxd) = fake_gateway(sandbox, "fake.sock");
             let frames = collect_and_put(&sandbox.root, &tree);
             let sent = (frames.iter())
                 .try_for_each(|(message, body)| frame::write(&mut gateway, message, body));
@@ -1084,7 +1039,7 @@ fn reading_while_collecting() {
     );
 }
 
-// Without its mode, which the umask decides and `modes_and_stdin` shows.
+// Without its mode, which the umask decides.
 fn entry_shown(entry: &Entry) -> String {
     match entry {
         Entry::Dir { path, mode: _ } => format!("dir {path:?}"),
@@ -1146,13 +1101,7 @@ fn hear_both(gateway: &mut UnixStream, tree: &[u8]) -> Vec<String> {
     [collect, put].into_iter().flatten().collect()
 }
 
-fn accepting_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child) {
-    let (mut connection, sandboxd, _) = fake_gateway(sandbox, name);
-    frame::write(&mut connection, &HelloReply::Accepted, &[]).unwrap();
-    (connection, sandboxd)
-}
-
-fn fake_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child, Value) {
+fn fake_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child) {
     let socket = sandbox.socket(name);
     let gateway = UnixListener::bind(&socket).unwrap();
     gateway.set_nonblocking(true).unwrap();
@@ -1175,8 +1124,8 @@ fn fake_gateway(sandbox: &Sandbox, name: &str) -> (UnixStream, Child, Value) {
     connection.set_nonblocking(false).unwrap();
     connection.set_read_timeout(Some(HUNG)).unwrap();
     connection.set_write_timeout(Some(HUNG)).unwrap();
-    let (hello, _) = frame::read::<Value>(&mut connection).unwrap().unwrap();
-    (connection, sandboxd, hello)
+    read_hello(&mut connection).unwrap().unwrap();
+    (connection, sandboxd)
 }
 
 fn sandboxd(path: &OsStr, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Child {
@@ -1188,7 +1137,6 @@ fn sandboxd(path: &OsStr, args: &[&OsStr], env: &[(&str, &OsStr)]) -> Child {
     sandboxd.stderr(Stdio::piped()).spawn().unwrap()
 }
 
-// A grant that no gateway of the tests issues, in the variable that holds it.
 fn grant() -> [(&'static str, &'static OsStr); 1] {
     [(SANDBOXD_GRANT, OsStr::new(GRANT))]
 }
@@ -1220,8 +1168,6 @@ fn ensure_busybox() {
     assert!(pulled.status.success(), "{pulled:?}");
 }
 
-/// Runs `script` over `session`, in a container whose `sandboxd` became a user, and returns its
-/// exit and what it printed, collected into `collected`.
 fn as_user(
     session: &mut Session,
     arrivals: &Receiver<Arrival>,
@@ -1267,8 +1213,6 @@ fn sh_as_user(session: &mut Session, arrivals: &Receiver<Arrival>, script: &str)
     }
 }
 
-// Containers sharing loopback with a custom `/etc/hosts` that resolves each peer's name to a
-// distinct 127.0.0.x address. The gateway meets the companion through the relay in `main`.
 #[test]
 #[ignore = "needs containerd: run cargo xtask live containerd"]
 fn relays_to_a_companion() {
@@ -1279,7 +1223,6 @@ fn relays_to_a_companion() {
     let (Listening { grant }, main) = dialer.issue().unwrap();
     let (relayed, behind) = dialer.relayed(&companion()).unwrap();
     let by = unix_seconds(3600);
-    // A container that takes a connection, reads nothing of it and never ends it.
     let deaf = [
         "nc",
         "-l",
@@ -1341,7 +1284,6 @@ fn relays_to_a_companion() {
         the companion's container, once its session ended: gone"#]].assert_eq(&lines.join("\n"));
 }
 
-/// Exercises the relay's refusal paths while a session to `COMPANION` is open.
 fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
     let mut lines = Vec::new();
     let again = routed(relay, format!("{COMPANION}\n").as_bytes());
@@ -1363,8 +1305,6 @@ fn probe_relay_refusals(relay: SocketAddr) -> Vec<String> {
     lines
 }
 
-/// Meets the `sandboxd` that `unreached` was issued for, behind the stand-in edge in front of
-/// `at`.
 fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     let port = test_support::edge::front(at);
     let endpoint = Endpoint::new(test_support::edge::NAME.to_owned(), port).unwrap();
@@ -1376,8 +1316,6 @@ fn met(unreached: Unreached, at: SocketAddr) -> (Session, Receiver<Arrival>) {
     .unwrap()
 }
 
-/// Loopback containers for the relay test, with a shared `/etc/hosts` and per-container logs.
-/// Dropping removes every container.
 struct Network {
     client: containerd::Client,
     image: containerd::ImageInfo,
@@ -1430,7 +1368,6 @@ impl Network {
         self.logs.join(format!("{host}.log"))
     }
 
-    /// Starts a container named for `host`, listening on `ip:LISTEN_PORT` until `by`.
     fn run(&self, host: &str, ip: &str, given: &[(&str, String)], by: &str, flags: &[&str]) {
         let mount = containerd::BindMount {
             source: AbsolutePath::try_from(test_support::sandboxd().to_str().unwrap().to_owned())
@@ -1444,7 +1381,6 @@ impl Network {
         self.start(host, given, &[mount], &command);
     }
 
-    /// Starts a container named for `host` with its own UTS hostname and log file.
     fn start(
         &self,
         host: &str,
@@ -1517,7 +1453,6 @@ impl Network {
         self.client.create_and_start(&config).unwrap();
     }
 
-    /// Returns once the container's task has stopped, as `sandboxd` exits when its session ends.
     fn gone(&self, host: &str) {
         let id = self.container(host);
         let by = Deadline::after(HUNG);
@@ -1535,8 +1470,6 @@ impl Network {
         }
     }
 
-    /// What the relay in the container named for `host` told of, each peer's address and each
-    /// reason of the resolver's masked.
     fn told(&self, host: &str) -> Vec<String> {
         let told = fs::read_to_string(self.log_path(host)).unwrap_or_default();
         let (from, resolved) = ("the connection from ", "didn't resolve: ");

@@ -18,8 +18,8 @@ use carrier::{Carried, Pending, Wait};
 use schema::frame;
 use schema::ir::{CompanionName, Name};
 use schema::sandbox::{
-    Admission, Attestation, Endpoint, Listening, PROTOCOL_VERSION, PrivateDial, RegistrationGrant,
-    SOCKET_NAME, SocketDial, TlsIdentity, read_grant, read_route,
+    Admission, Attestation, Endpoint, Listening, PrivateDial, RegistrationGrant, SOCKET_NAME,
+    SocketDial, TlsIdentity, read_grant, read_route,
 };
 use serde_json::{Value, json};
 use stdx::Deadline;
@@ -97,13 +97,11 @@ fn sockets() {
     assert_eq!(read_line(&carried), "from a");
     peer.join().unwrap();
 
-    // Accepted socket is unlinked immediately.
     assert_eq!(
         carrier::socket::dial(&socket).unwrap_err().kind(),
         ErrorKind::NotFound
     );
 
-    // Stop and expired deadline both fail without accepting.
     let (_, stopped_pending) = sockets.issue(&name("stop")).unwrap();
     assert_eq!(
         connect_stopped(stopped_pending).unwrap_err().kind(),
@@ -135,7 +133,7 @@ fn gateway_addresses() {
 fn present_raw(address: SocketAddr, body: &[u8]) -> Admission {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.set_read_timeout(Some(HUNG)).unwrap();
-    frame::write(&mut stream, &json!({ "version": PROTOCOL_VERSION }), body).unwrap();
+    frame::write(&mut stream, &json!({}), body).unwrap();
     frame::read::<Admission>(&mut stream).unwrap().unwrap().0
 }
 
@@ -170,7 +168,6 @@ fn attested() {
     assert_eq!(timed_out.kind(), ErrorKind::TimedOut);
     assert!(timed_out.to_string().contains("wrong ip"));
 
-    // Real both-ends dial + admission + bidirectional bytes, then replay refused.
     let attestation = Attestation::try_from(b"sandbox-a".to_vec()).unwrap();
     let sandbox = thread::spawn(move || {
         let mut carried = carrier::attested::dial(gateway, &attestation).unwrap();
@@ -183,7 +180,6 @@ fn attested() {
     let replay = Attestation::try_from(b"sandbox-a".to_vec()).unwrap();
     assert!(carrier::attested::dial(gateway, &replay).is_err());
 
-    // Stop cancels wait; dropping listener closes listening port.
     let (_, stop_unattested) = listener.issue(hung());
     let stop_pending = stop_unattested.admitting(|_, _| Err("no".to_owned()));
     assert_eq!(
@@ -211,16 +207,10 @@ fn attested_early_and_duplicate() {
         Err("not mine".to_owned())
     });
 
-    // Presentation arriving before `admitting()` waits for its check.
     let (_, early_unattested) = listener.issue(hung());
     let mut early_peer = TcpStream::connect(gateway).unwrap();
     early_peer.set_read_timeout(Some(HUNG)).unwrap();
-    frame::write(
-        &mut early_peer,
-        &json!({ "version": PROTOCOL_VERSION }),
-        b"early",
-    )
-    .unwrap();
+    frame::write(&mut early_peer, &json!({}), b"early").unwrap();
     saw_early_rx.recv_timeout(HUNG).unwrap();
 
     let (admitted_tx, admitted_rx) = mpsc::channel();
@@ -234,7 +224,6 @@ fn attested_early_and_duplicate() {
     });
     admitted_rx.recv_timeout(HUNG).unwrap();
 
-    // A duplicate while the first is still queued is refused before `connect()` takes it.
     assert!(matches!(
         present_raw(gateway, b"early"),
         Admission::Refused { message } if message.contains("presented already")
@@ -266,15 +255,9 @@ fn tunnel() {
         writeln!(carried, "from tunnel").unwrap();
     });
 
-    // Wrong grant is rejected (closed without admission); real dialer succeeds after it.
     let mut intruder = TcpStream::connect(listen_addr).unwrap();
     intruder.set_read_timeout(Some(HUNG)).unwrap();
-    frame::write(
-        &mut intruder,
-        &json!({ "version": PROTOCOL_VERSION }),
-        &[0x99; 16],
-    )
-    .unwrap();
+    frame::write(&mut intruder, &json!({}), &[0x99; 16]).unwrap();
     assert!(matches!(
         frame::read::<Value>(&mut intruder),
         Ok(None) | Err(_)
@@ -284,7 +267,6 @@ fn tunnel() {
     assert_eq!(read_line(&carried), "from tunnel");
     server.join().unwrap();
 
-    // Untrusted TLS edge fails fast as InvalidData without retrying.
     let bad_dialer = Dialer::new(tls::Client::trusting_roots(&[]));
     let (_, bad_unreached) = bad_dialer.issue().unwrap();
     let dummy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -296,7 +278,6 @@ fn tunnel() {
         ErrorKind::InvalidData
     );
 
-    // Stopped wait and expired deadline fail cleanly.
     let (_, stop_unreached) = dialer.issue().unwrap();
     assert_eq!(
         connect_stopped(stop_unreached.at(endpoint(dummy_port)))
@@ -320,7 +301,6 @@ fn tunnel() {
 fn tunnel_claim_and_refusal() {
     let dialer = Dialer::new(edge::client());
 
-    // `Dialed::claim` honors both `stopped` and `wait.left` expiring mid-wait.
     for stop_mode in [true, false] {
         let (_, unreached) = dialer.issue().unwrap();
         let (got_grant_tx, got_grant_rx) = mpsc::channel();
@@ -358,7 +338,6 @@ fn tunnel_claim_and_refusal() {
         );
     }
 
-    // `Admission::Refused` fails fast as InvalidData without retrying.
     let (_, refused_unreached) = dialer.issue().unwrap();
     let refused_port = edge::front_of(|mut stream| {
         if read_grant(&mut stream).is_ok() {
@@ -380,7 +359,6 @@ fn tunnel_claim_and_refusal() {
 fn tunnel_listen_deadline_and_retry() {
     let dialer = Dialer::new(edge::client());
 
-    // `tunnel::listen` exits past its deadline even under continuous connects.
     let flood_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let flood_addr = flood_listener.local_addr().unwrap();
     let stop_flood = Arc::new(AtomicBool::new(false));
@@ -401,7 +379,6 @@ fn tunnel_listen_deadline_and_retry() {
     drop(flood_listener);
     flooder.join().unwrap();
 
-    // Closing before admission is retryable and succeeds on the next dial.
     let (Listening { grant: retry_grant }, retry_unreached) = dialer.issue().unwrap();
     let attempts = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&attempts);
@@ -431,7 +408,6 @@ fn relay() {
     drop(free);
     tunnel_relay(addr, vec![companion("web"), companion("db")]).unwrap();
 
-    // Unknown companion, malformed routes, and truncated routes are refused without answer.
     for route in [b"cache\n" as &[u8], b"BAD!\n", b"\n", b"web"] {
         let mut peer = TcpStream::connect(addr).unwrap();
         peer.set_read_timeout(Some(HUNG)).unwrap();
@@ -443,7 +419,7 @@ fn relay() {
 }
 
 fn unread(transcripts: &[&[u8]], grant: &RegistrationGrant) -> bool {
-    let needles: &[&[u8]] = &[grant.bytes(), b"version", b"admitted"];
+    let needles: &[&[u8]] = &[grant.bytes(), b"admitted"];
     transcripts.iter().all(|bytes| {
         needles
             .iter()
@@ -506,8 +482,6 @@ fn relayed_companions() {
 fn relayed_rejections() {
     let dialer = Dialer::new(edge::client());
 
-    // Wrong companion cert, rekeyed cert, edge CA cert for the companion's own name, and
-    // cleartext MITM fail fast as InvalidData without leaking the grant.
     let target = companion(edge::OTHER_NAME);
     let (other, _) = dialer.relayed(&companion("other")).unwrap();
     let (rekeyed, _) = dialer.relayed(&target).unwrap();
@@ -538,7 +512,6 @@ fn relayed_rejections() {
         ));
     }
 
-    // Cleartext MITM relay that reads the route and speaks plain HTTP instead of TLS.
     let (relayed_mitm, mitm_unreached) = dialer.relayed(&companion("a")).unwrap();
     let mitm_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let mitm_port = edge::front(mitm_listener.local_addr().unwrap());
@@ -554,7 +527,6 @@ fn relayed_rejections() {
     assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(unread(&[&mitm.join().unwrap()], &relayed_mitm.grant));
 
-    // Relay closing before companion TLS completes is retryable (`DialError::Again`).
     let (_, close_unreached) = dialer.relayed(&companion("a")).unwrap();
     let closed = Arc::new(AtomicBool::new(false));
     let closed_flag = Arc::clone(&closed);
