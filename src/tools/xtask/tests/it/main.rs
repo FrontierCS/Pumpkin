@@ -461,7 +461,9 @@ fn relative_links() {
             docs/guide.md:38:53: a link to `gone-after.md`, but Git tracks no `docs/gone-after.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/guide.md:49:19: a link to `gone-item.md`, but Git tracks no `docs/gone-item.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
             docs/guide.md:53:19: a link to `gone-between.md`, but Git tracks no `docs/gone-between.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
-            docs/guide.md:57:39: a link to `gone%20file.md`, but Git tracks no `docs/gone file.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link"#]],
+            docs/guide.md:57:39: a link to `gone%20file.md`, but Git tracks no `docs/gone file.md`: correct the path, which is relative to this document, stage a new file with `git add`, or remove the link
+            docs/guide.md:19:13: a link to `../src/`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/guide.md:19:42: a link to `../src/main.rs#L1`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it"#]],
     );
 }
 
@@ -579,7 +581,9 @@ fn audience() {
             .to_owned();
     let style = "# Style\n\n## Errors\n\n[Running](../running.md)\n".to_owned();
     let figure = "<svg><title>The driver</title><desc>The driver.</desc></svg>\n".to_owned();
-    let example = "[Style](../dev/style.md)\n".to_owned();
+    let example = "[Style](../dev/style.md), [IR](../../src/app/schema/src/ir.rs) and \
+                   [AWS](../../deploy/aws/README.md)\n"
+        .to_owned();
     check(
         &[
             ("README.md", readme, Tracked),
@@ -588,15 +592,19 @@ fn audience() {
             ("docs/dev/style.md", style, Tracked),
             ("docs/dev/figures/driver.svg", figure, Tracked),
             ("docs/examples/README.md", example, Tracked),
+            ("src/app/schema/src/ir.rs", String::new(), Tracked),
+            ("deploy/aws/README.md", "# AWS\n".to_owned(), Tracked),
         ],
         tidy,
         &expect![[r#"
-            README.md:1:30: a link to `docs/dev/style.md#errors`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
-            README.md:2:16: an image of `docs/dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
-            docs/examples/README.md:1:9: a link to `../dev/style.md`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
-            docs/running.md:1:9: a link to `dev/style.md`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
-            docs/running.md:1:29: a link to `../docs/dev/`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it
-            docs/running.md:2:33: an image of `dev/figures/driver.svg`, a contributors' file in `docs/dev/`, from a users' page: move what its readers need into the users' pages, or remove it"#]],
+            README.md:1:10: a link to `AGENTS.md`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            README.md:1:30: a link to `docs/dev/style.md#errors`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            README.md:2:16: an image of `docs/dev/figures/driver.svg`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/examples/README.md:1:9: a link to `../dev/style.md`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/examples/README.md:1:32: a link to `../../src/app/schema/src/ir.rs`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/running.md:1:9: a link to `dev/style.md`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/running.md:1:29: a link to `../docs/dev/`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it
+            docs/running.md:2:33: an image of `dev/figures/driver.svg`, which a release doesn't ship, from a users' page, which stands without the source: link `README.md`, `deploy/` or `docs/` but `docs/dev/`, move what its readers need into the users' pages, or remove it"#]],
     );
 }
 

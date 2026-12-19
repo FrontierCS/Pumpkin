@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use crate::markdown::{Link, external, links, resolved};
+use crate::markdown::{Link, SHIPPED, UNSHIPPED, external, links, resolved};
 
-const CONTRIBUTORS: &str = "docs/dev";
+const DEPLOY: &str = "deploy";
 
 pub(super) fn check(documents: &[(String, String)]) -> Vec<String> {
     let users = documents.iter().filter(|(path, _)| {
@@ -12,6 +12,12 @@ pub(super) fn check(documents: &[(String, String)]) -> Vec<String> {
                 .strip_prefix("docs/")
                 .is_some_and(|name| !name.contains('/'))
     });
+    let shipped = |file: &Path| {
+        let unshipped = UNSHIPPED.iter().any(|path| file.starts_with(path));
+        let root = file.as_os_str().is_empty();
+        root || file.starts_with(DEPLOY)
+            || (SHIPPED.iter().any(|path| file.starts_with(path)) && !unshipped)
+    };
     let mut problems = Vec::new();
     for (document, text) in users {
         for Link {
@@ -23,12 +29,14 @@ pub(super) fn check(documents: &[(String, String)]) -> Vec<String> {
         {
             let path = &target[..target.find(['#', '?']).unwrap_or(target.len())];
             let file = resolved(document, path).filter(|_| !external(target));
-            if file.is_some_and(|file| Path::new(&file).starts_with(CONTRIBUTORS)) {
+            if file.is_some_and(|file| !shipped(Path::new(&file))) {
                 let what = if image { "an image of" } else { "a link to" };
                 problems.push(format!(
-                    "{document}:{line}:{column}: {what} `{target}`, a contributors' file in \
-                     `{CONTRIBUTORS}/`, from a users' page: move what its readers need into the \
-                     users' pages, or remove it"
+                    "{document}:{line}:{column}: {what} `{target}`, which a release doesn't ship, \
+                     from a users' page, which stands without the source: link `README.md`, \
+                     `{DEPLOY}/` or `docs/` but `{}/`, move what its readers need into the users' \
+                     pages, or remove it",
+                    UNSHIPPED.join("/`, `")
                 ));
             }
         }
