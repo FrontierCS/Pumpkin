@@ -139,17 +139,7 @@ impl Provider for Containerd {
         if interrupted() {
             return Err(PublishError::Interrupted);
         }
-        let info = self
-            .client
-            .find_image_by_digest(image.as_str())
-            .map_err(PublishError::Failed)?
-            .ok_or_else(|| {
-                PublishError::Failed(format!(
-                    "containerd namespace `{}` has no image {image}: build or import it there, \
-                     as Pumpkin pulls none into local containerd",
-                    self.client.namespace()
-                ))
-            })?;
+        let info = found(&self.client, image.as_str()).map_err(PublishError::Failed)?;
         let expected = Platform::linux_amd64();
         if info.platform != expected {
             return Err(PublishError::Failed(format!(
@@ -158,7 +148,7 @@ impl Provider for Containerd {
                 info.platform
             )));
         }
-        Ok(ImageRef::from(info.name))
+        Ok(ImageRef::from(image.as_str().to_owned()))
     }
 
     fn publish_sandboxd(
@@ -220,7 +210,7 @@ impl Creator<SocketDial> for Containerd {
             .remaining()
             .ok_or_else(|| "creating container timed out before starting".to_owned())?;
 
-        let info = resolve_image(&self.client, image.as_str())?;
+        let info = found(&self.client, image.as_str())?;
         let share = cpus::share(&self.cpus, run, role_name, *instance)?;
 
         let logs_dir = ensure_logs_dir(&self.logs_dir)?;
@@ -340,19 +330,14 @@ fn build_spec(
     })
 }
 
-fn resolve_image(client: &Client, reference: &str) -> Result<ImageInfo, String> {
-    if let Some(info) = client.get_image(reference)? {
-        return Ok(info);
-    }
-    if reference.starts_with("sha256:")
-        && let Some(info) = client.find_image_by_digest(reference)?
-    {
-        return Ok(info);
-    }
-    Err(format!(
-        "containerd namespace `{}` has no image `{reference}`",
-        client.namespace()
-    ))
+fn found(client: &Client, digest: &str) -> Result<ImageInfo, String> {
+    client.find_image_by_digest(digest)?.ok_or_else(|| {
+        format!(
+            "containerd namespace `{}` has no image {digest}: build or import it there, as \
+             Pumpkin pulls none into local containerd",
+            client.namespace()
+        )
+    })
 }
 
 #[derive(Serialize)]

@@ -181,6 +181,15 @@ fn get_image_on(
     let Some(image) = response.image else {
         return Ok(None);
     };
+    image_info(session, image, deadline).map(Some)
+}
+
+fn image_info(
+    session: &mut Session<'_>,
+    image: proto::Image,
+    deadline: Deadline,
+) -> Result<ImageInfo, String> {
+    let name = image.name;
     let target = image
         .target
         .ok_or_else(|| format!("containerd image `{name}` has no target descriptor"))?;
@@ -209,9 +218,9 @@ fn get_image_on(
 
     let size_bytes = total_image_size(target.size, &manifest, manifest_bytes.len());
     let chain = chain_id(&config.rootfs.diff_ids);
-    let working_dir = parse_working_dir(config.config.working_dir.as_deref(), name)?;
-    Ok(Some(ImageInfo {
-        name: image.name,
+    let working_dir = parse_working_dir(config.config.working_dir.as_deref(), &name)?;
+    Ok(ImageInfo {
+        name,
         digest: target.digest,
         media_type: target.media_type,
         platform: Platform {
@@ -225,7 +234,7 @@ fn get_image_on(
         working_dir,
         labels: config.config.labels.unwrap_or_default(),
         size_bytes,
-    }))
+    })
 }
 
 fn parse_working_dir(raw: Option<&str>, image: &str) -> Result<AbsolutePath, String> {
@@ -285,20 +294,10 @@ pub(crate) fn find_image_by_digest(
             deadline,
         )
         .map_err(|status| format_status(&format!("finding image `{digest}`"), &status))?;
-    let chosen = response
-        .images
-        .iter()
-        .find(|image| {
-            image
-                .target
-                .as_ref()
-                .is_some_and(|t| MANIFEST_MEDIA_TYPES.contains(&t.media_type.as_str()))
-        })
-        .or_else(|| response.images.first());
-    let Some(image) = chosen else {
+    let Some(image) = response.images.into_iter().next() else {
         return Ok(None);
     };
-    get_image_on(&mut session, &image.name, deadline)
+    image_info(&mut session, image, deadline).map(Some)
 }
 
 pub(crate) fn list_images(socket: &Path, namespace: &str) -> Result<Vec<ListedImage>, String> {
