@@ -265,13 +265,9 @@ fn assemble(
             error.trim_end()
         )
     })?;
-    let mut credentials = BTreeMap::new();
-    for kind in parts.kinds() {
-        let path = sent.join(credentials_file(kind));
-        if path.try_exists().context(path.display())? {
-            credentials.insert(kind, path);
-        }
-    }
+    let credentials = (parts.kinds())
+        .map(|kind| (kind, sent.join(credentials_file(kind))))
+        .collect();
     upstreams.keys_in(sent);
     let upstreams = toml::Value::try_from(upstreams).map_err(|error| written(&error))?;
     let assembled = configuration(

@@ -56,7 +56,7 @@ impl ClientParts {
             let kind = part.kind();
             let instead = format!("remove `[controllers.{controller}.{}]`", kind.name());
             let read = match part {
-                Part::Modal(_) => modal::ClientPart::credentials(&instead)?,
+                Part::Modal(part) => part.credentials(&instead)?,
             };
             credentials.extend(read.map(|read| (kind, read)));
         }

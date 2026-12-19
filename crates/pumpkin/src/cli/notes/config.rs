@@ -341,8 +341,8 @@ $HOME/.config/pumpkin/ssh/.",
             Row {
                 literal: "profile",
                 about: "As modal's. The profile is in Modal's configuration file, ~/.modal.toml. \
-                        Each run is sent that file if it is there. Its workspace is one that \
-                        deploy/aws's `modal_workspaces` lists.",
+                        Each run is sent that profile's section of the file if it is there. Its \
+                        workspace is one that deploy/aws's `modal_workspaces` lists.",
                 keys: &[],
             },
             Row {

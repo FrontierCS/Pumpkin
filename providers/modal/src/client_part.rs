@@ -32,7 +32,7 @@ impl ClientPart {
         ))
     }
 
-    pub fn credentials(instead: &str) -> Result<Option<Vec<u8>>, String> {
+    pub fn credentials(&self, instead: &str) -> Result<Option<Vec<u8>>, String> {
         let path = workspace::home(instead)?.join(".modal.toml");
         if !path.try_exists().context(path.display())? {
             return Ok(None);
@@ -43,7 +43,12 @@ impl ClientPart {
                 path.display()
             )
         })?;
-        Ok(Some(read))
+        let Some(alone) = self.profile.alone_in(read) else {
+            return Ok(None);
+        };
+        let written = toml::to_string(&alone)
+            .map_err(|error| format!("writing Modal's profile `{}`: {error}", self.profile))?;
+        Ok(Some(written.into_bytes()))
     }
 
     pub fn stand_in() -> Self {

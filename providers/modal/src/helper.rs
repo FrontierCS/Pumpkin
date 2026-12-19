@@ -48,6 +48,16 @@ pub(crate) fn installed() -> Result<PathBuf, String> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub(crate) struct Profile(String);
 
+impl Profile {
+    pub(crate) fn alone_in(&self, read: Vec<u8>) -> Option<toml::Table> {
+        let mut file: toml::Table = toml::from_str(&String::from_utf8(read).ok()?).ok()?;
+        let table @ toml::Value::Table(_) = file.remove(&self.0)? else {
+            return None;
+        };
+        Some(toml::Table::from_iter([(self.0.clone(), table)]))
+    }
+}
+
 impl From<&str> for Profile {
     fn from(name: &str) -> Self {
         Self(name.to_owned())
@@ -75,6 +85,22 @@ impl TryFrom<PathBuf> for ConfigFile {
             ));
         }
         Ok(Self(path))
+    }
+}
+
+impl ConfigFile {
+    pub(crate) fn present(&self, profile: &Profile) -> Result<(), String> {
+        let path = &self.0;
+        if path.try_exists().context(path.display())? {
+            return Ok(());
+        }
+        Err(format!(
+            "Modal's configuration file {} for profile `{profile}` is missing: name one that holds \
+             the profile's token, or, in a job on a controller, where it is what the client sends, \
+             write the token in the client's `~/.modal.toml`, as `MODAL_PROFILE={profile} modal \
+             token new` does",
+            path.display()
+        ))
     }
 }
 

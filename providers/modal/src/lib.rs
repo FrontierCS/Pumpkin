@@ -264,8 +264,6 @@ impl Modal {
         registry: Registry,
         workspace: &Workspace,
     ) -> Result<Self, String> {
-        let script = installed()?;
-        let dir = workspace.provider(PROVIDER_DIR);
         let Settings {
             profile,
             config,
@@ -273,6 +271,11 @@ impl Modal {
             dials_from,
             classes,
         } = settings;
+        if let Some(config) = config {
+            config.present(profile)?;
+        }
+        let script = installed()?;
+        let dir = workspace.provider(PROVIDER_DIR);
         let script = Script::new(&script, &dir, profile.clone(), config.clone());
         let Identity {
             workspace,
@@ -320,8 +323,6 @@ impl Modal {
         workspace: &Workspace,
         recorded: &Recorded,
     ) -> Result<Reached, Unusable> {
-        let script = installed().map_err(Unusable::Refused)?;
-        let dir = workspace.provider(PROVIDER_DIR);
         let config = match config {
             Some(config) => {
                 Some(ConfigFile::try_from(config.to_owned()).map_err(Unusable::Refused)?)
@@ -329,6 +330,11 @@ impl Modal {
             None => settings.config.clone(),
         };
         let profile = &settings.profile;
+        if let Some(config) = &config {
+            config.present(profile).map_err(Unusable::Refused)?;
+        }
+        let script = installed().map_err(Unusable::Refused)?;
+        let dir = workspace.provider(PROVIDER_DIR);
         let script = Script::new(&script, &dir, profile.clone(), config);
         let identity =
             (script.identify_recorded(&recorded.environment)).map_err(Unusable::Unreached)?;
