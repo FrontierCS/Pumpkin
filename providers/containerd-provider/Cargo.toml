@@ -1,0 +1,33 @@
+[package]
+name = "containerd-provider"
+version.workspace = true
+description = "Pumpkin's containerd provider: local sandboxes as OCI containers over containerd gRPC"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+containerd = { path = "../../crates/containerd" }
+http-client = { path = "../../crates/http-client" }
+placement = { path = "../../crates/placement" }
+provider = { path = "../../crates/provider" }
+schema = { path = "../../crates/schema" }
+stdx = { path = "../../crates/stdx" }
+tls = { path = "../../crates/tls" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+carrier = { path = "../../crates/carrier" }
+engine = { path = "../../crates/engine" }
+gateway = { path = "../../crates/gateway" }
+recipe = { path = "../../crates/recipe" }
+test-support = { path = "../../crates/test-support" }
+expect-test.workspace = true
+
+[lints]
+workspace = true

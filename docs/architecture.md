@@ -62,7 +62,7 @@ A `Provider` reserves capacity, publishes images, and creates sandboxes. Its `Sw
 
 No provider depends on another's crate or on `gateway` outside tests, so shared code has its own crate. `containerd` is the gRPC client and confined OCI spec builder shared by local and EC2 sandboxes. `engine` drives BuildKit (`buildctl`) and OCI registries to build images. `aws::Cli` runs only declared calls, and each `Call` names what IAM must allow, so `pumpkin-admin policy` prints complete policies.
 
-### `crates/containerd-provider`, `crates/ec2`, `crates/modal`
+### `providers/containerd-provider`, `providers/ec2`, `providers/modal`
 
 Containerd pins each local container to whole cores reserved among Pumpkin runs on the host. EC2 gives each sandbox its own instance in the deployment's [envelope](glossary.md#envelope), and `ec2-boot` locks its network down and runs the sandbox container through `containerd`. Modal creates sandboxes through `pumpkin-modal.py`.
 

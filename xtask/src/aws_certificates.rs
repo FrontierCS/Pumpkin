@@ -8,7 +8,7 @@ use crate::{Result, read, root};
 
 mod table;
 
-const PATH: &str = "crates/ec2/src/identity/certificates.rs";
+const PATH: &str = "providers/ec2/src/identity/certificates.rs";
 
 // The fetch's bounds on its time and size. AWS's page is about 150 KiB, so each leaves it ample
 // room.

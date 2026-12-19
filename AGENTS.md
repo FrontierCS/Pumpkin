@@ -17,7 +17,8 @@ To write a commit message, follow [the commit skill](.agents/skills/writing-comm
 
 [`docs/architecture.md`](docs/architecture.md) explains how Pumpkin runs a workflow and where each part's code lives.
 
-- `crates/` holds the CLI, runtime, shared libraries, and one crate for each sandbox provider: `containerd-provider`, `ec2` with its instances' `ec2-boot`, and `modal`.
+- `crates/` holds the CLI, runtime, and shared libraries.
+- `providers/` holds one crate for each sandbox provider: `containerd-provider`, `ec2` with its instances' `ec2-boot`, and `modal`.
 - `xtask/` holds contributor commands.
 - `docs/glossary.md` defines project terms.
 

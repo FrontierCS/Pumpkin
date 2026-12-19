@@ -15,7 +15,7 @@ config = { path = "../config" }
 containerd = { path = "../containerd" }
 controller-link = { path = "../controller-link" }
 controller-protocol = { path = "../controller-protocol" }
-ec2 = { path = "../ec2" }
+ec2 = { path = "../../providers/ec2" }
 engine = { path = "../engine" }
 iam = { path = "../iam" }
 install = { path = "../install" }

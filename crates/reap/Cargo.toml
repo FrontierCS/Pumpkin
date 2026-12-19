@@ -11,9 +11,9 @@ doctest = false
 
 [dependencies]
 config = { path = "../config" }
-containerd-provider = { path = "../containerd-provider" }
-ec2 = { path = "../ec2" }
-modal = { path = "../modal" }
+containerd-provider = { path = "../../providers/containerd-provider" }
+ec2 = { path = "../../providers/ec2" }
+modal = { path = "../../providers/modal" }
 provider = { path = "../provider" }
 runtime = { path = "../runtime" }
 schema = { path = "../schema" }
