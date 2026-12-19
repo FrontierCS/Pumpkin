@@ -26,7 +26,7 @@ List the route's entries under the role's `egress.model`. The [Codex harness](..
 
 <!-- endinclude -->
 
-Choose an `api` from the schema's [`Api` values](../crates/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
+Choose an `api` from the schema's [`Api` values](../src/app/schema/src/ir.rs). Several entries may use the same API, but each model can appear only once per API. If a request names an unavailable model, the route lists the allowed models for that API.
 
 The route refuses requests that use provider-side state, run provider-side tools, or ask the model provider to fetch external URLs.
 

@@ -1,52 +1,52 @@
 [workspace]
-members = ["crates/*", "hosts/*", "providers/*", "xtask"]
+members = ["src/app/*", "src/hosts/*", "src/libs/*", "src/providers/*", "src/tools/*"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 
 [workspace.dependencies]
-aws = { path = "crates/aws" }
-aws-host = { path = "hosts/aws" }
-carrier = { path = "crates/carrier" }
-config = { path = "crates/config" }
-containerd = { path = "crates/containerd" }
-containerd-host = { path = "hosts/containerd" }
-containerd-provider = { path = "providers/containerd-provider" }
-controller = { path = "crates/controller" }
-controller-host = { path = "crates/controller-host" }
-controller-link = { path = "crates/controller-link" }
-controller-protocol = { path = "crates/controller-protocol" }
-decision = { path = "crates/decision" }
-ec2 = { path = "providers/ec2" }
-ec2-boot = { path = "providers/ec2-boot" }
-embedded = { path = "crates/embedded" }
-engine = { path = "crates/engine" }
-gateway = { path = "crates/gateway" }
-guide = { path = "crates/guide" }
-host = { path = "crates/host" }
-http-client = { path = "crates/http-client" }
-install = { path = "crates/install" }
-jobs = { path = "crates/jobs" }
-lang = { path = "crates/lang" }
-members = { path = "crates/members" }
-modal = { path = "providers/modal" }
-placement = { path = "crates/placement" }
-progress = { path = "crates/progress" }
-provider = { path = "crates/provider" }
-reap = { path = "crates/reap" }
-recipe = { path = "crates/recipe" }
-retention = { path = "crates/retention" }
-route = { path = "crates/route" }
-runtime = { path = "crates/runtime" }
-schema = { path = "crates/schema" }
-stdx = { path = "crates/stdx" }
-task = { path = "crates/task" }
-test-support = { path = "crates/test-support" }
-tls = { path = "crates/tls" }
-view = { path = "crates/view" }
-voice = { path = "crates/voice" }
-workspace = { path = "crates/workspace" }
+aws = { path = "src/libs/aws" }
+aws-host = { path = "src/hosts/aws" }
+carrier = { path = "src/app/carrier" }
+config = { path = "src/app/config" }
+containerd = { path = "src/app/containerd" }
+containerd-host = { path = "src/hosts/containerd" }
+containerd-provider = { path = "src/providers/containerd-provider" }
+controller = { path = "src/app/controller" }
+controller-host = { path = "src/app/controller-host" }
+controller-link = { path = "src/app/controller-link" }
+controller-protocol = { path = "src/app/controller-protocol" }
+decision = { path = "src/app/decision" }
+ec2 = { path = "src/providers/ec2" }
+ec2-boot = { path = "src/providers/ec2-boot" }
+embedded = { path = "src/app/embedded" }
+engine = { path = "src/app/engine" }
+gateway = { path = "src/app/gateway" }
+guide = { path = "src/tools/guide" }
+host = { path = "src/app/host" }
+http-client = { path = "src/libs/http-client" }
+install = { path = "src/app/install" }
+jobs = { path = "src/app/jobs" }
+lang = { path = "src/app/lang" }
+members = { path = "src/app/members" }
+modal = { path = "src/providers/modal" }
+placement = { path = "src/app/placement" }
+progress = { path = "src/app/progress" }
+provider = { path = "src/app/provider" }
+reap = { path = "src/app/reap" }
+recipe = { path = "src/libs/recipe" }
+retention = { path = "src/app/retention" }
+route = { path = "src/app/route" }
+runtime = { path = "src/app/runtime" }
+schema = { path = "src/app/schema" }
+stdx = { path = "src/libs/stdx" }
+task = { path = "src/app/task" }
+test-support = { path = "src/tools/test-support" }
+tls = { path = "src/libs/tls" }
+view = { path = "src/app/view" }
+voice = { path = "src/app/voice" }
+workspace = { path = "src/app/workspace" }
 
 anstream = "1.0.0"
 anstyle = "1.0.14"

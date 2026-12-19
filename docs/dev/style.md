@@ -6,7 +6,7 @@ This guide is for anyone changing Pumpkin's Rust code. The [writing guide](writi
 
 Parse input into types that express what the rest of the program can rely on. See [Parse, don't validate](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/).
 
-A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../crates/config/src/lib.rs)
+A controller's configuration has two optional fields, an address and an EC2 region. The parser turns them into one `Find`, which is an address or a region, and rejects both or neither, so no caller handles the impossible cases. [Controller parser](../../src/app/config/src/lib.rs)
 
 Prefer exhaustive matches, so the compiler finds the callers a new variant affects.
 
@@ -18,9 +18,9 @@ Define a trait for code that is generic over it or takes it as `dyn`, test doubl
 
 Return a small private struct rather than a multi-value tuple when callers may stop needing one of its parts, so `rustc`'s `dead_code` lint flags unused fields instead of hiding them behind `_`.
 
-Decode only as much of a stored record as the caller's decision needs. `pumpkin reap` reads an ended run's state and sandbox IDs but not its verdict, so it still cleans up after a build whose verdict it cannot read. [Outcome reader](../../crates/runtime/src/record/ending.rs) · [Cleanup of an older record](../../crates/runtime/tests/it/reap.rs)
+Decode only as much of a stored record as the caller's decision needs. `pumpkin reap` reads an ended run's state and sandbox IDs but not its verdict, so it still cleans up after a build whose verdict it cannot read. [Outcome reader](../../src/app/runtime/src/record/ending.rs) · [Cleanup of an older record](../../src/app/runtime/tests/it/reap.rs)
 
-Name numbers by what they measure, with the unit last, as in `cpu_millis`. A caller then reads a value without looking up its scale. [Sandbox resource request](../../crates/schema/src/ir.rs)
+Name numbers by what they measure, with the unit last, as in `cpu_millis`. A caller then reads a value without looking up its scale. [Sandbox resource request](../../src/app/schema/src/ir.rs)
 
 Give each setting one home. Use a flag for a per-run choice and `pumpkin.toml` for machine configuration. Use environment variables for system locations such as `HOME`.
 
@@ -28,19 +28,19 @@ Keep secrets out of a child's arguments, which any process on the machine can re
 
 ## Changing state
 
-Sync a file only when a later reader trusts it without a check. After a machine crash, a reap must read the files that name a run's sandboxes, so the runtime syncs those files and their directories. A crash may cut short the rest of the record, and its readers allow for that. [Record durability](../../crates/runtime/src/record.rs)
+Sync a file only when a later reader trusts it without a check. After a machine crash, a reap must read the files that name a run's sandboxes, so the runtime syncs those files and their directories. A crash may cut short the rest of the record, and its readers allow for that. [Record durability](../../src/app/runtime/src/record.rs)
 
-When a caller expects one change, check every part before applying the first. An agent can replace and lock its output in one call. If the new payload is too large or the `finalize` argument is invalid, the previous output must stay in place and the agent must still be able to submit. [Decision tests](../../crates/decision/tests/it.rs)
+When a caller expects one change, check every part before applying the first. An agent can replace and lock its output in one call. If the new payload is too large or the `finalize` argument is invalid, the previous output must stay in place and the agent must still be able to submit. [Decision tests](../../src/app/decision/tests/it.rs)
 
 ## Limits and deadlines
 
 Bound queues, buffers, reads, retries, recursion, and waits that a caller or stalled peer could otherwise grow without limit. Take the bound from the protocol or an established implementation. Name it where it is enforced. A loop meant to run forever returns `!`.
 
-When a caller sets a deadline for an operation, pass it through every step. With a fresh timeout at each step, a slow step could use its full allowance, and the later waits would get theirs. The EC2 launch passes one `Deadline` through its steps, so time spent on one counts against the rest. [EC2 launch sequence](../../providers/ec2/src/launch.rs)
+When a caller sets a deadline for an operation, pass it through every step. With a fresh timeout at each step, a slow step could use its full allowance, and the later waits would get theirs. The EC2 launch passes one `Deadline` through its steps, so time spent on one counts against the rest. [EC2 launch sequence](../../src/providers/ec2/src/launch.rs)
 
-For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../crates/controller/src/link.rs)
+For a transfer that may take as long as it needs, bound the time spent waiting for progress. A controller upload does this. [Upload writer](../../src/app/controller/src/link.rs)
 
-When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A container creation RPC that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If containerd registers it after the run's last sweep, a later `pumpkin reap` finds it. [Containerd create](../../providers/containerd-provider/src/lib.rs) · [Runtime cleanup](../../crates/runtime/src/sandbox.rs)
+When bounding a remote operation, ask what the other side might have done by the time the caller gives up. Decide how cleanup can identify that work even if the reply never arrives. A container creation RPC that the driver gives up on may still make a container, and the driver never learns its ID. So the create request labels the container with the run ID. The run's cleanup finds it by that label. If containerd registers it after the run's last sweep, a later `pumpkin reap` finds it. [Containerd create](../../src/providers/containerd-provider/src/lib.rs) · [Runtime cleanup](../../src/app/runtime/src/sandbox.rs)
 
 ## Errors and assertions
 
@@ -48,25 +48,25 @@ Handle reachable input, I/O, and permission errors at the boundary. Prefer a typ
 
 When a comment describes an internal condition that must hold, first try to express it in a type. If a bug could still break that condition, check it with `assert!`, not `debug_assert!`, which release builds skip. Never assert on what the program read, such as a file, a reply or an older record: that is input, and the boundary handles it as an error. Keep the reason for the constraint when a maintainer would otherwise have to guess it. [TigerStyle on assertions](https://github.com/tigerbeetle/tigerbeetle/blob/0aeb306561365e21b97775c729bfc439f6c16d72/docs/TIGER_STYLE.md#safety)
 
-When constants depend on each other, check their relationship at compile time. The image pruner does this for its disk thresholds. [Disk pruning](../../crates/engine/src/prune.rs)
+When constants depend on each other, check their relationship at compile time. The image pruner does this for its disk thresholds. [Disk pruning](../../src/app/engine/src/prune.rs)
 
 Give an error its own type when the caller needs to distinguish outcomes. Report parse problems together so users can fix them in one pass. For an error that only needs displaying, return a `String`, and add context such as a path with `stdx::Context`.
 
 Describe what went wrong and what input would work. For example, `the program is empty: name one`. When reporting a failure from another operation, add context such as the affected path. Callers branch on typed errors, never on Pumpkin's wording.
 
-On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any reply, so the controller drains the group before it refuses one. Otherwise each side could block writing to the other. [Upload handler](../../crates/controller-host/src/serve.rs) · [Controller protocol tests](../../crates/pumpkin/tests/it/controller.rs)
+On a reusable connection, decide what the peer will be doing when it receives an error. The upload client writes a group of files before it reads any reply, so the controller drains the group before it refuses one. Otherwise each side could block writing to the other. [Upload handler](../../src/app/controller-host/src/serve.rs) · [Controller protocol tests](../../src/app/pumpkin/tests/it/controller.rs)
 
 ## Code boundaries
 
-Put a decision where it can be tested on plain values, and leave reading and writing at the edges. The controller's prune reads its directories, then asks `retention` what to remove, given the values it saw and the time. [Prune decisions](../../crates/retention/src/lib.rs)
+Put a decision where it can be tested on plain values, and leave reading and writing at the edges. The controller's prune reads its directories, then asks `retention` what to remove, given the values it saw and the time. [Prune decisions](../../src/app/retention/src/lib.rs)
 
 When a caller already knows which case it is in, let it branch, rather than passing a flag down for the callee to test. Push loops the other way, into a function that takes the whole batch.
 
 When one function visible outside its module, `pub` or `pub(crate)`, would call another such function of the same module, move what they share into a private helper that both call. A public function shapes its parameters for its callers, so reusing it inside the module tends to grow options that only the module sets. A public shortcut made only of other public calls is the exception.
 
-Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `crates/test-support` when a second crate needs it.
+Start with the nearest implementation and its tests. Extend an existing helper when it fits. Move a test helper into `src/tools/test-support` when a second crate needs it.
 
-Prefer a clean break to a bridge that keeps an old interface working. Interfaces inside one build, such as those between crates or between a client and the controller it installs its build on, change freely. A workflow or configuration file may break when the [review guide](review.md) shows its authors how to migrate. A run's record must stay readable by later builds, as the run's IR reader shows with older forms. [Older IR forms](../../crates/runtime/src/log/roles.rs)
+Prefer a clean break to a bridge that keeps an old interface working. Interfaces inside one build, such as those between crates or between a client and the controller it installs its build on, change freely. A workflow or configuration file may break when the [review guide](review.md) shows its authors how to migrate. A run's record must stay readable by later builds, as the run's IR reader shows with older forms. [Older IR forms](../../src/app/runtime/src/log/roles.rs)
 
 Delete the code, docs and tests that a change makes obsolete, in that same change.
 
@@ -76,13 +76,13 @@ At OS and kernel boundaries, rely on documented contracts and non-mutating opera
 
 After deleting a variant, branch, or helper, trace surviving callers and callees until nothing remains to collapse: parameters where every caller passes the same value, tuple return elements every caller discards, visibility wider than the item's callers need, and sibling helpers that now repeat the same work.
 
-For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../crates/provider/src/lib.rs) · [Modal deletion](../../providers/modal/src/sandboxes.rs)
+For a batch operation, decide what the caller needs when only part of the batch succeeds. A provider's `delete` attempts every sandbox, returns a reason for each deletion it could not confirm, and counts an absent sandbox as deleted, so the caller can retry. [Sandbox cleanup interface](../../src/app/provider/src/lib.rs) · [Modal deletion](../../src/providers/modal/src/sandboxes.rs)
 
 ## Performance
 
-Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../crates/controller/src/send/upload.rs)
+Look for work that pays a fixed cost each time around a loop. A controller upload groups small files in one request, so they share a round trip. [Upload groups](../../src/app/controller/src/send/upload.rs)
 
-Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, which costs a handshake, only when enough large files remain. [Upload scheduling](../../crates/controller/src/send/upload.rs)
+Before adding concurrency, ask what the caller is waiting for and what each worker costs. A controller upload opens another SSH connection, which costs a handshake, only when enough large files remain. [Upload scheduling](../../src/app/controller/src/send/upload.rs)
 
 ## Contributor tools
 

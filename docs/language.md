@@ -46,7 +46,7 @@ Pumpkin searches upward from the entry file's directory for the first `PUMPKIN.s
 
 Put `load` statements first. Each imports top-level names from another file and can give each a local name.
 
-<!-- include: crates/lang/tests/fixtures/tasks/loaded/task.star#load-alias -->
+<!-- include: src/app/lang/tests/fixtures/tasks/loaded/task.star#load-alias -->
 
 <!-- prettier-ignore -->
 ```python
