@@ -34,8 +34,7 @@ pub(super) fn resolved(document: &str, target: &str) -> Option<String> {
 
 /// The problems of the links in `files`, the repository's but for the vendored suites, to code on
 /// GitHub at a revision that moves, a branch, a tag or a short SHA, where a citation must show the
-/// code that was read. A link to a Markdown document may follow its branch, as the help's links to
-/// the guides do.
+/// code that was read. A link to a Markdown document may follow its branch.
 pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     for path in files {

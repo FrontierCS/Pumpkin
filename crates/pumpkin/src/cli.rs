@@ -4,7 +4,7 @@ mod notes;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
-use std::{iter, mem};
+use std::{env, iter, mem};
 
 use clap::builder::styling::{AnsiColor, Effects, Style, Styles};
 use clap::builder::{OsStringValueParser, StyledStr, TypedValueParser};
@@ -243,8 +243,25 @@ impl Help {
             name,
             action,
         } = self;
-        help(&mut program.command(), name.as_deref(), action.as_deref())
+        let mut text = help(&mut program.command(), name.as_deref(), action.as_deref());
+        if let (Program::Pumpkin, None) = (program, name)
+            && let Some(docs) = released_docs()
+        {
+            text.push_str(&notes::docs(&docs));
+        }
+        text
     }
+}
+
+fn released_docs() -> Option<String> {
+    let exe = env::current_exe().ok()?;
+    let bin = exe
+        .parent()
+        .filter(|bin| bin.file_name() == Some("bin".as_ref()))?;
+    let root = bin.parent()?;
+    let docs = root.join("docs");
+    let released = root.join("commit").is_file() && docs.is_dir();
+    released.then(|| docs.into_os_string().into_string().ok())?
 }
 
 /// The program that a command line is for. One executable runs as either, by its name.

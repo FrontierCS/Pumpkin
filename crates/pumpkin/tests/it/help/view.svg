@@ -100,7 +100,7 @@
 </tspan>
     <tspan x="10px" y="730px"><tspan>What the page shows:</tspan>
 </tspan>
-    <tspan x="10px" y="748px"><tspan>https://github.com/FrontierCS/Pumpkin/blob/main/docs/record.md#the-page</tspan>
+    <tspan x="10px" y="748px"><tspan>https://github.com/FrontierCS/Pumpkin/blob/&lt;commit&gt;/docs/record.md#the-page</tspan>
 </tspan>
     <tspan x="10px" y="766px">
 </tspan>
