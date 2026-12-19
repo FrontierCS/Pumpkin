@@ -481,7 +481,7 @@ impl Listens for Modal {
         sandboxd: &SandboxdRef,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Vec<ImageRef>, PublishError> {
-        let sandboxd = Sandboxd::published(sandboxd, vec![SANDBOXD_PATH])?;
+        let sandboxd = Sandboxd::published(sandboxd, vec![SANDBOXD_PATH]);
         let batch = Batch::of(images);
         let pushed = self.push(&batch.distinct().collect::<Vec<_>>(), interrupted)?;
         let imported = self.import(&pushed, Some(sandboxd))?;
