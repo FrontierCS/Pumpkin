@@ -1,14 +1,29 @@
 """Prepare C++ test cases and grade the output returned by the compiler runner."""
 
 import hashlib
+import itertools
 import json
 import re
 import sys
 from pathlib import Path
 
-from hypergraph.judge import core_numbers
+FIXTURE = Path(__file__).with_name("graph.json")
 
-FIXTURE = Path("/opt/hypergraph/graph.json")
+
+def core_numbers(graph):
+    vertices = range(graph["vertices"])
+    cores = [0] * len(vertices)
+    for size in range(1, len(vertices) + 1):
+        for subset in itertools.combinations(vertices, size):
+            degrees = dict.fromkeys(subset, 0)
+            for edge in graph["edges"]:
+                if all(vertex in degrees for vertex in edge):
+                    for vertex in edge:
+                        degrees[vertex] += 1
+            minimum = min(degrees.values())
+            for vertex in subset:
+                cores[vertex] = max(cores[vertex], minimum)
+    return cores
 
 
 def graphs():

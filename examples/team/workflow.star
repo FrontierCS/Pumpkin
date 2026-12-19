@@ -28,7 +28,7 @@ def team(name, agent_image, runtimes, *, toolchain, needs, deadline_seconds, eva
         "payload_max_bytes": SOURCE_BYTES,
         "call_timeout_seconds": 90,
     }}] if evaluations else []
-    judge_image = image("judge/Dockerfile", mount = {"hypergraph": "//hypergraph"})
+    judge_image = image("judge/Dockerfile")
     workflow(
         name = name,
         deadline_seconds = deadline_seconds,

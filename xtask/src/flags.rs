@@ -45,7 +45,7 @@ xflags::xflags! {
             optional --lost
             /// Run the ignored tests against PUMPKIN_CONTAINERD_SOCKET and PUMPKIN_BUILDKIT_HOST.
             cmd containerd {}
-            /// Start a local controller, run examples/smoke and check its members.
+            /// Start a local controller, run xtask/src/live/smoke and check its members.
             cmd controller {}
         }
         /// Build the executables that `pumpkin` embeds, and print the directory of them that its

@@ -20,11 +20,11 @@ Alice and Bob work in separate sandboxes. Alice uses `post` to publish a test gr
 
 The board processes one Python command at a time on a [work target](../../docs/glossary.md#work-target), one sandbox that lasts throughout work. Posts and private messages accept UTF-8 text. The [Codex workflow settings](#run-two-codex-agents) list the call limits for `post`, `send`, and `eval`. Every successful post or send replaces `board.json`. Operators can inspect public and private messages in the run record at `shared/board/out/board.json`.
 
-Each agent selects its source with `submit`. The final call stages each source file in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and the [single-agent fixture](../hypergraph/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
+Each agent selects its source with `submit`. The final call stages each source file in the `judge` sandbox to check that it is UTF-8 and record its SHA-256 digest. Using `target.with_runner("cpp", ...)`, it compiles each source once in a fresh runner. It runs the program on the graph above and a [12-vertex graph](judge/graph.json), then releases the runner. The `judge` sandbox enumerates all vertex subsets to check each output, and each correct vector earns one point. These small graphs test correctness only. Compiler startup and sandbox overhead dominate the elapsed time, so the score ignores it.
 
 ## Run two Codex agents
 
-Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to a Responses API model in your [upstream configuration](../../docs/models.md#upstreams-and-prices) that supports Codex's native tools. The workflow sets these resources and call limits:
+Give a Responses API model that supports Codex's native tools, from a configuration with its upstream, as [the examples' guide](../README.md) says. The workflow sets these resources and call limits:
 
 | Workflow setting                            | Value                                   |
 | ------------------------------------------- | --------------------------------------- |
@@ -36,42 +36,26 @@ Build `pumpkin` from the checkout root with `cargo xtask build`. Set `MODEL` to 
 | `send` per agent                            | 50 calls, up to 10 s and 2 KiB per call |
 | `eval` per agent                            | 2 calls, up to 90 s and 64 KiB per call |
 
-For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000` to `check` and `run`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
+For a $0.25 budget per agent, configure model prices and add `--arg budget_microusd=250000`. An admitted request can take spending past that amount, as [model budgets](../../docs/models.md#a-budget) explain.
 
 The prompt asks Alice to implement the definition directly and Bob to use an incidence-list peeling algorithm. It asks each to save source once it compiles, exchange a test, send drafts to `eval`, and select its best evaluated source. `eval` compiles and scores drafts in fresh runners.
 
-The commands below follow a local run. For a run on a controller, leave `--runs .pumpkin/runs` out of `wait`, and first set the shell variable `records` to `.pumpkin/runs/<controller-name>`, where `pumpkin` keeps copies of that controller's records:
-
 ```sh
-task=examples/team/codex.star
-.pumpkin/bin/pumpkin check "$task" --arg "model=${MODEL:?set MODEL}" &&
-team=$(.pumpkin/bin/pumpkin run "$task" --arg "model=$MODEL") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
+./pumpkin run examples/team/codex.star --config ~/.config/pumpkin/examples.toml --arg model=model-a --wait --outcome |
+python3 examples/team/verify.py
 ```
 
-The checker prints the core vector Alice posted and the one Bob observed, each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
+The checker prints each role's status and score, and the best score. Find each source by its SHA-256 digest in the record's `payloads/` directory.
 
 ## Run the scripted reference
 
 This version uses the same board and final call without a model. Run it with:
 
 ```sh
-task=examples/team/task.star
-.pumpkin/bin/pumpkin check "$task" &&
-team=$(.pumpkin/bin/pumpkin run "$task") &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$team" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$team"
+./pumpkin run examples/team/task.star --config examples/containerd.toml --wait --outcome |
+python3 examples/team/verify.py
 ```
 
-The checker prints `alice: wrong, score 1` and `bob: scored, score 2`, and ends with `<id>: best 2, <n> sandboxes deleted`. Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
+The checker prints `alice: wrong, score 1` and `bob: scored, score 2`, and ends with `best 2`. Alice returns each vertex's initial degree and solves one graph. Bob accounts for edges lost when vertices are removed and solves both. The team receives the higher score.
 
-To test Bob leaving without selecting a source file, use the same case for the run and its checker.
-
-```sh
-missing=$(.pumpkin/bin/pumpkin run examples/team/task.star --arg omit=bob) &&
-.pumpkin/bin/pumpkin wait --runs .pumpkin/runs --outcome "$missing" &&
-python3 examples/team/verify.py "${records:-.pumpkin/runs}/$missing" --omit bob
-```
-
-Use `--arg omit=all` and `--omit all` to have both agents leave without selecting a source file. An agent that selects no file has a null score, and the team score is null if neither selects a file. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.
+To test Bob leaving without selecting a source file, add `--arg omit=bob` to `run`. The checker then prints `bob: missing, score None`. Use `--arg omit=all` to have both agents leave without selecting a source file. An agent that selects no file has a null score, and the team score is null if neither selects a file. Invalid source, failed compilation or execution, and malformed output earn zero. Well-formed output earns a point for each graph solved.

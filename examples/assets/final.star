@@ -23,8 +23,6 @@ WRITES = [
     ("chown", "chown 1000:1000 \"$0\""),
 ]
 
-# Runs each of `WRITES` in the directory `$1` on its file `$2`, and prints each one's name and how
-# it ended: `done`, or the text of its error. Then it prints the options of the mount at `$1`.
 TRY = """
 cd "$1" || exit 1
 file=$2
@@ -35,7 +33,6 @@ try() {
 awk -v at="$1" '$5 == at {print "mounted: " $6}' /proc/self/mountinfo
 """
 
-# The SHA-256s of `names`, the asset's files at `path`, and, if `writes`, how each of `WRITES` ended.
 def _probe(runner, path, names, writes):
     sums = {"sums": runner.run(["sh", "-c", SUMS, "sh", path] + names, timeout_seconds = 30)["stdout_tail"]}
     if not writes:

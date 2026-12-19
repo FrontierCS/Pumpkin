@@ -161,6 +161,7 @@ fn task_repository(dir: &str) -> Result<PathBuf> {
         removed.map_err(|error| format!("removing {} failed: {error}", path.display()))?;
     }
     copy_tree(&root().join("examples"), &repo)?;
+    copy_tree(&root().join("xtask/src/live/smoke"), &repo.join("smoke"))?;
     let workspace = repo.join(".pumpkin");
     crate::build(Some(workspace.clone()), install::TARGET_TRIPLE)?;
     let ignore = workspace.join(".gitignore");

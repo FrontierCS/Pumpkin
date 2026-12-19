@@ -18,7 +18,6 @@ _ROOT = "/harness/qwen-code-0.30.6"
 # The reasoning levels Qwen Code knows, each sent as the request's `reasoning_effort`.
 _EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
-# The variable that holds the stand-in key, which the settings name.
 _KEY = "PUMPKIN_MODEL_KEY"
 
 def qwen_code(

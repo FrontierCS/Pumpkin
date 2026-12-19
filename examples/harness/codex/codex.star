@@ -12,7 +12,6 @@ host holds the key.
 # Where `layer/Dockerfile` installs Codex.
 _ROOT = "/harness/codex-0.179.0"
 
-# The values of Codex's `model_reasoning_effort`, how hard the model reasons.
 _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 
 # The ways Codex can send the model its tools, which the model's upstream must forward.
@@ -25,7 +24,6 @@ _EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 # the model runs through the shell instead.
 _TOOLS = ["native", "functions"]
 
-# What `functions` sets in the model's catalog entry.
 _FUNCTIONS = {
     # An `additional_tools` input item lists the tools in place of `tools`.
     "use_responses_lite": False,
@@ -44,10 +42,7 @@ _FUNCTIONS = {
 }
 
 # The request headers Codex sends that the route passes upstream, besides the Responses API's
-# own: those that describe its client or its session, and two that name a form of its requests,
-# which the route reads in any form: `x-codex-beta-features` the form of compaction they use, and
-# `x-openai-internal-codex-responses-lite` the form that lists the tools in an `additional_tools`
-# input item rather than in `tools`.
+# own.
 _REQUEST_HEADERS = [
     "originator",
     "user-agent",
@@ -57,6 +52,12 @@ _REQUEST_HEADERS = [
     "x-codex-window-id",
     "x-codex-turn-metadata",
     "x-openai-internal-codex-responses-lite",
+    "x-client-request-id",
+    "x-codex-exclude",
+    "x-codex-exclude-stream-fields",
+    "x-codex-turn-state",
+    "x-codex-parent-thread-id",
+    "x-openai-subagent",
 ]
 
 # The response headers Codex reads that the route passes back, besides the API's own: the model

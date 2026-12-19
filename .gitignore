@@ -1,5 +1,4 @@
 /.pumpkin/
 /bin/
 target/
-/examples/benchmark-replay/
 __pycache__/
