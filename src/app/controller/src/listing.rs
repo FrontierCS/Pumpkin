@@ -61,12 +61,14 @@ fn answered(reached: &mut Reached, prefixes: &[String], all: bool) -> Result<Ans
             let asked = progress::now();
             let prefixes = prefixes.to_vec();
             let controller = reached.name.clone();
+            let config = reached.config.clone();
             let listed = linked.ask(
                 reached,
                 ListRequest {
                     prefixes,
                     all,
                     controller,
+                    config,
                 },
             )?;
             Ok((health, listed, asked))

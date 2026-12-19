@@ -96,6 +96,7 @@ pub struct ListRequest {
     pub prefixes: Vec<String>,
     pub all: bool,
     pub controller: config::controller::Name,
+    pub config: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -397,6 +398,7 @@ pub struct ViewRequest {
     pub target: String,
     pub deflate: bool,
     pub controller: config::controller::Name,
+    pub config: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

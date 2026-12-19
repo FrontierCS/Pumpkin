@@ -2007,7 +2007,10 @@ fn ls_answered_there() {
     write_record(&scratch, lacked, true, Some(returned(3.0)));
     write_record(&scratch, ended, true, Some(failed));
     move_runs(&scratch, "repo/.pumpkin/runs/alice");
-    let steps = [&[][..], &["20261106"]].map(|args| masked(&ls_ran(&scratch, &client, args)));
+    let config = "../client/.config/pumpkin/pumpkin.toml";
+    let configured = ["--config", config, "20261107-1302"];
+    let steps =
+        [&[][..], &["20261106"], &configured].map(|args| masked(&ls_ran(&scratch, &client, args)));
     drop(driver);
     check(
         &scratch,
@@ -2037,7 +2040,15 @@ fn ls_answered_there() {
                 20261106-130300-2c9b0007  alice  -  unstarted       -  -  its job ended before the run started: to see why: pumpkin wait --controller alice 20261106-130300-2c9b0007
                 20261106-120000-1b8a0003  -      -  failed          -  -
 
-              2 runs: 1 failed, 1 unstarted"#]],
+              2 runs: 1 failed, 1 unstarted
+            $ pumpkin ls --config ../client/.config/pumpkin/pumpkin.toml 20261107-1302
+            exit status: Some(0)
+            pumpkin: controller `alice`: up <t>, 0 jobs, disk <n>% used
+            printed:
+              ended
+                20261107-130200-2c9b0006  -  unstarted       -  -  its job ended before the run started: to see why: pumpkin wait --config <scratch>/repo/../client/.config/pumpkin/pumpkin.toml --controller alice 20261107-130200-2c9b0006
+
+              1 run: 1 unstarted"#]],
     );
 }
 

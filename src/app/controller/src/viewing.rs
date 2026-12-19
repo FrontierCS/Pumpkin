@@ -167,6 +167,7 @@ impl Viewing {
             target: target.to_owned(),
             deflate,
             controller: self.reached.name.clone(),
+            config: self.reached.config.clone(),
         };
         match linked.ask(&self.reached, request) {
             Ok(Ok(viewed)) => {
