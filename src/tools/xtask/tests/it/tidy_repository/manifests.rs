@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::repo::Repo;
+use crate::tidy::listed as files_of;
 use crate::{Result, markdown};
+
+const GUIDE: &str = "docs/dev/architecture.md";
 
 const RULES_PATH: &str = "src/tools/xtask/tests/it/tidy_repository/manifests.rs";
 
@@ -12,6 +16,15 @@ const LIBS: &str = "src/libs/";
 const PROVIDERS: &str = "src/providers/";
 
 const HOSTS: &str = "src/hosts/";
+
+const LAYOUT: [&str; 5] = [LIBS, PROVIDERS, HOSTS, "src/app/", "src/tools/"];
+
+const LIBS_REASON: &str = "any crate of the workspace can use them";
+
+const PROVIDERS_REASON: &str =
+    "the rest of the workspace knows providers only through `provider::Provider`";
+
+const HOSTS_REASON: &str = "each host's code stays in its own crate";
 
 const PROVIDER_USERS: [&str; 4] = ["config", "controller-host", "pumpkin", "reap"];
 
@@ -49,9 +62,7 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
     let mut problems = BTreeSet::new();
     let mut manifests = Vec::new();
     for path in files.iter().filter(|path| manifest_dir(path).is_some()) {
-        let text = repo.read(path)?;
-        let table: toml::Table = toml::from_str(&text)
-            .map_err(|error| format!("{path} isn't a manifest cargo reads: {error}"))?;
+        let (text, table) = read(repo, path)?;
         let differences = differences(&text, &table);
         if path.starts_with(CRATES) && !differences.is_empty() {
             problems.insert(format!(
@@ -72,8 +83,8 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
         }
         manifests.push((path.as_str(), table));
     }
-    let users = listed(&PROVIDER_USERS.map(|name| format!("`{name}`")));
-    let host_users = listed(&HOST_USERS.map(|name| format!("`{name}`")));
+    let users = names(&PROVIDER_USERS);
+    let host_users = names(&HOST_USERS);
     for Dependency {
         manifest,
         package,
@@ -90,30 +101,98 @@ pub(super) fn check(repo: &Repo<'_>, files: &[String]) -> Result<Vec<String>> {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a provider's crate under \
                  `{PROVIDERS}`, but only that provider's own crates, the hosts that deploy it and \
-                 {users} may depend on it, so that the rest of the workspace knows providers only \
-                 through `provider::Provider`: move the code that needs `{on}` into one of those, \
-                 or what it needs into a crate under `src/app/`, or, if both are one provider's \
-                 crates or a host deploys that provider, list them together in {RULES_PATH}"
+                 {users} may depend on it, so that {PROVIDERS_REASON}: move the code that needs \
+                 `{on}` into one of those, or what it needs into a crate under `src/app/`, or, if \
+                 both are one provider's crates or a host deploys that provider, list them \
+                 together in {RULES_PATH}"
             ));
         }
         if at.starts_with(HOSTS) && !HOST_USERS.contains(&package) {
             problems.insert(format!(
                 "{manifest}: `{package}` depends on `{on}`, a host's crate under `{HOSTS}`, but \
-                 only {host_users} may depend on it, so that each host's code stays in its own \
-                 crate: move the code that needs `{on}` into one of those, or what it needs into \
-                 a crate under `src/app/`"
+                 only {host_users} may depend on it, so that {HOSTS_REASON}: move the code that \
+                 needs `{on}` into one of those, or what it needs into a crate under `src/app/`"
             ));
         }
         if manifest.starts_with(LIBS) && !at.starts_with(LIBS) && !dev {
             problems.insert(format!(
-                "{manifest}: `{package}` depends on `{on}`, but a crate under `{LIBS}` depends on \
-                 no crate outside it, so that any crate of the workspace can use it: move the code \
-                 that needs `{on}` out of `{package}`, or, if only its tests need it, list it \
-                 under `[dev-dependencies]`"
+                "{manifest}: `{package}` depends on `{on}`, but the crates under `{LIBS}` depend \
+                 on no crate outside it, so that {LIBS_REASON}: move the code that needs `{on}` \
+                 out of `{package}`, or, if only its tests need it, list it under \
+                 `[dev-dependencies]`"
             ));
         }
     }
     Ok(problems.into_iter().collect())
+}
+
+#[test]
+fn code_map() {
+    let repo = super::checkout();
+    let mut crates = Vec::new();
+    for path in files_of(&repo).unwrap() {
+        let Some(dir) = manifest_dir(&path).filter(|dir| dir.starts_with(CRATES)) else {
+            continue;
+        };
+        let (_, table) = read(&repo, &path).unwrap();
+        let field = |key: &str| table["package"].get(key).and_then(toml::Value::as_str);
+        let group = LAYOUT.iter().position(|group| dir.starts_with(group));
+        let row = (
+            group,
+            dir.to_owned(),
+            field("name").unwrap_or_default().to_owned(),
+        );
+        crates.push((row, field("description").unwrap_or_default().to_owned()));
+    }
+    crates.sort();
+    let mut map = "| Crate | Directory | Purpose |\n| --- | --- | --- |\n".to_owned();
+    for ((_, dir, name), description) in crates {
+        writeln!(map, "| `{name}` | `{dir}` | {description} |").unwrap();
+    }
+    guide::assert_snapshot(GUIDE, "crates", &map);
+    let own: Vec<String> = PROVIDER_CRATES.iter().map(|crates| names(crates)).collect();
+    let deployed: Vec<String> = (DEPLOYED.iter())
+        .map(|(host, providers)| format!("`{host}` deploys {}", names(providers)))
+        .collect();
+    let users = format!(
+        "{}, their provider's other crates ({}) and the hosts that deploy them ({})",
+        names(&PROVIDER_USERS),
+        own.join("; "),
+        deployed.join(", ")
+    );
+    let rules = [
+        (
+            LIBS,
+            "only each other, but in their tests",
+            "any crate",
+            LIBS_REASON,
+        ),
+        (PROVIDERS, "any crate", &users, PROVIDERS_REASON),
+        (HOSTS, "any crate", &names(&HOST_USERS), HOSTS_REASON),
+    ];
+    let mut table =
+        "| Crates under | Depend on | May be used by | So that |\n| --- | --- | --- | --- |\n"
+            .to_owned();
+    for (dir, on, by, reason) in rules {
+        writeln!(table, "| `{dir}` | {on} | {by} | {reason} |").unwrap();
+    }
+    guide::assert_snapshot(GUIDE, "dependency-rules", &table);
+}
+
+fn read(repo: &Repo<'_>, path: &str) -> Result<(String, toml::Table)> {
+    let text = repo.read(path)?;
+    let table = toml::from_str(&text)
+        .map_err(|error| format!("{path} isn't a manifest cargo reads: {error}"))?;
+    Ok((text, table))
+}
+
+fn names(names: &[&str]) -> String {
+    listed(
+        &names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn listed(items: &[String]) -> String {

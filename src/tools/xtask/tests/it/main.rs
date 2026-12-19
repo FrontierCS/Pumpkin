@@ -775,9 +775,9 @@ fn libs_dependencies() {
         ],
         tidy,
         &expect![[r#"
-            src/libs/aws/Cargo.toml: `aws` depends on `lang`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `lang` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
-            src/libs/aws/Cargo.toml: `aws` depends on `schema`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `schema` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
-            src/libs/http-client/Cargo.toml: `http-client` depends on `schema`, but a crate under `src/libs/` depends on no crate outside it, so that any crate of the workspace can use it: move the code that needs `schema` out of `http-client`, or, if only its tests need it, list it under `[dev-dependencies]`"#]],
+            src/libs/aws/Cargo.toml: `aws` depends on `lang`, but the crates under `src/libs/` depend on no crate outside it, so that any crate of the workspace can use them: move the code that needs `lang` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            src/libs/aws/Cargo.toml: `aws` depends on `schema`, but the crates under `src/libs/` depend on no crate outside it, so that any crate of the workspace can use them: move the code that needs `schema` out of `aws`, or, if only its tests need it, list it under `[dev-dependencies]`
+            src/libs/http-client/Cargo.toml: `http-client` depends on `schema`, but the crates under `src/libs/` depend on no crate outside it, so that any crate of the workspace can use them: move the code that needs `schema` out of `http-client`, or, if only its tests need it, list it under `[dev-dependencies]`"#]],
     );
 }
 

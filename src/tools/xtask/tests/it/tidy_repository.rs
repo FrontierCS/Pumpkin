@@ -44,17 +44,21 @@ const VENDORED: &str = "src/app/lang/tests/conformance/";
 
 #[test]
 fn repository_tidy() {
-    let repo = Repo {
-        root: Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .unwrap(),
-    };
+    let repo = checkout();
     let mut problems = root::check(&repo).unwrap();
     if let Err(error) = check(&repo, ceilings::CEILINGS, retired::RULES) {
         problems.push(error.to_string());
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn checkout() -> Repo<'static> {
+    Repo {
+        root: Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .unwrap(),
+    }
 }
 
 pub(crate) fn check(
