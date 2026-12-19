@@ -38,19 +38,17 @@ Run `pumpkin help config` for the configuration reference and examples. The [exa
 
 ## Checking a task
 
-A task's root is the nearest directory at or above its entry file that contains `PUMPKIN.star`. Run `pumpkin check` before `run`: it needs no daemon or network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
+Run `pumpkin check` before `run`: it needs no daemon or network. `pumpkin fmt` applies the [formatting rules](language.md#formatting-and-the-lint).
 
 ## Running
 
 For a local run, `pumpkin run` starts a [driver](glossary.md#driver). The driver checks the task and [places its roles](providers.md#placing-a-run). Then it connects to the providers it placed roles on, builds the images, and starts the run. Exiting `run` before the start also ends the driver. Once `run` prints the run ID, the driver continues on its own and writes its output to `driver.log` in the record. With a controller, `run` prints the ID as soon as it submits the job, and the controller builds the images and runs the workflow.
 
-A run ID combines the UTC time of the request with eight random hexadecimal digits, as in `20261116-124728-51da8048`. Commands also accept a unique prefix of the full ID or of its eight-digit suffix.
-
 For a local run to survive logout, `containerd` and the driver must keep running. If logind kills session processes (`KillUserProcesses`), start `run` under `systemd-run --user --scope` with lingering enabled (`loginctl enable-linger`).
 
 ## Following and listing runs
 
-If the configuration, the default one or the one that `--config` names, names a controller and `--runs` names no runs directory, `wait`, `ls`, `cancel`, `view`, and `reap` act on that controller, and start it if it is a stopped EC2 one. So for a local run, pass `--runs .pumpkin/runs`, as the commands below do. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
+For a local run, pass `--runs .pumpkin/runs`, as the commands below do, so that they don't go to a configured controller. The commands `pumpkin` prints after a local run already include it. [Following controller runs](providers.md#following-controller-runs) covers a controller's runs.
 
 - `pumpkin wait --runs .pumpkin/runs RUN_ID` follows a run until it ends and prints its summary. To start and follow a run in one command, use `pumpkin run task.star --wait`.
 - `pumpkin ls --runs .pumpkin/runs` lists live runs and recently ended ones, newest first.

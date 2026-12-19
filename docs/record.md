@@ -99,8 +99,8 @@ Hover over the start of a sandbox's lane to inspect its startup timings. These c
 
 Each caller's model trace groups requests into threads. Each step shows what the caller added and what the model answered.
 
-The page listens on `127.0.0.1`, accepts only local host names, and requires the token in its address. So no other machine, user, or site can read the runs through it. But the record's directory is made with mode `0755` less the umask, so other users of the machine may read it. Cancel is the page's only action that changes a run. For a local record it runs `pumpkin cancel --runs <dir> <run>`, and for a controller run `pumpkin cancel --controller <name> <run>`. The page displays the command's reply.
+The record's directory is made with mode `0755` less the umask, so other users of the machine may read it.
 
 ## Spend
 
-Cost combines sandbox lifetimes at each class's hourly rate and reported tokens at the model prices recorded at startup. `pumpkin ls` shows the total. The `pumpkin wait` summary includes tokens and spend for each budget. A cost without a price is unknown, never zero. So `ls` shows `-` for a run where nothing has a price, such as one on the local containerd provider. A trailing `+` marks a partial total, such as one that leaves out an unpriced class.
+Cost combines sandbox lifetimes at each class's hourly rate and reported tokens at the model prices recorded at startup. `pumpkin ls` shows the total. A cost without a price is unknown, never zero. So `ls` shows `-` for a run where nothing has a price, such as one on the local containerd provider. A trailing `+` marks a partial total, such as one that leaves out an unpriced class.

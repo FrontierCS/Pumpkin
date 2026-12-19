@@ -200,7 +200,7 @@ The [run](#run)'s directory, holding its log, outputs, and [outcome](#outcome). 
 
 ### Recipe
 
-A Dockerfile for an [image](#image). `pumpkin check` refuses one that makes BuildKit fetch anything not pinned by digest, checksum, or commit, but cannot see what a `RUN` command downloads ([roles](workflows.md#roles)).
+A Dockerfile for an [image](#image) ([roles](workflows.md#roles)).
 
 ### Relay
 

@@ -21,17 +21,17 @@ Pumpkin chooses the smallest fitting class for each role. It compares offered me
 - The stated CPU model, GPU model, and GPU count must match the role's request, including when the role requests none.
 - The class must support every companion and each asset's mount path. On Modal, the companion limit depends on the role's CPU and memory limits.
 
-If Pumpkin selects EC2 for any role, `[gateway] private` is required. Omitting it fails the run even if a larger Modal class also fits.
+A role placed on EC2 fails the run without `[gateway] private`, even if a Modal class would also fit.
 
 `pumpkin check` uses the providers in the machine's configuration without contacting them. For example, it can reject a containerd runner with companions. Before building, `run` checks host capacity, CPU flags, and whether roles that run together fit on the host's cores. Controller jobs check placement before building.
 
 ## The containerd provider
 
-The containerd provider runs confined containers on local `containerd` with loopback-only networking. Its table, `[providers.<name>.containerd]`, may name the daemon's `socket` and `namespace`. Containers share the host kernel, so an escape reaches the machine and its keys. Its single class, `container`, offers the host's CPUs and memory with no GPU, and mounts assets read-only from `.pumpkin/containerd/assets/`.
+The containerd provider runs confined containers on local `containerd` with loopback-only networking. Containers share the host kernel, so an escape reaches the machine and its keys. The driver fetches each asset's files, checks each one's size and SHA-256, and keeps them in `.pumpkin/containerd/assets/`, where the repository's runs share them.
 
-It must be the only provider in the configuration, paired with `[buildkit]` (no `[registries]`), so placement never depends on host memory. To use local and remote providers on one machine, keep separate config files and choose with `--config`.
+It must be the only provider in its configuration, so to use local and remote providers on one machine, keep separate config files and choose with `--config`.
 
-Each run reserves whole cores until it ends; if too few remain, retry when another run finishes. BuildKit must enable `[worker.containerd]` with the same namespace (`pumpkin` by default).
+Each run reserves whole cores until it ends; if too few remain, retry when another run finishes.
 
 ## The EC2 provider
 
@@ -43,7 +43,7 @@ The EC2 provider works only in the regions whose AWS signing certificate Pumpkin
 
 ## The Modal provider
 
-Pumpkin creates each role's Modal sandbox in a Modal workspace. Modal imports images from the configured registry, using a Modal secret for private registries. In `deploy/aws`, that secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks each one's size and SHA-256, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
+Pumpkin creates each role's Modal sandbox in a Modal workspace. In `deploy/aws`, the registry's Modal secret holds an AWS OIDC role and region, so the operator's AWS credentials never reach Modal. Pumpkin builds no images in a workspace or environment pinned to an [image builder version](https://modal.com/docs/guide/images#image-builder-updates) of 2024.10 or earlier, so choose a later version in Modal's settings. Modal classes support assets at paths outside `/__modal`. For each asset, a Modal sandbox fetches the files, checks each one's size and SHA-256, and saves them as an image, which each publishing machine makes for itself and reuses while Modal keeps it.
 
 Modal runs a runner's [companions](glossary.md#companion) as additional containers without GPUs. Give such a sandbox room to spare: one sized just to fit its companions can miss its class's `startup_seconds` deadline for [meeting the gateway](glossary.md#meeting). See [Modal's guide to multi-container sandboxes](https://modal.com/docs/guide/sandbox-sidecars).
 
@@ -94,7 +94,7 @@ The controller keeps a run's record until its member copies it, which `wait` and
 
 ### Following controller runs
 
-Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, which would keep them on this machine's records, and with the `--config` that `run` used, if any. `wait` copies a completed run's record to `.pumpkin/runs/<name>/`, where it can be read offline. `view --runs .pumpkin/runs/<name>` serves the copies in a browser.
+Use `wait`, `ls`, `cancel`, `view`, and `reap` as for local runs, but without `--runs`, and with the `--config` that `run` used, if any. `view --runs .pumpkin/runs/<name>` serves the copied records.
 
 `ls` reports controller uptime (host uptime in a containerd controller), jobs and disk usage, and lists remote runs alongside local copies. A job shows as `building` before its run starts, and `cancel` can stop it then. A job that ends before its run starts appears as `unstarted`.
 
