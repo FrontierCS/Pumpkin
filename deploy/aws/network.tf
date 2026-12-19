@@ -86,7 +86,8 @@ resource "aws_vpc_security_group_egress_rule" "controller_out" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# A rename: the rule is updated in place, so the controller never loses its way out.
+# A deployment whose state names the rule `controller_https` updates it in place, so the controller
+# never loses its way out.
 moved {
   from = aws_vpc_security_group_egress_rule.controller_https
   to   = aws_vpc_security_group_egress_rule.controller_out

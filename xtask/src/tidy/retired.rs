@@ -1,5 +1,5 @@
-//! The check for words that Pumpkin no longer uses, which [`RULES`] lists with what to write
-//! instead and where each is still right. A word is a run of letters, digits and `_`, split as an
+//! The check for words that Pumpkin avoids, which [`RULES`] lists with what to write instead and
+//! where each is right. A word is a run of letters, digits and `_`, split as an
 //! identifier is, so it is found alike in prose, a string and a name. A URL's words are left out,
 //! because they name what the URL links.
 

@@ -13,7 +13,7 @@ Trace the changed behavior through a real caller. Identify a plausible regressio
 
 For any deleted variant, branch, or helper, trace what survives as the [style guide](../../../docs/dev/style.md#code-boundaries) says.
 
-Ask the [writing guide](../../../docs/dev/writing.md)'s two questions about each new comment and doc. Report each one that fails either.
+Ask the [writing guide](../../../docs/dev/writing.md)'s two questions about each new comment and doc, and check that it describes what is rather than how it came to be. Report each one that fails.
 
 ## Follow-up
 

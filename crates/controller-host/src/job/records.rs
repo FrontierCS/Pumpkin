@@ -20,8 +20,8 @@ use stdx::Context as _;
 use voice::say;
 use workspace::Workspace;
 
-// Older builds write `copied`, which names no revision, and prune on its time. A name of its own
-// keeps each build's prune to the notes that it can check.
+// A build of release 2026-12-12 or earlier writes `copied`, which names no revision, and prunes on
+// its time. A name of its own keeps each build's prune to the notes that it can check.
 const COPIED: &str = "copied-revision";
 
 /// Notes that `member` holds the copy of run `id`'s record whose mutable files `revision` names,
